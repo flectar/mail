@@ -8613,14 +8613,36 @@ fn safe_filename(name: &str) -> String {
         .collect();
     let base = trim_filename_edges(&cleaned);
     // Truncating can re-expose a trailing dot or space, so normalize once more.
-    let base: String = base.chars().take(200).collect();
-    let base = trim_filename_edges(&base);
+    let base = trim_filename_edges(&truncate_filename(&base, MAX_FILENAME_BYTES));
     // Windows refuses to open a reserved device name as a file even with an
     // extension (`NUL`, `NUL.png`, ...); prefix it so it is an ordinary name.
     if is_reserved_device_name(&base) {
         format!("_{base}")
     } else {
         base
+    }
+}
+
+/// Longest cached attachment name, in bytes. File systems allow 255 bytes per
+/// name (ext4, APFS) or 255 UTF-16 code units (NTFS), and a UTF-8 byte count is
+/// never smaller than the UTF-16 length. The cap leaves room for the 26 bytes
+/// `write_atomic`'s temporary file adds, the `_` a reserved name gains, and the
+/// extension of up to five bytes `get_attachment` may append.
+const MAX_FILENAME_BYTES: usize = 200;
+
+/// Shorten `name` to at most `max` bytes on a character boundary, keeping an
+/// extension of up to 16 bytes so the file still opens in the right app.
+fn truncate_filename(name: &str, max: usize) -> String {
+    if name.len() <= max {
+        return name.to_owned();
+    }
+    match name.rfind('.') {
+        Some(dot) if name.len() - dot <= 16 => {
+            let (stem, extension) = name.split_at(dot);
+            let stem = &stem[..stem.floor_char_boundary(max - extension.len())];
+            format!("{stem}{extension}")
+        }
+        _ => name[..name.floor_char_boundary(max)].to_owned(),
     }
 }
 
@@ -8763,9 +8785,23 @@ mod safe_filename_tests {
     #[test]
     fn caps_length_without_leaving_a_trailing_dot() {
         let safe = safe_filename(&"a.".repeat(300));
-        assert!(safe.chars().count() <= 200);
+        assert!(safe.len() <= 200);
         assert!(!safe.ends_with('.'));
         assert!(!safe.ends_with(' '));
+    }
+
+    #[test]
+    fn long_names_fit_file_system_limits_and_keep_their_extension() {
+        let ascii = safe_filename(&format!("{}.pdf", "a".repeat(300)));
+        assert!(ascii.len() <= 200 && ascii.ends_with(".pdf"), "{ascii}");
+        // Non-Latin names pass the 255-byte limit long before 200 characters.
+        let cjk = safe_filename(&format!("{}.pdf", "資料".repeat(100)));
+        assert!(cjk.len() <= 200 && cjk.ends_with(".pdf"), "{cjk}");
+        let accented = safe_filename(&"é".repeat(300));
+        assert!(accented.len() <= 200, "{accented}");
+        // A long tail after the last dot is not an extension worth keeping.
+        let tail = safe_filename(&format!("a.{}", "b".repeat(300)));
+        assert!(tail.len() <= 200 && tail.starts_with("a."), "{tail}");
     }
 }
 
