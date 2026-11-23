@@ -5,7 +5,9 @@
 //! Mail, Roundcube and Evolution show it. It is a file as well, named after
 //! its subject, and so is each file it carries.
 
-use super::{collect_addrs, find_html_tag, html_document_section, raw_header, sanitize_html};
+use super::{
+    collect_addrs, find_html_tag, html_document_section, media_type, raw_header, sanitize_html,
+};
 use crate::models::Address;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -190,13 +192,12 @@ pub(crate) fn shown_in(message: &mail_parser::Message, depth: usize) -> Vec<Embe
         .collect()
 }
 
+/// The part's media type in lower case, or nothing when it has none that is
+/// one: a type stored for a part can end up in the reader's markup.
 pub(crate) fn part_media_type(part: &mail_parser::MessagePart) -> String {
     use mail_parser::MimeHeaders;
     part.content_type()
-        .map(|content_type| match content_type.subtype() {
-            Some(subtype) => format!("{}/{subtype}", content_type.ctype()),
-            None => content_type.ctype().to_owned(),
-        })
+        .and_then(|content_type| media_type(content_type.ctype(), content_type.subtype()))
         .unwrap_or_default()
 }
 

@@ -335,8 +335,9 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
         unnamed: Option<String>,
     ) {
         let section = section(path);
-        let mut mime_type = format!("{}/{}", common.ty.ty, common.ty.subtype);
-        mime_type.make_ascii_lowercase();
+        // A type stored for a part can end up in the reader's markup.
+        let mime_type = media_type(common.ty.ty.as_ref(), Some(common.ty.subtype.as_ref()))
+            .unwrap_or_else(|| "application/octet-stream".to_owned());
         let filename = common
             .disposition
             .as_ref()
@@ -1555,9 +1556,12 @@ pub fn rewrite_cid_src_with_images(
 ) -> String {
     use base64::Engine;
 
+    // The type is written into the attribute as it is, so only a plain image
+    // type ever is: a stored one can hold quotes and markup.
     let image_for = |caps: &regex::Captures| {
         let cid = caps.get(1).or_else(|| caps.get(2))?.as_str();
-        map.get(cid.trim().trim_matches(|c| c == '<' || c == '>'))
+        let (mime, bytes) = map.get(cid.trim().trim_matches(|c| c == '<' || c == '>'))?;
+        Some((image_media_type(mime)?, bytes))
     };
     let mut capacity = html.len();
     let mut found = false;
@@ -1584,7 +1588,7 @@ pub fn rewrite_cid_src_with_images(
         rewritten.push_str(&html[offset..whole.start()]);
         if let Some((mime, bytes)) = image_for(&caps) {
             rewritten.push_str("src=\"data:");
-            rewritten.push_str(mime);
+            rewritten.push_str(&mime);
             rewritten.push_str(";base64,");
             base64::engine::general_purpose::STANDARD.encode_string(bytes, &mut rewritten);
             rewritten.push('"');
@@ -1598,9 +1602,76 @@ pub fn rewrite_cid_src_with_images(
 }
 
 #[cfg(test)]
+mod media_type_tests {
+    use super::{media_type, parse_message};
+
+    #[test]
+    fn media_types_are_tokens_in_lower_case() {
+        assert_eq!(
+            media_type("Image", Some("PNG")).as_deref(),
+            Some("image/png")
+        );
+        assert_eq!(media_type("text", None).as_deref(), Some("text"));
+        assert_eq!(
+            media_type("application", Some("vnd.ms-excel")).as_deref(),
+            Some("application/vnd.ms-excel")
+        );
+        assert_eq!(media_type("image", Some("png\"><svg")), None);
+        assert_eq!(media_type("image", Some("png x")), None);
+        assert_eq!(media_type("", Some("png")), None);
+    }
+
+    #[test]
+    fn a_part_whose_type_is_not_one_is_stored_without_one() {
+        let raw = "From: a@example.com\r\n\
+            MIME-Version: 1.0\r\n\
+            Content-Type: multipart/related; boundary=\"B\"\r\n\
+            \r\n\
+            --B\r\n\
+            Content-Type: text/html\r\n\
+            \r\n\
+            <p>hi</p><img src=\"cid:x@y\">\r\n\
+            --B\r\n\
+            Content-Type: image/png\"><svg><image href=\"/x.png\"/></svg><img src=\"x\r\n\
+            Content-ID: <x@y>\r\n\
+            Content-Disposition: inline\r\n\
+            Content-Transfer-Encoding: base64\r\n\
+            \r\n\
+            AQID\r\n\
+            --B--\r\n";
+        let parsed = parse_message(raw.as_bytes()).unwrap();
+        assert_eq!(parsed.attachments.len(), 1);
+        assert_eq!(parsed.attachments[0].mime_type, None);
+    }
+}
+
+#[cfg(test)]
 mod cid_tests {
     use super::{normalize_cid, referenced_cids, rewrite_cid_src, rewrite_cid_src_with_images};
     use std::collections::HashMap;
+
+    #[test]
+    fn only_plain_image_types_are_written_into_the_markup() {
+        let map = HashMap::from([
+            (
+                "a".to_owned(),
+                (
+                    "image/png\"><svg><image href=\"/x.png\"/></svg><img src=\"x".to_owned(),
+                    vec![1, 2, 3],
+                ),
+            ),
+            ("b".to_owned(), ("IMAGE/PNG".to_owned(), vec![1, 2, 3])),
+            (
+                "c".to_owned(),
+                ("application/octet-stream".to_owned(), vec![1, 2, 3]),
+            ),
+        ]);
+        let html = "<img src=\"cid:a\"><img src=\"cid:b\"><img src=\"cid:c\">";
+        assert_eq!(
+            rewrite_cid_src_with_images(html, &map),
+            "<img src=\"cid:a\"><img src=\"data:image/png;base64,AQID\"><img src=\"cid:c\">"
+        );
+    }
 
     #[test]
     fn rewrites_known_cid_and_leaves_unknown() {
@@ -3235,7 +3306,32 @@ struct InlineImage {
 
 /// The media type of an embedded image, lowercased, when it's a plain
 /// `image/<subtype>` that can go in a part's header as it is.
-fn image_media_type(value: &str) -> Option<String> {
+/// `type/subtype`, or `type` alone when no subtype is named, in lower case,
+/// when each is an RFC 2045 token. Anything else isn't a media type, so
+/// quotes, spaces and angle brackets are never stored as one.
+pub(crate) fn media_type(ty: &str, subtype: Option<&str>) -> Option<String> {
+    // RFC 2045 section 5.1: any character but spaces, controls and
+    // `()<>@,;:\"/[]?=`, with RFC 6838's limit of 127 characters.
+    let token = |value: &str| {
+        (1..=127).contains(&value.len())
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() && !b"()<>@,;:\\\"/[]?=".contains(&byte))
+    };
+    if !token(ty) || subtype.is_some_and(|subtype| !token(subtype)) {
+        return None;
+    }
+    let mut value = match subtype {
+        Some(subtype) => format!("{ty}/{subtype}"),
+        None => ty.to_owned(),
+    };
+    value.make_ascii_lowercase();
+    Some(value)
+}
+
+/// An image media type in lower case, when `value` is one written only with
+/// letters, digits, `.`, `+` and `-`, which can go into markup as it is.
+pub(crate) fn image_media_type(value: &str) -> Option<String> {
     let value = value.split(';').next()?.trim().to_ascii_lowercase();
     let subtype = value.strip_prefix("image/")?;
     let valid = (1..=64).contains(&subtype.len())
