@@ -8,6 +8,7 @@ use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 
 mod embedded;
+mod nesting;
 
 pub use embedded::{EmbeddedHeaders, is_message_type, message_file_name, message_file_stem};
 pub(crate) use embedded::{planned_messages, shows_in_body, with_messages};
@@ -1303,9 +1304,30 @@ static SANITIZER: Lazy<ammonia::Builder<'static>> = Lazy::new(|| {
     b
 });
 
+/// How deeply HTML may nest for the sanitizer to keep its markup, counted
+/// as the elements the HTML parser holds open. Messages stay far below it,
+/// and the reader shows anything nested more than 96 levels deep as text.
+const MAX_SANITIZED_NESTING: usize = 256;
+
 pub fn sanitize_html(html: &str) -> String {
+    sanitized_document(html).unwrap_or_else(|| {
+        // Markup nested deeper than that keeps only its text, which is flat,
+        // so it never comes back here.
+        let text = mail_parser::decoders::html::html_to_text(html);
+        sanitized_document(&mail_parser::decoders::html::text_to_html(&text)).unwrap_or_default()
+    })
+}
+
+/// `html` cleaned by the sanitizer, unless it nests deeper than
+/// [`MAX_SANITIZED_NESTING`]: the parser's work grows with the square of the
+/// nesting, so such markup is never handed to it whole.
+fn clean(html: &str) -> Option<String> {
+    (!nesting::deeper_than(html, MAX_SANITIZED_NESTING)).then(|| SANITIZER.clean(html).to_string())
+}
+
+fn sanitized_document(html: &str) -> Option<String> {
     let Some(body) = html_document_section(html, "body") else {
-        return SANITIZER.clean(html).to_string();
+        return clean(html);
     };
 
     // Ammonia intentionally returns an HTML fragment. Passing it a complete
@@ -1314,10 +1336,11 @@ pub fn sanitize_html(html: &str) -> String {
     // Sanitize the inert head and renderable body independently, then restore
     // their semantic boundary. This also keeps class/id hooks meaningful for
     // the sanitized stylesheet without special-casing email template names.
-    let head = html_document_section(html, "head")
-        .map(|section| SANITIZER.clean(section.content).to_string())
-        .unwrap_or_default();
-    let body_content = SANITIZER.clean(body.content).to_string();
+    let head = match html_document_section(html, "head") {
+        Some(section) => clean(section.content)?,
+        None => String::new(),
+    };
+    let body_content = clean(body.content)?;
     let body_attributes = sanitize_container_attributes(body.attributes);
     let html_attributes = html_document_section(html, "html")
         .map(|section| sanitize_container_attributes(section.attributes))
@@ -1342,7 +1365,7 @@ pub fn sanitize_html(html: &str) -> String {
     ] {
         sanitized.push_str(part);
     }
-    sanitized
+    Some(sanitized)
 }
 
 #[derive(Clone, Copy)]
@@ -1603,7 +1626,7 @@ pub fn rewrite_cid_src_with_images(
 
 #[cfg(test)]
 mod media_type_tests {
-    use super::{media_type, parse_message};
+    use super::{media_type, parse_message, sanitize_html};
 
     #[test]
     fn media_types_are_tokens_in_lower_case() {
@@ -1642,6 +1665,27 @@ mod media_type_tests {
         let parsed = parse_message(raw.as_bytes()).unwrap();
         assert_eq!(parsed.attachments.len(), 1);
         assert_eq!(parsed.attachments[0].mime_type, None);
+    }
+
+    #[test]
+    fn markup_nested_too_deeply_keeps_its_text() {
+        let deep = format!(
+            "<html><body>{}hello{}</body></html>",
+            "<div>".repeat(1_000),
+            "</div>".repeat(1_000)
+        );
+        let clean = sanitize_html(&deep);
+        assert!(clean.contains("hello"), "{clean}");
+        assert!(!clean.contains("<div"), "{clean}");
+        // Parsed whole, this took minutes.
+        let deeper = format!(
+            "{}hello{}",
+            "<div>".repeat(200_000),
+            "</div>".repeat(200_000)
+        );
+        assert!(sanitize_html(&deeper).contains("hello"));
+        let shallow = format!("<div>{}hello{}</div>", "<b>".repeat(10), "</b>".repeat(10));
+        assert!(sanitize_html(&shallow).contains("<b><b>"));
     }
 }
 
