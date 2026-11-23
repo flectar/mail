@@ -1720,6 +1720,8 @@ fn sanitized_stylesheets_stay_text_in_the_reader() {
         // A stylesheet with text that looks like the end of the head, in a
         // message without a <body>.
         "<style>p{}</head><svg width=\"4\" height=\"4\"><image href=\"/x.png\"/></svg></style><p>Hi</p>",
+        // An attribute on <html> that names the XHTML namespace.
+        "<html title=\"xmlns='http://www.w3.org/1999/xhtml'\"><head></head><body><style>p{}<svg width=\"4\" height=\"4\"><image href=\"/x.png\"/></svg></style><p>Hi</p></body></html>",
     ] {
         let clean = flectar_mail_core::mime::sanitize_html(html);
         let prepared = prepare_email_html(&clean).unwrap();

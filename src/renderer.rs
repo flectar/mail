@@ -90,6 +90,14 @@ const EMAIL_USER_AGENT_STYLE: &str = r#"
   }
 "#;
 
+/// What every message Blitz parses starts with. Blitz reads a document as
+/// XML when it starts with an XML declaration or an XHTML doctype, or with an
+/// `<html>` tag that mentions the XHTML namespace anywhere, even inside an
+/// attribute value, and read as XML, a stylesheet's text becomes markup. A
+/// leading comment stops that guess, and the HTML parser builds the same
+/// tree as without it.
+const HTML_DOCUMENT_PREFIX: &str = "<!---->";
+
 /// Blitz's default sheet followed by ours, each parsed once. Documents with the
 /// same user-agent sheets also share Stylo's user-agent cascade data.
 fn email_user_agent_sheets() -> Vec<UserAgentStylesheet> {
@@ -2047,6 +2055,7 @@ fn prepare_email_html_at_with_font_ctx(
 ) -> Result<PreparedEmail, String> {
     let started = render_timings_enabled().then(Instant::now);
     let (html, notice) = crate::email_document::bounded_html(html);
+    let html = format!("{HTML_DOCUMENT_PREFIX}{html}");
     struct PreparationAbort(Option<blitz_traits::net::AbortController>);
     impl Drop for PreparationAbort {
         fn drop(&mut self) {
