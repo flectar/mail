@@ -912,12 +912,10 @@ pub(super) fn open_selected_message_in_browser(
                     .find(|message| message.id == selected_id)
             })
             .ok_or_else(|| "selected message is no longer available".to_owned())?;
-        message.html.clone().unwrap_or_else(|| {
-            let preview = display_preview(&message.preview);
-            format!(
-                "<html><body style=\"font-family:Arial,sans-serif;padding:32px;line-height:1.6;color:#303348\"><p>{preview}</p></body></html>"
-            )
-        })
+        message
+            .html
+            .clone()
+            .unwrap_or_else(|| preview_document(&message.preview))
     };
     open_temporary_html(
         "flectar-mail-message-",
