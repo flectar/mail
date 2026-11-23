@@ -1431,6 +1431,102 @@ fn html_tag_end(html: &str, start: usize) -> Option<usize> {
     None
 }
 
+/// A tag in markup the sanitizer wrote: where it starts, where it ends (at
+/// its `>`), and its name.
+struct SanitizedTag<'a> {
+    start: usize,
+    end: usize,
+    name: &'a str,
+    closing: bool,
+}
+
+/// The tags of markup the sanitizer wrote, in order. Its serializer escapes
+/// `<` in text, so a `<` starts a tag, except inside a quoted attribute
+/// value or the text of a `<style>` element. Searching such markup for a
+/// substring instead could find a tag inside either, and splitting it there
+/// would turn stylesheet text into markup.
+fn sanitized_tags(html: &str) -> impl Iterator<Item = SanitizedTag<'_>> {
+    let bytes = html.as_bytes();
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let start = at + bytes.get(at..)?.iter().position(|&byte| byte == b'<')?;
+            if bytes[start..].starts_with(b"<!--") {
+                at = bytes[start + 4..]
+                    .windows(3)
+                    .position(|window| window == b"-->")
+                    .map_or(bytes.len(), |end| start + 4 + end + 3);
+                continue;
+            }
+            let closing = bytes.get(start + 1) == Some(&b'/');
+            let name_start = start + 1 + usize::from(closing);
+            let name_length = bytes[name_start..]
+                .iter()
+                .take_while(|byte| byte.is_ascii_alphanumeric())
+                .count();
+            let end = html_tag_end(html, start)?;
+            at = end + 1;
+            if name_length == 0 {
+                // A doctype or processing instruction.
+                continue;
+            }
+            let name = &html[name_start..name_start + name_length];
+            if !closing && name.eq_ignore_ascii_case("style") {
+                at = style_text_end(bytes, at);
+            }
+            return Some(SanitizedTag {
+                start,
+                end,
+                name,
+                closing,
+            });
+        }
+    })
+}
+
+/// Where the text of a `<style>` element starting at `from` ends: at the
+/// first `</style` followed by whitespace, `/` or `>`, as the HTML tokenizer
+/// ends it.
+fn style_text_end(bytes: &[u8], from: usize) -> usize {
+    let mut at = from;
+    while let Some(relative) = bytes.get(at..).and_then(|rest| {
+        rest.windows(7)
+            .position(|window| window.eq_ignore_ascii_case(b"</style"))
+    }) {
+        let start = at + relative;
+        if bytes
+            .get(start + 7)
+            .is_none_or(|byte| matches!(byte, b'\t' | b'\n' | b'\x0c' | b'\r' | b' ' | b'/' | b'>'))
+        {
+            return start;
+        }
+        at = start + 1;
+    }
+    bytes.len()
+}
+
+/// The section of a document the sanitizer wrote that `tag` encloses. Unlike
+/// [`html_document_section`], which splits raw HTML before it is sanitized,
+/// this reads only real tags, so text that looks like one stays text.
+fn sanitized_section<'a>(html: &'a str, tag: &str) -> Option<HtmlDocumentSection<'a>> {
+    let mut tags = sanitized_tags(html);
+    let open = tags.find(|found| !found.closing && found.name.eq_ignore_ascii_case(tag))?;
+    let close = tags
+        .find(|found| found.closing && found.name.eq_ignore_ascii_case(tag))
+        .map_or(html.len(), |found| found.start);
+    Some(HtmlDocumentSection {
+        attributes: html.get(open.start + 1 + tag.len()..open.end)?,
+        content: html.get(open.end + 1..close)?,
+    })
+}
+
+/// Where the first end tag named `tag` starts in markup the sanitizer wrote.
+fn sanitized_end_tag(html: &str, tag: &str) -> Option<usize> {
+    sanitized_tags(html)
+        .find(|found| found.closing && found.name.eq_ignore_ascii_case(tag))
+        .map(|found| found.start)
+}
+
 /// Reuse Ammonia's attribute policy by cleaning the attributes on an allowed
 /// neutral element, then transplanting the serialized safe attributes onto
 /// html/body. Event handlers and other unknown attributes never pass through.

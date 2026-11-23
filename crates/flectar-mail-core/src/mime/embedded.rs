@@ -6,7 +6,7 @@
 //! its subject, and so is each file it carries.
 
 use super::{
-    collect_addrs, find_html_tag, html_document_section, media_type, raw_header, sanitize_html,
+    collect_addrs, media_type, raw_header, sanitize_html, sanitized_end_tag, sanitized_section,
 };
 use crate::models::Address;
 use serde::{Deserialize, Serialize};
@@ -340,9 +340,9 @@ fn append_html(blocks: &mut String, head: &mut String, message: &EmbeddedMessage
         .clone()
         .or_else(|| message.text.as_deref().map(text_html));
     if let Some(body) = body {
-        match html_document_section(&body, "body") {
+        match sanitized_section(&body, "body") {
             Some(section) => {
-                if let Some(styles) = html_document_section(&body, "head") {
+                if let Some(styles) = sanitized_section(&body, "head") {
                     head.push_str(styles.content);
                 }
                 blocks.push_str("<div class=\"flectar-embedded-body\"");
@@ -372,7 +372,7 @@ fn insert(outer: &str, head: &str, blocks: &str) -> String {
         Some(content) => (content, END),
         None => (outer, ""),
     };
-    match find_html_tag(content, "head", 0, true).filter(|_| !head.is_empty()) {
+    match sanitized_end_tag(content, "head").filter(|_| !head.is_empty()) {
         Some(at) => {
             out.push_str(&content[..at]);
             out.push_str(head);
@@ -904,5 +904,69 @@ mod tests {
             with_messages(Some("a".into()), Some("<p>a</p>".into()), &[]),
             (Some("a".into()), Some("<p>a</p>".into()))
         );
+    }
+
+    fn elements(html: &str) -> Vec<String> {
+        super::super::nesting::element_names(html)
+    }
+
+    #[test]
+    fn markup_in_a_forwarded_stylesheet_or_attribute_stays_text() {
+        for head in [
+            "<style>p{}<body><svg><image href=\"/x.png\"/></svg></style>",
+            "<style>p{}</stylesheet><body><svg><image href=\"/x.png\"/></svg></style>",
+            "<meta name=\"x\" content=\"<body><svg><image href='/x.png'/></svg>\">",
+        ] {
+            let inner = format!(
+                "From: original@example.com\r\n\
+                 Subject: Original\r\n\
+                 MIME-Version: 1.0\r\n\
+                 Content-Type: text/html\r\n\
+                 \r\n\
+                 <html><head>{head}</head><body>Forwarded body.</body></html>"
+            );
+            let raw = forward("Content-Disposition: inline\r\n", &inner);
+            let html = parse_message(raw.as_bytes()).unwrap().html.unwrap();
+            let names = elements(&html);
+            assert!(
+                !names.iter().any(|name| name == "svg" || name == "image"),
+                "{html}"
+            );
+            assert!(html.contains("Forwarded body."), "{html}");
+        }
+    }
+
+    #[test]
+    fn markup_in_the_outer_stylesheet_stays_text() {
+        // Without a <body>, the sanitizer keeps the stylesheet's text whole,
+        // and the forwarded message's styles join it.
+        let raw = "From: sender@example.com\r\n\
+            Subject: Fwd\r\n\
+            MIME-Version: 1.0\r\n\
+            Content-Type: multipart/mixed; boundary=outer\r\n\
+            \r\n\
+            --outer\r\n\
+            Content-Type: text/html\r\n\
+            \r\n\
+            <style>p{}</head><svg><image href=\"/x.png\"/></svg></style><p>See below.</p>\r\n\
+            --outer\r\n\
+            Content-Type: message/rfc822\r\n\
+            Content-Disposition: inline\r\n\
+            \r\n\
+            From: original@example.com\r\n\
+            Subject: Original\r\n\
+            MIME-Version: 1.0\r\n\
+            Content-Type: text/html\r\n\
+            \r\n\
+            <html><head><style>b{}</style></head><body>Forwarded body.</body></html>\r\n\
+            --outer--\r\n";
+        let html = parse_message(raw.as_bytes()).unwrap().html.unwrap();
+        let names = elements(&html);
+        assert!(
+            !names.iter().any(|name| name == "svg" || name == "image"),
+            "{html}"
+        );
+        assert!(html.contains("b{}"), "{html}");
+        assert!(html.contains("Forwarded body."), "{html}");
     }
 }
