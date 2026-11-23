@@ -80,6 +80,14 @@ const EMAIL_USER_AGENT_STYLE: &str = r#"
   /* Beta.3 follows natural replaced-element sizing. Keep large images fitted
      by default; authored max-width rules still override this reader default. */
   img { max-width: 100%; }
+  /* The fonts of a message that names none. As user-agent rules, any font
+     the sender names wins, as it does in a browser. */
+  html, body {
+    font-family: Arial, "Liberation Sans", "Noto Sans", sans-serif;
+  }
+  pre, code, kbd, samp {
+    font-family: "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", monospace;
+  }
 "#;
 
 /// Blitz's default sheet followed by ours, each parsed once. Documents with the
@@ -94,17 +102,6 @@ pub(crate) fn render_timings_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("FLECTAR_RENDER_TIMINGS").is_some())
 }
-
-const EMAIL_FONT_FALLBACK_STYLE: &str = r#"
-<style data-flectar-mail="font-fallback">
-  html, body {
-    font-family: Arial, "Liberation Sans", "Noto Sans", sans-serif;
-  }
-  pre, code, kbd, samp {
-    font-family: "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", monospace;
-  }
-</style>
-"#;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EmailLink {
@@ -2050,7 +2047,6 @@ fn prepare_email_html_at_with_font_ctx(
 ) -> Result<PreparedEmail, String> {
     let started = render_timings_enabled().then(Instant::now);
     let (html, notice) = crate::email_document::bounded_html(html);
-    let html = with_email_font_fallback(&html);
     struct PreparationAbort(Option<blitz_traits::net::AbortController>);
     impl Drop for PreparationAbort {
         fn drop(&mut self) {
@@ -2127,36 +2123,6 @@ fn collect_plain_text(document: &HtmlDocument) -> String {
 /// authoritative enforcement boundary.
 pub fn has_remote_images(html: &str) -> bool {
     crate::email_document::has_remote_images(html)
-}
-
-fn with_email_font_fallback(html: &str) -> String {
-    let lower = html.to_ascii_lowercase();
-    if let Some(head_end) = lower.find("</head>") {
-        let mut output = String::with_capacity(html.len() + EMAIL_FONT_FALLBACK_STYLE.len());
-        output.push_str(&html[..head_end]);
-        output.push_str(EMAIL_FONT_FALLBACK_STYLE);
-        output.push_str(&html[head_end..]);
-        output
-    } else if let Some(open_end) = lower.find("<body") {
-        let mut output = String::with_capacity(html.len() + EMAIL_FONT_FALLBACK_STYLE.len());
-        output.push_str(&html[..open_end]);
-        output.push_str("<head>");
-        output.push_str(EMAIL_FONT_FALLBACK_STYLE);
-        output.push_str("</head>");
-        output.push_str(&html[open_end..]);
-        output
-    } else if let Some(open_end) = lower
-        .find("<html")
-        .and_then(|start| lower[start..].find('>').map(|end| start + end + 1))
-    {
-        let mut output = String::with_capacity(html.len() + EMAIL_FONT_FALLBACK_STYLE.len());
-        output.push_str(&html[..open_end]);
-        output.push_str(EMAIL_FONT_FALLBACK_STYLE);
-        output.push_str(&html[open_end..]);
-        output
-    } else {
-        format!("<html><head>{EMAIL_FONT_FALLBACK_STYLE}</head><body>{html}</body></html>")
-    }
 }
 
 fn browser_url(href: &str) -> Option<String> {

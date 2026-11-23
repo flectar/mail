@@ -1702,3 +1702,32 @@ fn slant_axis_italics_lean_forward() {
         );
     }
 }
+
+/// The names of the elements in a prepared message.
+fn element_names(prepared: &PreparedEmail) -> Vec<String> {
+    let mut names = Vec::new();
+    prepared.document.visit(|_, node| {
+        if let Some(element) = node.element_data() {
+            names.push(element.name.local.to_string());
+        }
+    });
+    names
+}
+
+#[test]
+fn sanitized_stylesheets_stay_text_in_the_reader() {
+    for html in [
+        // A stylesheet with text that looks like the end of the head, in a
+        // message without a <body>.
+        "<style>p{}</head><svg width=\"4\" height=\"4\"><image href=\"/x.png\"/></svg></style><p>Hi</p>",
+    ] {
+        let clean = flectar_mail_core::mime::sanitize_html(html);
+        let prepared = prepare_email_html(&clean).unwrap();
+        let names = element_names(&prepared);
+        assert!(
+            !names.iter().any(|name| name == "svg" || name == "image"),
+            "{clean}: {names:?}"
+        );
+        assert!(names.iter().any(|name| name == "p"), "{clean}: {names:?}");
+    }
+}
