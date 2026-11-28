@@ -6034,9 +6034,9 @@ msgstr ""
 msgid "Finish sign-in"
 msgstr ""
 
-#: ui/components/popup-menu.slint:474 ui/components/tab-overview.slint:263
-#: ui/components/popup-menu.slint:474 ui/components/tab-overview.slint:263 ui/views/files-view.slint:431
-#: ui/components/popup-menu.slint:474 ui/components/tab-overview.slint:263 ui/views/files-view.slint:431
+#: ui/components/popup-menu.slint:480 ui/components/tab-overview.slint:263
+#: ui/components/popup-menu.slint:480 ui/components/tab-overview.slint:263 ui/views/files-view.slint:431
+#: ui/components/popup-menu.slint:480 ui/components/tab-overview.slint:263 ui/views/files-view.slint:431
 msgid "Back"
 msgstr ""
 
