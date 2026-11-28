@@ -1020,7 +1020,7 @@ export component ComposerFooter inherits Rectangle {
 
             save-draft := Button {
                 visible: !root.signature;
-                x: more-menu.x - (root.compact ? 6px : 12px) - self.width;
+                x: more-area.x - (root.compact ? 6px : 12px) - self.width;
                 y: 11px;
                 width: max(root.compact ? 0px : 112px, self.content-width);
                 height: 32px;
@@ -1031,7 +1031,7 @@ export component ComposerFooter inherits Rectangle {
 
             // Options of the message that most messages leave as they are. Phones keep
             // the bar's rarer buttons here too.
-            Rectangle {
+            more-area := Rectangle {
                 visible: !root.signature;
                 x: root.compact ? parent.width - 48px : discard.x - 2px - self.width;
                 y: root.compact ? 5px : 11px;
