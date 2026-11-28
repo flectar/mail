@@ -87,6 +87,8 @@ fn clear_secret(text: &str) {
 
 /// The HTML on the clipboard, which apps put there with the text they copy.
 pub fn html() -> Option<String> {
+    #[cfg(target_env = "ohos")]
+    return crate::platform::clipboard_html();
     #[cfg(desktop)]
     return CLIPBOARD.with(|slot| {
         let mut slot = slot.borrow_mut();
@@ -95,7 +97,7 @@ pub fn html() -> Option<String> {
         }
         slot.as_mut()?.get().html().ok()
     });
-    #[cfg(mobile)]
+    #[cfg(all(mobile, not(target_env = "ohos")))]
     None
 }
 

@@ -358,6 +358,7 @@ pub const KEY_PAGE_UP: i32 = 2068;
 pub const KEY_PAGE_DOWN: i32 = 2069;
 pub const KEY_ESCAPE: i32 = 2070;
 pub const KEY_FORWARD_DEL: i32 = 2071;
+pub const KEY_INSERT: i32 = 2083;
 pub const KEY_CTRL_LEFT: i32 = 2072;
 pub const KEY_CTRL_RIGHT: i32 = 2073;
 pub const KEY_CAPS_LOCK: i32 = 2074;

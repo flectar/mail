@@ -68,11 +68,12 @@ interface FlectarNativeModule {
   imeCommit?: (text: string) => void;
   imeDelete?: (count: number) => void;
   imeFunction?: (key: number) => void;
+  imeExtendAction?: (action: number) => void;
   setColorScheme?: (dark: boolean) => void;
   suspendPreview?: () => void;
   memoryLevel?: (level: number) => void;
   reduceMotion?: (reduced: boolean) => void;
-  setClipboardText?: (text: string) => void;
+  setClipboardText?: (text: string, html?: string) => void;
   setNotificationAvailability?: (state: number) => void;
 }
 
@@ -84,6 +85,7 @@ struct Index {
     ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
   private imeAttached: boolean = false;
   private imeAttachPending: boolean = false;
+  private imeFocused: boolean = false;
   private imePassword: boolean | undefined = undefined;
   private pendingImePassword: boolean | undefined = undefined;
   private observedWindow: window.Window | undefined = undefined;
@@ -93,6 +95,16 @@ struct Index {
   };
   private appBackgroundHandler: () => void = (): void => {
     this.nativeModule?.suspendPreview?.();
+  };
+  private appForegroundHandler: () => void = (): void => {
+    // The system clipboard may have changed while the app was in the
+    // background, where its update event is not delivered.
+    this.refreshClipboard();
+    if (this.imeFocused) {
+      // The service detaches its client when the app leaves the foreground;
+      // attach again so hardware shortcuts keep reaching the page.
+      this.showIme(this.imePassword ?? false);
+    }
   };
   private memoryLevelHandler: (level: number) => void = (level: number): void => {
     this.nativeModule?.memoryLevel?.(level);
@@ -121,6 +133,7 @@ struct Index {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       AppStorage.setOrCreate('flectarColorMode', context.config.colorMode ?? -1);
       context.eventHub.on('flectarBackground', this.appBackgroundHandler);
+      context.eventHub.on('flectarForeground', this.appForegroundHandler);
       context.eventHub.on('flectarMemoryLevel', this.memoryLevelHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'could not read the system color mode: %{public}s',
@@ -161,6 +174,7 @@ struct Index {
       controller.off('insertText');
       controller.off('deleteLeft');
       controller.off('sendFunctionKey');
+      controller.off('handleExtendAction');
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'IME listener cleanup failed: %{public}s',
         (error as BusinessError).message);
@@ -168,6 +182,7 @@ struct Index {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       context.eventHub.off('flectarBackground', this.appBackgroundHandler);
+      context.eventHub.off('flectarForeground', this.appForegroundHandler);
       context.eventHub.off('flectarMemoryLevel', this.memoryLevelHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'background listener cleanup failed: %{public}s',
@@ -191,6 +206,7 @@ struct Index {
     this.releaseWindowObserver();
     this.imeAttached = false;
     this.imeAttachPending = false;
+    this.imeFocused = false;
     this.imePassword = undefined;
     this.pendingImePassword = undefined;
     this.lastImeCursor = '';
@@ -701,19 +717,77 @@ struct Index {
         (error as BusinessError).message);
     }
     this.refreshClipboard();
+    // READ_PASTEBOARD is user-granted. A denied read can come back as empty
+    // data rather than an error, so waiting for 201 left external paste
+    // silently empty. Ask once when the page is ready; an existing grant
+    // returns without a dialog.
+    this.requestPasteboardPermission();
+  }
+
+  // The primary record often carries HTML as an extra entry rather than as
+  // its default type; read that entry too, or formatted paste falls back to
+  // plain text.
+  private async clipboardHtml(data: pasteboard.PasteData): Promise<string> {
+    try {
+      const primary = data.getPrimaryHtml() ?? '';
+      if (primary !== '') {
+        return primary;
+      }
+    } catch (error) {
+      hilog.info(0x0000, LOG_TAG, 'clipboard primary HTML unavailable: %{public}s',
+        (error as BusinessError).message);
+    }
+    try {
+      const count = data.getRecordCount();
+      for (let index = 0; index < count; index++) {
+        const record: pasteboard.PasteDataRecord = data.getRecord(index);
+        const types: Array<string> =
+          record.getValidTypes([pasteboard.MIMETYPE_TEXT_HTML]);
+        if (types.length === 0) {
+          continue;
+        }
+        const value: pasteboard.ValueType =
+          await record.getData(pasteboard.MIMETYPE_TEXT_HTML);
+        if (typeof value === 'string' && value !== '') {
+          return value;
+        }
+      }
+    } catch (error) {
+      hilog.info(0x0000, LOG_TAG, 'clipboard HTML record unavailable: %{public}s',
+        (error as BusinessError).message);
+    }
+    return '';
+  }
+
+  private async applyClipboard(data: pasteboard.PasteData): Promise<void> {
+    let text = '';
+    try {
+      text = data.getPrimaryText() ?? '';
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'clipboard text extraction failed: %{public}s',
+        (error as BusinessError).message);
+    }
+    const html = await this.clipboardHtml(data);
+    let types = '?';
+    try {
+      types = data.getMimeTypes().join(',');
+    } catch (error) {
+      hilog.info(0x0000, LOG_TAG, 'clipboard types unavailable: %{public}s',
+        (error as BusinessError).message);
+    }
+    hilog.info(0x0000, LOG_TAG,
+      'clipboard refreshed: text=%{public}d html=%{public}d types=%{public}s',
+      text.length, html.length, types);
+    this.nativeModule?.setClipboardText?.(text, html);
   }
 
   private refreshClipboard(): void {
     const board = this.systemPasteboard ?? pasteboard.getSystemPasteboard();
     board.getData().then((data: pasteboard.PasteData): void => {
-      let text = '';
-      try {
-        text = data.getPrimaryText() ?? '';
-      } catch (error) {
-        hilog.error(0x0000, LOG_TAG, 'clipboard text extraction failed: %{public}s',
-          (error as BusinessError).message);
-      }
-      this.nativeModule?.setClipboardText?.(text);
+      this.applyClipboard(data).catch((error: BusinessError): void => {
+        hilog.error(0x0000, LOG_TAG, 'clipboard apply failed: %{public}d %{public}s',
+          error.code, error.message);
+      });
     }).catch((error: BusinessError): void => {
       if (error.code === 201) {
         this.requestPasteboardPermission();
@@ -872,6 +946,7 @@ struct Index {
   // changes the keyboard type, which the controller only reads at attach
   // time, so a type change detaches and attaches again.
   private showIme(password: boolean): void {
+    this.imeFocused = true;
     try {
       if (this.imeAttachPending) {
         this.pendingImePassword = password;
@@ -948,6 +1023,7 @@ struct Index {
         controller.off('insertText');
         controller.off('deleteLeft');
         controller.off('sendFunctionKey');
+        controller.off('handleExtendAction');
         controller.on('insertText', (text: string): void => {
           this.nativeModule?.imeCommit?.(text);
         });
@@ -956,6 +1032,13 @@ struct Index {
         });
         controller.on('sendFunctionKey', (functionKey: inputMethod.FunctionKey): void => {
           this.nativeModule?.imeFunction?.(functionKey.enterKeyType);
+        });
+        // A 2-in-1 keyboard turns Ctrl+A/C/X/V into extend actions while an
+        // input method client is attached, so the XComponent never sees those
+        // keys. Forward them to the native side, which replays the shortcut.
+        controller.on('handleExtendAction', (action: inputMethod.ExtendAction): void => {
+          hilog.info(0x0000, LOG_TAG, 'IME extend action %{public}d', action);
+          this.nativeModule?.imeExtendAction?.(action);
         });
         hilog.info(0x0000, LOG_TAG, 'IME attached');
         const pending = this.pendingImePassword;
@@ -1029,6 +1112,17 @@ struct Index {
           this.applyImeCursor();
         }
       }).catch((error: BusinessError): void => {
+        // 12800009/12800003: the IME service dropped the client when the app
+        // left the foreground. Attach again so the keyboard and hardware
+        // shortcuts (handleExtendAction) work when the user returns.
+        if (error.code === 12800009 || error.code === 12800003) {
+          hilog.info(0x0000, LOG_TAG, 'IME client detached; attaching again');
+          this.imeAttached = false;
+          this.lastImeCursor = '';
+          this.imeCursorRetries = 0;
+          this.showIme(this.imePassword ?? false);
+          return;
+        }
         hilog.error(0x0000, LOG_TAG, 'IME cursor update failed: %{public}d', error.code);
         // 12800016 means the client is not editable yet (often while
         // showTextInput/attach is still settling). Do not mark this rectangle
@@ -1054,6 +1148,7 @@ struct Index {
   }
 
   private hideIme(): void {
+    this.imeFocused = false;
     if (!this.imeAttached) {
       return;
     }
