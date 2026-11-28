@@ -3,9 +3,9 @@
 //! Slint asks the window adapter to enable/disable the input method whenever
 //! an editable field gains or loses focus (`InputMethodRequest`). The shell
 //! registers ArkTS hooks that attach the OHOS input-method controller and
-//! show/hide the system keyboard; committed text, deletions and the action
-//! key come back through the exported NAPI functions and are dispatched to
-//! Slint as ordinary key events.
+//! show/hide the system keyboard; committed text, deletions, the action key
+//! and hardware shortcuts come back through the exported NAPI functions and
+//! are dispatched to Slint as ordinary key events.
 
 use std::sync::OnceLock;
 
@@ -89,5 +89,80 @@ pub fn function_key_enter() {
             down,
             repeat: false,
         });
+    }
+}
+
+/// A hardware shortcut that the system IME reports as an extend action.
+/// Values match `inputMethod.ExtendAction` on the ArkTS side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExtendAction {
+    SelectAll,
+    Cut,
+    Copy,
+    Paste,
+}
+
+impl ExtendAction {
+    fn from_code(code: i32) -> Option<Self> {
+        match code {
+            0 => Some(Self::SelectAll),
+            3 => Some(Self::Cut),
+            4 => Some(Self::Copy),
+            5 => Some(Self::Paste),
+            _ => None,
+        }
+    }
+
+    /// The key whose Ctrl shortcut performs this action in Slint.
+    fn shortcut(self) -> &'static str {
+        match self {
+            Self::SelectAll => "a",
+            Self::Cut => "x",
+            Self::Copy => "c",
+            Self::Paste => "v",
+        }
+    }
+}
+
+/// Select-all, cut, copy or paste from the system keyboard.
+///
+/// With an input method client attached, a 2-in-1 keyboard turns Ctrl+A/C/X/V
+/// into these actions instead of delivering the physical key to the
+/// XComponent. Replay the equivalent Ctrl shortcut through Slint's normal key
+/// path, which updates the modifier state and lets the focused text field or
+/// the application's own shortcut handler perform the action.
+pub fn extend_action(code: i32) {
+    let Some(action) = ExtendAction::from_code(code) else {
+        return;
+    };
+    let control: slint::SharedString = slint::platform::Key::Control.into();
+    let key: slint::SharedString = action.shortcut().into();
+    for (text, down) in [
+        (control.clone(), true),
+        (key.clone(), true),
+        (key, false),
+        (control, false),
+    ] {
+        xcomponent::send(BackendEvent::Key {
+            text,
+            down,
+            repeat: false,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extend_actions_map_to_the_standard_shortcuts() {
+        let shortcut = |code| ExtendAction::from_code(code).map(ExtendAction::shortcut);
+        assert_eq!(shortcut(0), Some("a"));
+        assert_eq!(shortcut(3), Some("x"));
+        assert_eq!(shortcut(4), Some("c"));
+        assert_eq!(shortcut(5), Some("v"));
+        assert_eq!(shortcut(1), None);
+        assert_eq!(shortcut(-1), None);
     }
 }

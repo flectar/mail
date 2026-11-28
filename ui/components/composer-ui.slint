@@ -181,7 +181,7 @@ export global ComposerUi {
     in property <bool> improving: false;
     callback improve(int, string, int, int);
     callback edit-prompts();
-    callback edit-body(string, int, int, string);
+    callback edit-body(string, int, int, string, bool);
     callback update-selection(string, int, int);
     callback history(string);
     callback editor-pointer-event(float, float, string, bool, bool, bool, bool);
@@ -348,7 +348,7 @@ export component BoundComposer inherits EmailComposer {
     layout-html-requested() => { return ComposerUi.layout-html(); }
     copy-requested(cut, body, anchor, cursor) => { return ComposerUi.copy-formatted(cut, body, anchor, cursor); }
     link-requested(url, body, anchor, cursor) => { ComposerUi.link(url, body, anchor, cursor); }
-    body-edited(body, anchor, cursor, key-text) => { ComposerUi.edit-body(body, anchor, cursor, key-text); }
+    body-edited(body, anchor, cursor, key-text, plain-paste) => { ComposerUi.edit-body(body, anchor, cursor, key-text, plain-paste); }
     selection-changed(body, anchor, cursor) => { ComposerUi.update-selection(body, anchor, cursor); }
     history-requested(direction) => { ComposerUi.history(direction); }
     editor-pointer-event(x, y, kind, control, shift, alt, meta) => {

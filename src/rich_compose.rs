@@ -857,6 +857,17 @@ impl RichComposeDocument {
         self.synchronize_key_edit(new_text, anchor, cursor, "")
     }
 
+    /// Pastes plain text with the message's default text style, stripping both
+    /// the clipboard's formatting and the style at the insertion point.
+    pub fn synchronize_plain_paste(
+        &mut self,
+        new_text: &str,
+        anchor: i32,
+        cursor: i32,
+    ) -> ComposeSelection {
+        self.synchronize_key_edit_with_style(new_text, anchor, cursor, "", true)
+    }
+
     /// `key_text` must come from the immediately preceding ordinary key event.
     /// Callers pass an empty string for paste, IME, and unclassified edits.
     pub fn synchronize_key_edit(
@@ -865,6 +876,19 @@ impl RichComposeDocument {
         anchor: i32,
         cursor: i32,
         key_text: &str,
+    ) -> ComposeSelection {
+        self.synchronize_key_edit_with_style(new_text, anchor, cursor, key_text, false)
+    }
+
+    /// Whether `plain_paste` is set, inserted text takes the message's default
+    /// text style instead of the style at the insertion point.
+    fn synchronize_key_edit_with_style(
+        &mut self,
+        new_text: &str,
+        anchor: i32,
+        cursor: i32,
+        key_text: &str,
+        plain_paste: bool,
     ) -> ComposeSelection {
         let continuation = continue_list_edit(&self.text, new_text);
         let (effective_text, anchor, cursor) = match continuation {
@@ -878,7 +902,11 @@ impl RichComposeDocument {
             let inserted = ComposeStyleRun {
                 range: 0..inserted_len,
                 style: if inserted_len > 0 {
-                    self.typing_style.clone()
+                    if plain_paste {
+                        self.base.clone()
+                    } else {
+                        self.typing_style.clone()
+                    }
                 } else {
                     CharacterStyle::default()
                 },
@@ -4654,6 +4682,23 @@ mod tests {
         assert_eq!(document.text(), "ab");
         document.history("undo").unwrap();
         assert_eq!(document.text(), "");
+    }
+
+    #[test]
+    fn plain_paste_uses_the_message_default_style() {
+        let mut document = RichComposeDocument::default();
+        document.set_base_style(FontFamily::Serif, TextSize::Large);
+        document.load("bold", 0, 4);
+        document.edit_styles(0, 4, |style| style.marks |= BOLD);
+        document.update_selection(4, 4);
+        assert_ne!(document.typing_style().marks & BOLD, 0);
+
+        document.synchronize_plain_paste("boldplain", 9, 9);
+
+        let style = document.style_at(5).expect("the pasted text has a style");
+        assert_eq!(style.marks & BOLD, 0);
+        assert_eq!(style.family, FontFamily::Serif);
+        assert_eq!(style.size, TextSize::Large);
     }
 
     #[test]

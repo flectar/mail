@@ -38,6 +38,15 @@ mod ohos;
 #[cfg(target_env = "ohos")]
 pub use ohos::*;
 
+/// The HTML half of the clipboard, which the OHOS host caches for the
+/// application thread.
+#[cfg(any(test, target_env = "ohos"))]
+mod clipboard_cache;
+#[cfg(target_env = "ohos")]
+pub use clipboard_cache::set_clipboard_html;
+#[cfg(target_env = "ohos")]
+pub(crate) use clipboard_cache::clipboard_html;
+
 /// Android and OpenHarmony memory levels, whose mapping every platform tests.
 #[cfg(any(test, target_os = "android", target_env = "ohos"))]
 mod memory_levels;

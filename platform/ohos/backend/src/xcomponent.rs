@@ -464,6 +464,7 @@ fn translate_key(code: i32) -> Option<slint::SharedString> {
         ffi::KEY_ENTER => Key::Return.into(),
         ffi::KEY_DEL => Key::Backspace.into(),
         ffi::KEY_FORWARD_DEL => Key::Delete.into(),
+        ffi::KEY_INSERT => Key::Insert.into(),
         ffi::KEY_TAB => Key::Tab.into(),
         ffi::KEY_ESCAPE => Key::Escape.into(),
         ffi::KEY_DPAD_UP => Key::UpArrow.into(),
