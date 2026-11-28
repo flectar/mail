@@ -753,8 +753,8 @@ msgstr ""
 msgid "New address-book entry"
 msgstr ""
 
-#: ui/app.slint:276 ui/app.slint:1598 ui/components/composer-fields.slint:95
-#: ui/app.slint:276 ui/app.slint:1598 ui/components/composer-fields.slint:95 ui/components/email-composer.slint:62
+#: ui/app.slint:276 ui/app.slint:1607 ui/components/composer-fields.slint:95
+#: ui/app.slint:276 ui/app.slint:1607 ui/components/composer-fields.slint:95 ui/components/email-composer.slint:62
 msgid "No connected account"
 msgstr ""
 
@@ -3463,149 +3463,149 @@ msgstr ""
 msgid "Flectar Mail"
 msgstr ""
 
-#: ui/app.slint:1864 ui/app.slint:1877
+#: ui/app.slint:1873 ui/app.slint:1886
 msgid "Global Labels (local only)"
 msgstr ""
 
-#: ui/app.slint:2812
+#: ui/app.slint:2859
 msgid "Drop to start a new message"
 msgstr ""
 
-#: ui/app.slint:2820 ui/components/email-composer.slint:1349
+#: ui/app.slint:2867 ui/components/email-composer.slint:1349
 msgid "Pictures go in the text, and other files are attached."
 msgstr ""
 
-#: ui/app.slint:2886
+#: ui/app.slint:2933
 msgid "Empty Trash?"
 msgstr ""
 
-#: ui/app.slint:2886 ui/reader-window.slint:155 ui/views/files-view.slint:684
+#: ui/app.slint:2933 ui/reader-window.slint:155 ui/views/files-view.slint:684
 msgid "Delete permanently?"
 msgstr ""
 
-#: ui/app.slint:2890
+#: ui/app.slint:2937
 msgid "Permanently delete all messages in Trash across every connected account?"
 msgstr ""
 
-#: ui/app.slint:2891
+#: ui/app.slint:2938
 msgid "Permanently delete all messages in this account’s Trash?"
 msgstr ""
 
-#: ui/app.slint:2893
+#: ui/app.slint:2940
 msgid "Permanently delete the selected conversations from Trash?"
 msgstr ""
 
-#: ui/app.slint:2894 ui/reader-window.slint:156
+#: ui/app.slint:2941 ui/reader-window.slint:156
 msgid "Permanently delete this conversation from Trash?"
 msgstr ""
 
-#: ui/app.slint:2895 ui/app.slint:2921 ui/components/calendar.slint:1292
-#: ui/app.slint:2895 ui/app.slint:2921 ui/components/calendar.slint:1292 ui/reader-window.slint:157
+#: ui/app.slint:2942 ui/app.slint:2968 ui/components/calendar.slint:1292
+#: ui/app.slint:2942 ui/app.slint:2968 ui/components/calendar.slint:1292 ui/reader-window.slint:157
 msgid "This action cannot be undone."
 msgstr ""
 
-#: ui/app.slint:2896 ui/dialogs/settings-dialog.slint:2788
+#: ui/app.slint:2943 ui/dialogs/settings-dialog.slint:2788
 msgid "Empty Trash"
 msgstr ""
 
-#: ui/app.slint:2896 ui/reader-window.slint:158 ui/views/files-view.slint:766
-#: ui/app.slint:2896 ui/reader-window.slint:158 ui/views/files-view.slint:766
+#: ui/app.slint:2943 ui/reader-window.slint:158 ui/views/files-view.slint:766
+#: ui/app.slint:2943 ui/reader-window.slint:158 ui/views/files-view.slint:766
 msgid "Delete permanently"
 msgstr ""
 
-#: ui/app.slint:2918
+#: ui/app.slint:2965
 msgid "Mark all as read?"
 msgstr ""
 
-#: ui/app.slint:2920
+#: ui/app.slint:2967
 msgid "All unread messages in {} will be marked as read."
 msgstr ""
 
-#: ui/app.slint:2922
+#: ui/app.slint:2969
 msgid "Mark all as read"
 msgstr ""
 
-#: ui/app.slint:2940
+#: ui/app.slint:2987
 msgid "Run this rule on the Inbox?"
 msgstr ""
 
-#: ui/app.slint:2942
+#: ui/app.slint:2989
 msgid "It matches one message there now."
 msgid_plural "It matches {n} messages there now."
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:2944
+#: ui/app.slint:2991
 msgid "One more can only be checked once its body is downloaded."
 msgid_plural "{n} more can only be checked once their bodies are downloaded."
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:2945
+#: ui/app.slint:2992
 msgid "Undo takes it back."
 msgstr ""
 
-#: ui/app.slint:2946
+#: ui/app.slint:2993
 msgid "Run rule"
 msgstr ""
 
-#: ui/app.slint:2965
+#: ui/app.slint:3012
 msgid "Replace changes made elsewhere?"
 msgstr ""
 
-#: ui/app.slint:2966
+#: ui/app.slint:3013
 msgid "Run replies before your filters?"
 msgstr ""
 
-#: ui/app.slint:2969
+#: ui/app.slint:3016
 msgid ""
 "The automatic replies script Flectar Mail keeps on your server was changed "
 "outside Flectar Mail."
 msgstr ""
 
-#: ui/app.slint:2970
+#: ui/app.slint:3017
 msgid ""
 "Your server runs this filter script of yours. Flectar Mail would run the "
 "automatic replies first, then your script, unchanged."
 msgstr ""
 
-#: ui/app.slint:2972
+#: ui/app.slint:3019
 msgid "Saving replaces those changes with what you set here."
 msgstr ""
 
-#: ui/app.slint:2973
+#: ui/app.slint:3020
 msgid "Your filters keep running, also once replies are off."
 msgstr ""
 
-#: ui/app.slint:2974
+#: ui/app.slint:3021
 msgid "Replace changes"
 msgstr ""
 
-#: ui/app.slint:2974
+#: ui/app.slint:3021
 msgid "Run both"
 msgstr ""
 
-#: ui/app.slint:3208
+#: ui/app.slint:3255
 msgid "Mailbox startup failed"
 msgstr ""
 
-#: ui/app.slint:3214
+#: ui/app.slint:3261
 msgid "Flectar Mail could not open local storage"
 msgstr ""
 
-#: ui/app.slint:3227
+#: ui/app.slint:3274
 msgid "Diagnostic ID: {}"
 msgstr ""
 
-#: ui/app.slint:3230
+#: ui/app.slint:3277
 msgid "Diagnostic ID {}"
 msgstr ""
 
-#: ui/app.slint:3235
+#: ui/app.slint:3282
 msgid "Retry"
 msgstr ""
 
-#: ui/app.slint:3243 ui/components/copyable-diagnostic.slint:43
+#: ui/app.slint:3290 ui/components/copyable-diagnostic.slint:43
 msgid "Copy diagnostics"
 msgstr ""
 
