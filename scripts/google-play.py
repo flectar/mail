@@ -144,7 +144,17 @@ def release(play, edit, bundle, track, name, draft, metadata):
         entry["releaseNotes"] = notes
     else:
         print(f"No changelogs/{version_code}.txt in any language, so the release has no notes")
-    play.call("PUT", f"/edits/{edit}/tracks/{track}", body={"track": track, "releases": [entry]})
+    try:
+        play.call("PUT", f"/edits/{edit}/tracks/{track}", body={"track": track, "releases": [entry]})
+    except PlayError as error:
+        # Play takes only draft releases for an app it still counts as a
+        # draft, one that has never been published.
+        if draft or "draft app" not in str(error).lower():
+            raise
+        print("Google Play still counts the app as a draft, so the release stays a draft to roll out in Play Console")
+        draft = True
+        entry["status"] = "draft"
+        play.call("PUT", f"/edits/{edit}/tracks/{track}", body={"track": track, "releases": [entry]})
     label = next((choice for choice, name in TRACKS.items() if name == track), track)
     print(f"Releasing version code {version_code} on the {label} testing track"
           + (" as a draft" if draft else ""))
