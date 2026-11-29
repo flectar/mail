@@ -159,11 +159,13 @@ can be replaced. Request an upload key reset on the **App signing** page in
 Play Console, then pin the new certificate and replace both secrets.
 
 To publish on Google Play, run the **Google Play bundle** workflow from `main`
-or a release tag with the release version and a testing track, and approve
-it. After its checks it releases the bundle on that track through the Google
-Play Developer API, with the notes in
-`fastlane/metadata/android/<language>/changelogs/<version code>.txt`. The
-track `none` only builds it, and the `.aab` stays in the
+or a release tag with the release version and a testing track, and approve it.
+After its checks it releases the bundle on that track through the Google Play
+Developer API, with the notes in
+`fastlane/metadata/android/<language>/changelogs/<version code>.txt`. If Play
+still counts the app as a draft, because it has never been published, it takes
+only draft releases, and the release then waits in Play Console to be rolled
+out. The track `none` only builds it, and the `.aab` stays in the
 `flectar-mail-google-play-<version>` artifact either way. Production stays a
 step in Play Console, where a release that passed testing is promoted. Play
 and GitHub share the version sequence above, and Play accepts each version
@@ -193,7 +195,13 @@ Google Cloud project `flectar-mail`.
 In Play Console, under **Manage account › Users and permissions**, the
 service account has no account permissions. For Flectar Mail it may view app
 information, manage the store presence, release to testing tracks and manage
-testing tracks, but not release to production.
+testing tracks, but not release to production. Until the app's first
+production release it also needs **Edit and delete draft apps**, because
+Play counts listing changes to an unpublished app as edits to a draft app.
+Without it, the edit takes the changes, but validating or committing it
+fails with HTTP 403. The API has no way to delete an app, so the account
+can't. After the first production release the permission no longer applies
+and can be removed.
 
 To set it up again, run this in Cloud Shell, invite the service account in
 Play Console with those permissions, and set the two variables from what it

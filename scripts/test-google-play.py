@@ -86,7 +86,11 @@ class FakePlay(http.server.BaseHTTPRequestHandler):
             state["uploads"].append(("bundle", body))
             return self.respond(200, {"versionCode": 1001001, "sha256": hashlib.sha256(body).hexdigest()})
         if len(rest) == 2 and rest[0] == "tracks" and self.command == "PUT":
-            state["tracks"][rest[1]] = json.loads(body)
+            track = json.loads(body)
+            if state.get("draft_app") and any(item["status"] != "draft" for item in track["releases"]):
+                return self.respond(400, {"error": {
+                    "message": "Only releases with status draft may be created on draft app."}})
+            state["tracks"][rest[1]] = track
             return self.respond(200, state["tracks"][rest[1]])
         return self.respond(404, {"error": {"message": f"unexpected {self.command} {url.path}"}})
 
@@ -208,6 +212,14 @@ class GooglePlayTests(unittest.TestCase):
         self.assertIn("no notes", output)
         self.assertEqual(self.server.state["tracks"]["internal"]["releases"],
                          [{"versionCodes": ["1001001"], "status": "draft"}])
+
+    def test_release_on_a_draft_app_stays_a_draft(self):
+        self.server.state["draft_app"] = True
+        status, output = self.run_script("release", str(self.bundle), "--track", "open")
+        self.assertEqual(status, 0, output)
+        self.assertIn("roll out in Play Console", output)
+        self.assertEqual(self.server.state["tracks"]["beta"]["releases"][0]["status"], "draft")
+        self.assertEqual(self.calls()[-1], ("POST", "/edit-1:commit", {"changesInReviewBehavior": "ERROR_IF_IN_REVIEW"}))
 
     def test_api_errors_discard_the_edit_and_fail(self):
         self.server.state["failures"][("GET", APP + "/edits/edit-1/listings")] = 403
