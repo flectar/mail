@@ -5,15 +5,16 @@ import { Avatar } from "../components/avatar.slint";
 import { Button } from "../components/button.slint";
 import { DetailEmptyState } from "../components/detail-empty-state.slint";
 import { FloatingActionButton, LineEdit, TextEdit, ToolbarIconButton } from "../components/controls.slint";
-import { SidebarItem, SidebarSectionHeader } from "../components/sidebar-controls.slint";
+import { SidebarGroupLabel, SidebarItem, SidebarSectionHeader } from "../components/sidebar-controls.slint";
 import { SidebarStyle } from "../components/sidebar-row.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MailIconPalette, SettingsIconPalette } from "../design-system.slint";
 import { ContactImport } from "../contact-import.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
-import { CollapsibleWorkspaceSidebar, WorkspaceMiniHeading, WorkspacePaneResizeHandle, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
+import { CollapsibleWorkspaceSidebar, WorkspacePaneResizeHandle, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
 import { WorkspaceListLoadingRow, WorkspaceListTransition } from "../components/workspace-list.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
+import { PopupMenu } from "../components/popup-menu.slint";
 
 component FieldLabel inherits Text {
     in property <string> label;
@@ -28,6 +29,7 @@ component FieldLabel inherits Text {
 // Contacts deliberately follows the mail workspace's three-column rhythm:
 // scope navigation, searchable rows, and a focused detail/editor surface.
 export component ContactsView inherits Rectangle {
+    callback add-account;
     in property <bool> active: true;
     in property <bool> compact: false;
     in property <length> available-width: 0px;
@@ -76,6 +78,8 @@ export component ContactsView inherits Rectangle {
     in property <bool> has-photo;
     callback resolve-conflict(bool);
     in property <string> edit-initials: "?";
+    // The open contact's avatar color, as in the list; -1 for a new contact.
+    in property <int> contact-avatar-tone: -1;
     in property <string> interaction-label: "";
     private property <bool> delete-confirming: false;
     in-out property <bool> detail-page-visible: false;
@@ -191,47 +195,47 @@ export component ContactsView inherits Rectangle {
                     // Account and hint rows grow with the platform font.
                     account-name-line := Text { visible: false; text: "Ag"; font-size: SidebarStyle.label-size; font-weight: SidebarStyle.selected-weight; }
                     account-detail-line := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; }
-                    hint-measure := Text {
-                        visible: false;
-                        width: max(0px, contact-nav-scroll.visible-width - LayoutMetrics.sidebar-scrollbar-gutter);
-                        text: @tr("Suggested people stay local and separate until you save them as contacts.");
-                        font-size: TypeScale.caption;
-                        wrap: word-wrap;
-                    }
 
                     contact-nav-scroll := ListView {
                         // Keep a direct ListView repeater; Slint does not
                         // virtualize through a wrapper or inherited ListView.
+                        // It reaches into the sidebar's margin, where the scroll bar goes.
+                        x: 0px;
+                        width: parent.width + LayoutMetrics.sidebar-inset;
                         content-width: self.visible-width;
                         horizontal-scrollbar-policy: always-off;
 
                         content-y <=> root.sidebar-scroll-y;
                         for entry in root.sidebar-rows: Rectangle {
                             width: max(0px, contact-nav-scroll.visible-width - LayoutMetrics.sidebar-scrollbar-gutter);
-                            height: entry.kind == ContactSidebarRowKind.unified-heading ? 34px
-                                : entry.kind == ContactSidebarRowKind.accounts-heading ? 26px
-                                : entry.kind == ContactSidebarRowKind.account ? (entry.account.email == "" ? 35px
-                                    : 10px + max(20px, account-name-line.preferred-height) + max(15px, account-detail-line.preferred-height))
-                                : entry.kind == ContactSidebarRowKind.unified-section ? 40px
-                                : entry.kind == ContactSidebarRowKind.hint ? max(54px, hint-measure.preferred-height) + 8px : 39px;
+                            // The same rows, labels and gaps as Mail's sidebar.
+                            height: entry.kind == ContactSidebarRowKind.unified-heading ? SidebarStyle.group-label-height
+                                : entry.kind == ContactSidebarRowKind.accounts-heading ? SidebarStyle.group-gap + SidebarStyle.group-label-height
+                                : entry.kind == ContactSidebarRowKind.account && entry.account.email != ""
+                                    ? 7px + max(20px, account-name-line.preferred-height) + max(15px, account-detail-line.preferred-height) + SidebarStyle.row-gap
+                                : SidebarStyle.row-height + SidebarStyle.row-gap;
 
-                            if entry.kind == ContactSidebarRowKind.unified-heading || entry.kind == ContactSidebarRowKind.accounts-heading: WorkspaceMiniHeading {
-                                x: 0px;
-                                y: entry.kind == ContactSidebarRowKind.unified-heading ? 8px : 0px;
-                                width: parent.width;
-                                label: entry.kind == ContactSidebarRowKind.unified-heading ? @tr("UNIFIED") : @tr("ACCOUNTS");
-                                label-color: root.muted-text;
-                            }
-                            if entry.kind == ContactSidebarRowKind.unified-section || entry.kind == ContactSidebarRowKind.account: SidebarSectionHeader {
+                            if entry.kind == ContactSidebarRowKind.unified-heading || entry.kind == ContactSidebarRowKind.accounts-heading: SidebarGroupLabel {
                                 x: 0px;
                                 y: 0px;
                                 width: parent.width;
-                                label: entry.kind == ContactSidebarRowKind.account ? entry.account.name : @tr("Unified contacts");
+                                first: entry.kind == ContactSidebarRowKind.unified-heading;
+                                label: entry.kind == ContactSidebarRowKind.unified-heading ? @tr("ALL ACCOUNTS") : @tr("ACCOUNTS");
+                                has-action: entry.kind == ContactSidebarRowKind.accounts-heading;
+                                action-tooltip: @tr("Add account");
+                                action => { root.add-account(); }
+                            }
+                            if entry.kind == ContactSidebarRowKind.account: SidebarSectionHeader {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width;
+                                label: entry.account.name;
                                 detail: entry.account.email;
                                 avatar: entry.account.initials;
                                 avatar-image: entry.account.avatar;
                                 has-avatar-image: entry.account.has-avatar;
-                                has-avatar: entry.kind == ContactSidebarRowKind.account;
+                                has-avatar: true;
+                                avatar-tone: entry.account.avatar-tone;
                                 icon: @image-url("../icons/lucide/filled/people.svg");
                                 sidebar-background: root.sidebar-bg;
                                 body-color: root.body-text;
@@ -265,17 +269,12 @@ export component ContactsView inherits Rectangle {
                                 accent-color: root.accent;
                                 body-color: root.body-text;
                                 muted-color: root.muted-text;
+                                icon-color: SidebarStyle.icon-color(
+                                    entry.kind == ContactSidebarRowKind.favorites ? MailIconPalette.starred
+                                        : entry.kind == ContactSidebarRowKind.suggestions ? MailIconPalette.other
+                                        : SettingsIconPalette.accounts,
+                                    self.selected);
                                 clicked(scope) => { root.open-filter(scope); }
-                            }
-                            if entry.kind == ContactSidebarRowKind.hint: Text {
-                                x: 0px;
-                                y: 0px;
-                                width: parent.width;
-                                height: max(54px, self.preferred-height);
-                                text: @tr("Suggested people stay local and separate until you save them as contacts.");
-                                color: root.muted-text;
-                                font-size: TypeScale.caption;
-                                wrap: word-wrap;
                             }
                         }
                     }
@@ -325,11 +324,10 @@ export component ContactsView inherits Rectangle {
                         text <=> root.query;
                         placeholder-text: @tr("Search contacts");
                         filters: [
-                            { title: @tr("All contacts"), value: "all" },
-                            { title: @tr("Favorites"), value: "favorites" },
-                            { title: @tr("Suggested"), value: "suggestions" },
+                            { id: "all", title: @tr("All contacts"), checkable: true, checked: root.filter == "all" },
+                            { id: "favorites", title: @tr("Favorites"), checkable: true, checked: root.filter == "favorites" },
+                            { id: "suggestions", title: @tr("Suggested"), checkable: true, checked: root.filter == "suggestions" },
                         ];
-                        selected-filter: root.filter;
                         filter-active: root.filter != "all";
                         filter-tooltip: @tr("Filter contacts");
                         filter-accessible-id: "contacts-filter-button";
@@ -340,7 +338,7 @@ export component ContactsView inherits Rectangle {
                         filter-selected(value) => { root.open-filter(value); }
                         refresh => { root.refresh(); }
 
-                        contacts-more-menu := ContextMenuArea {
+                        Rectangle {
                             width: LayoutMetrics.desktop-icon-button-size;
                             height: LayoutMetrics.control-height;
 
@@ -350,20 +348,38 @@ export component ContactsView inherits Rectangle {
                                 hover-background: AppTheme.muted-control-bg;
                                 tooltip-text: @tr("More contact actions");
                                 accessible-id: "contacts-more-button";
-                                clicked => { contacts-more-menu.show({ x: 0px, y: parent.height }); }
+                                clicked => { contacts-more-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
                             }
 
-                            Menu {
-                                MenuItem {
-                                    title: @tr("Import contacts…");
-                                    activated => { ContactImport.choose-file(); }
-                                }
-                                MenuItem {
-                                    title: @tr("Export contacts…");
-                                    activated => { ContactImport.export(); }
+                            contacts-more-menu := PopupMenu {
+                                label: @tr("More contact actions");
+                                entries: [
+                                    { id: "import", title: @tr("Import contacts…") },
+                                    { id: "export", title: @tr("Export contacts…") },
+                                ];
+                                activated(id, index) => {
+                                    if id == "import" {
+                                        ContactImport.choose-file();
+                                    } else {
+                                        ContactImport.export();
+                                    }
                                 }
                             }
                         }
+                    }
+                }
+
+                // What the Suggested list holds, over it.
+                if root.filter == "suggestions" : HorizontalLayout {
+                    padding-left: LayoutMetrics.list-row-inset + 14px;
+                    padding-right: LayoutMetrics.list-row-inset + 14px;
+                    padding-top: 2px;
+                    padding-bottom: 8px;
+                    Text {
+                        text: @tr("Suggested people stay local and separate until you save them as contacts.");
+                        color: root.secondary-text;
+                        font-size: TypeScale.caption;
+                        wrap: word-wrap;
                     }
                 }
 
@@ -401,10 +417,10 @@ export component ContactsView inherits Rectangle {
                                     fallback: contact.initials;
                                     source: contact.avatar;
                                     has-source: contact.has-avatar;
-                                    color-tone: contact.selected ? -1 : contact.avatar-tone;
-                                    dark-mode: root.dark-mode;
-                                    background-color: contact.selected ? root.accent-soft : root.avatar-bg;
-                                    foreground-color: contact.selected ? root.accent : root.secondary-text;
+                                    // A person keeps their color while their row is selected.
+                                    color-tone: contact.avatar-tone;
+                                    background-color: root.avatar-bg;
+                                    foreground-color: root.secondary-text;
                                 }
 
                                 contact-lines := Rectangle {
@@ -673,6 +689,8 @@ export component ContactsView inherits Rectangle {
                                 fallback: root.edit-initials;
                                 source: root.photo;
                                 has-source: root.has-photo;
+                                // The same color as in the list; a new contact has none yet.
+                                color-tone: root.contact-avatar-tone;
                                 background-color: root.accent-soft;
                                 foreground-color: root.accent;
                             }

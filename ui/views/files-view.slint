@@ -1,17 +1,20 @@
 import { DocumentPreview, TextPreview } from "../components/document-preview.slint";
 import { InfiniteScrollController } from "../components/infinite-scroll-controller.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
-import { HorizontalBox, VerticalBox, ListView, ScrollView, ComboBox, CheckBox } from "std-widgets.slint";
-import { AppTheme, LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { HorizontalBox, VerticalBox, ListView, ScrollView } from "std-widgets.slint";
+import { Select } from "../components/select.slint";
+import { AppTheme, LayoutMetrics, MailIconPalette, MotionSettings, ServiceIconPalette, SettingsIconPalette } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "../components/button.slint";
 import { DetailEmptyState } from "../components/detail-empty-state.slint";
 import { AccountRow } from "../models.slint";
 import { DialogArea } from "../components/window-backdrop.slint";
-import { DrawerSettingsItem, SidebarItem, SidebarSectionHeader } from "../components/sidebar-controls.slint";
-import { CollapsibleWorkspaceSidebar, WorkspaceMiniHeading, WorkspacePaneResizeHandle, WorkspaceTitleRow, WorkspaceSearchToolbar, WorkspaceSearchFilter } from "../components/workspace-layout.slint";
+import { DrawerSettingsItem, SidebarGroupLabel, SidebarItem, SidebarSectionHeader } from "../components/sidebar-controls.slint";
+import { SidebarStyle } from "../components/sidebar-row.slint";
+import { CollapsibleWorkspaceSidebar, WorkspaceMiniHeading, WorkspacePaneResizeHandle, WorkspaceTitleRow, WorkspaceSearchToolbar } from "../components/workspace-layout.slint";
+import { PopupMenu, PopupMenuEntry } from "../components/popup-menu.slint";
 import { WorkspaceListLoadingRow, WorkspaceListTransition } from "../components/workspace-list.slint";
-import { FloatingActionButton, LineEdit, ToolbarIconButton } from "../components/controls.slint";
+import { CheckBox, FloatingActionButton, LineEdit, ToolbarIconButton } from "../components/controls.slint";
 import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
 
 export struct FileRow {
@@ -60,7 +63,13 @@ export global FilesUi {
     in-out property <string> path: @tr("Email attachments");
     in-out property <string> query;
     in-out property <string> status;
+    // A note about the storage, such as working offline.
     in-out property <string> quota;
+    // How full the storage is, from 0 to 1, or -1 when the server doesn't
+    // say; and its bytes in use and its size, written for the language.
+    in-out property <float> quota-fraction: -1;
+    in-out property <string> quota-used;
+    in-out property <string> quota-total;
     in-out property <int> selected: -1;
     in-out property <string> preview-text;
     in-out property <bool> pdf-supported: true;
@@ -75,21 +84,26 @@ export global FilesUi {
     callback command(string, string, string);
 }
 
-// Keep feature navigation on the same shared row surface as Mail and Contacts.
+// Files' rows are the shared sidebar row. `own-color` is the icon's color
+// unless the sidebars are monochrome.
 component FilesSidebarItem inherits SidebarItem {
+    in property <color> own-color: AppTheme.secondary;
     sidebar-background: AppTheme.sidebar-bg;
     selection-background: AppTheme.accent-soft;
     accent-color: AppTheme.accent;
     body-color: AppTheme.body;
     muted-color: AppTheme.muted;
-    icon-color: root.selected ? AppTheme.accent : AppTheme.secondary;
-    row-height: 32px;
+    icon-color: SidebarStyle.icon-color(root.own-color, root.selected);
 }
 
 component FilesNavigation inherits Rectangle {
     in property <[AccountRow]> account-model;
+    // In a phone's drawer, rows a finger can hit.
+    in property <bool> touch: false;
+    private property <length> touch-row: root.touch ? LayoutMetrics.touch-target : SidebarStyle.row-height;
     callback navigate(string, string, string);
     callback setup;
+    callback add-account;
             VerticalBox {
                 padding-top: LayoutMetrics.sidebar-action-top;
                 padding-left: LayoutMetrics.sidebar-inset;
@@ -103,58 +117,127 @@ component FilesNavigation inherits Rectangle {
                     icon: @image-url("../icons/lucide/outline/plus.svg");
                     enabled: !FilesUi.busy; clicked => { root.setup(); }
                 }
-                ScrollView {
-                    vertical-stretch: 1; content-width: self.visible-width;
-                    horizontal-scrollbar-policy: always-off;
-                    VerticalBox {
-                        padding: 0px; spacing: 6px;
-                        WorkspaceMiniHeading { label: @tr("UNIFIED"); }
-                        FilesSidebarItem {
-                            label: @tr("Email attachments"); left-padding: 12px;
-                            icon: @image-url("../icons/lucide/filled/paperclip.svg");
-                            selected: FilesUi.attachments && FilesUi.account == 0;
-                            clicked(scope) => { root.navigate("account", "0", "attachments"); }
-                        }
-                        WorkspaceMiniHeading { label: @tr("ACCOUNTS"); }
-                        for account in root.account-model : VerticalBox {
-                            padding: 0px; spacing: 3px;
-                            private property <bool> expanded: true;
-                            SidebarSectionHeader {
-                                label: account.name; detail: account.email;
-                                avatar: account.initials; avatar-image: account.avatar-small;
-                                has-avatar: true; has-avatar-image: account.has-avatar;
-                                open: parent.expanded;
-                                sidebar-background: AppTheme.sidebar-bg;
-                                body-color: AppTheme.body; muted-color: AppTheme.muted;
-                                icon-color: AppTheme.secondary; hover-background: AppTheme.muted-control-bg;
-                                toggled(open) => { parent.expanded = open; }
-                            }
-                            if self.expanded : FilesSidebarItem {
+                Rectangle {
+                    vertical-stretch: 1;
+                    // It reaches into the sidebar's margin, where the scroll bar goes.
+                    ScrollView {
+                        x: 0px; width: parent.width + LayoutMetrics.sidebar-inset; height: parent.height;
+                        content-width: self.visible-width;
+                        horizontal-scrollbar-policy: always-off;
+                        VerticalBox {
+                            padding: 0px; padding-right: LayoutMetrics.sidebar-scrollbar-gutter;
+                            spacing: SidebarStyle.row-gap;
+                            SidebarGroupLabel { first: true; label: @tr("ALL ACCOUNTS"); }
+                            FilesSidebarItem {
+                                row-height: root.touch-row;
                                 label: @tr("Email attachments");
                                 icon: @image-url("../icons/lucide/filled/paperclip.svg");
-                                selected: FilesUi.attachments && FilesUi.selected-account-id == account.id;
-                                clicked(scope) => { root.navigate("account-id", "" + account.id, "attachments"); }
+                                own-color: MailIconPalette.inbox;
+                                selected: FilesUi.attachments && FilesUi.account == 0;
+                                clicked(scope) => { root.navigate("account", "0", "attachments"); }
                             }
-                            if self.expanded : FilesSidebarItem {
-                                label: @tr("Server storage");
-                                icon: @image-url("../icons/lucide/filled/files.svg");
-                                selected: !FilesUi.attachments && FilesUi.selected-account-id == account.id;
-                                clicked(scope) => { root.navigate("account-id", "" + account.id, "storage"); }
+                            SidebarGroupLabel { label: @tr("ACCOUNTS"); has-action: true; action-tooltip: @tr("Add account"); action => { root.add-account(); } }
+                            for account in root.account-model : VerticalBox {
+                                padding: 0px; spacing: SidebarStyle.row-gap;
+                                private property <bool> expanded: true;
+                                // The account whose storage shows lists its spaces
+                                // under Server storage, and only the space is selected.
+                                private property <bool> storage-shown: !FilesUi.attachments && FilesUi.selected-account-id == account.id;
+                                SidebarSectionHeader {
+                                    row-height: root.touch-row;
+                                    label: account.name; detail: account.email;
+                                    avatar: account.initials; avatar-image: account.avatar-small;
+                                    has-avatar: true; has-avatar-image: account.has-avatar;
+                                    avatar-tone: account.avatar-tone;
+                                    open: parent.expanded;
+                                    sidebar-background: AppTheme.sidebar-bg;
+                                    body-color: AppTheme.body; muted-color: AppTheme.muted;
+                                    icon-color: AppTheme.secondary; hover-background: AppTheme.muted-control-bg;
+                                    toggled(open) => { parent.expanded = open; }
+                                }
+                                if self.expanded : FilesSidebarItem {
+                                    row-height: root.touch-row;
+                                    label: @tr("Email attachments");
+                                    icon: @image-url("../icons/lucide/filled/paperclip.svg");
+                                    own-color: MailIconPalette.inbox;
+                                    selected: FilesUi.attachments && FilesUi.selected-account-id == account.id;
+                                    clicked(scope) => { root.navigate("account-id", "" + account.id, "attachments"); }
+                                }
+                                if self.expanded : FilesSidebarItem {
+                                    row-height: root.touch-row;
+                                    label: @tr("Server storage");
+                                    icon: @image-url("../icons/lucide/filled/files.svg");
+                                    own-color: SettingsIconPalette.storage;
+                                    selected: parent.storage-shown && FilesUi.storage-accounts.length == 0;
+                                    clicked(scope) => { root.navigate("account-id", "" + account.id, "storage"); }
+                                }
+                                for space[index] in self.expanded && self.storage-shown ? FilesUi.storage-accounts : [] : FilesSidebarItem {
+                                    row-height: root.touch-row;
+                                    label: space;
+                                    left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
+                                    icon: @image-url("../icons/lucide/filled/file-directory.svg");
+                                    own-color: MailIconPalette.folders;
+                                    selected: index == FilesUi.storage-account;
+                                    clicked(scope) => { root.navigate("space", "" + index, ""); }
+                                }
                             }
+                            Rectangle { vertical-stretch: 1; }
                         }
-                        if !FilesUi.attachments && FilesUi.storage-accounts.length > 0 : WorkspaceMiniHeading { label: @tr("STORAGE SPACE"); }
-                        for space[index] in FilesUi.storage-accounts : FilesSidebarItem {
-                            visible: !FilesUi.attachments;
-                            label: space; icon: @image-url("../icons/lucide/filled/file-directory.svg");
-                            selected: index == FilesUi.storage-account;
-                            clicked(scope) => { root.navigate("space", "" + index, ""); }
-                        }
-                        Rectangle { vertical-stretch: 1; }
                     }
                 }
-                if !FilesUi.attachments : Text { text: FilesUi.quota; color: AppTheme.secondary; wrap: word-wrap; font-size: TypeScale.caption; }
-                if !FilesUi.attachments && FilesUi.connected && !FilesUi.webdav : Button { text: @tr("Sharing activity"); enabled: !FilesUi.busy; clicked => { root.navigate("notifications", "", ""); } }
-                if !FilesUi.attachments : Button { text: @tr("Transfers"); enabled: !FilesUi.busy; clicked => { root.navigate("transfers", "", ""); } }
+                // The storage's activity, then how full it is, at the foot.
+                if !FilesUi.attachments : VerticalBox {
+                    // Its wrapping note would otherwise let it take half the sidebar.
+                    vertical-stretch: 0;
+                    padding: 0px;
+                    spacing: SidebarStyle.row-gap;
+                    Rectangle { height: 1px; background: AppTheme.border; }
+                    Rectangle { height: 6px; }
+                    if FilesUi.connected && !FilesUi.webdav : FilesSidebarItem {
+                        row-height: root.touch-row;
+                        label: @tr("Sharing activity");
+                        icon: @image-url("../icons/lucide/filled/bell.svg");
+                        own-color: SettingsIconPalette.notifications;
+                        interactive: !FilesUi.busy;
+                        clicked(scope) => { root.navigate("notifications", "", ""); }
+                    }
+                    FilesSidebarItem {
+                        row-height: root.touch-row;
+                        label: @tr("Transfers");
+                        icon: @image-url("../icons/lucide/filled/cloud-sync.svg");
+                        own-color: ServiceIconPalette.sync;
+                        interactive: !FilesUi.busy;
+                        clicked(scope) => { root.navigate("transfers", "", ""); }
+                    }
+                    if FilesUi.quota-fraction >= 0 : VerticalBox {
+                        padding: 0px; padding-top: 10px; padding-bottom: 4px; spacing: 6px;
+                        Rectangle {
+                            height: 6px;
+                            border-radius: self.height / 2;
+                            background: AppTheme.muted-control-bg;
+                            accessible-role: progress-indicator;
+                            accessible-label: @tr("Storage used");
+                            accessible-value: @tr("{} of {} used", FilesUi.quota-used, FilesUi.quota-total);
+                            Rectangle {
+                                x: 0px;
+                                width: parent.width * clamp(FilesUi.quota-fraction, 0, 1);
+                                height: parent.height;
+                                border-radius: self.height / 2;
+                                // Nearly full, it warns.
+                                background: FilesUi.quota-fraction >= 0.9 ? AppTheme.destructive : AppTheme.accent;
+                            }
+                        }
+                        Text {
+                            text: @tr("{} of {} used", FilesUi.quota-used, FilesUi.quota-total);
+                            color: AppTheme.secondary;
+                            font-size: TypeScale.caption;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if FilesUi.quota-fraction < 0 && FilesUi.quota != "" : Text {
+                        text: FilesUi.quota; color: AppTheme.secondary; wrap: word-wrap; font-size: TypeScale.caption;
+                    }
+                }
 
             }
 }
@@ -167,6 +250,7 @@ export component FilesView inherits Rectangle {
     in-out property <length> list-pane-width: LayoutMetrics.list-pane-width;
     callback list-pane-width-committed(length);
     callback show-settings;
+    callback add-account;
     in property <[AccountRow]> account-model;
     in-out property <bool> sidebar-collapsed: false;
     in-out property <bool> navigation-open <=> FilesUi.navigation-open;
@@ -290,6 +374,7 @@ export component FilesView inherits Rectangle {
             if !root.compact && !root.sidebar-collapsed : FilesNavigation {
                 width: parent.width; height: parent.height;
                 account-model: root.account-model;
+                add-account => { root.add-account(); }
                 navigate(action, value, scope) => { root.navigate(action, value, scope); }
                 setup => { root.setup = !root.setup; FilesUi.preview-open = false; FilesUi.command("release-preview", "", ""); }
             }
@@ -321,12 +406,12 @@ export component FilesView inherits Rectangle {
                         refresh-tooltip: @tr("Refresh"); refresh-accessible-id: "files-refresh-button";
                         filter-tooltip: @tr("Filter and sort files"); filter-accessible-id: "files-filter-button";
                         filter-active: FilesUi.attachments ? FilesUi.server-attachments : FilesUi.file-kind != 0 || FilesUi.file-sort != 0 || FilesUi.descending || FilesUi.min-size != "" || FilesUi.max-size != "";
-                        private property <[WorkspaceSearchFilter]> attachment-filters: [
-                            {title: @tr("Synchronized mail"), value: "local"},
-                            {title: @tr("All mail on server (JMAP)"), value: "server"},
-                            {title: @tr("Index cached text"), value: "index"}
+                        private property <[PopupMenuEntry]> attachment-filters: [
+                            { id: "local", title: @tr("Synchronized mail") },
+                            { id: "server", title: @tr("All mail on server (JMAP)") },
+                            { id: "index", title: @tr("Index cached text") },
                         ];
-                        private property <[WorkspaceSearchFilter]> storage-filters: [{title: @tr("Filter and sort files"), value: "filter"}];
+                        private property <[PopupMenuEntry]> storage-filters: [{ id: "filter", title: @tr("Filter and sort files") }];
                         filters: FilesUi.attachments ? self.attachment-filters : self.storage-filters;
                         leading-clicked => { if root.compact { root.navigation-open = true; } else { root.sidebar-collapsed = !root.sidebar-collapsed; } }
                         edited(value) => { root.search-pending = true; search-delay.restart(); }
@@ -447,7 +532,7 @@ export component FilesView inherits Rectangle {
                 }
                 // On phones, Upload and New folder leave the toolbar for one
                 // floating "+", like the mail and contacts create actions.
-                if root.compact && !FilesUi.attachments : new-menu := ContextMenuArea {
+                if root.compact && !FilesUi.attachments : Rectangle {
                     x: parent.width - self.width - 16px;
                     y: parent.height - self.height - 16px;
                     width: new-button.width;
@@ -459,17 +544,23 @@ export component FilesView inherits Rectangle {
                         tooltip-text: @tr("Upload or create a folder");
                         accessible-id: "files-new-button";
                         interactive: FilesUi.can-create && !FilesUi.busy;
-                        clicked => { new-menu.show({ x: 0px, y: 0px }); }
+                        clicked => { new-menu.open-above(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
                     }
 
-                    Menu {
-                        MenuItem {
-                            title: @tr("Upload");
-                            activated => { root.navigate("upload", "", ""); }
-                        }
-                        MenuItem {
-                            title: @tr("New folder");
-                            activated => { root.new-folder(); }
+                    new-menu := PopupMenu {
+                        align-end: true;
+                        compact: true;
+                        label: @tr("Upload or create a folder");
+                        entries: [
+                            { id: "upload", title: @tr("Upload") },
+                            { id: "new-folder", title: @tr("New folder") },
+                        ];
+                        activated(id, index) => {
+                            if id == "upload" {
+                                root.navigate("upload", "", "");
+                            } else {
+                                root.new-folder();
+                            }
                         }
                     }
                 }
@@ -564,7 +655,7 @@ export component FilesView inherits Rectangle {
             VerticalBox {
                 padding: 0px; spacing: 0px;
                 WorkspaceTitleRow { title: @tr("File sources"); horizontal-inset: 12px; Button { text: @tr("Close"); clicked => { root.navigation-open = false; } } }
-                FilesNavigation { vertical-stretch: 1; account-model: root.account-model;
+                FilesNavigation { vertical-stretch: 1; account-model: root.account-model; touch: true; add-account => { root.navigation-open = false; root.add-account(); }
                     navigate(action, value, scope) => { root.navigate(action, value, scope); }
                     setup => { root.navigation-open = false; root.setup = !root.setup; FilesUi.preview-open = false; FilesUi.command("release-preview", "", ""); }
                 }
@@ -593,8 +684,8 @@ export component FilesView inherits Rectangle {
                 Text { text: FilesUi.dialog == "delete" ? @tr("Delete permanently?") : FilesUi.dialog == "share" ? @tr("Share file or folder") : FilesUi.dialog == "folder" ? @tr("New folder") : FilesUi.dialog == "rename" ? @tr("Rename") : FilesUi.dialog == "move" ? @tr("Move to folder") : FilesUi.dialog == "copy" ? @tr("Copy to folder") : FilesUi.dialog == "metadata" ? @tr("File properties") : FilesUi.dialog == "lock" ? @tr("Lock file or folder") : FilesUi.dialog == "filter" ? @tr("Filter and sort files") : @tr("Manage file"); color: AppTheme.heading; font-size: TypeScale.title; font-weight: 700; }
                 if FilesUi.dialog == "filter" : VerticalBox {
                     padding:0px;spacing:8px;
-                    ComboBox {height:36px;vertical-stretch:0;model:[@tr("Files and folders"),@tr("Files"),@tr("Folders")];current-index <=> FilesUi.file-kind;}
-                    ComboBox {height:36px;vertical-stretch:0;model:[@tr("Name"),@tr("Size"),@tr("Kind")];current-index <=> FilesUi.file-sort;}
+                    Select {height:36px;vertical-stretch:0;model:[@tr("Files and folders"),@tr("Files"),@tr("Folders")];current-index <=> FilesUi.file-kind;}
+                    Select {height:36px;vertical-stretch:0;model:[@tr("Name"),@tr("Size"),@tr("Kind")];current-index <=> FilesUi.file-sort;}
                     CheckBox {text:@tr("Descending order");checked <=> FilesUi.descending;}
                     if FilesUi.file-kind!=2 : LineEdit {input-label:@tr("Minimum bytes");placeholder-text:@tr("Minimum bytes (optional)");text <=> FilesUi.min-size;}
                     if FilesUi.file-kind!=2 : LineEdit {input-label:@tr("Maximum bytes");placeholder-text:@tr("Maximum bytes (optional)");text <=> FilesUi.max-size;}
@@ -618,7 +709,7 @@ export component FilesView inherits Rectangle {
                 if FilesUi.dialog == "folder" || FilesUi.dialog == "rename" || FilesUi.dialog == "move" || FilesUi.dialog == "copy" : LineEdit { text <=> root.value; input-label: @tr("Name"); placeholder-text: @tr("Name"); }
                 if FilesUi.dialog == "move" || FilesUi.dialog == "copy" : VerticalBox {
                     padding: 0px; spacing: 8px;
-                    if FilesUi.dialog == "copy" && !FilesUi.webdav : ComboBox { height: 36px; vertical-stretch: 0; model: FilesUi.storage-accounts; current-index <=> root.copy-space; }
+                    if FilesUi.dialog == "copy" && !FilesUi.webdav : Select { height: 36px; vertical-stretch: 0; model: FilesUi.storage-accounts; current-index <=> root.copy-space; }
                     Text { text: @tr("Destination folder path (for example /Documents). Leave empty for the current folder, or the root of another storage space."); wrap: word-wrap; color: AppTheme.secondary; font-size: TypeScale.caption; }
                     LineEdit { text <=> root.destination; input-label: @tr("Destination folder"); placeholder-text: "/Documents"; }
                 }
@@ -646,7 +737,7 @@ export component FilesView inherits Rectangle {
                 if FilesUi.dialog=="copy" || FilesUi.dialog=="move" || FilesUi.dialog=="rename" || (FilesUi.dialog=="folder" && !FilesUi.webdav) : VerticalBox {
                     padding:0px;spacing:8px;
                     Text {text:@tr("If a name already exists");color:AppTheme.secondary;}
-                    ComboBox {height:36px;vertical-stretch:0;model:[@tr("Stop and report conflict"),@tr("Keep both with a new name"),@tr("Replace existing"),@tr("Keep newest")];current-index <=> FilesUi.collision;}
+                    Select {height:36px;vertical-stretch:0;model:[@tr("Stop and report conflict"),@tr("Keep both with a new name"),@tr("Replace existing"),@tr("Keep newest")];current-index <=> FilesUi.collision;}
                     if FilesUi.collision>=2 : Text {text:@tr("This can replace existing content at the destination.");color:AppTheme.secondary;wrap:word-wrap;}
                     if !FilesUi.webdav : CheckBox {text:@tr("Compare names without case");checked <=> FilesUi.case-insensitive;}
                 }
@@ -721,7 +812,7 @@ export component FilesView inherits Rectangle {
                 Text { text: @tr("Uses the selected account’s saved credentials."); color: AppTheme.secondary; font-size: TypeScale.caption; }
                 VerticalBox {
                     alignment: start; padding: 0px; spacing: 8px;
-                    ComboBox { height: 36px; vertical-stretch: 0; model: ["JMAP", "WebDAV"]; current-index: FilesUi.webdav ? 1 : 0; enabled: !FilesUi.busy; selected(value) => { FilesUi.webdav = self.current-index == 1; } }
+                    Select { height: 36px; vertical-stretch: 0; model: ["JMAP", "WebDAV"]; current-index: FilesUi.webdav ? 1 : 0; enabled: !FilesUi.busy; selected(value) => { FilesUi.webdav = self.current-index == 1; } }
                     LineEdit { text <=> FilesUi.endpoint; input-label: @tr("Storage URL"); placeholder-text: FilesUi.webdav ? "https://mail.example.com/dav/file/username/" : "https://mail.example.com"; enabled: !FilesUi.busy; horizontal-stretch: 1; }
                     Button { text: @tr("Connect"); primary: true; enabled: FilesUi.account > 0 && !FilesUi.busy; clicked => { root.connection-attempted = true; FilesUi.command("connect", FilesUi.endpoint, FilesUi.webdav ? "dav" : "jmap"); } }
                 }

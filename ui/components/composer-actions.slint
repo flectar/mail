@@ -1,12 +1,13 @@
 import { HorizontalBox, ScrollView } from "std-widgets.slint";
 import { ComposeAttachment, ComposeLink } from "../models.slint";
 import { Button } from "button.slint";
-import { IconButton, Switch } from "controls.slint";
+import { IconButton, Switch, TextEdit } from "controls.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { SettingsSelect } from "settings-components.slint";
 import { TranslationWords } from "../translation.slint";
+import { PopupMenu } from "popup-menu.slint";
 
 // A color the composer offers, with its name for screen readers.
 struct ComposerSwatch {
@@ -312,6 +313,7 @@ component BarButton inherits Rectangle {
     in property <bool> has-menu: false;
     in property <color> text-color;
     in property <color> hover-background;
+    out property <bool> focus-visible: keyboard.focus-visible;
     callback clicked;
 
     height: 32px;
@@ -435,7 +437,7 @@ export component ComposerToolbar inherits Rectangle {
             // The writing tools come first, where they show however narrow the
             // composer is (#241). Translating is one of them then, which keeps
             // the toolbar as wide as without them.
-            if root.improve-shown : improve-menu := ContextMenuArea {
+            if root.improve-shown : Rectangle {
                 width: 32px;
                 height: 32px;
                 ToolbarButton {
@@ -445,15 +447,28 @@ export component ComposerToolbar inherits Rectangle {
                     icon-color: root.improving ? root.accent-color : root.secondary-color;
                     hover-background: root.control-hover-color;
                     tooltip-text: root.improving ? @tr("Improving the text…") : @tr("Writing tools");
-                    clicked => { improve-menu.show({ x: 0px, y: parent.height + 4px }); }
+                    clicked => { improve-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
                 }
-                Menu {
-                    MenuItem { title: @tr("Proofread"); enabled: !root.improving; activated => { root.improve(-1); } }
-                    for prompt[index] in root.ai-prompts : MenuItem { title: prompt; enabled: !root.improving; activated => { root.improve(index); } }
-                    if root.translate-shown : MenuSeparator {}
-                    if root.translate-shown : MenuItem { title: @tr("Translate…"); activated => { root.open-translate(); } }
-                    MenuSeparator {}
-                    MenuItem { title: @tr("Edit prompts…"); activated => { root.edit-prompts(); } }
+                improve-menu := PopupMenu {
+                    label: @tr("Writing tools");
+                    entries: [{ id: "proofread", title: @tr("Proofread"), disabled: root.improving }];
+                    model-titles: root.ai-prompts;
+                    model-titles-disabled: root.improving;
+                    trailing: [
+                        { id: "translate", title: @tr("Translate…"), group: 1, hidden: !root.translate-shown },
+                        { id: "edit-prompts", title: @tr("Edit prompts…"), group: 2 },
+                    ];
+                    activated(id, index) => {
+                        if index >= 0 {
+                            root.improve(index);
+                        } else if id == "proofread" {
+                            root.improve(-1);
+                        } else if id == "translate" {
+                            root.open-translate();
+                        } else if id == "edit-prompts" {
+                            root.edit-prompts();
+                        }
+                    }
                 }
             }
             if root.improve-shown : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
@@ -462,7 +477,7 @@ export component ComposerToolbar inherits Rectangle {
             if !root.plain-text : HorizontalLayout {
                 spacing: 2px;
 
-                font-menu := ContextMenuArea {
+                Rectangle {
                     width: 32px;
                     height: 32px;
 
@@ -471,17 +486,21 @@ export component ComposerToolbar inherits Rectangle {
                         icon-color: root.secondary-color;
                         hover-background: root.control-hover-color;
                         tooltip-text: @tr("Font");
-                        clicked => { font-menu.show({ x: 0px, y: parent.height + 4px }); }
+                        clicked => { font-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
                     }
 
-                    Menu {
-                        MenuItem { title: @tr("font" => "Default"); checkable: true; checked: root.active-family == "default"; activated => { root.apply-format("family:default"); } }
-                        MenuItem { title: @tr("font" => "Serif"); checkable: true; checked: root.active-family == "serif"; activated => { root.apply-format("family:serif"); } }
-                        MenuItem { title: @tr("font" => "Fixed width"); checkable: true; checked: root.active-family == "monospace"; activated => { root.apply-format("family:monospace"); } }
+                    font-menu := PopupMenu {
+                        label: @tr("Font");
+                        entries: [
+                            { id: "family:default", title: @tr("font" => "Default"), checkable: true, checked: root.active-family == "default" },
+                            { id: "family:serif", title: @tr("font" => "Serif"), checkable: true, checked: root.active-family == "serif" },
+                            { id: "family:monospace", title: @tr("font" => "Fixed width"), checkable: true, checked: root.active-family == "monospace" },
+                        ];
+                        activated(id, index) => { root.apply-format(id); }
                     }
                 }
 
-                size-menu := ContextMenuArea {
+                Rectangle {
                     width: 32px;
                     height: 32px;
 
@@ -490,14 +509,18 @@ export component ComposerToolbar inherits Rectangle {
                         icon-color: root.secondary-color;
                         hover-background: root.control-hover-color;
                         tooltip-text: @tr("Text size");
-                        clicked => { size-menu.show({ x: 0px, y: parent.height + 4px }); }
+                        clicked => { size-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
                     }
 
-                    Menu {
-                        MenuItem { title: @tr("text size" => "Small"); checkable: true; checked: root.active-size == "small"; activated => { root.apply-format("size:small"); } }
-                        MenuItem { title: @tr("text size" => "Normal"); checkable: true; checked: root.active-size == "normal"; activated => { root.apply-format("size:normal"); } }
-                        MenuItem { title: @tr("text size" => "Large"); checkable: true; checked: root.active-size == "large"; activated => { root.apply-format("size:large"); } }
-                        MenuItem { title: @tr("text size" => "Huge"); checkable: true; checked: root.active-size == "huge"; activated => { root.apply-format("size:huge"); } }
+                    size-menu := PopupMenu {
+                        label: @tr("Text size");
+                        entries: [
+                            { id: "size:small", title: @tr("text size" => "Small"), checkable: true, checked: root.active-size == "small" },
+                            { id: "size:normal", title: @tr("text size" => "Normal"), checkable: true, checked: root.active-size == "normal" },
+                            { id: "size:large", title: @tr("text size" => "Large"), checkable: true, checked: root.active-size == "large" },
+                            { id: "size:huge", title: @tr("text size" => "Huge"), checkable: true, checked: root.active-size == "huge" },
+                        ];
+                        activated(id, index) => { root.apply-format(id); }
                     }
                 }
 
@@ -542,7 +565,7 @@ export component ComposerToolbar inherits Rectangle {
 
                 Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
 
-                align-menu := ContextMenuArea {
+                Rectangle {
                     width: 32px;
                     height: 32px;
 
@@ -553,13 +576,17 @@ export component ComposerToolbar inherits Rectangle {
                         icon-color: root.secondary-color;
                         hover-background: root.control-hover-color;
                         tooltip-text: @tr("Align");
-                        clicked => { align-menu.show({ x: 0px, y: parent.height + 4px }); }
+                        clicked => { align-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
                     }
 
-                    Menu {
-                        MenuItem { title: @tr("Align left"); checkable: true; checked: root.active-align == "left"; activated => { root.apply-format("align:left"); } }
-                        MenuItem { title: @tr("Align center"); checkable: true; checked: root.active-align == "center"; activated => { root.apply-format("align:center"); } }
-                        MenuItem { title: @tr("Align right"); checkable: true; checked: root.active-align == "right"; activated => { root.apply-format("align:right"); } }
+                    align-menu := PopupMenu {
+                        label: @tr("Align");
+                        entries: [
+                            { id: "align:left", title: @tr("Align left"), checkable: true, checked: root.active-align == "left" },
+                            { id: "align:center", title: @tr("Align center"), checkable: true, checked: root.active-align == "center" },
+                            { id: "align:right", title: @tr("Align right"), checkable: true, checked: root.active-align == "right" },
+                        ];
+                        activated(id, index) => { root.apply-format(id); }
                     }
                 }
 
@@ -993,7 +1020,7 @@ export component ComposerFooter inherits Rectangle {
 
             save-draft := Button {
                 visible: !root.signature;
-                x: more-menu.x - (root.compact ? 6px : 12px) - self.width;
+                x: more-area.x - (root.compact ? 6px : 12px) - self.width;
                 y: 11px;
                 width: max(root.compact ? 0px : 112px, self.content-width);
                 height: 32px;
@@ -1004,7 +1031,7 @@ export component ComposerFooter inherits Rectangle {
 
             // Options of the message that most messages leave as they are. Phones keep
             // the bar's rarer buttons here too.
-            more-menu := ContextMenuArea {
+            more-area := Rectangle {
                 visible: !root.signature;
                 x: root.compact ? parent.width - 48px : discard.x - 2px - self.width;
                 y: root.compact ? 5px : 11px;
@@ -1018,36 +1045,32 @@ export component ComposerFooter inherits Rectangle {
                     icon-color: root.secondary-color;
                     hover-background: root.control-hover-color;
                     tooltip-text: @tr("More options");
-                    clicked => { more-menu.show({ x: 0px, y: -4px }); }
+                    clicked => { more-menu.open-above(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
                 }
 
-                Menu {
-                    MenuItem {
-                        title: @tr("Request a read receipt");
-                        checkable: true;
-                        checked: root.request-receipt;
-                        activated => { root.request-receipt = !root.request-receipt; }
-                    }
-                    MenuItem {
-                        title: @tr("High importance");
-                        checkable: true;
-                        checked: root.importance > 0;
-                        activated => { root.importance = root.importance > 0 ? 0 : 1; }
-                    }
-                    MenuItem {
-                        title: @tr("Low importance");
-                        checkable: true;
-                        checked: root.importance < 0;
-                        activated => { root.importance = root.importance < 0 ? 0 : -1; }
-                    }
-                    if root.compact && root.link-sharing && root.attachment-picker-supported : MenuItem {
-                        title: @tr("Share files by link");
-                        activated => { root.share-by-link(); }
-                    }
-                    if root.compact : MenuSeparator {}
-                    if root.compact : MenuItem {
-                        title: @tr("Discard");
-                        activated => { root.request-close(); }
+                more-menu := PopupMenu {
+                    align-end: true;
+                    compact: root.compact;
+                    label: @tr("More options");
+                    entries: [
+                        { id: "receipt", title: @tr("Request a read receipt"), checkable: true, checked: root.request-receipt },
+                        { id: "high", title: @tr("High importance"), checkable: true, checked: root.importance > 0 },
+                        { id: "low", title: @tr("Low importance"), checkable: true, checked: root.importance < 0 },
+                        { id: "share-link", title: @tr("Share files by link"), hidden: !(root.compact && root.link-sharing && root.attachment-picker-supported) },
+                        { id: "discard", title: @tr("Discard"), group: 1, hidden: !root.compact },
+                    ];
+                    activated(id, index) => {
+                        if id == "receipt" {
+                            root.request-receipt = !root.request-receipt;
+                        } else if id == "high" {
+                            root.importance = root.importance > 0 ? 0 : 1;
+                        } else if id == "low" {
+                            root.importance = root.importance < 0 ? 0 : -1;
+                        } else if id == "share-link" {
+                            root.share-by-link();
+                        } else if id == "discard" {
+                            root.request-close();
+                        }
                     }
                 }
             }
@@ -1099,7 +1122,7 @@ export component ImageBar inherits Rectangle {
         spacing: 2px;
         alignment: start;
 
-        size-menu := ContextMenuArea {
+        Rectangle {
             width: size-button.width;
             height: 32px;
 
@@ -1108,14 +1131,18 @@ export component ImageBar inherits Rectangle {
                 has-menu: true;
                 text-color: root.body-color;
                 hover-background: root.control-hover-color;
-                clicked => { size-menu.show({ x: 0px, y: self.height + 6px }); }
+                clicked => { size-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
             }
 
-            Menu {
-                MenuItem { title: @tr("image size" => "Small"); checkable: true; checked: root.active-size == "small"; enabled: root.image-width > 160; activated => { root.apply-format("image-size:small"); } }
-                MenuItem { title: @tr("image size" => "Medium"); checkable: true; checked: root.active-size == "medium"; enabled: root.image-width > 320; activated => { root.apply-format("image-size:medium"); } }
-                MenuItem { title: @tr("image size" => "Large"); checkable: true; checked: root.active-size == "large"; enabled: root.image-width > 640; activated => { root.apply-format("image-size:large"); } }
-                MenuItem { title: @tr("image size" => "Original size"); checkable: true; checked: root.active-size == "original"; activated => { root.apply-format("image-size:original"); } }
+            size-menu := PopupMenu {
+                label: @tr("image" => "Size");
+                entries: [
+                    { id: "image-size:small", title: @tr("image size" => "Small"), checkable: true, checked: root.active-size == "small", disabled: root.image-width <= 160 },
+                    { id: "image-size:medium", title: @tr("image size" => "Medium"), checkable: true, checked: root.active-size == "medium", disabled: root.image-width <= 320 },
+                    { id: "image-size:large", title: @tr("image size" => "Large"), checkable: true, checked: root.active-size == "large", disabled: root.image-width <= 640 },
+                    { id: "image-size:original", title: @tr("image size" => "Original size"), checkable: true, checked: root.active-size == "original" },
+                ];
+                activated(id, index) => { root.apply-format(id); }
             }
         }
 
@@ -1136,6 +1163,70 @@ export component ImageBar inherits Rectangle {
             icon-color: root.secondary-color;
             hover-background: root.control-hover-color;
             tooltip-text: @tr("Remove image");
+            clicked => { root.apply-format("delete"); }
+        }
+    }
+}
+
+// The controls of a selected layout block, a part of the text kept in the layout it was pasted
+// with, such as a signature laid out in a table: turning it into text to edit, which leaves its
+// layout behind, editing its HTML, which keeps it, and taking it out.
+export component LayoutBar inherits Rectangle {
+    in property <color> body-color;
+    in property <color> control-hover-color;
+    in property <color> raised-color;
+    in property <color> secondary-color;
+    in property <color> subtle-border-color;
+    callback apply-format(string);
+    callback edit-html();
+
+    width: bar-row.preferred-width;
+    height: 38px;
+
+    // The face draws the bar and the root stays a plain box, so Slint builds the bar once
+    // (docs/design-system.md).
+    Rectangle {
+        border-radius: LayoutMetrics.corner-radius;
+        border-width: 1px;
+        border-color: root.subtle-border-color;
+        background: root.raised-color;
+        drop-shadow-blur: 10px;
+        drop-shadow-offset-y: 2px;
+        drop-shadow-color: #00000030;
+    }
+
+    // Presses on the bar stay off the text under it.
+    TouchArea { }
+
+    bar-row := HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        alignment: start;
+
+        BarButton {
+            text: @tr("Edit as text");
+            text-color: root.body-color;
+            hover-background: root.control-hover-color;
+            clicked => { root.apply-format("layout-text"); }
+        }
+
+        BarButton {
+            text: @tr("Edit HTML");
+            text-color: root.body-color;
+            hover-background: root.control-hover-color;
+            clicked => { root.edit-html(); }
+        }
+
+        Rectangle {
+            width: 1px;
+            Rectangle { y: (parent.height - self.height) / 2; width: 1px; height: 18px; background: root.subtle-border-color; }
+        }
+
+        ToolbarButton {
+            icon: @image-url("../icons/lucide/outline/trash.svg");
+            icon-color: root.secondary-color;
+            hover-background: root.control-hover-color;
+            tooltip-text: @tr("Remove");
             clicked => { root.apply-format("delete"); }
         }
     }
@@ -1354,6 +1445,104 @@ export component ImageAltEditor inherits Rectangle {
             text: @tr("Apply");
             primary: true;
             clicked => { root.apply(root.alt); }
+        }
+    }
+}
+
+// Writing a layout block's HTML by hand, to change what it says and keep its layout. The pictures
+// it holds are referred to as cid:pictureN, as mail refers to the pictures a message carries.
+export component LayoutHtmlEditor inherits Rectangle {
+    in property <bool> compact: false;
+    in property <bool> open: false;
+    in-out property <string> html: "";
+    in property <color> background-color;
+    in property <color> body-color;
+    in property <color> frame-border-color;
+    in property <color> muted-color;
+    in property <color> title-color;
+    callback cancel();
+    callback apply(string);
+
+    z: 6000;
+
+    // Built only while it shows, and drawn inside so the root stays a plain box
+    // (docs/design-system.md).
+    if root.open : Rectangle {
+        background: AppTheme.scrim;
+        TouchArea { }
+
+        FocusScope {
+            capture-key-pressed(event) => {
+                if (event.text == Key.Escape) {
+                    root.cancel();
+                    return accept;
+                }
+                reject
+            }
+            init => {
+                html-input.focus();
+            }
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: root.compact ? parent.width - 32px : min(680px, parent.width - 64px);
+                height: root.compact ? parent.height - 48px : min(520px, parent.height - 64px);
+                border-radius: LayoutMetrics.container-radius;
+                border-width: 1px;
+                border-color: root.frame-border-color;
+                background: root.background-color;
+
+                html-heading := Text {
+                    x: 20px;
+                    y: 18px;
+                    width: parent.width - 40px;
+                    height: max(24px, self.preferred-height);
+                    text: @tr("Edit HTML");
+                    color: root.title-color;
+                    font-size: TypeScale.heading-small;
+                    font-weight: 700;
+                }
+
+                html-note := Text {
+                    x: 20px;
+                    y: html-heading.y + html-heading.height + 6px;
+                    width: parent.width - 40px;
+                    height: max(20px, self.preferred-height);
+                    text: @tr("Its own pictures show as cid:picture references. Pictures it links from the web are downloaded into it when you save, and scripts and anything else that would load from the web are left out.");
+                    color: root.muted-color;
+                    font-size: TypeScale.secondary;
+                    wrap: word-wrap;
+                }
+
+                html-input := TextEdit {
+                    x: 20px;
+                    y: html-note.y + html-note.height + 10px;
+                    width: parent.width - 40px;
+                    height: html-apply.y - self.y - 14px;
+                    text <=> root.html;
+                    font-size: TypeScale.secondary;
+                }
+
+                Button {
+                    x: html-apply.x - self.width - 8px;
+                    y: html-apply.y;
+                    width: max(64px, self.content-width);
+                    height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                    text: @tr("Cancel");
+                    clicked => { root.cancel(); }
+                }
+
+                html-apply := Button {
+                    x: parent.width - self.width - 20px;
+                    y: parent.height - self.height - 18px;
+                    width: max(64px, self.content-width);
+                    height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                    text: @tr("Save");
+                    primary: true;
+                    clicked => { root.apply(root.html); }
+                }
+            }
         }
     }
 }
