@@ -45,7 +45,13 @@ mod clipboard_cache;
 #[cfg(target_env = "ohos")]
 pub use clipboard_cache::set_clipboard_html;
 #[cfg(target_env = "ohos")]
-pub(crate) use clipboard_cache::clipboard_html;
+pub(crate) use clipboard_cache::clipboard_html as cached_clipboard_html;
+
+/// Android and iOS have no system clipboard HTML reader yet.
+#[cfg(all(mobile, not(target_env = "ohos")))]
+pub(crate) fn cached_clipboard_html() -> Option<String> {
+    None
+}
 
 /// Android and OpenHarmony memory levels, whose mapping every platform tests.
 #[cfg(any(test, target_os = "android", target_env = "ohos"))]
