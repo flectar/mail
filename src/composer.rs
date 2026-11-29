@@ -4016,6 +4016,73 @@ impl ComposeSession {
         recipients.into()
     }
 
+    /// The plain-text and HTML parts the message saves as, from `body`, the editor's text:
+    /// as it goes out when `send`, or else as a draft.
+    fn saved_parts(&self, body: &str, send: bool) -> (String, Option<String>) {
+        let (body_html, described) = {
+            let mut document = self.document.borrow_mut();
+            if document.text() != body {
+                document.synchronize(body, body.len() as i32, body.len() as i32);
+            }
+            // Blank lines at the end give way to the one above the quote, in
+            // both parts, so a reopened draft finds where the quote starts.
+            // Photos go out shrunk when the message's photos do.
+            let html = document.body_html_with(self.quote.borrow().is_some(), |image| {
+                self.photos.shrunk(image)
+            });
+            // Mail read as plain text has each link's address and each image's name in
+            // its place. So does a draft's, as servers, other mail apps and saved files
+            // show it, and its HTML reopens as what was written (load_html). A
+            // plain-text draft has no HTML to reopen from, and keeps its text as the
+            // editor writes it.
+            let rich = !self.plain_text.get();
+            (html, (send || rich).then(|| document.plain_text()))
+        };
+        let body = described.as_deref().unwrap_or(body);
+        // Files sent by link go in a block after what's written. A draft keeps the block in
+        // its HTML only, with each link's details, to reopen as the files.
+        let (body, body_html) = match self.link_blocks(!send) {
+            Some((html_block, text_block)) => {
+                let rich = !self.plain_text.get();
+                let text = if send || !rich {
+                    match body.trim_end() {
+                        "" => text_block,
+                        written => format!("{written}\n\n{text_block}"),
+                    }
+                } else {
+                    body.to_owned()
+                };
+                let html = if rich {
+                    Some(format!("{}{html_block}", body_html.unwrap_or_default()))
+                } else {
+                    body_html
+                };
+                (text, html)
+            }
+            None => (body.to_owned(), body_html),
+        };
+        let body = body.as_str();
+        // The original goes below what the user wrote, in both parts.
+        let (body, body_html) = match self.quote.borrow().as_ref() {
+            Some(quote) => {
+                let (text, html) = quote.below(body, body_html);
+                (text, Some(html))
+            }
+            None => (body.to_owned(), body_html),
+        };
+        // A plain-text message goes out, and saves, without HTML.
+        let body_html = body_html.filter(|_| !self.plain_text.get());
+        // Recipients reading plain text see quote blocks as quotes, and so does a
+        // draft's plain text. A plain-text draft keeps them as the editor writes
+        // them, to reopen as blocks.
+        let body = if send || !self.plain_text.get() {
+            crate::rich_compose::with_plain_text_quotes(&body)
+        } else {
+            body
+        };
+        (body, body_html)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn save(
         self: &Rc<Self>,
@@ -4099,63 +4166,7 @@ impl ComposeSession {
                 mime_type: None,
             })
             .collect::<Vec<_>>();
-        let (body_html, described) = {
-            let mut document = self.document.borrow_mut();
-            if document.text() != body {
-                document.synchronize(body, body.len() as i32, body.len() as i32);
-            }
-            // Blank lines at the end give way to the one above the quote, in
-            // both parts, so a reopened draft finds where the quote starts.
-            // Photos go out shrunk when the message's photos do.
-            let html = document.body_html_with(self.quote.borrow().is_some(), |image| {
-                self.photos.shrunk(image)
-            });
-            // Mail read as plain text has each link's address and each image's name in
-            // its place. A draft keeps the placeholders, which the HTML's images reopen
-            // into.
-            (html, send.then(|| document.plain_text()))
-        };
-        let body = described.as_deref().unwrap_or(body);
-        // Files sent by link go in a block after what's written. A draft keeps the block in
-        // its HTML only, with each link's details, to reopen as the files.
-        let (body, body_html) = match self.link_blocks(!send) {
-            Some((html_block, text_block)) => {
-                let rich = !self.plain_text.get();
-                let text = if send || !rich {
-                    match body.trim_end() {
-                        "" => text_block,
-                        written => format!("{written}\n\n{text_block}"),
-                    }
-                } else {
-                    body.to_owned()
-                };
-                let html = if rich {
-                    Some(format!("{}{html_block}", body_html.unwrap_or_default()))
-                } else {
-                    body_html
-                };
-                (text, html)
-            }
-            None => (body.to_owned(), body_html),
-        };
-        let body = body.as_str();
-        // The original goes below what the user wrote, in both parts.
-        let (body, body_html) = match self.quote.borrow().as_ref() {
-            Some(quote) => {
-                let (text, html) = quote.below(body, body_html);
-                (text, Some(html))
-            }
-            None => (body.to_owned(), body_html),
-        };
-        // A plain-text message goes out, and saves, without HTML.
-        let body_html = body_html.filter(|_| !self.plain_text.get());
-        // Recipients reading plain text see quote blocks as quotes; a draft
-        // keeps them as the editor writes them, to reopen as blocks.
-        let body = if send {
-            crate::rich_compose::with_plain_text_quotes(&body)
-        } else {
-            body
-        };
+        let (body, body_html) = self.saved_parts(body, send);
         let body = body.as_str();
         let intent = self.intent.borrow().clone();
         let sender_email = preferences.get_composer_sender_email();
@@ -5238,6 +5249,74 @@ mod tests {
         let document = session.document.borrow();
         assert_eq!(document.text(), text);
         assert_eq!(document.body_html(), written.body_html());
+    }
+
+    /// A draft's plain text reads as mail does, as servers, other mail apps and saved files
+    /// show it: no placeholder where a picture is, each link's address written out and quote
+    /// blocks as plain-text quotes. The draft still reopens as it was written.
+    #[test]
+    fn a_draft_saves_its_plain_text_as_mail_reads_it_and_reopens_as_written() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("ana@example.test".into());
+        let session = composers.in_app().unwrap();
+        let text = "See the plan.\n│ Can we ship Friday?";
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgb8(4, 4)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let written = {
+            let mut document = session.document.borrow_mut();
+            document.load(text, 0, 0);
+            let plan = text.find("plan").unwrap() as i32;
+            document.set_link("https://example.org/plan", text, plan, plan + 4);
+            let end = "See the plan.".len() as i32;
+            document.update_selection(end, end);
+            document.insert_image(
+                crate::rich_compose::InlineImage::from_file_bytes(png, "Chart").unwrap(),
+            );
+            document.text().to_owned()
+        };
+        let written_html = session.document.borrow().body_html();
+        let (saved_text, saved_html) = session.saved_parts(&written, false);
+        assert_eq!(
+            saved_text,
+            "See the plan <https://example.org/plan>.[image: Chart]\n> Can we ship Friday?"
+        );
+        assert_eq!(saved_html, written_html);
+        session.dispose();
+
+        composers.show_draft(
+            &app,
+            SaveDraftArgs {
+                draft_id: Some(9),
+                account_id: 1,
+                from: None,
+                to: vec![Address {
+                    name: None,
+                    email: "ana@example.test".into(),
+                }],
+                cc: Vec::new(),
+                bcc: Vec::new(),
+                subject: "Plan".into(),
+                body_text: saved_text,
+                body_html: saved_html,
+                mode: "new".into(),
+                in_reply_to_message_id: None,
+                in_reply_to_header: None,
+                attachments: Vec::new(),
+                request_read_receipt: false,
+                importance: Default::default(),
+            },
+        );
+        let reopened = composers.holding_draft(9).unwrap();
+        let document = reopened.document.borrow();
+        assert_eq!(document.text(), written);
+        assert_eq!(document.body_html(), written_html);
     }
 
     #[test]
