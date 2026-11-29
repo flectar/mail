@@ -152,6 +152,9 @@ slint = { version = "1.19.0", default-features = false, features = [
     "unstable-fontique-012",
     "compat-1-2",
 ] }
+# The GPU layer guard reads the device's maximum texture dimension through
+# this crate; the renderer and the app share one i-slint-core version.
+i-slint-core = { version = "=1.19.0", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "fs", "process"] }
 tracing.workspace = true
 unicode-properties = { version = "0.1", default-features = false, features = ["emoji"] }

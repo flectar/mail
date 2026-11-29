@@ -59,6 +59,9 @@ const EMAIL_SURFACE_BOTTOM_PAD: f32 = 12.0;
 const EMAIL_TILE_HEIGHT: f32 = 512.0;
 const EMAIL_TILE_OVERSCAN: u32 = 1;
 const MAX_EMAIL_SURFACE_HEIGHT: f32 = 100_000.0;
+/// The card header and border sit above the email surface. Leave them room
+/// below the device texture limit so the whole thread card's layer fits.
+const EMAIL_SURFACE_LAYER_MARGIN: u32 = 512;
 const LIMITED_SURFACE: &str =
     "Large message surface limited. Reader or plain text view contains the complete text.";
 const MIN_EMAIL_ZOOM: f32 = 0.5;
@@ -1143,6 +1146,14 @@ impl GpuEmailRenderer {
             if layout.limited {
                 self.notice = Some(LIMITED_SURFACE.into());
             }
+            if let Some(limit) = email_surface_height_limit(
+                scale_factor,
+                i_slint_core::item_rendering::max_layer_dimension(),
+            ) && self.content_height > limit
+            {
+                self.content_height = limit;
+                self.notice = Some(LIMITED_SURFACE.into());
+            }
             self.tiles.clear();
             if let Some(start) = start {
                 eprintln!(
@@ -1323,6 +1334,14 @@ impl GpuEmailRenderer {
             self.content_height = layout.content_height;
             self.layout_width = layout.width;
             if layout.limited {
+                self.notice = Some(LIMITED_SURFACE.into());
+            }
+            if let Some(limit) = email_surface_height_limit(
+                scale_factor,
+                device.limits().max_texture_dimension_2d,
+            ) && self.content_height > limit
+            {
+                self.content_height = limit;
                 self.notice = Some(LIMITED_SURFACE.into());
             }
             self.tiles.clear();
@@ -1809,6 +1828,17 @@ fn email_tile_height(scale: f32) -> f32 {
         height /= 2.0;
     }
     height
+}
+
+/// The tallest email surface whose physical height fits the layer texture
+/// limit. `scale` is the display scale times the reader zoom.
+fn email_surface_height_limit(scale: f32, max_texture_dimension: u32) -> Option<f32> {
+    (max_texture_dimension != 0).then(|| {
+        (max_texture_dimension.saturating_sub(EMAIL_SURFACE_LAYER_MARGIN) as f32
+            / scale.max(0.01))
+        .floor()
+        .max(MIN_EMAIL_SURFACE_HEIGHT)
+    })
 }
 
 /// Tiles cut at another height no longer line up with the tile grid.
