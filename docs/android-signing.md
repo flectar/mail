@@ -193,7 +193,13 @@ Google Cloud project `flectar-mail`.
 In Play Console, under **Manage account › Users and permissions**, the
 service account has no account permissions. For Flectar Mail it may view app
 information, manage the store presence, release to testing tracks and manage
-testing tracks, but not release to production.
+testing tracks, but not release to production. Until the app's first
+production release it also needs **Edit and delete draft apps**, because
+Play counts listing changes to an unpublished app as edits to a draft app.
+Without it, the edit takes the changes, but validating or committing it
+fails with HTTP 403. The API has no way to delete an app, so the account
+can't. After the first production release the permission no longer applies
+and can be removed.
 
 To set it up again, run this in Cloud Shell, invite the service account in
 Play Console with those permissions, and set the two variables from what it
