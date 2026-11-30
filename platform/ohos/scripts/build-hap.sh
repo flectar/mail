@@ -132,10 +132,11 @@ else
     SDK="$OHOS_SDK_ROOT"
 fi
 log "scan kit: $SCAN_KIT (product $PRODUCT)"
-# Keep the primary HarmonyOS hap at the established name (run-device.sh uses
-# it); the OpenHarmony fallback gets its own name so neither build overwrites
-# the other's artifact.
-if [ "$SCAN_KIT" = openharmony ]; then
+# The HarmonyOS mail hap keeps its established name and the OpenHarmony one
+# gets its own, so neither build overwrites the other's hap. The demo has no
+# scanner, so both of its flavours are the same app and keep the name
+# run-device.sh installs by default.
+if [ "$SCAN_KIT" = openharmony ] && [ "$APP" = mail ]; then
     UNSIGNED="$BUILD_DIR/$LIB-openharmony-unsigned.hap"
     SIGNED="$BUILD_DIR/$LIB-openharmony-signed.hap"
 fi
@@ -309,10 +310,12 @@ SO="$REPO_DIR/target/$SO_DIR/lib$LIB.so"
 # from the shared hvigor install (this project is not nested under its
 # node_modules directory).
 # The XComponent page pins the `libraryname`; pick the template for this APP.
-# ScanQr is the only platform-specific scanner module: HarmonyOS uses Scan Kit,
-# OpenHarmony reports it unavailable.
+# The mail page imports ScanQr, the one module that differs by flavour:
+# HarmonyOS uses Scan Kit, OpenHarmony reports it unavailable.
 cp "$SHELL_DIR/page-templates/Index.$APP.ets" "$SHELL_DIR/entry/src/main/ets/pages/Index.ets"
-cp "$SHELL_DIR/page-templates/ScanQr.$SCAN_KIT.ets" "$SHELL_DIR/entry/src/main/ets/pages/ScanQr.ets"
+if [ "$APP" = mail ]; then
+    cp "$SHELL_DIR/page-templates/ScanQr.$SCAN_KIT.ets" "$SHELL_DIR/entry/src/main/ets/pages/ScanQr.ets"
+fi
 # Align AppScope/app.json5 with the selected bundle for this build: hvigor
 # generates the ArkTS BuildProfile from it, so a BUNDLE override must reach
 # this file as well as the final module.json.
@@ -357,17 +360,17 @@ if grep -q 'Failed :entry:default@CompileArkTS' "$HVIGOR_LOG"; then
     die "ArkTS compilation failed (see $HVIGOR_LOG)"
 fi
 # The module table is the runtime contract: an OpenHarmony hap must not
-# depend on any HMS module at startup, and a HarmonyOS hap must carry Scan
-# Kit. Python reads the raw bytes, so the check never depends on which
+# depend on any HMS module at startup, and the HarmonyOS mail hap must carry
+# Scan Kit. Python reads the raw bytes, so the check never depends on which
 # strings or grep the system has.
-python3 - "$ABC" "$SCAN_KIT" <<'PY' || die "modules.abc does not match the $SCAN_KIT flavour"
+python3 - "$ABC" "$SCAN_KIT" "$APP" <<'PY' || die "modules.abc does not match the $SCAN_KIT flavour"
 import sys
 
 data = open(sys.argv[1], "rb").read()
-flavour = sys.argv[2]
+flavour, app = sys.argv[2], sys.argv[3]
 if flavour == "openharmony" and b"@hms:" in data:
     sys.exit("modules.abc imports an HMS module")
-if flavour == "harmony" and b"@hms:core.scan" not in data:
+if flavour == "harmony" and app == "mail" and b"@hms:core.scan" not in data:
     sys.exit("modules.abc does not import Scan Kit")
 PY
 log "modules.abc: $ABC"
