@@ -157,21 +157,22 @@ fn contents() -> Option<Contents> {
         Lookup::Changed => {}
     }
     let hook = *READ_HOOK.get()?;
-    let id = match cache.in_flight(mark) {
-        Some(id) => id,
+    let (id, started) = match cache.in_flight(mark, Instant::now()) {
+        Some(reading) => reading,
         None => {
             let id = NEXT_READ.fetch_add(1, Ordering::Relaxed);
-            cache.begin(id, mark, remote);
+            let started = Instant::now();
+            cache.begin(id, mark, remote, started);
             drop(cache);
             if !hook(id) {
                 lock().abandon(id);
                 return None;
             }
             cache = lock();
-            id
+            (id, started)
         }
     };
-    let deadline = Instant::now() + READ_TIMEOUT;
+    let deadline = started + READ_TIMEOUT;
     loop {
         if let Some(answer) = cache.answer_for(id) {
             return answer;
@@ -179,6 +180,7 @@ fn contents() -> Option<Contents> {
         let now = Instant::now();
         if now >= deadline {
             crate::log::error("clipboard: the read did not finish in time");
+            cache.gave_up(id, now);
             return None;
         }
         cache = ANSWERED
@@ -326,11 +328,13 @@ struct Reading {
     mark: Option<Mark>,
     /// The copies other devices had announced when the read started.
     remote: Option<u64>,
+    started: Instant,
 }
 
 /// How a read ended.
 struct Last {
-    /// What it brought, or `None` when the system refused it.
+    /// What it brought, or `None` when it brought nothing: the system refused
+    /// it, it failed or it took too long.
     contents: Option<Contents>,
     at: Instant,
     remote: Option<u64>,
@@ -390,15 +394,44 @@ impl Cache {
 
     /// A read started where the pasteboard still stands, which a new paste
     /// can wait for.
-    fn in_flight(&self, mark: Option<Mark>) -> Option<u64> {
+    /// A read that started where the pasteboard still stands and has time
+    /// left, which a new paste can wait for: its id and when it started. A
+    /// read of another device's copy can take the service 30 s, so an older
+    /// one is not waited for again.
+    fn in_flight(&self, mark: Option<Mark>, now: Instant) -> Option<(u64, Instant)> {
         match self.reading {
-            Some(reading) if mark.is_some() && reading.mark == mark => Some(reading.id),
+            Some(reading)
+                if mark.is_some()
+                    && reading.mark == mark
+                    && now.duration_since(reading.started) < READ_TIMEOUT =>
+            {
+                Some((reading.id, reading.started))
+            }
             _ => None,
         }
     }
 
-    fn begin(&mut self, id: u64, mark: Option<Mark>, remote: Option<u64>) {
-        self.reading = Some(Reading { id, mark, remote });
+    fn begin(&mut self, id: u64, mark: Option<Mark>, remote: Option<u64>, started: Instant) {
+        self.reading = Some(Reading {
+            id,
+            mark,
+            remote,
+            started,
+        });
+    }
+
+    /// The read with this id took too long for its paste. The rest of the
+    /// paste gets nothing at once, while a late answer still counts.
+    fn gave_up(&mut self, id: u64, now: Instant) {
+        if let Some(reading) = self.reading
+            && reading.id == id
+        {
+            self.last = Some(Last {
+                contents: None,
+                at: now,
+                remote: reading.remote,
+            });
+        }
     }
 
     /// The host could not be asked to read.
@@ -418,23 +451,21 @@ impl Cache {
             return false;
         }
         self.reading = None;
-        // A failed read is tried again by the next ask.
-        let remember = !matches!(outcome, ReadOutcome::Failed);
         let contents = match outcome {
             ReadOutcome::Read(contents) => {
                 self.contents = contents.clone();
                 self.mark = reading.mark;
                 Some(contents)
             }
+            // A second read for the same paste would find no more: after a
+            // Ctrl+V, the system allows one read only.
             ReadOutcome::Refused | ReadOutcome::Failed => None,
         };
-        if remember {
-            self.last = Some(Last {
-                contents: contents.clone(),
-                at: now,
-                remote: reading.remote,
-            });
-        }
+        self.last = Some(Last {
+            contents: contents.clone(),
+            at: now,
+            remote: reading.remote,
+        });
         self.answer = Some((id, contents));
         true
     }
@@ -522,7 +553,7 @@ mod tests {
     fn a_copy_drops_the_html_of_the_last_read() {
         let mut cache = Cache::new();
         let now = Instant::now();
-        cache.begin(1, at(3), LOCAL);
+        cache.begin(1, at(3), LOCAL, now);
         assert!(cache.finish(1, ReadOutcome::Read(formatted("old", "<b>old</b>")), now));
         assert_eq!(
             cache.lookup(at(3), LOCAL, now),
@@ -541,11 +572,11 @@ mod tests {
         let mut cache = Cache::new();
         let now = Instant::now();
         assert_eq!(cache.lookup(at(5), LOCAL, now), Lookup::Changed);
-        assert_eq!(cache.in_flight(at(5)), None);
-        cache.begin(1, at(5), LOCAL);
+        assert_eq!(cache.in_flight(at(5), now), None);
+        cache.begin(1, at(5), LOCAL, now);
         // A second ask for the same contents waits for the same read.
-        assert_eq!(cache.in_flight(at(5)), Some(1));
-        assert_eq!(cache.in_flight(at(6)), None);
+        assert_eq!(cache.in_flight(at(5), now), Some((1, now)));
+        assert_eq!(cache.in_flight(at(6), now), None);
         assert_eq!(cache.answer_for(1), None);
 
         assert!(cache.finish(1, ReadOutcome::Read(formatted("a", "<i>a</i>")), now));
@@ -564,7 +595,7 @@ mod tests {
         let now = Instant::now();
         // Reading another device's copy moves the count from 5 to 6, and the
         // Ctrl+V that allowed the read allows no second one.
-        cache.begin(1, at(5), LOCAL);
+        cache.begin(1, at(5), LOCAL, now);
         assert!(cache.finish(1, ReadOutcome::Read(text("from the phone")), now));
         let soon = now + Duration::from_millis(5);
         assert_eq!(
@@ -591,8 +622,8 @@ mod tests {
     fn a_read_where_the_pasteboard_stood_unknown_is_used_for_its_paste() {
         let mut cache = Cache::new();
         let now = Instant::now();
-        cache.begin(1, None, LOCAL);
-        assert_eq!(cache.in_flight(None), None);
+        cache.begin(1, None, LOCAL, now);
+        assert_eq!(cache.in_flight(None, now), None);
         assert!(cache.finish(1, ReadOutcome::Read(text("a")), now));
         assert_eq!(cache.answer_for(1), Some(Some(text("a"))));
         assert_eq!(cache.lookup(None, LOCAL, now), Lookup::Current(text("a")));
@@ -606,9 +637,9 @@ mod tests {
     fn answers_to_older_reads_are_dropped() {
         let mut cache = Cache::new();
         let now = Instant::now();
-        cache.begin(1, at(5), LOCAL);
+        cache.begin(1, at(5), LOCAL, now);
         // The first read timed out and the clipboard changed; a new one started.
-        cache.begin(2, at(6), LOCAL);
+        cache.begin(2, at(6), LOCAL, now);
         assert!(!cache.finish(1, ReadOutcome::Read(text("old")), now));
         assert_eq!(cache.lookup(at(6), LOCAL, now), Lookup::Changed);
         assert!(cache.finish(2, ReadOutcome::Read(text("new")), now));
@@ -623,7 +654,7 @@ mod tests {
     fn a_write_outdates_the_read_in_flight() {
         let mut cache = Cache::new();
         let now = Instant::now();
-        cache.begin(1, at(5), LOCAL);
+        cache.begin(1, at(5), LOCAL, now);
         cache.wrote("mine", at(6));
         assert!(!cache.finish(1, ReadOutcome::Read(text("theirs")), now));
         assert_eq!(
@@ -637,7 +668,7 @@ mod tests {
         let mut cache = Cache::new();
         let now = Instant::now();
         cache.wrote("mine", at(4));
-        cache.begin(1, at(5), LOCAL);
+        cache.begin(1, at(5), LOCAL, now);
         assert!(cache.finish(1, ReadOutcome::Refused, now));
         assert_eq!(cache.answer_for(1), Some(None));
         assert_eq!(cache.lookup(at(5), LOCAL, now), Lookup::Nothing);
@@ -653,22 +684,57 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_read_is_tried_again() {
+    fn a_failed_read_is_tried_again_by_the_next_paste() {
         let mut cache = Cache::new();
         let now = Instant::now();
-        cache.begin(1, at(5), LOCAL);
+        cache.begin(1, at(5), LOCAL, now);
         assert!(cache.finish(1, ReadOutcome::Failed, now));
         assert_eq!(cache.answer_for(1), Some(None));
-        assert_eq!(cache.lookup(at(5), LOCAL, now), Lookup::Changed);
+        assert_eq!(cache.lookup(at(5), LOCAL, now), Lookup::Nothing);
+        assert_eq!(
+            cache.lookup(at(5), LOCAL, now + PASTE_MEMORY),
+            Lookup::Changed
+        );
+    }
+
+    #[test]
+    fn a_slow_read_is_given_up_for_its_paste_and_not_joined_again() {
+        let mut cache = Cache::new();
+        let now = Instant::now();
+        cache.begin(1, at(5), LOCAL, now);
+        let timed_out = now + READ_TIMEOUT;
+        cache.gave_up(1, timed_out);
+        // The rest of the paste gets nothing at once.
+        assert_eq!(cache.lookup(at(5), LOCAL, timed_out), Lookup::Nothing);
+        // A later paste starts a new read instead of waiting on this one.
+        assert_eq!(cache.in_flight(at(5), timed_out), None);
+        assert_eq!(
+            cache.in_flight(at(5), now + Duration::from_secs(1)),
+            Some((1, now))
+        );
+        // A late answer still counts.
+        assert!(cache.finish(1, ReadOutcome::Read(text("at last")), timed_out));
+        let later = timed_out + PASTE_MEMORY;
+        assert_eq!(
+            cache.lookup(at(5), LOCAL, later),
+            Lookup::Current(text("at last"))
+        );
+        // Giving up a read that already ended changes nothing.
+        cache.gave_up(1, later);
+        assert_eq!(
+            cache.lookup(at(5), LOCAL, later),
+            Lookup::Current(text("at last"))
+        );
     }
 
     #[test]
     fn an_abandoned_read_is_not_waited_for() {
         let mut cache = Cache::new();
-        cache.begin(1, at(5), LOCAL);
+        let now = Instant::now();
+        cache.begin(1, at(5), LOCAL, now);
         cache.abandon(2);
-        assert_eq!(cache.in_flight(at(5)), Some(1));
+        assert_eq!(cache.in_flight(at(5), now), Some((1, now)));
         cache.abandon(1);
-        assert_eq!(cache.in_flight(at(5)), None);
+        assert_eq!(cache.in_flight(at(5), now), None);
     }
 }
