@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Select } from "../components/select.slint";
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { Button } from "../components/button.slint";
 import { SelectionCheckBox } from "../components/controls.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
@@ -457,7 +457,7 @@ export component ImportDialog inherits Rectangle {
             height: root.compact ? parent.height : min(640px, parent.height - 48px);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            border-radius: root.compact ? 0px : 12px;
+            border-radius: root.compact ? 0px : LayoutMetrics.corner-base * 1.2;
             border-width: root.compact ? 0px : 1px;
             border-color: AppTheme.border;
             background: AppTheme.surface;
@@ -519,7 +519,7 @@ export component ImportDialog inherits Rectangle {
                                     reject
                                 }
                                 Rectangle {
-                                    border-radius: 8px;
+                                    border-radius: LayoutMetrics.corner-radius;
                                     border-width: profile-key.focus-visible ? 2px : 1px;
                                     border-color: profile-hit.has-hover || profile-key.focus-visible ? AppTheme.accent : AppTheme.border-subtle;
                                     background: profile-hit.has-hover ? AppTheme.accent-pale : AppTheme.surface-raised;
@@ -604,7 +604,7 @@ export component ImportDialog inherits Rectangle {
                     }
                     if AccountImport.stage == "importing" && AccountImport.mail-progress >= 0 : Rectangle {
                         height: 6px;
-                        border-radius: 3px;
+                        border-radius: self.height / 2;
                         background: AppTheme.border-subtle;
                         accessible-role: progress-indicator;
                         accessible-label: @tr("Importing mail…");
@@ -658,7 +658,7 @@ export component ImportDialog inherits Rectangle {
                         VerticalLayout {
                             spacing: 8px;
                             for account[index] in AccountImport.accounts : Rectangle {
-                                border-radius: 8px;
+                                border-radius: LayoutMetrics.corner-radius;
                                 border-width: 1px;
                                 border-color: account.selected ? AppTheme.accent : AppTheme.border-subtle;
                                 background: account.status == "ready" ? AppTheme.surface-raised : AppTheme.surface;
@@ -924,7 +924,7 @@ export component ImportActivity inherits Rectangle {
             }
             if root.running && AccountImport.mail-progress >= 0 : Rectangle {
                 height: 3px;
-                border-radius: 1.5px;
+                border-radius: self.height / 2;
                 background: AppTheme.border-subtle;
                 Rectangle {
                     x: 0;

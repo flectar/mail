@@ -604,6 +604,38 @@ pub(super) fn register_settings_preference_callbacks(
         });
 
     let app_weak = app.as_weak();
+    let state_for_corners = Rc::clone(state);
+    let runtime_for_corners = runtime.clone();
+    app.global::<crate::LayoutMetrics>()
+        .on_choose_corners(move |choice| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let Some(corners) = flectar_mail_core::models::Corners::parse(&choice) else {
+                return;
+            };
+            let previous = flectar_mail_core::models::Corners::parse(
+                &app.global::<crate::LayoutMetrics>().get_corners(),
+            )
+            .unwrap_or_default();
+            crate::corners::apply(&app, corners);
+            let Some(core) = state_for_corners.borrow().core.clone() else {
+                app.set_sync_status(UiMessage::plain("Corners updated for this session."));
+                return;
+            };
+            match runtime_for_corners.block_on(core.set_corners(&choice)) {
+                Ok(()) => app.set_sync_status(UiMessage::plain("Corners saved.")),
+                Err(error) => {
+                    crate::corners::apply(&app, previous);
+                    app.set_sync_status(UiMessage::detail(
+                        "Could not save the corners: {}",
+                        error,
+                    ));
+                }
+            }
+        });
+
+    let app_weak = app.as_weak();
     let state_for_receipts = Rc::clone(state);
     let runtime_for_receipts = runtime.clone();
     app.global::<crate::ReadReceipts>()

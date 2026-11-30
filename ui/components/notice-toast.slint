@@ -1,5 +1,5 @@
 import { IconButton } from "controls.slint";
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { Notice } from "../notice.slint";
 import { TypeScale } from "../typography.slint";
 
@@ -12,7 +12,7 @@ component NoticeButton inherits Rectangle {
 
     min-width: label.preferred-width + 20px;
     height: 32px;
-    border-radius: 6px;
+    border-radius: LayoutMetrics.small-radius;
     background: touch.has-hover ? root.hover-background : transparent;
     accessible-role: button;
     accessible-label: root.text;
@@ -48,7 +48,7 @@ export component NoticeToast inherits Rectangle {
     private property <color> hover: AppTheme.dark ? #00000014 : #ffffff1f;
 
     height: max(48px, layout.preferred-height);
-    border-radius: 8px;
+    border-radius: LayoutMetrics.corner-radius;
     background: AppTheme.dark ? #e6e6e3 : #303133;
     drop-shadow-blur: 16px;
     drop-shadow-offset-y: 4px;

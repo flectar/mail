@@ -1,4 +1,5 @@
 import { TypeScale } from "../typography.slint";
+import { LayoutMetrics } from "../design-system.slint";
 
 // A label a message carries. The message list and the reading pane show the
 // same chip; the list's denser rows take the compact size.
@@ -21,7 +22,7 @@ export component LabelChip inherits Rectangle {
     max-width: 180px;
     // Grows with the platform font instead of cutting the name off.
     height: root.compact ? max(20px, chip-name.preferred-height + 2px) : max(24px, chip-name.preferred-height + 4px);
-    border-radius: root.compact ? 6px : 8px;
+    border-radius: root.compact ? LayoutMetrics.small-radius : LayoutMetrics.corner-radius;
     border-width: 1px;
     border-color: root.chip-border-color;
     background: root.label-color.transparentize(0.88);

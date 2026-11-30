@@ -1,6 +1,7 @@
 import { HorizontalBox } from "std-widgets.slint";
 import { TypeScale } from "../typography.slint";
 import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
+import { LayoutMetrics } from "../design-system.slint";
 
 // Shared by onboarding and account settings so provider entry points keep the
 // same recognizable brand treatment throughout the app.
@@ -19,7 +20,7 @@ export component ProviderButton inherits Rectangle {
     callback clicked;
 
     height: 48px;
-    border-radius: 8px;
+    border-radius: LayoutMetrics.corner-radius;
     border-width: 1px;
     border-color: root.enabled ? root.button-border : root.button-border.transparentize(0.5);
     background: provider-hit.has-hover && root.enabled ? root.hover-surface : root.surface;

@@ -3,6 +3,7 @@ import { Button } from "components/button.slint";
 import { LineEdit } from "components/controls.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "components/settings-components.slint";
 import { TypeScale } from "typography.slint";
+import { LayoutMetrics } from "design-system.slint";
 
 // An account on the Network page, with its proxy choice.
 export struct AccountProxyRow {
@@ -261,7 +262,7 @@ export component NetworkPage inherits VerticalLayout {
     Rectangle {
         height: max(120px, proxy-box.preferred-height);
         background: root.surface;
-        border-radius: 8px;
+        border-radius: LayoutMetrics.corner-radius;
         border-width: 1px;
         border-color: root.border-subtle;
         proxy-box := VerticalBox {
@@ -351,7 +352,7 @@ export component NetworkPage inherits VerticalLayout {
     if Network.accounts.length > 0 : Rectangle {
         height: max(120px, accounts-box.preferred-height);
         background: root.surface;
-        border-radius: 8px;
+        border-radius: LayoutMetrics.corner-radius;
         border-width: 1px;
         border-color: root.border-subtle;
         accounts-box := VerticalBox {
@@ -459,7 +460,7 @@ export component NetworkPage inherits VerticalLayout {
     if Network.metered-known : Rectangle {
         height: max(80px, metered-box.preferred-height);
         background: root.surface;
-        border-radius: 8px;
+        border-radius: LayoutMetrics.corner-radius;
         border-width: 1px;
         border-color: root.border-subtle;
         metered-box := VerticalBox {

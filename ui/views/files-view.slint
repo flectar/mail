@@ -466,7 +466,7 @@ export component FilesView inherits Rectangle {
                         width: parent.width;
                         row-height: 82px;
                         leading-size: 24px;
-                        leading-radius: 5px;
+                        leading-radius: LayoutMetrics.corner-base * 0.5;
                         line-count: 2;
                         base-color: AppTheme.control-bg;
                         highlight-color: AppTheme.surface;
@@ -495,7 +495,7 @@ export component FilesView inherits Rectangle {
                     horizontal-scrollbar-policy: always-off;
                     content-width: self.visible-width;
                     for row[index] in FilesUi.rows : Rectangle {
-                        x: LayoutMetrics.list-row-inset; width: max(0px, parent.visible-width - 2 * LayoutMetrics.list-row-inset); height: 82px; border-radius: 6px; background: FilesUi.selected == index ? AppTheme.accent-soft : hit.has-hover ? AppTheme.sidebar-tint : transparent;
+                        x: LayoutMetrics.list-row-inset; width: max(0px, parent.visible-width - 2 * LayoutMetrics.list-row-inset); height: 82px; border-radius: LayoutMetrics.small-radius; background: FilesUi.selected == index ? AppTheme.accent-soft : hit.has-hover ? AppTheme.sidebar-tint : transparent;
                         HorizontalBox {
                             padding: 12px; spacing: 12px;
                             Image { width: 24px; height: 24px; source: row.directory ? @image-url("../icons/lucide/outline/file-directory.svg") : row.attachment ? @image-url("../icons/lucide/outline/paperclip.svg") : @image-url("../icons/lucide/outline/file.svg"); colorize: row.directory ? AppTheme.accent : AppTheme.secondary; }
@@ -676,7 +676,7 @@ export component FilesView inherits Rectangle {
         Rectangle {
             x: (parent.width - self.width) / 2; y: max(16px, (parent.height - self.height) / 2);
             width: min(440px, parent.width - 24px); height: min(dialog-layout.preferred-height, parent.height - 32px);
-            background: AppTheme.surface; border-radius: 12px; border-width: 1px; border-color: AppTheme.border;
+            background: AppTheme.surface; border-radius: LayoutMetrics.corner-base * 1.2; border-width: 1px; border-color: AppTheme.border;
             ScrollView {
             content-width: self.width;
             dialog-layout := VerticalBox {
@@ -787,7 +787,7 @@ export component FilesView inherits Rectangle {
         Rectangle {
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
             width: min(480px, parent.width - 24px); height: min(300px + root.account-model.length * 42px + (root.connection-attempted ? 48px : 0px), parent.height - 24px);
-            background: AppTheme.surface; border-radius: 12px; border-width: 1px; border-color: AppTheme.border;
+            background: AppTheme.surface; border-radius: LayoutMetrics.corner-base * 1.2; border-width: 1px; border-color: AppTheme.border;
             FocusScope {
                 init => { self.focus(); }
                 key-pressed(event) => {
