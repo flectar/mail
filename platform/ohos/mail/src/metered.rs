@@ -4,8 +4,7 @@
 //! system grants at install.
 //!
 //! `libnet_connection.so` is a system library; the SDK ships a link-time stub.
-//! The shared app asks again every quarter minute, since Network Kit tells of
-//! changes only to callbacks.
+//! The shared app asks again every quarter minute (`src/platform/metered/`).
 
 use std::sync::atomic::{AtomicI32, Ordering};
 
