@@ -2917,7 +2917,7 @@ msgstr ""
 msgid "{} wrote:"
 msgstr ""
 
-#: ui/app.slint:882 ui/components/email-composer.slint:1008
+#: ui/app.slint:882 ui/components/email-composer.slint:997
 msgid "Forwarded message"
 msgstr ""
 
@@ -3471,7 +3471,7 @@ msgstr ""
 msgid "Drop to start a new message"
 msgstr ""
 
-#: ui/app.slint:2867 ui/components/email-composer.slint:1360
+#: ui/app.slint:2867 ui/components/email-composer.slint:1349
 msgid "Pictures go in the text, and other files are attached."
 msgstr ""
 
@@ -5373,130 +5373,130 @@ msgstr ""
 msgid "Next page"
 msgstr ""
 
-#: ui/components/email-composer.slint:653
+#: ui/components/email-composer.slint:644
 msgid "Write your message…"
 msgstr ""
 
-#: ui/components/email-composer.slint:827
-#: ui/components/email-composer.slint:827
+#: ui/components/email-composer.slint:816
+#: ui/components/email-composer.slint:816
 msgid "Check spelling"
 msgstr ""
 
-#: ui/components/email-composer.slint:872
+#: ui/components/email-composer.slint:861
 msgid "No suggestions"
 msgstr ""
 
-#: ui/components/email-composer.slint:873
+#: ui/components/email-composer.slint:862
 msgid "Add to dictionary"
 msgstr ""
 
-#: ui/components/email-composer.slint:874 ui/read-receipts.slint:97
+#: ui/components/email-composer.slint:863 ui/read-receipts.slint:97
 msgid "Ignore"
 msgstr ""
 
 #. tapped word's menu holds only spelling, as phones offer.
-#: ui/components/email-composer.slint:877
+#: ui/components/email-composer.slint:866
 msgid "Image size"
 msgstr ""
 
-#: ui/components/email-composer.slint:878
+#: ui/components/email-composer.slint:867
 msgid "Alt text…"
 msgstr ""
 
-#: ui/components/email-composer.slint:881
+#: ui/components/email-composer.slint:870
 msgid "Cut"
 msgstr ""
 
-#: ui/components/email-composer.slint:887
+#: ui/components/email-composer.slint:876
 msgid "Paste"
 msgstr ""
 
-#: ui/components/email-composer.slint:888
+#: ui/components/email-composer.slint:877
 msgid "Paste as plain text"
 msgstr ""
 
-#: ui/components/email-composer.slint:889
-#: ui/components/email-composer.slint:889
+#: ui/components/email-composer.slint:878
+#: ui/components/email-composer.slint:878
 msgid "Select all"
 msgstr ""
 
-#: ui/components/email-composer.slint:890
+#: ui/components/email-composer.slint:879
 msgid "Spelling"
 msgstr ""
 
-#: ui/components/email-composer.slint:892
+#: ui/components/email-composer.slint:881
 msgid "No dictionaries installed"
 msgstr ""
 
-#: ui/components/email-composer.slint:1008
+#: ui/components/email-composer.slint:997
 msgid "Quoted text"
 msgstr ""
 
-#: ui/components/email-composer.slint:1014
+#: ui/components/email-composer.slint:1003
 msgid "Hide the quoted message"
 msgstr ""
 
-#: ui/components/email-composer.slint:1014
+#: ui/components/email-composer.slint:1003
 msgid "Show the quoted message"
 msgstr ""
 
-#: ui/components/email-composer.slint:1025
+#: ui/components/email-composer.slint:1014
 msgid "Edit the quoted message as text"
 msgstr ""
 
-#: ui/components/email-composer.slint:1036
+#: ui/components/email-composer.slint:1025
 msgid "Remove the forwarded message"
 msgstr ""
 
-#: ui/components/email-composer.slint:1036
+#: ui/components/email-composer.slint:1025
 msgid "Remove the quoted message"
 msgstr ""
 
-#: ui/components/email-composer.slint:1067
+#: ui/components/email-composer.slint:1056
 msgid "Add the forwarded message back"
 msgstr ""
 
-#: ui/components/email-composer.slint:1067
+#: ui/components/email-composer.slint:1056
 msgid "Add the quoted text back"
 msgstr ""
 
-#: ui/components/email-composer.slint:1257
+#: ui/components/email-composer.slint:1246
 msgid "Send without a subject?"
 msgstr ""
 
-#: ui/components/email-composer.slint:1257
+#: ui/components/email-composer.slint:1246
 msgid "Did you mean to attach a file?"
 msgstr ""
 
-#: ui/components/email-composer.slint:1259
+#: ui/components/email-composer.slint:1248
 msgid "People see the subject first, in their list of mail."
 msgstr ""
 
-#: ui/components/email-composer.slint:1260
+#: ui/components/email-composer.slint:1249
 msgid "The message mentions “{}”, but has no file attached."
 msgstr ""
 
-#: ui/components/email-composer.slint:1262
+#: ui/components/email-composer.slint:1251
 msgid "Send without subject"
 msgstr ""
 
-#: ui/components/email-composer.slint:1262
+#: ui/components/email-composer.slint:1251
 msgid "Send anyway"
 msgstr ""
 
-#: ui/components/email-composer.slint:1263
+#: ui/components/email-composer.slint:1252
 msgid "Add a subject"
 msgstr ""
 
-#: ui/components/email-composer.slint:1264
+#: ui/components/email-composer.slint:1253
 msgid "Attach files…"
 msgstr ""
 
-#: ui/components/email-composer.slint:1313
+#: ui/components/email-composer.slint:1302
 msgid "Send from"
 msgstr ""
 
-#: ui/components/email-composer.slint:1352
+#: ui/components/email-composer.slint:1341
 msgid "Drop to add to your message"
 msgstr ""
 

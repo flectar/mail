@@ -196,10 +196,6 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
                 bridge::ime_function as ffi::napi_callback,
             ),
             (
-                &b"imeExtendAction\0"[..],
-                bridge::ime_extend_action as ffi::napi_callback,
-            ),
-            (
                 &b"setColorScheme\0"[..],
                 bridge::set_color_scheme as ffi::napi_callback,
             ),

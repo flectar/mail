@@ -537,16 +537,16 @@ pub(super) fn request_pasteboard() {
     let _ = call_closure(&REQUEST_PASTEBOARD, "requestPasteboard", ());
 }
 
-/// `setClipboardText(text, html)`: the ArkTS page read the system pasteboard
-/// on the UI thread. Empty text or HTML invalidates the corresponding cache.
+/// `setClipboardText(text)`: the ArkTS page read the system pasteboard on the
+/// UI thread. Empty text invalidates the cache.
 pub(super) unsafe extern "C" fn set_clipboard_text(
     env: napi_env,
     info: ffi::napi_callback_info,
 ) -> napi_value {
     // SAFETY: live `env`/`info` from the NAPI runtime.
     unsafe {
-        let mut argc: usize = 2;
-        let mut argv: [napi_value; 2] = [core::ptr::null_mut(); 2];
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
         let rc = ffi::napi_get_cb_info(
             env,
             info,
@@ -557,20 +557,7 @@ pub(super) unsafe extern "C" fn set_clipboard_text(
         );
         if rc == ffi::NAPI_OK && argc >= 1 {
             let text = read_string(env, argv[0]).unwrap_or_default();
-            let html = if argc >= 2 {
-                read_string(env, argv[1]).unwrap_or_default()
-            } else {
-                String::new()
-            };
-            // Set the HTML first: a formatted paste racing this update then
-            // sees the new HTML rather than mixing it with the old text.
-            let text_len = text.len();
-            let html_len = html.len();
-            flectar_mail::platform::set_clipboard_html((!html.is_empty()).then_some(html));
             slint_ohos_backend::clipboard::set_cached_text((!text.is_empty()).then_some(text));
-            slint_ohos_backend::ohos_info!(
-                "mail: clipboard cache updated ({text_len} text bytes, {html_len} HTML bytes)"
-            );
         }
         undefined(env)
     }
@@ -628,34 +615,6 @@ pub(super) unsafe extern "C" fn ime_delete(
             1
         };
         slint_ohos_backend::ime::delete_left(count);
-        undefined(env)
-    }
-}
-
-/// `imeExtendAction(action)`: the system keyboard reported a hardware shortcut
-/// (Ctrl+A/C/X/V) as an extend action instead of a key event.
-pub(super) unsafe extern "C" fn ime_extend_action(
-    env: napi_env,
-    info: ffi::napi_callback_info,
-) -> napi_value {
-    // SAFETY: live `env`/`info` from the NAPI runtime.
-    unsafe {
-        let mut argc: usize = 1;
-        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
-        if ffi::napi_get_cb_info(
-            env,
-            info,
-            &mut argc,
-            argv.as_mut_ptr(),
-            core::ptr::null_mut(),
-            core::ptr::null_mut(),
-        ) == ffi::NAPI_OK
-            && argc >= 1
-            && let Some(action) = read_int64(env, argv[0])
-            && let Ok(action) = i32::try_from(action)
-        {
-            slint_ohos_backend::ime::extend_action(action);
-        }
         undefined(env)
     }
 }
