@@ -723,7 +723,10 @@ struct Index {
       const data = await board.getData();
       const count = data.getRecordCount();
       if (count === 0 && await board.hasData()) {
-        status = CLIPBOARD_REFUSED;
+        // Nothing although the clipboard holds data. Without the permission
+        // the system refused the read. With it, fetching another device's
+        // copy failed or ran out of time, which the next paste tries again.
+        status = this.pasteboardAllowed() ? CLIPBOARD_FAILED : CLIPBOARD_REFUSED;
       } else {
         // Like getPrimaryText and getPrimaryHtml, take the first text and the
         // first HTML of all records, extra entries included. The records'
@@ -753,12 +756,27 @@ struct Index {
         status = textFailed && text === '' ? CLIPBOARD_FAILED : CLIPBOARD_READ;
       }
     } catch (error) {
-      hilog.error(0x0000, LOG_TAG, 'clipboard read failed: %{public}d',
-        (error as BusinessError).code);
+      const failure = error as BusinessError;
+      // The SDK documents 201 for a read without the permission.
+      status = failure.code === 201 ? CLIPBOARD_REFUSED : CLIPBOARD_FAILED;
+      hilog.error(0x0000, LOG_TAG, 'clipboard read failed: %{public}d', failure.code);
     }
     this.nativeModule?.clipboardResult?.(requestId, status, text, html);
     if (status === CLIPBOARD_REFUSED) {
       this.askForPasteboard();
+    }
+  }
+
+  private pasteboardAllowed(): boolean {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      return abilityAccessCtrl.createAtManager().checkAccessTokenSync(
+        context.applicationInfo.accessTokenId, READ_PASTEBOARD) ===
+        abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'clipboard access check failed: %{public}d',
+        (error as BusinessError).code);
+      return false;
     }
   }
 
@@ -795,11 +813,6 @@ struct Index {
       }
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const manager = abilityAccessCtrl.createAtManager();
-      if (manager.checkAccessTokenSync(context.applicationInfo.accessTokenId, READ_PASTEBOARD) ===
-        abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
-        // Allowed, yet refused: the data is not shared with this app.
-        return;
-      }
       const result: PermissionRequestResult =
         await manager.requestPermissionsFromUser(context, [READ_PASTEBOARD]);
       let granted = result.authResults.length > 0 && result.authResults[0] === 0;
