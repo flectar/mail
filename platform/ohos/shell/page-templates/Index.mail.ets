@@ -1039,7 +1039,9 @@ struct Index {
           this.lastImeCursor = '';
           const pending = this.pendingImePassword;
           this.pendingImePassword = undefined;
-          this.showIme(pending ?? password);
+          if (this.imeFocused) {
+            this.showIme(pending ?? password);
+          }
         }).catch((error: BusinessError): void => {
           this.imeAttachPending = false;
           const pending = this.pendingImePassword;
@@ -1253,6 +1255,8 @@ struct Index {
 
   private hideIme(): void {
     this.imeFocused = false;
+    // A request still waiting on an attach is for a field that has left.
+    this.pendingImePassword = undefined;
     if (!this.imeAttached) {
       return;
     }
