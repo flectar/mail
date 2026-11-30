@@ -55,31 +55,15 @@ system fonts explicitly from `/system/fonts`.
 
 Paths come from `scripts/env.sh` unless a step says otherwise.
 
-The port builds in two flavours:
-
-- **HarmonyOS** (primary): the DevEco Studio / Command Line Tools SDK with
-  `sdk/default/{openharmony,hms}`. Set `HARMONY_CLT_ROOT` to the tools tree;
-  `scripts/env.sh` auto-detects the installed HNP copy on this device. The
-  `hms` tree carries Scan Kit, so this flavour scans QR codes on phones and
-  tablets. Its minimum is HarmonyOS `6.1.0(23)`.
-- **OpenHarmony**: the flat SDK at `OHOS_SDK_ROOT` (default
-  `~/.harmonybrew/opt/ohos-sdk`) plus `OHOS_SDK_NATIVE`. Scan Kit is not part
-  of that SDK, so this flavour has no scanner; Sync still pairs through codes
-  and displayed QR codes. The profile keeps `compatibleSdkVersion: '18'` for
-  its build, but the port's packaging keeps the HarmonyOS manifest
-  coordinates the device loads, so the packaged hap still carries the
-  HarmonyOS minimum. There is no OpenHarmony phone target yet.
-
-`SCAN_KIT=auto` (the default) uses HarmonyOS when `HARMONY_CLT_ROOT` has the
-hms Scan Kit, otherwise OpenHarmony. Set `SCAN_KIT=harmony` or
-`SCAN_KIT=openharmony` to choose explicitly. The HarmonyOS hvigor rejects an
-OpenHarmony `runtimeOS`, so the flavours live in `build-profile.json5`
-(HarmonyOS) and `build-profile.openharmony.json5`. The build works in a fresh
-copy of `shell/` under `build/shell` and uses the OpenHarmony profile there,
-so it never edits a tracked file. The build
-asserts the `modules.abc` module table contains `@hms:core.scan` only for
-HarmonyOS.
-
+- The OpenHarmony SDK (`OHOS_SDK_ROOT`, default `~/.harmonybrew/opt/ohos-sdk`)
+  plus its native subdirectory (`OHOS_SDK_NATIVE`). The Rust library links
+  against that native SDK in both flavours below.
+- For the HarmonyOS flavour, the DevEco Studio / Command Line Tools, whose SDK
+  has `sdk/default/{openharmony,hms}`. `build-hap.sh` takes the newest HNP
+  install under `/data/service/hnp/hmos-clt.org` that carries Scan Kit. Set
+  `HARMONY_CLT_ROOT` to use another tools tree, or `HARMONY_SDK_ROOT`,
+  `HARMONY_NODE_HOME`, `HARMONY_HVIGOR` and `HARMONY_HAP_SIGN_TOOL` to replace
+  single parts of it.
 - `hdc` and explicit debug signing material: the AGC debug profile,
   certificate and keystore through `DEBUG_PROFILE`, `DEBUG_CERT` and
   `DEBUG_P12` (plus `DEBUG_KEY_ALIAS`, and `DEBUG_KEY_PWD`/
@@ -89,40 +73,63 @@ HarmonyOS.
   Neither password is stored in this repository. Debug signing is local-only:
   CI builds with `SKIP_SIGN=1` and never receives this material.
 - HarmonyOS uses the CLT's own `node` and `hvigor` (`HARMONY_NODE_HOME`,
-  `HARMONY_HVIGOR`); OpenHarmony uses `$HOME/arkts-build/node_modules/@ohos/hvigor`.
-  Both use OpenJDK 17 (`$HOME/.harmonybrew/opt/openjdk@17`).
+  `HARMONY_HVIGOR`), and OpenHarmony uses
+  `$HOME/arkts-build/node_modules/@ohos/hvigor`. Both use OpenJDK 17
+  (`$HOME/.harmonybrew/opt/openjdk@17`).
 - The Rust `aarch64-unknown-linux-ohos` target (built natively on the device).
 
 The x64 `command-line-tools` archive cannot run its native tools on an arm64
 device; use the DevEco Studio / HNP CLT installed for the device (the HNP
 `node`, `es2abc`, `restool` and `hap-sign-tool` are arm64).
 
+## Flavours
+
+The port builds in two flavours, chosen with `SCAN_KIT`.
+
+- **HarmonyOS** (`SCAN_KIT=harmony`, the primary one) compiles the ArkTS
+  shell with the HarmonyOS SDK. Its `hms` tree carries Scan Kit, so this
+  flavour scans QR codes on phones and tablets. Its minimum is HarmonyOS
+  `6.1.0(23)`.
+- **OpenHarmony** (`SCAN_KIT=openharmony`) compiles it with the OpenHarmony
+  SDK. Scan Kit is not part of that SDK, so this flavour has no scanner, and
+  Sync still pairs through codes and displayed QR codes. The profile keeps
+  `compatibleSdkVersion: '18'` for its build, but the port's packaging keeps
+  the HarmonyOS manifest coordinates the device loads, so the packaged hap
+  still carries the HarmonyOS minimum. There is no OpenHarmony phone target
+  yet.
+
+`SCAN_KIT=auto`, the default, builds HarmonyOS when those tools are installed
+with Scan Kit and OpenHarmony otherwise. A `RELEASE_SIGN=1` build never falls
+back on its own, so a signed OpenHarmony release needs `SCAN_KIT=openharmony`.
+
+The HarmonyOS hvigor rejects an OpenHarmony `runtimeOS`, so the flavours live
+in `build-profile.json5` (HarmonyOS) and `build-profile.openharmony.json5`.
+After compiling, the build checks the module table in `modules.abc`. An
+OpenHarmony hap must not import any `@hms:` module, which would fail at
+startup, and the HarmonyOS mail hap must import Scan Kit (`@hms:core.scan`).
+
 ## Build and install
 
 ```sh
 . platform/ohos/scripts/env.sh
 
-# HarmonyOS: Scan Kit on phones and tablets.
+# HarmonyOS, with the Scan Kit scanner.
 SCAN_KIT=harmony APP=mail PROFILE=release CARGO_BUILD_JOBS=4 \
     sh platform/ohos/scripts/build-hap.sh
-
-# OpenHarmony: no scanner; pair with codes or displayed QR codes.
-SCAN_KIT=openharmony APP=mail PROFILE=release SKIP_SIGN=1 \
-    sh platform/ohos/scripts/build-hap.sh
-
 hdc file send platform/ohos/build/flectar_mail_ohos-signed.hap /data/local/tmp/flectar.hap
 hdc shell "bm install -r -d -p /data/local/tmp/flectar.hap"
 hdc shell "aa start -a EntryAbility -b com.flectar.mail"
+
+# OpenHarmony, without a scanner. Codes and displayed QR codes still pair.
+SCAN_KIT=openharmony APP=mail PROFILE=release CARGO_BUILD_JOBS=4 \
+    sh platform/ohos/scripts/build-hap.sh
 ```
 
-The HarmonyOS hap keeps the established `flectar_mail_ohos-signed.hap`
-name; the OpenHarmony fallback is `flectar_mail_ohos-openharmony-signed.hap`
-so the two builds cannot overwrite each other.
-
-`SCAN_KIT=auto` omits the choice: it uses HarmonyOS when the CLT has the hms
-Scan Kit, otherwise OpenHarmony. In each flavour the build verifies the ArkTS
-module table: HarmonyOS must contain `@hms:core.scan`, OpenHarmony must not,
-so an OpenHarmony hap cannot fail at startup on a missing HMS module.
+The HarmonyOS mail hap keeps its established name and the OpenHarmony one is
+`flectar_mail_ohos-openharmony-signed.hap`, so neither build overwrites the
+other's hap. The demo has no scanner, so both of its flavours build the same
+`slint_ohos_demo-signed.hap`, which `scripts/run-device.sh` installs by
+default.
 
 The bundle name defaults to `com.flectar.mail`. The hap version follows the
 workspace `Cargo.toml`: `versionName` is the crate version and `versionCode`
@@ -170,11 +177,13 @@ and never receives the keystore or its password. The password comes from
 version downgrade") because the shared bundle name carries the DevEco
 project's version code.
 
-The build script works in a copy of `shell/` under `build/shell`. It generates
-the entry page (`Index.ets`) and the scanner module (`ScanQr.ets`) there from
-`shell/page-templates/`, and sets the bundle and version in that copy's
-`app.json5`. An IDE build of `shell/` itself needs those two pages copied into
-`shell/entry/src/main/ets/pages/` first.
+The build script works in a fresh copy of `shell/` under `build/shell`, so it
+never edits a tracked file. It generates the entry page (`Index.ets`) there
+from `shell/page-templates/`, plus the scanner module (`ScanQr.ets`) the mail
+page imports. It also sets the bundle and version in that copy's `app.json5`
+and, for OpenHarmony, puts `build-profile.openharmony.json5` in place of
+`build-profile.json5`. An IDE build of `shell/` itself needs the same pages
+copied into `shell/entry/src/main/ets/pages/` first.
 
 ## CI
 
@@ -182,9 +191,10 @@ The platform is tier 3: it is built by a manually dispatched workflow
 (`.github/workflows/ohos.yml`), not on every pull request. The HarmonyOS SDK
 and hvigor are not anonymously downloadable, so the build job targets a
 self-hosted runner with the prerequisites above. The workflow only builds. It
-checks formatting and clippy, runs the script with `SKIP_SIGN=1` and uploads
-the unsigned hap. It never receives signing material, so release signing stays
-the local `RELEASE_SIGN=1` step above.
+checks formatting and clippy, runs the script with `SKIP_SIGN=1` for the
+flavour chosen at dispatch and uploads the unsigned hap under a name that
+carries the flavour. It never receives signing material, so release signing
+stays the local `RELEASE_SIGN=1` step above.
 
 ## Why the hap is re-packed by hand
 
