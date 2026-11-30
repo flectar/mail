@@ -102,7 +102,8 @@ struct Index {
   // The keyboard type Slint asked for last, which a reattach uses even when
   // the attach for it failed.
   private imeRequestedPassword: boolean = false;
-  // One reattach after the service dropped the client, until the next focus.
+  // One reattach after the service dropped the client, until a field is
+  // focused, the window is activated or a cursor update goes through again.
   private imeReattachTried: boolean = false;
   private imePasteAt: number = 0;
   private imePassword: boolean | undefined = undefined;
