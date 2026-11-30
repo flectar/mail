@@ -192,7 +192,7 @@ component ColorPicker inherits Rectangle {
         forward-focus: palette-keys;
 
         Rectangle {
-            border-radius: 8px;
+            border-radius: LayoutMetrics.corner-radius;
             border-width: 1px;
             border-color: root.subtle-border-color;
             background: root.raised-color;
@@ -232,7 +232,7 @@ component ColorPicker inherits Rectangle {
                 y: root.inset - 4px;
                 width: root.grid-width + 8px;
                 height: root.none-height;
-                border-radius: 5px;
+                border-radius: LayoutMetrics.corner-base * 0.5;
                 background: (root.keyboard-used && root.highlighted == -1) || none-hit.has-hover ? root.control-hover-color : transparent;
 
                 Text {
@@ -279,7 +279,7 @@ component ColorPicker inherits Rectangle {
                     y: -3px;
                     width: parent.width + 6px;
                     height: parent.height + 6px;
-                    border-radius: 5px;
+                    border-radius: LayoutMetrics.corner-base * 0.5;
                     border-width: 2px;
                     border-color: swatch.value == root.current ? root.accent-color
                         : (root.keyboard-used && index == root.highlighted) || swatch-hit.has-hover ? root.secondary-color
@@ -287,7 +287,7 @@ component ColorPicker inherits Rectangle {
                 }
 
                 Rectangle {
-                    border-radius: 3px;
+                    border-radius: LayoutMetrics.corner-base * 0.3;
                     border-width: 1px;
                     border-color: root.subtle-border-color;
                     background: swatch.color;
@@ -318,7 +318,7 @@ component BarButton inherits Rectangle {
 
     height: 32px;
     width: label.preferred-width + (root.has-menu ? 34px : 20px);
-    border-radius: 6px;
+    border-radius: LayoutMetrics.small-radius;
     border-width: keyboard.focus-visible ? 2px : 0px;
     border-color: root.text-color;
     background: area.has-hover ? root.hover-background : transparent;
@@ -691,7 +691,7 @@ export component ComposerAttachments inherits Rectangle {
                     for attachment[index] in root.attachments : Rectangle {
                         width: 194px;
                         height: 36px + root.chip-growth;
-                        border-radius: 7px;
+                        border-radius: LayoutMetrics.corner-base * 0.7;
                         border-width: 1px;
                         border-color: root.subtle-border-color;
                         background: root.background-color;
@@ -746,7 +746,7 @@ export component ComposerAttachments inherits Rectangle {
                     for link[index] in root.links : Rectangle {
                         width: 194px;
                         height: 36px + root.chip-growth;
-                        border-radius: 7px;
+                        border-radius: LayoutMetrics.corner-base * 0.7;
                         border-width: 1px;
                         border-color: link.failed ? #d73a4966 : root.subtle-border-color;
                         background: root.background-color;
@@ -1106,7 +1106,7 @@ export component ImageBar inherits Rectangle {
 
     width: bar-row.preferred-width;
     height: 38px;
-    border-radius: 8px;
+    border-radius: LayoutMetrics.corner-radius;
     border-width: 1px;
     border-color: root.subtle-border-color;
     background: root.raised-color;
@@ -1282,7 +1282,7 @@ export component ImageResizeFrame inherits Rectangle {
         y: (corner.bottom ? root.image-height : 0px) - 6px;
         width: 12px;
         height: 12px;
-        border-radius: 3px;
+        border-radius: LayoutMetrics.corner-base * 0.3;
         border-width: 2px;
         border-color: root.accent-color;
         background: root.handle-color;
@@ -1354,7 +1354,7 @@ export component ImageAltEditor inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: root.compact ? min(380px, parent.width - 32px) : 420px;
         height: alt-field.y + 124px;
-        border-radius: 10px;
+        border-radius: LayoutMetrics.container-radius;
         border-width: 1px;
         border-color: root.frame-border-color;
         background: root.background-color;
@@ -1386,7 +1386,7 @@ export component ImageAltEditor inherits Rectangle {
             y: alt-note.y + alt-note.height + 10px;
             width: parent.width - 40px;
             height: 38px;
-            border-radius: 7px;
+            border-radius: LayoutMetrics.corner-base * 0.7;
             border-width: 1px;
             border-color: alt-input.has-focus ? root.accent-color : root.frame-border-color;
             background: root.background-color;
@@ -1579,7 +1579,7 @@ export component LinkEditor inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: root.compact ? min(380px, parent.width - 32px) : 420px;
         height: link-field.y + 124px;
-        border-radius: 10px;
+        border-radius: LayoutMetrics.container-radius;
         border-width: 1px;
         border-color: root.frame-border-color;
         background: root.background-color;
@@ -1611,7 +1611,7 @@ export component LinkEditor inherits Rectangle {
             y: link-note.y + link-note.height + 10px;
             width: parent.width - 40px;
             height: 38px;
-            border-radius: 7px;
+            border-radius: LayoutMetrics.corner-base * 0.7;
             border-width: 1px;
             border-color: link-input.has-focus ? root.accent-color : root.frame-border-color;
             background: root.background-color;
@@ -1719,7 +1719,7 @@ export component TranslateEditor inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: root.compact ? min(380px, parent.width - 32px) : 420px;
         height: translate-apply.y + translate-apply.height + 20px;
-        border-radius: 10px;
+        border-radius: LayoutMetrics.container-radius;
         border-width: 1px;
         border-color: root.frame-border-color;
         background: root.background-color;
@@ -1817,7 +1817,7 @@ export component DiscardConfirmation inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: root.compact ? min(360px, parent.width - 32px) : 360px;
             height: discard-message.y + discard-message.height + 75px;
-            border-radius: 10px;
+            border-radius: LayoutMetrics.container-radius;
             border-width: 1px;
             border-color: root.frame-border-color;
             background: root.background-color;

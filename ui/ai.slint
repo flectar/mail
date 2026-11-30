@@ -3,6 +3,7 @@ import { Button } from "components/button.slint";
 import { LineEdit } from "components/controls.slint";
 import { SettingsSelect } from "components/settings-components.slint";
 import { TypeScale } from "typography.slint";
+import { LayoutMetrics } from "design-system.slint";
 
 // A prompt the user saved: its name in menus, and what it asks for.
 export struct AiPromptRow {
@@ -114,7 +115,7 @@ export component AiPage inherits VerticalLayout {
     Rectangle {
         height: max(120px, server-box.preferred-height);
         background: root.surface;
-        border-radius: 8px;
+        border-radius: LayoutMetrics.corner-radius;
         border-width: 1px;
         border-color: root.border-subtle;
         server-box := VerticalBox {
@@ -235,7 +236,7 @@ export component AiPage inherits VerticalLayout {
     Rectangle {
         height: max(60px, prompts-box.preferred-height);
         background: root.surface;
-        border-radius: 8px;
+        border-radius: LayoutMetrics.corner-radius;
         border-width: 1px;
         border-color: root.border-subtle;
         prompts-box := VerticalBox {
@@ -305,7 +306,7 @@ export component AiPage inherits VerticalLayout {
     Rectangle {
         height: max(60px, privacy-box.preferred-height);
         background: root.surface;
-        border-radius: 8px;
+        border-radius: LayoutMetrics.corner-radius;
         border-width: 1px;
         border-color: root.border-subtle;
         privacy-box := VerticalBox {

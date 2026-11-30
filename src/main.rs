@@ -34,6 +34,7 @@ mod compose_quote;
 mod composer;
 mod contact_import;
 mod contacts;
+mod corners;
 mod data_controller;
 mod date_format;
 mod dav_discovery;

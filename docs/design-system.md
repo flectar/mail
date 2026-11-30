@@ -21,7 +21,7 @@ see the dark theme.
 | Control | 36 px tall | `LayoutMetrics.medium-control-height` |
 | Large control | 40 px tall | `LayoutMetrics.control-height` |
 | Phone control | 44 px tall | `LayoutMetrics.touch-target` |
-| Corner base | 10 px | `LayoutMetrics.corner-base` |
+| Corner base | 10 px, or 0, 5, 15 or 20 px from Settings' Corners | `LayoutMetrics.corner-base`, `LayoutMetrics.corners` |
 | Control corners | 8 px, four fifths of the base | `LayoutMetrics.corner-radius` |
 | Card and tab track corners | 10 px, the base | `LayoutMetrics.container-radius` |
 | Small corners, such as a menu row | 6 px, three fifths of the base | `LayoutMetrics.small-radius` |
@@ -52,11 +52,14 @@ the surface, they follow every palette and both themes. Use them, or the names
 built on them, rather than a gray of a control's own.
 
 Every corner follows the corner base, so one value makes the whole app squarer
-or rounder, as shadcn derives its corners from one `--radius`. Things round by
-nature stay round, such as avatars, a switch's track and a radio button, with
-`self.height / 2`. `scripts/check-design-corners.py` fails the build when a
-file gains a corner written in fixed pixels, and the allowance in
-`scripts/design-corners-baseline.json` only goes down as areas move over.
+or rounder, as shadcn derives its corners from one `--radius`. Settings'
+Corners picks it: Square, Small, Default, Large or Larger set the base to 0, 5,
+10, 15 or 20 px, and `src/corners.rs` applies the choice to every window. A
+corner that isn't one of the named values is the base times its share, such as
+`LayoutMetrics.corner-base * 1.2` for a 12 px corner at the default. Things
+round by nature stay round, such as avatars, a switch's track, a radio button,
+dots and progress bars, with `self.height / 2`. `scripts/check-design-corners.py`
+fails the build when any file has a corner written in fixed pixels.
 
 ## Controls
 

@@ -429,7 +429,7 @@ export component EmailComposer inherits Rectangle {
     private property <bool> framed: !root.compact && !root.windowed;
 
     background: root.background-color;
-    border-radius: root.framed ? 12px : 0px;
+    border-radius: root.framed ? LayoutMetrics.corner-base * 1.2 : 0px;
     border-width: root.framed ? 1px : 0px;
     border-color: root.frame-border-color;
     drop-shadow-blur: root.framed ? 24px : 0px;
@@ -1320,7 +1320,7 @@ export component EmailComposer inherits Rectangle {
         width: parent.width - 16px;
         height: parent.height - 16px;
         z: 5000;
-        border-radius: 12px;
+        border-radius: LayoutMetrics.corner-base * 1.2;
         border-width: 2px;
         border-color: root.accent-color;
         background: root.background-color.with-alpha(0.92);

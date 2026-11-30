@@ -2,7 +2,7 @@ import { HorizontalBox, StyleMetrics, VerticalBox } from "std-widgets.slint";
 import { MailAttachments } from "../models.slint";
 import { DocumentPreview, TextPreview } from "../components/document-preview.slint";
 import { ToolbarIconButton } from "../components/controls.slint";
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 
@@ -20,7 +20,7 @@ export component AttachmentPreviewDialog inherits Rectangle {
         y: root.controls-inset + (parent.height - root.controls-inset - self.height) / 2;
         width: root.compact ? parent.width : min(1000px, parent.width - 48px);
         height: root.compact ? parent.height : parent.height - root.controls-inset - 48px;
-        background: AppTheme.surface; border-radius: root.compact ? 0px : 12px;
+        background: AppTheme.surface; border-radius: root.compact ? 0px : LayoutMetrics.corner-base * 1.2;
         keys := FocusScope {
             key-pressed(event) => {
                 if event.text == Key.Escape { MailAttachments.command("close", ""); return accept; }

@@ -305,7 +305,7 @@ export component TranslationPage inherits VerticalLayout {
     Rectangle {
         height: max(120px, service-box.preferred-height);
         background: root.surface;
-        border-radius: 8px;
+        border-radius: LayoutMetrics.corner-radius;
         border-width: 1px;
         border-color: root.border-subtle;
         service-box := VerticalBox {
@@ -419,7 +419,7 @@ export component TranslationPage inherits VerticalLayout {
     if Translation.service-index > 0 : Rectangle {
         height: max(120px, messages-box.preferred-height);
         background: root.surface;
-        border-radius: 8px;
+        border-radius: LayoutMetrics.corner-radius;
         border-width: 1px;
         border-color: root.border-subtle;
         messages-box := VerticalBox {

@@ -44,12 +44,19 @@ export global LayoutMetrics {
     out property <length> small-control-height: 32px;
     out property <length> medium-control-height: 36px;
     out property <length> control-height: 40px;
-    // Every corner follows one value, so that a setting can make the whole
-    // app squarer or rounder at once. Corners of a control, such as a button
-    // or a field, are four fifths of it; corners of what holds controls, such
-    // as a card or the track of tabs, are all of it; small ones, such as a
-    // checkbox or a menu row, three fifths.
-    in-out property <length> corner-base: 10px;
+    // Every corner follows one value, so that Settings' Corners makes the
+    // whole app squarer or rounder at once (src/corners.rs). Corners of a
+    // control, such as a button or a field, are four fifths of it; corners of
+    // what holds controls, such as a card or the track of tabs, are all of
+    // it; small ones, such as a checkbox or a menu row, three fifths.
+    // "square", "small", "default", "large" or "larger".
+    in-out property <string> corners: "default";
+    callback choose-corners(string);
+    in-out property <length> corner-base: root.corners == "square" ? 0px
+        : root.corners == "small" ? 5px
+        : root.corners == "large" ? 15px
+        : root.corners == "larger" ? 20px
+        : 10px;
     out property <length> corner-radius: root.corner-base * 0.8;
     out property <length> container-radius: root.corner-base;
     out property <length> small-radius: root.corner-base * 0.6;
