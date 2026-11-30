@@ -729,23 +729,28 @@ struct Index {
         // first HTML of all records, extra entries included. The records'
         // getData fetches delayed and remote entries off this thread.
         const types: Array<string> = [pasteboard.MIMETYPE_TEXT_PLAIN, pasteboard.MIMETYPE_TEXT_HTML];
+        let textFailed = false;
         for (let index = 0; index < count && (text === '' || html === ''); index++) {
           const record: pasteboard.PasteDataRecord = data.getRecord(index);
           const valid: Array<string> = record.getValidTypes(types);
           if (text === '' && valid.includes(pasteboard.MIMETYPE_TEXT_PLAIN)) {
-            const value: pasteboard.ValueType = await record.getData(pasteboard.MIMETYPE_TEXT_PLAIN);
-            if (typeof value === 'string') {
+            const value = await this.clipboardEntry(record, pasteboard.MIMETYPE_TEXT_PLAIN);
+            if (value === undefined) {
+              textFailed = true;
+            } else {
               text = value;
             }
           }
           if (html === '' && valid.includes(pasteboard.MIMETYPE_TEXT_HTML)) {
-            const value: pasteboard.ValueType = await record.getData(pasteboard.MIMETYPE_TEXT_HTML);
-            if (typeof value === 'string' && value.length <= CLIPBOARD_HTML_LIMIT) {
+            const value = await this.clipboardEntry(record, pasteboard.MIMETYPE_TEXT_HTML);
+            if (value !== undefined && value.length <= CLIPBOARD_HTML_LIMIT) {
               html = value;
             }
           }
         }
-        status = CLIPBOARD_READ;
+        // HTML that could not be had leaves a plain paste. Text that could
+        // not be had is tried again by the next paste.
+        status = textFailed && text === '' ? CLIPBOARD_FAILED : CLIPBOARD_READ;
       }
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'clipboard read failed: %{public}d',
@@ -754,6 +759,20 @@ struct Index {
     this.nativeModule?.clipboardResult?.(requestId, status, text, html);
     if (status === CLIPBOARD_REFUSED) {
       this.askForPasteboard();
+    }
+  }
+
+  // One entry of a clipboard record as text, or undefined when it can't be
+  // had: the app that copied a delayed entry renders it now, and may fail.
+  private async clipboardEntry(
+    record: pasteboard.PasteDataRecord, type: string): Promise<string | undefined> {
+    try {
+      const value: pasteboard.ValueType = await record.getData(type);
+      return typeof value === 'string' ? value : '';
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'clipboard entry unavailable: %{public}d',
+        (error as BusinessError).code);
+      return undefined;
     }
   }
 
