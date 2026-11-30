@@ -140,17 +140,21 @@ pub fn write_text(text: &str) {
 /// What the clipboard holds now: what the app last wrote or read while the
 /// pasteboard has not changed since, or else what the host reads.
 fn contents() -> Option<Contents> {
-    let (mark, remote) = {
+    let (count, remote) = {
         let board = Board::open()?;
         // Asking about types, counts and changes needs no permission and
         // reads nothing.
         if !board.has_text() {
+            // Cleared, expired, or the pasteboard service restarted, which
+            // also starts its count again.
+            lock().forget();
             return None;
         }
-        let remote = remote_copies();
-        (board.mark(remote), remote)
+        (board.raw_change_count(), remote_copies())
     };
+    let mark = Mark::at(count, remote);
     let mut cache = lock();
+    cache.count_seen(count);
     match cache.lookup(mark, remote, Instant::now()) {
         Lookup::Current(contents) => return Some(contents),
         Lookup::Nothing => return None,
@@ -256,15 +260,6 @@ impl Board {
         unsafe { ffi::OH_Pasteboard_GetChangeCount(self.0) }
     }
 
-    /// Where the pasteboard stands now, when that can be told.
-    fn mark(&self, remote: Option<u64>) -> Option<Mark> {
-        let count = self.raw_change_count();
-        Some(Mark {
-            count: (count != 0).then_some(count)?,
-            remote: remote?,
-        })
-    }
-
     /// Whether the pasteboard holds text or HTML, which is all a paste uses.
     fn has_text(&self) -> bool {
         // SAFETY: `self.0` is a live handle and the types are NUL-terminated
@@ -293,6 +288,15 @@ struct Mark {
 }
 
 impl Mark {
+    /// Where the pasteboard stands at this change count, when that can be
+    /// told.
+    fn at(count: u32, remote: Option<u64>) -> Option<Mark> {
+        Some(Mark {
+            count: (count != 0).then_some(count)?,
+            remote: remote?,
+        })
+    }
+
     /// Where the app's own write left the pasteboard, from the change counts
     /// before and after it and the remote copies announced before it. The
     /// write is the one change unless another app wrote meanwhile, and then
@@ -377,6 +381,22 @@ impl Cache {
                 }
             }
             _ => Lookup::Changed,
+        }
+    }
+
+    /// Forget what the app wrote or read: the clipboard no longer holds it.
+    fn forget(&mut self) {
+        self.contents = Contents::default();
+        self.mark = None;
+        self.last = None;
+    }
+
+    /// The pasteboard service counts from 0 again after a restart, so a count
+    /// below the stored one means the stored contents are gone, and a later
+    /// count could match their mark by chance.
+    fn count_seen(&mut self, count: u32) {
+        if self.mark.is_some_and(|mark| count < mark.count) {
+            self.forget();
         }
     }
 
@@ -516,6 +536,25 @@ mod tests {
         // Another app copied something since.
         assert_eq!(cache.lookup(at(8), LOCAL, now), Lookup::Changed);
         assert_eq!(cache.lookup(None, LOCAL, now), Lookup::Changed);
+    }
+
+    #[test]
+    fn a_restarted_pasteboard_service_forgets_the_contents() {
+        let mut cache = Cache::new();
+        let now = Instant::now();
+        cache.wrote("copied here", at(7));
+        cache.count_seen(8);
+        assert_eq!(
+            cache.lookup(at(7), LOCAL, now),
+            Lookup::Current(text("copied here"))
+        );
+        // The service restarted and counted up from 0.
+        cache.count_seen(2);
+        assert_eq!(cache.lookup(at(7), LOCAL, now), Lookup::Changed);
+
+        cache.wrote("again", at(3));
+        cache.forget();
+        assert_eq!(cache.lookup(at(3), LOCAL, now), Lookup::Changed);
     }
 
     #[test]

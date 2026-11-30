@@ -214,7 +214,9 @@ unsafe extern "C" {
     /// `"text/html"`, ...). Needs no permission (API 13).
     pub fn OH_Pasteboard_HasType(pasteboard: *mut OH_Pasteboard, type_: *const c_char) -> bool;
     /// How often the pasteboard was written, 0 when unknown. Clearing and
-    /// expiry do not count. Needs no permission (API 18).
+    /// expiry do not count, and the count starts again from 0 when the
+    /// pasteboard service restarts, which the system may make it do while it
+    /// holds no data. Needs no permission (API 18).
     pub fn OH_Pasteboard_GetChangeCount(pasteboard: *mut OH_Pasteboard) -> u32;
     /// Calls `observer` on changes of `type_` (`NOTIFY_*`) while `pasteboard`
     /// lives. Needs no permission (API 13).
