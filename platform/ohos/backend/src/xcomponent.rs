@@ -73,6 +73,17 @@ fn mark_key_up(code: i32) {
     }
 }
 
+fn any_held(codes: &[i32]) -> bool {
+    keys_down()
+        .lock()
+        .is_ok_and(|keys| keys.iter().any(|held| codes.contains(held)))
+}
+
+/// Whether Slint has seen a Ctrl key go down and not come up again.
+pub(crate) fn ctrl_held() -> bool {
+    any_held(&[ffi::KEY_CTRL_LEFT, ffi::KEY_CTRL_RIGHT])
+}
+
 /// How long `OnSurfaceDestroyed` may block the OHOS main thread waiting for the
 /// Slint thread to acknowledge the teardown (one frame is ~16 ms).
 const DESTROY_ACK_TIMEOUT: Duration = Duration::from_millis(500);

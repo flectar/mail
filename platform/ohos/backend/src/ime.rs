@@ -4,8 +4,8 @@
 //! an editable field gains or loses focus (`InputMethodRequest`). The shell
 //! registers ArkTS hooks that attach the OHOS input-method controller and
 //! show/hide the system keyboard; committed text, deletions, the action key
-//! and hardware shortcuts come back through the exported NAPI functions and
-//! are dispatched to Slint as ordinary key events.
+//! and the input method's editing actions come back through the exported NAPI
+//! functions and are dispatched to Slint as ordinary key events.
 
 use std::sync::OnceLock;
 
@@ -92,8 +92,8 @@ pub fn function_key_enter() {
     }
 }
 
-/// A hardware shortcut that the system IME reports as an extend action.
-/// Values match `inputMethod.ExtendAction` on the ArkTS side.
+/// A shortcut that an input method reports as an extend action. Values match
+/// `inputMethod.ExtendAction` on the ArkTS side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExtendAction {
     SelectAll,
@@ -122,27 +122,37 @@ impl ExtendAction {
             Self::Paste => "v",
         }
     }
+
+    /// The key events that perform this action in Slint. Ctrl goes around the
+    /// key only when it is not held already: releasing a Ctrl the user still
+    /// holds would turn the next key of a shortcut into typing.
+    fn replay(self, ctrl_held: bool) -> Vec<(slint::SharedString, bool)> {
+        let key: slint::SharedString = self.shortcut().into();
+        if ctrl_held {
+            return vec![(key.clone(), true), (key, false)];
+        }
+        let control: slint::SharedString = slint::platform::Key::Control.into();
+        vec![
+            (control.clone(), true),
+            (key.clone(), true),
+            (key, false),
+            (control, false),
+        ]
+    }
 }
 
-/// Select-all, cut, copy or paste from the system keyboard.
+/// Select-all, cut, copy or paste from the input method.
 ///
-/// With an input method client attached, a 2-in-1 keyboard turns Ctrl+A/C/X/V
-/// into these actions instead of delivering the physical key to the
-/// XComponent. Replay the equivalent Ctrl shortcut through Slint's normal key
-/// path, which updates the modifier state and lets the focused text field or
-/// the application's own shortcut handler perform the action.
+/// While a client is attached, the input method may turn Ctrl+A/C/X/V into
+/// these actions instead of passing the key on to the XComponent, and its
+/// soft keyboard's editing panel sends them too. Replay the equivalent Ctrl
+/// shortcut through Slint's normal key path, which lets the focused text field
+/// or the application's own shortcut handler perform the action.
 pub fn extend_action(code: i32) {
     let Some(action) = ExtendAction::from_code(code) else {
         return;
     };
-    let control: slint::SharedString = slint::platform::Key::Control.into();
-    let key: slint::SharedString = action.shortcut().into();
-    for (text, down) in [
-        (control.clone(), true),
-        (key.clone(), true),
-        (key, false),
-        (control, false),
-    ] {
+    for (text, down) in action.replay(xcomponent::ctrl_held()) {
         xcomponent::send(BackendEvent::Key {
             text,
             down,
@@ -164,5 +174,24 @@ mod tests {
         assert_eq!(shortcut(5), Some("v"));
         assert_eq!(shortcut(1), None);
         assert_eq!(shortcut(-1), None);
+    }
+
+    #[test]
+    fn a_replay_keeps_a_held_ctrl_held() {
+        let control: slint::SharedString = slint::platform::Key::Control.into();
+        let v = slint::SharedString::from("v");
+        assert_eq!(
+            ExtendAction::Paste.replay(true),
+            vec![(v.clone(), true), (v.clone(), false)]
+        );
+        assert_eq!(
+            ExtendAction::Paste.replay(false),
+            vec![
+                (control.clone(), true),
+                (v.clone(), true),
+                (v, false),
+                (control, false)
+            ]
+        );
     }
 }

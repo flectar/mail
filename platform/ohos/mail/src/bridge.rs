@@ -644,8 +644,8 @@ pub(super) unsafe extern "C" fn ime_delete(
     }
 }
 
-/// `imeExtendAction(action)`: the system keyboard reported a hardware shortcut
-/// (Ctrl+A/C/X/V) as an extend action instead of a key event.
+/// `imeExtendAction(action)`: the input method reported select-all, cut, copy
+/// or paste as an extend action, for Ctrl+A/C/X/V or from its editing panel.
 pub(super) unsafe extern "C" fn ime_extend_action(
     env: napi_env,
     info: ffi::napi_callback_info,
