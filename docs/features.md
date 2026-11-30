@@ -532,6 +532,11 @@ instead of sliding or growing, and only fades remain.
 settings smaller or larger, from 90% to 150% of your device's text size. Message
 zoom and the text size of new messages stay separate.
 
+**Corners**, there too, makes the whole app squarer or rounder: **Square**,
+**Small**, **Default**, **Large** or **Larger**. Buttons, fields, cards, menus and
+rows follow it together, while avatars, switches and dots stay round. It follows
+you to your other devices, like the theme.
+
 **Message list density**, also there, makes the list's rows **Compact** to fit
 more messages on the screen, and **Message preview** shows up to three lines of
 each message's text below its subject. With **None**, a row is the sender and

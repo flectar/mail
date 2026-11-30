@@ -746,6 +746,7 @@ pub(super) fn restore_account_backup(
     app.global::<crate::MotionSettings>()
         .set_preference(settings.reduce_motion.as_str().into());
     crate::text_size::apply(app, settings.interface_text_size);
+    crate::corners::apply(app, settings.corners);
     app.global::<crate::ReadReceipts>()
         .set_policy(settings.read_receipts.as_str().into());
     crate::mail_rules::apply_cleanup(
@@ -1748,6 +1749,7 @@ pub(super) fn register_data_management_callbacks(
                     app.global::<crate::MotionSettings>()
                         .set_preference("system".into());
                     crate::text_size::apply(&app, Default::default());
+                    crate::corners::apply(&app, Default::default());
                     app.global::<crate::ReadReceipts>().set_policy(
                         flectar_mail_core::models::ReadReceiptPolicy::default()
                             .as_str()

@@ -45,7 +45,7 @@ import { InterfaceText, TypeScale } from "typography.slint";
 import { ActionTooltip, ActionTooltipLayer, TooltipBubble } from "components/tooltip-bubble.slint";
 // The window event filters report key presses to it (window_chrome.rs, composer.rs).
 export { ActionTooltip }
-export { AppTheme, MotionSettings, ThemeUtilities } from "design-system.slint";
+export { AppTheme, LayoutMetrics, MotionSettings, ThemeUtilities } from "design-system.slint";
 export { InterfaceText } from "typography.slint";
 import { AppTheme, LayoutMetrics, MotionSettings } from "design-system.slint";
 import { PopupMenuSpace } from "components/popup-menu.slint";
@@ -441,6 +441,9 @@ export global I18n {
         if (key == "Interface text size saved.") { return @tr("Interface text size saved."); }
         if (key == "Interface text size updated for this session.") { return @tr("Interface text size updated for this session."); }
         if (key == "Could not save the interface text size: {}") { return @tr("Could not save the interface text size: {}", argument); }
+        if (key == "Corners saved.") { return @tr("Corners saved."); }
+        if (key == "Corners updated for this session.") { return @tr("Corners updated for this session."); }
+        if (key == "Could not save the corners: {}") { return @tr("Could not save the corners: {}", argument); }
         if (key == "Could not save theme: {}") { return @tr("Could not save theme: {}", argument); }
         if (key == "Theme palette updated for this session.") { return @tr("Theme palette updated for this session."); }
         if (key == "Theme palette saved.") { return @tr("Theme palette saved."); }
@@ -1019,6 +1022,7 @@ struct Appearance {
     preset: string,
     icon: AppIconVariant,
     text-size: length,
+    corners: string,
     motion: bool,
     motion-preference: string,
     motion-reduced: bool,
@@ -2003,7 +2007,7 @@ export component AppWindow inherits Window {
     callback appearance-changed();
     private property <Appearance> appearance: {
         mode: root.theme-mode, preset: AppTheme.preset, icon: AppIcon.variant,
-        text-size: root.interface-text-size, motion: MotionSettings.enabled,
+        text-size: root.interface-text-size, corners: LayoutMetrics.corners, motion: MotionSettings.enabled,
         motion-preference: MotionSettings.preference, motion-reduced: MotionSettings.system-reduced,
         message-colors: MessageColors.preference,
         light_primary: AppTheme.custom-light-primary, light_page: AppTheme.custom-light-page-bg,

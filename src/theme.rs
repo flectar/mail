@@ -47,8 +47,9 @@ where
     crate::AppTheme<'a>: slint::Global<'a, C>,
     crate::AppIcon<'a>: slint::Global<'a, C>,
     crate::MotionSettings<'a>: slint::Global<'a, C>,
+    crate::LayoutMetrics<'a>: slint::Global<'a, C>,
 {
-    use crate::{AppIcon, AppTheme, MotionSettings};
+    use crate::{AppIcon, AppTheme, LayoutMetrics, MotionSettings};
     use slint::{ComponentHandle, Global};
     let from = app.global::<AppTheme>();
     let to = AppTheme::get(window);
@@ -64,6 +65,7 @@ where
     to.set_custom_dark_text(from.get_custom_dark_text());
     to.set_custom_dark_border(from.get_custom_dark_border());
     AppIcon::get(window).set_variant(app.global::<AppIcon>().get_variant());
+    LayoutMetrics::get(window).set_corners(app.global::<LayoutMetrics>().get_corners());
     let (from, to) = (app.global::<MotionSettings>(), MotionSettings::get(window));
     to.set_enabled(from.get_enabled());
     to.set_preference(from.get_preference());

@@ -1659,6 +1659,23 @@ export component SettingsDialog inherits Rectangle {
                                         }
                                     }
                                     Rectangle { height: 1px; background: root.border-subtle; }
+                                    SettingsSelectRow {
+                                        compact: root.compact;
+                                        title: @tr("Corners");
+                                        description: @tr("How round buttons, fields, cards and menus are.");
+                                        choices: [@tr("Square"), @tr("Small"), @tr("Default"), @tr("Large"), @tr("Larger")];
+                                        selected-index: LayoutMetrics.corners == "square" ? 0
+                                            : LayoutMetrics.corners == "small" ? 1
+                                            : LayoutMetrics.corners == "large" ? 3
+                                            : LayoutMetrics.corners == "larger" ? 4 : 2;
+                                        title-color: root.body-text;
+                                        description-color: root.faint-text;
+                                        selected(index, value) => {
+                                            LayoutMetrics.choose-corners(index == 0 ? "square" : index == 1 ? "small"
+                                                : index == 3 ? "large" : index == 4 ? "larger" : "default");
+                                        }
+                                    }
+                                    Rectangle { height: 1px; background: root.border-subtle; }
                                     Text { height: max(20px, self.preferred-height); text: @tr("Workspace layout"); color: root.secondary-text; font-size: TypeScale.secondary; vertical-alignment: center; }
                                     HorizontalBox {
                                         padding: 0px;
