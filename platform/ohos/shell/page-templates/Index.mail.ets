@@ -31,6 +31,17 @@ const SINGLE_DOCUMENT_LIMIT = 512 * 1024 * 1024;
 const FREE_SPACE_RESERVE = 64 * 1024 * 1024;
 // Scan Kit rejects with this when the person closes the scanner.
 const SCAN_CANCELED = 1000500002;
+// Answers to the native module's `readClipboard` request.
+const CLIPBOARD_READ = 0;
+const CLIPBOARD_REFUSED = 1;
+const CLIPBOARD_FAILED = 2;
+// A formatted paste takes at most 4 MiB of HTML (compose_paste.rs), and a
+// string has at least as many UTF-8 bytes as UTF-16 units, so longer HTML is
+// never copied into native memory. The paste then uses the text.
+const CLIPBOARD_HTML_LIMIT = 4 * 1024 * 1024;
+const READ_PASTEBOARD: Permissions = 'ohos.permission.READ_PASTEBOARD';
+// A read refused this soon after a Paste from the input method came from it.
+const IME_PASTE_WINDOW = 2000;
 // Services the native module invokes from Rust; the closures run on the ArkTS
 // UI thread through a thread-safe function. `pickOpen`/`pickSave` are
 // request/response: the page reports the outcome through `submitBridgeResult`.
@@ -43,7 +54,7 @@ interface FlectarBridge {
   showIme: (password: boolean) => void;
   imeUpdateCursor: (left: number, top: number, width: number, height: number) => void;
   hideIme: () => void;
-  requestPasteboard: () => void;
+  readClipboard: (requestId: number) => void;
   notify: (sender: string, subject: string, threadId: number, messageId: number) => void;
   withdrawPrivacyConsent: () => void;
   requestNotificationPermission: () => void;
@@ -75,7 +86,7 @@ interface FlectarNativeModule {
   suspendPreview?: () => void;
   memoryLevel?: (level: number) => void;
   reduceMotion?: (reduced: boolean) => void;
-  setClipboardText?: (text: string, html?: string) => void;
+  clipboardResult?: (requestId: number, status: number, text: string, html: string) => void;
   setNotificationAvailability?: (state: number) => void;
 }
 
@@ -93,6 +104,7 @@ struct Index {
   private imeRequestedPassword: boolean = false;
   // One reattach after the service dropped the client, until the next focus.
   private imeReattachTried: boolean = false;
+  private imePasteAt: number = 0;
   private imePassword: boolean | undefined = undefined;
   private pendingImePassword: boolean | undefined = undefined;
   private observedWindow: window.Window | undefined = undefined;
@@ -124,11 +136,8 @@ struct Index {
   @State private privacyChecked: boolean = false;
   @State private privacyAccepted: boolean = false;
   private notificationAsked: boolean = false;
-  private pasteboardPermissionRequested: boolean = false;
-  private systemPasteboard: pasteboard.SystemPasteboard | undefined = undefined;
-  private clipboardUpdateHandler: () => void = (): void => {
-    this.refreshClipboard();
-  };
+  private pasteboardAsking: boolean = false;
+  private pasteboardSettingsOffered: boolean = false;
   aboutToAppear(): void {
     this.probeResources();
     this.loadPrivacyConsent();
@@ -159,7 +168,6 @@ struct Index {
     this.applySystemColorScheme(this.colorMode);
     this.applyReduceMotion();
     this.observeWindow();
-    this.refreshClipboard();
     this.refreshNotificationAvailability();
   }
 
@@ -197,13 +205,6 @@ struct Index {
           (error as BusinessError).message);
       }
     }
-    try {
-      this.systemPasteboard?.off('update', this.clipboardUpdateHandler);
-    } catch (error) {
-      hilog.error(0x0000, LOG_TAG, 'clipboard listener cleanup failed: %{public}s',
-        (error as BusinessError).message);
-    }
-    this.systemPasteboard = undefined;
     this.releaseWindowObserver();
     this.imeAttached = false;
     this.imeAttachPending = false;
@@ -679,8 +680,8 @@ struct Index {
       hideIme: (): void => {
         this.hideIme();
       },
-      requestPasteboard: (): void => {
-        this.requestPasteboardPermission();
+      readClipboard: (requestId: number): void => {
+        this.readClipboard(requestId);
       },
       notify: (sender: string, subject: string, threadId: number, messageId: number): void => {
         this.notify(sender, subject, threadId, messageId);
@@ -698,7 +699,6 @@ struct Index {
     this.applySystemColorScheme(this.colorMode);
     this.applyReduceMotion();
     this.observeWindow();
-    this.installClipboardListener();
     this.refreshNotificationAvailability();
   }
 
@@ -707,96 +707,101 @@ struct Index {
     return this.nativeModule?.submitBridgeResult?.(requestId, path, name, error) ?? false;
   }
 
-  // The Slint thread must never read the pasteboard: a cross-device clipboard
-  // can stall it. Keep a UI-thread cache fresh and push it to native code.
-  private installClipboardListener(): void {
-    try {
-      this.systemPasteboard = pasteboard.getSystemPasteboard();
-      this.systemPasteboard.on('update', this.clipboardUpdateHandler);
-    } catch (error) {
-      hilog.error(0x0000, LOG_TAG, 'clipboard listener failed: %{public}s',
-        (error as BusinessError).message);
-    }
-    this.refreshClipboard();
-    // READ_PASTEBOARD is user-granted. A denied read can come back as empty
-    // data rather than an error, so waiting for 201 left external paste
-    // silently empty. Ask once when the page is ready; an existing grant
-    // returns without a dialog.
-    this.requestPasteboardPermission();
-  }
-
-  // The primary record often carries HTML as an extra entry rather than as
-  // its default type; read that entry too, or formatted paste falls back to
-  // plain text.
-  private async clipboardHtml(data: pasteboard.PasteData): Promise<string> {
-    try {
-      const primary = data.getPrimaryHtml() ?? '';
-      if (primary !== '') {
-        return primary;
-      }
-    } catch (error) {
-      hilog.info(0x0000, LOG_TAG, 'clipboard primary HTML unavailable: %{public}s',
-        (error as BusinessError).message);
-    }
-    try {
-      const count = data.getRecordCount();
-      for (let index = 0; index < count; index++) {
-        const record: pasteboard.PasteDataRecord = data.getRecord(index);
-        const types: Array<string> =
-          record.getValidTypes([pasteboard.MIMETYPE_TEXT_HTML]);
-        if (types.length === 0) {
-          continue;
-        }
-        const value: pasteboard.ValueType =
-          await record.getData(pasteboard.MIMETYPE_TEXT_HTML);
-        if (typeof value === 'string' && value !== '') {
-          return value;
-        }
-      }
-    } catch (error) {
-      hilog.info(0x0000, LOG_TAG, 'clipboard HTML record unavailable: %{public}s',
-        (error as BusinessError).message);
-    }
-    return '';
-  }
-
-  private async applyClipboard(data: pasteboard.PasteData): Promise<void> {
+  // The native module asks for the clipboard only when the user pastes what
+  // another app copied (an in-app copy needs no read). Reading needs
+  // READ_PASTEBOARD, or a physical Ctrl+V within the last two seconds, for
+  // which the system allows one read. A refused read comes back empty
+  // although the pasteboard holds data, and the permission is asked for then,
+  // in the context of that paste.
+  private async readClipboard(requestId: number): Promise<void> {
+    let status = CLIPBOARD_FAILED;
     let text = '';
+    let html = '';
     try {
-      text = data.getPrimaryText() ?? '';
+      const board = pasteboard.getSystemPasteboard();
+      const data = await board.getData();
+      const count = data.getRecordCount();
+      if (count === 0 && await board.hasData()) {
+        status = CLIPBOARD_REFUSED;
+      } else {
+        // Like getPrimaryText and getPrimaryHtml, take the first text and the
+        // first HTML of all records, extra entries included. The records'
+        // getData fetches delayed and remote entries off this thread.
+        const types: Array<string> = [pasteboard.MIMETYPE_TEXT_PLAIN, pasteboard.MIMETYPE_TEXT_HTML];
+        for (let index = 0; index < count && (text === '' || html === ''); index++) {
+          const record: pasteboard.PasteDataRecord = data.getRecord(index);
+          const valid: Array<string> = record.getValidTypes(types);
+          if (text === '' && valid.includes(pasteboard.MIMETYPE_TEXT_PLAIN)) {
+            const value: pasteboard.ValueType = await record.getData(pasteboard.MIMETYPE_TEXT_PLAIN);
+            if (typeof value === 'string') {
+              text = value;
+            }
+          }
+          if (html === '' && valid.includes(pasteboard.MIMETYPE_TEXT_HTML)) {
+            const value: pasteboard.ValueType = await record.getData(pasteboard.MIMETYPE_TEXT_HTML);
+            if (typeof value === 'string' && value.length <= CLIPBOARD_HTML_LIMIT) {
+              html = value;
+            }
+          }
+        }
+        status = CLIPBOARD_READ;
+      }
     } catch (error) {
-      hilog.error(0x0000, LOG_TAG, 'clipboard text extraction failed: %{public}s',
-        (error as BusinessError).message);
+      hilog.error(0x0000, LOG_TAG, 'clipboard read failed: %{public}d',
+        (error as BusinessError).code);
     }
-    const html = await this.clipboardHtml(data);
-    let types = '?';
-    try {
-      types = data.getMimeTypes().join(',');
-    } catch (error) {
-      hilog.info(0x0000, LOG_TAG, 'clipboard types unavailable: %{public}s',
-        (error as BusinessError).message);
+    this.nativeModule?.clipboardResult?.(requestId, status, text, html);
+    if (status === CLIPBOARD_REFUSED) {
+      this.askForPasteboard();
     }
-    hilog.info(0x0000, LOG_TAG,
-      'clipboard refreshed: text=%{public}d html=%{public}d types=%{public}s',
-      text.length, html.length, types);
-    this.nativeModule?.setClipboardText?.(text, html);
   }
 
-  private refreshClipboard(): void {
-    const board = this.systemPasteboard ?? pasteboard.getSystemPasteboard();
-    board.getData().then((data: pasteboard.PasteData): void => {
-      this.applyClipboard(data).catch((error: BusinessError): void => {
-        hilog.error(0x0000, LOG_TAG, 'clipboard apply failed: %{public}d %{public}s',
-          error.code, error.message);
-      });
-    }).catch((error: BusinessError): void => {
-      if (error.code === 201) {
-        this.requestPasteboardPermission();
-      } else {
-        hilog.error(0x0000, LOG_TAG, 'clipboard read failed: %{public}d %{public}s',
-          error.code, error.message);
+  // Ask for READ_PASTEBOARD after the system refused a paste's read, as the
+  // platform guidance asks: when the user pastes, only if the clipboard holds
+  // what the app can paste, and not again after a refusal. The paste is not
+  // repeated, except a Paste from the input method, which is replayed once
+  // access is granted.
+  private async askForPasteboard(): Promise<void> {
+    if (this.pasteboardAsking) {
+      return;
+    }
+    this.pasteboardAsking = true;
+    const replay = Date.now() - this.imePasteAt < IME_PASTE_WINDOW;
+    try {
+      const board = pasteboard.getSystemPasteboard();
+      if (!board.hasDataType(pasteboard.MIMETYPE_TEXT_PLAIN) &&
+        !board.hasDataType(pasteboard.MIMETYPE_TEXT_HTML)) {
+        return;
       }
-    });
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const manager = abilityAccessCtrl.createAtManager();
+      if (manager.checkAccessTokenSync(context.applicationInfo.accessTokenId, READ_PASTEBOARD) ===
+        abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
+        // Allowed, yet refused: the data is not shared with this app.
+        return;
+      }
+      const result: PermissionRequestResult =
+        await manager.requestPermissionsFromUser(context, [READ_PASTEBOARD]);
+      let granted = result.authResults.length > 0 && result.authResults[0] === 0;
+      // After a refusal the system no longer shows its dialog, so offer the
+      // settings dialog instead, once per launch.
+      if (!granted && result.dialogShownResults !== undefined &&
+        result.dialogShownResults[0] === false && !this.pasteboardSettingsOffered) {
+        this.pasteboardSettingsOffered = true;
+        const statuses: Array<abilityAccessCtrl.GrantStatus> =
+          await manager.requestPermissionOnSetting(context, [READ_PASTEBOARD]);
+        granted = statuses.length > 0 &&
+          statuses[0] === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+      }
+      if (granted && replay) {
+        this.nativeModule?.imeExtendAction?.(inputMethod.ExtendAction.PASTE);
+      }
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'clipboard access request failed: %{public}d',
+        (error as BusinessError).code);
+    } finally {
+      this.pasteboardAsking = false;
+    }
   }
 
   private openUrl(url: string): void {
@@ -1071,6 +1076,9 @@ struct Index {
         // keys, and its soft keyboard's editing panel sends them too. The
         // native side replays the shortcut.
         controller.on('handleExtendAction', (action: inputMethod.ExtendAction): void => {
+          if (action === inputMethod.ExtendAction.PASTE) {
+            this.imePasteAt = Date.now();
+          }
           this.nativeModule?.imeExtendAction?.(action);
         });
         hilog.info(0x0000, LOG_TAG, 'IME attached');
@@ -1413,47 +1421,6 @@ struct Index {
       hilog.info(0x0000, LOG_TAG, 'notification published');
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'notification failed: %{public}s',
-        (error as BusinessError).message);
-    }
-  }
-
-  private requestPasteboardPermission(): void {
-    if (this.pasteboardPermissionRequested) {
-      return;
-    }
-    this.pasteboardPermissionRequested = true;
-    try {
-      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const manager = abilityAccessCtrl.createAtManager();
-      const permissions: Permissions[] = ['ohos.permission.READ_PASTEBOARD'];
-      manager.requestPermissionsFromUser(context, permissions)
-        .then((result: PermissionRequestResult): void => {
-          const granted = result.authResults.length > 0 && result.authResults[0] === 0;
-          hilog.info(0x0000, LOG_TAG, `pasteboard permission granted: ${granted}`);
-          if (granted) {
-            this.refreshClipboard();
-          } else {
-            this.showPasteboardNotice();
-          }
-        })
-        .catch((error: BusinessError): void => {
-          hilog.error(0x0000, LOG_TAG,
-            'pasteboard permission request failed: %{public}d', error.code);
-        });
-    } catch (error) {
-      hilog.error(0x0000, LOG_TAG, 'pasteboard permission request failed: %{public}s',
-        (error as BusinessError).message);
-    }
-  }
-
-  private showPasteboardNotice(): void {
-    try {
-      this.getUIContext().getPromptAction().showToast({
-        message: 'Clipboard access is off; enable it in Settings to paste.',
-        duration: 3000,
-      });
-    } catch (error) {
-      hilog.error(0x0000, LOG_TAG, 'pasteboard notice failed: %{public}s',
         (error as BusinessError).message);
     }
   }

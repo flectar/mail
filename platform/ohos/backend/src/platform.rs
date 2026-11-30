@@ -347,12 +347,12 @@ impl Platform for OhosPlatform {
         }
     }
 
+    /// Slint asks only when the user pastes. A clipboard the app did not
+    /// write itself is read by the host on the UI thread (see
+    /// [`crate::clipboard`]).
     fn clipboard_text(&self, clipboard: slint::platform::Clipboard) -> Option<String> {
         if clipboard == slint::platform::Clipboard::DefaultClipboard {
-            // The read happens on the ArkTS UI thread and is cached by the
-            // bridge. Never call the pasteboard from this thread: a remote
-            // clipboard can stall the compositor/event loop.
-            crate::clipboard::cached_text()
+            crate::clipboard::text()
         } else {
             None
         }
