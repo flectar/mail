@@ -356,16 +356,20 @@ if grep -q 'Failed :entry:default@CompileArkTS' "$HVIGOR_LOG"; then
     tail -20 "$HVIGOR_LOG" | sed 's/^/    /'
     die "ArkTS compilation failed (see $HVIGOR_LOG)"
 fi
-# The module table is the runtime contract: HarmonyOS must carry the HMS Scan
-# Kit records, OpenHarmony must not depend on them at startup.
-if [ "$SCAN_KIT" = harmony ]; then
-    strings "$ABC" | grep -q '@hms:core.scan' \
-        || die "HarmonyOS build does not contain Scan Kit in modules.abc"
-else
-    if strings "$ABC" | grep -q '@hms:core.scan'; then
-        die "OpenHarmony build contains HMS Scan Kit in modules.abc"
-    fi
-fi
+# The module table is the runtime contract: an OpenHarmony hap must not
+# depend on any HMS module at startup, and a HarmonyOS hap must carry Scan
+# Kit. Python reads the raw bytes, so the check never depends on which
+# strings or grep the system has.
+python3 - "$ABC" "$SCAN_KIT" <<'PY' || die "modules.abc does not match the $SCAN_KIT flavour"
+import sys
+
+data = open(sys.argv[1], "rb").read()
+flavour = sys.argv[2]
+if flavour == "openharmony" and b"@hms:" in data:
+    sys.exit("modules.abc imports an HMS module")
+if flavour == "harmony" and b"@hms:core.scan" not in data:
+    sys.exit("modules.abc does not import Scan Kit")
+PY
 log "modules.abc: $ABC"
 
 # 3. hap staging -------------------------------------------------------------
