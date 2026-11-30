@@ -1084,6 +1084,13 @@ struct Index {
         hilog.info(0x0000, LOG_TAG, 'IME attached');
         const pending = this.pendingImePassword;
         this.pendingImePassword = undefined;
+        if (!this.imeFocused) {
+          // The field lost focus while the attach was pending, when hideIme
+          // had nothing to hide yet. An attached client takes input, so hide
+          // it now.
+          this.hideIme();
+          return;
+        }
         // A request that came in meanwhile is served now: a new type needs a
         // new attach, and a tap during a reattach without the keyboard
         // still raises it.
