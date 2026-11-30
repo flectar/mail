@@ -25,9 +25,11 @@ use crate::ffi;
 /// The pasteboard's synchronous reads (`getDataSync`) give up after 3.5 s.
 const READ_TIMEOUT: Duration = Duration::from_millis(3500);
 
-/// A formatted paste asks for the HTML and then for the text. After a refused
-/// read, the second ask of the same paste does not read again.
-const REFUSAL_MEMORY: Duration = Duration::from_millis(500);
+/// A formatted paste asks for the HTML and then for the text, and the first
+/// ask's read answers the second one too. Reading another device's copy moves
+/// the change count, and a Ctrl+V allows a single read, so a second read
+/// would find nothing.
+const PASTE_MEMORY: Duration = Duration::from_millis(500);
 
 /// What the clipboard holds, as far as a paste can use it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -138,19 +140,20 @@ pub fn write_text(text: &str) {
 /// What the clipboard holds now: what the app last wrote or read while the
 /// pasteboard has not changed since, or else what the host reads.
 fn contents() -> Option<Contents> {
-    let mark = {
+    let (mark, remote) = {
         let board = Board::open()?;
         // Asking about types, counts and changes needs no permission and
         // reads nothing.
         if !board.has_text() {
             return None;
         }
-        board.mark()
+        let remote = remote_copies();
+        (board.mark(remote), remote)
     };
     let mut cache = lock();
-    match cache.lookup(mark, Instant::now()) {
+    match cache.lookup(mark, remote, Instant::now()) {
         Lookup::Current(contents) => return Some(contents),
-        Lookup::Refused => return None,
+        Lookup::Nothing => return None,
         Lookup::Changed => {}
     }
     let hook = *READ_HOOK.get()?;
@@ -158,7 +161,7 @@ fn contents() -> Option<Contents> {
         Some(id) => id,
         None => {
             let id = NEXT_READ.fetch_add(1, Ordering::Relaxed);
-            cache.begin(id, mark);
+            cache.begin(id, mark, remote);
             drop(cache);
             if !hook(id) {
                 lock().abandon(id);
@@ -252,11 +255,11 @@ impl Board {
     }
 
     /// Where the pasteboard stands now, when that can be told.
-    fn mark(&self) -> Option<Mark> {
+    fn mark(&self, remote: Option<u64>) -> Option<Mark> {
         let count = self.raw_change_count();
         Some(Mark {
             count: (count != 0).then_some(count)?,
-            remote: remote_copies()?,
+            remote: remote?,
         })
     }
 
@@ -307,20 +310,39 @@ struct Cache {
     contents: Contents,
     /// Where the pasteboard stood when `contents` were current.
     mark: Option<Mark>,
-    /// The read the host is doing: its id and where it started.
-    reading: Option<(u64, Option<Mark>)>,
+    /// The read the host is doing.
+    reading: Option<Reading>,
     /// The last finished read: its id and what it brought.
     answer: Option<(u64, Option<Contents>)>,
-    /// Where the last refused read started, and when it was refused.
-    refused: Option<(Mark, Instant)>,
+    /// How the last read ended, for the rest of the paste that asked for it.
+    last: Option<Last>,
+}
+
+/// A read the host is doing.
+#[derive(Clone, Copy, Debug)]
+struct Reading {
+    id: u64,
+    /// Where the pasteboard stood when the read started.
+    mark: Option<Mark>,
+    /// The copies other devices had announced when the read started.
+    remote: Option<u64>,
+}
+
+/// How a read ended.
+struct Last {
+    /// What it brought, or `None` when the system refused it.
+    contents: Option<Contents>,
+    at: Instant,
+    remote: Option<u64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Lookup {
-    /// What the app wrote or read is still what the pasteboard holds.
+    /// What the app wrote or read is still what the pasteboard holds, or
+    /// what a read brought moments ago for the same paste.
     Current(Contents),
-    /// A read of these same contents was refused moments ago.
-    Refused,
+    /// A read moments ago, for the same paste, brought nothing.
+    Nothing,
     /// The pasteboard changed since, or where it stands is unknown.
     Changed,
 }
@@ -335,20 +357,20 @@ impl Cache {
             mark: None,
             reading: None,
             answer: None,
-            refused: None,
+            last: None,
         }
     }
 
-    fn lookup(&self, mark: Option<Mark>, now: Instant) -> Lookup {
-        let Some(mark) = mark else {
-            return Lookup::Changed;
-        };
-        if self.mark == Some(mark) {
+    fn lookup(&self, mark: Option<Mark>, remote: Option<u64>, now: Instant) -> Lookup {
+        if mark.is_some() && self.mark == mark {
             return Lookup::Current(self.contents.clone());
         }
-        match self.refused {
-            Some((refused, at)) if refused == mark && now.duration_since(at) < REFUSAL_MEMORY => {
-                Lookup::Refused
+        match &self.last {
+            Some(last) if last.remote == remote && now.duration_since(last.at) < PASTE_MEMORY => {
+                match &last.contents {
+                    Some(contents) => Lookup::Current(contents.clone()),
+                    None => Lookup::Nothing,
+                }
             }
             _ => Lookup::Changed,
         }
@@ -363,25 +385,25 @@ impl Cache {
         };
         self.mark = mark;
         self.reading = None;
-        self.refused = None;
+        self.last = None;
     }
 
     /// A read started where the pasteboard still stands, which a new paste
     /// can wait for.
     fn in_flight(&self, mark: Option<Mark>) -> Option<u64> {
         match self.reading {
-            Some((id, Some(started))) if mark == Some(started) => Some(id),
+            Some(reading) if mark.is_some() && reading.mark == mark => Some(reading.id),
             _ => None,
         }
     }
 
-    fn begin(&mut self, id: u64, mark: Option<Mark>) {
-        self.reading = Some((id, mark));
+    fn begin(&mut self, id: u64, mark: Option<Mark>, remote: Option<u64>) {
+        self.reading = Some(Reading { id, mark, remote });
     }
 
     /// The host could not be asked to read.
     fn abandon(&mut self, id: u64) {
-        if self.reading.is_some_and(|(reading, _)| reading == id) {
+        if self.reading.is_some_and(|reading| reading.id == id) {
             self.reading = None;
         }
     }
@@ -389,26 +411,30 @@ impl Cache {
     /// Store the answer to the read in flight. Answers to older reads are
     /// dropped.
     fn finish(&mut self, id: u64, outcome: ReadOutcome, now: Instant) -> bool {
-        let Some((reading, mark)) = self.reading else {
+        let Some(reading) = self.reading else {
             return false;
         };
-        if reading != id {
+        if reading.id != id {
             return false;
         }
         self.reading = None;
+        // A failed read is tried again by the next ask.
+        let remember = !matches!(outcome, ReadOutcome::Failed);
         let contents = match outcome {
             ReadOutcome::Read(contents) => {
                 self.contents = contents.clone();
-                self.mark = mark;
-                self.refused = None;
+                self.mark = reading.mark;
                 Some(contents)
             }
-            ReadOutcome::Refused => {
-                self.refused = mark.map(|mark| (mark, now));
-                None
-            }
-            ReadOutcome::Failed => None,
+            ReadOutcome::Refused | ReadOutcome::Failed => None,
         };
+        if remember {
+            self.last = Some(Last {
+                contents: contents.clone(),
+                at: now,
+                remote: reading.remote,
+            });
+        }
         self.answer = Some((id, contents));
         true
     }
@@ -425,6 +451,9 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No copies announced from other devices.
+    const LOCAL: Option<u64> = Some(0);
 
     fn at(count: u32) -> Option<Mark> {
         Some(Mark { count, remote: 0 })
@@ -450,12 +479,12 @@ mod tests {
         let now = Instant::now();
         cache.wrote("copied here", at(7));
         assert_eq!(
-            cache.lookup(at(7), now),
+            cache.lookup(at(7), LOCAL, now),
             Lookup::Current(text("copied here"))
         );
         // Another app copied something since.
-        assert_eq!(cache.lookup(at(8), now), Lookup::Changed);
-        assert_eq!(cache.lookup(None, now), Lookup::Changed);
+        assert_eq!(cache.lookup(at(8), LOCAL, now), Lookup::Changed);
+        assert_eq!(cache.lookup(None, LOCAL, now), Lookup::Changed);
     }
 
     #[test]
@@ -467,7 +496,7 @@ mod tests {
             count: 7,
             remote: 1,
         });
-        assert_eq!(cache.lookup(after, now), Lookup::Changed);
+        assert_eq!(cache.lookup(after, Some(1), now), Lookup::Changed);
     }
 
     #[test]
@@ -493,24 +522,27 @@ mod tests {
     fn a_copy_drops_the_html_of_the_last_read() {
         let mut cache = Cache::new();
         let now = Instant::now();
-        cache.begin(1, at(3));
+        cache.begin(1, at(3), LOCAL);
         assert!(cache.finish(1, ReadOutcome::Read(formatted("old", "<b>old</b>")), now));
         assert_eq!(
-            cache.lookup(at(3), now),
+            cache.lookup(at(3), LOCAL, now),
             Lookup::Current(formatted("old", "<b>old</b>"))
         );
 
         cache.wrote("new", at(4));
-        assert_eq!(cache.lookup(at(4), now), Lookup::Current(text("new")));
+        assert_eq!(
+            cache.lookup(at(4), LOCAL, now),
+            Lookup::Current(text("new"))
+        );
     }
 
     #[test]
     fn a_read_is_reused_until_the_pasteboard_changes() {
         let mut cache = Cache::new();
         let now = Instant::now();
-        assert_eq!(cache.lookup(at(5), now), Lookup::Changed);
+        assert_eq!(cache.lookup(at(5), LOCAL, now), Lookup::Changed);
         assert_eq!(cache.in_flight(at(5)), None);
-        cache.begin(1, at(5));
+        cache.begin(1, at(5), LOCAL);
         // A second ask for the same contents waits for the same read.
         assert_eq!(cache.in_flight(at(5)), Some(1));
         assert_eq!(cache.in_flight(at(6)), None);
@@ -518,35 +550,72 @@ mod tests {
 
         assert!(cache.finish(1, ReadOutcome::Read(formatted("a", "<i>a</i>")), now));
         assert_eq!(cache.answer_for(1), Some(Some(formatted("a", "<i>a</i>"))));
+        let later = now + PASTE_MEMORY;
         assert_eq!(
-            cache.lookup(at(5), now),
+            cache.lookup(at(5), LOCAL, later),
             Lookup::Current(formatted("a", "<i>a</i>"))
         );
-        assert_eq!(cache.lookup(at(6), now), Lookup::Changed);
+        assert_eq!(cache.lookup(at(6), LOCAL, later), Lookup::Changed);
     }
 
     #[test]
-    fn a_read_where_the_pasteboard_stood_unknown_is_used_once() {
+    fn the_rest_of_the_paste_uses_the_same_read() {
         let mut cache = Cache::new();
         let now = Instant::now();
-        cache.begin(1, None);
+        // Reading another device's copy moves the count from 5 to 6, and the
+        // Ctrl+V that allowed the read allows no second one.
+        cache.begin(1, at(5), LOCAL);
+        assert!(cache.finish(1, ReadOutcome::Read(text("from the phone")), now));
+        let soon = now + Duration::from_millis(5);
+        assert_eq!(
+            cache.lookup(at(6), LOCAL, soon),
+            Lookup::Current(text("from the phone"))
+        );
+        // The same when the count can't be read.
+        assert_eq!(
+            cache.lookup(None, LOCAL, soon),
+            Lookup::Current(text("from the phone"))
+        );
+        // Another device announced a copy, or the paste is long over.
+        assert_eq!(cache.lookup(at(6), Some(1), soon), Lookup::Changed);
+        assert_eq!(
+            cache.lookup(at(6), LOCAL, now + PASTE_MEMORY),
+            Lookup::Changed
+        );
+        // A copy in the app replaces it.
+        cache.wrote("mine", at(7));
+        assert_eq!(cache.lookup(at(6), LOCAL, soon), Lookup::Changed);
+    }
+
+    #[test]
+    fn a_read_where_the_pasteboard_stood_unknown_is_used_for_its_paste() {
+        let mut cache = Cache::new();
+        let now = Instant::now();
+        cache.begin(1, None, LOCAL);
         assert_eq!(cache.in_flight(None), None);
         assert!(cache.finish(1, ReadOutcome::Read(text("a")), now));
         assert_eq!(cache.answer_for(1), Some(Some(text("a"))));
-        assert_eq!(cache.lookup(None, now), Lookup::Changed);
+        assert_eq!(cache.lookup(None, LOCAL, now), Lookup::Current(text("a")));
+        assert_eq!(
+            cache.lookup(None, LOCAL, now + PASTE_MEMORY),
+            Lookup::Changed
+        );
     }
 
     #[test]
     fn answers_to_older_reads_are_dropped() {
         let mut cache = Cache::new();
         let now = Instant::now();
-        cache.begin(1, at(5));
+        cache.begin(1, at(5), LOCAL);
         // The first read timed out and the clipboard changed; a new one started.
-        cache.begin(2, at(6));
+        cache.begin(2, at(6), LOCAL);
         assert!(!cache.finish(1, ReadOutcome::Read(text("old")), now));
-        assert_eq!(cache.lookup(at(6), now), Lookup::Changed);
+        assert_eq!(cache.lookup(at(6), LOCAL, now), Lookup::Changed);
         assert!(cache.finish(2, ReadOutcome::Read(text("new")), now));
-        assert_eq!(cache.lookup(at(6), now), Lookup::Current(text("new")));
+        assert_eq!(
+            cache.lookup(at(6), LOCAL, now),
+            Lookup::Current(text("new"))
+        );
         assert!(!cache.finish(2, ReadOutcome::Read(text("again")), now));
     }
 
@@ -554,10 +623,13 @@ mod tests {
     fn a_write_outdates_the_read_in_flight() {
         let mut cache = Cache::new();
         let now = Instant::now();
-        cache.begin(1, at(5));
+        cache.begin(1, at(5), LOCAL);
         cache.wrote("mine", at(6));
         assert!(!cache.finish(1, ReadOutcome::Read(text("theirs")), now));
-        assert_eq!(cache.lookup(at(6), now), Lookup::Current(text("mine")));
+        assert_eq!(
+            cache.lookup(at(6), LOCAL, now),
+            Lookup::Current(text("mine"))
+        );
     }
 
     #[test]
@@ -565,29 +637,35 @@ mod tests {
         let mut cache = Cache::new();
         let now = Instant::now();
         cache.wrote("mine", at(4));
-        cache.begin(1, at(5));
+        cache.begin(1, at(5), LOCAL);
         assert!(cache.finish(1, ReadOutcome::Refused, now));
         assert_eq!(cache.answer_for(1), Some(None));
-        assert_eq!(cache.lookup(at(5), now), Lookup::Refused);
-        assert_eq!(cache.lookup(at(5), now + REFUSAL_MEMORY), Lookup::Changed);
+        assert_eq!(cache.lookup(at(5), LOCAL, now), Lookup::Nothing);
+        assert_eq!(
+            cache.lookup(at(5), LOCAL, now + PASTE_MEMORY),
+            Lookup::Changed
+        );
         // A refused read keeps what the app wrote, for when it is current again.
-        assert_eq!(cache.lookup(at(4), now), Lookup::Current(text("mine")));
+        assert_eq!(
+            cache.lookup(at(4), LOCAL, now),
+            Lookup::Current(text("mine"))
+        );
     }
 
     #[test]
     fn a_failed_read_is_tried_again() {
         let mut cache = Cache::new();
         let now = Instant::now();
-        cache.begin(1, at(5));
+        cache.begin(1, at(5), LOCAL);
         assert!(cache.finish(1, ReadOutcome::Failed, now));
         assert_eq!(cache.answer_for(1), Some(None));
-        assert_eq!(cache.lookup(at(5), now), Lookup::Changed);
+        assert_eq!(cache.lookup(at(5), LOCAL, now), Lookup::Changed);
     }
 
     #[test]
     fn an_abandoned_read_is_not_waited_for() {
         let mut cache = Cache::new();
-        cache.begin(1, at(5));
+        cache.begin(1, at(5), LOCAL);
         cache.abandon(2);
         assert_eq!(cache.in_flight(at(5)), Some(1));
         cache.abandon(1);
