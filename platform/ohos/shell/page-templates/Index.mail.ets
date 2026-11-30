@@ -88,6 +88,11 @@ struct Index {
   private imeAttached: boolean = false;
   private imeAttachPending: boolean = false;
   private imeFocused: boolean = false;
+  // The keyboard type Slint asked for last, which a reattach uses even when
+  // the attach for it failed.
+  private imeRequestedPassword: boolean = false;
+  // One reattach after the service dropped the client, until the next focus.
+  private imeReattachTried: boolean = false;
   private imePassword: boolean | undefined = undefined;
   private pendingImePassword: boolean | undefined = undefined;
   private observedWindow: window.Window | undefined = undefined;
@@ -95,18 +100,14 @@ struct Index {
   private windowRectHandler = (_options: window.RectChangeOptions): void => {
     this.applyImeCursor();
   };
+  private windowEventHandler = (type: window.WindowEventType): void => {
+    if (type === window.WindowEventType.WINDOW_ACTIVE) {
+      this.imeReattachTried = false;
+      this.reattachIme();
+    }
+  };
   private appBackgroundHandler: () => void = (): void => {
     this.nativeModule?.suspendPreview?.();
-  };
-  private appForegroundHandler: () => void = (): void => {
-    // The system clipboard may have changed while the app was in the
-    // background, where its update event is not delivered.
-    this.refreshClipboard();
-    if (this.imeFocused) {
-      // The service detaches its client when the app leaves the foreground;
-      // attach again so hardware shortcuts keep reaching the page.
-      this.showIme(this.imePassword ?? false);
-    }
   };
   private memoryLevelHandler: (level: number) => void = (level: number): void => {
     this.nativeModule?.memoryLevel?.(level);
@@ -135,7 +136,6 @@ struct Index {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       AppStorage.setOrCreate('flectarColorMode', context.config.colorMode ?? -1);
       context.eventHub.on('flectarBackground', this.appBackgroundHandler);
-      context.eventHub.on('flectarForeground', this.appForegroundHandler);
       context.eventHub.on('flectarMemoryLevel', this.memoryLevelHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'could not read the system color mode: %{public}s',
@@ -184,7 +184,6 @@ struct Index {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       context.eventHub.off('flectarBackground', this.appBackgroundHandler);
-      context.eventHub.off('flectarForeground', this.appForegroundHandler);
       context.eventHub.off('flectarMemoryLevel', this.memoryLevelHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'background listener cleanup failed: %{public}s',
@@ -965,6 +964,8 @@ struct Index {
   // time, so a type change detaches and attaches again.
   private showIme(password: boolean): void {
     this.imeFocused = true;
+    this.imeRequestedPassword = password;
+    this.imeReattachTried = false;
     try {
       if (this.imeAttachPending) {
         this.pendingImePassword = password;
@@ -1013,6 +1014,20 @@ struct Index {
         });
         return;
       }
+      this.attachIme(password, true);
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'IME setup failed: %{public}s',
+        (error as BusinessError).message);
+    }
+  }
+
+  // Attach the controller for a field of this type and register the text
+  // callbacks once it succeeds. With `showKeyboard`, the touch reason asks the
+  // IME service to raise the soft keyboard even when a physical keyboard is
+  // attached (a 2in1 policy would otherwise suppress it).
+  private attachIme(password: boolean, showKeyboard: boolean): void {
+    try {
+      const controller = inputMethod.getController();
       const config: inputMethod.TextConfig = {
         inputAttribute: {
           textInputType: password
@@ -1023,11 +1038,11 @@ struct Index {
             : inputMethod.EnterKeyType.NEWLINE,
         },
       };
-      // The touch reason asks the IME service to raise the soft keyboard even
-      // when a physical keyboard is attached (a 2in1 policy would otherwise
-      // suppress it).
       this.imeAttachPending = true;
-      controller.attach(true, config, inputMethod.RequestKeyboardReason.TOUCH).then((): void => {
+      const attached: Promise<void> = showKeyboard
+        ? controller.attach(true, config, inputMethod.RequestKeyboardReason.TOUCH)
+        : controller.attach(false, config);
+      attached.then((): void => {
         this.imeAttached = true;
         this.imeAttachPending = false;
         this.imePassword = password;
@@ -1051,11 +1066,11 @@ struct Index {
         controller.on('sendFunctionKey', (functionKey: inputMethod.FunctionKey): void => {
           this.nativeModule?.imeFunction?.(functionKey.enterKeyType);
         });
-        // A 2-in-1 keyboard turns Ctrl+A/C/X/V into extend actions while an
-        // input method client is attached, so the XComponent never sees those
-        // keys. Forward them to the native side, which replays the shortcut.
+        // While the client is attached, the input method may turn
+        // Ctrl+A/C/X/V into extend actions, so the XComponent never sees those
+        // keys, and its soft keyboard's editing panel sends them too. The
+        // native side replays the shortcut.
         controller.on('handleExtendAction', (action: inputMethod.ExtendAction): void => {
-          hilog.info(0x0000, LOG_TAG, 'IME extend action %{public}d', action);
           this.nativeModule?.imeExtendAction?.(action);
         });
         hilog.info(0x0000, LOG_TAG, 'IME attached');
@@ -1075,9 +1090,22 @@ struct Index {
           error.code, error.message);
       });
     } catch (error) {
+      this.imeAttachPending = false;
       hilog.error(0x0000, LOG_TAG, 'IME setup failed: %{public}s',
         (error as BusinessError).message);
     }
+  }
+
+  // The input method service drops the client when the window loses focus,
+  // which on a 2-in-1 also happens when another window is clicked. Attach
+  // again when the window is focused again, without raising the keyboard, so
+  // typing and the editing actions reach the focused field. A tap on the field
+  // raises the keyboard as before.
+  private reattachIme(): void {
+    if (!this.imeFocused || this.imeAttachPending) {
+      return;
+    }
+    this.attachIme(this.imeRequestedPassword, false);
   }
 
   // Slint reports the caret rectangle while the field is focused. The system
@@ -1123,6 +1151,7 @@ struct Index {
         // Only remember a rectangle that is still the latest one. An older
         // request completing late must not overwrite a newer caret.
         const current = this.pendingImeCursor;
+        this.imeReattachTried = false;
         if (current !== undefined && this.imeCursorKey(current) === rect) {
           this.lastImeCursor = key;
           this.imeCursorRetries = 0;
@@ -1130,15 +1159,18 @@ struct Index {
           this.applyImeCursor();
         }
       }).catch((error: BusinessError): void => {
-        // 12800009/12800003: the IME service dropped the client when the app
-        // left the foreground. Attach again so the keyboard and hardware
-        // shortcuts (handleExtendAction) work when the user returns.
+        // 12800009/12800003: the IME service dropped the client. Attach again
+        // once, without raising the keyboard: an error that persists would
+        // otherwise go back and forth between attach and updateCursor.
         if (error.code === 12800009 || error.code === 12800003) {
-          hilog.info(0x0000, LOG_TAG, 'IME client detached; attaching again');
+          hilog.info(0x0000, LOG_TAG, 'IME client detached');
           this.imeAttached = false;
           this.lastImeCursor = '';
           this.imeCursorRetries = 0;
-          this.showIme(this.imePassword ?? false);
+          if (!this.imeReattachTried) {
+            this.imeReattachTried = true;
+            this.reattachIme();
+          }
           return;
         }
         hilog.error(0x0000, LOG_TAG, 'IME cursor update failed: %{public}d', error.code);
@@ -1197,6 +1229,7 @@ struct Index {
       }
       this.observedWindow = appWindow;
       appWindow.on('windowRectChange', this.windowRectHandler);
+      appWindow.on('windowEvent', this.windowEventHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'could not observe the window: %{public}s',
         (error as BusinessError).message);
@@ -1208,6 +1241,7 @@ struct Index {
       return;
     }
     this.observedWindow.off('windowRectChange', this.windowRectHandler);
+    this.observedWindow.off('windowEvent', this.windowEventHandler);
     this.observedWindow = undefined;
   }
 

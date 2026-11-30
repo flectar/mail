@@ -6,13 +6,6 @@ import { BusinessError } from '@kit.BasicServicesKit';
 const TAG = 'FlectarOhos';
 
 export default class EntryAbility extends UIAbility {
-  onForeground(): void {
-    // The page re-reads the system clipboard and reattaches the IME when the
-    // app returns; onPageShow does not fire for an ability foreground
-    // transition.
-    this.context.eventHub.emit('flectarForeground');
-  }
-
   onBackground(): void {
     // The page releases any preview resources when this event arrives; using
     // the ability lifecycle covers background paths that onPageHide misses.
