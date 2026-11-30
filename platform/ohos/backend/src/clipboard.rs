@@ -329,8 +329,9 @@ struct Cache {
     mark: Option<Mark>,
     /// The read the host is doing.
     reading: Option<Reading>,
-    /// The last finished read: its id and what it brought.
-    answer: Option<(u64, Option<Contents>)>,
+    /// The last finished read: its id, and whether it brought the contents
+    /// above.
+    answered: Option<(u64, bool)>,
     /// How the last read ended, for the rest of the paste that asked for it.
     last: Option<Last>,
 }
@@ -348,9 +349,9 @@ struct Reading {
 
 /// How a read ended.
 struct Last {
-    /// What it brought, or `None` when it brought nothing: the system refused
-    /// it, it failed or it took too long.
-    contents: Option<Contents>,
+    /// Whether it brought the contents the cache holds. It brought nothing
+    /// when the system refused it, it failed or it took too long.
+    brought: bool,
     at: Instant,
     remote: Option<u64>,
 }
@@ -375,7 +376,7 @@ impl Cache {
             },
             mark: None,
             reading: None,
-            answer: None,
+            answered: None,
             last: None,
         }
     }
@@ -386,9 +387,10 @@ impl Cache {
         }
         match &self.last {
             Some(last) if last.remote == remote && now.duration_since(last.at) < PASTE_MEMORY => {
-                match &last.contents {
-                    Some(contents) => Lookup::Current(contents.clone()),
-                    None => Lookup::Nothing,
+                if last.brought {
+                    Lookup::Current(self.contents.clone())
+                } else {
+                    Lookup::Nothing
                 }
             }
             _ => Lookup::Changed,
@@ -458,7 +460,7 @@ impl Cache {
             && reading.id == id
         {
             self.last = Some(Last {
-                contents: None,
+                brought: false,
                 at: now,
                 remote: reading.remote,
             });
@@ -482,29 +484,32 @@ impl Cache {
             return false;
         }
         self.reading = None;
-        let contents = match outcome {
+        let brought = match outcome {
             ReadOutcome::Read(contents) => {
-                self.contents = contents.clone();
+                self.contents = contents;
                 self.mark = reading.mark;
-                Some(contents)
+                true
             }
             // A second read for the same paste would find no more: after a
             // Ctrl+V, the system allows one read only.
-            ReadOutcome::Refused | ReadOutcome::Failed => None,
+            ReadOutcome::Refused | ReadOutcome::Failed => false,
         };
         self.last = Some(Last {
-            contents: contents.clone(),
+            brought,
             at: now,
             remote: reading.remote,
         });
-        self.answer = Some((id, contents));
+        self.answered = Some((id, brought));
         true
     }
 
-    /// What the read with this id brought, once it finished.
+    /// What the read with this id brought, once it finished. Only the
+    /// waiting paste reads it, and nothing else changes the cache meanwhile.
     fn answer_for(&self, id: u64) -> Option<Option<Contents>> {
-        match &self.answer {
-            Some((answered, contents)) if *answered == id => Some(contents.clone()),
+        match self.answered {
+            Some((answered, brought)) if answered == id => {
+                Some(brought.then(|| self.contents.clone()))
+            }
             _ => None,
         }
     }
@@ -680,6 +685,25 @@ mod tests {
         assert_eq!(
             cache.lookup(None, LOCAL, now + PASTE_MEMORY),
             Lookup::Changed
+        );
+    }
+
+    #[test]
+    fn a_read_is_kept_once_and_outlives_a_later_refusal() {
+        let mut cache = Cache::new();
+        let now = Instant::now();
+        cache.begin(1, at(5), LOCAL, now);
+        assert!(cache.finish(1, ReadOutcome::Read(text("a")), now));
+        assert_eq!(cache.answer_for(1), Some(Some(text("a"))));
+        // A later read that brings nothing keeps the first one's contents for
+        // when they are current again.
+        cache.begin(2, at(6), LOCAL, now);
+        assert!(cache.finish(2, ReadOutcome::Refused, now));
+        assert_eq!(cache.answer_for(2), Some(None));
+        assert_eq!(cache.answer_for(1), None);
+        assert_eq!(
+            cache.lookup(at(5), LOCAL, now + PASTE_MEMORY),
+            Lookup::Current(text("a"))
         );
     }
 
