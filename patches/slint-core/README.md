@@ -9,12 +9,14 @@ the screen, while Android's own lists keep moving: `OverScroller` times a fling
 with the frame clock and never reads the animation scale. WCAG counts the
 movement of scrolling itself as essential, not as animation to remove.
 
-A very long email could also make the reading pane ask wgpu for a texture
-taller than the GPU's maximum. Flectar Mail caps the email surface to the
-device's `max_texture_dimension_2d` before laying it out, and the core's layer
-renderer rejects a layer beyond that limit as a last resort. The limit comes
-from the OHOS shell and the desktop GPU path. The upstream layer-sizing issue
-is [Slint #15025](https://github.com/slint-ui/slint/issues/15025).
+Slint draws a rounded clip, an opacity or a cached rendering through an
+offscreen layer as large as the item, even when only part of it is in view, and
+asks the GPU for that texture without checking the device's limit
+([Slint #15025](https://github.com/slint-ui/slint/issues/15025)). An item taller
+than `max_texture_dimension_2d` fails wgpu validation, which aborts the app.
+Flectar Mail keeps tall items out of layers, and the core's layer renderer skips
+a layer beyond the limit as a last resort. The limit comes from the OHOS shell
+and the desktop GPU path.
 
 ## Sources and adaptation
 
@@ -33,11 +35,9 @@ declares but does not import, so `cargo machete` can scan the crate.
 
 `0003-layer-texture-limit.patch` adds `set_max_layer_dimension()` and
 `max_layer_dimension()`. The OHOS shell and the desktop GPU path fill it from
-`max_texture_dimension_2d`; `render_layer()` returns `None` rather than asking
-the backend for a larger layer. Flectar Mail reads the same value to cap a long
-email surface before layout, so the thread card never creates a texture beyond
-the device. The layer guard is the defense for
-[Slint #15025](https://github.com/slint-ui/slint/issues/15025).
+`max_texture_dimension_2d`. `render_layer()` then returns `None` for a larger
+layer instead of asking the backend for it. The renderer draws none of that
+item's children, which is still better than ending the app.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
