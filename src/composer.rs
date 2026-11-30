@@ -2278,14 +2278,10 @@ impl ComposeSession {
             }
         });
         let weak = self.reference();
-        ui.on_edit_body(move |body, anchor, cursor, key_text, plain_paste| {
+        ui.on_edit_body(move |body, anchor, cursor, key_text| {
             if let Some(session) = weak.upgrade() {
                 session.edit(|document| {
-                    if plain_paste {
-                        document.synchronize_plain_paste(&body, anchor, cursor)
-                    } else {
-                        document.synchronize_key_edit(&body, anchor, cursor, &key_text)
-                    }
+                    document.synchronize_key_edit(&body, anchor, cursor, &key_text)
                 });
             }
         });
@@ -2694,14 +2690,10 @@ impl ComposeSession {
         if self.plain_text.get() {
             return false;
         }
-        if let Some(html) = crate::reader_clipboard::html() {
-            tracing::info!(html_bytes = html.len(), "composer: pasting formatted HTML");
-            if self.paste_html(&host, &html) {
-                return true;
-            }
-            tracing::info!("composer: HTML had no pastable text");
-        } else {
-            tracing::info!("composer: no HTML on the clipboard");
+        if let Some(html) = crate::reader_clipboard::html()
+            && self.paste_html(&host, &html)
+        {
+            return true;
         }
         // A picture copied on its own, such as a screenshot, goes in as an image.
         let image = crate::reader_clipboard::image_png()

@@ -185,7 +185,7 @@ export component EmailComposer inherits Rectangle {
     callback edit-prompts();
     // The language chosen, the body, and the selection's offsets.
     callback translate-requested(int, string, int, int);
-    callback body-edited(string, int, int, string, bool);
+    callback body-edited(string, int, int, string);
     callback selection-changed(string, int, int);
     callback history-requested(string);
     callback editor-pointer-event(float, float, string, bool, bool, bool, bool);
@@ -229,7 +229,6 @@ export component EmailComposer inherits Rectangle {
     private property <bool> caret-visible: true;
     private property <string> pending-key-text: "";
     private property <bool> ime-edit-pending: false;
-    private property <bool> plain-paste-pending: false;
     private property <length> input-caret-x: 0px;
     private property <length> input-caret-y: 0px;
     // Where the editor menu opens, and the state its spelling switch shows: a menu toggles
@@ -284,14 +283,6 @@ export component EmailComposer inherits Rectangle {
         } else {
             body-input.paste();
         }
-    }
-
-    // Pastes the clipboard's text with no formatting, in the message's default
-    // text style: neither the clipboard's HTML nor the style at the caret.
-    function paste-plain() {
-        root.plain-paste-pending = true;
-        body-input.paste();
-        root.plain-paste-pending = false;
     }
 
     // Copies or cuts the selection with its formatting, or as plain text where the clipboard
@@ -693,11 +684,9 @@ export component EmailComposer inherits Rectangle {
                             self.anchor-position-byte-offset,
                             self.cursor-position_byte_offset,
                             root.ime-edit-pending ? "" : root.pending-key-text,
-                            root.plain-paste-pending,
                         );
                         root.pending-key-text = "";
                         root.ime-edit-pending = false;
-                        root.plain-paste-pending = false;
                         self.set-selection-offsets(root.selection-start, root.selection-end);
                     }
                     key-pressed(event) => {
@@ -749,8 +738,8 @@ export component EmailComposer inherits Rectangle {
                         // plain text, as browsers and other mail apps do.
                         if (((event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "v")
                             || (event.modifiers.shift && event.text == Key.Insert)) {
-                            if (event.modifiers.shift || event.text == Key.Insert) {
-                                root.paste-plain();
+                            if (event.modifiers.shift && event.text != Key.Insert) {
+                                self.paste();
                             } else {
                                 root.paste-formatted();
                             }
@@ -914,7 +903,7 @@ export component EmailComposer inherits Rectangle {
                             } else if id == "paste" {
                                 root.paste-formatted();
                             } else if id == "paste-plain" {
-                                root.paste-plain();
+                                body-input.paste();
                             } else if id == "select-all" {
                                 body-input.select-all();
                             } else {
