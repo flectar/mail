@@ -353,6 +353,9 @@ pub const KEY_0: i32 = 2000;
 /// `KEY_9` is 2009; digits are offset by this base.
 pub const KEY_DIGIT_BASE: i32 = KEY_0;
 pub const KEY_A: i32 = 2017;
+pub const KEY_C: i32 = 2019;
+pub const KEY_V: i32 = 2038;
+pub const KEY_X: i32 = 2040;
 pub const KEY_Z: i32 = 2042;
 pub const KEY_COMMA: i32 = 2043;
 pub const KEY_PERIOD: i32 = 2044;

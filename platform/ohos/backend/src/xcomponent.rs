@@ -84,6 +84,46 @@ pub(crate) fn ctrl_held() -> bool {
     any_held(&[ffi::KEY_CTRL_LEFT, ffi::KEY_CTRL_RIGHT])
 }
 
+/// Shortcut keys dropped as the echo of an input method's extend action. Their
+/// repeats and release are dropped with them.
+static ECHOES: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+/// Whether this key event repeats a shortcut that an extend action already
+/// performed (see [`crate::ime::shortcut_key`]).
+fn is_echo(code: i32, down: bool, repeat: bool) -> bool {
+    let Ok(mut echoes) = ECHOES.lock() else {
+        return false;
+    };
+    if let Some(index) = echoes.iter().position(|held| *held == code) {
+        if !down {
+            echoes.swap_remove(index);
+        }
+        return true;
+    }
+    // Only Ctrl alone makes these keys a shortcut.
+    if !down
+        || repeat
+        || !ctrl_held()
+        || KEY_SHIFT.load(Ordering::Relaxed)
+        || any_held(&[
+            ffi::KEY_ALT_LEFT,
+            ffi::KEY_ALT_RIGHT,
+            ffi::KEY_META_LEFT,
+            ffi::KEY_META_RIGHT,
+        ])
+    {
+        return false;
+    }
+    let Some(shortcut) = crate::ime::ExtendAction::from_key(code) else {
+        return false;
+    };
+    if crate::ime::shortcut_key(shortcut) {
+        return false;
+    }
+    echoes.push(code);
+    true
+}
+
 /// How long `OnSurfaceDestroyed` may block the OHOS main thread waiting for the
 /// Slint thread to acknowledge the teardown (one frame is ~16 ms).
 const DESTROY_ACK_TIMEOUT: Duration = Duration::from_millis(500);
@@ -217,6 +257,9 @@ fn reset_modifiers() {
     KEY_CAPS_LOCK.store(false, Ordering::Relaxed);
     if let Ok(mut keys) = keys_down().lock() {
         keys.clear();
+    }
+    if let Ok(mut echoes) = ECHOES.lock() {
+        echoes.clear();
     }
 }
 
@@ -425,6 +468,9 @@ unsafe extern "C" fn on_key_event(component: *mut ffi::OH_NativeXComponent, _win
         mark_key_up(code);
         false
     };
+    if is_echo(code, down, repeat) {
+        return;
+    }
     let Some(text) = translate_key(code) else {
         return;
     };
