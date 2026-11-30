@@ -126,11 +126,9 @@ if [ "$SCAN_KIT" = harmony ]; then
         || die "HarmonyOS SDK with Scan Kit not found under $HARMONY_SDK_ROOT"
     [ -x "$HARMONY_HVIGOR" ] || die "hvigor not found: $HARMONY_HVIGOR"
     [ -x "$HARMONY_NODE_HOME/node" ] || die "node not found: $HARMONY_NODE_HOME/node"
-    SDK="$HARMONY_SDK_ROOT/default/openharmony"
     HAP_SIGN_TOOL="${HARMONY_HAP_SIGN_TOOL:-$HAP_SIGN_TOOL}"
 else
     FEATURE_ARGS="--no-default-features"
-    SDK="$OHOS_SDK_ROOT"
 fi
 log "scan kit: $SCAN_KIT"
 # The HarmonyOS mail hap keeps its established name and the OpenHarmony one
