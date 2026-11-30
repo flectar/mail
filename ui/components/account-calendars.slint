@@ -3,7 +3,7 @@ import { Button } from "button.slint";
 import { IconButton, Switch } from "controls.slint";
 import { CopyableDiagnostic } from "copyable-diagnostic.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 
 // Change or remove one connection. Google and Microsoft calendars sign in
 // with the account, so they reconnect through it instead of being edited.
@@ -80,7 +80,7 @@ component CalendarConnectionItem inherits Rectangle {
     private property <length> text-inset: 42px;
 
     height: body.preferred-height;
-    border-radius: 8px;
+    border-radius: LayoutMetrics.corner-radius;
     border-width: 1px;
     border-color: root.line-color;
     background: transparent;
@@ -99,7 +99,7 @@ component CalendarConnectionItem inherits Rectangle {
             Rectangle {
                 width: 32px;
                 height: 32px;
-                border-radius: 8px;
+                border-radius: LayoutMetrics.corner-radius;
                 background: root.connection.kind == "google" ? #fce8e6 : root.connection.kind == "microsoft" ? #e6f2ff : AppTheme.accent-soft;
                 Image {
                     x: 7px;

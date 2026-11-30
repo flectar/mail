@@ -181,7 +181,7 @@ component CompactProductNavItem inherits Rectangle {
         y: 6px;
         width: 56px;
         height: 32px;
-        border-radius: 16px;
+        border-radius: LayoutMetrics.corner-base * 1.6;
         background: root.active || nav-hit.has-hover ? root.active-background : transparent;
         animate background { duration: 140ms; easing: ease-out; }
 
@@ -316,7 +316,7 @@ export component CompactProductNav inherits Rectangle {
 global TabMetrics {
     out property <length> top: 6px;
     // The active tab's top corner radius.
-    out property <length> radius: 8px;
+    out property <length> radius: LayoutMetrics.corner-radius;
     // How far the active tab's foot curves out on each side to meet the
     // content below.
     out property <length> foot: 12px;
@@ -602,7 +602,7 @@ component TabItem inherits Rectangle {
                 y: TabMetrics.middle(parent.height) - self.height / 2;
                 width: 20px;
                 height: 20px;
-                border-radius: 4px;
+                border-radius: LayoutMetrics.corner-base * 0.4;
                 background: close-hit.pressed ? root.title-color.with-alpha(0.18)
                     : close-hit.has-hover ? root.title-color.with-alpha(0.10) : transparent;
 

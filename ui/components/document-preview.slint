@@ -66,7 +66,7 @@ export component DocumentPreview inherits Rectangle {
     // Framed like the email reader's message card: controls on top, then
     // the document on the page background.
     background: AppTheme.surface;
-    border-radius: 8px;
+    border-radius: LayoutMetrics.corner-radius;
     border-width: LayoutMetrics.divider-width;
     border-color: AppTheme.border-subtle;
     clip: true;
@@ -121,7 +121,7 @@ export component TextPreview inherits Rectangle {
     min-width: 0px; min-height: 0px;
     horizontal-stretch: 1; vertical-stretch: 1;
     background: AppTheme.surface;
-    border-radius: 8px;
+    border-radius: LayoutMetrics.corner-radius;
     border-width: LayoutMetrics.divider-width;
     border-color: AppTheme.border-subtle;
     clip: true;

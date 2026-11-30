@@ -140,7 +140,7 @@ export component WhenDialog inherits Rectangle {
         height: min(root.height - (root.compact ? 48px : 64px), layout.preferred-height);
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        border-radius: 12px;
+        border-radius: LayoutMetrics.corner-base * 1.2;
         border-width: 1px;
         border-color: AppTheme.border;
         background: AppTheme.surface-raised;
@@ -204,7 +204,7 @@ export component WhenDialog inherits Rectangle {
                     accessible-label: root.title;
                     for choice[index] in WhenUi.choices : Rectangle {
                         height: root.row-height;
-                        border-radius: 6px;
+                        border-radius: LayoutMetrics.small-radius;
                         background: index == root.highlighted ? AppTheme.control-bg : transparent;
                         HorizontalLayout {
                             padding-left: 10px;

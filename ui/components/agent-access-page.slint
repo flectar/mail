@@ -3,7 +3,7 @@ import { AgentAccess } from "../agent-access.slint";
 import { Button } from "button.slint";
 import { Switch } from "controls.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 
 // A card on the page, titled like the General page's.
@@ -13,7 +13,7 @@ component Card inherits Rectangle {
     in property <color> card-border-color;
     in property <color> heading;
     background: root.surface;
-    border-radius: 8px;
+    border-radius: LayoutMetrics.corner-radius;
     border-width: 1px;
     border-color: root.card-border-color;
     vertical-stretch: 0;
@@ -251,7 +251,7 @@ export component AgentAccessPage inherits VerticalLayout {
             }
             Rectangle {
                 background: root.code-background;
-                border-radius: 6px;
+                border-radius: LayoutMetrics.small-radius;
                 height: setup-text.preferred-height + 20px;
                 setup-text := TextInput {
                     x: 12px;

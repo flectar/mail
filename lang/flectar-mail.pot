@@ -185,163 +185,163 @@ msgstr ""
 msgid "Suggesting replies…"
 msgstr ""
 
-#: ui/ai.slint:51
+#: ui/ai.slint:52
 msgid "The server didn't accept the key."
 msgstr ""
 
-#: ui/ai.slint:52
+#: ui/ai.slint:53
 msgid ""
 "The server can't be reached. Check the address and that the server is "
 "running."
 msgstr ""
 
-#: ui/ai.slint:53 ui/translation.slint:82
+#: ui/ai.slint:54 ui/translation.slint:82
 msgid ""
 "The server address has to start with https://, or with http://localhost for "
 "a server on this computer."
 msgstr ""
 
-#: ui/ai.slint:54
+#: ui/ai.slint:55
 msgid "Choose a model first."
 msgstr ""
 
-#: ui/ai.slint:55
+#: ui/ai.slint:56
 msgid ""
 "The server has no model called {}. Choose one of its models and save again."
 msgstr ""
 
-#: ui/ai.slint:56
+#: ui/ai.slint:57
 msgid "The server didn't answer as expected. It said: {}"
 msgstr ""
 
-#: ui/ai.slint:57
+#: ui/ai.slint:58
 msgid "The server didn't answer as expected."
 msgstr ""
 
-#: ui/ai.slint:108
+#: ui/ai.slint:109
 msgid ""
 "Summaries, suggested replies and help with writing come from an AI server "
 "you choose, on this computer or hosted. Nothing is sent until you use one of "
 "them."
 msgstr ""
 
-#: ui/ai.slint:127 ui/network.slint:140 ui/network.slint:156
+#: ui/ai.slint:128 ui/network.slint:141 ui/network.slint:157
 msgid "Server"
 msgstr ""
 
-#: ui/ai.slint:129
+#: ui/ai.slint:130
 msgid ""
 "Any server with the OpenAI chat API works. Ollama and LM Studio run models "
 "on this computer, so what you send stays here."
 msgstr ""
 
-#: ui/ai.slint:135 ui/dialogs/settings-dialog.slint:4681
-#: ui/ai.slint:135 ui/dialogs/settings-dialog.slint:4681 ui/link-services.slint:181
-#: ui/ai.slint:135 ui/dialogs/settings-dialog.slint:4681 ui/link-services.slint:181
+#: ui/ai.slint:136 ui/dialogs/settings-dialog.slint:4681
+#: ui/ai.slint:136 ui/dialogs/settings-dialog.slint:4681 ui/link-services.slint:182
+#: ui/ai.slint:136 ui/dialogs/settings-dialog.slint:4681 ui/link-services.slint:182
 msgid "Server address"
 msgstr ""
 
-#: ui/ai.slint:144 ui/ai.slint:156 ui/ai.slint:166
+#: ui/ai.slint:145 ui/ai.slint:157 ui/ai.slint:167
 msgid "Model"
 msgstr ""
 
-#: ui/ai.slint:167
+#: ui/ai.slint:168
 msgid "The model's name on the server"
 msgstr ""
 
-#: ui/ai.slint:173
+#: ui/ai.slint:174
 msgid "List models"
 msgstr ""
 
-#: ui/ai.slint:183 ui/translation.slint:365
+#: ui/ai.slint:184 ui/translation.slint:365
 msgid "A key is saved."
 msgstr ""
 
-#: ui/ai.slint:190 ui/translation.slint:372
+#: ui/ai.slint:191 ui/translation.slint:372
 msgid "Remove key"
 msgstr ""
 
-#: ui/ai.slint:195 ui/translation.slint:377
+#: ui/ai.slint:196 ui/translation.slint:377
 msgid "API key, if the server asks for one"
 msgstr ""
 
-#: ui/ai.slint:208 ui/components/account-mail-preferences.slint:653
-#: ui/ai.slint:208 ui/components/account-mail-preferences.slint:653
-#: ui/ai.slint:208 ui/components/account-mail-preferences.slint:653
-#: ui/ai.slint:208 ui/components/account-mail-preferences.slint:653 ui/dialogs/folder-dialog.slint:138
-#: ui/ai.slint:208 ui/components/account-mail-preferences.slint:653 ui/dialogs/folder-dialog.slint:138 ui/network.slint:325
-#: ui/ai.slint:208 ui/components/account-mail-preferences.slint:653 ui/dialogs/folder-dialog.slint:138 ui/network.slint:325 ui/translation.slint:390 ui/views/files-view.slint:766
-#: ui/ai.slint:208 ui/components/account-mail-preferences.slint:653 ui/dialogs/folder-dialog.slint:138 ui/network.slint:325 ui/translation.slint:390 ui/views/files-view.slint:766
+#: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653
+#: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653
+#: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653
+#: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653 ui/dialogs/folder-dialog.slint:138
+#: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653 ui/dialogs/folder-dialog.slint:138 ui/network.slint:326
+#: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653 ui/dialogs/folder-dialog.slint:138 ui/network.slint:326 ui/translation.slint:390 ui/views/files-view.slint:766
+#: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653 ui/dialogs/folder-dialog.slint:138 ui/network.slint:326 ui/translation.slint:390 ui/views/files-view.slint:766
 msgid "Save"
 msgstr ""
 
-#: ui/ai.slint:217
+#: ui/ai.slint:218
 msgid "Checking the server…"
 msgstr ""
 
-#: ui/ai.slint:218
+#: ui/ai.slint:219
 msgid "The server is ready."
 msgstr ""
 
-#: ui/ai.slint:247
+#: ui/ai.slint:248
 msgid "Your prompts"
 msgstr ""
 
-#: ui/ai.slint:249
+#: ui/ai.slint:250
 msgid ""
 "Your prompts show in the composer's writing tools, to run on what you write, "
 "and under Ask AI when you select text in a message. Proofread is always "
 "there."
 msgstr ""
 
-#: ui/ai.slint:258 ui/components/rule-editor.slint:353
-#: ui/ai.slint:258 ui/components/rule-editor.slint:353
-#: ui/ai.slint:258 ui/components/rule-editor.slint:353 ui/views/files-view.slint:688
-#: ui/ai.slint:258 ui/components/rule-editor.slint:353 ui/views/files-view.slint:688
+#: ui/ai.slint:259 ui/components/rule-editor.slint:353
+#: ui/ai.slint:259 ui/components/rule-editor.slint:353
+#: ui/ai.slint:259 ui/components/rule-editor.slint:353 ui/views/files-view.slint:688
+#: ui/ai.slint:259 ui/components/rule-editor.slint:353 ui/views/files-view.slint:688
 msgid "Name"
 msgstr ""
 
-#: ui/ai.slint:259
+#: ui/ai.slint:260
 msgid "Shorter"
 msgstr ""
 
-#: ui/ai.slint:265
+#: ui/ai.slint:266
 msgid "What it asks for"
 msgstr ""
 
-#: ui/ai.slint:266
+#: ui/ai.slint:267
 msgid "Make it shorter, keeping what matters."
 msgstr ""
 
-#: ui/ai.slint:275 ui/components/account-mail-preferences.slint:423
-#: ui/ai.slint:275 ui/components/account-mail-preferences.slint:423 ui/device-sync.slint:210
-#: ui/ai.slint:275 ui/components/account-mail-preferences.slint:423 ui/device-sync.slint:210 ui/dialogs/settings-dialog.slint:5573
-#: ui/ai.slint:275 ui/components/account-mail-preferences.slint:423 ui/device-sync.slint:210 ui/dialogs/settings-dialog.slint:5573 ui/translation.slint:264
-#: ui/ai.slint:275 ui/components/account-mail-preferences.slint:423 ui/device-sync.slint:210 ui/dialogs/settings-dialog.slint:5573 ui/translation.slint:264
+#: ui/ai.slint:276 ui/components/account-mail-preferences.slint:423
+#: ui/ai.slint:276 ui/components/account-mail-preferences.slint:423 ui/device-sync.slint:210
+#: ui/ai.slint:276 ui/components/account-mail-preferences.slint:423 ui/device-sync.slint:210 ui/dialogs/settings-dialog.slint:5573
+#: ui/ai.slint:276 ui/components/account-mail-preferences.slint:423 ui/device-sync.slint:210 ui/dialogs/settings-dialog.slint:5573 ui/translation.slint:264
+#: ui/ai.slint:276 ui/components/account-mail-preferences.slint:423 ui/device-sync.slint:210 ui/dialogs/settings-dialog.slint:5573 ui/translation.slint:264
 msgid "Remove"
 msgstr ""
 
-#: ui/ai.slint:276 ui/translation.slint:265
+#: ui/ai.slint:277 ui/translation.slint:265
 msgid "Remove {}"
 msgstr ""
 
-#: ui/ai.slint:286
+#: ui/ai.slint:287
 msgid "Add a prompt"
 msgstr ""
 
-#: ui/ai.slint:292
+#: ui/ai.slint:293
 msgid "Save prompts"
 msgstr ""
 
-#: ui/ai.slint:296
+#: ui/ai.slint:297
 msgid "Prompts saved."
 msgstr ""
 
-#: ui/ai.slint:317
+#: ui/ai.slint:318
 msgid "What the server gets"
 msgstr ""
 
-#: ui/ai.slint:319
+#: ui/ai.slint:320
 msgid ""
 "Only what you use an AI feature on: the conversation you summarize, or the "
 "text you ask it to work on. It gets the text a message shows, not text a "
@@ -3377,7 +3377,7 @@ msgstr ""
 msgid "Allow Flectar Mail to change Gmail settings in your browser."
 msgstr ""
 
-#: ui/app.slint:992 ui/network.slint:206
+#: ui/app.slint:992 ui/network.slint:207
 msgid "Saved."
 msgstr ""
 
@@ -3936,10 +3936,10 @@ msgstr ""
 #: ui/components/account-mail-preferences.slint:465 ui/components/rule-editor.slint:515 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:4731
 #: ui/components/account-mail-preferences.slint:465 ui/components/rule-editor.slint:515 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:4731 ui/dialogs/settings-dialog.slint:5069
 #: ui/components/account-mail-preferences.slint:465 ui/components/rule-editor.slint:515 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:4731 ui/dialogs/settings-dialog.slint:5069 ui/dialogs/settings-dialog.slint:5383
-#: ui/components/account-mail-preferences.slint:465 ui/components/rule-editor.slint:515 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:4731 ui/dialogs/settings-dialog.slint:5069 ui/dialogs/settings-dialog.slint:5383 ui/link-services.slint:131
-#: ui/components/account-mail-preferences.slint:465 ui/components/rule-editor.slint:515 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:4731 ui/dialogs/settings-dialog.slint:5069 ui/dialogs/settings-dialog.slint:5383 ui/link-services.slint:131 ui/network.slint:433
-#: ui/components/account-mail-preferences.slint:465 ui/components/rule-editor.slint:515 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:4731 ui/dialogs/settings-dialog.slint:5069 ui/dialogs/settings-dialog.slint:5383 ui/link-services.slint:131 ui/network.slint:433 ui/views/files-view.slint:571
-#: ui/components/account-mail-preferences.slint:465 ui/components/rule-editor.slint:515 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:4731 ui/dialogs/settings-dialog.slint:5069 ui/dialogs/settings-dialog.slint:5383 ui/link-services.slint:131 ui/network.slint:433 ui/views/files-view.slint:571 ui/views/mail-reading-pane.slint:2573
+#: ui/components/account-mail-preferences.slint:465 ui/components/rule-editor.slint:515 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:4731 ui/dialogs/settings-dialog.slint:5069 ui/dialogs/settings-dialog.slint:5383 ui/link-services.slint:132
+#: ui/components/account-mail-preferences.slint:465 ui/components/rule-editor.slint:515 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:4731 ui/dialogs/settings-dialog.slint:5069 ui/dialogs/settings-dialog.slint:5383 ui/link-services.slint:132 ui/network.slint:434
+#: ui/components/account-mail-preferences.slint:465 ui/components/rule-editor.slint:515 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:4731 ui/dialogs/settings-dialog.slint:5069 ui/dialogs/settings-dialog.slint:5383 ui/link-services.slint:132 ui/network.slint:434 ui/views/files-view.slint:571
+#: ui/components/account-mail-preferences.slint:465 ui/components/rule-editor.slint:515 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:4731 ui/dialogs/settings-dialog.slint:5069 ui/dialogs/settings-dialog.slint:5383 ui/link-services.slint:132 ui/network.slint:434 ui/views/files-view.slint:571 ui/views/mail-reading-pane.slint:2573
 msgid "Cancel"
 msgstr ""
 
@@ -4109,7 +4109,7 @@ msgid "Senders from other domains get no reply."
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint:653
-#: ui/components/account-mail-preferences.slint:653 ui/network.slint:203
+#: ui/components/account-mail-preferences.slint:653 ui/network.slint:204
 msgid "Saving…"
 msgstr ""
 
@@ -7709,8 +7709,8 @@ msgstr ""
 #: ui/device-sync.slint:1546 ui/device-sync.slint:1554
 #: ui/device-sync.slint:1546 ui/device-sync.slint:1554 ui/dialogs/settings-dialog.slint:3664
 #: ui/device-sync.slint:1546 ui/device-sync.slint:1554 ui/dialogs/settings-dialog.slint:3664 ui/dialogs/settings-dialog.slint:4885
-#: ui/device-sync.slint:1546 ui/device-sync.slint:1554 ui/dialogs/settings-dialog.slint:3664 ui/dialogs/settings-dialog.slint:4885 ui/link-services.slint:224
-#: ui/device-sync.slint:1546 ui/device-sync.slint:1554 ui/dialogs/settings-dialog.slint:3664 ui/dialogs/settings-dialog.slint:4885 ui/link-services.slint:224
+#: ui/device-sync.slint:1546 ui/device-sync.slint:1554 ui/dialogs/settings-dialog.slint:3664 ui/dialogs/settings-dialog.slint:4885 ui/link-services.slint:225
+#: ui/device-sync.slint:1546 ui/device-sync.slint:1554 ui/dialogs/settings-dialog.slint:3664 ui/dialogs/settings-dialog.slint:4885 ui/link-services.slint:225
 msgid "Connect"
 msgstr ""
 
@@ -9032,15 +9032,15 @@ msgstr ""
 msgid "Until deleted here"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:892 ui/link-services.slint:250
+#: ui/dialogs/settings-dialog.slint:892 ui/link-services.slint:251
 msgid "7 days"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:893 ui/link-services.slint:250
+#: ui/dialogs/settings-dialog.slint:893 ui/link-services.slint:251
 msgid "14 days"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:894 ui/link-services.slint:250
+#: ui/dialogs/settings-dialog.slint:894 ui/link-services.slint:251
 msgid "30 days"
 msgstr ""
 
@@ -10902,7 +10902,7 @@ msgid "New app password · Optional"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:4708 ui/dialogs/settings-dialog.slint:4855
-#: ui/dialogs/settings-dialog.slint:4708 ui/dialogs/settings-dialog.slint:4855 ui/link-services.slint:197
+#: ui/dialogs/settings-dialog.slint:4708 ui/dialogs/settings-dialog.slint:4855 ui/link-services.slint:198
 msgid "App password"
 msgstr ""
 
@@ -10997,8 +10997,8 @@ msgid "imap.example.com"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:5007 ui/dialogs/settings-dialog.slint:5014
-#: ui/dialogs/settings-dialog.slint:5007 ui/dialogs/settings-dialog.slint:5014 ui/network.slint:163 ui/views/onboarding-view.slint:421
-#: ui/dialogs/settings-dialog.slint:5007 ui/dialogs/settings-dialog.slint:5014 ui/network.slint:163 ui/views/onboarding-view.slint:421
+#: ui/dialogs/settings-dialog.slint:5007 ui/dialogs/settings-dialog.slint:5014 ui/network.slint:164 ui/views/onboarding-view.slint:421
+#: ui/dialogs/settings-dialog.slint:5007 ui/dialogs/settings-dialog.slint:5014 ui/network.slint:164 ui/views/onboarding-view.slint:421
 msgid "Port"
 msgstr ""
 
@@ -11433,11 +11433,11 @@ msgstr ""
 msgid "Showing {} of {} folders. Type more to narrow them down."
 msgstr ""
 
-#: ui/link-services.slint:101
+#: ui/link-services.slint:102
 msgid "Large files"
 msgstr ""
 
-#: ui/link-services.slint:103
+#: ui/link-services.slint:104
 msgid ""
 "Files too large for a message, and ones you share by link, go to cloud "
 "storage, and the message carries links to them. A message uses its account's "
@@ -11445,73 +11445,73 @@ msgid ""
 "server otherwise."
 msgstr ""
 
-#: ui/link-services.slint:119
+#: ui/link-services.slint:120
 msgid "Remove {} ({})"
 msgstr ""
 
-#: ui/link-services.slint:124
+#: ui/link-services.slint:125
 msgid "Turn on"
 msgstr ""
 
-#: ui/link-services.slint:125
+#: ui/link-services.slint:126
 msgid "Turn on {} ({})"
 msgstr ""
 
-#: ui/link-services.slint:132
+#: ui/link-services.slint:133
 msgid "Stop turning on {} ({})"
 msgstr ""
 
-#: ui/link-services.slint:138 ui/link-services.slint:164
+#: ui/link-services.slint:139 ui/link-services.slint:165
 msgid "Finish signing in in your browser."
 msgstr ""
 
-#: ui/link-services.slint:155
+#: ui/link-services.slint:156
 msgid "Nextcloud or ownCloud"
 msgstr ""
 
-#: ui/link-services.slint:182
+#: ui/link-services.slint:183
 msgid "Server address, such as cloud.example.com"
 msgstr ""
 
-#: ui/link-services.slint:188 ui/link-services.slint:189
+#: ui/link-services.slint:189 ui/link-services.slint:190
 msgid "Name you sign in with"
 msgstr ""
 
-#: ui/link-services.slint:207 ui/link-services.slint:224
+#: ui/link-services.slint:208 ui/link-services.slint:225
 msgid "Sign in"
 msgstr ""
 
-#: ui/link-services.slint:213 ui/link-services.slint:231
+#: ui/link-services.slint:214 ui/link-services.slint:232
 msgid "Sign in in the browser"
 msgstr ""
 
-#: ui/link-services.slint:213 ui/link-services.slint:231
+#: ui/link-services.slint:214 ui/link-services.slint:232
 msgid "Use an app password"
 msgstr ""
 
-#: ui/link-services.slint:248
+#: ui/link-services.slint:249
 msgid "Links work for"
 msgstr ""
 
-#: ui/link-services.slint:249
+#: ui/link-services.slint:250
 msgid ""
 "A server that limits links shortens it. Google Drive links, and OneDrive "
 "ones without Microsoft 365, last until the file is deleted."
 msgstr ""
 
-#: ui/link-services.slint:250
+#: ui/link-services.slint:251
 msgid "90 days"
 msgstr ""
 
-#: ui/link-services.slint:250
+#: ui/link-services.slint:251
 msgid "As long as the file is kept"
 msgstr ""
 
-#: ui/link-services.slint:259
+#: ui/link-services.slint:260
 msgid "Ask for a password"
 msgstr ""
 
-#: ui/link-services.slint:260
+#: ui/link-services.slint:261
 msgid ""
 "Each Nextcloud or ownCloud link gets a password of its own, which the "
 "message leaves out for you to pass on another way."
@@ -11604,211 +11604,211 @@ msgstr ""
 msgid "Unified Drafts"
 msgstr ""
 
-#: ui/network.slint:126
+#: ui/network.slint:127
 msgid "Kind of proxy"
 msgstr ""
 
-#: ui/network.slint:128
+#: ui/network.slint:129
 msgid ""
 "The proxy looks up the servers' names too, so this computer's network "
 "doesn't see them."
 msgstr ""
 
-#: ui/network.slint:129
+#: ui/network.slint:130
 msgid ""
 "Many HTTP proxies only let web connections through, so mail servers may be "
 "refused."
 msgstr ""
 
-#: ui/network.slint:170
+#: ui/network.slint:171
 msgid "User name, if the proxy asks for one"
 msgstr ""
 
-#: ui/network.slint:179
+#: ui/network.slint:180
 msgid "A password is saved."
 msgstr ""
 
-#: ui/network.slint:186
+#: ui/network.slint:187
 msgid "Remove password"
 msgstr ""
 
-#: ui/network.slint:191
+#: ui/network.slint:192
 msgid "Password"
 msgstr ""
 
-#: ui/network.slint:204
+#: ui/network.slint:205
 msgid "Connecting through the proxy…"
 msgstr ""
 
-#: ui/network.slint:205
+#: ui/network.slint:206
 msgid "Your mail server answered through the proxy."
 msgstr ""
 
-#: ui/network.slint:213
+#: ui/network.slint:214
 msgid "Enter a port from 1 to 65535."
 msgstr ""
 
-#: ui/network.slint:214
+#: ui/network.slint:215
 msgid "The proxy can't be reached. Check its server and port."
 msgstr ""
 
-#: ui/network.slint:215
+#: ui/network.slint:216
 msgid "The proxy didn't answer in time."
 msgstr ""
 
-#: ui/network.slint:216
+#: ui/network.slint:217
 msgid "The proxy asks for a user name and password."
 msgstr ""
 
-#: ui/network.slint:217
+#: ui/network.slint:218
 msgid "The proxy didn't accept the user name and password."
 msgstr ""
 
-#: ui/network.slint:218
+#: ui/network.slint:219
 msgid "The proxy asks for {} sign-in, which Flectar Mail doesn't support."
 msgstr ""
 
-#: ui/network.slint:219
+#: ui/network.slint:220
 msgid ""
 "The proxy asks for a way of signing in that Flectar Mail doesn't support."
 msgstr ""
 
-#: ui/network.slint:220
+#: ui/network.slint:221
 msgid ""
 "The proxy didn't connect to your mail server. Many proxies only let web "
 "connections through."
 msgstr ""
 
-#: ui/network.slint:221
+#: ui/network.slint:222
 msgid ""
 "The proxy's answer can't be read. Check that it's the kind of proxy chosen "
 "above."
 msgstr ""
 
-#: ui/network.slint:222
+#: ui/network.slint:223
 msgid "Your mail server can't be reached through the proxy. {}"
 msgstr ""
 
-#: ui/network.slint:223
+#: ui/network.slint:224
 msgid "Your mail server can't be reached through the proxy."
 msgstr ""
 
-#: ui/network.slint:224
+#: ui/network.slint:225
 msgid ""
 "The password can't be saved, as the system's password storage isn't "
 "available."
 msgstr ""
 
-#: ui/network.slint:226
+#: ui/network.slint:227
 msgid "The proxy settings can't be saved."
 msgstr ""
 
-#: ui/network.slint:255
+#: ui/network.slint:256
 msgid ""
 "How Flectar Mail reaches mail servers and everything else it loads, such as "
 "pictures in messages."
 msgstr ""
 
-#: ui/network.slint:274
+#: ui/network.slint:275
 msgid "Proxy"
 msgstr ""
 
-#: ui/network.slint:277
+#: ui/network.slint:278
 msgid "Connect through"
 msgstr ""
 
-#: ui/network.slint:279
+#: ui/network.slint:280
 msgid ""
 "The proxy your system is set up with. Mail servers go through its SOCKS "
 "proxy only, as web proxies often refuse them."
 msgstr ""
 
-#: ui/network.slint:281
+#: ui/network.slint:282
 msgid "Every connection goes straight to its server."
 msgstr ""
 
-#: ui/network.slint:282
+#: ui/network.slint:283
 msgid ""
 "Every connection Flectar Mail makes goes through this proxy. If it can't be "
 "reached, Flectar Mail doesn't connect without it. Your system may still "
 "check certificates with their issuers directly."
 msgstr ""
 
-#: ui/network.slint:283
+#: ui/network.slint:284
 msgid "System settings"
 msgstr ""
 
-#: ui/network.slint:283 ui/network.slint:381
+#: ui/network.slint:284 ui/network.slint:382
 msgid "No proxy"
 msgstr ""
 
-#: ui/network.slint:283
+#: ui/network.slint:284
 msgid "This proxy"
 msgstr ""
 
-#: ui/network.slint:307
+#: ui/network.slint:308
 msgid "Don't use the proxy for"
 msgstr ""
 
-#: ui/network.slint:314
+#: ui/network.slint:315
 msgid ""
 "Separate names and addresses with commas. A name covers its subdomains. "
 "Servers on this computer never use the proxy."
 msgstr ""
 
-#: ui/network.slint:366
+#: ui/network.slint:367
 msgid ""
 "An account can connect without a proxy, or through one of its own, along "
 "with its calendars, contacts and files."
 msgstr ""
 
-#: ui/network.slint:377
+#: ui/network.slint:378
 msgid "The proxy above."
 msgstr ""
 
-#: ui/network.slint:378
+#: ui/network.slint:379
 msgid "No proxy."
 msgstr ""
 
-#: ui/network.slint:379
+#: ui/network.slint:380
 msgid "Its own proxy, {}."
 msgstr ""
 
-#: ui/network.slint:380
+#: ui/network.slint:381
 msgid "Its own proxy."
 msgstr ""
 
-#: ui/network.slint:381
+#: ui/network.slint:382
 msgid "Same as above"
 msgstr ""
 
-#: ui/network.slint:381
+#: ui/network.slint:382
 msgid "Its own proxy"
 msgstr ""
 
-#: ui/network.slint:395
+#: ui/network.slint:396
 msgid "Change proxy"
 msgstr ""
 
-#: ui/network.slint:472
+#: ui/network.slint:473
 msgid "Metered connections"
 msgstr ""
 
-#: ui/network.slint:476
+#: ui/network.slint:477
 msgid "Pause downloads"
 msgstr ""
 
-#: ui/network.slint:477
+#: ui/network.slint:478
 msgid ""
 "On a metered connection, such as mobile data or a hotspot, accounts still "
 "check for new mail, and messages and attachments download when you open them."
 msgstr ""
 
-#: ui/network.slint:488
+#: ui/network.slint:489
 msgid "This connection is metered, so downloads wait."
 msgstr ""
 
-#: ui/network.slint:489
+#: ui/network.slint:490
 msgid "This connection is metered."
 msgstr ""
 

@@ -44,7 +44,7 @@ component MailListChip inherits Rectangle {
     callback context-menu-requested(length, length);
     callback open-in-tab-requested(/* background */ bool);
 
-    border-radius: 6px;
+    border-radius: LayoutMetrics.small-radius;
     border-width: keyboard.focus-visible ? 2px : 1px;
     border-color: keyboard.focus-visible ? root.focus-color : root.chip-border-color;
     background: hit.pressed ? root.pressed-background : hit.has-hover ? root.hover-background : transparent;
@@ -218,7 +218,7 @@ component MailGroupHeader inherits Rectangle {
     background: header-hit.has-hover ? root.hover-color : root.surface;
     border-width: header-keyboard.focus-visible ? 2px : 0px;
     border-color: root.focus-color;
-    border-radius: 5px;
+    border-radius: LayoutMetrics.corner-base * 0.5;
     accessible-role: button;
     accessible-id: "mail-group-" + root.group-key;
     accessible-label: root.title + ", " + @tr("{n} message" | "{n} messages" % root.message-count);
@@ -1171,7 +1171,7 @@ export component MailListPane inherits FocusScope {
                                         : root.compact ? 44px : 40px)
                                     : entry.show_row && (mail-row.reveal-ready || !MotionSettings.movement)
                                         ? root.message-row-height : 0px;
-                                border-radius: 6px;
+                                border-radius: LayoutMetrics.small-radius;
                                 clip: true;
                                 opacity: !entry.is_header && row-drag.dragging ? 0.55 : 1;
                                 background: entry.is_header ? root.surface : mail-data.checked ? root.accent-soft : mail-data.selected ? root.selected-row : root.surface;
@@ -1234,7 +1234,7 @@ export component MailListPane inherits FocusScope {
                                     y: 4px;
                                     width: 3px;
                                     height: parent.height - 8px;
-                                    border-radius: 2px;
+                                    border-radius: self.width / 2;
                                     background: mail-data.account_color;
                                     accessible-role: none;
                                 }
@@ -1417,7 +1417,7 @@ export component MailListPane inherits FocusScope {
                                                     y: root.dense ? 10px : 2px + (root.sender-line - 22px) / 2;
                                                     width: mail-data.message_count >= 100 ? 48px : mail-data.message_count >= 10 ? 42px : 36px;
                                                     height: 22px;
-                                                    border-radius: 11px;
+                                                    border-radius: LayoutMetrics.corner-base * 1.1;
                                                     background: root.accent-soft;
                                                     accessible-role: text;
                                                     accessible-label: @tr("{} messages in this conversation", mail-data.message_count);
@@ -1472,7 +1472,7 @@ export component MailListPane inherits FocusScope {
                                                     y: root.dense ? 18px : 8px + (root.sender-line - 22px) / 2;
                                                     width: 7px;
                                                     height: 7px;
-                                                    border-radius: 4px;
+                                                    border-radius: self.height / 2;
                                                     background: root.accent;
                                                 }
                                                 subject-label := Text {
@@ -1521,7 +1521,7 @@ export component MailListPane inherits FocusScope {
                                                         y: 8px;
                                                         width: 6px;
                                                         height: 6px;
-                                                        border-radius: 3px;
+                                                        border-radius: self.height / 2;
                                                         background: mail-data.account_color;
                                                     }
                                                     Text {
@@ -1567,7 +1567,7 @@ export component MailListPane inherits FocusScope {
 
                                                             if mail-data.reply_due : Rectangle {
                                                                 height: 20px;
-                                                                border-radius: 10px;
+                                                                border-radius: LayoutMetrics.container-radius;
                                                                 background: root.accent-soft;
                                                                 accessible-role: none;
 
