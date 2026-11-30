@@ -9,6 +9,7 @@ A closer look at what the [README](../README.md) summarizes.
 - [Server settings for new accounts](#server-settings-for-new-accounts)
 - [Advanced account settings](#advanced-account-settings)
 - [Special folders](#special-folders)
+- [Choosing folders](#choosing-folders)
 - [Sender addresses](#sender-addresses)
 - [Automatic Cc and Bcc](#automatic-cc-and-bcc)
 - [New-mail notifications](#new-mail-notifications)
@@ -48,6 +49,12 @@ Replies stay grouped in chronological order, with the active message expanded
 inside the reading pane. To list, open and act on every message on its own, turn
 off **Conversation view** in Settings → General.
 
+With **Keep messages open** in Settings → General, a message you open stays open
+when you open another one, so you can read several at once. The one you opened
+last has the zoom and find controls and the reply buttons, and clicking another
+open message moves them there. The arrow at the right of an open message's
+header closes it.
+
 Opening an unread message marks it read. **Mark messages as read** in Settings →
 General can wait 2 or 5 seconds instead, so messages you only pass over, such
 as with the arrow keys, stay unread. **Never** leaves marking to you.
@@ -71,6 +78,12 @@ device shows. It can't be undone, so it asks first.
 
 In the minimal layout, arrow keys highlight messages and **Enter** opens them;
 **Escape** or **F6** returns to the list.
+
+Android's back gesture or button goes back one step: from a message to the
+list, out of Settings, a drawer or a dialog, or up a folder in Files. From the
+list it leaves the app, as Android apps do. A mouse's back button does the
+same on a desktop and closes the open message, and its forward button opens
+that message again.
 
 Lists start with the newest mail. To read a mailbox from its oldest mail
 instead, choose **Oldest first** from the filter button next to the search
@@ -116,6 +129,17 @@ Settings → General.
   <source media="(prefers-color-scheme: light)" srcset="../resources/screenshots/desktop-tabs-light.png">
   <img src="../resources/screenshots/desktop-tabs-light.png" alt="Flectar Mail with tabs for several conversations, the calendar, contacts, and files">
 </picture>
+
+## Conversation windows
+
+On the desktop, double-click a conversation, press **Shift+Enter**, or choose
+**Open in new window** from its menu to read it in a window of its own. The
+window shows everything the reader does, with the same actions, and stays on
+its conversation while you go through the rest of your mail. Opening a
+conversation that already has a window brings that window forward. Archiving,
+deleting, moving or snoozing the conversation from its window closes it, and
+so does **Esc**. Replies and forwards from the window open in a window of their
+own. A conversation window opens at the size the last one had.
 
 ## Search
 
@@ -175,12 +199,14 @@ server announces new mail, where it can, and otherwise every 5 minutes, or as
 often as **Check for new mail** in Settings → General says. To check now, press
 F5 for the accounts the mail view shows, or Shift+F5 or the refresh button
 beside the search field for every account. On a phone, pull the mail list down
-from its top to check the accounts it shows. An account's menu in the sidebar
-(right-click, or hold a finger on it on a phone) checks just that account.
+from its top to check the accounts it shows, or choose **Check for new mail** at
+the end of the search field's menu to check every account. An account's menu in
+the sidebar (right-click, or hold a finger on it on a phone) checks just that
+account.
 
 While a check runs for more than a moment, a small spinner turns beside the
-account's name in the sidebar; it holds still while motion is reduced. When the
-server doesn't accept an account's sign-in, or its checks keep failing for a
+account's name in the sidebar; while motion is reduced, it pulses in place. When
+the server doesn't accept an account's sign-in, or its checks keep failing for a
 minute, a red marker takes its place. Click or tap the marker to see why, with
 **Try again** to check right away, or **Sign in again** when the sign-in needs
 renewing. After a check you asked for, the marker shows at once. Flectar Mail
@@ -206,14 +232,17 @@ waits for a slow server, or a slow connection to it, before it gives up. Every
 wait grows alike, from connecting and signing in to downloading attachments,
 and a change takes effect at once.
 
-An IMAP or JMAP account downloads its messages in the background, as far back
-as its **Mail history** goes, so they open at once and without a connection.
-**Download** in the account's card changes what comes ahead of time.
+An IMAP, JMAP or Gmail account downloads its messages in the background, as
+far back as its **Mail history** goes, so they open at once and without a
+connection. **Download** in the account's card changes what comes ahead of time.
 **Headers only** leaves each message on the server until you open it,
 **Messages** is where every account starts, and **Messages and attachments**
 also downloads attachments up to 25 MB, one at a time, so they open offline
 too. Larger ones download when you open them, and each device keeps its own
-choice.
+choice. Google limits how much an app may ask of a Gmail account in a minute,
+so a Gmail account downloads with at most a third of that and leaves the rest
+for opening mail and for your other devices. A large mailbox can take some
+hours the first time.
 
 On a metered connection, such as mobile data or a hotspot, downloading ahead of
 time can wait. With **Pause downloads** on in Settings → Network, accounts
@@ -237,7 +266,11 @@ meanwhile wait too and go to the server once it's ready. When an IMAP server
 turns down a connection for having too many open, Flectar Mail opens one fewer
 for downloading in the background from then on. When many accounts start
 together, they take turns connecting, and a few at a time download their older
-mail.
+mail. When a server refuses an account's sign-in, as after its password
+changed somewhere else, downloading in the background tries again only after 5
+minutes, then twice as long each time up to 5 hours, and one connection at a
+time, since servers lock accounts or block addresses that keep failing to sign
+in. Signing in again, or opening a message, tries at once.
 
 ## Server settings for new accounts
 
@@ -263,8 +296,8 @@ over HTTPS. Only servers that use TLS are filled in, and the DNS step is skipped
 while a proxy is set. A DNS record that points to a server outside the
 address's domain could have been forged, so **Connect** waits until you tick
 **I checked this server and trust it**. Google and Microsoft accounts reach
-their own calendars and contacts through their sign-in, so their dialogs stay
-empty.
+their own calendars through their sign-in, and Google accounts their contacts
+as well, so their dialogs stay empty.
 
 ## Advanced account settings
 
@@ -310,25 +343,52 @@ its place, one deleted gives it back to the server's folder, and with
 **Subscribed folders only** a chosen folder is listed though you haven't
 subscribed to it. Flectar Mail Sync takes the choices to your other devices.
 
+## Choosing folders
+
+Folders an account never uses, such as one for notes or an old archive, can
+leave the sidebar. **Hide folder** in a folder's menu in the sidebar hides it,
+with the folders in it, and **Folders** in the account's card in Settings →
+Accounts lists every folder with a switch to show or hide it. A hidden folder
+also leaves the **Move to** list, and its mail still downloads and turns up in
+searches. The Inbox and the folders for sent mail, drafts and the like always
+show. A hidden folder renamed in Flectar Mail stays hidden, and Flectar Mail
+Sync hides it on your other devices too. This works for IMAP, JMAP and POP3
+accounts.
+
+A Gmail account's labels show as Gmail's own label list shows them, which
+**Show in label list** in Gmail's settings sets. A label Gmail hides waits under
+**More** below the account's other labels, and one Gmail shows only while it
+has unread mail waits there while it has none. **Hide label** and **Show label**
+in a label's menu change it in Gmail too, so Gmail on the web and your other
+devices follow.
+
+An IMAP or JMAP account can also leave folders out of what this device syncs,
+such as a large archive. Turn off a folder's **Sync** switch in **Folders**, and
+its mail stops downloading in the background, while the mail already here
+stays. Opening the folder checks it then. Mail that's in a synced folder too
+keeps syncing. The Inbox, Sent and Drafts always sync, and each device keeps its
+own choice.
+
 ## Sender addresses
 
 An account can send from more addresses than the one it signs in with. Gmail's
 send-as addresses and a JMAP server's identities come from the provider, and for
-other servers you add the aliases they let you send from in the account's
-**Signatures** tab in Settings → Accounts, which also chooses the one new
+other servers you add the aliases they let you send from on the **Signatures**
+tab of the account's card in Settings → Accounts, which also chooses the one new
 messages start from. In the composer, the **From** menu lists your accounts and
 then the chosen account's addresses. An account keeps up to 1,000. Past ten, the
-menu's **Choose another address…** and Settings' **Default sender identity** open
-a picker that finds an address by its name or address as you type, and Settings
-lists 50 at a time with a search for the others.
+menu's **Choose another address…** and Settings' **Default sender identity**
+open a picker that finds an address by its name or address as you type, and
+Settings lists 50 at a time with a search for the others.
 
 ## Automatic Cc and Bcc
 
 Every message you write from an account can start with copies to the same
 addresses, such as a colleague in Cc or your archive in Bcc. Set them under
-**Automatic Cc and Bcc** in the account's **Signatures** tab in Settings →
-Accounts. **Edit** on a sender address adds copies of its own, and an address a
-JMAP server gives also gets the Bcc the server keeps for it (RFC 8621).
+**Automatic Cc and Bcc** on the **Signatures** tab of the account's card in
+Settings → Accounts. **Edit** on a sender address adds copies of its own, and an
+address a JMAP server gives also gets the Bcc the server keeps for it (RFC
+8621).
 
 New messages, replies, replies to all and forwards start with the copies, in Cc
 and Bcc, where you see them and can take them out before sending. An address the
@@ -438,6 +498,22 @@ inbox more room when you need it.
 
 Message appearance can follow the app theme or stay light or dark independently.
 It uses your selected color palette for HTML, plain text, and Reader mode.
+
+Plain-text mail written as format=flowed (RFC 3676) shows each paragraph as
+one, wrapping with the window rather than at the sender's line length. Mail
+downloaded before this was supported reads its text again when it's opened.
+Plain-text mail shows each quote level as a colored bar beside the quoted
+text, links web and email addresses, and sets the signature apart. **Plain
+text in a fixed-width font** in Settings → General keeps the columns senders
+lined up. It's on by default on the desktop and off on phones, and each device
+keeps its own choice.
+
+**Show messages as** in Settings → General chooses how messages open, as their
+senders formatted them, in Reader mode, or as plain text. Plain text shows the
+text a sender wrote beside the HTML, or else the HTML's text. **View plain
+text** in a message's menu switches one message, and **Show formatted
+message** switches it back. A reply to a message shown as plain text quotes
+its text as it was written, quote marks included.
 To temporarily show the sender's original colors, use the contrast icon between
 Find and Reader mode in the desktop message toolbar, or choose **Show original
 colors** from the message's three-dot menu on any screen size.
@@ -472,6 +548,14 @@ keeps the native traffic lights, Windows keeps Snap Layouts and the system menu,
 and Linux follows the button order and title-bar actions configured for GNOME or
 KDE.
 
+The window opens at the size it had when you last closed it, and maximized
+again if it was. Windows and macOS also put it back where it was, as long as
+that is still on a screen, while on Linux the window manager places it. A
+message moved into a window of its own opens at the size the last one had. With
+**Write in a new window** on in Settings → General → Writing, new messages,
+replies, forwards and drafts open in a window of their own, so your mail stays
+in view while you write.
+
 ## Calendar, contacts, and files
 
 Mail, calendars, and contacts sit side by side, synced over Google, Microsoft,
@@ -481,7 +565,9 @@ storage, searches mail attachments, keeps files offline, and previews PDFs,
 images and text. [Contacts and CardDAV](carddav-contacts.md) describes how
 contacts are stored and synced. To sync an account's contacts with a CardDAV
 server, open its card in Settings → Accounts and choose **Connect** under
-Contacts.
+Contacts. A Gmail account that signs in with Google can sync its Google
+Contacts instead. Choose **Connect Google Contacts** there and allow contacts
+access when Google asks in the browser.
 
 To bring contacts from another address book, a phone or Google Contacts,
 export them there as a vCard file and choose **Import contacts…** in the menu
@@ -493,8 +579,9 @@ address book. **Export contacts…** saves every contact to one vCard file.
 
 ## Signatures and OpenPGP
 
-Settings → Accounts → Signatures & OpenPGP provides named signatures, separate
-new-message and reply defaults, and a composer signature selector. Desktop
+The **Signatures** tab of an account's card in Settings → Accounts provides
+named signatures, separate new-message and reply defaults, and a composer
+signature selector, and its **OpenPGP** tab sets up message protection. Desktop
 OpenPGP/MIME signing and encryption use installed GnuPG 2.x with pinentry for
 private-key passphrases. Required encryption blocks delivery when recipient keys
 are missing or invalid; protected drafts remain local until Send.
@@ -507,19 +594,34 @@ into a message under a `-- ` line, its pictures as parts of the message, and
 its plain text takes the message's own font and size. It holds pictures of
 its own, never ones from the web, and up to 256 KB in all.
 
+A signature pasted with a layout of its own, such as a table with the logo
+beside the name and details, keeps that layout, as does one imported from
+another mail app. The composer shows the layout as it goes out and keeps it
+in one piece, and the plain-text part of a message gets its text. Selecting
+it offers **Edit HTML**, which changes what it says and keeps the layout, and
+**Edit as text**, which turns it into text to edit and leaves the layout
+behind. Its tables are marked for screen readers as tables that only lay the
+signature out.
+
+Pictures that a pasted or imported signature links from the web, as signature
+generators link logos, are downloaded once and kept in it, at most twice as
+wide as they show. Nothing is loaded from the web when the signature is shown
+or sent, and CSS that would load something from the web, such as a background
+picture, is left out.
+
 S/MIME and mobile OpenPGP are not currently supported.
 
 ## Automatic replies
 
-Settings → Accounts → Automatic replies sets the replies a Gmail or Microsoft
-account's server sends while you're away: a message, an optional first and
-last day, and whether only your contacts or, in a work account, only your
-organization get one. Gmail replies have a subject of their own, and Gmail
-answers each sender once, and again after four days, never answering mailing
-lists or spam. Outlook answers each sender once while replies are on, and
-replies that start on a first day need a last day too. The first save asks
-Google or Microsoft to let Flectar Mail change those settings, and signing in
-again keeps that.
+The **Automatic replies** tab of an account's card in Settings → Accounts sets
+the replies a Gmail or Microsoft account's server sends while you're away: a
+message, an optional first and last day, and whether only your contacts or, in a
+work account, only your organization get one. Gmail replies have a subject of
+their own, and Gmail answers each sender once, and again after four days, never
+answering mailing lists or spam. Outlook answers each sender once while replies
+are on, and replies that start on a first day need a last day too. The first
+save asks Google or Microsoft to let Flectar Mail change those settings, and
+signing in again keeps that.
 
 The replies are kept on the server, so they go out while Flectar Mail is
 closed. Syncing reads them back, so replies set on the web show too, and a
@@ -608,9 +710,22 @@ and writes each link's address after its text, and Undo brings them back. A
 plain-text message shows the original it answers as the quoted text that goes
 out, its signature goes in as text, and pictures dropped on it are attached.
 **Formatted text** switches back. Each account chooses how its messages start
-in Settings → Accounts, under its sender identities and signatures, and replies
-and forwards to plain-text messages start as plain text unless that's turned
-off there. A draft opens again as it was saved.
+on the **Composing** tab of its card in Settings → Accounts, and replies and
+forwards to plain-text messages start as plain text unless that's turned off
+there. In plain text, quotes are written with
+`>` as they go out, and with **Plain text in a fixed-width font** the message
+is written in the font it's read in. A draft opens again as it was saved.
+
+A reply quotes the original without its signature, the lines after `-- `, and
+each quote level takes one more `>`. **Start replies below the quote**, in the
+same tab, puts the original into the reply as text to answer between its
+lines, with the reply written below it and the signature after that.
+
+The plain text of every message, on its own or beside the formatted one, goes
+out as format=flowed (RFC 3676). Lines wrap at 72 characters, quotes are
+marked `>` once per level, and mail apps that read the format join each
+paragraph back together to fit their window. Text beyond ASCII goes as 8-bit
+text, or as base64 to a server that takes only 7-bit mail.
 
 **Forward as attachment**, in a message's **More** menu or in the **More** menu
 for messages chosen in the list, attaches them to a new message, each as it
@@ -1051,12 +1166,17 @@ new device. Your mail, contacts and calendars keep syncing with your mail
 provider as before.
 
 Turn it on in Settings → Sync. To add a device, choose **Add a device** on one
-that already syncs and type the code it shows into **Enter code** on the new
-one, either on the welcome screen or in Settings → Sync. A device can also join
-with your recovery code. Each device keeps its own mail checking, how much mail
-history it downloads and what it downloads ahead of time, its proxy and server
-timeout, and settings that belong to the device itself, such as reduced motion
-and text size.
+that already syncs. It shows a QR code for a phone to scan with **Scan QR
+code**, on the welcome screen or in Settings → Sync, and **Use a code** shows a
+code to type into **Enter code** instead. The other way around, a computer shows
+its own QR code with **Show QR code**, and a phone that syncs scans it from
+**Add a device**. Android phones scan with Google Play services and HarmonyOS
+phones with the system's scanner, neither of which needs the app to have camera
+access. An iPhone asks for camera access the first time it scans. A device can
+also join with your recovery code. Each device keeps its own mail checking, how
+much mail history it downloads and what it downloads ahead of time, which
+folders of an IMAP account it syncs, its proxy and server timeout, and settings
+that belong to the device itself, such as reduced motion and text size.
 
 Accounts arrive with their passwords, so they work on a new device at once.
 Google and Microsoft sign-ins go only to devices of the same kind. A

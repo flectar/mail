@@ -17,8 +17,8 @@ use crate::error::{CoreError, LimitKind, Result};
 use crate::events::{CoreEvent, SyncProgress};
 use crate::http_body;
 use crate::models::{
-    AccountConfig, AccountSettings, Address, AuthKind, AutoReply, MailHistory, Provider,
-    ServerSearchCursor, now_ms, roles,
+    AccountConfig, AccountSettings, Address, AuthKind, AutoReply, LabelListVisibility, MailHistory,
+    Provider, ServerSearchCursor, now_ms, roles,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures::{StreamExt, stream};
@@ -28,6 +28,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
+
+mod prefetch;
 
 const GMAIL_API: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
 const GMAIL_BATCH_API: &str = "https://gmail.googleapis.com/batch/gmail/v1";
@@ -95,6 +97,60 @@ const METADATA_HEADERS: &[&str] = &[
 
 type RemoteDraftAttachment = (Option<String>, Option<String>, String, Option<String>);
 
+/// What each Gmail API method costs of the user's quota, in units, as
+/// Google lists them at
+/// <https://developers.google.com/workspace/gmail/api/reference/quota>. A
+/// request that fails costs as much.
+pub(crate) mod cost {
+    /// What a user may spend in a minute, in each project.
+    pub(super) const USER_MINUTE: u32 = 6_000;
+    /// What downloads ahead of time may spend in a minute, together with
+    /// everything else the account sent in it: a third of a user's quota, so
+    /// opening mail, sync and the app on the user's other devices keep the
+    /// rest.
+    pub(crate) const BACKGROUND_MINUTE: u32 = USER_MINUTE / 3;
+    pub(super) const GET_PROFILE: u32 = 1;
+    pub(super) const HISTORY_LIST: u32 = 2;
+    pub(super) const LABELS_LIST: u32 = 1;
+    pub(super) const LABELS_GET: u32 = 1;
+    pub(super) const LABELS_CREATE: u32 = 5;
+    pub(super) const LABELS_UPDATE: u32 = 5;
+    /// Google lists no cost for labels.patch, so it counts as labels.update.
+    pub(super) const LABELS_PATCH: u32 = LABELS_UPDATE;
+    pub(super) const LABELS_DELETE: u32 = 5;
+    pub(super) const MESSAGES_LIST: u32 = 5;
+    /// messages.get with the `metadata` or `minimal` format.
+    pub(super) const MESSAGES_GET: u32 = 20;
+    /// messages.get with the `full`, `raw` or `html` format.
+    pub(super) const MESSAGES_GET_CONTENT: u32 = 60;
+    pub(crate) const MESSAGES_ATTACHMENTS_GET: u32 = 20;
+    pub(super) const MESSAGES_MODIFY: u32 = 5;
+    pub(super) const MESSAGES_BATCH_MODIFY: u32 = 50;
+    pub(super) const MESSAGES_TRASH: u32 = 20;
+    pub(super) const MESSAGES_DELETE: u32 = 10;
+    pub(super) const MESSAGES_BATCH_DELETE: u32 = 50;
+    pub(super) const MESSAGES_SEND: u32 = 100;
+    pub(super) const MESSAGES_IMPORT: u32 = 25;
+    pub(super) const MESSAGES_INSERT: u32 = 25;
+    /// threads.get with the `metadata` or `minimal` format.
+    pub(super) const THREADS_GET: u32 = 40;
+    /// threads.get with the `full` format.
+    pub(super) const THREADS_GET_FULL: u32 = 120;
+    pub(super) const THREADS_MODIFY: u32 = 10;
+    pub(super) const THREADS_TRASH: u32 = 20;
+    pub(super) const DRAFTS_LIST: u32 = 5;
+    /// drafts.get with the `metadata` or `minimal` format.
+    pub(super) const DRAFTS_GET: u32 = 20;
+    pub(super) const DRAFTS_CREATE: u32 = 10;
+    pub(super) const DRAFTS_UPDATE: u32 = 15;
+    pub(super) const DRAFTS_DELETE: u32 = 10;
+    pub(super) const DRAFTS_SEND: u32 = 100;
+    pub(super) const SEND_AS_LIST: u32 = 1;
+    pub(super) const SEND_AS_GET: u32 = 1;
+    pub(super) const GET_VACATION: u32 = 1;
+    pub(super) const UPDATE_VACATION: u32 = 5;
+}
+
 #[derive(Clone)]
 struct GmailApi {
     http: Client,
@@ -112,6 +168,8 @@ struct GmailLabel {
     kind: String,
     background_color: Option<String>,
     text_color: Option<String>,
+    /// How Gmail's label list shows it (#253).
+    list_visibility: LabelListVisibility,
 }
 
 #[derive(Debug)]
@@ -130,7 +188,15 @@ impl GmailApi {
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(HTTP_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("Flectar-Mail/", env!("CARGO_PKG_VERSION")))
+            // Google's performance guide asks for gzip, with "gzip" in the
+            // user agent too. Every body read here is bounded after
+            // decompression.
+            .gzip(true)
+            .user_agent(concat!(
+                "Flectar-Mail/",
+                env!("CARGO_PKG_VERSION"),
+                " (gzip)"
+            ))
             .build()
             .map_err(|error| CoreError::Network(error.to_string()))?;
         Ok(Self {
@@ -164,6 +230,12 @@ impl GmailApi {
         headers
     }
 
+    /// A request of the account goes out that costs `units` of its quota,
+    /// which work in the background leaves room for (see [`cost`]).
+    fn spend(&self, units: u32) {
+        self.ctx.pace.account(self.account.id).spend(units);
+    }
+
     async fn token(&self) -> Result<String> {
         self.ctx
             .tokens
@@ -171,9 +243,10 @@ impl GmailApi {
             .await
     }
 
-    async fn get_json(&self, url: &str) -> Result<Value> {
+    async fn get_json(&self, url: &str, units: u32) -> Result<Value> {
         for attempt in 0..2 {
             let token = self.token().await?;
+            self.spend(units);
             let response = self
                 .http
                 .get(url)
@@ -191,9 +264,10 @@ impl GmailApi {
         Err(CoreError::NeedsReauth)
     }
 
-    async fn post_json(&self, url: &str, body: &Value) -> Result<Value> {
+    async fn post_json(&self, url: &str, body: &Value, units: u32) -> Result<Value> {
         for attempt in 0..2 {
             let token = self.token().await?;
+            self.spend(units);
             let response = self
                 .http
                 .post(url)
@@ -212,9 +286,10 @@ impl GmailApi {
         Err(CoreError::NeedsReauth)
     }
 
-    async fn put_json(&self, url: &str, body: &Value) -> Result<Value> {
+    async fn put_json(&self, url: &str, body: &Value, units: u32) -> Result<Value> {
         for attempt in 0..2 {
             let token = self.token().await?;
+            self.spend(units);
             let response = self
                 .http
                 .put(url)
@@ -233,9 +308,32 @@ impl GmailApi {
         Err(CoreError::NeedsReauth)
     }
 
-    async fn delete_json(&self, url: &str) -> Result<Value> {
+    async fn patch_json(&self, url: &str, body: &Value, units: u32) -> Result<Value> {
         for attempt in 0..2 {
             let token = self.token().await?;
+            self.spend(units);
+            let response = self
+                .http
+                .patch(url)
+                .bearer_auth(token)
+                .json(body)
+                .send()
+                .await
+                .map_err(network_error)?;
+            let result = google_json(response).await;
+            if attempt == 0 && matches!(&result, Err(CoreError::NeedsReauth)) {
+                self.ctx.tokens.invalidate(self.account.id).await;
+                continue;
+            }
+            return result;
+        }
+        Err(CoreError::NeedsReauth)
+    }
+
+    async fn delete_json(&self, url: &str, units: u32) -> Result<Value> {
+        for attempt in 0..2 {
+            let token = self.token().await?;
+            self.spend(units);
             let response = self
                 .http
                 .delete(url)
@@ -255,7 +353,7 @@ impl GmailApi {
 
     async fn profile_history_id(&self) -> Result<String> {
         let history_id = self
-            .get_json(&format!("{GMAIL_API}/profile"))
+            .get_json(&format!("{GMAIL_API}/profile"), cost::GET_PROFILE)
             .await?
             .get("historyId")
             .and_then(Value::as_str)
@@ -270,7 +368,14 @@ impl GmailApi {
     }
 
     async fn labels(&self) -> Result<Vec<GmailLabel>> {
-        let value = self.get_json(&format!("{GMAIL_API}/labels")).await?;
+        self.labels_at(GMAIL_API).await
+    }
+
+    /// The account's labels, from the mailbox API at `base`.
+    async fn labels_at(&self, base: &str) -> Result<Vec<GmailLabel>> {
+        let value = self
+            .get_json(&format!("{base}/labels"), cost::LABELS_LIST)
+            .await?;
         let labels = value
             .get("labels")
             .and_then(Value::as_array)
@@ -300,6 +405,9 @@ impl GmailApi {
                         .pointer("/color/textColor")
                         .and_then(Value::as_str)
                         .map(str::to_owned),
+                    list_visibility: LabelListVisibility::from_gmail(
+                        label.get("labelListVisibility").and_then(Value::as_str),
+                    ),
                 })
             })
             .collect())
@@ -308,10 +416,13 @@ impl GmailApi {
     /// How many unread messages carry a label: only labels.get counts them.
     async fn unread_in_label(&self, label_id: &str) -> Result<i64> {
         let label = self
-            .get_json(&format!(
-                "{GMAIL_API}/labels/{}?fields=messagesUnread",
-                urlencode(label_id)
-            ))
+            .get_json(
+                &format!(
+                    "{GMAIL_API}/labels/{}?fields=messagesUnread",
+                    urlencode(label_id)
+                ),
+                cost::LABELS_GET,
+            )
             .await?;
         Ok(label
             .get("messagesUnread")
@@ -321,7 +432,7 @@ impl GmailApi {
 
     async fn sender_identities(&self) -> Result<Vec<crate::models::SenderIdentity>> {
         let value = self
-            .get_json(&format!("{GMAIL_API}/settings/sendAs"))
+            .get_json(&format!("{GMAIL_API}/settings/sendAs"), cost::SEND_AS_LIST)
             .await?;
         crate::sender_identities::parse_gmail_identities_value(&self.account, value)
     }
@@ -332,7 +443,7 @@ impl GmailApi {
         cutoff: Option<chrono::NaiveDate>,
     ) -> Result<(Vec<Value>, Option<String>)> {
         let url = messages_list_url(page_token, cutoff);
-        let response = self.get_json(&url).await?;
+        let response = self.get_json(&url, cost::MESSAGES_LIST).await?;
         let remote_messages = response
             .get("messages")
             .and_then(Value::as_array)
@@ -367,10 +478,13 @@ impl GmailApi {
         }
         let query = format!("rfc822msgid:<{message_id}>");
         let value = self
-            .get_json(&format!(
-                "{GMAIL_API}/messages?maxResults=10&includeSpamTrash=true&q={}",
-                urlencode(&query)
-            ))
+            .get_json(
+                &format!(
+                    "{GMAIL_API}/messages?maxResults=10&includeSpamTrash=true&q={}",
+                    urlencode(&query)
+                ),
+                cost::MESSAGES_LIST,
+            )
             .await?;
         for id in value
             .get("messages")
@@ -380,10 +494,10 @@ impl GmailApi {
             .filter_map(|message| message.get("id").and_then(Value::as_str))
         {
             let resource = self
-                .get_json(&format!(
-                    "{GMAIL_API}/messages/{}?format=metadata",
-                    urlencode(id)
-                ))
+                .get_json(
+                    &format!("{GMAIL_API}/messages/{}?format=metadata", urlencode(id)),
+                    cost::MESSAGES_GET,
+                )
                 .await?;
             let sent = resource
                 .get("labelIds")
@@ -409,8 +523,11 @@ impl GmailApi {
         }
         let boundary = format!("flectar_{:016x}_{}", rand::random::<u64>(), now_ms());
         let body = build_batch_body(ids, &boundary, &self.metadata_headers());
+        // Each request in a batch counts on its own.
+        let units = cost::MESSAGES_GET.saturating_mul(u32::try_from(ids.len()).unwrap_or(u32::MAX));
         for attempt in 0..2 {
             let token = self.token().await?;
+            self.spend(units);
             let response = self
                 .http
                 .post(url)
@@ -463,6 +580,7 @@ impl GmailApi {
         );
         for attempt in 0..2 {
             let token = self.token().await?;
+            self.spend(cost::MESSAGES_GET_CONTENT);
             let response = self
                 .http
                 .get(&url)
@@ -488,10 +606,15 @@ impl GmailApi {
     }
 
     async fn message_full(&self, message_id: &str) -> Result<Value> {
-        self.get_json(&format!(
-            "{GMAIL_API}/messages/{}?format=full",
-            urlencode(message_id)
-        ))
+        self.message_full_at(GMAIL_API, message_id).await
+    }
+
+    /// [`Self::message_full`] from the mailbox API at `base`.
+    async fn message_full_at(&self, base: &str, message_id: &str) -> Result<Value> {
+        self.get_json(
+            &format!("{base}/messages/{}?format=full", urlencode(message_id)),
+            cost::MESSAGES_GET_CONTENT,
+        )
         .await
     }
 
@@ -507,7 +630,12 @@ impl GmailApi {
                 url.push_str(&urlencode(&header));
             }
         }
-        self.get_json(&url).await
+        let units = if full {
+            cost::THREADS_GET_FULL
+        } else {
+            cost::THREADS_GET
+        };
+        self.get_json(&url, units).await
     }
 
     async fn history(&self, history_id: &str, page_token: Option<&str>) -> Result<HistoryPage> {
@@ -519,7 +647,7 @@ impl GmailApi {
             url.push_str("&pageToken=");
             url.push_str(&urlencode(token));
         }
-        let value = self.get_json(&url).await?;
+        let value = self.get_json(&url, cost::HISTORY_LIST).await?;
         parse_history_page(&value, history_id)
     }
 
@@ -533,6 +661,7 @@ impl GmailApi {
             self.post_json(
                 &format!("{GMAIL_API}/messages/{}/modify", urlencode(message_id)),
                 &json!({ "addLabelIds": add, "removeLabelIds": remove }),
+                cost::MESSAGES_MODIFY,
             )
             .await,
         )
@@ -548,6 +677,7 @@ impl GmailApi {
             self.post_json(
                 &format!("{GMAIL_API}/threads/{}/modify", urlencode(thread_id)),
                 &json!({ "addLabelIds": add, "removeLabelIds": remove }),
+                cost::THREADS_MODIFY,
             )
             .await,
         )
@@ -558,6 +688,7 @@ impl GmailApi {
             self.post_json(
                 &format!("{GMAIL_API}/messages/{}/trash", urlencode(message_id)),
                 &json!({}),
+                cost::MESSAGES_TRASH,
             )
             .await,
         )
@@ -565,8 +696,11 @@ impl GmailApi {
 
     async fn delete_message_permanently(&self, message_id: &str) -> Result<()> {
         ignore_not_found(
-            self.delete_json(&format!("{GMAIL_API}/messages/{}", urlencode(message_id)))
-                .await,
+            self.delete_json(
+                &format!("{GMAIL_API}/messages/{}", urlencode(message_id)),
+                cost::MESSAGES_DELETE,
+            )
+            .await,
         )
     }
 
@@ -590,7 +724,7 @@ impl GmailApi {
                 url.push_str("&pageToken=");
                 url.push_str(&urlencode(token));
             }
-            let page = self.get_json(&url).await?;
+            let page = self.get_json(&url, cost::MESSAGES_LIST).await?;
             ids.extend(
                 page.get("messages")
                     .and_then(Value::as_array)
@@ -623,6 +757,7 @@ impl GmailApi {
             self.post_json(
                 &format!("{GMAIL_API}/messages/batchModify"),
                 &json!({ "ids": batch, "removeLabelIds": ["UNREAD"] }),
+                cost::MESSAGES_BATCH_MODIFY,
             )
             .await?;
         }
@@ -640,7 +775,7 @@ impl GmailApi {
                 url.push_str("&pageToken=");
                 url.push_str(&urlencode(token));
             }
-            let page = self.get_json(&url).await?;
+            let page = self.get_json(&url, cost::MESSAGES_LIST).await?;
             if let Some(messages) = page.get("messages").and_then(Value::as_array) {
                 for message in messages {
                     if let Some(id) = message.get("id").and_then(Value::as_str) {
@@ -670,6 +805,7 @@ impl GmailApi {
             self.post_json(
                 &format!("{GMAIL_API}/messages/batchDelete"),
                 &json!({ "ids": batch }),
+                cost::MESSAGES_BATCH_DELETE,
             )
             .await?;
         }
@@ -681,18 +817,33 @@ impl GmailApi {
             self.post_json(
                 &format!("{GMAIL_API}/threads/{}/trash", urlencode(thread_id)),
                 &json!({}),
+                cost::THREADS_TRASH,
             )
             .await,
         )
     }
 
     async fn attachment(&self, message_id: &str, attachment_id: &str) -> Result<Vec<u8>> {
+        self.attachment_at(GMAIL_API, message_id, attachment_id)
+            .await
+    }
+
+    /// [`Self::attachment`] from the mailbox API at `base`.
+    async fn attachment_at(
+        &self,
+        base: &str,
+        message_id: &str,
+        attachment_id: &str,
+    ) -> Result<Vec<u8>> {
         let value = self
-            .get_json(&format!(
-                "{GMAIL_API}/messages/{}/attachments/{}",
-                urlencode(message_id),
-                urlencode(attachment_id)
-            ))
+            .get_json(
+                &format!(
+                    "{base}/messages/{}/attachments/{}",
+                    urlencode(message_id),
+                    urlencode(attachment_id)
+                ),
+                cost::MESSAGES_ATTACHMENTS_GET,
+            )
             .await?;
         let encoded = value
             .get("data")
@@ -727,7 +878,7 @@ impl GmailApi {
             });
         }
         let value = self
-            .post_json(&format!("{GMAIL_API}/labels"), &body)
+            .post_json(&format!("{GMAIL_API}/labels"), &body, cost::LABELS_CREATE)
             .await?;
         Ok(GmailLabel {
             id: required_string(&value, "id")?.to_owned(),
@@ -745,10 +896,27 @@ impl GmailApi {
                 .pointer("/color/textColor")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            list_visibility: LabelListVisibility::from_gmail(
+                value.get("labelListVisibility").and_then(Value::as_str),
+            ),
         })
     }
 
     async fn update_label(&self, provider_id: &str, name: &str, color: Option<&str>) -> Result<()> {
+        self.update_label_at(GMAIL_API, provider_id, name, color)
+            .await
+    }
+
+    /// Renames and recolors a label with labels.patch, which changes only
+    /// what it's given: labels.update replaces the whole label, and Gmail
+    /// requires its list visibilities too.
+    async fn update_label_at(
+        &self,
+        base: &str,
+        provider_id: &str,
+        name: &str,
+        color: Option<&str>,
+    ) -> Result<()> {
         let mut body = json!({ "name": name });
         if let Some(background) = color.and_then(gmail_palette_color) {
             body["color"] = json!({
@@ -756,18 +924,49 @@ impl GmailApi {
                 "textColor": contrasting_text(background),
             });
         }
-        self.put_json(
-            &format!("{GMAIL_API}/labels/{}", urlencode(provider_id)),
+        self.patch_json(
+            &format!("{base}/labels/{}", urlencode(provider_id)),
             &body,
+            cost::LABELS_PATCH,
         )
         .await?;
         Ok(())
     }
 
+    async fn set_label_list_visibility(
+        &self,
+        provider_id: &str,
+        visibility: LabelListVisibility,
+    ) -> Result<()> {
+        self.set_label_list_visibility_at(GMAIL_API, provider_id, visibility)
+            .await
+    }
+
+    /// Sets how Gmail's label list shows a label (#253), with labels.patch
+    /// as a rename. A label deleted in the meantime has nothing left to show.
+    async fn set_label_list_visibility_at(
+        &self,
+        base: &str,
+        provider_id: &str,
+        visibility: LabelListVisibility,
+    ) -> Result<()> {
+        ignore_not_found(
+            self.patch_json(
+                &format!("{base}/labels/{}", urlencode(provider_id)),
+                &json!({ "labelListVisibility": visibility.as_gmail() }),
+                cost::LABELS_PATCH,
+            )
+            .await,
+        )
+    }
+
     async fn delete_label(&self, provider_id: &str) -> Result<()> {
         ignore_not_found(
-            self.delete_json(&format!("{GMAIL_API}/labels/{}", urlencode(provider_id)))
-                .await,
+            self.delete_json(
+                &format!("{GMAIL_API}/labels/{}", urlencode(provider_id)),
+                cost::LABELS_DELETE,
+            )
+            .await,
         )
     }
 
@@ -781,7 +980,7 @@ impl GmailApi {
                 url.push_str("&pageToken=");
                 url.push_str(&urlencode(token));
             }
-            let value = self.get_json(&url).await?;
+            let value = self.get_json(&url, cost::DRAFTS_LIST).await?;
             for draft in value
                 .get("drafts")
                 .and_then(Value::as_array)
@@ -831,17 +1030,27 @@ impl GmailApi {
         });
         match draft_id.filter(|value| !value.is_empty()) {
             Some(id) => {
-                self.put_json(&format!("{GMAIL_API}/drafts/{}", urlencode(id)), &body)
+                self.put_json(
+                    &format!("{GMAIL_API}/drafts/{}", urlencode(id)),
+                    &body,
+                    cost::DRAFTS_UPDATE,
+                )
+                .await
+            }
+            None => {
+                self.post_json(&format!("{GMAIL_API}/drafts"), &body, cost::DRAFTS_CREATE)
                     .await
             }
-            None => self.post_json(&format!("{GMAIL_API}/drafts"), &body).await,
         }
     }
 
     async fn delete_draft(&self, draft_id: &str) -> Result<()> {
         ignore_not_found(
-            self.delete_json(&format!("{GMAIL_API}/drafts/{}", urlencode(draft_id)))
-                .await,
+            self.delete_json(
+                &format!("{GMAIL_API}/drafts/{}", urlencode(draft_id)),
+                cost::DRAFTS_DELETE,
+            )
+            .await,
         )
     }
 
@@ -853,6 +1062,7 @@ impl GmailApi {
                 "raw": URL_SAFE_NO_PAD.encode(raw),
                 "threadId": thread_id,
             }),
+            cost::MESSAGES_SEND,
         )
         .await
     }
@@ -861,6 +1071,7 @@ impl GmailApi {
         self.post_json(
             &format!("{GMAIL_API}/drafts/send"),
             &json!({ "id": draft_id }),
+            cost::DRAFTS_SEND,
         )
         .await
     }
@@ -868,10 +1079,10 @@ impl GmailApi {
     /// The draft as Gmail holds it now, with the id of its message, which
     /// changes with every edit.
     async fn get_draft(&self, draft_id: &str) -> Result<Value> {
-        self.get_json(&format!(
-            "{GMAIL_API}/drafts/{}?format=minimal",
-            urlencode(draft_id)
-        ))
+        self.get_json(
+            &format!("{GMAIL_API}/drafts/{}?format=minimal", urlencode(draft_id)),
+            cost::DRAFTS_GET,
+        )
         .await
     }
 
@@ -882,7 +1093,10 @@ impl GmailApi {
     /// configured Reply-To, which Gmail only applies itself in its web UI.
     async fn validate_sender_identity(&self, email: &str) -> Result<Option<Address>> {
         let value = self
-            .get_json(&format!("{GMAIL_API}/settings/sendAs/{}", urlencode(email)))
+            .get_json(
+                &format!("{GMAIL_API}/settings/sendAs/{}", urlencode(email)),
+                cost::SEND_AS_GET,
+            )
             .await
             .map_err(|error| match error {
                 CoreError::NotFound(_) => CoreError::Other(format!(
@@ -1294,10 +1508,17 @@ fn system_role(label_id: &str) -> Option<&'static str> {
 
 async fn sync_labels(ctx: &SyncCtx, config: &AccountConfig, api: &GmailApi) -> Result<()> {
     let labels = api.labels().await?;
-    let account_id = config.id;
+    store_labels(ctx, config.id, labels).await
+}
+
+/// Keeps the account's labels as labels.list gave them.
+async fn store_labels(ctx: &SyncCtx, account_id: i64, labels: Vec<GmailLabel>) -> Result<()> {
     ctx.db
         .write(move |conn| {
             let tx = conn.transaction()?;
+            // An edit made here that hasn't reached Gmail yet wins over what
+            // Gmail lists until it has, as labels list on every pass (#253).
+            let pending = repo::gmail::pending_label_edits(&tx, account_id)?;
 
             // Archive is a Gmail state (absence of INBOX), not a provider
             // label. All Mail is similarly synthetic for the existing folder
@@ -1319,6 +1540,8 @@ async fn sync_labels(ctx: &SyncCtx, config: &AccountConfig, api: &GmailApi) -> R
 
             for (position, label) in labels.iter().enumerate() {
                 let role = system_role(&label.id);
+                // Renamed or recolored here, and not in Gmail yet.
+                let renamed = pending.renamed.contains(&label.id);
                 let folder_id = if role.is_some() || label.kind == "user" {
                     let existing: Option<i64> = tx
                         .query_row(
@@ -1337,9 +1560,11 @@ async fn sync_labels(ctx: &SyncCtx, config: &AccountConfig, api: &GmailApi) -> R
                     Some(match existing {
                         Some(folder_id) => {
                             tx.execute(
-                                "UPDATE folders SET path = ?2, delimiter = '/', role = ?3
-                                 WHERE id = ?1",
-                                params![folder_id, folder_name, role],
+                                "UPDATE folders
+                                    SET path = CASE WHEN ?4 THEN path ELSE ?2 END,
+                                        delimiter = '/', role = ?3
+                                  WHERE id = ?1",
+                                params![folder_id, folder_name, role, renamed],
                             )?;
                             folder_id
                         }
@@ -1377,12 +1602,15 @@ async fn sync_labels(ctx: &SyncCtx, config: &AccountConfig, api: &GmailApi) -> R
                         Some(id) => {
                             tx.execute(
                                 "UPDATE labels
-                                    SET name = ?2, color = ?3, origin = 'provider'
+                                    SET name = CASE WHEN ?4 THEN name ELSE ?2 END,
+                                        color = CASE WHEN ?4 THEN color ELSE ?3 END,
+                                        origin = 'provider'
                                   WHERE id = ?1",
                                 params![
                                     id,
                                     label.name,
-                                    label.background_color.as_deref().unwrap_or("#6b7280")
+                                    label.background_color.as_deref().unwrap_or("#6b7280"),
+                                    renamed,
                                 ],
                             )?;
                             id
@@ -1433,15 +1661,19 @@ async fn sync_labels(ctx: &SyncCtx, config: &AccountConfig, api: &GmailApi) -> R
                 tx.execute(
                     "INSERT INTO gmail_labels (
                          account_id, provider_id, name, kind, folder_id,
-                         local_label_id, background_color, text_color
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                         local_label_id, background_color, text_color, list_visibility
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                      ON CONFLICT(account_id, provider_id) DO UPDATE SET
-                         name = excluded.name,
+                         name = CASE WHEN ?10 THEN gmail_labels.name ELSE excluded.name END,
                          kind = excluded.kind,
                          folder_id = excluded.folder_id,
                          local_label_id = excluded.local_label_id,
-                         background_color = excluded.background_color,
-                         text_color = excluded.text_color",
+                         background_color = CASE WHEN ?10 THEN gmail_labels.background_color
+                                                 ELSE excluded.background_color END,
+                         text_color = CASE WHEN ?10 THEN gmail_labels.text_color
+                                           ELSE excluded.text_color END,
+                         list_visibility = CASE WHEN ?11 THEN gmail_labels.list_visibility
+                                                ELSE excluded.list_visibility END",
                     params![
                         account_id,
                         label.id,
@@ -1451,6 +1683,9 @@ async fn sync_labels(ctx: &SyncCtx, config: &AccountConfig, api: &GmailApi) -> R
                         local_label_id,
                         label.background_color,
                         label.text_color,
+                        label.list_visibility.as_gmail(),
+                        renamed,
+                        pending.list_visibility.contains(&label.id),
                     ],
                 )?;
             }
@@ -1611,8 +1846,10 @@ impl From<&AutoReply> for VacationSettings {
 }
 
 async fn read_vacation(api: &GmailApi, base: &str) -> Result<AutoReply> {
-    let settings: VacationSettings =
-        serde_json::from_value(api.get_json(&format!("{base}/settings/vacation")).await?)?;
+    let settings: VacationSettings = serde_json::from_value(
+        api.get_json(&format!("{base}/settings/vacation"), cost::GET_VACATION)
+            .await?,
+    )?;
     Ok(settings.into())
 }
 
@@ -1646,7 +1883,11 @@ impl VacationResponder {
         let body = serde_json::to_value(VacationSettings::from(reply))?;
         let saved: VacationSettings = serde_json::from_value(
             self.api
-                .put_json(&format!("{}/settings/vacation", self.base), &body)
+                .put_json(
+                    &format!("{}/settings/vacation", self.base),
+                    &body,
+                    cost::UPDATE_VACATION,
+                )
                 .await?,
         )?;
         Ok(saved.into())
@@ -1730,11 +1971,14 @@ impl Uploader {
         let query = format!("rfc822msgid:<{}>", message_id.trim_matches(['<', '>']));
         let value = self
             .api
-            .get_json(&format!(
-                "{}/messages?maxResults=1&includeSpamTrash=true&q={}",
-                self.base,
-                urlencode(&query)
-            ))
+            .get_json(
+                &format!(
+                    "{}/messages?maxResults=1&includeSpamTrash=true&q={}",
+                    self.base,
+                    urlencode(&query)
+                ),
+                cost::MESSAGES_LIST,
+            )
             .await?;
         Ok(value
             .get("messages")
@@ -1750,6 +1994,7 @@ impl Uploader {
              &neverMarkSpam=true&processForCalendar=false",
             raw,
             label_ids,
+            cost::MESSAGES_IMPORT,
         )
         .await
     }
@@ -1762,6 +2007,7 @@ impl Uploader {
             "messages?uploadType=multipart&internalDateSource=dateHeader",
             raw,
             label_ids,
+            cost::MESSAGES_INSERT,
         )
         .await
     }
@@ -1779,7 +2025,13 @@ impl Uploader {
 
     /// Upload a raw message with these labels to `endpoint`, a path under
     /// the upload API with its query.
-    async fn upload(&self, endpoint: &str, raw: &[u8], label_ids: &[&str]) -> Result<()> {
+    async fn upload(
+        &self,
+        endpoint: &str,
+        raw: &[u8],
+        label_ids: &[&str],
+        units: u32,
+    ) -> Result<()> {
         let boundary = format!("flectar-{:032x}", rand::random::<u128>());
         let metadata = json!({ "labelIds": label_ids });
         let mut body = Vec::with_capacity(raw.len() + 512);
@@ -1797,6 +2049,7 @@ impl Uploader {
         let timeout = HTTP_TIMEOUT.max(Duration::from_secs(raw.len() as u64 / (64 * 1024)));
         for attempt in 0..2 {
             let token = self.api.token().await?;
+            self.api.spend(units);
             let response = self
                 .api
                 .http
@@ -2606,6 +2859,8 @@ struct PartSpec {
     is_inline: bool,
     is_attachment: bool,
     charset: Option<String>,
+    /// Whether a text/plain part is format=flowed (RFC 3676).
+    format: crate::mime::flowed::Format,
     provider_attachment_id: Option<String>,
     encoded_data: Option<String>,
     size: i64,
@@ -2651,6 +2906,11 @@ fn collect_part_specs_inner(
                 .then(|| value.trim().trim_matches(['\'', '"']).to_owned())
         })
     });
+    let format = headers
+        .get("content-type")
+        .map_or(crate::mime::flowed::Format::Fixed, |value| {
+            crate::mime::flowed::Format::of_header(value)
+        });
     let content_id = headers
         .get("content-id")
         .map(|value| value.trim().trim_matches(['<', '>']).to_owned())
@@ -2673,6 +2933,7 @@ fn collect_part_specs_inner(
                 || (content_id.is_some() && !disposition.starts_with("attachment")),
             is_attachment,
             charset,
+            format,
             provider_attachment_id: body
                 .get("attachmentId")
                 .and_then(Value::as_str)
@@ -2740,7 +3001,7 @@ async fn hydrate_at(
     resource: &Value,
 ) -> Result<HydratedBody> {
     if !shows_messages(resource.get("payload").unwrap_or(&Value::Null)) {
-        return hydrate_parts(api, resource).await;
+        return hydrate_parts(api, base, resource).await;
     }
     let provider_message_id = required_string(resource, "id")?;
     let size = resource
@@ -2805,26 +3066,43 @@ fn shows_messages(part: &Value) -> bool {
             .is_some_and(|parts| parts.iter().any(shows_messages))
 }
 
-async fn hydrate_parts(api: &GmailApi, resource: &Value) -> Result<HydratedBody> {
+/// A message's body from its parts as Gmail gives them, with the mailbox API
+/// at `base` for the parts that download on their own.
+async fn hydrate_parts(api: &GmailApi, base: &str, resource: &Value) -> Result<HydratedBody> {
     let message_id = required_string(resource, "id")?;
     let mut specs = Vec::new();
     collect_part_specs(resource.get("payload").unwrap_or(&Value::Null), &mut specs)?;
     let mut hydrated = HydratedBody::default();
     for spec in specs {
-        let bytes = match (&spec.encoded_data, &spec.provider_attachment_id) {
-            (Some(data), _) => decode_gmail_data(data)?,
-            (None, Some(attachment_id)) => api.attachment(message_id, attachment_id).await?,
-            (None, None) => Vec::new(),
-        };
         let is_text_body = !spec.is_attachment
             && !spec.mime_type.eq_ignore_ascii_case("message/rfc822")
             && (spec.mime_type == "text/plain"
                 || spec.mime_type == "text/html"
                 || spec.mime_type == "text/calendar");
+        let is_report = hydrated.disposition_report.is_none()
+            && crate::mime::is_disposition_report_part(&spec.mime_type);
+        // Gmail hands text over inline converted to UTF-8, while a part too
+        // large to come inline downloads on its own as the sender wrote it.
+        // Files download when they're opened, so only the text and a read
+        // receipt's report do here.
+        let (bytes, inline) = match (&spec.encoded_data, &spec.provider_attachment_id) {
+            (Some(data), _) => (decode_gmail_data(data)?, true),
+            (None, Some(attachment_id)) if is_text_body || is_report => (
+                api.attachment_at(base, message_id, attachment_id).await?,
+                false,
+            ),
+            (None, _) => (Vec::new(), true),
+        };
         if is_text_body {
-            let decoded = decode_text_part(&bytes, spec.charset.as_deref());
+            let decoded = if inline {
+                decode_inline_text(&bytes, spec.charset.as_deref())
+            } else {
+                decode_text_part(&bytes, spec.charset.as_deref())
+            };
             match spec.mime_type.as_str() {
-                "text/plain" if hydrated.text.is_none() => hydrated.text = Some(decoded),
+                "text/plain" if hydrated.text.is_none() => {
+                    hydrated.text = Some(spec.format.read(&decoded).into_owned())
+                }
                 "text/html" if hydrated.html.is_none() => {
                     hydrated.html = Some(crate::mime::sanitize_html(&decoded))
                 }
@@ -2833,9 +3111,7 @@ async fn hydrate_parts(api: &GmailApi, resource: &Value) -> Result<HydratedBody>
             }
             continue;
         }
-        if hydrated.disposition_report.is_none()
-            && crate::mime::is_disposition_report_part(&spec.mime_type)
-        {
+        if is_report {
             hydrated.disposition_report = returned_receipt(resource, &bytes);
         }
         let has_provider_attachment = spec.provider_attachment_id.is_some();
@@ -2889,6 +3165,21 @@ fn returned_receipt(resource: &Value, report: &[u8]) -> Option<crate::mime::Disp
     )
 }
 
+/// Text a part carries inline. Gmail's `format=full` converts it to UTF-8
+/// but leaves the part's header naming the charset the sender used, so
+/// decoding it again as, say, ISO-8859-1 turns "ç" into "Ã§". The named
+/// charset only applies to bytes that aren't UTF-8.
+fn decode_inline_text(bytes: &[u8], charset: Option<&str>) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        Err(_) => decode_text_part(bytes, charset),
+    }
+}
+
+/// Text in the charset its part names, as a part downloaded on its own
+/// (`messages.attachments.get`) comes: the sender's own bytes. Those of
+/// ISO-2022-JP, Japanese mail's charset, are all ASCII, so they would pass
+/// for UTF-8.
 fn decode_text_part(bytes: &[u8], charset: Option<&str>) -> String {
     let encoding = charset
         .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
@@ -2982,10 +3273,28 @@ async fn store_hydrated_body(
             for attachment in attachments {
                 let existing: Option<i64> =
                     if let Some(provider_id) = attachment.provider_attachment_id.as_deref() {
+                        // Gmail names a part anew each time it's read, and
+                        // the old name still works: a message's file is the
+                        // same while its part's number, name, type and size
+                        // are, and keeps what was downloaded of it. A draft's
+                        // files can change under the same numbers.
                         tx.query_row(
-                            "SELECT id FROM attachments
-                         WHERE message_id = ?1 AND provider_attachment_id = ?2",
-                            params![local_message_id, provider_id],
+                            "SELECT a.id FROM attachments a JOIN messages m ON m.id = a.message_id
+                             WHERE a.message_id = ?1
+                               AND (a.provider_attachment_id = ?2
+                                    OR (m.is_draft = 0 AND a.provider_attachment_id IS NOT NULL
+                                        AND a.part_id = ?3 AND a.filename IS ?4
+                                        AND a.mime_type IS ?5 AND a.size = ?6))
+                             ORDER BY a.provider_attachment_id = ?2 DESC
+                             LIMIT 1",
+                            params![
+                                local_message_id,
+                                provider_id,
+                                attachment.part_id,
+                                attachment.filename,
+                                attachment.mime_type,
+                                attachment.size,
+                            ],
                             |row| row.get(0),
                         )
                         .optional()?
@@ -3065,6 +3374,8 @@ async fn store_hydrated_body(
             }
 
             repo::search::index_message(&tx, local_message_id)?;
+            // A body that failed to download before has it now.
+            repo::sync_failures::clear_content(&tx, local_message_id)?;
             // Rules that waited for this body go on (#238).
             let fresh = crate::rules::resume(&tx, local_message_id)?
                 .filter(|resumed| resumed.announced)
@@ -4317,6 +4628,21 @@ async fn apply_action(
             }
             return Ok(());
         }
+        "gmail_label_list_visibility" => {
+            let provider_id = action.payload["providerId"].as_str().ok_or_else(|| {
+                CoreError::Other("label list visibility omitted providerId".into())
+            })?;
+            let visibility = action.payload["listVisibility"].as_str().ok_or_else(|| {
+                CoreError::Other("label list visibility omitted its value".into())
+            })?;
+            // Stored here when it was chosen; Gmail takes it now.
+            api.set_label_list_visibility(
+                provider_id,
+                LabelListVisibility::from_gmail(Some(visibility)),
+            )
+            .await?;
+            return Ok(());
+        }
         "gmail_label_update" => {
             let provider_id = action.payload["providerId"]
                 .as_str()
@@ -4680,19 +5006,31 @@ pub(super) fn spawn(
 ) -> Vec<tokio::task::JoinHandle<()>> {
     let actor_ctx = ctx.clone();
     let actor_config = config.clone();
+    // One waiting wake-up stands for every newer one.
+    let (prefetch_tx, prefetch_rx) = mpsc::channel(1);
     vec![
+        // Bodies downloaded ahead of time, so opening mail doesn't wait.
+        crate::net::timeouts::spawn(prefetch::run(
+            ctx.clone(),
+            config.clone(),
+            settings_rx.clone(),
+            prefetch_rx,
+        )),
         crate::net::timeouts::spawn(async move {
-            run_actor(actor_ctx, actor_config, rx, settings_rx).await
+            run_actor(actor_ctx, actor_config, rx, settings_rx, prefetch_tx).await
         }),
         crate::net::timeouts::spawn(async move { run_reader(ctx, config, body_rx).await }),
     ]
 }
 
+/// `prefetch` wakes the walk of bodies to download ahead of time once a pass
+/// reached Gmail.
 async fn run_actor(
     ctx: SyncCtx,
     config: AccountConfig,
     mut rx: mpsc::Receiver<SyncCmd>,
     mut settings_rx: watch::Receiver<AccountSettings>,
+    prefetch: mpsc::Sender<()>,
 ) {
     let account_id = config.id;
     debug_assert_eq!(config.provider, Provider::Gmail);
@@ -4706,7 +5044,7 @@ async fn run_actor(
         }
     };
     let mut waiters = Vec::<oneshot::Sender<std::result::Result<(), String>>>::new();
-    let mut refresh_labels = true;
+    let mut refresh_settings = true;
     // Waits after failures other than Gmail asking to wait. Those the
     // account's pace keeps.
     let mut backoff = pacing::Backoff::default();
@@ -4722,13 +5060,13 @@ async fn run_actor(
         // Keep a wait Gmail asked for.
         match wait_out_pause(&ctx, account_id, &mut rx, &mut waiters).await {
             PauseEnd::Shutdown => return,
-            PauseEnd::Asked => refresh_labels = true,
+            PauseEnd::Asked => refresh_settings = true,
             PauseEnd::Over => {}
         }
         while let Ok(command) = rx.try_recv() {
             match command {
                 SyncCmd::SyncNow { complete } => {
-                    refresh_labels = true;
+                    refresh_settings = true;
                     if let Some(complete) = complete {
                         waiters.push(complete);
                     }
@@ -4745,14 +5083,17 @@ async fn run_actor(
             // Provider definitions must exist before replaying actions. This is
             // important on a new account where the user can compose before the
             // first metadata page creates Sent, Drafts and All Mail locally.
-            if refresh_labels {
+            if refresh_settings {
                 sync_sender_identities(&ctx, &config, &api).await?;
-                sync_labels(&ctx, &config, &api).await?;
                 // Replies set in webmail show too. Reading them never fails a sync.
                 if let Err(error) = sync_auto_reply(&ctx, &config, &api).await {
                     tracing::warn!(account_id, %error, "Gmail automatic replies failed");
                 }
             }
+            // Labels list again on every pass, for a quota unit: Gmail's
+            // history tells of no change to a label itself, such as a rename
+            // or how its label list shows it (#253).
+            sync_labels(&ctx, &config, &api).await?;
             let mut actions_remaining = execute_actions(&ctx, &config, &api).await?;
             // New mail's metadata brings the headers rules test.
             api.set_rule_headers(
@@ -4775,15 +5116,15 @@ async fn run_actor(
             Ok::<_, CoreError>((actions_remaining, backfill_done))
         }
         .await;
-        // Labels and sender identities refresh on the first pass and on each
-        // explicit sync. A pass that could not reach Google, or that Google
-        // asked to wait, leaves that refresh to its retry, so starting
-        // offline does not skip it.
+        // Sender identities and automatic replies refresh on the first pass
+        // and on each explicit sync. A pass that could not reach Google, or
+        // that Google asked to wait, leaves that refresh to its retry, so
+        // starting offline does not skip it.
         if !matches!(
             result,
             Err(CoreError::Offline | CoreError::RateLimited { .. })
         ) {
-            refresh_labels = false;
+            refresh_settings = false;
         }
 
         let (delay, rerun) = match result {
@@ -4791,6 +5132,8 @@ async fn run_actor(
                 backoff.reset();
                 ctx.pace.account(account_id).reached();
                 set_state(&ctx, account_id, "idle").await;
+                // New mail's bodies follow it in.
+                let _ = prefetch.try_send(());
                 ctx.bus.emit(CoreEvent::NetworkState { online: true });
                 let (done, total) = ctx
                     .db
@@ -4833,7 +5176,7 @@ async fn run_actor(
                 match rx.recv().await {
                     None | Some(SyncCmd::Shutdown) => return,
                     Some(SyncCmd::SyncNow { complete }) => {
-                        refresh_labels = true;
+                        refresh_settings = true;
                         if let Some(complete) = complete {
                             waiters.push(complete);
                         }
@@ -4880,7 +5223,7 @@ async fn run_actor(
         match next.await {
             Ok(None) | Ok(Some(SyncCmd::Shutdown)) => return,
             Ok(Some(SyncCmd::SyncNow { complete })) => {
-                refresh_labels = true;
+                refresh_settings = true;
                 if let Some(complete) = complete {
                     waiters.push(complete);
                 }
@@ -5045,7 +5388,7 @@ async fn search_server(
             url.push_str("&pageToken=");
             url.push_str(&urlencode(token));
         }
-        let response = api.get_json(&url).await?;
+        let response = api.get_json(&url, cost::MESSAGES_LIST).await?;
         let page = response
             .get("messages")
             .and_then(Value::as_array)
@@ -5142,6 +5485,263 @@ async fn fetch_attachment(ctx: &SyncCtx, api: &GmailApi, attachment_id: i64) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_part_gmail_already_converted_is_not_decoded_twice() {
+        // Gmail sends a part declared ISO-8859-1 as UTF-8 bytes.
+        let bytes = "Atualizações está 🤩".as_bytes();
+        assert_eq!(
+            decode_inline_text(bytes, Some("iso-8859-1")),
+            "Atualizações está 🤩"
+        );
+        assert_eq!(
+            decode_inline_text("こんにちは".as_bytes(), Some("iso-2022-jp")),
+            "こんにちは"
+        );
+        // Bytes that are not UTF-8 still use the declared charset.
+        assert_eq!(
+            decode_inline_text(b"Atualiza\xe7\xf5es", Some("iso-8859-1")),
+            "Atualizações"
+        );
+    }
+
+    #[test]
+    fn text_downloaded_on_its_own_keeps_its_charset() {
+        // ISO-2022-JP's bytes are all ASCII, so they pass for UTF-8.
+        let (bytes, _, _) = encoding_rs::ISO_2022_JP.encode("こんにちは");
+        assert!(std::str::from_utf8(&bytes).is_ok());
+        assert_eq!(decode_text_part(&bytes, Some("iso-2022-jp")), "こんにちは");
+        assert_eq!(
+            decode_text_part(b"Atualiza\xe7\xf5es", Some("iso-8859-1")),
+            "Atualizações"
+        );
+    }
+
+    #[tokio::test]
+    async fn inline_text_named_in_another_charset_reads_as_sent() {
+        let (_dir, ctx, config) = gmail_account().await;
+        let data = |text: &str| URL_SAFE_NO_PAD.encode(text);
+        let resource = json!({
+            "id": "latin", "threadId": "t-latin",
+            "payload": {
+                "mimeType": "multipart/alternative",
+                "headers": [],
+                "parts": [
+                    {
+                        "partId": "0", "mimeType": "text/plain", "filename": "",
+                        "headers": [{"name": "Content-Type",
+                                     "value": "text/plain; charset=\"ISO-8859-1\""}],
+                        "body": {"size": 13, "data": data("Atualizações")},
+                    },
+                    {
+                        "partId": "1", "mimeType": "text/html", "filename": "",
+                        "headers": [{"name": "Content-Type",
+                                     "value": "text/html; charset=windows-1251"}],
+                        "body": {"size": 18, "data": data("<p>Спасибо</p>")},
+                    },
+                ],
+            },
+        });
+        let api = GmailApi::new(ctx, config).unwrap();
+        let body = hydrate_parts(&api, GMAIL_API, &resource).await.unwrap();
+        assert_eq!(body.text.as_deref(), Some("Atualizações"));
+        assert!(body.html.unwrap().contains("Спасибо"));
+    }
+
+    #[tokio::test]
+    async fn flowed_text_reads_back_into_paragraphs() {
+        let (_dir, ctx, config) = gmail_account().await;
+        let data = |text: &str| URL_SAFE_NO_PAD.encode(text);
+        let resource = json!({
+            "id": "flowed", "threadId": "t-flowed",
+            "payload": {
+                "partId": "", "mimeType": "text/plain", "filename": "",
+                "headers": [{"name": "Content-Type",
+                             "value": "text/plain; charset=utf-8; format=flowed"}],
+                "body": {"size": 40, "data": data("A paragraph that \r\ngoes on.\r\n")},
+            },
+        });
+        let api = GmailApi::new(ctx, config).unwrap();
+        let body = hydrate_parts(&api, GMAIL_API, &resource).await.unwrap();
+        assert_eq!(body.text.as_deref(), Some("A paragraph that goes on.\r\n"));
+        // The text a message without HTML shows is the same.
+        assert_eq!(
+            body.html.as_deref(),
+            Some("<pre>A paragraph that goes on.\r\n</pre>")
+        );
+    }
+
+    /// A Gmail message whose file part is named `attachment_id` this time.
+    fn with_file(attachment_id: &str, draft: bool) -> Value {
+        let labels = if draft {
+            json!(["DRAFT"])
+        } else {
+            json!(["INBOX"])
+        };
+        json!({
+            "id": "files", "threadId": "t-files", "labelIds": labels,
+            "internalDate": "1763434800000", "sizeEstimate": 2_000_400,
+            "payload": {
+                "partId": "", "mimeType": "multipart/mixed", "filename": "",
+                "headers": [
+                    {"name": "From", "value": "sender@example.com"},
+                    {"name": "To", "value": "me@test.dev"},
+                    {"name": "Subject", "value": "The report"},
+                    {"name": "Date", "value": "Wed, 18 Nov 2026 12:00:00 +0900"},
+                    {"name": "Message-ID", "value": "<files@example.com>"},
+                ],
+                "body": {"size": 0},
+                "parts": [
+                    {
+                        "partId": "0", "mimeType": "text/plain", "filename": "",
+                        "headers": [{"name": "Content-Type", "value": "text/plain"}],
+                        "body": {"size": 11, "data": URL_SAFE_NO_PAD.encode("The report.")},
+                    },
+                    {
+                        "partId": "1", "mimeType": "application/pdf", "filename": "report.pdf",
+                        "headers": [{"name": "Content-Disposition",
+                                     "value": "attachment; filename=\"report.pdf\""}],
+                        "body": {"size": 2_000_000, "attachmentId": attachment_id},
+                    },
+                ],
+            },
+        })
+    }
+
+    /// Reads `resource` whole as an open does, and returns its files as
+    /// (id, Gmail's name for it, where it's kept).
+    async fn read_files(
+        ctx: &SyncCtx,
+        config: &AccountConfig,
+        resource: &Value,
+    ) -> Vec<(i64, Option<String>, Option<String>)> {
+        store_resources(
+            ctx,
+            config,
+            std::slice::from_ref(resource),
+            None,
+            true,
+            false,
+            None,
+            Arrivals::None,
+        )
+        .await
+        .unwrap();
+        let api = GmailApi::new(ctx.clone(), config.clone()).unwrap();
+        let body = hydrate_parts(&api, GMAIL_API, resource).await.unwrap();
+        store_hydrated_body(ctx, config, "files".into(), body)
+            .await
+            .unwrap();
+        ctx.db
+            .read(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT a.id, a.provider_attachment_id, a.file_path
+                     FROM attachments a JOIN messages m ON m.id = a.message_id
+                     WHERE m.gm_msgid = 'files' ORDER BY a.id",
+                )?;
+                let rows = stmt
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows)
+            })
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_file_keeps_what_was_downloaded_when_gmail_renames_it() {
+        let (_dir, ctx, config) = gmail_account().await;
+        let first = read_files(&ctx, &config, &with_file("first-name", false)).await;
+        let [(id, Some(name), None)] = first.as_slice() else {
+            panic!("{first:?}");
+        };
+        assert_eq!(name, "first-name");
+        let id = *id;
+        ctx.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE attachments SET file_path = '/kept/report.pdf' WHERE id = ?1",
+                    [id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // Gmail names the part anew when the message is read again.
+        let again = read_files(&ctx, &config, &with_file("second-name", false)).await;
+        assert_eq!(
+            again,
+            [(
+                id,
+                Some("second-name".to_owned()),
+                Some("/kept/report.pdf".to_owned())
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_drafts_files_follow_gmails_names() {
+        let (_dir, ctx, config) = gmail_account().await;
+        let first = read_files(&ctx, &config, &with_file("first-name", true)).await;
+        let again = read_files(&ctx, &config, &with_file("second-name", true)).await;
+        assert_eq!(again.len(), 1);
+        assert_ne!(again[0].0, first[0].0);
+        assert_eq!(again[0].1.as_deref(), Some("second-name"));
+    }
+
+    #[tokio::test]
+    async fn reading_a_body_leaves_its_files_for_when_they_open() {
+        let (_dir, ctx, config) = gmail_account().await;
+        let resource = json!({
+            "id": "files", "threadId": "t-files",
+            "payload": {
+                "mimeType": "multipart/mixed",
+                "headers": [],
+                "parts": [
+                    {
+                        "partId": "0", "mimeType": "text/plain", "filename": "",
+                        "headers": [{"name": "Content-Type",
+                                     "value": "text/plain; charset=UTF-8"}],
+                        "body": {"size": 11, "data": URL_SAFE_NO_PAD.encode("The report.")},
+                    },
+                    {
+                        "partId": "1", "mimeType": "application/pdf", "filename": "report.pdf",
+                        "headers": [{"name": "Content-Disposition",
+                                     "value": "attachment; filename=\"report.pdf\""}],
+                        "body": {"size": 2_000_000, "attachmentId": "pdf-1"},
+                    },
+                    {
+                        "partId": "2", "mimeType": "image/png", "filename": "logo.png",
+                        "headers": [{"name": "Content-ID", "value": "<logo>"},
+                                    {"name": "Content-Disposition", "value": "inline"}],
+                        "body": {"size": 40_000, "attachmentId": "png-1"},
+                    },
+                ],
+            },
+        });
+        // No sign-in is kept here, so downloading a file would fail the read.
+        let api = GmailApi::new(ctx, config).unwrap();
+        let body = hydrate_parts(&api, GMAIL_API, &resource).await.unwrap();
+        assert_eq!(body.text.as_deref(), Some("The report."));
+        let files: Vec<_> = body
+            .attachments
+            .iter()
+            .map(|file| {
+                (
+                    file.provider_attachment_id.as_deref(),
+                    file.size,
+                    file.inline_bytes.is_none(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            files,
+            [
+                (Some("pdf-1"), 2_000_000, true),
+                (Some("png-1"), 40_000, true)
+            ]
+        );
+    }
 
     /// A Gmail account 1 with Inbox, Sent, Spam, Archive and All Mail.
     pub(super) async fn gmail_account() -> (tempfile::TempDir, SyncCtx, AccountConfig) {
@@ -5891,7 +6491,7 @@ mod returned_receipt_tests {
         .await
         .unwrap();
         let api = GmailApi::new(ctx.clone(), config.clone()).unwrap();
-        let body = hydrate_parts(&api, &resource).await.unwrap();
+        let body = hydrate_parts(&api, GMAIL_API, &resource).await.unwrap();
         assert!(body.disposition_report.is_some());
         let threads = store_hydrated_body(&ctx, &config, "receipt".into(), body)
             .await
@@ -5920,6 +6520,98 @@ mod returned_receipt_tests {
 }
 
 #[cfg(test)]
+mod compression_tests {
+    use super::tests::gmail_account;
+    use super::*;
+    use reqwest::header::CONTENT_ENCODING;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    /// `{"historyId":"7"}`, gzip-compressed.
+    const GZIPPED: &[u8] = &[
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 171, 86, 202, 200, 44, 46, 201, 47, 170, 244, 76, 81,
+        178, 82, 50, 87, 170, 5, 0, 248, 14, 87, 32, 17, 0, 0, 0,
+    ];
+
+    /// A server that answers one request with [`GZIPPED`] as gzip-encoded
+    /// JSON, keeping the request's head.
+    async fn compressing_server() -> (String, Arc<Mutex<String>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let head = Arc::new(Mutex::new(String::new()));
+        let kept = Arc::clone(&head);
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                request.push_str(&line);
+            }
+            *kept.lock().unwrap() = request.to_ascii_lowercase();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                 Content-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                GZIPPED.len()
+            );
+            let stream = stream.get_mut();
+            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.write_all(GZIPPED).await.unwrap();
+        });
+        (origin, head)
+    }
+
+    #[tokio::test]
+    async fn gmail_asks_for_compressed_responses_as_google_advises() {
+        let (_dir, ctx, config) = gmail_account().await;
+        ctx.tokens
+            .store_initial(
+                config.id,
+                "access".into(),
+                Some(3600),
+                Some("refresh".into()),
+                "client".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        let (origin, head) = compressing_server().await;
+        let api = GmailApi::new(ctx, config).unwrap();
+        let profile = api
+            .get_json(
+                &format!("{origin}/gmail/v1/users/me/profile"),
+                cost::GET_PROFILE,
+            )
+            .await
+            .unwrap();
+        assert_eq!(profile["historyId"], "7");
+        let head = head.lock().unwrap().clone();
+        assert!(head.contains("accept-encoding: gzip"), "{head}");
+        assert!(head.contains(" (gzip)\r\n"), "{head}");
+    }
+
+    /// Other clients take responses as the server sends them.
+    #[tokio::test]
+    async fn other_clients_leave_responses_as_sent() {
+        let (origin, head) = compressing_server().await;
+        let response = crate::net::tls::client_builder()
+            .build()
+            .unwrap()
+            .get(format!("{origin}/file"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.headers().get(CONTENT_ENCODING).unwrap(), "gzip");
+        assert_eq!(response.bytes().await.unwrap().as_ref(), GZIPPED);
+        assert!(!head.lock().unwrap().contains("accept-encoding"));
+    }
+}
+
+#[cfg(test)]
 mod search_tests {
     use super::tests::gmail_account;
     use super::*;
@@ -5927,12 +6619,23 @@ mod search_tests {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
     /// A request the stand-in answered: method, target and body.
-    pub(super) type Request = (String, String, String);
+    pub(in crate::sync::gmail) type Request = (String, String, String);
 
     /// A stand-in for Gmail's API and batch endpoint that answers each
     /// request with `answer`'s content type and body, and keeps the requests.
     pub(super) async fn stand_in(
         answer: impl Fn(&Request) -> (String, String) + Send + Sync + 'static,
+    ) -> (String, Arc<Mutex<Vec<Request>>>) {
+        stand_in_answering(move |request| {
+            let (content_type, body) = answer(request);
+            (200, content_type, body)
+        })
+        .await
+    }
+
+    /// [`stand_in`] answering with `answer`'s status too.
+    pub(in crate::sync::gmail) async fn stand_in_answering(
+        answer: impl Fn(&Request) -> (u16, String, String) + Send + Sync + 'static,
     ) -> (String, Arc<Mutex<Vec<Request>>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -5965,10 +6668,14 @@ mod search_tests {
                     let mut body = vec![0; length];
                     stream.read_exact(&mut body).await.unwrap();
                     let request = (method, target, String::from_utf8(body).unwrap());
-                    let (content_type, body) = answer(&request);
+                    let (status, content_type, body) = answer(&request);
                     requests.lock().unwrap().push(request);
+                    let reason = StatusCode::from_u16(status)
+                        .ok()
+                        .and_then(|status| status.canonical_reason())
+                        .unwrap_or("Status");
                     let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n\
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\n\
                          Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     );
@@ -6299,5 +7006,220 @@ mod forwarded_message_tests {
                 Some("message/rfc822".to_owned())
             )]
         );
+    }
+}
+
+#[cfg(test)]
+mod label_list_tests {
+    use super::search_tests::stand_in_answering;
+    use super::tests::gmail_account;
+    use super::*;
+
+    /// A Gmail account signed in, as the stand-in needs no more.
+    async fn signed_in() -> (tempfile::TempDir, SyncCtx, AccountConfig) {
+        let (dir, ctx, config) = gmail_account().await;
+        ctx.tokens
+            .store_initial(
+                config.id,
+                "access".into(),
+                Some(3600),
+                Some("refresh".into()),
+                "client".into(),
+                None,
+            )
+            .await
+            .unwrap();
+        (dir, ctx, config)
+    }
+
+    /// labels.list as Gmail answers it, with how its label list shows each.
+    fn listed_by_gmail(work: &str) -> String {
+        json!({"labels": [
+            {"id": "INBOX", "name": "INBOX", "type": "system",
+             "labelListVisibility": "labelShow", "messageListVisibility": "hide"},
+            {"id": "Label_1", "name": "Work", "type": "user",
+             "labelListVisibility": work, "messageListVisibility": "show"},
+            {"id": "Label_2", "name": "Receipts", "type": "user",
+             "labelListVisibility": "labelShowIfUnread", "messageListVisibility": "show"},
+            {"id": "Label_3", "name": "Old", "type": "user",
+             "labelListVisibility": "labelHide", "messageListVisibility": "show"},
+            {"id": "Label_4", "name": "Notes", "type": "user"},
+        ]})
+        .to_string()
+    }
+
+    /// Keeps the labels Gmail lists, from a stand-in answering `answer`.
+    async fn store_listed(ctx: &SyncCtx, config: &AccountConfig, answer: String) {
+        let (origin, _) =
+            stand_in_answering(move |_| (200, "application/json".into(), answer.clone())).await;
+        let api = GmailApi::new(ctx.clone(), config.clone()).unwrap();
+        let labels = api
+            .labels_at(&format!("{origin}/gmail/v1/users/me"))
+            .await
+            .unwrap();
+        store_labels(ctx, config.id, labels).await.unwrap();
+    }
+
+    /// The account's labels by name, with how they show.
+    async fn shown(ctx: &SyncCtx) -> Vec<(String, LabelListVisibility)> {
+        let mut labels = ctx
+            .db
+            .read(|conn| repo::labels::list(conn))
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|label| label.owner_account_id == Some(1))
+            .map(|label| (label.name, label.list_visibility))
+            .collect::<Vec<_>>();
+        labels.sort_by(|a, b| a.0.cmp(&b.0));
+        labels
+    }
+
+    #[tokio::test]
+    async fn labels_show_as_gmails_label_list_shows_them() {
+        let (_dir, ctx, config) = signed_in().await;
+        store_listed(&ctx, &config, listed_by_gmail("labelShow")).await;
+        assert_eq!(
+            shown(&ctx).await,
+            [
+                ("Notes".to_owned(), LabelListVisibility::Show),
+                ("Old".to_owned(), LabelListVisibility::Hide),
+                ("Receipts".to_owned(), LabelListVisibility::ShowIfUnread),
+                ("Work".to_owned(), LabelListVisibility::Show),
+            ]
+        );
+        // Hidden in Gmail later, it hides here at the next listing.
+        store_listed(&ctx, &config, listed_by_gmail("labelHide")).await;
+        assert!(
+            shown(&ctx)
+                .await
+                .contains(&("Work".to_owned(), LabelListVisibility::Hide))
+        );
+    }
+
+    #[tokio::test]
+    async fn edits_made_here_hold_until_they_reach_gmail() {
+        let (_dir, ctx, config) = signed_in().await;
+        store_listed(&ctx, &config, listed_by_gmail("labelShow")).await;
+        // Work hidden here, and Old renamed here, neither in Gmail yet.
+        let actions = ctx
+            .db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE gmail_labels SET list_visibility = 'labelHide'
+                     WHERE account_id = 1 AND provider_id = 'Label_1'",
+                    [],
+                )?;
+                conn.execute(
+                    "UPDATE labels SET name = 'Archive 2024' WHERE id =
+                       (SELECT local_label_id FROM gmail_labels
+                         WHERE account_id = 1 AND provider_id = 'Label_3')",
+                    [],
+                )?;
+                let hide = repo::actions::enqueue(
+                    conn,
+                    1,
+                    "gmail_label_list_visibility",
+                    None,
+                    None,
+                    &json!({"providerId": "Label_1", "listVisibility": "labelHide"}),
+                    None,
+                )?;
+                let rename = repo::actions::enqueue(
+                    conn,
+                    1,
+                    "gmail_label_update",
+                    None,
+                    None,
+                    &json!({"providerId": "Label_3", "name": "Archive 2024", "color": "#6b7280"}),
+                    None,
+                )?;
+                Ok([hide, rename])
+            })
+            .await
+            .unwrap();
+        store_listed(&ctx, &config, listed_by_gmail("labelShow")).await;
+        let held = shown(&ctx).await;
+        assert!(held.contains(&("Work".to_owned(), LabelListVisibility::Hide)));
+        assert!(held.contains(&("Archive 2024".to_owned(), LabelListVisibility::Hide)));
+        // Once Gmail has them, what it lists counts again.
+        ctx.db
+            .write(move |conn| {
+                for id in actions {
+                    conn.execute(
+                        "UPDATE pending_actions SET state = 'done' WHERE id = ?1",
+                        [id],
+                    )?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        store_listed(&ctx, &config, listed_by_gmail("labelShow")).await;
+        let listed = shown(&ctx).await;
+        assert!(listed.contains(&("Work".to_owned(), LabelListVisibility::Show)));
+        assert!(listed.contains(&("Old".to_owned(), LabelListVisibility::Hide)));
+    }
+
+    #[tokio::test]
+    async fn label_edits_patch_only_what_they_change() {
+        let (_dir, ctx, config) = signed_in().await;
+        let (origin, requests) =
+            stand_in_answering(|_| (200, "application/json".into(), "{}".into())).await;
+        let base = format!("{origin}/gmail/v1/users/me");
+        let api = GmailApi::new(ctx, config).unwrap();
+        api.set_label_list_visibility_at(&base, "Label_1", LabelListVisibility::Hide)
+            .await
+            .unwrap();
+        api.update_label_at(&base, "Label_1", "Projects", None)
+            .await
+            .unwrap();
+        let requests = requests.lock().unwrap().clone();
+        let sent = requests
+            .iter()
+            .map(|(method, target, body)| {
+                (
+                    method.as_str(),
+                    target.as_str(),
+                    serde_json::from_str::<Value>(body).unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            sent,
+            [
+                (
+                    "PATCH",
+                    "/gmail/v1/users/me/labels/Label_1",
+                    json!({"labelListVisibility": "labelHide"})
+                ),
+                (
+                    "PATCH",
+                    "/gmail/v1/users/me/labels/Label_1",
+                    json!({"name": "Projects"})
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_label_gmail_no_longer_has_has_nothing_to_hide() {
+        let (_dir, ctx, config) = signed_in().await;
+        let (origin, _) = stand_in_answering(|_| {
+            (
+                404,
+                "application/json".into(),
+                json!({"error": {"code": 404, "message": "Not Found"}}).to_string(),
+            )
+        })
+        .await;
+        let api = GmailApi::new(ctx, config).unwrap();
+        api.set_label_list_visibility_at(
+            &format!("{origin}/gmail/v1/users/me"),
+            "Label_9",
+            LabelListVisibility::Hide,
+        )
+        .await
+        .unwrap();
     }
 }

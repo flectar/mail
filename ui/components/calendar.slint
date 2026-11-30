@@ -1,17 +1,20 @@
 import { SidebarRowSurface, SidebarStyle } from "sidebar-row.slint";
+import { SidebarAccountHeading, SidebarColorToggle, SidebarGroupLabel } from "sidebar-controls.slint";
 import { CalendarBar, CalendarDay, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay } from "../models.slint";
 import { Button } from "button.slint";
-import { IconButton, ToolbarIconButton } from "controls.slint";
+import { Tabs } from "tabs.slint";
+import { FloatingActionButton, IconButton, ToolbarIconButton } from "controls.slint";
 import { CalendarDetailsDialog } from "../dialogs/calendar-details-dialog.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { HorizontalBox, ListView, ScrollView, VerticalBox } from "std-widgets.slint";
 import { TypeScale } from "../typography.slint";
 import { LayoutMetrics } from "../design-system.slint";
-import { CollapsibleWorkspaceSidebar, CompactPageHeader, WorkspaceMiniHeading } from "workspace-layout.slint";
+import { CollapsibleWorkspaceSidebar, CompactPageHeader } from "workspace-layout.slint";
 import { CalendarAgenda, CalendarAgendaFilter } from "calendar-agenda.slint";
 import { CalendarAgendaRow, CalendarAgendaFilterRow } from "../models.slint";
 import { ScrollFade } from "scroll-fade.slint";
 import { WindowControlsClearance } from "../window-chrome.slint";
+import { DialogArea } from "window-backdrop.slint";
 import { TabSwitcherButton } from "tab-overview.slint";
 import { TabsUi } from "tabs-ui.slint";
 
@@ -176,8 +179,8 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
             height: 30px;
             text: root.month-title;
             color: root.title-color;
-            font-size: TypeScale.body-large;
-            font-weight: 700;
+            font-size: SidebarStyle.label-size;
+            font-weight: SidebarStyle.selected-weight;
             overflow: elide;
             vertical-alignment: center;
         }
@@ -279,46 +282,55 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
             background: root.subtle-border-color;
         }
 
-        WorkspaceMiniHeading {
+        SidebarGroupLabel {
             x: LayoutMetrics.sidebar-inset;
-            y: 308px;
+            y: 300px;
             width: parent.width - 2 * LayoutMetrics.sidebar-inset;
+            first: true;
             label: @tr("MY CALENDARS");
             label-color: root.muted-color;
         }
+
+        // An account's name and address, as tall as in the other sidebars.
+        account-name-probe := Text { visible: false; text: "Ag"; font-size: SidebarStyle.label-size; font-weight: SidebarStyle.selected-weight; }
+        account-detail-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.caption; }
 
         source-scroll := ListView {
             // Keep a direct ListView repeater; Slint does not
             // virtualize through a wrapper or inherited ListView.
             content-width: self.visible-width;
             horizontal-scrollbar-policy: always-off;
-            x: 0px;
-            y: 330px;
-            width: parent.width - LayoutMetrics.divider-width;
+            x: LayoutMetrics.sidebar-inset;
+            y: 300px + SidebarStyle.group-label-height + SidebarStyle.row-gap;
+            width: parent.width - LayoutMetrics.sidebar-inset - LayoutMetrics.divider-width;
             height: max(0px, parent.height - self.y);
             content-y <=> root.source-scroll-y;
             for calendar in root.sources: Rectangle {
                 width: max(0px, source-scroll.visible-width - LayoutMetrics.sidebar-scrollbar-gutter);
-                private property <length> row-y: calendar.group-start ? 26px : 0px;
-                height: row-y + 34px;
-                if calendar.group-start: Text {
-                    x: 12px;
-                    y: 3px;
-                    width: parent.width - 24px;
-                    height: 18px;
-                    text: calendar.email != "" ? calendar.email : calendar.account-name;
-                    color: root.muted-color;
-                    font-size: TypeScale.micro;
-                    font-weight: 600;
-                    overflow: elide;
-                    vertical-alignment: center;
+                // An account's first calendar carries the account's heading.
+                private property <length> heading-height: calendar.email == "" || calendar.account-name == "" ? SidebarStyle.row-height
+                    : 7px + max(20px, account-name-probe.preferred-height) + max(15px, account-detail-probe.preferred-height);
+                private property <length> row-y: calendar.group-start ? self.heading-height + SidebarStyle.row-gap : 0px;
+                height: self.row-y + SidebarStyle.row-height + SidebarStyle.row-gap;
+
+                if calendar.group-start: SidebarAccountHeading {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    label: calendar.account-name != "" ? calendar.account-name : calendar.email;
+                    detail: calendar.account-name != "" ? calendar.email : "";
+                    avatar: calendar.initials;
+                    avatar-image: calendar.avatar;
+                    has-avatar-image: calendar.has-avatar;
+                    avatar-tone: calendar.avatar-tone;
+                    body-color: root.title-color;
+                    muted-color: root.muted-color;
                 }
+
                 row-background := SidebarRowSurface {
-                    x: 4px;
+                    x: 0px;
                     y: parent.row-y;
-                    width: parent.width - 8px;
-                    height: 32px;
-                    hover-background: root.control-hover-color;
+                    width: parent.width;
                     hovered: calendar-hit.has-hover;
                     calendar-hit := TouchArea {
                         accessible-role: button;
@@ -328,9 +340,16 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
                         mouse-cursor: pointer;
                     }
 
+                    SidebarColorToggle {
+                        x: SidebarStyle.icon-left;
+                        y: (parent.height - self.height) / 2;
+                        calendar-color: root.calendar-color(calendar.color-index);
+                        checked: calendar.enabled;
+                    }
+
                     Text {
-                        x: 34px;
-                        width: parent.width - 62px;
+                        x: SidebarStyle.icon-left + SidebarStyle.label-offset;
+                        width: max(0px, parent.width - self.x - 30px);
                         height: parent.height;
                         text: calendar.name != "" ? calendar.name : @tr("Calendar");
                         color: root.body-color;
@@ -341,32 +360,21 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
                         vertical-alignment: center;
                     }
 
-                    Text {
-                        visible: calendar-hit.has-hover;
-                        x: parent.width - 25px;
-                        width: 17px;
-                        height: parent.height;
-                        text: "⋯";
-                        color: root.muted-color;
-                        font-size: TypeScale.secondary;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-
-                    Rectangle {
-                        x: 10px;
-                        y: 9px;
-                        width: 14px;
-                        height: 14px;
-                        border-radius: 4px;
-                        border-width: calendar.enabled ? 0px : 2px;
-                        border-color: root.calendar-color(calendar.color-index);
-                        background: calendar.enabled ? root.calendar-color(calendar.color-index) : transparent;
+                    // The row opens the calendar's details.
+                    if calendar-hit.has-hover: Image {
+                        x: parent.width - 26px;
+                        y: (parent.height - self.height) / 2;
+                        width: 16px;
+                        height: 16px;
+                        source: @image-url("../icons/lucide/outline/kebab-horizontal.svg");
+                        colorize: root.muted-color;
+                        image-fit: contain;
+                        accessible-role: none;
                     }
 
                     toggle-hit := TouchArea {
-                        x: 2px;
-                        width: 30px;
+                        x: SidebarStyle.icon-left - 6px;
+                        width: SidebarStyle.icon-size + 12px;
                         height: parent.height;
                         accessible-role: checkbox;
                         accessible-label: calendar.enabled
@@ -506,6 +514,15 @@ export component FunctionalCalendarView inherits Rectangle {
     private property <bool> detail-repeats: false;
     private property <string> detail-recurrence-id: "";
     private property <bool> delete-confirmation-open: false;
+    // The event details and the delete confirmation cover the whole view.
+    // The window dims around it while one is open.
+    out property <DialogArea> dialog-area: {
+        open: root.detail-open || root.delete-confirmation-open,
+        x: root.absolute-position.x,
+        y: root.absolute-position.y,
+        width: root.width,
+        height: root.height,
+    };
     // The list a "+N more" opens, over its day.
     private property <string> day-list-title;
     private property <[CalendarEventRow]> day-list-events;
@@ -729,20 +746,15 @@ export component FunctionalCalendarView inherits Rectangle {
                 }
                 Text { horizontal-stretch: 1; min-width: root.toolbar-roomy ? 120px : 0px; text: root.period-title; color: root.title-color; font-size: TypeScale.heading-small; font-weight: 600; vertical-alignment: center; overflow: elide; }
                 Text { visible: root.view-mode == "week" && root.toolbar-roomy; width: self.visible ? max(42px, self.preferred-width) : 0px; text: root.week-label; color: root.muted-color; font-size: TypeScale.caption; font-weight: 700; vertical-alignment: center; }
-                ToolbarIconButton {
-                    visible: root.sidebar-collapsed;
-                    width: root.sidebar-collapsed ? LayoutMetrics.desktop-icon-button-size : 0px;
-                    icon: @image-url("../icons/lucide/filled/calendar-add.svg");
-                    primary: true;
-                    tooltip-text: @tr("New event");
-                    accessible-id: "calendar-new-event-desktop";
-                    clicked => { root.new-event(); }
-                }
                 ToolbarIconButton { icon: @image-url("../icons/lucide/outline/chevron-left.svg"); icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Previous period"); clicked => { root.navigate("period", -1); } }
                 ToolbarIconButton { icon: @image-url("../icons/lucide/outline/chevron-right.svg"); icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Next period"); clicked => { root.navigate("period", 1); } }
-                Button { width: max(66px, self.content-width); height: LayoutMetrics.sidebar-action-height; text: @tr("Week"); selected: root.view-mode == "week"; clicked => { root.set-view("week"); } }
-                Button { width: max(72px, self.content-width); height: LayoutMetrics.sidebar-action-height; text: @tr("Month"); selected: root.view-mode == "month"; clicked => { root.set-view("month"); } }
-                Button { width: max(78px, self.content-width); height: LayoutMetrics.sidebar-action-height; text: @tr("Agenda"); selected: root.view-mode == "agenda"; clicked => { root.set-view("agenda"); } }
+                Tabs {
+                    labels: [@tr("Week"), @tr("Month"), @tr("Agenda")];
+                    current: root.view-mode == "month" ? 1 : root.view-mode == "agenda" ? 2 : 0;
+                    stack-when-narrow: false;
+                    row-height: LayoutMetrics.sidebar-action-height;
+                    chosen(index) => { root.set-view(index == 1 ? "month" : index == 2 ? "agenda" : "week"); }
+                }
                 Button { width: max(72px, self.content-width); height: LayoutMetrics.sidebar-action-height; text: @tr("Today"); clicked => { root.today(); } }
             }
         }
@@ -992,7 +1004,6 @@ export component FunctionalCalendarView inherits Rectangle {
             background-color: root.surface-color;
             IconButton { width: LayoutMetrics.touch-target; height: LayoutMetrics.touch-target; icon: @image-url("../icons/lucide/outline/chevron-left.svg"); icon-color: root.secondary-color; idle-background: root.control-color; hover-background: root.control-hover-color; tooltip-text: @tr("Previous month"); accessible-id: "calendar-previous-month"; clicked => { root.navigate(root.view-mode == "agenda" ? "period" : "month", -1); } }
             IconButton { width: LayoutMetrics.touch-target; height: LayoutMetrics.touch-target; icon: @image-url("../icons/lucide/outline/chevron-right.svg"); icon-color: root.secondary-color; idle-background: root.control-color; hover-background: root.control-hover-color; tooltip-text: @tr("Next month"); accessible-id: "calendar-next-month"; clicked => { root.navigate(root.view-mode == "agenda" ? "period" : "month", 1); } }
-            IconButton { width: LayoutMetrics.touch-target; height: LayoutMetrics.touch-target; icon: @image-url("../icons/lucide/filled/calendar-add.svg"); primary: true; tooltip-text: @tr("New event"); accessible-id: "calendar-new-event"; clicked => { root.new-event(); } }
             if TabsUi.enabled && TabsUi.compact : TabSwitcherButton {}
         }
 
@@ -1004,10 +1015,17 @@ export component FunctionalCalendarView inherits Rectangle {
             padding: 0px;
             spacing: 8px;
             cross-axis-alignment: center;
-            Button { text: @tr("Month"); height: LayoutMetrics.touch-target; selected: root.view-mode != "agenda"; clicked => { root.set-view("month"); } }
-            Button { text: @tr("Agenda"); height: LayoutMetrics.touch-target; selected: root.view-mode == "agenda"; clicked => { root.set-view("agenda"); } }
+            // As wide as the two buttons it replaced.
+            Tabs {
+                horizontal-stretch: 2;
+                labels: [@tr("Month"), @tr("Agenda")];
+                current: root.view-mode == "agenda" ? 1 : 0;
+                stack-when-narrow: false;
+                row-height: LayoutMetrics.touch-target;
+                chosen(index) => { root.set-view(index == 1 ? "agenda" : "month"); }
+            }
             Rectangle { horizontal-stretch: 1; }
-            Button { text: @tr("Today"); height: LayoutMetrics.touch-target; clicked => { root.today(); } }
+            Button { min-width: max(64px, self.content-width); text: @tr("Today"); height: LayoutMetrics.touch-target; clicked => { root.today(); } }
         }
         if root.view-mode == "agenda": HorizontalBox {
             x: 16px;
@@ -1199,6 +1217,18 @@ export component FunctionalCalendarView inherits Rectangle {
                 }
             }
         }
+    }
+
+    // New event floats in the corner, as New email and New contact do: on
+    // phones, and while the calendars' sidebar is hidden. Dialogs open over it.
+    FloatingActionButton {
+        visible: root.compact || root.sidebar-collapsed;
+        x: root.width - self.width - 16px;
+        y: root.height - self.height - 16px;
+        icon: @image-url("../icons/lucide/filled/calendar-add.svg");
+        tooltip-text: @tr("New event");
+        accessible-id: "calendar-new-event";
+        clicked => { root.new-event(); }
     }
 
     CalendarDetailsDialog {

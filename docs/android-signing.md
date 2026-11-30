@@ -91,17 +91,22 @@ passwords on the command line or paste them into issues, chat, or logs.
 
 ## Release behavior
 
-Both workflows restore and validate the shared key before compilation, use
-`scripts/build-android-release.sh`, verify the finished APK against the same
-pin, and remove the runner's keystore before emulator tests. Signing passwords
-are supplied only to the restore and build steps. Pull request checks use
-temporary fixture keys and never receive the release environment's secrets.
+The native artifact workflow restores the app signing key from the
+`android-release` environment. The Google Play workflow restores the upload
+key from the `google-play` environment, described below, and never sees the
+app signing key. Both validate their key against its pin before compilation,
+build with `scripts/build-android-release.sh`, check that the finished APK and
+App Bundle are signed by the pinned key, and remove the runner's keystore
+before emulator tests. Signing passwords are supplied only to the restore and
+build steps. Pull request checks use temporary fixture keys and never receive
+either environment's secrets.
 
 The native artifact workflow publishes the signed APK for both prereleases
-and stable tags. `--preview` permits missing bundled OAuth registrations only
-for prerelease versions; it never changes the signing key. The production
-candidate workflow requires complete OAuth registrations. Both emit an APK
-and an AAB into `target/android/release/`; the native release publishes the APK.
+and stable tags. The Google Play workflow keeps only the App Bundle. Its APK
+is signed with the upload key and exists only to be checked. In both,
+`--preview` permits missing bundled OAuth registrations for prerelease
+versions only, and it never changes the signing key. Stable versions require
+complete OAuth registrations.
 
 Version codes are derived by `scripts/android-version-code.py`:
 
@@ -131,21 +136,107 @@ secrets are not a downloadable backup. If a secret is deleted, restore the
 same keystore and credentials. Never regenerate the key or change the pin to
 make a failed release pass.
 
-When enrolling in Play App Signing, supply this existing **app signing key**
-so that Play and GitHub APKs have the same signing identity. Having Google
-generate a different app key would break this update path. Configure a
-separate **upload key** for later AAB submissions; that key authorizes uploads
-and must not replace the key signing GitHub APKs. The current AAB is signed
-with the app key for initial enrollment; separate upload-key automation must
-be configured when Play is introduced.
+Google Play signs the copies it installs with this same **app signing key**.
+A copy of it was given to Play App Signing with Google's PEPK tool when the
+Play app was created, in November 2026, so Play and GitHub installs update each
+other. `platform/android/app-signing-certificate.pem` is the key's public
+certificate. Builds signed with the upload key take the Microsoft redirect
+from it, because the copies people install carry the app signing key.
+
+Bundles sent to Google Play are signed with a separate **upload key**, pinned
+in `platform/android/play-upload-certificate.sha256`. The `google-play`
+environment holds it and has the same protection as `android-release`, which
+is only the default branch and `v*` tags, and an approval for every run.
+
+| Secret | Value |
+| --- | --- |
+| `FLECTAR_PLAY_UPLOAD_KEYSTORE_BASE64` | Base64 encoding of the upload keystore (PKCS12, alias `upload`) |
+| `FLECTAR_PLAY_UPLOAD_KEYSTORE_PASSWORD` | Its password, which is also the key's |
+
+Keep the upload keystore and its password in the same backup as the app
+signing key. Unlike the app signing key, an upload key that is lost or leaked
+can be replaced. Request an upload key reset on the **App signing** page in
+Play Console, then pin the new certificate and replace both secrets.
+
+To publish on Google Play, run the **Google Play bundle** workflow from `main`
+or a release tag with the release version and a testing track, and approve it.
+After its checks it releases the bundle on that track through the Google Play
+Developer API, with the notes in
+`fastlane/metadata/android/<language>/changelogs/<version code>.txt`. If Play
+still counts the app as a draft, because it has never been published, it takes
+only draft releases, and the release then waits in Play Console to be rolled
+out. The track `none` only builds it, and the `.aab` stays in the
+`flectar-mail-google-play-<version>` artifact either way. Production stays a
+step in Play Console, where a release that passed testing is promoted. Play
+and GitHub share the version sequence above, and Play accepts each version
+code only once.
+
+The **Google Play listing** workflow makes the store listing match
+`fastlane/metadata/android`, changing only what differs. A change there on
+`main` starts it, and it waits for approval like every run in the
+`google-play` environment. Run it by hand with **validate only** to check
+changes with Play without publishing them. Image alt text isn't part of the
+API, so it's typed in Play Console. Both workflows stop rather than cancel
+changes that are already in review.
+
+### Google Play Developer API access
+
+The workflows sign in through Workload Identity Federation, so there's no
+Google key to store or leak. Google exchanges the GitHub token of a job in
+this repository's `google-play` environment for a short-lived token of the
+service account `play-publisher@flectar-mail.iam.gserviceaccount.com`, in the
+Google Cloud project `flectar-mail`.
+
+| Environment variable | Value |
+| --- | --- |
+| `FLECTAR_PLAY_WORKLOAD_IDENTITY_PROVIDER` | `projects/<project number>/locations/global/workloadIdentityPools/github/providers/flectar-mail` |
+| `FLECTAR_PLAY_SERVICE_ACCOUNT` | `play-publisher@flectar-mail.iam.gserviceaccount.com` |
+
+In Play Console, under **Manage account › Users and permissions**, the
+service account has no account permissions. For Flectar Mail it may view app
+information, manage the store presence, release to testing tracks and manage
+testing tracks, but not release to production. Until the app's first
+production release it also needs **Edit and delete draft apps**, because
+Play counts listing changes to an unpublished app as edits to a draft app.
+Without it, the edit takes the changes, but validating or committing it
+fails with HTTP 403. The API has no way to delete an app, so the account
+can't. After the first production release the permission no longer applies
+and can be removed.
+
+To set it up again, run this in Cloud Shell, invite the service account in
+Play Console with those permissions, and set the two variables from what it
+prints.
+
+```bash
+PROJECT_ID=flectar-mail
+gcloud config set project "$PROJECT_ID"
+gcloud services enable androidpublisher.googleapis.com iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com
+gcloud iam service-accounts create play-publisher --display-name="Flectar Mail Play publisher"
+gcloud iam workload-identity-pools create github --location=global --display-name="GitHub Actions"
+gcloud iam workload-identity-pools providers create-oidc flectar-mail \
+  --location=global \
+  --workload-identity-pool=github \
+  --display-name="flectar/mail" \
+  --issuer-uri="https://token.actions.githubusercontent.com" \
+  --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.environment=assertion.environment" \
+  --attribute-condition="assertion.repository == 'flectar/mail' && assertion.environment == 'google-play'"
+PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"
+gcloud iam service-accounts add-iam-policy-binding "play-publisher@$PROJECT_ID.iam.gserviceaccount.com" \
+  --role=roles/iam.workloadIdentityUser \
+  --member="principalSet://iam.googleapis.com/projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/github/attribute.repository/flectar/mail"
+echo "projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/github/providers/flectar-mail"
+```
 
 Before shipping, verify an actual update on an emulator or test device:
 install a first signed APK, create test app data, and install the newer APK
 without uninstalling (`adb install -r newer.apk`). Confirm that the data and
 account settings survive and that both APK certificate fingerprints match
-the committed pin. The keystore regression tests alone do not exercise the
+the committed pin. For Google Play, also check that a GitHub APK updates the
+copy Play installed. The keystore regression tests alone do not exercise the
 Android package manager or application data migrations.
 
 References: [Android app signing](https://developer.android.com/studio/publish/app-signing),
-[version codes](https://developer.android.com/studio/publish/versioning), and
-[GitHub Actions secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets).
+[version codes](https://developer.android.com/studio/publish/versioning),
+[GitHub Actions secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets),
+the [Google Play Developer API](https://developers.google.com/android-publisher), and
+[Workload Identity Federation for GitHub](https://github.com/google-github-actions/auth#preferred-direct-workload-identity-federation).

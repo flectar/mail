@@ -81,7 +81,9 @@ ios = ["slint/renderer-skia"]
 pdfium-render = { version = "=0.9.4", default-features = false, features = ["pdfium_7881", "thread_safe"] }
 anyrender = "0.14"
 anyrender_vello = { version = "0.15", optional = true }
-anyrender_vello_cpu = "0.18"
+# Filters blur text shadows. src/renderer/cpu_scene.rs passes on only the
+# filters vello_cpu runs.
+anyrender_vello_cpu = { version = "0.18", features = ["filters"] }
 # AnyRender's geometry and paint types, for the scene adapter in
 # src/renderer/cpu_scene.rs.
 kurbo = "0.13.1"
@@ -105,6 +107,8 @@ css-inline = { version = "0.23", default-features = false }
 style = { package = "stylo", version = "=0.22.0" }
 style_traits = { package = "stylo_traits", version = "=0.22.0" }
 unicode-segmentation = "1.13"
+# Web and email addresses in plain-text mail link (#544).
+linkify = "0.12"
 # Parley 0.12 includes the upstream emoji presentation fix.
 parley = "=0.12.0"
 pulldown-cmark = "0.13.6"
@@ -251,7 +255,7 @@ slint = { version = "1.19.0", default-features = false, features = ["backend-win
 # These AppKit bindings are already in the build.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAccessibility", "NSApplication", "NSButton", "NSControl", "NSDockTile", "NSImage", "NSResponder", "NSRunningApplication", "NSSpellChecker", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAccessibility", "NSApplication", "NSButton", "NSControl", "NSDockTile", "NSImage", "NSResponder", "NSRunningApplication", "NSScreen", "NSSpellChecker", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAppleEventManager", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSNotification", "NSOperation", "NSOrthography", "NSRange", "NSSet", "NSString", "NSTextCheckingResult", "NSURL", "NSUserDefaults"] }
 # Launch Services reports a default email app change through a block.
 block2 = { version = "0.6", default-features = false, features = ["std"] }

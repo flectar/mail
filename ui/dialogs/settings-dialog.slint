@@ -1,4 +1,5 @@
-import { AccountMailPreferences, AccountMailPreferencesPanel } from "../components/account-mail-preferences.slint";
+import { AccountMailPreferences, AccountMailSection } from "../components/account-mail-preferences.slint";
+import { Tabs } from "../components/tabs.slint";
 import { LargeFilesCard } from "../link-services.slint";
 import { TranslationPage } from "../translation.slint";
 import { AiPage } from "../ai.slint";
@@ -6,6 +7,7 @@ import { NetworkPage } from "../network.slint";
 import { InvitationSettings } from "../invitation-settings.slint";
 import { RendererSettings } from "../renderer-settings.slint";
 import { WindowChrome } from "../window-chrome.slint";
+import { DialogArea } from "../components/window-backdrop.slint";
 import { AppIcon } from "../app-icon.slint";
 import { DefaultEmailApp } from "../default-email-app.slint";
 import { SystemNotifications } from "../system-notifications.slint";
@@ -32,11 +34,15 @@ import { AccountDiscovery, AccountDiscoveryNotice, DavLookup, DavLookupNotice } 
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { ProviderButton } from "../components/provider-button.slint";
 import { FormField, SettingsCard, SettingsLinkRow, SettingsNavItem, SettingsSelectRow, SettingsSwitchRow, SettingsTextRow, ShortcutRow, ShortcutSection } from "../components/settings-components.slint";
+import { SidebarGroupLabel, SidebarSearch } from "../components/sidebar-controls.slint";
+import { SidebarStyle } from "../components/sidebar-row.slint";
 import { Shortcuts } from "../shortcuts.slint";
+import { ReaderWindows } from "../reader-ui.slint";
 import { KeyboardKeys } from "../components/kbd.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
 import { AccountProfilePicker, ProfileColorChoice, ProfileMemberChoice, ProfilePalette } from "../components/profile-controls.slint";
 import { FolderRoles, FolderRolesDialog } from "../folder-roles.slint";
+import { FolderVisibility, FoldersDialog } from "../folder-visibility.slint";
 import { SenderPicker } from "../components/sender-picker.slint";
 import { RuntimeColorPicker, ThemeEditor } from "../components/theme-editor.slint";
 import { InterfaceText, TypeScale } from "../typography.slint";
@@ -48,6 +54,7 @@ import { Numbers } from "../numbers.slint";
 import { BlockSender } from "../block-sender.slint";
 import { MailRules } from "../rules.slint";
 import { RuleEditor } from "../components/rule-editor.slint";
+import { Badge } from "../components/badge.slint";
 
 // Use the same focusable controls in both account-card layouts.
 component AccountActions inherits HorizontalLayout {
@@ -101,39 +108,6 @@ component SettingsPageTitle inherits Text {
     font-weight: 600;
     letter-spacing: -0.6px;
     vertical-alignment: center;
-}
-
-component SettingsSearch inherits Rectangle {
-    in-out property <string> query;
-    in property <color> muted-color;
-    in property <color> hover-background;
-    callback edited(string);
-
-    height: 32px;
-    LineEdit {
-        width: parent.width;
-        height: parent.height;
-        text <=> root.query;
-        placeholder-text: @tr("Search settings");
-        input-label: @tr("Search settings");
-        show-leading-icon: true;
-        leading-icon: @image-url("../icons/lucide/outline/search.svg");
-        leading-icon-color: root.muted-color;
-        trailing-content-width: root.query == "" ? 0px : 32px;
-        edited(value) => { root.edited(value); }
-    }
-    IconButton {
-        visible: root.query != "";
-        x: parent.width - 32px;
-        width: 32px;
-        height: 32px;
-        icon: @image-url("../icons/lucide/outline/x.svg");
-        icon-size: 14px;
-        icon-color: root.muted-color;
-        hover-background: root.hover-background;
-        tooltip-text: @tr("Clear settings search");
-        clicked => { root.query = ""; root.edited(""); }
-    }
 }
 
 component WorkspaceLayoutChoice inherits FocusVisibleScope {
@@ -335,27 +309,6 @@ component StorageUsageCard inherits Rectangle {
     }
 }
 
-component ServiceBadge inherits Rectangle {
-    in property <string> text;
-    in property <color> foreground;
-    in property <color> fill;
-
-    width: badge-label.preferred-width + 16px;
-    height: max(20px, badge-label.preferred-height);
-    border-radius: self.height / 2;
-    background: root.fill;
-
-    badge-label := Text {
-        x: 8px;
-        height: parent.height;
-        text: root.text;
-        color: root.foreground;
-        font-size: TypeScale.caption;
-        font-weight: 600;
-        vertical-alignment: center;
-    }
-}
-
 // Paid Flectar services. One that is still planned is previewed without
 // implying anything is connected; one that is `available` opens its settings.
 component ServicePreviewCard inherits Rectangle {
@@ -412,16 +365,16 @@ component ServicePreviewCard inherits Rectangle {
                 spacing: 6px;
                 alignment: end;
                 cross-axis-alignment: center;
-                ServiceBadge { text: @tr("Paid"); foreground: root.secondary-text; fill: root.card-border-color; }
-                if !root.available : ServiceBadge { text: @tr("Coming soon"); foreground: root.accent; fill: root.accent-soft; }
+                Badge { text: @tr("Paid"); }
+                if !root.available : Badge { text: @tr("Coming soon"); tone: "accent"; }
             }
         }
         if root.compact : HorizontalBox {
             padding: 0px;
             spacing: 6px;
             alignment: start;
-            ServiceBadge { text: @tr("Paid"); foreground: root.secondary-text; fill: root.card-border-color; }
-            if !root.available : ServiceBadge { text: @tr("Coming soon"); foreground: root.accent; fill: root.accent-soft; }
+            Badge { text: @tr("Paid"); }
+            if !root.available : Badge { text: @tr("Coming soon"); tone: "accent"; }
         }
 
         Text { height: max(root.compact ? 51px : 34px, self.preferred-height); text: root.description; color: root.body-text; font-size: TypeScale.secondary; wrap: word-wrap; }
@@ -447,7 +400,7 @@ component ServicePreviewCard inherits Rectangle {
             height: 32px;
             if !root.compact : Text { horizontal-stretch: 1; text: root.note; color: root.faint-text; font-size: TypeScale.caption; vertical-alignment: center; overflow: elide; }
             Button {
-                width: root.compact ? parent.width : 140px;
+                width: root.compact ? parent.width : max(140px, self.content-width);
                 text: root.available ? @tr("Set up") : @tr("Learn more");
                 icon: root.available ? @image-url("../icons/lucide/filled/cloud-sync.svg") : @image-url("../icons/lucide/outline/link.svg");
                 has-icon: true;
@@ -509,6 +462,11 @@ export component SettingsDialog inherits Rectangle {
     // The account whose card shows its settings, one at a time; -1 for none.
     // The card of an only account always shows them.
     in-out property <int> open-account: -1;
+    // The tab the open card shows: General, Signatures, Composing, OpenPGP
+    // or Automatic replies. Cards are built again when the accounts change,
+    // so it's kept here, and a card opens on General.
+    private property <int> account-tab: 0;
+    changed open-account => { root.account-tab = 0; }
     in-out property <string> theme_mode: "system";
     in-out property <bool> show_avatars: true;
     in-out property <bool> show_tabs: true;
@@ -518,6 +476,7 @@ export component SettingsDialog inherits Rectangle {
     in property <string> spelling_system: "";
     in-out property <bool> group_mail_by_date: true;
     in-out property <bool> conversation_view: true;
+    in-out property <bool> keep_messages_open: false;
     in-out property <bool> show_account_markers: false;
     in-out property <string> workspace_layout: "default";
     in-out property <string> language_mode: "system";
@@ -534,10 +493,13 @@ export component SettingsDialog inherits Rectangle {
     in-out property <int> undo_send_seconds: 10;
     // The font and size new messages start in.
     in-out property <string> compose_font: "default";
+    in-out property <bool> compose_in_window: false;
     in-out property <string> compose_text_size: "normal";
     // When an opened unread message counts as read: "immediately",
     // "afterTwoSeconds", "afterFiveSeconds" or "never".
     in-out property <string> mark_read: "immediately";
+    in-out property <string> message_view: "original";
+    in-out property <bool> plain_text_fixed_width: false;
     // Tighter mail list rows, and how many lines of each message's text
     // they show (0 to 3).
     in-out property <bool> compact_rows: false;
@@ -574,6 +536,9 @@ export component SettingsDialog inherits Rectangle {
     in-out property <string> carddav_password: "";
     in-out property <bool> carddav_manage_existing: false;
     in property <bool> carddav_connecting: false;
+    // The account whose Google Contacts last failed to connect, and why.
+    in property <int> contacts_connect_error_account: -1;
+    in property <string> contacts_connect_error: "";
     in-out property <string> incoming_security: "tls";
     in-out property <string> smtp_security: "tls";
     in-out property <string> trusted_certificate_pem;
@@ -643,6 +608,10 @@ export component SettingsDialog inherits Rectangle {
     private property <int> folder-roles-id: -1;
     private property <int> folder-roles-index: -1;
     private property <AccountRow> folder-roles-account: root.connected_accounts[root.folder-roles-index];
+    // The account whose Folders dialog is open (#253), or -1.
+    private property <int> folders-id: -1;
+    private property <int> folders-index: -1;
+    private property <AccountRow> folders-account: root.connected_accounts[root.folders-index];
     private property <string> profile-editor-error: "";
     callback save_theme(string);
     callback save_theme_preset(string);
@@ -652,6 +621,7 @@ export component SettingsDialog inherits Rectangle {
     callback save_spelling_enabled(bool);
     callback save_group_mail_by_date(bool);
     callback save_conversation_view(bool);
+    callback save_keep_messages_open(bool);
     callback choose_download_directory();
     callback clear_download_directory();
     // Save a profile's name and color, and make the checked accounts of
@@ -673,7 +643,10 @@ export component SettingsDialog inherits Rectangle {
     callback save_sync_interval(int);
     callback save_undo_send(int);
     callback save_compose_text_style(string, string);
+    callback save_compose_in_window(bool);
     callback save_mark_read(string);
+    callback save_message_view(string);
+    callback save_plain_text_fixed_width(bool);
     callback save_list_rows();
     callback save_contact_discovery_settings(bool, bool, bool, bool);
     callback clear_contact_suggestions() -> bool;
@@ -747,6 +720,7 @@ export component SettingsDialog inherits Rectangle {
     callback set_calendar_connection_enabled(int, bool);
     callback remove_calendar_connection(int);
     callback connect_carddav(int, string, string, string);
+    callback connect_google_contacts(int);
     callback set_account_carddav_enabled(int, bool);
     callback disconnect_carddav(int);
     callback export_account_backup();
@@ -770,6 +744,38 @@ export component SettingsDialog inherits Rectangle {
     private property <bool> sync-remove-confirmation: false;
     private property <string> sync-remove-id;
     private property <string> sync-remove-name;
+
+    // Whether one of the dialogs at the end of this page is open; keep it in
+    // step with them. They cover the whole page, and the window dims around
+    // it while one is open.
+    private property <bool> dialog-open: root.caldav_account_id > 0
+        || root.carddav_account_id > 0
+        || root.account_form_open
+        || root.profile-editor-open
+        || MailRules.editing
+        || (root.account-profile-picker-open
+            && root.account-profile-picker-account.id == root.account-profile-picker-id)
+        || AccountMailPreferences.default-sender-picker-open
+        || (root.folders-id >= 0 && root.folders-account.id == root.folders-id)
+        || (root.folder-roles-id >= 0 && root.folder-roles-account.id == root.folder-roles-id)
+        || root.delete_data_confirmation
+        || root.withdraw_privacy_confirmation
+        || root.delete_local_mail_confirmation
+        || root.delete_account_confirmation
+        || root.delete-profile-confirmation
+        || root.remove-calendar-confirmation
+        || SyncUi.recovery-words.length > 0
+        || SyncUi.dialog == "invite" || SyncUi.dialog == "join" || SyncUi.dialog == "redeem"
+        || root.sync-delete-confirmation
+        || root.sync-remove-confirmation
+        || root.oauth-setup-open;
+    out property <DialogArea> dialog-area: {
+        open: root.dialog-open,
+        x: root.absolute-position.x,
+        y: root.absolute-position.y,
+        width: root.width,
+        height: root.height,
+    };
 
     private property <[string]> density-options: [
         @tr("list density" => "Comfortable"),
@@ -800,6 +806,14 @@ export component SettingsDialog inherits Rectangle {
     private property <int> mark-read-index: root.mark_read == "never" ? 3
         : root.mark_read == "afterFiveSeconds" ? 2
         : root.mark_read == "afterTwoSeconds" ? 1 : 0;
+    private property <[string]> message-view-options: [
+        @tr("message view" => "Original"),
+        @tr("Reader mode"),
+        @tr("Plain text"),
+    ];
+    private property <[string]> message-view-values: ["original", "reader", "plainText"];
+    private property <int> message-view-index: root.message_view == "plainText" ? 2
+        : root.message_view == "reader" ? 1 : 0;
     private property <[string]> read-receipt-options: [
         @tr("Never send"),
         @tr("Ask each time"),
@@ -1322,6 +1336,17 @@ export component SettingsDialog inherits Rectangle {
         root.folder-roles-index = -1;
     }
 
+    function open-folders(account: AccountRow, index: int) {
+        root.folders-id = account.id;
+        root.folders-index = index;
+        FolderVisibility.load(account.id);
+    }
+
+    function close-folders() {
+        root.folders-id = -1;
+        root.folders-index = -1;
+    }
+
     function add-caldav(account: AccountRow) {
         root.caldav_account_id = account.id;
         root.caldav_connection_id = -1;
@@ -1401,13 +1426,17 @@ export component SettingsDialog inherits Rectangle {
                     height: parent.height;
                     surface-color: root.sidebar-bg;
                     divider-color: root.border-subtle;
+                    // As every sidebar: the search on top, then the pages.
                     VerticalBox {
-                        padding-top: LayoutMetrics.compact-inset;
+                        padding-top: LayoutMetrics.sidebar-action-top;
                         padding-right: LayoutMetrics.sidebar-inset;
                         padding-left: LayoutMetrics.sidebar-inset;
-                        spacing: 5px;
-                        Text { height: max(22px, self.preferred-height); text: @tr("SETTINGS"); color: root.muted-text; font-size: TypeScale.caption; font-weight: 700; vertical-alignment: center; }
-                        SettingsSearch { query <=> root.settings-search-query; muted-color: root.muted-text; hover-background: root.accent-soft; edited(value) => { root.update-settings-search(value); } }
+                        spacing: 8px;
+                        SidebarSearch { query <=> root.settings-search-query; placeholder: @tr("Search settings"); clear-tooltip: @tr("Clear settings search"); muted-color: root.muted-text; edited(value) => { root.update-settings-search(value); } }
+                        VerticalBox {
+                        padding: 0px;
+                        spacing: SidebarStyle.row-gap;
+                        SidebarGroupLabel { first: true; label: @tr("SETTINGS"); label-color: root.muted-text; }
 
                         if !root.search-has-results : Text { text: @tr("No settings found"); color: root.muted-text; font-size: TypeScale.secondary; wrap: word-wrap; }
                         if root.settings-section-visible("General") : SettingsNavItem { text: @tr("General"); icon: @image-url("../icons/lucide/filled/sliders.svg"); icon-color: root.settings-icon-color("General"); selected: root.settings_tab == "General"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "General"; } }
@@ -1424,6 +1453,7 @@ export component SettingsDialog inherits Rectangle {
                         if root.settings-section-visible("Agents") : SettingsNavItem { text: @tr("AI agents"); icon: @image-url("../icons/lucide/filled/bot.svg"); icon-color: root.settings-icon-color("Agents"); selected: root.settings_tab == "Agents"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Agents"; } }
                         if root.settings-section-visible("Services") : SettingsNavItem { text: @tr("Services"); icon: @image-url("../icons/lucide/filled/cloud.svg"); icon-color: root.settings-icon-color("Services"); selected: root.settings_tab == "Services"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Services"; } }
                         if root.settings-section-visible("About") : SettingsNavItem { text: @tr("About"); icon: @image-url("../icons/lucide/filled/info.svg"); icon-color: root.settings-icon-color("About"); selected: root.settings_tab == "About"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "About"; } }
+                        }
                         Rectangle { vertical-stretch: 1; }
                     }
                 }
@@ -1727,7 +1757,7 @@ export component SettingsDialog inherits Rectangle {
                                     HorizontalBox {
                                         spacing: 8px;
                                         Text { horizontal-stretch: 1; text: @tr("Unified Inbox"); color: root.body-text; font-size: TypeScale.body; wrap: word-wrap; }
-                                        Text { text: @tr("DEFAULT"); color: root.accent; font-size: TypeScale.caption; font-weight: 700; }
+                                        Badge { text: @tr("DEFAULT"); tone: "accent"; }
                                     }
                                     Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Combines incoming messages from every connected account."); color: root.faint-text; font-size: TypeScale.secondary; wrap: word-wrap; }
                                     Rectangle { height: 1px; background: root.border-subtle; }
@@ -1757,6 +1787,20 @@ export component SettingsDialog inherits Rectangle {
                                         }
                                     }
                                     Rectangle { height: 1px; background: root.border-subtle; }
+                                    SettingsSwitchRow {
+                                        compact: root.compact;
+                                        title: @tr("Keep messages open");
+                                        description: @tr("Messages you open in a conversation stay open when you open another. Turn this off to read one at a time.");
+                                        checked: root.keep_messages_open;
+                                        enabled: root.conversation_view;
+                                        title-color: root.body-text;
+                                        description-color: root.faint-text;
+                                        toggled(checked) => {
+                                            root.keep_messages_open = checked;
+                                            root.save_keep_messages_open(checked);
+                                        }
+                                    }
+                                    Rectangle { height: 1px; background: root.border-subtle; }
                                     SettingsSelectRow {
                                         compact: root.compact;
                                         title: @tr("Mark messages as read");
@@ -1768,6 +1812,33 @@ export component SettingsDialog inherits Rectangle {
                                         selected(index, value) => {
                                             root.mark_read = root.mark-read-values[index];
                                             root.save_mark_read(root.mark_read);
+                                        }
+                                    }
+                                    Rectangle { height: 1px; background: root.border-subtle; }
+                                    SettingsSelectRow {
+                                        compact: root.compact;
+                                        title: @tr("Show messages as");
+                                        description: @tr("How messages show when you open them. Each one can switch to plain text or back in its menu.");
+                                        choices: root.message-view-options;
+                                        selected-index: root.message-view-index;
+                                        title-color: root.body-text;
+                                        description-color: root.faint-text;
+                                        selected(index, value) => {
+                                            root.message_view = root.message-view-values[index];
+                                            root.save_message_view(root.message_view);
+                                        }
+                                    }
+                                    Rectangle { height: 1px; background: root.border-subtle; }
+                                    SettingsSwitchRow {
+                                        compact: root.compact;
+                                        title: @tr("Plain text in a fixed-width font");
+                                        description: @tr("Plain-text messages keep the columns their senders lined up. Each device keeps its own choice.");
+                                        checked: root.plain_text_fixed_width;
+                                        title-color: root.body-text;
+                                        description-color: root.faint-text;
+                                        toggled(checked) => {
+                                            root.plain_text_fixed_width = checked;
+                                            root.save_plain_text_fixed_width(checked);
                                         }
                                     }
                                     Rectangle { height: 1px; background: root.border-subtle; }
@@ -1819,6 +1890,20 @@ export component SettingsDialog inherits Rectangle {
                                         title-color: root.body-text;
                                         description-color: root.faint-text;
                                         selected(index, value) => { root.select-compose-size(index); }
+                                    }
+                                    // Phones have one window.
+                                    if WindowChrome.available : Rectangle { height: 1px; background: root.border-subtle; }
+                                    if WindowChrome.available : SettingsSwitchRow {
+                                        compact: root.compact;
+                                        title: @tr("Write in a new window");
+                                        description: @tr("New messages, replies, forwards and drafts open in a window of their own, so your mail stays in view.");
+                                        checked: root.compose_in_window;
+                                        title-color: root.body-text;
+                                        description-color: root.faint-text;
+                                        toggled(checked) => {
+                                            root.compose_in_window = checked;
+                                            root.save_compose_in_window(checked);
+                                        }
                                     }
                                 }
                             }
@@ -2223,8 +2308,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    contacts-settings-scroll := ScrollView {
-                        visible: root.settings_tab == "Contacts";
+                    if root.settings_tab == "Contacts" : contacts-settings-scroll := ScrollView {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -2421,8 +2505,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    translation-settings-scroll := ScrollView {
-                        visible: root.settings_tab == "Translation";
+                    if root.settings_tab == "Translation" : translation-settings-scroll := ScrollView {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -2937,7 +3020,10 @@ export component SettingsDialog inherits Rectangle {
                             }
                             for account[account-index] in root.connected_accounts : drop-target := DropArea {
                                 private property <bool> signing-in: account.id == root.sign-in-account;
-                                init => { self.sign-in-requested(); }
+                                init => {
+                                    self.sign-in-requested();
+                                    self.load-mail-settings();
+                                }
                                 changed signing-in => { self.sign-in-requested(); }
                                 function sign-in-requested() {
                                     if self.signing-in {
@@ -2952,7 +3038,9 @@ export component SettingsDialog inherits Rectangle {
                                 private property <bool> has-push: account.mail_protocol == "imap" || account.mail_protocol == "jmap";
                                 // IMAP and JMAP accounts download messages ahead of time
                                 // in the background, which this turns down or up (#253).
-                                private property <bool> has-download: account.mail_protocol == "imap" || account.mail_protocol == "jmap";
+                                private property <bool> has-download: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "gmail";
+                                // Which folders show (#253): Gmail's labels are its own.
+                                private property <bool> has-shown-folders: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "pop3";
                                 // Gmail's servers keep the standard wait.
                                 private property <bool> has-timeout: account.mail_protocol == "imap" || account.mail_protocol == "pop3" || account.mail_protocol == "jmap";
                                 private property <bool> unencrypted: account.incoming_security == "none" || (!account.receive_only && account.smtp_security == "none");
@@ -2962,6 +3050,17 @@ export component SettingsDialog inherits Rectangle {
                                 private property <bool> expanded: self.single || root.open-account == account.id;
                                 function toggle() {
                                     root.open-account = root.open-account == account.id ? -1 : account.id;
+                                }
+                                // The tabs after General show the account's mail settings,
+                                // which AccountMailPreferences holds for one account at a time.
+                                private property <bool> mail-settings-shown: self.expanded && root.account-tab > 0;
+                                private property <bool> mail-settings-loaded: AccountMailPreferences.account-id == account.id;
+                                private property <bool> mail-settings-wanted: self.mail-settings-shown && !self.mail-settings-loaded && !AccountMailPreferences.busy;
+                                changed mail-settings-wanted => { self.load-mail-settings(); }
+                                function load-mail-settings() {
+                                    if self.mail-settings-wanted {
+                                        AccountMailPreferences.load(account.id);
+                                    }
                                 }
 
                                 // The card's grid. The avatar and the settings' texts start
@@ -3004,8 +3103,12 @@ export component SettingsDialog inherits Rectangle {
                                     : self.has-server-copies
                                         ? server-copies-note.y + server-copies-note.height
                                         : self.timeout-end;
-                                private property <length> contacts-end: root.compact ? self.kind-end : contacts-row.y + contacts-row.height - self.plain-end;
-                                private property <length> expanded-height: calendars.y + calendars.height + (root.compact ? 18px : 16px);
+                                private property <length> shown-end: self.has-shown-folders ? shown-row.y + shown-row.height - self.plain-end : self.kind-end;
+                                private property <length> contacts-end: contacts-row.y + contacts-row.height - self.plain-end;
+                                // Where the tabs end, and the settings of the chosen one.
+                                private property <length> tabs-end: account-tabs.y + account-tabs.height;
+                                private property <length> expanded-height: (root.account-tab == 0 ? calendars.y + calendars.height : mail-settings.y + mail-settings.height)
+                                    + (root.compact ? 18px : 16px);
                                 height: self.expanded ? self.expanded-height : self.collapsed-height;
                                 animate height { duration: 230ms; easing: spring(0); enabled: MotionSettings.movement; }
                                 can-drop(event) => root.read_account_transfer(event.data) != "" ? DragAction.move : DragAction.none;
@@ -3164,332 +3267,476 @@ export component SettingsDialog inherits Rectangle {
                                             remove => { root.confirm-account-removal(account); }
                                             sync => { root.sync_account(account.id); }
                                         }
-                                        // Select rows pad their texts by `select-top` and 8px on
-                                        // a phone, 16px on a desktop; switch rows by 16px. Each
-                                        // row is placed so its texts start at `content-x` and its
-                                        // control ends 16px from the card's edge.
-                                        name-row := SettingsTextRow {
-                                            x: drop-target.content-x - (root.compact ? 8px : 16px);
-                                            y: drop-target.collapsed-height + (root.compact ? 56px : 22px) - drop-target.select-top;
-                                            width: parent.width - self.x - 8px;
-                                            compact: root.compact;
-                                            compact-description-height: 51px;
-                                            title: @tr("Account name");
-                                            description: @tr("Shown instead of the address in the sidebar and lists. People you email don't see it.");
-                                            value: account.custom_name;
-                                            placeholder: account.default_name;
-                                            title-color: root.body-text;
-                                            description-color: root.faint-text;
-                                            committed(name) => { root.save_account_name(account.id, name); }
-                                        }
-                                        history-row := SettingsSelectRow {
-                                            x: name-row.x;
-                                            y: drop-target.name-end + drop-target.gap - drop-target.select-top;
-                                            width: name-row.width;
-                                            compact: root.compact;
-                                            title: @tr("Mail history");
-                                            compact-description-height: 51px;
-                                            description: account.mail_history == "all"
-                                                ? @tr("Download the full mailbox. Large accounts can take considerable time and storage.")
-                                                : @tr("How far back to download. Mail already stored on this device is kept.");
-                                            choices: root.mail-history-options;
-                                            selected-index: root.mail-history-index(account.mail_history);
-                                            title-color: root.body-text;
-                                            description-color: root.faint-text;
-                                            selected(index, value) => { root.select-mail-history(account.id, index); }
-                                        }
-                                        download-row := SettingsSelectRow {
-                                            visible: drop-target.has-download;
-                                            x: history-row.x;
-                                            y: drop-target.history-end + drop-target.gap - drop-target.select-top;
-                                            width: history-row.width;
-                                            compact: root.compact;
-                                            title: @tr("Download");
-                                            compact-description-height: 51px;
-                                            description: account.download == "headers" ? @tr("Messages download when you open them.")
-                                                : account.download == "everything" ? @tr("Messages and their attachments up to 25 MB download ahead of time, to open them offline.")
-                                                : @tr("Messages download ahead of time, and attachments when you open them.");
-                                            choices: root.download-options;
-                                            selected-index: account.download == "headers" ? 0 : account.download == "everything" ? 2 : 1;
-                                            title-color: root.body-text;
-                                            description-color: root.faint-text;
-                                            selected(index, value) => {
-                                                root.save_account_download(account.id, index == 0 ? "headers" : index == 2 ? "everything" : "messages");
-                                            }
-                                        }
-                                        check-row := SettingsSelectRow {
-                                            x: history-row.x;
-                                            y: drop-target.download-end + drop-target.gap - drop-target.select-top;
-                                            width: history-row.width;
-                                            compact: root.compact;
-                                            title: @tr("Check for new mail");
-                                            description: account.check_interval == "manual" ? @tr("When the app starts, and when you check for new mail.")
-                                                : account.check_interval == "app" ? @tr("As often as set in General.")
-                                                : @tr("How often this account checks its server.");
-                                            choices: root.check-interval-options;
-                                            selected-index: root.check-interval-index(account.check_interval);
-                                            title-color: root.body-text;
-                                            description-color: root.faint-text;
-                                            selected(index, value) => { root.select-check-interval(account.id, index); }
-                                        }
-                                        push-row := SettingsSwitchRow {
-                                            visible: drop-target.has-push;
-                                            x: drop-target.content-x - 16px;
-                                            y: drop-target.check-end + drop-target.gap - 16px;
-                                            width: parent.width - self.x - 8px;
-                                            compact: root.compact;
-                                            title: @tr("Instant updates");
-                                            control-shift: drop-target.switch-shift;
-                                            description: account.check_interval == "manual"
-                                                ? @tr("Off while the account checks only when you ask.")
-                                                : @tr("The server tells Flectar Mail of new mail as soon as it arrives.");
-                                            checked: account.push && account.check_interval != "manual";
-                                            enabled: account.check_interval != "manual";
-                                            title-color: root.body-text;
-                                            description-color: root.faint-text;
-                                            toggled(checked) => { root.save_account_push(account.id, checked); }
-                                        }
-                                        timeout-row := SettingsSelectRow {
-                                            visible: drop-target.has-timeout;
-                                            x: history-row.x;
-                                            y: drop-target.checks-end + drop-target.gap - drop-target.select-top;
-                                            width: history-row.width;
-                                            compact: root.compact;
-                                            title: @tr("Server timeout");
-                                            description: @tr("How long to wait for a slow server before giving up.");
-                                            choices: root.server-timeout-options;
-                                            selected-index: root.server-timeout-index(account.server_timeout);
-                                            title-color: root.body-text;
-                                            description-color: root.faint-text;
-                                            selected(index, value) => { root.select-server-timeout(account.id, index); }
-                                        }
-                                        sent-copy-row := SettingsSelectRow {
-                                            visible: drop-target.has-sent-copy;
-                                            x: history-row.x;
-                                            y: drop-target.timeout-end + drop-target.gap - drop-target.select-top;
-                                            width: history-row.width;
-                                            compact: root.compact;
-                                            title: @tr("Sent copies");
-                                            compact-description-height: 51px;
-                                            description: @tr("Choose who saves sent mail. Use Flectar Mail if your server does not save a copy.");
-                                            choices: [@tr("Provider default"), @tr("Server saves a copy"), @tr("Flectar Mail saves a copy")];
-                                            selected-index: account.sent_copy_policy == "server" ? 1 : account.sent_copy_policy == "client" ? 2 : 0;
-                                            title-color: root.body-text;
-                                            description-color: root.faint-text;
-                                            selected(index, value) => {
-                                                root.save_account_sent_copy_policy(account.id, index == 1 ? "server" : index == 2 ? "client" : "auto");
-                                            }
-                                        }
-                                        subscribed-row := SettingsSwitchRow {
-                                            visible: drop-target.has-subscriptions;
-                                            x: push-row.x;
-                                            y: drop-target.sent-copy-end + drop-target.gap - 16px;
-                                            width: push-row.width;
-                                            compact: root.compact;
-                                            compact-description-height: 51px;
-                                            title: @tr("Subscribed folders only");
-                                            control-shift: drop-target.switch-shift;
-                                            description: @tr("Show and sync only the folders you subscribed to on the server, plus Inbox and the folders mail is filed into.");
-                                            checked: account.subscribed_folders_only;
-                                            title-color: root.body-text;
-                                            description-color: root.faint-text;
-                                            toggled(checked) => { root.save_account_subscribed_folders_only(account.id, checked); }
-                                        }
-                                        // Which folders Sent, Drafts and the rest are (#252).
-                                        folders-row := Rectangle {
-                                            visible: drop-target.has-subscriptions;
+                                        // Below the header, or the actions on a phone. They stack
+                                        // where their labels don't fit side by side.
+                                        account-tabs := Tabs {
                                             x: drop-target.content-x;
-                                            y: subscribed-row.y + subscribed-row.height - drop-target.switch-end + drop-target.gap - drop-target.plain-lead;
-                                            width: parent.width - self.x - 16px;
-                                            height: 12px + folders-label.height + folders-description.height;
-                                            folders-label := Text {
-                                                x: 0px; y: drop-target.plain-top;
-                                                width: parent.width - folders-button.width - 16px; height: max(20px, self.preferred-height);
-                                                text: @tr("Special folders");
-                                                color: root.body-text;
-                                                font-size: TypeScale.body;
-                                                font-weight: 600;
-                                                vertical-alignment: center;
-                                            }
-                                            folders-description := Text {
-                                                x: 0px; y: folders-label.y + folders-label.height + 1px;
-                                                width: folders-label.width; height: max(18px, self.preferred-height);
-                                                text: @tr("Sent, Drafts, Trash, Spam and Archive");
-                                                color: root.faint-text;
-                                                font-size: TypeScale.caption;
-                                                wrap: word-wrap;
-                                                vertical-alignment: center;
-                                            }
-                                            folders-button := Button {
-                                                x: parent.width - self.width;
-                                                y: drop-target.plain-control-y;
-                                                width: 136px;
-                                                height: 34px;
-                                                text: @tr("Choose…");
-                                                clicked => { root.open-folder-roles(account, account-index); }
-                                            }
-                                        }
-                                        server-copies-row := SettingsSelectRow {
-                                            visible: drop-target.has-server-copies;
-                                            x: history-row.x;
-                                            y: drop-target.timeout-end + drop-target.gap - drop-target.select-top;
-                                            width: history-row.width;
-                                            compact: root.compact;
-                                            title: @tr("Keep mail on the server");
-                                            compact-description-height: 51px;
-                                            description: account.keep_on_server == "untilDeleted" ? @tr("Mail you delete here is removed from the server too.")
-                                                : account.keep_on_server == "untilDownloaded" ? @tr("Mail is removed from the server once it's on this device.")
-                                                : account.keep_on_server == "always" ? @tr("Flectar Mail never removes mail from the server.")
-                                                : @tr("Mail is removed after this time, or once deleted here.");
-                                            choices: root.keep-on-server-options;
-                                            selected-index: root.keep-on-server-index(account.keep_on_server);
-                                            title-color: root.body-text;
-                                            description-color: root.faint-text;
-                                            selected(index, value) => { root.select-keep-on-server(account.id, index); }
-                                        }
-                                        // The server's own rule wins over the account's choice.
-                                        server-rule := Text {
-                                            visible: drop-target.has-server-copies && root.server-removes-sooner(account);
-                                            x: drop-target.content-x;
-                                            y: server-copies-row.y + server-copies-row.height - drop-target.select-end + (self.visible ? 8px : 0px);
-                                            width: parent.width - self.x - 16px;
-                                            height: self.visible ? self.preferred-height : 0px;
-                                            text: account.server_keeps_mail_days == 0
-                                                ? @tr("This server removes mail as soon as it's downloaded.")
-                                                : @tr("This server removes downloaded mail after one day." | "This server removes downloaded mail after {n} days." % account.server_keeps_mail_days);
-                                            color: AppTheme.destructive;
-                                            font-size: TypeScale.caption;
-                                            wrap: word-wrap;
-                                        }
-                                        server-copies-note := Text {
-                                            visible: drop-target.has-server-copies && (account.keep_on_server != "always" || root.server-removes-sooner(account));
-                                            x: server-rule.x;
-                                            y: server-rule.y + server-rule.height + (self.visible ? 4px : 0px);
-                                            width: server-rule.width;
-                                            height: self.visible ? self.preferred-height : 0px;
-                                            text: @tr("Mail removed from the server is kept only on this device. Database snapshots in Storage include it.");
-                                            color: root.faint-text;
-                                            font-size: TypeScale.caption;
-                                            wrap: word-wrap;
-                                        }
-                                        // Contacts from the account's CardDAV server.
-                                        contacts-row := Rectangle {
-                                            visible: !root.compact;
-                                            x: drop-target.content-x;
-                                            y: drop-target.kind-end + drop-target.gap - drop-target.plain-lead;
-                                            width: parent.width - self.x - 16px;
-                                            height: 12px + contacts-label.height + contacts-description.height;
-                                            contacts-label := Text {
-                                                x: 0px; y: drop-target.plain-top;
-                                                width: parent.width - contacts-controls.width - 16px; height: max(20px, self.preferred-height);
-                                                text: @tr("Contacts");
-                                                color: root.body-text;
-                                                font-size: TypeScale.body;
-                                                font-weight: 600;
-                                                vertical-alignment: center;
-                                            }
-                                            contacts-description := Text {
-                                                x: 0px; y: contacts-label.y + contacts-label.height + 1px;
-                                                width: contacts-label.width; height: max(18px, self.preferred-height);
-                                                text: !account.carddav_connected ? @tr("Sync contacts with a standards-compliant CardDAV server.")
-                                                    : account.carddav_status != "" ? account.carddav_status
-                                                    : account.carddav_url;
-                                                color: account.carddav_connected && account.carddav_status != "" ? AppTheme.destructive : root.faint-text;
-                                                font-size: TypeScale.caption;
-                                                overflow: elide;
-                                                vertical-alignment: center;
-                                            }
-                                            contacts-controls := HorizontalLayout {
-                                                x: parent.width - self.width;
-                                                y: drop-target.plain-control-y;
-                                                width: self.preferred-width;
-                                                height: 34px;
-                                                spacing: 12px;
-                                                cross-axis-alignment: center;
-                                                if account.carddav_connected : Switch {
-                                                    checked: account.carddav_enabled;
-                                                    control-label: @tr("Contacts");
-                                                    toggled => { root.set_account_carddav_enabled(account.id, self.checked); }
-                                                }
-                                                Button {
-                                                    width: max(136px, self.content-width);
-                                                    height: 34px;
-                                                    text: !account.carddav_connected ? @tr("Connect")
-                                                        : account.carddav_status == "" ? @tr("Manage") : @tr("Fix CardDAV");
-                                                    clicked => { root.open-carddav-settings(account); }
-                                                }
-                                            }
-                                        }
-                                        profile-row := Rectangle {
-                                            x: drop-target.content-x;
-                                            y: drop-target.contacts-end + drop-target.gap - (root.compact ? drop-target.plain-lead : 5px);
-                                            width: parent.width - self.x - 16px;
-                                            height: 12px + profile-label.height + profile-description.height;
-                                            background: transparent;
-                                            profile-label := Text {
-                                                x: 0px; y: drop-target.plain-top;
-                                                width: parent.width - 152px; height: max(20px, self.preferred-height);
-                                                text: @tr("Profile");
-                                                color: root.body-text;
-                                                font-size: TypeScale.body;
-                                                font-weight: 600;
-                                                vertical-alignment: center;
-                                            }
-                                            profile-description := Text {
-                                                x: 0px; y: profile-label.y + profile-label.height + 1px;
-                                                width: parent.width - 152px; height: max(18px, self.preferred-height);
-                                                text: account.has_profile
-                                                    ? @tr("Uses the {} color in the mail list", account.profile_name)
-                                                    : account.has_account_color
-                                                        ? @tr("Uses a custom account color")
-                                                        : @tr("Uses a generated account color");
-                                                color: root.faint-text;
-                                                font-size: TypeScale.caption;
-                                                overflow: elide;
-                                                vertical-alignment: center;
-                                            }
-                                            Button {
-                                                x: parent.width - self.width;
-                                                y: drop-target.plain-control-y;
-                                                width: 136px;
-                                                height: 34px;
-                                                text: account.has_profile ? account.profile_name : @tr("No profile");
-                                                clicked => { root.open-account-profile-picker(account, account-index); }
-                                            }
-                                            Rectangle {
-                                                x: parent.width - 126px;
-                                                y: drop-target.plain-control-y + 12px;
-                                                width: 10px; height: 10px;
-                                                border-radius: 5px;
-                                                background: account.profile_color;
-                                            }
-                                        }
-                                        calendars := AccountCalendars {
-                                            x: drop-target.content-x;
-                                            // Its title sits 1px into its line.
-                                            y: profile-row.y + profile-row.height - drop-target.plain-end + drop-target.gap - 1px;
-                                            width: parent.width - self.x - 16px;
+                                            y: drop-target.collapsed-height + (root.compact ? 56px : 16px);
+                                            width: min(self.preferred-width, parent.width - self.x - 16px);
                                             height: self.preferred-height;
-                                            account: account;
+                                            row-height: root.compact ? LayoutMetrics.touch-target : 36px;
+                                            labels: [@tr("General"), @tr("Signatures"), @tr("Composing"), @tr("OpenPGP"), @tr("Automatic replies")];
+                                            current: root.account-tab;
+                                            chosen(index) => { root.account-tab = index; }
+                                        }
+                                        // Placed as switch rows are; the section lines up the rest.
+                                        mail-settings := AccountMailSection {
+                                            x: drop-target.content-x - 16px;
+                                            y: drop-target.tabs-end + (root.compact ? 10px : 12px);
+                                            width: parent.width - self.x - 8px;
+                                            height: self.preferred-height;
+                                            section: !drop-target.mail-settings-shown ? ""
+                                                : root.account-tab == 1 ? "signatures"
+                                                : root.account-tab == 2 ? "composing"
+                                                : root.account-tab == 3 ? "openpgp" : "replies";
                                             compact: root.compact;
-                                            provider-actions-enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving;
+                                            loaded: drop-target.mail-settings-loaded;
                                             title-color: root.body-text;
                                             description-color: root.faint-text;
                                             line-color: root.border-subtle;
-                                            connect-provider => { root.connect_account_calendar(account.id); }
-                                            add-caldav => { root.add-caldav(account); }
-                                            edit(connection) => { root.edit-caldav(account, connection); }
-                                            remove(connection) => { root.confirm-calendar-removal(account, connection); }
-                                            set-enabled(connection-id, enabled) => { root.set_calendar_connection_enabled(connection-id, enabled); }
+                                        }
+                                        // The account's own settings, under General.
+                                        general-settings := Rectangle {
+                                            x: 0px;
+                                            y: 0px;
+                                            width: parent.width;
+                                            height: parent.height;
+                                            visible: root.account-tab == 0;
+                                            // Select rows pad their texts by `select-top` and 8px on
+                                            // a phone, 16px on a desktop; switch rows by 16px. Each
+                                            // row is placed so its texts start at `content-x` and its
+                                            // control ends 16px from the card's edge.
+                                            name-row := SettingsTextRow {
+                                                x: drop-target.content-x - (root.compact ? 8px : 16px);
+                                                y: drop-target.tabs-end + (root.compact ? 18px : 22px) - drop-target.select-top;
+                                                width: parent.width - self.x - 8px;
+                                                compact: root.compact;
+                                                compact-description-height: 51px;
+                                                title: @tr("Account name");
+                                                description: @tr("Shown instead of the address in the sidebar and lists. People you email don't see it.");
+                                                value: account.custom_name;
+                                                placeholder: account.default_name;
+                                                title-color: root.body-text;
+                                                description-color: root.faint-text;
+                                                committed(name) => { root.save_account_name(account.id, name); }
+                                            }
+                                            history-row := SettingsSelectRow {
+                                                x: name-row.x;
+                                                y: drop-target.name-end + drop-target.gap - drop-target.select-top;
+                                                width: name-row.width;
+                                                compact: root.compact;
+                                                title: @tr("Mail history");
+                                                compact-description-height: 51px;
+                                                description: account.mail_history == "all"
+                                                    ? @tr("Download the full mailbox. Large accounts can take considerable time and storage.")
+                                                    : @tr("How far back to download. Mail already stored on this device is kept.");
+                                                choices: root.mail-history-options;
+                                                selected-index: root.mail-history-index(account.mail_history);
+                                                title-color: root.body-text;
+                                                description-color: root.faint-text;
+                                                selected(index, value) => { root.select-mail-history(account.id, index); }
+                                            }
+                                            download-row := SettingsSelectRow {
+                                                visible: drop-target.has-download;
+                                                x: history-row.x;
+                                                y: drop-target.history-end + drop-target.gap - drop-target.select-top;
+                                                width: history-row.width;
+                                                compact: root.compact;
+                                                title: @tr("Download");
+                                                compact-description-height: 51px;
+                                                description: account.download == "headers" ? @tr("Messages download when you open them.")
+                                                    : account.download == "everything" ? @tr("Messages and their attachments up to 25 MB download ahead of time, to open them offline.")
+                                                    : @tr("Messages download ahead of time, and attachments when you open them.");
+                                                choices: root.download-options;
+                                                selected-index: account.download == "headers" ? 0 : account.download == "everything" ? 2 : 1;
+                                                title-color: root.body-text;
+                                                description-color: root.faint-text;
+                                                selected(index, value) => {
+                                                    root.save_account_download(account.id, index == 0 ? "headers" : index == 2 ? "everything" : "messages");
+                                                }
+                                            }
+                                            check-row := SettingsSelectRow {
+                                                x: history-row.x;
+                                                y: drop-target.download-end + drop-target.gap - drop-target.select-top;
+                                                width: history-row.width;
+                                                compact: root.compact;
+                                                title: @tr("Check for new mail");
+                                                description: account.check_interval == "manual" ? @tr("When the app starts, and when you check for new mail.")
+                                                    : account.check_interval == "app" ? @tr("As often as set in General.")
+                                                    : @tr("How often this account checks its server.");
+                                                choices: root.check-interval-options;
+                                                selected-index: root.check-interval-index(account.check_interval);
+                                                title-color: root.body-text;
+                                                description-color: root.faint-text;
+                                                selected(index, value) => { root.select-check-interval(account.id, index); }
+                                            }
+                                            push-row := SettingsSwitchRow {
+                                                visible: drop-target.has-push;
+                                                x: drop-target.content-x - 16px;
+                                                y: drop-target.check-end + drop-target.gap - 16px;
+                                                width: parent.width - self.x - 8px;
+                                                compact: root.compact;
+                                                title: @tr("Instant updates");
+                                                control-shift: drop-target.switch-shift;
+                                                description: account.check_interval == "manual"
+                                                    ? @tr("Off while the account checks only when you ask.")
+                                                    : @tr("The server tells Flectar Mail of new mail as soon as it arrives.");
+                                                checked: account.push && account.check_interval != "manual";
+                                                enabled: account.check_interval != "manual";
+                                                title-color: root.body-text;
+                                                description-color: root.faint-text;
+                                                toggled(checked) => { root.save_account_push(account.id, checked); }
+                                            }
+                                            timeout-row := SettingsSelectRow {
+                                                visible: drop-target.has-timeout;
+                                                x: history-row.x;
+                                                y: drop-target.checks-end + drop-target.gap - drop-target.select-top;
+                                                width: history-row.width;
+                                                compact: root.compact;
+                                                title: @tr("Server timeout");
+                                                description: @tr("How long to wait for a slow server before giving up.");
+                                                choices: root.server-timeout-options;
+                                                selected-index: root.server-timeout-index(account.server_timeout);
+                                                title-color: root.body-text;
+                                                description-color: root.faint-text;
+                                                selected(index, value) => { root.select-server-timeout(account.id, index); }
+                                            }
+                                            sent-copy-row := SettingsSelectRow {
+                                                visible: drop-target.has-sent-copy;
+                                                x: history-row.x;
+                                                y: drop-target.timeout-end + drop-target.gap - drop-target.select-top;
+                                                width: history-row.width;
+                                                compact: root.compact;
+                                                title: @tr("Sent copies");
+                                                compact-description-height: 51px;
+                                                description: @tr("Choose who saves sent mail. Use Flectar Mail if your server does not save a copy.");
+                                                choices: [@tr("Provider default"), @tr("Server saves a copy"), @tr("Flectar Mail saves a copy")];
+                                                selected-index: account.sent_copy_policy == "server" ? 1 : account.sent_copy_policy == "client" ? 2 : 0;
+                                                title-color: root.body-text;
+                                                description-color: root.faint-text;
+                                                selected(index, value) => {
+                                                    root.save_account_sent_copy_policy(account.id, index == 1 ? "server" : index == 2 ? "client" : "auto");
+                                                }
+                                            }
+                                            subscribed-row := SettingsSwitchRow {
+                                                visible: drop-target.has-subscriptions;
+                                                x: push-row.x;
+                                                y: drop-target.sent-copy-end + drop-target.gap - 16px;
+                                                width: push-row.width;
+                                                compact: root.compact;
+                                                compact-description-height: 51px;
+                                                title: @tr("Subscribed folders only");
+                                                control-shift: drop-target.switch-shift;
+                                                description: @tr("Show and sync only the folders you subscribed to on the server, plus Inbox and the folders mail is filed into.");
+                                                checked: account.subscribed_folders_only;
+                                                title-color: root.body-text;
+                                                description-color: root.faint-text;
+                                                toggled(checked) => { root.save_account_subscribed_folders_only(account.id, checked); }
+                                            }
+                                            // Which folders Sent, Drafts and the rest are (#252).
+                                            folders-row := Rectangle {
+                                                visible: drop-target.has-subscriptions;
+                                                x: drop-target.content-x;
+                                                y: subscribed-row.y + subscribed-row.height - drop-target.switch-end + drop-target.gap - drop-target.plain-lead;
+                                                width: parent.width - self.x - 16px;
+                                                height: 12px + folders-label.height + folders-description.height;
+                                                folders-label := Text {
+                                                    x: 0px; y: drop-target.plain-top;
+                                                    width: parent.width - folders-button.width - 16px; height: max(20px, self.preferred-height);
+                                                    text: @tr("Special folders");
+                                                    color: root.body-text;
+                                                    font-size: TypeScale.body;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+                                                folders-description := Text {
+                                                    x: 0px; y: folders-label.y + folders-label.height + 1px;
+                                                    width: folders-label.width; height: max(18px, self.preferred-height);
+                                                    text: @tr("Sent, Drafts, Trash, Spam and Archive");
+                                                    color: root.faint-text;
+                                                    font-size: TypeScale.caption;
+                                                    wrap: word-wrap;
+                                                    vertical-alignment: center;
+                                                }
+                                                folders-button := Button {
+                                                    x: parent.width - self.width;
+                                                    y: drop-target.plain-control-y;
+                                                    width: 136px;
+                                                    height: 34px;
+                                                    text: @tr("Choose…");
+                                                    clicked => { root.open-folder-roles(account, account-index); }
+                                                }
+                                            }
+                                            server-copies-row := SettingsSelectRow {
+                                                visible: drop-target.has-server-copies;
+                                                x: history-row.x;
+                                                y: drop-target.timeout-end + drop-target.gap - drop-target.select-top;
+                                                width: history-row.width;
+                                                compact: root.compact;
+                                                title: @tr("Keep mail on the server");
+                                                compact-description-height: 51px;
+                                                description: account.keep_on_server == "untilDeleted" ? @tr("Mail you delete here is removed from the server too.")
+                                                    : account.keep_on_server == "untilDownloaded" ? @tr("Mail is removed from the server once it's on this device.")
+                                                    : account.keep_on_server == "always" ? @tr("Flectar Mail never removes mail from the server.")
+                                                    : @tr("Mail is removed after this time, or once deleted here.");
+                                                choices: root.keep-on-server-options;
+                                                selected-index: root.keep-on-server-index(account.keep_on_server);
+                                                title-color: root.body-text;
+                                                description-color: root.faint-text;
+                                                selected(index, value) => { root.select-keep-on-server(account.id, index); }
+                                            }
+                                            // The server's own rule wins over the account's choice.
+                                            server-rule := Text {
+                                                visible: drop-target.has-server-copies && root.server-removes-sooner(account);
+                                                x: drop-target.content-x;
+                                                y: server-copies-row.y + server-copies-row.height - drop-target.select-end + (self.visible ? 8px : 0px);
+                                                width: parent.width - self.x - 16px;
+                                                height: self.visible ? self.preferred-height : 0px;
+                                                text: account.server_keeps_mail_days == 0
+                                                    ? @tr("This server removes mail as soon as it's downloaded.")
+                                                    : @tr("This server removes downloaded mail after one day." | "This server removes downloaded mail after {n} days." % account.server_keeps_mail_days);
+                                                color: AppTheme.destructive;
+                                                font-size: TypeScale.caption;
+                                                wrap: word-wrap;
+                                            }
+                                            server-copies-note := Text {
+                                                visible: drop-target.has-server-copies && (account.keep_on_server != "always" || root.server-removes-sooner(account));
+                                                x: server-rule.x;
+                                                y: server-rule.y + server-rule.height + (self.visible ? 4px : 0px);
+                                                width: server-rule.width;
+                                                height: self.visible ? self.preferred-height : 0px;
+                                                text: @tr("Mail removed from the server is kept only on this device. Database snapshots in Storage include it.");
+                                                color: root.faint-text;
+                                                font-size: TypeScale.caption;
+                                                wrap: word-wrap;
+                                            }
+                                            // Which folders show in the sidebar (#253).
+                                            shown-row := Rectangle {
+                                                visible: drop-target.has-shown-folders;
+                                                x: drop-target.content-x;
+                                                y: drop-target.kind-end + drop-target.gap - drop-target.plain-lead;
+                                                width: parent.width - self.x - 16px;
+                                                height: 12px + shown-label.height + shown-description.height;
+                                                shown-label := Text {
+                                                    x: 0px; y: drop-target.plain-top;
+                                                    width: parent.width - shown-button.width - 16px; height: max(20px, self.preferred-height);
+                                                    text: @tr("Folders");
+                                                    color: root.body-text;
+                                                    font-size: TypeScale.body;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+                                                shown-description := Text {
+                                                    x: 0px; y: shown-label.y + shown-label.height + 1px;
+                                                    width: shown-label.width; height: max(18px, self.preferred-height);
+                                                    text: account.mail_protocol == "imap" || account.mail_protocol == "jmap" ? @tr("Which folders show in the sidebar and sync") : @tr("Which folders show in the sidebar");
+                                                    color: root.faint-text;
+                                                    font-size: TypeScale.caption;
+                                                    wrap: word-wrap;
+                                                    vertical-alignment: center;
+                                                }
+                                                shown-button := Button {
+                                                    x: parent.width - self.width;
+                                                    y: drop-target.plain-control-y;
+                                                    width: 136px;
+                                                    height: 34px;
+                                                    text: @tr("Choose…");
+                                                    clicked => { root.open-folders(account, account-index); }
+                                                }
+                                            }
+                                            // Contacts from the account's CardDAV server, or a Gmail
+                                            // account's Google Contacts (#423).
+                                            contacts-row := Rectangle {
+                                                // Gmail accounts offer their Google Contacts first. An
+                                                // account syncs one contacts server, so a connected one
+                                                // decides.
+                                                property <bool> offers-google: !account.carddav_connected && account.provider == "gmail";
+                                                property <bool> google: account.carddav_connected && account.carddav_google;
+                                                property <bool> needs-sign-in: account.carddav_connected && account.carddav_status == "needs_reauth";
+                                                // The button that asks Google: to connect, or to sign in again.
+                                                property <bool> asks-google: self.offers-google || (self.google && self.needs-sign-in);
+                                                // Browser sign-ins run one at a time.
+                                                property <bool> sign-in-free: !root.oauth_in_progress && !root.oauth_settings_saving;
+                                                property <string> connect-error: root.contacts_connect_error_account == account.id ? root.contacts_connect_error : "";
+                                                // A server error has no explanation of its own; it is shown
+                                                // as is, as the calendars show theirs.
+                                                property <string> sync-error: account.carddav_connected && account.carddav_status != "needs_reauth" && account.carddav_status != "offline"
+                                                    ? account.carddav_status : "";
+                                                property <bool> shows-error: self.connect-error != "" || self.sync-error != "";
+                                                // Below the texts: an error, then, on phones, the buttons.
+                                                property <length> texts-end: contacts-description.y + contacts-description.height;
+                                                property <length> error-end: self.shows-error ? contacts-error.y + contacts-error.height : self.texts-end;
+                                                x: drop-target.content-x;
+                                                y: drop-target.shown-end + drop-target.gap - drop-target.plain-lead;
+                                                width: parent.width - self.x - 16px;
+                                                height: (root.compact ? contacts-actions.y + contacts-actions.height : self.error-end) + drop-target.plain-end;
+                                                contacts-label := Text {
+                                                    x: 0px; y: drop-target.plain-top;
+                                                    width: parent.width - contacts-controls.width - 16px; height: max(20px, self.preferred-height);
+                                                    text: @tr("Contacts");
+                                                    color: root.body-text;
+                                                    font-size: TypeScale.body;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+                                                contacts-description := Text {
+                                                    x: 0px; y: contacts-label.y + contacts-label.height + 1px;
+                                                    width: root.compact ? parent.width : contacts-label.width; height: max(18px, self.preferred-height);
+                                                    text: contacts-row.offers-google ? @tr("Sync contacts with your Google account.")
+                                                        : !account.carddav_connected ? @tr("Sync contacts with a standards-compliant CardDAV server.")
+                                                        : contacts-row.needs-sign-in
+                                                            ? (contacts-row.google ? @tr("Sign-in required") : @tr("The server did not accept the username or app password."))
+                                                        : account.carddav_status == "offline" ? @tr("Offline · retrying automatically")
+                                                        : contacts-row.google ? @tr("Google Contacts")
+                                                        : account.carddav_url;
+                                                    color: contacts-row.needs-sign-in ? AppTheme.destructive : root.faint-text;
+                                                    font-size: TypeScale.caption;
+                                                    overflow: elide;
+                                                    vertical-alignment: center;
+                                                }
+                                                // On the title's line: the switch, and the buttons beside
+                                                // it where they fit.
+                                                contacts-controls := HorizontalLayout {
+                                                    x: parent.width - self.width;
+                                                    y: drop-target.plain-control-y;
+                                                    width: self.preferred-width;
+                                                    height: 34px;
+                                                    spacing: 12px;
+                                                    cross-axis-alignment: center;
+                                                    if account.carddav_connected : Switch {
+                                                        checked: account.carddav_enabled;
+                                                        control-label: @tr("Contacts");
+                                                        toggled => { root.set_account_carddav_enabled(account.id, self.checked); }
+                                                    }
+                                                    if !root.compact && contacts-row.asks-google : Button {
+                                                        width: max(136px, self.content-width);
+                                                        height: 34px;
+                                                        text: contacts-row.offers-google ? @tr("Connect Google Contacts") : @tr("Reconnect");
+                                                        enabled: contacts-row.sign-in-free;
+                                                        clicked => { root.connect_google_contacts(account.id); }
+                                                    }
+                                                    if !root.compact && contacts-row.google && !contacts-row.needs-sign-in : Button {
+                                                        width: max(136px, self.content-width);
+                                                        height: 34px;
+                                                        text: @tr("Disconnect");
+                                                        clicked => { root.disconnect_carddav(account.id); }
+                                                    }
+                                                    if !root.compact && !contacts-row.google : Button {
+                                                        width: max(136px, self.content-width);
+                                                        height: 34px;
+                                                        text: contacts-row.offers-google ? @tr("Connect CardDAV")
+                                                            : !account.carddav_connected ? @tr("Connect")
+                                                            : account.carddav_status == "" ? @tr("Manage") : @tr("Fix CardDAV");
+                                                        clicked => { root.open-carddav-settings(account); }
+                                                    }
+                                                }
+                                                contacts-error := CopyableDiagnostic {
+                                                    visible: contacts-row.shows-error;
+                                                    x: 0px; y: contacts-row.texts-end + 6px;
+                                                    width: parent.width;
+                                                    text: contacts-row.connect-error != "" ? @tr("Could not connect Google Contacts: {}", contacts-row.connect-error)
+                                                        : @tr("Contacts sync error: {}", contacts-row.sync-error);
+                                                    text-color: AppTheme.destructive;
+                                                    font-size: TypeScale.caption;
+                                                }
+                                                // Phones stack the buttons below the texts, as the
+                                                // calendars do.
+                                                contacts-actions := VerticalLayout {
+                                                    visible: root.compact;
+                                                    x: 0px; y: contacts-row.error-end + 10px;
+                                                    width: parent.width;
+                                                    height: self.preferred-height;
+                                                    spacing: 8px;
+                                                    if contacts-row.asks-google : Button {
+                                                        height: 44px;
+                                                        text: contacts-row.offers-google ? @tr("Connect Google Contacts") : @tr("Reconnect");
+                                                        enabled: contacts-row.sign-in-free;
+                                                        clicked => { root.connect_google_contacts(account.id); }
+                                                    }
+                                                    if contacts-row.google && !contacts-row.needs-sign-in : Button {
+                                                        height: 44px;
+                                                        text: @tr("Disconnect");
+                                                        clicked => { root.disconnect_carddav(account.id); }
+                                                    }
+                                                    if !contacts-row.google : Button {
+                                                        height: 44px;
+                                                        text: contacts-row.offers-google ? @tr("Connect CardDAV")
+                                                            : !account.carddav_connected ? @tr("Connect")
+                                                            : account.carddav_status == "" ? @tr("Manage") : @tr("Fix CardDAV");
+                                                        clicked => { root.open-carddav-settings(account); }
+                                                    }
+                                                }
+                                            }
+                                            profile-row := Rectangle {
+                                                x: drop-target.content-x;
+                                                y: drop-target.contacts-end + drop-target.gap - (root.compact ? drop-target.plain-lead : 5px);
+                                                width: parent.width - self.x - 16px;
+                                                height: 12px + profile-label.height + profile-description.height;
+                                                background: transparent;
+                                                profile-label := Text {
+                                                    x: 0px; y: drop-target.plain-top;
+                                                    width: parent.width - 152px; height: max(20px, self.preferred-height);
+                                                    text: @tr("Profile");
+                                                    color: root.body-text;
+                                                    font-size: TypeScale.body;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+                                                profile-description := Text {
+                                                    x: 0px; y: profile-label.y + profile-label.height + 1px;
+                                                    width: parent.width - 152px; height: max(18px, self.preferred-height);
+                                                    text: account.has_profile
+                                                        ? @tr("Uses the {} color in the mail list", account.profile_name)
+                                                        : account.has_account_color
+                                                            ? @tr("Uses a custom account color")
+                                                            : @tr("Uses a generated account color");
+                                                    color: root.faint-text;
+                                                    font-size: TypeScale.caption;
+                                                    overflow: elide;
+                                                    vertical-alignment: center;
+                                                }
+                                                Button {
+                                                    x: parent.width - self.width;
+                                                    y: drop-target.plain-control-y;
+                                                    width: 136px;
+                                                    height: 34px;
+                                                    text: account.has_profile ? account.profile_name : @tr("No profile");
+                                                    clicked => { root.open-account-profile-picker(account, account-index); }
+                                                }
+                                                Rectangle {
+                                                    x: parent.width - 126px;
+                                                    y: drop-target.plain-control-y + 12px;
+                                                    width: 10px; height: 10px;
+                                                    border-radius: 5px;
+                                                    background: account.profile_color;
+                                                }
+                                            }
+                                            calendars := AccountCalendars {
+                                                x: drop-target.content-x;
+                                                // Its title sits 1px into its line.
+                                                y: profile-row.y + profile-row.height - drop-target.plain-end + drop-target.gap - 1px;
+                                                width: parent.width - self.x - 16px;
+                                                height: self.preferred-height;
+                                                account: account;
+                                                compact: root.compact;
+                                                provider-actions-enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving;
+                                                title-color: root.body-text;
+                                                description-color: root.faint-text;
+                                                line-color: root.border-subtle;
+                                                connect-provider => { root.connect_account_calendar(account.id); }
+                                                add-caldav => { root.add-caldav(account); }
+                                                edit(connection) => { root.edit-caldav(account, connection); }
+                                                remove(connection) => { root.confirm-calendar-removal(account, connection); }
+                                                set-enabled(connection-id, enabled) => { root.set_calendar_connection_enabled(connection-id, enabled); }
+                                            }
                                         }
                                     }
                                 }
                             }
-                            AccountMailPreferencesPanel { accounts: root.connected_accounts; compact: root.compact; }
                             Rectangle {
                                 height: root.custom_oauth_open ? oauth-fields.y + oauth-fields.height + 8px : oauth-card.content-y + 60px;
                                 oauth-card := SettingsCard { title: @tr("OAuth app credentials"); description: root.phone-app ? (root.custom_oauth_configured ? @tr("Your own app keys are set up on this device.") : @tr("Advanced: use your own Gmail or Microsoft app registration on this device.")) : root.custom_oauth_configured ? @tr("Custom desktop app credentials are configured.") : @tr("Advanced: use your own Gmail or Microsoft desktop app registration."); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
-                                Button { x: parent.width - self.width - 20px; y: oauth-card.content-y + 12px; width: 110px; height: 32px; enabled: !root.oauth_settings_saving; text: root.custom_oauth_open ? @tr("Hide") : @tr("Configure"); clicked => { root.configure-app-keys(); } }
+                                Button { x: parent.width - self.width - 20px; y: oauth-card.content-y + 12px; width: max(110px, self.content-width); height: 32px; enabled: !root.oauth_settings_saving; text: root.custom_oauth_open ? @tr("Hide") : @tr("Configure"); clicked => { root.configure-app-keys(); } }
                                 oauth-fields := VerticalBox {
                                     x: 20px; y: oauth-card.content-y + 58px; width: parent.width - 40px; height: self.preferred-height; spacing: 8px;
                                     if root.custom_oauth_open && !root.compact : HorizontalBox { spacing: 8px; LineEdit { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text <=> root.google_client_id; placeholder-text: @tr("Gmail desktop client ID"); } LineEdit { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text <=> root.google_client_secret; input-type: password; placeholder-text: @tr("Gmail client secret (optional)"); } Button { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text: @tr("Save Gmail"); clicked => { root.save_oauth_app("gmail", root.google_client_id, root.google_client_secret); } } }
@@ -3531,8 +3778,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    data-scroll := ScrollView {
-                        visible: root.settings_tab == "Data";
+                    if root.settings_tab == "Data" : data-scroll := ScrollView {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -3575,16 +3821,16 @@ export component SettingsDialog inherits Rectangle {
                                 vertical-stretch: 0;
                                 local-card := SettingsCard { title: @tr("Mail on this device"); description: @tr("Mail you imported. It is kept only here, so export it to keep a copy elsewhere."); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
                                 Image { x: 20px; y: local-note.y + (local-note.height - self.height) / 2; width: LayoutMetrics.icon-size; height: LayoutMetrics.icon-size; source: @image-url("../icons/lucide/outline/file-directory.svg"); colorize: root.accent; image-fit: contain; accessible-role: none; }
-                                local-note := Text { x: 48px; y: local-card.content-y + 14px; width: root.compact ? parent.width - 68px : parent.width - 352px; height: max(42px, self.preferred-height); text: @tr("One message" | "{} messages" % LocalMailUi.messages, Numbers.count(LocalMailUi.messages)) + " · " + LocalMailUi.size; color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
+                                local-note := Text { x: 48px; y: local-card.content-y + 14px; width: root.compact ? parent.width - 68px : parent.width - 88px - local-buttons.width; height: max(42px, self.preferred-height); text: @tr("One message" | "{} messages" % LocalMailUi.messages, Numbers.count(LocalMailUi.messages)) + " · " + LocalMailUi.size; color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
                                 local-status := Text { x: 48px; y: local-note.y + local-note.height; width: local-note.width; height: root.mail_export_status == "" ? 0px : max(18px, self.preferred-height); text: root.mail_export_status; color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; }
-                                HorizontalLayout {
+                                local-buttons := HorizontalLayout {
                                     x: root.compact ? 20px : parent.width - self.width - 20px;
                                     y: root.compact ? local-status.y + local-status.height + 25px : local-note.y + (local-note.height - self.height) / 2;
-                                    width: root.compact ? parent.width - 40px : 264px;
+                                    width: root.compact ? parent.width - 40px : max(264px, self.preferred-width);
                                     height: 32px;
                                     spacing: 8px;
-                                    Button { text: @tr("Export mail…"); icon: @image-url("../icons/lucide/outline/download.svg"); has-icon: true; enabled: !root.mail_export_running; clicked => { root.export_device_mail(LocalMailUi.account-id); } }
-                                    Button { text: @tr("Delete…"); icon: @image-url("../icons/lucide/outline/trash.svg"); has-icon: true; enabled: !root.account_setup_in_progress; clicked => { root.delete_local_mail_confirmation = true; } }
+                                    Button { min-width: max(64px, self.content-width); text: @tr("Export mail…"); icon: @image-url("../icons/lucide/outline/download.svg"); has-icon: true; enabled: !root.mail_export_running; clicked => { root.export_device_mail(LocalMailUi.account-id); } }
+                                    Button { min-width: max(64px, self.content-width); text: @tr("Delete…"); icon: @image-url("../icons/lucide/outline/trash.svg"); has-icon: true; enabled: !root.account_setup_in_progress; clicked => { root.delete_local_mail_confirmation = true; } }
                                 }
                             }
 
@@ -3604,16 +3850,16 @@ export component SettingsDialog inherits Rectangle {
                                 vertical-stretch: 0;
                                 transfer-card := SettingsCard { title: @tr("Transfer account setup"); description: @tr("Import accounts and mail from Thunderbird, K-9 Mail, mail files, or a backup, or export one connected account and your preferences." | "Import accounts and mail from Thunderbird, K-9 Mail, mail files, or a backup, or export {n} connected accounts and your preferences." % root.connected_accounts.length); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
                                 Image { x: 20px; y: transfer-note.y + (transfer-note.height - self.height) / 2; width: LayoutMetrics.icon-size; height: LayoutMetrics.icon-size; source: @image-url("../icons/lucide/outline/check-circle.svg"); colorize: root.accent; image-fit: contain; accessible-role: none; }
-                                transfer-note := Text { x: 48px; y: transfer-card.content-y + 14px; width: root.compact ? parent.width - 68px : parent.width - 352px; height: max(42px, self.preferred-height); text: @tr("Passwords and OAuth tokens stay in the system keyring. A restored device asks you to sign in securely."); color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
+                                transfer-note := Text { x: 48px; y: transfer-card.content-y + 14px; width: root.compact ? parent.width - 68px : parent.width - 88px - transfer-buttons.width; height: max(42px, self.preferred-height); text: @tr("Passwords and OAuth tokens stay in the system keyring. A restored device asks you to sign in securely."); color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
                                 // Unpadded, so the buttons line up with the other cards'.
-                                HorizontalLayout {
+                                transfer-buttons := HorizontalLayout {
                                     x: root.compact ? 20px : parent.width - self.width - 20px;
                                     y: root.compact ? transfer-note.y + transfer-note.height + 25px : transfer-note.y + (transfer-note.height - self.height) / 2;
-                                    width: root.compact ? parent.width - 40px : 264px;
+                                    width: root.compact ? parent.width - 40px : max(264px, self.preferred-width);
                                     height: 32px;
                                     spacing: 8px;
-                                    Button { text: @tr("Import"); icon: @image-url("../icons/lucide/outline/download.svg"); has-icon: true; clicked => { root.import_accounts(); } }
-                                    Button { text: @tr("Export"); icon: @image-url("../icons/lucide/outline/download.svg"); has-icon: true; primary: true; enabled: root.connected_accounts.length > 0; clicked => { root.export_account_backup(); } }
+                                    Button { min-width: max(64px, self.content-width); text: @tr("Import"); icon: @image-url("../icons/lucide/outline/download.svg"); has-icon: true; clicked => { root.import_accounts(); } }
+                                    Button { min-width: max(64px, self.content-width); text: @tr("Export"); icon: @image-url("../icons/lucide/outline/download.svg"); has-icon: true; primary: true; enabled: root.connected_accounts.length > 0; clicked => { root.export_account_backup(); } }
                                 }
                             }
 
@@ -3630,8 +3876,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    notifications-scroll := ScrollView {
-                        visible: root.settings_tab == "Notifications";
+                    if root.settings_tab == "Notifications" : notifications-scroll := ScrollView {
                         width: parent.width; height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
                         content-width: self.visible-width;
@@ -3806,6 +4051,7 @@ export component SettingsDialog inherits Rectangle {
                             ShortcutSection { vertical-stretch: 0; title: @tr("Navigation"); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading;
                                 ShortcutRow { title: @tr("Move between messages"); keys: [Shortcuts.previous-message, Shortcuts.next-message]; title-color: root.body-text; separator-color: root.faint-text; }
                                 ShortcutRow { title: @tr("Open message"); keys: [Shortcuts.open-message]; title-color: root.body-text; separator-color: root.faint-text; }
+                                if ReaderWindows.available : ShortcutRow { title: @tr("Open message in a new window"); keys: [Shortcuts.open-message-in-window]; title-color: root.body-text; separator-color: root.faint-text; }
                                 ShortcutRow { title: @tr("Select message"); keys: [Shortcuts.select-message]; title-color: root.body-text; separator-color: root.faint-text; }
                                 ShortcutRow { title: @tr("Switch between list and message"); keys: [Shortcuts.switch-pane]; title-color: root.body-text; separator-color: root.faint-text; }
                             }
@@ -3861,8 +4107,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    agents-scroll := ScrollView {
-                        visible: root.settings_tab == "Agents";
+                    if root.settings_tab == "Agents" : agents-scroll := ScrollView {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -3890,8 +4135,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    services-scroll := ScrollView {
-                        visible: root.settings_tab == "Services";
+                    if root.settings_tab == "Services" : services-scroll := ScrollView {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -3913,7 +4157,10 @@ export component SettingsDialog inherits Rectangle {
                                 account-card := SettingsCard { title: @tr("Flectar account"); description: @tr("Not signed in"); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
                                 Image { x: 20px; y: account-note.y + (account-note.height - self.height) / 2; width: LayoutMetrics.icon-size; height: LayoutMetrics.icon-size; source: @image-url("../icons/lucide/outline/lock.svg"); colorize: root.accent; image-fit: contain; accessible-role: none; }
                                 account-note := Text { x: 48px; y: account-card.content-y + 14px; width: root.compact ? parent.width - 68px : sign-in-button.x - 70px; height: max(root.compact ? 68px : 42px, self.preferred-height); text: @tr("A Flectar account is only needed for business email. Flectar Mail Sync works without one. Learn more at flectar.com/mail."); color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
+                                // Phones say sign-in is coming in a line of text that can wrap,
+                                // since the disabled button can't fit the label in some languages.
                                 sign-in-button := Button {
+                                    visible: !root.compact || root.flectar-services-available;
                                     x: root.compact ? 20px : parent.width - self.width - 20px;
                                     y: root.compact ? account-note.y + account-note.height + 18px : account-note.y + (account-note.height - self.height) / 2;
                                     width: root.compact ? parent.width - 40px : max(210px, self.content-width);
@@ -3923,6 +4170,18 @@ export component SettingsDialog inherits Rectangle {
                                     primary: root.flectar-services-available;
                                     enabled: root.flectar-services-available;
                                     clicked => { root.start_flectar_sign_in(); }
+                                }
+                                if root.compact && !root.flectar-services-available : Text {
+                                    x: 20px;
+                                    y: account-note.y + account-note.height + 18px;
+                                    width: parent.width - 40px;
+                                    height: 32px;
+                                    text: @tr("Sign-in coming soon");
+                                    color: root.faint-text;
+                                    font-size: TypeScale.secondary;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
                                 }
                             }
 
@@ -3979,8 +4238,7 @@ export component SettingsDialog inherits Rectangle {
                         }
                     }
 
-                    about-scroll := ScrollView {
-                        visible: root.settings_tab == "About";
+                    if root.settings_tab == "About" : about-scroll := ScrollView {
                         width: parent.width;
                         height: parent.height;
                         mouse-drag-pan-enabled: root.compact;
@@ -4315,24 +4573,24 @@ export component SettingsDialog inherits Rectangle {
                     padding-right: 12px;
                     padding-bottom: 18px;
                     padding-left: 12px;
-                    spacing: 7px;
-                    Text { height: 34px; text: @tr("SETTINGS"); color: root.muted-text; font-size: TypeScale.caption; font-weight: 700; vertical-alignment: center; }
-                    SettingsSearch { query <=> root.settings-search-query; muted-color: root.muted-text; hover-background: root.accent-soft; edited(value) => { root.update-settings-search(value); } }
+                    spacing: SidebarStyle.row-gap;
+                    SidebarSearch { query <=> root.settings-search-query; placeholder: @tr("Search settings"); clear-tooltip: @tr("Clear settings search"); muted-color: root.muted-text; edited(value) => { root.update-settings-search(value); } }
+                    SidebarGroupLabel { label: @tr("SETTINGS"); label-color: root.muted-text; }
                     if !root.search-has-results : Text { text: @tr("No settings found"); color: root.muted-text; font-size: TypeScale.secondary; wrap: word-wrap; }
-                    if root.settings-section-visible("General") : SettingsNavItem { text: @tr("General"); icon: @image-url("../icons/lucide/filled/sliders.svg"); icon-color: root.settings-icon-color("General"); selected: root.settings_tab == "General"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "General"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Accounts") : SettingsNavItem { text: @tr("Accounts"); icon: @image-url("../icons/lucide/filled/account.svg"); icon-color: root.settings-icon-color("Accounts"); selected: root.settings_tab == "Accounts"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Accounts"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Sync") : SettingsNavItem { text: @tr("Sync"); icon: @image-url("../icons/lucide/filled/cloud-sync.svg"); icon-color: root.settings-icon-color("Sync"); selected: root.settings_tab == "Sync"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Sync"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Contacts") : SettingsNavItem { text: @tr("Contacts"); icon: @image-url("../icons/lucide/filled/contacts.svg"); icon-color: root.settings-icon-color("Contacts"); selected: root.settings_tab == "Contacts"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Contacts"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Rules") : SettingsNavItem { text: @tr("Rules"); icon: @image-url("../icons/lucide/filled/filter.svg"); icon-color: root.settings-icon-color("Rules"); selected: root.settings_tab == "Rules"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Rules"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Translation") : SettingsNavItem { text: @tr("Translation"); icon: @image-url("../icons/lucide/filled/languages.svg"); icon-color: root.settings-icon-color("Translation"); selected: root.settings_tab == "Translation"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Translation"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("AI") : SettingsNavItem { text: @tr("AI"); icon: @image-url("../icons/lucide/filled/sparkles.svg"); icon-color: root.settings-icon-color("AI"); selected: root.settings_tab == "AI"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "AI"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Notifications") : SettingsNavItem { text: @tr("Notifications"); icon: @image-url("../icons/lucide/filled/bell.svg"); icon-color: root.settings-icon-color("Notifications"); selected: root.settings_tab == "Notifications"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Notifications"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Shortcuts") : SettingsNavItem { text: @tr("Shortcuts"); icon: @image-url("../icons/lucide/filled/keyboard.svg"); icon-color: root.settings-icon-color("Shortcuts"); selected: root.settings_tab == "Shortcuts"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Shortcuts"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Data") : SettingsNavItem { text: @tr("Storage"); icon: @image-url("../icons/lucide/filled/database.svg"); icon-color: root.settings-icon-color("Data"); selected: root.settings_tab == "Data"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Data"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Network") : SettingsNavItem { text: @tr("Network"); icon: @image-url("../icons/lucide/filled/globe.svg"); icon-color: root.settings-icon-color("Network"); selected: root.settings_tab == "Network"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Network"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Agents") : SettingsNavItem { text: @tr("AI agents"); icon: @image-url("../icons/lucide/filled/bot.svg"); icon-color: root.settings-icon-color("Agents"); selected: root.settings_tab == "Agents"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Agents"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("Services") : SettingsNavItem { text: @tr("Services"); icon: @image-url("../icons/lucide/filled/cloud.svg"); icon-color: root.settings-icon-color("Services"); selected: root.settings_tab == "Services"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Services"; root.compact-nav-open = false; } }
-                    if root.settings-section-visible("About") : SettingsNavItem { text: @tr("About"); icon: @image-url("../icons/lucide/filled/info.svg"); icon-color: root.settings-icon-color("About"); selected: root.settings_tab == "About"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "About"; root.compact-nav-open = false; } }
+                    if root.settings-section-visible("General") : SettingsNavItem { touch: true; text: @tr("General"); icon: @image-url("../icons/lucide/filled/sliders.svg"); icon-color: root.settings-icon-color("General"); selected: root.settings_tab == "General"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "General"; root.compact-nav-open = false; } }
+                    if root.settings-section-visible("Accounts") : SettingsNavItem { touch: true; text: @tr("Accounts"); icon: @image-url("../icons/lucide/filled/account.svg"); icon-color: root.settings-icon-color("Accounts"); selected: root.settings_tab == "Accounts"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Accounts"; root.compact-nav-open = false; } }
+                    if root.settings-section-visible("Sync") : SettingsNavItem { touch: true; text: @tr("Sync"); icon: @image-url("../icons/lucide/filled/cloud-sync.svg"); icon-color: root.settings-icon-color("Sync"); selected: root.settings_tab == "Sync"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Sync"; root.compact-nav-open = false; } }
+                    if root.settings-section-visible("Contacts") : SettingsNavItem { touch: true; text: @tr("Contacts"); icon: @image-url("../icons/lucide/filled/contacts.svg"); icon-color: root.settings-icon-color("Contacts"); selected: root.settings_tab == "Contacts"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Contacts"; root.compact-nav-open = false; } }
+                    if root.settings-section-visible("Rules") : SettingsNavItem { touch: true; text: @tr("Rules"); icon: @image-url("../icons/lucide/filled/filter.svg"); icon-color: root.settings-icon-color("Rules"); selected: root.settings_tab == "Rules"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Rules"; root.compact-nav-open = false; } }
+                    if root.settings-section-visible("Translation") : SettingsNavItem { touch: true; text: @tr("Translation"); icon: @image-url("../icons/lucide/filled/languages.svg"); icon-color: root.settings-icon-color("Translation"); selected: root.settings_tab == "Translation"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Translation"; root.compact-nav-open = false; } }
+                    if root.settings-section-visible("AI") : SettingsNavItem { touch: true; text: @tr("AI"); icon: @image-url("../icons/lucide/filled/sparkles.svg"); icon-color: root.settings-icon-color("AI"); selected: root.settings_tab == "AI"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "AI"; root.compact-nav-open = false; } }
+                    if root.settings-section-visible("Notifications") : SettingsNavItem { touch: true; text: @tr("Notifications"); icon: @image-url("../icons/lucide/filled/bell.svg"); icon-color: root.settings-icon-color("Notifications"); selected: root.settings_tab == "Notifications"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Notifications"; root.compact-nav-open = false; } }
+                    if root.settings-section-visible("Shortcuts") : SettingsNavItem { touch: true; text: @tr("Shortcuts"); icon: @image-url("../icons/lucide/filled/keyboard.svg"); icon-color: root.settings-icon-color("Shortcuts"); selected: root.settings_tab == "Shortcuts"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Shortcuts"; root.compact-nav-open = false; } }
+                    if root.settings-section-visible("Data") : SettingsNavItem { touch: true; text: @tr("Storage"); icon: @image-url("../icons/lucide/filled/database.svg"); icon-color: root.settings-icon-color("Data"); selected: root.settings_tab == "Data"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Data"; root.compact-nav-open = false; } }
+                    if root.settings-section-visible("Network") : SettingsNavItem { touch: true; text: @tr("Network"); icon: @image-url("../icons/lucide/filled/globe.svg"); icon-color: root.settings-icon-color("Network"); selected: root.settings_tab == "Network"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Network"; root.compact-nav-open = false; } }
+                    if root.settings-section-visible("Agents") : SettingsNavItem { touch: true; text: @tr("AI agents"); icon: @image-url("../icons/lucide/filled/bot.svg"); icon-color: root.settings-icon-color("Agents"); selected: root.settings_tab == "Agents"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Agents"; root.compact-nav-open = false; } }
+                    if root.settings-section-visible("Services") : SettingsNavItem { touch: true; text: @tr("Services"); icon: @image-url("../icons/lucide/filled/cloud.svg"); icon-color: root.settings-icon-color("Services"); selected: root.settings_tab == "Services"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "Services"; root.compact-nav-open = false; } }
+                    if root.settings-section-visible("About") : SettingsNavItem { touch: true; text: @tr("About"); icon: @image-url("../icons/lucide/filled/info.svg"); icon-color: root.settings-icon-color("About"); selected: root.settings_tab == "About"; accent: root.accent; accent-soft: root.accent-soft; body-text: root.body-text; muted-text: root.muted-text; clicked => { root.settings_tab = "About"; root.compact-nav-open = false; } }
                     Rectangle { vertical-stretch: 1; }
                 }
             }
@@ -4342,7 +4600,7 @@ export component SettingsDialog inherits Rectangle {
             visible: root.caldav_account_id > 0;
             width: parent.width;
             height: parent.height;
-            background: #00000088;
+            background: AppTheme.scrim;
             z: 900;
             accessible-role: groupbox;
             accessible-label: root.caldav_connection_id > 0 ? @tr("CalDAV settings") : @tr("Add CalDAV calendar");
@@ -4490,7 +4748,7 @@ export component SettingsDialog inherits Rectangle {
         if root.carddav_account_id > 0 : Rectangle {
             width: parent.width;
             height: parent.height;
-            background: #00000088;
+            background: AppTheme.scrim;
             z: 900;
             accessible-role: groupbox;
             accessible-label: root.carddav_manage_existing ? @tr("CardDAV settings") : @tr("Connect CardDAV");
@@ -4640,7 +4898,7 @@ export component SettingsDialog inherits Rectangle {
             visible: root.account_form_open;
             width: parent.width;
             height: parent.height;
-            background: #00000088;
+            background: AppTheme.scrim;
             z: 900;
             accessible-role: groupbox;
             accessible-label: root.account_editing ? @tr("Edit mail account") : @tr("Connect a mail account");
@@ -4832,7 +5090,7 @@ export component SettingsDialog inherits Rectangle {
             visible: root.profile-editor-open;
             width: parent.width;
             height: parent.height;
-            background: #00000088;
+            background: AppTheme.scrim;
             z: 950;
             accessible-role: groupbox;
             accessible-label: root.profile-editor-id == "" ? @tr("Create profile") : @tr("Edit profile");
@@ -4978,7 +5236,7 @@ export component SettingsDialog inherits Rectangle {
         if MailRules.editing : Rectangle {
             width: parent.width;
             height: parent.height;
-            background: #00000088;
+            background: AppTheme.scrim;
             z: 950;
             accessible-role: groupbox;
             accessible-label: MailRules.editing-id == 0 ? @tr("New rule") : @tr("Edit rule");
@@ -4999,7 +5257,7 @@ export component SettingsDialog inherits Rectangle {
             && root.account-profile-picker-account.id == root.account-profile-picker-id : Rectangle {
             width: parent.width;
             height: parent.height;
-            background: #00000088;
+            background: AppTheme.scrim;
             z: 950;
             accessible-role: groupbox;
             accessible-label: @tr("Choose a profile for {}", root.account-profile-picker-account.name);
@@ -5046,11 +5304,32 @@ export component SettingsDialog inherits Rectangle {
             close => { AccountMailPreferences.default-sender-picker-open = false; }
         }
 
+        if root.folders-id >= 0
+            && root.folders-account.id == root.folders-id : Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: AppTheme.scrim;
+            z: 950;
+            accessible-role: groupbox;
+            accessible-label: @tr("Folders of {}", root.folders-account.email);
+
+            TouchArea { clicked => { root.close-folders(); } }
+            FoldersDialog {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: min(480px, parent.width - 24px);
+                height: min(self.content-height, parent.height - 24px);
+                compact: root.compact;
+                account: root.folders-account;
+                close => { root.close-folders(); }
+            }
+        }
+
         if root.folder-roles-id >= 0
             && root.folder-roles-account.id == root.folder-roles-id : Rectangle {
             width: parent.width;
             height: parent.height;
-            background: #00000088;
+            background: AppTheme.scrim;
             z: 950;
             accessible-role: groupbox;
             accessible-label: @tr("Special folders of {}", root.folder-roles-account.email);

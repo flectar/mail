@@ -4,7 +4,7 @@
 //! main window free to read mail or start another message.
 
 use super::*;
-use crate::rich_compose::{EditMark, EditState};
+use crate::rich_compose::{EditMark, EditState, PastedLayout};
 use flectar_mail_core::models::{
     Address, AttachmentMeta, AutomaticCopies, CancelledSend, Importance, SaveDraftArgs,
     SenderIdentity, Settings, Signature,
@@ -112,6 +112,9 @@ pub(super) struct ComposeSession {
     signatures: RefCell<Vec<Signature>>,
     /// The signature this composer writes, in place of a message.
     signature_target: RefCell<Option<SignatureTarget>>,
+    /// The pictures of the layout block whose HTML is being edited by hand, which the HTML
+    /// refers to as `cid:pictureN` (#549).
+    layout_pictures: RefCell<Vec<String>>,
     /// Bumped for each sending-account change; older results are dropped.
     preferences_generation: Cell<u64>,
     /// The copies mail from each of the sending account's identities starts
@@ -318,11 +321,7 @@ pub(super) fn install(
         if let Some(composers) = weak.upgrade()
             && let Some(app) = composers.app.upgrade()
         {
-            if action == "forward_attachment" {
-                composers.forward_shown_as_attachment(&app);
-            } else {
-                composers.open_from_message(&app, action.as_str());
-            }
+            composers.compose_from(&app, ReaderKey::Main, action.as_str(), None);
         }
     });
     // The AI summary's reply, or a suggested one, goes into a reply to the
@@ -331,12 +330,8 @@ pub(super) fn install(
     app.global::<AiSummary>().on_reply_with(move |text| {
         if let Some(composers) = weak.upgrade()
             && let Some(app) = composers.app.upgrade()
-            && let Some(session) = composers.open_from_message(&app, "reply")
         {
-            session.edit(|document| {
-                document.update_selection(0, 0);
-                document.insert_text(&format!("{}\n", text.trim()))
-            });
+            composers.compose_from(&app, ReaderKey::Main, "reply", Some(text.as_str()));
         }
     });
     let weak = Rc::downgrade(&composers);
@@ -370,22 +365,34 @@ pub(super) fn install(
             composers.send_finished(update);
         }
     });
-    #[cfg(desktop)]
-    {
-        let weak = Rc::downgrade(&composers);
-        app.on_appearance_changed(move || {
-            if let Some(composers) = weak.upgrade()
-                && let Some(app) = composers.app.upgrade()
-            {
-                for session in composers.sessions.borrow().iter() {
-                    if let Host::Window(window) = &*session.host.borrow() {
-                        copy_appearance(&app, window);
-                    }
-                }
-            }
-        });
-    }
     composers
+}
+
+/// The main window's look changed: composer windows follow it.
+#[cfg(desktop)]
+pub(super) fn appearance_changed(app: &AppWindow) {
+    with_composers(|composers| {
+        for session in composers.sessions.borrow().iter() {
+            if let Host::Window(window) = &*session.host.borrow() {
+                copy_appearance(app, window);
+            }
+        }
+    });
+}
+
+/// Reply to, forward or edit the message `reader` shows, as its menus and
+/// its AI summary's reply ask. From a conversation's window, the message
+/// opens in a window of its own (#254).
+#[cfg(desktop)]
+pub(super) fn compose_from_reader(
+    app: &AppWindow,
+    reader: &ReaderRef,
+    action: &str,
+    reply: Option<String>,
+) {
+    with_composers(|composers| {
+        composers.compose_from(app, reader.key(), action, reply.as_deref());
+    });
 }
 
 /// The composers, once installed.
@@ -523,7 +530,8 @@ pub(super) fn save_open_messages() {
 }
 
 /// The message colors changed, with the theme or the reader's choice: an
-/// original already drawn below a composer takes them on too.
+/// original already drawn below a composer takes them on too, as do layout
+/// blocks in the text.
 pub(super) fn message_colors_changed(app: &AppWindow) {
     let colors = crate::message_appearance::EmailAppearance::from_app(app);
     with_composers(|composers| {
@@ -534,11 +542,32 @@ pub(super) fn message_colors_changed(app: &AppWindow) {
                 .borrow_mut()
                 .as_mut()
                 .is_some_and(|renderer| renderer.set_appearance(colors));
-            if changed && let Some(host) = session.host() {
+            let Some(host) = session.host() else {
+                continue;
+            };
+            if changed {
                 session.render_quote(&host);
+            }
+            let document = session.document.borrow();
+            if document.layouts().next().is_some() {
+                apply_compose_editor_surface(
+                    &host.view(),
+                    &document,
+                    document.selection(),
+                    &mut session.editor.borrow_mut(),
+                );
             }
         }
     });
+}
+
+/// The colors messages show in, as the main window has them: layout blocks in the text are
+/// drawn in them, as the original below a reply is.
+pub(super) fn message_colors() -> crate::message_appearance::EmailAppearance {
+    with_composers(|composers| composers.app.upgrade())
+        .flatten()
+        .map(|app| crate::message_appearance::EmailAppearance::from_app(&app))
+        .unwrap_or_default()
 }
 
 /// The main window stops or resumes painting. Its own composer lets go of
@@ -566,7 +595,7 @@ pub(super) fn main_window_suspended(suspended: bool) {
 
 #[cfg(desktop)]
 fn new_window(app: &AppWindow) -> Option<Host> {
-    let window = match crate::window_chrome::composer_window(ComposerWindow::new) {
+    let window = match crate::window_chrome::secondary_window(ComposerWindow::new) {
         Ok(window) => window,
         Err(error) => {
             app.set_render_status(UiMessage::detail("Could not open composer: {}", error));
@@ -574,6 +603,8 @@ fn new_window(app: &AppWindow) -> Option<Host> {
         }
     };
     copy_appearance(app, &window);
+    // At the size the last message's window had (#254).
+    crate::window_places::restore(crate::window_places::Kind::Composer, &window);
     window.set_attachment_picker_supported(app.get_document_apis_supported());
     let weak = window.as_weak();
     window.window().on_close_requested(move || {
@@ -665,6 +696,7 @@ fn copy_composer(from: &ComposerUi<'_>, to: &ComposerUi<'_>) {
     to.set_active_image_alt(from.get_active_image_alt());
     to.set_active_image_width(from.get_active_image_width());
     to.set_active_image_shown_width(from.get_active_image_shown_width());
+    to.set_active_layout(from.get_active_layout());
     to.set_quote(from.get_quote());
     to.set_quote_left_out(from.get_quote_left_out());
     to.set_quote_text(from.get_quote_text());
@@ -687,23 +719,9 @@ fn copy_preferences(from: &AccountMailPreferences<'_>, to: &AccountMailPreferenc
 
 #[cfg(desktop)]
 fn copy_appearance(app: &AppWindow, window: &ComposerWindow) {
-    let from = app.global::<AppTheme>();
-    let to = window.global::<AppTheme>();
-    to.set_preset(from.get_preset());
-    to.set_custom_light_primary(from.get_custom_light_primary());
-    to.set_custom_light_page_bg(from.get_custom_light_page_bg());
-    to.set_custom_light_surface(from.get_custom_light_surface());
-    to.set_custom_light_text(from.get_custom_light_text());
-    to.set_custom_light_border(from.get_custom_light_border());
-    to.set_custom_dark_primary(from.get_custom_dark_primary());
-    to.set_custom_dark_page_bg(from.get_custom_dark_page_bg());
-    to.set_custom_dark_surface(from.get_custom_dark_surface());
-    to.set_custom_dark_text(from.get_custom_dark_text());
-    to.set_custom_dark_border(from.get_custom_dark_border());
-    window
-        .global::<AppIcon>()
-        .set_variant(app.global::<AppIcon>().get_variant());
+    crate::theme::copy_look(app, window);
     window.set_theme(app.get_theme_mode());
+    window.set_interface_text_size(app.get_interface_text_size());
 }
 
 impl Composers {
@@ -760,6 +778,39 @@ impl Composers {
         self.start_session(app, Host::Main(app.as_weak()))
     }
 
+    /// Whether messages are written in windows of their own, as Settings can
+    /// choose on the desktop (#254).
+    fn writes_in_windows(&self, app: &AppWindow) -> bool {
+        self.pop_out && app.get_compose_in_window()
+    }
+
+    /// A new composer for what `reader` asks: a window of its own for a
+    /// conversation's window, else where Settings says messages are written.
+    fn start_for(
+        self: &Rc<Self>,
+        app: &AppWindow,
+        reader: ReaderKey,
+    ) -> Option<Rc<ComposeSession>> {
+        match reader {
+            ReaderKey::Main => self.start(app),
+            #[cfg(desktop)]
+            ReaderKey::Window(_) => {
+                let host = new_window(app)?;
+                self.start_session(app, host)
+            }
+        }
+    }
+
+    /// A new composer where messages are written: a window of its own when
+    /// Settings says so, else the main window's.
+    fn start(self: &Rc<Self>, app: &AppWindow) -> Option<Rc<ComposeSession>> {
+        if self.writes_in_windows(app) {
+            let host = new_window(app)?;
+            return self.start_session(app, host);
+        }
+        self.open(app)
+    }
+
     /// A new, empty composer in `host`.
     fn start_session(self: &Rc<Self>, app: &AppWindow, host: Host) -> Option<Rc<ComposeSession>> {
         let session = Rc::new_cyclic(|this| ComposeSession {
@@ -789,6 +840,7 @@ impl Composers {
             signature: RefCell::default(),
             signatures: RefCell::default(),
             signature_target: RefCell::default(),
+            layout_pictures: RefCell::default(),
             preferences_generation: Cell::new(0),
             copies: RefCell::default(),
             added_copies: RefCell::default(),
@@ -865,7 +917,11 @@ impl Composers {
         app: &AppWindow,
         to: &str,
     ) -> Option<Rc<ComposeSession>> {
-        if let Some(open) = self.in_app() {
+        // Each new message gets a window of its own when messages are
+        // written in windows.
+        if !self.writes_in_windows(app)
+            && let Some(open) = self.in_app()
+        {
             return Some(open);
         }
         // Only local mail is here: nothing could send it.
@@ -873,10 +929,26 @@ impl Composers {
             app.set_render_status(UiMessage::plain("Add an account to send mail."));
             return None;
         }
-        let session = self.open(app)?;
+        let session = self.start(app)?;
         if let Some(host) = session.host() {
             host.ui().set_to(to.into());
         }
+        session.show("new", None);
+        #[cfg(desktop)]
+        session.show_window();
+        Some(session)
+    }
+
+    /// A new message in a window of its own, for a link clicked in a
+    /// conversation's window.
+    #[cfg(desktop)]
+    pub(super) fn open_new_window(self: &Rc<Self>, app: &AppWindow) -> Option<Rc<ComposeSession>> {
+        if self.state.borrow().connected_accounts.is_empty() {
+            app.set_render_status(UiMessage::plain("Add an account to send mail."));
+            return None;
+        }
+        let host = new_window(app)?;
+        let session = self.start_session(app, host)?;
         session.show("new", None);
         Some(session)
     }
@@ -926,15 +998,38 @@ impl Composers {
         }
     }
 
+    /// Reply, forward or edit the message `reader` shows, with `reply`
+    /// written in a reply.
+    fn compose_from(
+        self: &Rc<Self>,
+        app: &AppWindow,
+        reader: ReaderKey,
+        action: &str,
+        reply: Option<&str>,
+    ) {
+        if action == "forward_attachment" {
+            self.forward_shown_as_attachment(app, reader);
+            return;
+        }
+        let session = self.open_from_message(app, reader, action);
+        if let (Some(session), Some(text)) = (session, reply) {
+            session.edit(|document| {
+                document.update_selection(0, 0);
+                document.insert_text(&format!("{}\n", text.trim()))
+            });
+        }
+    }
+
     /// Reply, reply all, forward, edit as new, or edit the selected draft.
-    /// Opens the composer to answer, forward or edit the shown message, and
-    /// returns its session.
+    /// Opens the composer to answer, forward or edit the message `reader`
+    /// shows, and returns its session.
     fn open_from_message(
         self: &Rc<Self>,
         app: &AppWindow,
+        reader: ReaderKey,
         action: &str,
     ) -> Option<Rc<ComposeSession>> {
-        let (row, conversation_message_id) = self.shown_message();
+        let (row, conversation_message_id) = self.shown_message(reader);
         let core = self.core();
         let Some(core) = core else {
             app.set_render_status(UiMessage::plain(
@@ -948,7 +1043,7 @@ impl Composers {
         };
 
         if action == "edit_draft" {
-            self.open_draft(app, &core, &row);
+            self.open_draft(app, &core, &row, reader);
             return None;
         }
 
@@ -980,18 +1075,25 @@ impl Composers {
                     .filter(|name| !name.trim().is_empty())
                     .unwrap_or_else(|| account.email.clone())
             });
-        let prepared = match prepare_message_compose(
-            &source,
-            action,
-            app.get_selected_plain_text().as_str(),
-            |message| translated(app, &message).into(),
-        ) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                app.set_render_status(UiMessage::detail("Could not open composer: {}", error));
-                return None;
-            }
-        };
+        // What the reader shows of the message, which a reply quotes. Plain
+        // text shows its quotes as bars without their quote marks, so a reply
+        // quotes the text as it was written instead, marks and all (#544).
+        let shown_text = reader
+            .host(&self.app)
+            .and_then(|host| host.upgrade())
+            .filter(|host| !(host.email().get_plain_text() && !source.text_body.trim().is_empty()))
+            .map(|host| host.ui().get_selected_plain_text())
+            .unwrap_or_default();
+        let prepared =
+            match prepare_message_compose(&source, action, shown_text.as_str(), |message| {
+                translated(app, &message).into()
+            }) {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    app.set_render_status(UiMessage::detail("Could not open composer: {}", error));
+                    return None;
+                }
+            };
         let Ok(account_id) = i32::try_from(prepared.account_id) else {
             app.set_render_status(UiMessage::plain(
                 "Could not open composer: invalid account identifier",
@@ -999,7 +1101,7 @@ impl Composers {
             return None;
         };
 
-        let session = self.open(app)?;
+        let session = self.start_for(app, reader)?;
         let host = session.host()?;
         let ui = host.ui();
         ui.set_account_id(account_id);
@@ -1052,6 +1154,8 @@ impl Composers {
         }
         *session.intent.borrow_mut() = prepared.intent;
         session.show(action, Some(prepared.sender_email));
+        #[cfg(desktop)]
+        session.show_window();
         // A forward, and a message edited as new, carry the original's files.
         if matches!(action, "forward" | "edit_as_new") {
             session.attach_original_files(&core, source.attachments);
@@ -1059,13 +1163,19 @@ impl Composers {
         Some(session)
     }
 
-    fn open_draft(self: &Rc<Self>, app: &AppWindow, core: &CoreMailSource, row: &MailMessage) {
+    fn open_draft(
+        self: &Rc<Self>,
+        app: &AppWindow,
+        core: &CoreMailSource,
+        row: &MailMessage,
+        reader: ReaderKey,
+    ) {
         if row.folder != "Drafts" && row.send_at.is_none() && row.label != "DRAFT" {
             app.set_render_status(UiMessage::plain("Only drafts can be reopened for editing."));
             return;
         }
         if row.send_at.is_none() {
-            self.load_draft(app, core, row);
+            self.load_draft(app, core, row, reader);
             return;
         }
         // Editing a scheduled draft cancels its send first, as in Gmail. The
@@ -1118,17 +1228,32 @@ impl Composers {
                     return;
                 }
             }
-            // A message the user started meanwhile stays in the composer.
-            if composers.in_app().is_none_or(|open| open.is_blank()) {
-                composers.load_draft(&app, &core, &row);
+            // A message the user started meanwhile stays in the composer. A
+            // conversation's window opens the draft in a window of its own.
+            if reader != ReaderKey::Main || composers.in_app().is_none_or(|open| open.is_blank()) {
+                composers.load_draft(&app, &core, &row, reader);
             }
         });
     }
 
-    /// Open the draft in the main window's composer.
-    fn load_draft(self: &Rc<Self>, app: &AppWindow, core: &CoreMailSource, row: &MailMessage) {
+    /// Open the draft in a composer, as `reader` asked.
+    fn load_draft(
+        self: &Rc<Self>,
+        app: &AppWindow,
+        core: &CoreMailSource,
+        row: &MailMessage,
+        reader: ReaderKey,
+    ) {
         match self.runtime.block_on(core.load_draft(row)) {
-            Ok(draft) => self.show_draft(app, draft),
+            Ok(draft) => match reader {
+                ReaderKey::Main => self.show_draft(app, draft),
+                #[cfg(desktop)]
+                ReaderKey::Window(_) => {
+                    if let Some(window) = new_window(app) {
+                        self.show_written_in(app, draft, "draft", Some(window));
+                    }
+                }
+            },
             Err(error) => {
                 app.set_render_status(UiMessage::detail("Could not open draft: {}", error));
             }
@@ -1250,7 +1375,7 @@ impl Composers {
 
         let session = match window {
             Some(window) => self.start_session(app, window),
-            None => self.open(app),
+            None => self.start(app),
         }?;
         let host = session.host()?;
         let ui = host.ui();
@@ -1308,7 +1433,7 @@ impl Composers {
                 // Images the HTML no longer holds leave no mark in the text.
                 let text = draft
                     .body_text
-                    .replace(crate::rich_compose::IMAGE_PLACEHOLDER, "");
+                    .replace(crate::rich_compose::OBJECT_PLACEHOLDER, "");
                 let cursor = i32::try_from(text.len()).unwrap_or(i32::MAX);
                 document.load(&text, cursor, cursor);
             }
@@ -1323,6 +1448,8 @@ impl Composers {
             draft_id: draft.draft_id,
         };
         session.show(mode, Some(draft_sender_email));
+        #[cfg(desktop)]
+        session.show_window();
         Some(session)
     }
 
@@ -1673,22 +1800,10 @@ impl ComposeSession {
         self.host_id.set(self.host_id.get().wrapping_add(1));
         *self.host.borrow_mut() = window_host;
         self.connect();
-        #[cfg(desktop)]
-        if let HostRef::Window(handle) = &window {
-            self.watch_window(handle);
-        }
         self.clear_fields(&main);
         main.ui().set_open(false);
-
         #[cfg(desktop)]
-        if let HostRef::Window(handle) = &window
-            && let Err(error) = handle.show()
-        {
-            window.ui().set_notice(
-                UiMessage::detail("Could not open composer: {}", error),
-                true,
-            );
-        }
+        self.show_window();
         // A window that never appears would keep the message out of reach.
         #[cfg(desktop)]
         if app.window().has_winit_window() {
@@ -1759,7 +1874,30 @@ impl ComposeSession {
         );
         // A main window closed meanwhile may now end the app, which saves
         // the message to Drafts.
-        window_controller::composer_closed();
+        window_controller::window_closed();
+    }
+
+    /// Show the window this message is in and look after it, as each window
+    /// a message opens in needs.
+    #[cfg(desktop)]
+    fn show_window(self: &Rc<Self>) {
+        let Some(host) = self.host() else {
+            return;
+        };
+        let HostRef::Window(handle) = &host else {
+            return;
+        };
+        if handle.window().is_visible() {
+            return;
+        }
+        self.watch_window(handle);
+        match handle.show() {
+            Ok(()) => crate::window_places::shown(crate::window_places::Kind::Composer, handle),
+            Err(error) => host.ui().set_notice(
+                UiMessage::detail("Could not open composer: {}", error),
+                true,
+            ),
+        }
     }
 
     /// A message's own window returns the memory input leaves behind once
@@ -1811,6 +1949,11 @@ impl ComposeSession {
                     }
                 }
                 _ => {}
+            }
+            if matches!(event, WindowEvent::Resized(_))
+                && let Some(window) = help.upgrade()
+            {
+                crate::window_places::changed(crate::window_places::Kind::Composer, &window);
             }
             if matches!(
                 event,
@@ -1910,7 +2053,7 @@ impl ComposeSession {
                 .borrow_mut()
                 .retain(|open| !Rc::ptr_eq(open, &session));
             drop(session);
-            window_controller::composer_closed();
+            window_controller::window_closed();
         });
     }
 
@@ -2154,8 +2297,18 @@ impl ComposeSession {
             if let Some(session) = weak.upgrade()
                 && !session.plain_text.get()
             {
-                session.edit(|document| document.format(&kind, &body, anchor, cursor));
+                match kind.strip_prefix("layout-html:") {
+                    Some(html) => session.save_layout_html(&body, anchor, cursor, html),
+                    None => session.edit(|document| document.format(&kind, &body, anchor, cursor)),
+                }
             }
+        });
+        let weak = self.reference();
+        ui.on_layout_html(move || {
+            weak.upgrade()
+                .map(|session| session.layout_html_to_edit())
+                .unwrap_or_default()
+                .into()
         });
         let weak = self.reference();
         ui.on_plain_text_chosen(move |plain| {
@@ -2415,7 +2568,7 @@ impl ComposeSession {
             return;
         };
         let expanded = ui.get_quote_expanded();
-        let quoted = quote.editable_text();
+        let quoted = self.quote_for_editor(&quote);
         self.set_quote(&ui, None);
         let mut mark = None;
         self.edit(|document| {
@@ -2432,6 +2585,40 @@ impl ComposeSession {
             expanded,
             mark,
         });
+    }
+
+    /// The original as the editor holds it: in plain text with the quote
+    /// marks plain text writes, and otherwise a reply's in a quote block.
+    fn quote_for_editor(&self, quote: &ComposeQuote) -> String {
+        if self.plain_text.get() {
+            quote.plain.clone()
+        } else {
+            quote.editable_text()
+        }
+    }
+
+    /// Start a reply below the original it quotes, for an account that answers there: the
+    /// original goes into the editor as text to answer between its lines, and the caret
+    /// below it, above the signature (#544).
+    fn start_below_quote(&self) {
+        let Some(host) = self.host() else {
+            return;
+        };
+        let ui = host.ui();
+        let Some(quote) = self.quote.borrow().clone().filter(|quote| !quote.forward) else {
+            return;
+        };
+        let quoted = self.quote_for_editor(&quote);
+        self.set_quote(&ui, None);
+        {
+            let mut document = self.document.borrow_mut();
+            let inserted = format!("{quoted}\n\n");
+            let caret = inserted.len();
+            document.replace_unformatted(0..0, &inserted, caret);
+            // How the reply starts, as the signature is, not an edit to undo.
+            document.forget_history();
+        }
+        self.apply_document(&host);
     }
 
     /// Leave the original out of this message, until the user puts it back.
@@ -2521,8 +2708,158 @@ impl ComposeSession {
     }
 
     /// Pastes `html` over the selection, unless it holds no text, or images that would take the
-    /// message's images and attachments past what a message carries. Returns whether it went in.
+    /// message's images and attachments past what a message carries. A signature keeps a layout
+    /// its text's lines can't hold, such as a table with a logo beside the text (#549), and a
+    /// message takes the text in its own formatting. Returns whether it went in.
     fn paste_html(&self, host: &HostRef, html: &str) -> bool {
+        let layout = if self.signature_target.borrow().is_some() {
+            PastedLayout::Keep
+        } else {
+            PastedLayout::Merge
+        };
+        // A signature keeps the pictures it links from the web, which go in once they're
+        // downloaded.
+        #[cfg(feature = "remote-content")]
+        if layout == PastedLayout::Keep && self.download_pictures_then(html, Self::paste_kept) {
+            return true;
+        }
+        self.paste_html_now(host, html, layout)
+    }
+
+    /// Pastes `html` over the selection of a signature, keeping a layout of its own.
+    #[cfg(feature = "remote-content")]
+    fn paste_kept(&self, host: &HostRef, html: &str) {
+        self.paste_html_now(host, html, PastedLayout::Keep);
+    }
+
+    /// Downloads the pictures `html` links from the web for a signature, then puts it in with
+    /// `apply` over the selection, wherever that has moved by then (#549). False, doing
+    /// nothing, when it links none.
+    #[cfg(feature = "remote-content")]
+    fn download_pictures_then(&self, html: &str, apply: fn(&Self, &HostRef, &str)) -> bool {
+        if crate::compose_paste::linked_pictures(html).is_empty() {
+            return false;
+        }
+        let (Some(composers), Some(host)) = (self.composers(), self.host()) else {
+            return false;
+        };
+        let (revision, range) = {
+            let document = self.document.borrow();
+            let selection = document.selection();
+            let start = usize::try_from(selection.start.min(selection.end)).unwrap_or_default();
+            let end = usize::try_from(selection.start.max(selection.end)).unwrap_or_default();
+            (document.revision(), start..end)
+        };
+        host.ui().set_notice(
+            UiMessage::plain("Downloading the signature's pictures…"),
+            false,
+        );
+        let download =
+            crate::signature_pictures::embed(html.to_owned(), crate::remote::load_picture);
+        let task = composers.runtime.spawn(download);
+        let weak = self.this.clone();
+        let abort = task.abort_handle();
+        let spawned = slint::spawn_local(async move {
+            let Ok(embedded) = task.await else {
+                return;
+            };
+            let Some(session) = weak.upgrade() else {
+                return;
+            };
+            let Some(host) = session.host() else {
+                return;
+            };
+            let followed = session.document.borrow().follow(revision, range);
+            let (crate::rich_compose::Followed::Kept(range)
+            | crate::rich_compose::Followed::Bordered(range)) = followed
+            else {
+                host.ui().set_notice(
+                    UiMessage::plain(
+                        "The signature changed while its pictures were downloading, so nothing was added.",
+                    ),
+                    true,
+                );
+                return;
+            };
+            session.document.borrow_mut().update_selection(
+                i32::try_from(range.start).unwrap_or(i32::MAX),
+                i32::try_from(range.end).unwrap_or(i32::MAX),
+            );
+            apply(&session, &host, &embedded.html);
+            if embedded.missing > 0 {
+                host.ui().set_notice(
+                    UiMessage::detail(
+                        "Couldn't download {} pictures for the signature.",
+                        embedded.missing,
+                    ),
+                    true,
+                );
+            } else {
+                host.ui().set_notice(UiMessage::EMPTY, false);
+            }
+        });
+        if spawned.is_err() {
+            abort.abort();
+            return false;
+        }
+        true
+    }
+
+    /// The HTML of the selected layout block, to edit by hand: its pictures, which the session
+    /// keeps until it's saved, as `cid:pictureN` references (#549).
+    fn layout_html_to_edit(&self) -> String {
+        let document = self.document.borrow();
+        let Some(block) = document.selected_layout() else {
+            return String::new();
+        };
+        let (html, pictures) = block.html_to_edit();
+        *self.layout_pictures.borrow_mut() = pictures;
+        html
+    }
+
+    /// Puts what was written by hand for the selected layout block in its place, with its
+    /// pictures back in it and those it links from the web downloaded first (#549).
+    fn save_layout_html(&self, body: &str, anchor: i32, cursor: i32, html: &str) {
+        let Some(host) = self.host() else {
+            return;
+        };
+        {
+            let mut document = self.document.borrow_mut();
+            if document.text() != body {
+                document.synchronize(body, anchor, cursor);
+            } else {
+                document.update_selection(anchor, cursor);
+            }
+        }
+        let pictures = std::mem::take(&mut *self.layout_pictures.borrow_mut());
+        let html = crate::rich_compose::with_pictures_restored(html, &pictures);
+        #[cfg(feature = "remote-content")]
+        if self.download_pictures_then(&html, Self::replace_layout) {
+            return;
+        }
+        self.replace_layout(&host, &html);
+    }
+
+    /// Puts the layout `html` lays out in place of the selected layout block.
+    fn replace_layout(&self, host: &HostRef, html: &str) {
+        let mut replaced = false;
+        self.edit(|document| match document.replace_selected_layout(html) {
+            Some(selection) => {
+                replaced = true;
+                selection
+            }
+            None => document.selection(),
+        });
+        if !replaced {
+            host.ui()
+                .set_notice(UiMessage::plain("Nothing in that HTML shows."), true);
+        }
+    }
+
+    /// Pastes `html` over the selection now, unless it holds no text, or images that would take
+    /// the message's images and attachments past what a message carries. Returns whether it
+    /// went in.
+    fn paste_html_now(&self, host: &HostRef, html: &str, layout: PastedLayout) -> bool {
         {
             let files = self
                 .files
@@ -2535,7 +2872,7 @@ impl ComposeSession {
                 files.saturating_add(self.photos.image_bytes(document))
             };
             let before = carried(&document);
-            let Some(mut selection) = document.paste_html(html) else {
+            let Some(mut selection) = document.paste_html(html, layout) else {
                 return false;
             };
             if carried(&document) > before.max(MAX_COMPOSE_ATTACHMENT_BYTES) {
@@ -3679,6 +4016,73 @@ impl ComposeSession {
         recipients.into()
     }
 
+    /// The plain-text and HTML parts the message saves as, from `body`, the editor's text:
+    /// as it goes out when `send`, or else as a draft.
+    fn saved_parts(&self, body: &str, send: bool) -> (String, Option<String>) {
+        let (body_html, described) = {
+            let mut document = self.document.borrow_mut();
+            if document.text() != body {
+                document.synchronize(body, body.len() as i32, body.len() as i32);
+            }
+            // Blank lines at the end give way to the one above the quote, in
+            // both parts, so a reopened draft finds where the quote starts.
+            // Photos go out shrunk when the message's photos do.
+            let html = document.body_html_with(self.quote.borrow().is_some(), |image| {
+                self.photos.shrunk(image)
+            });
+            // Mail read as plain text has each link's address and each image's name in
+            // its place. So does a draft's, as servers, other mail apps and saved files
+            // show it, and its HTML reopens as what was written (load_html). A
+            // plain-text draft has no HTML to reopen from, and keeps its text as the
+            // editor writes it.
+            let rich = !self.plain_text.get();
+            (html, (send || rich).then(|| document.plain_text()))
+        };
+        let body = described.as_deref().unwrap_or(body);
+        // Files sent by link go in a block after what's written. A draft keeps the block in
+        // its HTML only, with each link's details, to reopen as the files.
+        let (body, body_html) = match self.link_blocks(!send) {
+            Some((html_block, text_block)) => {
+                let rich = !self.plain_text.get();
+                let text = if send || !rich {
+                    match body.trim_end() {
+                        "" => text_block,
+                        written => format!("{written}\n\n{text_block}"),
+                    }
+                } else {
+                    body.to_owned()
+                };
+                let html = if rich {
+                    Some(format!("{}{html_block}", body_html.unwrap_or_default()))
+                } else {
+                    body_html
+                };
+                (text, html)
+            }
+            None => (body.to_owned(), body_html),
+        };
+        let body = body.as_str();
+        // The original goes below what the user wrote, in both parts.
+        let (body, body_html) = match self.quote.borrow().as_ref() {
+            Some(quote) => {
+                let (text, html) = quote.below(body, body_html);
+                (text, Some(html))
+            }
+            None => (body.to_owned(), body_html),
+        };
+        // A plain-text message goes out, and saves, without HTML.
+        let body_html = body_html.filter(|_| !self.plain_text.get());
+        // Recipients reading plain text see quote blocks as quotes, and so does a
+        // draft's plain text. A plain-text draft keeps them as the editor writes
+        // them, to reopen as blocks.
+        let body = if send || !self.plain_text.get() {
+            crate::rich_compose::with_plain_text_quotes(&body)
+        } else {
+            body
+        };
+        (body, body_html)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn save(
         self: &Rc<Self>,
@@ -3762,63 +4166,7 @@ impl ComposeSession {
                 mime_type: None,
             })
             .collect::<Vec<_>>();
-        let (body_html, described) = {
-            let mut document = self.document.borrow_mut();
-            if document.text() != body {
-                document.synchronize(body, body.len() as i32, body.len() as i32);
-            }
-            // Blank lines at the end give way to the one above the quote, in
-            // both parts, so a reopened draft finds where the quote starts.
-            // Photos go out shrunk when the message's photos do.
-            let html = document.body_html_with(self.quote.borrow().is_some(), |image| {
-                self.photos.shrunk(image)
-            });
-            // Mail read as plain text has each link's address and each image's name in
-            // its place. A draft keeps the placeholders, which the HTML's images reopen
-            // into.
-            (html, send.then(|| document.plain_text()))
-        };
-        let body = described.as_deref().unwrap_or(body);
-        // Files sent by link go in a block after what's written. A draft keeps the block in
-        // its HTML only, with each link's details, to reopen as the files.
-        let (body, body_html) = match self.link_blocks(!send) {
-            Some((html_block, text_block)) => {
-                let rich = !self.plain_text.get();
-                let text = if send || !rich {
-                    match body.trim_end() {
-                        "" => text_block,
-                        written => format!("{written}\n\n{text_block}"),
-                    }
-                } else {
-                    body.to_owned()
-                };
-                let html = if rich {
-                    Some(format!("{}{html_block}", body_html.unwrap_or_default()))
-                } else {
-                    body_html
-                };
-                (text, html)
-            }
-            None => (body.to_owned(), body_html),
-        };
-        let body = body.as_str();
-        // The original goes below what the user wrote, in both parts.
-        let (body, body_html) = match self.quote.borrow().as_ref() {
-            Some(quote) => {
-                let (text, html) = quote.below(body, body_html);
-                (text, Some(html))
-            }
-            None => (body.to_owned(), body_html),
-        };
-        // A plain-text message goes out, and saves, without HTML.
-        let body_html = body_html.filter(|_| !self.plain_text.get());
-        // Recipients reading plain text see quote blocks as quotes; a draft
-        // keeps them as the editor writes them, to reopen as blocks.
-        let body = if send {
-            crate::rich_compose::with_plain_text_quotes(&body)
-        } else {
-            body
-        };
+        let (body, body_html) = self.saved_parts(body, send);
         let body = body.as_str();
         let intent = self.intent.borrow().clone();
         let sender_email = preferences.get_composer_sender_email();
@@ -4389,6 +4737,11 @@ impl ComposeSession {
             .position(|s| Some(&s.id) == id.as_ref())
             .map_or(0, |i| i as i32 + 1);
         preferences.invoke_composer_signature(index);
+        if config.settings.reply_below_quote
+            && matches!(ui.get_mode().as_str(), "reply" | "reply_all")
+        {
+            self.start_below_quote();
+        }
     }
 
     fn choose_sender(&self, index: i32) {
@@ -4507,15 +4860,7 @@ impl ComposeSession {
         self.start_format(false);
         self.show("signature", None);
         #[cfg(desktop)]
-        if let HostRef::Window(handle) = &host {
-            self.watch_window(handle);
-            if let Err(error) = handle.show() {
-                ui.set_notice(
-                    UiMessage::detail("Could not open composer: {}", error),
-                    true,
-                );
-            }
-        }
+        self.show_window();
     }
 
     /// Saves the signature being written to Settings, and closes it once saved.
@@ -4793,6 +5138,214 @@ mod tests {
         }
     }
 
+    /// With "Write in a new window" on, each new message and each draft
+    /// opens in a window of its own, shown at once, and the main window's
+    /// composer stays closed. Turned off, messages are written there again.
+    #[test]
+    fn messages_open_in_windows_of_their_own_when_settings_say_so() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        let main = app.global::<ComposerUi>();
+        app.set_compose_in_window(true);
+
+        app.invoke_open_compose("first@example.com".into());
+        app.invoke_open_compose("second@example.com".into());
+        composers.show_draft(
+            &app,
+            SaveDraftArgs {
+                draft_id: Some(7),
+                account_id: 1,
+                from: None,
+                to: vec![Address {
+                    name: None,
+                    email: "third@example.com".into(),
+                }],
+                cc: Vec::new(),
+                bcc: Vec::new(),
+                subject: "Saved".into(),
+                body_text: "Started earlier.".into(),
+                body_html: None,
+                mode: "new".into(),
+                in_reply_to_message_id: None,
+                in_reply_to_header: None,
+                attachments: Vec::new(),
+                request_read_receipt: false,
+                importance: Default::default(),
+            },
+        );
+        assert!(!main.get_open());
+        assert_eq!(open_windows(), 3);
+        let sessions = composers.sessions.borrow().clone();
+        let recipients = [
+            "first@example.com",
+            "second@example.com",
+            "third@example.com",
+        ];
+        assert_eq!(sessions.len(), recipients.len());
+        for (session, to) in sessions.iter().zip(recipients) {
+            let host = session.host().unwrap();
+            assert!(matches!(host, HostRef::Window(_)));
+            assert!(host.window().is_visible());
+            assert!(host.ui().get_open());
+            assert_eq!(host.ui().get_to(), to);
+        }
+        let draft = composers.holding_draft(7).unwrap().host().unwrap();
+        assert_eq!(draft.ui().get_subject(), "Saved");
+
+        app.set_compose_in_window(false);
+        app.invoke_open_compose("fourth@example.com".into());
+        assert!(main.get_open());
+        assert_eq!(main.get_to(), "fourth@example.com");
+        assert_eq!(open_windows(), 3);
+    }
+
+    /// A message taken back with Undo, or one that couldn't be sent, stays in Drafts as it was
+    /// sent, its plain-text part as recipients read it. It reopens as it was written, with its
+    /// formatting and links rather than that plain text.
+    #[test]
+    fn a_message_kept_as_it_was_sent_reopens_as_it_was_written() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        let text = "See the plan.";
+        let mut written = crate::rich_compose::RichComposeDocument::default();
+        written.load(text, 0, 0);
+        let plan = text.find("plan").unwrap() as i32;
+        written.set_link("https://example.org/plan", text, plan, plan + 4);
+        written.format("bold", text, 0, 3);
+        let sent = crate::rich_compose::with_plain_text_quotes(&written.plain_text());
+        assert_eq!(sent, "See the plan <https://example.org/plan>.");
+        composers.show_draft(
+            &app,
+            SaveDraftArgs {
+                draft_id: Some(7),
+                account_id: 1,
+                from: None,
+                to: vec![Address {
+                    name: None,
+                    email: "ana@example.test".into(),
+                }],
+                cc: Vec::new(),
+                bcc: Vec::new(),
+                subject: "Plan".into(),
+                body_text: sent,
+                body_html: written.body_html(),
+                mode: "new".into(),
+                in_reply_to_message_id: None,
+                in_reply_to_header: None,
+                attachments: Vec::new(),
+                request_read_receipt: false,
+                importance: Default::default(),
+            },
+        );
+        let session = composers.holding_draft(7).unwrap();
+        let document = session.document.borrow();
+        assert_eq!(document.text(), text);
+        assert_eq!(document.body_html(), written.body_html());
+    }
+
+    /// A draft's plain text reads as mail does, as servers, other mail apps and saved files
+    /// show it: no placeholder where a picture is, each link's address written out and quote
+    /// blocks as plain-text quotes. The draft still reopens as it was written.
+    #[test]
+    fn a_draft_saves_its_plain_text_as_mail_reads_it_and_reopens_as_written() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("ana@example.test".into());
+        let session = composers.in_app().unwrap();
+        let text = "See the plan.\n│ Can we ship Friday?";
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgb8(4, 4)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let written = {
+            let mut document = session.document.borrow_mut();
+            document.load(text, 0, 0);
+            let plan = text.find("plan").unwrap() as i32;
+            document.set_link("https://example.org/plan", text, plan, plan + 4);
+            let end = "See the plan.".len() as i32;
+            document.update_selection(end, end);
+            document.insert_image(
+                crate::rich_compose::InlineImage::from_file_bytes(png, "Chart").unwrap(),
+            );
+            document.text().to_owned()
+        };
+        let written_html = session.document.borrow().body_html();
+        let (saved_text, saved_html) = session.saved_parts(&written, false);
+        assert_eq!(
+            saved_text,
+            "See the plan <https://example.org/plan>.[image: Chart]\n> Can we ship Friday?"
+        );
+        assert_eq!(saved_html, written_html);
+        session.dispose();
+
+        composers.show_draft(
+            &app,
+            SaveDraftArgs {
+                draft_id: Some(9),
+                account_id: 1,
+                from: None,
+                to: vec![Address {
+                    name: None,
+                    email: "ana@example.test".into(),
+                }],
+                cc: Vec::new(),
+                bcc: Vec::new(),
+                subject: "Plan".into(),
+                body_text: saved_text,
+                body_html: saved_html,
+                mode: "new".into(),
+                in_reply_to_message_id: None,
+                in_reply_to_header: None,
+                attachments: Vec::new(),
+                request_read_receipt: false,
+                importance: Default::default(),
+            },
+        );
+        let reopened = composers.holding_draft(9).unwrap();
+        let document = reopened.document.borrow();
+        assert_eq!(document.text(), written);
+        assert_eq!(document.body_html(), written_html);
+    }
+
+    #[test]
+    fn message_windows_follow_the_text_size_and_reduced_motion() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.set_interface_text_size(20.0);
+        app.global::<MotionSettings>().set_preference("on".into());
+        app.set_compose_in_window(true);
+        app.invoke_open_compose("first@example.com".into());
+        let session = composers.sessions.borrow()[0].clone();
+        let Some(HostRef::Window(window)) = session.host() else {
+            panic!("the message has no window of its own");
+        };
+        assert_eq!(window.get_interface_text_size(), 20.0);
+        assert!(window.global::<MotionSettings>().get_reduced());
+
+        // What changes in the main window reaches the open window.
+        app.set_interface_text_size(24.0);
+        app.global::<MotionSettings>().set_preference("off".into());
+        appearance_changed(&app);
+        assert_eq!(window.get_interface_text_size(), 24.0);
+        assert!(!window.global::<MotionSettings>().get_reduced());
+    }
+
     #[test]
     fn a_draft_an_agent_asks_to_send_opens_in_a_window_of_its_own() {
         let Setup {
@@ -4830,6 +5383,7 @@ mod tests {
         assert_eq!(open_windows(), 1);
         let review = composers.holding_draft(42).unwrap();
         let host = review.host().unwrap();
+        assert!(host.window().is_visible());
         let ui = host.ui();
         assert_eq!(ui.get_subject(), "Plans");
         assert_eq!(ui.get_to(), "priya@example.com");

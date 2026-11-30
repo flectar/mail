@@ -27,7 +27,7 @@ export global LayoutMetrics {
     // The rail starts at 8px and its 48px destination row is centered at
     // 32px. A 34px feature action therefore begins at 15px.
     out property <length> sidebar-action-top: 15px;
-    out property <length> sidebar-action-height: 34px;
+    out property <length> sidebar-action-height: medium-control-height;
     out property <length> workspace-action-center-y: 32px;
     out property <length> desktop-mail-toolbar-height: 64px;
     out property <length> content-inset: 12px;
@@ -36,8 +36,30 @@ export global LayoutMetrics {
     // outlines never paint over it.
     out property <length> list-scrollbar-gutter: 12px;
     out property <length> compact-inset: 10px;
+    // Controls: buttons, text fields, selects and tabs are one system, with
+    // the sizes, corners and edges below (docs/design-system.md). A button,
+    // field, select or row of tabs is medium unless a dense row calls for
+    // small; search fields and toolbars use the large `control-height`, and
+    // phones the touch target.
+    out property <length> small-control-height: 32px;
+    out property <length> medium-control-height: 36px;
     out property <length> control-height: 40px;
-    out property <length> corner-radius: 8px;
+    // Every corner follows one value, so that a setting can make the whole
+    // app squarer or rounder at once. Corners of a control, such as a button
+    // or a field, are four fifths of it; corners of what holds controls, such
+    // as a card or the track of tabs, are all of it; small ones, such as a
+    // checkbox or a menu row, three fifths.
+    in-out property <length> corner-base: 10px;
+    out property <length> corner-radius: root.corner-base * 0.8;
+    out property <length> container-radius: root.corner-base;
+    out property <length> small-radius: root.corner-base * 0.6;
+    // Room on either side of a button's label, and of a field's or select's
+    // text.
+    out property <length> button-padding: 12px;
+    out property <length> field-padding: 12px;
+    // The keyboard focus ring of every control: a soft halo this wide around
+    // its edge.
+    out property <length> focus-ring-width: 3px;
 }
 
 // Runtime motion stays enabled by default. Deterministic renderers such as the
@@ -192,10 +214,16 @@ export global AppTheme {
     // active tab opens into one color wherever it sits; dividers alone
     // separate the panes there.
     out property <color> sidebar-bg: root.top-bar ? root.surface : root.sidebar-tint;
-    out property <color> control-bg: preset == "default" ? (dark ? #232425 : #f1f1ef)
-        : themed-surface.mix(themed-text, dark ? 0.90 : 0.94);
-    out property <color> muted-control-bg: preset == "default" ? (dark ? #242526 : #e8e8e5)
-        : themed-surface.mix(themed-text, dark ? 0.86 : 0.90);
+    // The neutral fills, faint to strong, which every control and row shares:
+    // a filled field at rest, then anything under the pointer, then something
+    // pressed in or chosen. Each is the text color over the surface, so it
+    // suits every palette and both themes (docs/design-system.md).
+    out property <color> fill-subtle: root.surface.mix(root.title, dark ? 0.95 : 0.955);
+    out property <color> fill-hover: root.surface.mix(root.title, dark ? 0.92 : 0.925);
+    out property <color> fill-pressed: root.surface.mix(root.title, dark ? 0.89 : 0.895);
+    out property <color> control-bg: root.fill-subtle;
+    // The hover of rows and ghost buttons, and the track of tabs.
+    out property <color> muted-control-bg: root.fill-hover;
     // Product actions deliberately keep the established Flectar blue in both
     // themes. The lighter dark-theme accent remains available for selection,
     // focus, and small icons where extra contrast is useful.
@@ -209,10 +237,8 @@ export global AppTheme {
         : themed-accent.mix(themed-surface, dark ? 0.20 : 0.14);
     out property <color> accent-pale: preset == "default" ? (dark ? #1c2a3a : #edf6ff)
         : themed-accent.mix(themed-surface, dark ? 0.11 : 0.07);
-    out property <color> selected-row: preset == "default" ? (dark ? #252627 : #e9e9e6)
-        : themed-surface.mix(themed-text, dark ? 0.90 : 0.93);
-    out property <color> avatar-bg: preset == "default" ? (dark ? #303132 : #e6e6e2)
-        : themed-surface.mix(themed-text, dark ? 0.84 : 0.89);
+    out property <color> selected-row: root.fill-pressed;
+    out property <color> avatar-bg: root.fill-pressed;
     out property <color> avatar-selected-bg: preset == "default" ? (dark ? #354860 : #d5e8ff)
         : themed-accent.mix(themed-surface, dark ? 0.28 : 0.18);
     out property <color> border: preset == "default" ? (dark ? #292a2b : #d9d9d6) : themed-border;
@@ -238,9 +264,46 @@ export global AppTheme {
     out property <color> input-bg: preset == "default" ? (dark ? #1c1d1e : #ffffff) : themed-surface;
     out property <color> placeholder: preset == "default" ? (dark ? #747572 : #90918d)
         : themed-text.mix(themed-surface, 0.68);
+    // The edge of a button: the text color, faint, so that it sits on any
+    // surface; white in dark mode, as a solid gray reads as a wireframe.
+    out property <color> control-edge: dark ? #ffffff1f : root.title.with-alpha(0.13);
+    // A button's face, lit from above: a sheen too faint to see as a
+    // gradient, and the same when the pointer is on it, a step darker.
+    out property <color> control-face-top: dark ? root.surface.mix(white, 0.92) : root.surface;
+    out property <color> control-face-bottom: dark ? root.surface.mix(white, 0.95) : root.surface.mix(root.page-bg, 0.55);
+    out property <color> control-hover-top: dark ? root.surface.mix(white, 0.88) : root.surface.mix(root.page-bg, 0.45);
+    out property <color> control-hover-bottom: dark ? root.surface.mix(white, 0.91) : root.page-bg;
+    // A toggle that is on looks pressed in: a neutral fill, as the chosen
+    // option among a few.
+    out property <color> control-on: dark ? root.surface.mix(white, 0.84) : root.fill-pressed;
+    // Outlined controls rest on a faint shadow in light mode. In dark mode
+    // shadows don't read, and their edge marks it alone.
+    out property <color> control-shadow: dark ? transparent : #0000000f;
+    // Under a control raised above the others, such as the chosen tab.
+    out property <color> raised-shadow: dark ? transparent : #0000001f;
+    // A menu floats over the page: in dark mode a step lighter than the
+    // surface, as raised things are, with a shadow in both themes.
+    out property <color> popover-bg: dark ? root.surface.mix(white, 0.93) : root.surface;
+    out property <color> popover-shadow: dark ? #00000073 : #0000001c;
+    // A menu's highlighted row, `fill-hover` over the menu's own color.
+    out property <color> popover-hover: root.popover-bg.mix(root.title, dark ? 0.92 : 0.925);
+    // Under a primary or destructive button, a glow of its own color.
+    out property <color> primary-shadow: dark ? transparent : root.primary.with-alpha(0.28);
+    out property <color> destructive-shadow: dark ? transparent : root.destructive.with-alpha(0.28);
+    // The keyboard focus ring of every control: its edge turns this color,
+    // with a soft halo of it around.
+    out property <color> focus-ring: accent;
+    out property <color> focus-halo: root.focus-ring.with-alpha(dark ? 0.45 : 0.32);
     out property <color> destructive: #b73731;
+    // Destructive text, such as a menu's Delete, which in dark mode needs a
+    // lighter red to reach 4.5:1.
+    out property <color> destructive-text: dark ? #f87171 : root.destructive;
     out property <color> destructive-hover: #c8443d;
     out property <color> destructive-pressed: #922d28;
+    // Dims the window behind a modal dialog, alike in both themes. Every
+    // dialog's own scrim and the window backdrop share it, so they meet
+    // without a seam.
+    out property <color> scrim: #00000066;
 }
 
 export global ThemeUtilities {

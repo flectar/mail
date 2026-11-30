@@ -381,6 +381,12 @@ fn restore_preferences(
     {
         settings.conversation_view = enabled;
     }
+    if let Some(enabled) = preferences
+        .get("keepMessagesOpen")
+        .and_then(|value| value.as_bool())
+    {
+        settings.keep_messages_open = enabled;
+    }
     if let Some(frame) = preferences
         .get("windowFrame")
         .and_then(|value| value.as_str())
@@ -775,6 +781,7 @@ pub(super) fn restore_account_backup(
     app.set_sync_interval_minutes(settings.sync_interval_minutes as i32);
     app.set_undo_send_seconds(i32::try_from(settings.undo_send_seconds.clamp(0, 30)).unwrap_or(10));
     app.set_compose_font(settings.compose_font.as_str().into());
+    app.set_compose_in_window(settings.compose_in_window);
     app.set_compose_text_size(settings.compose_text_size.as_str().into());
     app.set_mark_read(settings.mark_read.as_str().into());
     app.set_collect_outgoing_contacts(settings.collect_outgoing_contacts);
@@ -782,6 +789,7 @@ pub(super) fn restore_account_backup(
     app.set_contact_suggest_all_accounts(settings.contact_suggest_all_accounts);
     app.set_suggest_learned_contacts(settings.suggest_learned_contacts);
     state.borrow_mut().mark_read = settings.mark_read;
+    crate::startup::apply_reading(app, &settings);
     app.set_remote_images_enabled(settings.load_remote_images && cfg!(feature = "remote-content"));
     app.set_close_to_tray(settings.close_to_tray && !cfg!(mobile));
     Ok(restore)
@@ -1415,6 +1423,7 @@ pub(super) fn register_data_management_callbacks(
                     "showAvatars": settings.show_avatars,
                     "showTabs": settings.show_tabs,
                     "conversationView": settings.conversation_view,
+                    "keepMessagesOpen": settings.keep_messages_open,
                     "workspaceLayout": settings.workspace_layout,
                     "workspaceListPaneWidth": settings.workspace_list_pane_width,
                     "monochromeSidebarIcons": settings.monochrome_sidebar_icons,
@@ -1768,6 +1777,7 @@ pub(super) fn register_data_management_callbacks(
                     app.set_sync_interval_minutes(5);
                     app.set_undo_send_seconds(10);
                     app.set_compose_font("default".into());
+                    app.set_compose_in_window(false);
                     app.set_compose_text_size("normal".into());
                     app.set_mark_read("immediately".into());
                     app.set_remote_images_enabled(false);

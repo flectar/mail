@@ -145,6 +145,8 @@ fn collapse_new_account_label_sections(
     for account_id in account_ids {
         if initialized.insert(account_id) {
             collapsed.insert(format!("account-labels:{account_id}"));
+            // A Gmail account's labels under More, as in Gmail (#253).
+            collapsed.insert(format!("account-labels-more:{account_id}"));
         }
     }
 }
@@ -176,6 +178,7 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         can_create_children,
         can_rename,
         can_delete,
+        can_hide,
         label_has_emoji,
         label,
         scope,
@@ -184,6 +187,7 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         avatar,
         avatar_image,
         has_avatar,
+        avatar_tone,
         is_account,
         count,
         color,
@@ -208,6 +212,7 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         && *can_create_children == other.can_create_children
         && *can_rename == other.can_rename
         && *can_delete == other.can_delete
+        && *can_hide == other.can_hide
         && *label_has_emoji == other.label_has_emoji
         && *label == other.label
         && *scope == other.scope
@@ -215,6 +220,7 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         && *detail == other.detail
         && *avatar == other.avatar
         && *has_avatar == other.has_avatar
+        && *avatar_tone == other.avatar_tone
         && *is_account == other.is_account
         && *count == other.count
         && *color == other.color
@@ -330,6 +336,12 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
         .filter(|mailbox| mailbox.is_account)
         .map(|mailbox| (mailbox.account_id, mailbox.label.clone()))
         .collect::<HashMap<_, _>>();
+    let gmail_account_ids = state
+        .connected_accounts
+        .iter()
+        .filter(|account| account.mail_protocol == MailProtocol::Gmail)
+        .filter_map(|account| i32::try_from(account.id).ok())
+        .collect::<HashSet<_>>();
     let mut labels = make_label_rows(&state.labels, None, "");
     for label in &mut labels {
         if let Some(name) = account_names.get(&label.account_id) {
@@ -337,13 +349,8 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
         } else if label.is_global {
             label.account_name = "All accounts".into();
         }
+        label.gmail = gmail_account_ids.contains(&label.account_id);
     }
-    let gmail_account_ids = state
-        .connected_accounts
-        .iter()
-        .filter(|account| account.mail_protocol == MailProtocol::Gmail)
-        .filter_map(|account| i32::try_from(account.id).ok())
-        .collect::<HashSet<_>>();
     let mut rows = if filtering {
         MAILBOX_NAMES.with_borrow(|names| {
             make_filtered_sidebar_rows(mailboxes, labels, query, &gmail_account_ids, names)
@@ -591,6 +598,75 @@ fn account_label_rows(
             })
             .collect();
     }
+
+    // As Gmail's label list shows them (#253): the labels it hides, and those
+    // it shows only while they have unread mail when they have none, wait
+    // under More with the labels in them.
+    let more = labels_under_more(&account_labels);
+    let (under_more, listed): (Vec<_>, Vec<_>) = account_labels
+        .into_iter()
+        .partition(|label| more.contains(&label.id));
+    let mut rows = label_tree_rows(listed, account_id, collapsed);
+    if !under_more.is_empty() {
+        // Shut at first, and below the labels it shows, as in Gmail.
+        let key = format!("account-labels-more:{account_id}");
+        let open = !collapsed.contains(&key);
+        if open {
+            rows.extend(label_tree_rows(under_more, account_id, collapsed));
+        }
+        rows.push(SidebarRow {
+            open,
+            mailbox: MailboxRow {
+                account_id,
+                ..Default::default()
+            },
+            ..row(Kind::AccountLabelsMore, &key)
+        });
+    }
+    rows
+}
+
+/// The labels of one Gmail account that Gmail's label list doesn't show
+/// now, with the labels in them (#253).
+fn labels_under_more(labels: &[MailLabelRow]) -> HashSet<i32> {
+    let has_unread = |label: &MailLabelRow| !label.count.is_empty() && label.count != "0";
+    let not_shown = labels
+        .iter()
+        .filter(|label| {
+            label.gmail
+                && match label.listing {
+                    LabelListing::Shown => false,
+                    LabelListing::ShownIfUnread => !has_unread(label),
+                    LabelListing::Hidden => true,
+                }
+        })
+        .map(|label| label.name.as_str())
+        .collect::<HashSet<_>>();
+    labels
+        .iter()
+        .filter(|label| {
+            let mut name = label.name.as_str();
+            loop {
+                if not_shown.contains(name) {
+                    return true;
+                }
+                match name.rsplit_once('/') {
+                    Some((parent, _)) => name = parent,
+                    None => return false,
+                }
+            }
+        })
+        .map(|label| label.id)
+        .collect()
+}
+
+/// One account's labels as a tree, a label in the one its name is in.
+fn label_tree_rows(
+    account_labels: Vec<MailLabelRow>,
+    account_id: i32,
+    collapsed: &HashSet<String>,
+) -> Vec<SidebarRow> {
+    use SidebarRowKind as Kind;
 
     let ids_by_name = account_labels
         .iter()
@@ -936,6 +1012,7 @@ mod tests {
             position: 0,
             owner_account_id,
             is_auto: false,
+            list_visibility: Default::default(),
         };
         let labels = vec![
             Label {
@@ -1453,6 +1530,92 @@ mod tests {
     }
 
     #[test]
+    fn gmail_labels_its_label_list_hides_wait_under_more() {
+        let label = |id, name: &str, listing, count: &str| MailLabelRow {
+            id,
+            account_id: 1,
+            name: name.into(),
+            display_name: name.into(),
+            gmail: true,
+            listing,
+            count: count.into(),
+            ..Default::default()
+        };
+        let labels = vec![
+            label(1, "Work", LabelListing::Shown, ""),
+            label(2, "Old", LabelListing::Hidden, ""),
+            label(3, "Old/2019", LabelListing::Shown, "3"),
+            label(4, "Receipts", LabelListing::ShownIfUnread, ""),
+            label(5, "Travel", LabelListing::ShownIfUnread, "2"),
+        ];
+        let rows = |collapsed: &HashSet<String>| {
+            make_sidebar_rows(
+                SidebarLayout::SingleAccount,
+                accounts(1, 0),
+                vec![],
+                labels.clone(),
+                &HashSet::from([1]),
+                collapsed,
+                None,
+            )
+            .into_iter()
+            .filter(|row| matches!(row.kind, Kind::AccountLabel | Kind::AccountLabelsMore))
+            .map(|row| match row.kind {
+                Kind::AccountLabel => row.label.display_name.to_string(),
+                _ => format!("{} open={}", row.key, row.open),
+            })
+            .collect::<Vec<_>>()
+        };
+        // Shut, More follows the labels Gmail shows: one with unread mail
+        // that shows only then, and not the labels in a hidden one.
+        assert_eq!(
+            rows(&HashSet::from(["account-labels-more:1".to_owned()])),
+            ["Work", "Travel", "account-labels-more:1 open=false"]
+        );
+        // Open, the rest show above it, as a tree of their own.
+        assert_eq!(
+            rows(&HashSet::new()),
+            [
+                "Work",
+                "Travel",
+                "Old",
+                "2019",
+                "Receipts",
+                "account-labels-more:1 open=true"
+            ]
+        );
+        // Other accounts' labels show whatever their listing.
+        let other = vec![MailLabelRow {
+            gmail: false,
+            listing: LabelListing::Hidden,
+            ..label(6, "Kept", LabelListing::Hidden, "")
+        }];
+        let kept = make_sidebar_rows(
+            SidebarLayout::SingleAccount,
+            accounts(1, 0),
+            vec![],
+            other,
+            &HashSet::new(),
+            &HashSet::new(),
+            None,
+        );
+        assert!(kept.iter().any(|row| row.label.id == 6));
+        assert!(!kept.iter().any(|row| row.kind == Kind::AccountLabelsMore));
+    }
+
+    #[test]
+    fn a_new_accounts_more_starts_shut() {
+        let mut initialized = HashSet::new();
+        let mut collapsed = HashSet::new();
+        collapse_new_account_label_sections([1], &mut initialized, &mut collapsed);
+        assert!(collapsed.contains("account-labels-more:1"));
+        // Opened later, it stays open.
+        collapsed.remove("account-labels-more:1");
+        collapse_new_account_label_sections([1], &mut initialized, &mut collapsed);
+        assert!(!collapsed.contains("account-labels-more:1"));
+    }
+
+    #[test]
     fn sidebar_filter_finds_account_and_global_labels() {
         let labels = vec![
             MailLabelRow {
@@ -1947,6 +2110,41 @@ mod interaction_tests {
         }
     }
 
+    /// The centre of the shown control labelled `label`, so the clicks follow
+    /// the sidebars' layout rather than fixed coordinates.
+    fn control_centre(app: &AppWindow, label: &str) -> (f32, f32) {
+        use i_slint_core::accessibility::AccessibleStringProperty;
+        use i_slint_core::item_tree::ItemRc;
+        use i_slint_core::items::AccessibleRole;
+        use i_slint_core::window::WindowInner;
+        use std::ops::ControlFlow;
+        let inner = WindowInner::from_pub(app.window());
+        let item = ItemRc::new_root(inner.component())
+            .visit_descendants(|item| {
+                if item.is_visible()
+                    && matches!(
+                        item.accessible_role(),
+                        AccessibleRole::Button | AccessibleRole::Checkbox
+                    )
+                    && item
+                        .accessible_string_property(AccessibleStringProperty::Label)
+                        .as_deref()
+                        == Some(label)
+                {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap_or_else(|| panic!("no control labelled {label:?}"));
+        let geometry = item.geometry();
+        let origin = item.map_to_window(geometry.origin);
+        (
+            origin.x + geometry.width() / 2.,
+            origin.y + geometry.height() / 2.,
+        )
+    }
+
     #[test]
     fn workspace_sidebars_survive_scrolling_and_layout_recreation() {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -2081,14 +2279,8 @@ mod interaction_tests {
         };
         let closed_frame = draw_after(Duration::from_secs(1));
         assert!(model.row_count() > 1_000);
-        // Desktop workspaces sit below the 44px top bar; the compact drawer
-        // starts at the top of the window.
-        const TOP_BAR_HEIGHT: f32 = 44.;
-        const COMPACT_CATEGORY_HEADER_CENTER_Y: f32 = 169.;
-        const COMPACT_ACCOUNT_HEADER_CENTER_Y: f32 = 232.;
-        const CATEGORY_HEADER_CENTER_Y: f32 = COMPACT_CATEGORY_HEADER_CENTER_Y + TOP_BAR_HEIGHT;
-        const ACCOUNT_HEADER_CENTER_Y: f32 = COMPACT_ACCOUNT_HEADER_CENTER_Y + TOP_BAR_HEIGHT;
-        dispatch_click(140., CATEGORY_HEADER_CENTER_Y);
+        let categories = control_centre(&app, "Categories");
+        dispatch_click(categories.0, categories.1);
         assert!(!collapsed.borrow().contains("categories"));
         assert!(
             model
@@ -2114,7 +2306,7 @@ mod interaction_tests {
             sidebar_region(&opening_frame),
             sidebar_region(&opened_frame)
         );
-        dispatch_click(140., CATEGORY_HEADER_CENTER_Y);
+        dispatch_click(categories.0, categories.1);
         assert!(collapsed.borrow().contains("categories"));
         assert!(
             model
@@ -2132,15 +2324,16 @@ mod interaction_tests {
         );
         draw();
         app.global::<MotionSettings>().set_enabled(false);
-        dispatch_click(140., CATEGORY_HEADER_CENTER_Y);
+        dispatch_click(categories.0, categories.1);
         assert!(!collapsed.borrow().contains("categories"));
         assert!(model.iter().all(|row| !row.reveal_row));
-        dispatch_click(140., CATEGORY_HEADER_CENTER_Y);
+        dispatch_click(categories.0, categories.1);
         assert!(collapsed.borrow().contains("categories"));
         assert!(model.iter().all(|row| row.show_row));
         app.global::<MotionSettings>().set_enabled(true);
         draw();
-        click(140., ACCOUNT_HEADER_CENTER_Y);
+        let account = control_centre(&app, "Large account");
+        click(account.0, account.1);
         assert!(collapsed.borrow().contains("account:1"));
         assert!(model.row_count() < 10);
         // Hiding/showing the whole sidebar and switching desktop layouts
@@ -2153,7 +2346,8 @@ mod interaction_tests {
         app.set_workspace_layout("default".into());
         draw();
         assert!(collapsed.borrow().contains("account:1"));
-        click(140., ACCOUNT_HEADER_CENTER_Y);
+        let account = control_centre(&app, "Large account");
+        click(account.0, account.1);
         assert!(!collapsed.borrow().contains("account:1"));
         assert!(model.row_count() > 1_000);
         // Virtualized rows are recreated after scrolling in both directions.
@@ -2167,16 +2361,19 @@ mod interaction_tests {
             });
             draw();
         }
-        click(140., CATEGORY_HEADER_CENTER_Y);
+        let categories = control_centre(&app, "Categories");
+        click(categories.0, categories.1);
         assert!(!collapsed.borrow().contains("categories"));
         app.window().set_size(slint::PhysicalSize::new(390, 844));
         draw();
         click(31., 29.); // Open the compact folder drawer.
-        click(140., COMPACT_CATEGORY_HEADER_CENTER_Y);
+        let categories = control_centre(&app, "Categories");
+        click(categories.0, categories.1);
         assert!(collapsed.borrow().contains("categories"));
         click(340., 200.); // Close the drawer through its backdrop.
         click(31., 29.);
-        click(140., COMPACT_ACCOUNT_HEADER_CENTER_Y);
+        let account = control_centre(&app, "Large account");
+        click(account.0, account.1);
         assert!(collapsed.borrow().contains("account:1"));
         // Contacts uses the same retained update machinery and shared row controls.
         app.window().set_size(slint::PhysicalSize::new(1320, 800));
@@ -2219,14 +2416,11 @@ mod interaction_tests {
             *selected_for_click.borrow_mut() = scope.to_string()
         });
         draw();
-        const CONTACT_FAVORITES_CENTER_Y: f32 = 182. + TOP_BAR_HEIGHT;
-        // The account disclosure follows the unified heading/section, three
-        // unified scopes, and the accounts heading. Keep the click centered
-        // in the 45 px Account 1 row rather than on the heading above it.
-        const CONTACT_ACCOUNT_SECTION_CENTER_Y: f32 = 303. + TOP_BAR_HEIGHT;
-        click(140., CONTACT_FAVORITES_CENTER_Y);
+        let favorites = control_centre(&app, "Favorites");
+        click(favorites.0, favorites.1);
         assert_eq!(*selected_scope.borrow(), "Favorites");
-        click(140., CONTACT_ACCOUNT_SECTION_CENTER_Y);
+        let account = control_centre(&app, "Account 1");
+        click(account.0, account.1);
         assert!(contacts.borrow().collapsed_sections.contains("account:1"));
         for delta_y in [-10_000., 1_000_000.] {
             app.window().dispatch_event(WindowEvent::PointerScrolled {
@@ -2241,7 +2435,8 @@ mod interaction_tests {
         app.set_contacts_sidebar_collapsed(false);
         draw();
         assert!(contacts.borrow().collapsed_sections.contains("account:1"));
-        click(140., CONTACT_ACCOUNT_SECTION_CENTER_Y);
+        let account = control_centre(&app, "Account 1");
+        click(account.0, account.1);
         assert!(!contacts.borrow().collapsed_sections.contains("account:1"));
 
         // Calendar source toggles survive recycling and unrelated date changes.
@@ -2277,7 +2472,8 @@ mod interaction_tests {
             calendar::apply_calendar(&weak.unwrap(), &state, today);
         });
         draw();
-        click(82., 372. + TOP_BAR_HEIGHT); // The first calendar's visibility toggle.
+        let toggle = control_centre(&app, "Hide Calendar 1");
+        click(toggle.0, toggle.1);
         assert!(!calendar.borrow().sources[0].enabled);
         for delta_y in [-10_000., 1_000_000.] {
             app.window().dispatch_event(WindowEvent::PointerScrolled {
@@ -2298,7 +2494,8 @@ mod interaction_tests {
         app.set_active_view("calendar".into());
         draw();
         assert!(!calendar.borrow().source_rows.row_data(0).unwrap().enabled);
-        click(82., 372. + TOP_BAR_HEIGHT); // The first calendar's visibility toggle.
+        let toggle = control_centre(&app, "Show Calendar 1");
+        click(toggle.0, toggle.1);
         assert!(calendar.borrow().sources[0].enabled);
         app.hide().unwrap();
     }

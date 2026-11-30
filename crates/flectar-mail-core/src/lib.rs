@@ -409,6 +409,33 @@ fn folder_path_delimiter(protocol: MailProtocol, folder: &repo::folders::Folder)
 
 /// Why account `config` chooses no folders for its roles: its provider
 /// gives them (#252).
+/// A folder's name after its parents' names, outermost first: IMAP names
+/// are whole paths, as "Archive/2026".
+fn folder_names(folder: &FolderInfo) -> Vec<String> {
+    match folder.delimiter.as_deref().filter(|d| !d.is_empty()) {
+        Some(delimiter) => folder
+            .display_name
+            .split(delimiter)
+            .map(str::to_owned)
+            .collect(),
+        None => vec![folder.display_name.clone()],
+    }
+}
+
+/// Folder names to sort by, so parents come before the folders in them.
+fn lowercase_names(names: &[String]) -> Vec<String> {
+    names.iter().map(|name| name.to_lowercase()).collect()
+}
+
+/// Whether an account's folders can be hidden (#253): Gmail's labels are
+/// its own, and mail kept on this device has no settings to show them again.
+fn hides_folders(protocol: MailProtocol) -> bool {
+    matches!(
+        protocol,
+        MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Pop3
+    )
+}
+
 fn not_imap_folder_roles(config: &AccountConfig) -> CoreError {
     CoreError::Other(format!(
         "{} keeps the folders its provider gives each role",
@@ -1663,6 +1690,7 @@ impl Core {
             self.db.clone(),
             self.bus.clone(),
             self.credentials.clone(),
+            self.tokens.clone(),
             account_id,
         );
         if let Some(previous) = self.card_handles.write().await.insert(account_id, handle) {
@@ -1898,7 +1926,7 @@ impl Core {
                     .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
                 if !matches!(
                     config.mail_protocol,
-                    MailProtocol::Imap | MailProtocol::Jmap
+                    MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Gmail
                 ) {
                     return Err(CoreError::Other(format!(
                         "{} downloads mail as its provider allows",
@@ -2093,25 +2121,10 @@ impl Core {
                     .iter()
                     .map(|folder| FolderChoice {
                         id: folder.id,
-                        // IMAP names are whole paths, as "Archive/2026".
-                        names: match folder.delimiter.as_deref().filter(|d| !d.is_empty()) {
-                            Some(delimiter) => folder
-                                .display_name
-                                .split(delimiter)
-                                .map(str::to_owned)
-                                .collect(),
-                            None => vec![folder.display_name.clone()],
-                        },
+                        names: folder_names(folder),
                     })
                     .collect::<Vec<_>>();
-                folders.sort_by_cached_key(|folder| {
-                    let names = folder
-                        .names
-                        .iter()
-                        .map(|name| name.to_lowercase())
-                        .collect::<Vec<_>>();
-                    (names, folder.id)
-                });
+                folders.sort_by_cached_key(|folder| (lowercase_names(&folder.names), folder.id));
                 let chosen = &config.settings.folder_roles;
                 let detected = repo::folders::detected_roles(conn, account_id)?;
                 let roles = repo::folders::CHOOSABLE_ROLES
@@ -2202,6 +2215,172 @@ impl Core {
         Ok(())
     }
 
+    /// An account's folders as Settings lists them to choose which show, the
+    /// Inbox first and parents before the folders in them (#253).
+    pub async fn account_folders(&self, account_id: i64) -> Result<Vec<AccountFolder>> {
+        self.db
+            .read(move |conn| {
+                let config = repo::accounts::get_config(conn, account_id)?
+                    .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
+                if !hides_folders(config.mail_protocol) {
+                    return Err(CoreError::Other(format!(
+                        "{} shows the folders its provider gives",
+                        config.email
+                    )));
+                }
+                let hidden_ids = repo::folders::hidden_ids(conn, Some(account_id))?;
+                // IMAP and JMAP accounts choose which folders sync.
+                let per_folder = matches!(
+                    config.mail_protocol,
+                    MailProtocol::Imap | MailProtocol::Jmap
+                );
+                let mut folders = repo::folders::list_info(conn, Some(account_id))?
+                    .into_iter()
+                    .map(|folder| {
+                        let role = folder.role.as_deref();
+                        let always_shown = repo::folders::always_shown(&folder.path, role);
+                        let hidden =
+                            !always_shown && config.settings.hidden_folders.contains(&folder.path);
+                        let always_synced = repo::folders::always_synced(&folder.path, role);
+                        AccountFolder {
+                            id: folder.id,
+                            names: folder_names(&folder),
+                            always_shown,
+                            hidden,
+                            inside_hidden: !hidden && hidden_ids.contains(&folder.id),
+                            synced: always_synced
+                                || !config.settings.unsynced_folders.contains(&folder.path),
+                            always_synced,
+                            syncable: per_folder && folder.selectable && role != Some(roles::ALL),
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                folders.sort_by_cached_key(|folder| {
+                    let inbox =
+                        folder.names.len() == 1 && folder.names[0].eq_ignore_ascii_case("INBOX");
+                    (!inbox, lowercase_names(&folder.names), folder.id)
+                });
+                Ok(folders)
+            })
+            .await
+    }
+
+    /// Hide a folder, with the folders in it, from the sidebar and the Move
+    /// to list, or show it again (#253). Its mail still syncs, and the other
+    /// devices of Flectar Mail Sync hide it too.
+    pub async fn set_folder_hidden(&self, folder_id: i64, hidden: bool) -> Result<()> {
+        let (account_id, settings) = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let folder = repo::folders::get(&tx, folder_id)?
+                    .ok_or_else(|| CoreError::NotFound(format!("folder {folder_id}")))?;
+                if repo::folders::always_shown(&folder.path, folder.role.as_deref()) {
+                    return Err(CoreError::Other(
+                        "the Inbox and the folders for Sent, Drafts and the like always show"
+                            .into(),
+                    ));
+                }
+                let mut config = repo::accounts::get_config(&tx, folder.account_id)?
+                    .ok_or_else(|| CoreError::NotFound(format!("account {}", folder.account_id)))?;
+                if !hides_folders(config.mail_protocol) {
+                    return Err(CoreError::Other(format!(
+                        "{} shows the folders its provider gives",
+                        config.email
+                    )));
+                }
+                if hidden {
+                    config.settings.hidden_folders.insert(folder.path);
+                } else {
+                    config.settings.hidden_folders.remove(&folder.path);
+                }
+                repo::accounts::set_settings(&tx, folder.account_id, &config.settings)?;
+                tx.commit()?;
+                Ok((folder.account_id, config.settings))
+            })
+            .await?;
+        if let Some(handle) = self.handles.read().await.get(&account_id).cloned() {
+            handle.update_settings(settings);
+        }
+        self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
+        Ok(())
+    }
+
+    /// Choose whether this device syncs a folder of an IMAP or JMAP account in
+    /// the background (#253). One left out is checked when it's opened, and
+    /// keeps the mail it has. The Inbox, Sent and Drafts always sync.
+    pub async fn set_folder_synced(&self, folder_id: i64, synced: bool) -> Result<()> {
+        let (account_id, settings) = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let folder = repo::folders::get(&tx, folder_id)?
+                    .ok_or_else(|| CoreError::NotFound(format!("folder {folder_id}")))?;
+                let mut config = repo::accounts::get_config(&tx, folder.account_id)?
+                    .ok_or_else(|| CoreError::NotFound(format!("account {}", folder.account_id)))?;
+                if !matches!(
+                    config.mail_protocol,
+                    MailProtocol::Imap | MailProtocol::Jmap
+                ) {
+                    return Err(CoreError::Other(format!(
+                        "{} syncs all its folders together",
+                        config.email
+                    )));
+                }
+                if repo::folders::always_synced(&folder.path, folder.role.as_deref()) {
+                    return Err(CoreError::Other(
+                        "the Inbox, Sent and Drafts always sync".into(),
+                    ));
+                }
+                if synced {
+                    config.settings.unsynced_folders.remove(&folder.path);
+                } else {
+                    config.settings.unsynced_folders.insert(folder.path);
+                }
+                repo::accounts::set_settings(&tx, folder.account_id, &config.settings)?;
+                tx.commit()?;
+                Ok((folder.account_id, config.settings))
+            })
+            .await?;
+        // The worker syncs as the settings now say, catching a folder synced
+        // again up at once.
+        if let Some(handle) = self.handles.read().await.get(&account_id).cloned() {
+            handle.update_settings(settings);
+        }
+        self.prefetch.notify_one();
+        Ok(())
+    }
+
+    /// Check a folder this device leaves out of its sync, as it's opened
+    /// (#253). Other folders sync anyway, so this does nothing for them.
+    pub async fn check_folder(&self, folder_id: i64) -> Result<()> {
+        let folder = self
+            .db
+            .read(move |conn| {
+                let Some(folder) = repo::folders::get(conn, folder_id)? else {
+                    return Ok(None);
+                };
+                let unsynced = repo::accounts::get_config(conn, folder.account_id)?
+                    .filter(|config| {
+                        matches!(
+                            config.mail_protocol,
+                            MailProtocol::Imap | MailProtocol::Jmap
+                        )
+                    })
+                    .is_some_and(|config| {
+                        !repo::folders::syncs(&folder, &config.settings.unsynced_folders)
+                    });
+                Ok(unsynced.then_some(folder))
+            })
+            .await?;
+        if let Some(folder) = folder
+            && let Some(handle) = self.handles.read().await.get(&folder.account_id).cloned()
+        {
+            handle.check_folder(folder.id);
+        }
+        Ok(())
+    }
+
     /// Stores a change to how an account syncs and wakes its worker, which
     /// checks for mail and then waits as the settings now say.
     async fn update_sync_settings(
@@ -2254,6 +2433,27 @@ impl Core {
                 }
                 config.settings.message_format = format;
                 config.settings.plain_text_replies = plain_text_replies;
+                repo::accounts::set_settings(&tx, account_id, &config.settings)?;
+                tx.commit()?;
+                Ok(config.settings)
+            })
+            .await?;
+        if let Some(handle) = self.handles.read().await.get(&account_id).cloned() {
+            handle.update_settings(settings);
+        }
+        Ok(())
+    }
+
+    /// Whether replies from account `account_id` start below the original
+    /// they quote.
+    pub async fn set_account_reply_below_quote(&self, account_id: i64, below: bool) -> Result<()> {
+        let settings = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut config = repo::accounts::get_config(&tx, account_id)?
+                    .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
+                config.settings.reply_below_quote = below;
                 repo::accounts::set_settings(&tx, account_id, &config.settings)?;
                 tx.commit()?;
                 Ok(config.settings)
@@ -3107,6 +3307,8 @@ impl Core {
         self.db
             .write(move |conn| repo::accounts::set_sync_state(conn, account_id, "idle"))
             .await?;
+        // New credentials: work in the background may sign in at once.
+        self.pace.account(account_id).signed_in();
         let has_handle = self.handles.read().await.contains_key(&account_id);
         if has_handle {
             if let Some(handle) = self.handles.read().await.get(&account_id) {
@@ -5296,6 +5498,20 @@ impl Core {
     pub async fn list_folders(&self, account_id: Option<i64>) -> Result<Vec<FolderInfo>> {
         self.db
             .read(move |conn| repo::folders::list_info(conn, account_id))
+            .await
+    }
+
+    /// The folders the sidebar and the Move to list show: all but the hidden
+    /// ones and the folders in them (#253).
+    pub async fn list_shown_folders(&self, account_id: Option<i64>) -> Result<Vec<FolderInfo>> {
+        self.db
+            .read(move |conn| {
+                let hidden = repo::folders::hidden_ids(conn, account_id)?;
+                Ok(repo::folders::list_info(conn, account_id)?
+                    .into_iter()
+                    .filter(|folder| !hidden.contains(&folder.id))
+                    .collect())
+            })
             .await
     }
 
@@ -8158,8 +8374,7 @@ impl Core {
         credentials::check_available_async(self.credentials.clone()).await?;
         let transport = carddav::http::HttpTransport::new(
             net::proxy::Owner::Account(args.account_id),
-            args.username.clone(),
-            args.password.clone(),
+            carddav::http::DavAuth::Basic(args.username.clone(), args.password.clone()),
             &base_url,
         )?;
         let discovered = carddav::discovery::discover(&transport, &base_url).await?;
@@ -8177,6 +8392,7 @@ impl Core {
         .await?;
         let config = repo::carddav::CardDavConfig {
             account_id,
+            kind: CardDavKind::Generic,
             base_url,
             username: args.username,
             principal_url: discovered.principal_url,
@@ -8189,26 +8405,7 @@ impl Core {
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
-                repo::carddav::upsert_config(&tx, &config)?;
-                let mut first = None;
-                let urls = books
-                    .iter()
-                    .map(|book| book.url.clone())
-                    .collect::<HashSet<_>>();
-                for book in books {
-                    let id = repo::carddav::upsert_addressbook(
-                        &tx,
-                        account_id,
-                        &book.url,
-                        book.display_name.as_deref(),
-                        book.read_only,
-                    )?;
-                    first.get_or_insert(id);
-                }
-                repo::carddav::retain_addressbooks(&tx, account_id, &urls)?;
-                if let Some(id) = first {
-                    repo::carddav::ensure_default(&tx, account_id, id)?;
-                }
+                repo::carddav::save_discovery(&tx, &config, &books)?;
                 let result = repo::carddav::list_addressbooks(&tx, Some(account_id))?;
                 tx.commit()?;
                 Ok(result)
@@ -8291,6 +8488,114 @@ impl Core {
                 .await;
         self.bus.emit(CoreEvent::ContactsUpdated { account_id });
         Ok(())
+    }
+
+    /// Google Contacts over CardDAV (#423): re-run the account's Google
+    /// consent with the contacts scope added, since scopes are fixed at
+    /// consent time, swap in the widened tokens, then find its address books
+    /// with them. An account syncs one contacts server, so a CardDAV server
+    /// it already syncs stays until it's disconnected.
+    pub async fn connect_google_contacts(
+        &self,
+        account_id: i64,
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    ) -> Result<Vec<AddressBook>> {
+        let account = self
+            .db
+            .read(move |conn| repo::accounts::get(conn, account_id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
+        if account.provider != Provider::Gmail {
+            return Err(CoreError::CardDav(
+                "Google Contacts need a Gmail account".into(),
+            ));
+        }
+        let existing = self
+            .db
+            .read(move |conn| repo::carddav::get_config(conn, account_id))
+            .await?;
+        if existing.is_some_and(|config| config.kind != CardDavKind::Google) {
+            return Err(CoreError::CardDav(
+                "this account already syncs contacts with a CardDAV server".into(),
+            ));
+        }
+        credentials::check_available_async(self.credentials.clone()).await?;
+
+        // Asking for what else the account uses as well keeps it on Android.
+        let mut scopes = self.google_scopes_in_use(account_id).await?;
+        if !scopes.contains(&oauth::providers::GOOGLE_CONTACTS_SCOPE) {
+            scopes.push(oauth::providers::GOOGLE_CONTACTS_SCOPE);
+        }
+        let outcome = tokio::select! {
+            r = oauth::flow::authorize_with_broker(
+                Provider::Gmail,
+                &scopes,
+                Some(&account.email),
+                self.oauth_redirects.clone(),
+                open_url,
+            ) => r?,
+            _ = self.oauth_cancel.notified() => {
+                return Err(CoreError::Auth("sign-in cancelled".into()));
+            }
+        };
+        self.store_sign_in(&account, outcome).await?;
+
+        self.attach_google_contacts(account_id).await
+    }
+
+    /// Find the Gmail account's address books with its own tokens, which
+    /// must carry the contacts scope, and sync them from now on.
+    async fn attach_google_contacts(&self, account_id: i64) -> Result<Vec<AddressBook>> {
+        let email = self
+            .db
+            .read(move |conn| Ok(repo::accounts::get(conn, account_id)?.map(|a| a.email)))
+            .await?
+            .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
+        let token = self
+            .tokens
+            .access_token(account_id, Provider::Gmail)
+            .await?;
+        let base_url = carddav::google::start_url(&email)?;
+        let transport = carddav::google::transport(
+            net::proxy::Owner::Account(account_id),
+            carddav::http::DavAuth::Bearer(token),
+            &base_url,
+        )?;
+        let discovered =
+            carddav::discovery::discover_for(CardDavKind::Google, &transport, &base_url)
+                .await
+                .map_err(|error| match error {
+                    // Right after consent, a refused token means contacts
+                    // access was left unticked there.
+                    CoreError::NeedsReauth => CoreError::CardDav(
+                        "Google didn't let this app reach your contacts. Choose Connect Google Contacts again, and allow it.".into(),
+                    ),
+                    other => other,
+                })?;
+        let config = repo::carddav::CardDavConfig {
+            account_id,
+            kind: CardDavKind::Google,
+            base_url,
+            username: email,
+            principal_url: discovered.principal_url,
+            home_set_url: discovered.home_set_url,
+            enabled: true,
+            last_error: None,
+        };
+        let found = discovered.addressbooks;
+        let books = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                repo::carddav::save_discovery(&tx, &config, &found)?;
+                let books = repo::carddav::list_addressbooks(&tx, Some(account_id))?;
+                tx.commit()?;
+                Ok(books)
+            })
+            .await?;
+        self.spawn_card_task(account_id).await;
+        self.nudge_card(Some(account_id)).await;
+        Ok(books)
     }
 
     pub async fn list_events(&self, start_ms: i64, end_ms: i64) -> Result<Vec<CalendarEvent>> {
@@ -10781,6 +11086,64 @@ impl Core {
             self.nudge(Some(account_id), || SyncCmd::RunActions).await;
         }
         Ok(label)
+    }
+
+    /// Shows a Gmail label in the sidebar or moves it under More, as Gmail's
+    /// "Show in label list" does there too (#253). The choice shows here at
+    /// once and reaches Gmail with the account's next pass.
+    pub async fn set_label_list_visibility(
+        &self,
+        label_id: i64,
+        visibility: LabelListVisibility,
+    ) -> Result<()> {
+        let accounts = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mappings = {
+                    let mut stmt = tx.prepare(
+                        "SELECT account_id, provider_id FROM gmail_labels
+                         WHERE local_label_id = ?1 AND kind = 'user'",
+                    )?;
+                    stmt.query_map(rusqlite::params![label_id], |row| {
+                        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+                };
+                if mappings.is_empty() {
+                    return Err(CoreError::Other(
+                        "only a Gmail label shows or hides in Gmail's label list".into(),
+                    ));
+                }
+                let mut accounts = Vec::with_capacity(mappings.len());
+                for (account_id, provider_id) in mappings {
+                    tx.execute(
+                        "UPDATE gmail_labels SET list_visibility = ?3
+                         WHERE account_id = ?1 AND provider_id = ?2",
+                        rusqlite::params![account_id, provider_id, visibility.as_gmail()],
+                    )?;
+                    repo::actions::enqueue(
+                        &tx,
+                        account_id,
+                        "gmail_label_list_visibility",
+                        None,
+                        None,
+                        &serde_json::json!({
+                            "providerId": provider_id,
+                            "listVisibility": visibility.as_gmail(),
+                        }),
+                        None,
+                    )?;
+                    accounts.push(account_id);
+                }
+                tx.commit()?;
+                Ok(accounts)
+            })
+            .await?;
+        for account_id in accounts {
+            self.nudge(Some(account_id), || SyncCmd::RunActions).await;
+        }
+        Ok(())
     }
 
     pub async fn delete_label(&self, id: i64) -> Result<()> {
@@ -16942,6 +17305,174 @@ mod server_timeout_tests {
 }
 
 #[cfg(test)]
+mod hidden_folder_tests {
+    use super::*;
+
+    /// A folder hidden leaves the sidebar's folders with the folders in it,
+    /// and shows again when chosen so. The Inbox and folders with a role
+    /// always show, and Gmail keeps its labels (#253).
+    #[tokio::test]
+    async fn an_account_hides_and_shows_its_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let (sent, notes, ideas) = core
+            .db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                let folder = |path: &str, role: Option<&str>| {
+                    repo::folders::upsert(conn, 1, path, Some("/"), role)
+                };
+                Ok((
+                    folder("Sent", Some(roles::SENT))?,
+                    folder("Notes", None)?,
+                    folder("Notes/Ideas", None)?,
+                ))
+            })
+            .await
+            .unwrap();
+        let shown = || async {
+            core.list_shown_folders(Some(1))
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|folder| folder.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown().await, [1, sent, notes, ideas]);
+
+        core.set_folder_hidden(notes, true).await.unwrap();
+        assert_eq!(shown().await, [1, sent]);
+        // Every folder still is, for rules and the like.
+        assert_eq!(core.list_folders(Some(1)).await.unwrap().len(), 4);
+        let listed = core.account_folders(1).await.unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|folder| (
+                    folder.names.join(" / "),
+                    folder.always_shown,
+                    folder.hidden,
+                    folder.inside_hidden
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("INBOX".to_owned(), true, false, false),
+                ("Notes".to_owned(), false, true, false),
+                ("Notes / Ideas".to_owned(), false, false, true),
+                ("Sent".to_owned(), true, false, false),
+            ]
+        );
+        for always in [1, sent] {
+            assert!(core.set_folder_hidden(always, true).await.is_err());
+        }
+
+        core.set_folder_hidden(notes, false).await.unwrap();
+        assert_eq!(shown().await, [1, sent, notes, ideas]);
+
+        core.db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE accounts SET mail_protocol = 'gmail', provider = 'gmail' WHERE id = 1",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(core.set_folder_hidden(notes, true).await.is_err());
+        assert!(core.account_folders(1).await.is_err());
+    }
+
+    /// IMAP and JMAP accounts leave folders out of their sync, but for the
+    /// Inbox, Sent and Drafts, and others sync all their folders together
+    /// (#253).
+    #[tokio::test]
+    async fn imap_and_jmap_accounts_choose_the_folders_they_sync() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let (sent, lists) = core
+            .db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                Ok((
+                    repo::folders::upsert(conn, 1, "Sent", Some("/"), Some(roles::SENT))?,
+                    repo::folders::upsert(conn, 1, "Lists", Some("/"), None)?,
+                ))
+            })
+            .await
+            .unwrap();
+        let sync = || async {
+            core.account_folders(1)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|folder| {
+                    (
+                        folder.id,
+                        folder.synced,
+                        folder.always_synced,
+                        folder.syncable,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+
+        core.set_folder_synced(lists, false).await.unwrap();
+        assert_eq!(
+            sync().await,
+            [
+                (1, true, true, true),
+                (lists, false, false, true),
+                (sent, true, true, true),
+            ]
+        );
+        for always in [1, sent] {
+            assert!(core.set_folder_synced(always, false).await.is_err());
+        }
+        // Opening it checks it, and doesn't change what syncs.
+        core.check_folder(lists).await.unwrap();
+        core.set_folder_synced(lists, true).await.unwrap();
+        assert!(sync().await.iter().all(|(_, synced, ..)| *synced));
+
+        // A JMAP account's folders are its mailboxes, which have ids.
+        let protocol = |protocol: &'static str| {
+            core.db.write(move |conn| {
+                conn.execute(
+                    "UPDATE accounts SET mail_protocol = ?1 WHERE id = 1",
+                    [protocol],
+                )?;
+                conn.execute(
+                    "UPDATE folders SET jmap_id = CASE WHEN ?1 = 'jmap' THEN 'mailbox-' || id END
+                     WHERE account_id = 1",
+                    [protocol],
+                )?;
+                Ok(())
+            })
+        };
+        protocol("jmap").await.unwrap();
+        core.set_folder_synced(lists, false).await.unwrap();
+        assert_eq!(
+            sync().await,
+            [
+                (1, true, true, true),
+                (lists, false, false, true),
+                (sent, true, true, true),
+            ]
+        );
+        core.check_folder(lists).await.unwrap();
+        core.set_folder_synced(lists, true).await.unwrap();
+
+        protocol("pop3").await.unwrap();
+        assert!(core.set_folder_synced(lists, false).await.is_err());
+        assert!(!sync().await.iter().any(|(_, _, _, syncable)| *syncable));
+    }
+}
+
+#[cfg(test)]
 mod folder_role_tests {
     use super::*;
 
@@ -18692,5 +19223,81 @@ mod contact_import_tests {
             .await
             .unwrap();
         assert_eq!(preview.problem, Some(ContactFileProblem::TooLarge));
+    }
+}
+
+#[cfg(test)]
+mod label_list_visibility_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_gmail_label_hides_here_at_once_and_in_gmail_with_the_next_pass() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                crate::db::testutil::seed_account(conn);
+                conn.execute_batch(
+                    "UPDATE accounts SET mail_protocol = 'gmail', provider = 'gmail' WHERE id = 1;
+                     INSERT INTO labels (id, name, keyword, scope, owner_account_id, origin)
+                       VALUES (40, 'Work', 'Work', 'account', 1, 'provider'),
+                              (41, 'Mine', 'Mine', 'global', NULL, 'user');
+                     INSERT INTO gmail_labels
+                       (account_id, provider_id, name, kind, local_label_id, list_visibility)
+                       VALUES (1, 'Label_1', 'Work', 'user', 40, 'labelShow');",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        core.set_label_list_visibility(40, LabelListVisibility::Hide)
+            .await
+            .unwrap();
+        let work = core
+            .list_labels()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|label| label.id == 40)
+            .unwrap();
+        assert_eq!(work.list_visibility, LabelListVisibility::Hide);
+        let queued = core
+            .db
+            .read(|conn| {
+                let mut stmt = conn
+                    .prepare("SELECT kind, payload FROM pending_actions WHERE state = 'pending'")?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows)
+            })
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(kind, payload)| {
+                (
+                    kind,
+                    serde_json::from_str::<serde_json::Value>(&payload).unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            queued,
+            [(
+                "gmail_label_list_visibility".to_owned(),
+                serde_json::json!({"providerId": "Label_1", "listVisibility": "labelHide"})
+            )]
+        );
+        // A label of Flectar Mail's own isn't in Gmail's label list.
+        assert!(
+            core.set_label_list_visibility(41, LabelListVisibility::Hide)
+                .await
+                .is_err()
+        );
     }
 }
