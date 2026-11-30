@@ -224,6 +224,17 @@ fi
 
 mkdir -p "$BUILD_DIR"
 
+# hvigor builds a copy of the shell project, made fresh for each build. The
+# per-build edits below (the flavour's build profile, the bundle and version in
+# app.json5, the generated pages, local.properties) then never touch a tracked
+# file, however the build ends, and no earlier build's output can leak in.
+WORK_SHELL="$BUILD_DIR/shell"
+rm -rf "$WORK_SHELL"
+mkdir -p "$WORK_SHELL"
+cp -R "$SHELL_DIR/." "$WORK_SHELL/"
+rm -rf "$WORK_SHELL/entry/build" "$WORK_SHELL/.hvigor"
+SHELL_DIR="$WORK_SHELL"
+
 # 0. hvigor prerequisites ----------------------------------------------------
 # The HarmonyOS SDK has its own layout (sdk/default/{openharmony,hms}) and the
 # DevEco/CLI hvigor resolves it directly. The OpenHarmony SDK is flat, so its
@@ -276,34 +287,16 @@ SO="$REPO_DIR/target/$SO_DIR/lib$LIB.so"
 # OpenHarmony reports it unavailable.
 cp "$SHELL_DIR/page-templates/Index.$APP.ets" "$SHELL_DIR/entry/src/main/ets/pages/Index.ets"
 cp "$SHELL_DIR/page-templates/ScanQr.$SCAN_KIT.ets" "$SHELL_DIR/entry/src/main/ets/pages/ScanQr.ets"
-# Drop the previous ArkTS build outputs: hvigor's compiled modules.abc must be
-# produced by this run, or a failed compile would silently package the previous
-# APP's abc (its XComponent libraryname would load the wrong native module).
-# The project .hvigor metadata is also flavour-specific: a HarmonyOS hvigor
-# run otherwise leaves a 7.26 plugin in it that rejects runtimeOS OpenHarmony.
-rm -rf "$SHELL_DIR/entry/build" "$SHELL_DIR/.hvigor"
 # Align AppScope/app.json5 with the selected bundle for this build: hvigor
 # generates the ArkTS BuildProfile from it, so a BUNDLE override must reach
 # this file as well as the final module.json.
 APP_JSON5="$SHELL_DIR/AppScope/app.json5"
-APP_JSON5_BAK="$BUILD_DIR/app.json5.bak"
-cp "$APP_JSON5" "$APP_JSON5_BAK"
-restore_app_json5() { mv "$APP_JSON5_BAK" "$APP_JSON5" 2>/dev/null || true; }
-# The HarmonyOS and OpenHarmony hvigor schemas each accept only their own
-# runtimeOS, so the two products live in separate profile files. The primary
-# build-profile.json5 is HarmonyOS; swap in the OpenHarmony one for that
-# flavour and restore both files on exit.
-PROFILE_JSON5="$SHELL_DIR/build-profile.json5"
-PROFILE_JSON5_BAK="$BUILD_DIR/build-profile.json5.bak"
-cp "$PROFILE_JSON5" "$PROFILE_JSON5_BAK"
+# The HarmonyOS hvigor rejects an OpenHarmony runtimeOS, so the two products
+# live in separate profile files. build-profile.json5 is HarmonyOS; the copy
+# takes the OpenHarmony one for that flavour.
 if [ "$SCAN_KIT" = openharmony ]; then
-    cp "$SHELL_DIR/build-profile.openharmony.json5" "$PROFILE_JSON5"
+    cp "$SHELL_DIR/build-profile.openharmony.json5" "$SHELL_DIR/build-profile.json5"
 fi
-restore_profiles() {
-    mv "$PROFILE_JSON5_BAK" "$PROFILE_JSON5" 2>/dev/null || true
-    restore_app_json5
-}
-trap restore_profiles EXIT INT TERM
 sed -i "s/bundleName: '[^']*'/bundleName: '$BUNDLE'/" "$APP_JSON5"
 sed -i "s/versionCode: [0-9]*/versionCode: $VERSION_CODE/" "$APP_JSON5"
 sed -i "s/versionName: '[^']*'/versionName: '$VERSION_NAME'/" "$APP_JSON5"

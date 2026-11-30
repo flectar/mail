@@ -72,10 +72,11 @@ The port builds in two flavours:
 
 `SCAN_KIT=auto` (the default) uses HarmonyOS when `HARMONY_CLT_ROOT` has the
 hms Scan Kit, otherwise OpenHarmony. Set `SCAN_KIT=harmony` or
-`SCAN_KIT=openharmony` to choose explicitly. Each hvigor schema accepts only
-its own `runtimeOS`, so the flavours live in `build-profile.json5`
-(HarmonyOS) and `build-profile.openharmony.json5`; the build swaps in the
-OpenHarmony profile for that flavour and restores it on exit. The build
+`SCAN_KIT=openharmony` to choose explicitly. The HarmonyOS hvigor rejects an
+OpenHarmony `runtimeOS`, so the flavours live in `build-profile.json5`
+(HarmonyOS) and `build-profile.openharmony.json5`. The build works in a fresh
+copy of `shell/` under `build/shell` and uses the OpenHarmony profile there,
+so it never edits a tracked file. The build
 asserts the `modules.abc` module table contains `@hms:core.scan` only for
 HarmonyOS.
 
@@ -169,9 +170,11 @@ and never receives the keystore or its password. The password comes from
 version downgrade") because the shared bundle name carries the DevEco
 project's version code.
 
-The ArkTS entry page (`shell/entry/src/main/ets/pages/Index.ets`) is generated
-from `shell/page-templates/Index.<APP>.ets` by the build script and is not
-tracked; an IDE build that bypasses the script needs that copy first.
+The build script works in a copy of `shell/` under `build/shell`. It generates
+the entry page (`Index.ets`) and the scanner module (`ScanQr.ets`) there from
+`shell/page-templates/`, and sets the bundle and version in that copy's
+`app.json5`. An IDE build of `shell/` itself needs those two pages copied into
+`shell/entry/src/main/ets/pages/` first.
 
 ## CI
 
