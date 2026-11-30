@@ -17,7 +17,8 @@
 #                   checks, which must never touch signing material).
 #
 # Scanner modes:
-#   SCAN_KIT=auto   HarmonyOS when HARMONY_CLT_ROOT has the hms SDK; otherwise
+#   SCAN_KIT=auto   HarmonyOS when the HarmonyOS tools with Scan Kit are found
+#                   (HARMONY_CLT_ROOT, or the newest HNP install); otherwise
 #                   OpenHarmony. No scanner there, but codes and displayed QR
 #                   codes still pair devices.
 #   SCAN_KIT=harmony
@@ -75,11 +76,36 @@ log "bundle: $BUNDLE"
 UNSIGNED="$BUILD_DIR/$LIB-unsigned.hap"
 SIGNED="$BUILD_DIR/$LIB-signed.hap"
 
+# HarmonyOS command-line tools (DevEco/CLT) for the HarmonyOS flavour. Their
+# SDK has its own layout, sdk/default/{openharmony,hms}, and the hms tree holds
+# Scan Kit. The newest install wins; set HARMONY_CLT_ROOT to pick another.
+HARMONY_CLT_ROOT="${HARMONY_CLT_ROOT:-}"
+if [ -z "$HARMONY_CLT_ROOT" ] && [ -d /data/service/hnp/hmos-clt.org ]; then
+    HARMONY_CLT_ROOT=$(python3 - /data/service/hnp/hmos-clt.org <<'PY'
+import pathlib
+import re
+import sys
+
+roots = [path for path in pathlib.Path(sys.argv[1]).iterdir()
+         if (path / "sdk/default/hms/ets/kits/@kit.ScanKit.d.ts").is_file()]
+if roots:
+    print(max(roots, key=lambda path: [int(n) for n in re.findall(r"[0-9]+", path.name)]))
+PY
+) || die "cannot list the HarmonyOS tools under /data/service/hnp/hmos-clt.org"
+fi
+HARMONY_CLT_ROOT="${HARMONY_CLT_ROOT%/}"
+if [ -n "$HARMONY_CLT_ROOT" ]; then
+    HARMONY_SDK_ROOT="${HARMONY_SDK_ROOT:-$HARMONY_CLT_ROOT/sdk}"
+    HARMONY_NODE_HOME="${HARMONY_NODE_HOME:-$HARMONY_CLT_ROOT/node/bin}"
+    HARMONY_HVIGOR="${HARMONY_HVIGOR:-$HARMONY_CLT_ROOT/hvigor/bin/hvigorw}"
+    HARMONY_HAP_SIGN_TOOL="${HARMONY_HAP_SIGN_TOOL:-$HARMONY_SDK_ROOT/default/openharmony/toolchains/lib/hap-sign-tool}"
+fi
+
 # SCAN_KIT selects both the ArkTS scanner module and the SDK/toolchain.
 SCAN_KIT="${SCAN_KIT:-auto}"
 case "$SCAN_KIT" in
     auto)
-        if [ -n "${HARMONY_CLT_ROOT:-}" ] \
+        if [ -n "$HARMONY_CLT_ROOT" ] \
             && [ -f "$HARMONY_SDK_ROOT/default/hms/ets/kits/@kit.ScanKit.d.ts" ]; then
             SCAN_KIT=harmony
         else
@@ -93,7 +119,7 @@ esac
 if [ "$SCAN_KIT" = harmony ]; then
     PRODUCT=default
     FEATURE_ARGS=""
-    [ -n "${HARMONY_CLT_ROOT:-}" ] || die "HarmonyOS build needs HARMONY_CLT_ROOT"
+    [ -n "$HARMONY_CLT_ROOT" ] || die "HarmonyOS build needs HARMONY_CLT_ROOT"
     [ -f "$HARMONY_SDK_ROOT/default/hms/ets/kits/@kit.ScanKit.d.ts" ] \
         || die "HarmonyOS SDK with Scan Kit not found under $HARMONY_SDK_ROOT"
     [ -x "$HARMONY_HVIGOR" ] || die "hvigor not found: $HARMONY_HVIGOR"
@@ -242,7 +268,7 @@ SHELL_DIR="$WORK_SHELL"
 if [ "$SCAN_KIT" = harmony ]; then
     [ -f "$HARMONY_SDK_ROOT/default/sdk-pkg.json" ] \
         || die "HarmonyOS SDK not found under $HARMONY_SDK_ROOT/default"
-    printf 'sdk.dir=%s\nnodejs.dir=%s\n' "$HARMONY_SDK_ROOT" "$HARMONY_CLT_ROOT/node" \
+    printf 'sdk.dir=%s\nnodejs.dir=%s\n' "$HARMONY_SDK_ROOT" "$(dirname "$HARMONY_NODE_HOME")" \
         > "$SHELL_DIR/local.properties"
 else
     # hvigor resolves SDK components through a version-nested root referenced
