@@ -1091,6 +1091,9 @@ struct Index {
           this.showIme(pending);
         }
       }).catch((error: BusinessError): void => {
+        // A failed attach leaves the controller without its text listener,
+        // so input would go nowhere: the next request attaches again.
+        this.imeAttached = false;
         this.imeAttachPending = false;
         const pending = this.pendingImePassword;
         this.pendingImePassword = undefined;
