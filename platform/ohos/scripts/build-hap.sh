@@ -256,6 +256,11 @@ rm -rf "$WORK_SHELL"
 mkdir -p "$WORK_SHELL"
 cp -R "$SHELL_DIR/." "$WORK_SHELL/"
 rm -rf "$WORK_SHELL/entry/build" "$WORK_SHELL/.hvigor"
+# The pages folder only holds the pages generated below, so a fresh checkout
+# has none, and an IDE build's copies must not come along.
+rm -f "$WORK_SHELL/entry/src/main/ets/pages/Index.ets" \
+    "$WORK_SHELL/entry/src/main/ets/pages/ScanQr.ets"
+mkdir -p "$WORK_SHELL/entry/src/main/ets/pages"
 SHELL_DIR="$WORK_SHELL"
 
 # 0. hvigor prerequisites ----------------------------------------------------
