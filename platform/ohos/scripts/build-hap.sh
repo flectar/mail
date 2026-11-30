@@ -116,12 +116,10 @@ case "$SCAN_KIT" in
             SCAN_KIT=openharmony
         fi
         ;;
-    harmony|on|scan-kit) SCAN_KIT=harmony ;;
-    openharmony|off|no-scan-kit) SCAN_KIT=openharmony ;;
+    harmony|openharmony) ;;
     *) die "SCAN_KIT must be auto, harmony or openharmony (got: $SCAN_KIT)" ;;
 esac
 if [ "$SCAN_KIT" = harmony ]; then
-    PRODUCT=default
     FEATURE_ARGS=""
     [ -n "$HARMONY_CLT_ROOT" ] || die "HarmonyOS build needs HARMONY_CLT_ROOT"
     [ -f "$HARMONY_SDK_ROOT/default/hms/ets/kits/@kit.ScanKit.d.ts" ] \
@@ -131,11 +129,10 @@ if [ "$SCAN_KIT" = harmony ]; then
     SDK="$HARMONY_SDK_ROOT/default/openharmony"
     HAP_SIGN_TOOL="${HARMONY_HAP_SIGN_TOOL:-$HAP_SIGN_TOOL}"
 else
-    PRODUCT=default
     FEATURE_ARGS="--no-default-features"
     SDK="$OHOS_SDK_ROOT"
 fi
-log "scan kit: $SCAN_KIT (product $PRODUCT)"
+log "scan kit: $SCAN_KIT"
 # The HarmonyOS mail hap keeps its established name and the OpenHarmony one
 # gets its own, so neither build overwrites the other's hap. The demo has no
 # scanner, so both of its flavours are the same app and keep the name
@@ -217,10 +214,7 @@ validate_profile() {
     esac
 }
 
-if [ "$SCAN_KIT" = harmony ]; then
-    [ -x "$HARMONY_HVIGOR" ] || die "hvigor not found: $HARMONY_HVIGOR"
-    [ -x "$HARMONY_NODE_HOME/node" ] || die "node not found: $HARMONY_NODE_HOME/node"
-else
+if [ "$SCAN_KIT" = openharmony ]; then
     [ -f "$HVIGOR_JS" ] || die "hvigor not found: $HVIGOR_JS"
 fi
 [ -d "$JAVA_HOME" ] || die "JAVA_HOME not found: $JAVA_HOME"
@@ -342,7 +336,7 @@ if [ "$SCAN_KIT" = harmony ]; then
           OHOS_BASE_SDK_HOME="$HARMONY_SDK_ROOT" DEVECO_SDK_HOME="$HARMONY_SDK_ROOT" \
           externalApiPaths="$HARMONY_SDK_ROOT/default/hms/ets" \
           "$HARMONY_HVIGOR" \
-            assembleHap -m module -p module=entry@default -p product="$PRODUCT" -p buildMode="$PROFILE" \
+            assembleHap -m module -p module=entry@default -p product=default -p buildMode="$PROFILE" \
             > "$HVIGOR_LOG" 2>&1 ) || true
 else
     ( cd "$SHELL_DIR" && \
@@ -353,7 +347,7 @@ else
           OHOS_BASE_SDK_HOME="$SDK" DEVECO_SDK_HOME="$SDK" \
           externalApiPaths="$SDK/ets/api:$SDK/ets/kits:$SDK/ets/arkts" \
           "$NODE_BIN" "$HVIGOR_JS" \
-            assembleHap -m module -p module=entry@default -p product="$PRODUCT" -p buildMode="$PROFILE" \
+            assembleHap -m module -p module=entry@default -p product=default -p buildMode="$PROFILE" \
             > "$HVIGOR_LOG" 2>&1 ) || true
 fi
 
