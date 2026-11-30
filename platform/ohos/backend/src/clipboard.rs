@@ -12,6 +12,15 @@
 //! that read and waits for the answer, at most as long as the pasteboard's own
 //! synchronous reads wait.
 //!
+//! Whether the pasteboard still holds what the app wrote or read is told by
+//! its change count, which writes on this device move, and by the service's
+//! notices of copies on other devices. Neither covers everything. Another
+//! device's copy can become what a paste gets without a notice, when Wi-Fi
+//! comes back or that device comes online again, and `OH_Pasteboard_Subscribe`
+//! reports success even when the service turned the subscription down. In
+//! those rare cases a paste gets the app's own copy instead of the other
+//! device's.
+//!
 //! Neither the clipboard's contents nor their size are logged.
 
 use core::ffi::{c_int, c_void};
@@ -60,7 +69,9 @@ static ANSWERED: Condvar = Condvar::new();
 
 /// Another device's copy reaches the pasteboard's change count only once
 /// something pastes it, so the service's notices of such copies are counted
-/// here. Without the notices, what the app wrote or read is never reused.
+/// here. When the observer can't be set up, what the app wrote or read is
+/// never reused. A subscription the service turned down goes unnoticed, though
+/// (see the module docs).
 static REMOTE_COPIES: AtomicU64 = AtomicU64::new(0);
 static WATCHING_REMOTE: AtomicBool = AtomicBool::new(false);
 
