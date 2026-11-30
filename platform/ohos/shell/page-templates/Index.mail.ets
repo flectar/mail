@@ -784,10 +784,18 @@ struct Index {
   // Scan a QR code to pair devices in Flectar Mail Sync. ScanQr uses Scan
   // Kit on HarmonyOS and reports the scanner unavailable on OpenHarmony.
   private async scanQr(requestId: number): Promise<void> {
-    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    const outcome = await scanWithKit(context);
-    this.nativeModule?.pickerClosed?.(requestId);
-    this.reportBridgeResult(requestId, outcome.code, '', outcome.error);
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const outcome = await scanWithKit(context);
+      this.nativeModule?.pickerClosed?.(requestId);
+      this.reportBridgeResult(requestId, outcome.code, '', outcome.error);
+    } catch (error) {
+      this.nativeModule?.pickerClosed?.(requestId);
+      const failure = error as BusinessError;
+      hilog.error(0x0000, LOG_TAG, 'QR code scanner failed: %{public}d %{public}s',
+        failure.code, failure.message);
+      this.reportBridgeResult(requestId, '', '', failure.message ?? 'QR code scanner failed');
+    }
   }
 
   // Select several documents and stage each copy. The native side receives a
