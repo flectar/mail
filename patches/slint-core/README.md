@@ -36,8 +36,8 @@ declares but does not import, so `cargo machete` can scan the crate.
 `0003-layer-texture-limit.patch` adds `set_max_layer_dimension()` and
 `max_layer_dimension()`. The OHOS shell and the desktop GPU path fill it from
 `max_texture_dimension_2d`. `render_layer()` then returns `None` for a larger
-layer instead of asking the backend for it. The renderer draws none of that
-item's children, which is still better than ending the app.
+layer instead of asking the backend for it, and logs that once. The renderer
+draws none of that item's children, which is still better than ending the app.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.

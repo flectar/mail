@@ -23,7 +23,7 @@ use alloc::boxed::Box;
 use core::cell::RefCell;
 use core::pin::Pin;
 #[cfg(feature = "std")]
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 #[cfg(feature = "std")]
 use std::collections::HashMap;
 use vtable::VRc;
@@ -914,6 +914,11 @@ pub trait LayerRenderer<'cache>: ItemRenderer {
 #[cfg(feature = "std")]
 static MAX_LAYER_DIMENSION: AtomicU32 = AtomicU32::new(0);
 
+/// Whether a layer beyond the limit has been reported. A skipped layer is
+/// skipped again on every frame, so it is logged once.
+#[cfg(feature = "std")]
+static LAYER_LIMIT_REPORTED: AtomicBool = AtomicBool::new(false);
+
 /// Sets the maximum texture dimension for layers. The value comes from the
 /// graphics device's `max_texture_dimension_2d`, so a tall clip cannot ask for
 /// a texture larger than the device supports.
@@ -956,13 +961,18 @@ where
         let physical_origin = bounding_rect.origin.cast() * scale_factor;
         let layer_size = bounding_rect.size.cast() * scale_factor;
 
+        // A texture beyond the device's limit fails wgpu validation, which
+        // aborts the render thread. Without a layer the renderer draws none of
+        // the item's children, which is still better than ending the app.
         let max = max_layer_dimension();
         if max != 0 && (layer_size.width > max as f32 || layer_size.height > max as f32) {
-            crate::debug_log!(
-                "layer of {}x{} exceeds the maximum texture dimension {max}; skipping",
-                layer_size.width,
-                layer_size.height
-            );
+            if !LAYER_LIMIT_REPORTED.swap(true, Ordering::Relaxed) {
+                crate::debug_log!(
+                    "layer of {}x{} exceeds the maximum texture dimension {max}; skipping it",
+                    layer_size.width,
+                    layer_size.height
+                );
+            }
             return None;
         }
 
