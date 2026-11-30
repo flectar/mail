@@ -19,13 +19,13 @@
 # Scanner modes:
 #   SCAN_KIT=auto   HarmonyOS when the HarmonyOS tools with Scan Kit are found
 #                   (HARMONY_CLT_ROOT, or the newest HNP install); otherwise
-#                   OpenHarmony. No scanner there, but codes and displayed QR
-#                   codes still pair devices.
+#                   OpenHarmony. RELEASE_SIGN=1 stops instead of falling back.
 #   SCAN_KIT=harmony
 #                   HarmonyOS SDK + Scan Kit. Requires HARMONY_CLT_ROOT (the
 #                   DevEco/CLI tools tree with sdk/default/hms).
 #   SCAN_KIT=openharmony
-#                   OpenHarmony SDK; Scan Kit is not part of it.
+#                   OpenHarmony SDK; Scan Kit is not part of it. No scanner,
+#                   but codes and displayed QR codes still pair devices.
 #
 # Both debug and release profiles are checked before the build: the profile
 # must name $BUNDLE, have the mode's type (debug/release), and not be expired.
@@ -101,13 +101,17 @@ if [ -n "$HARMONY_CLT_ROOT" ]; then
     HARMONY_HAP_SIGN_TOOL="${HARMONY_HAP_SIGN_TOOL:-$HARMONY_SDK_ROOT/default/openharmony/toolchains/lib/hap-sign-tool}"
 fi
 
-# SCAN_KIT selects both the ArkTS scanner module and the SDK/toolchain.
+# SCAN_KIT selects both the ArkTS scanner module and the SDK/toolchain. A
+# signed release never falls back to OpenHarmony on its own: that hap has no
+# scanner, so it has to be asked for.
 SCAN_KIT="${SCAN_KIT:-auto}"
 case "$SCAN_KIT" in
     auto)
         if [ -n "$HARMONY_CLT_ROOT" ] \
             && [ -f "$HARMONY_SDK_ROOT/default/hms/ets/kits/@kit.ScanKit.d.ts" ]; then
             SCAN_KIT=harmony
+        elif [ "${RELEASE_SIGN:-0}" = "1" ]; then
+            die "RELEASE_SIGN=1 needs the HarmonyOS tools with Scan Kit; set SCAN_KIT=openharmony to sign an OpenHarmony hap"
         else
             SCAN_KIT=openharmony
         fi
