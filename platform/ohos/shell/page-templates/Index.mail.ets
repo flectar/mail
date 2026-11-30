@@ -1084,14 +1084,17 @@ struct Index {
         hilog.info(0x0000, LOG_TAG, 'IME attached');
         const pending = this.pendingImePassword;
         this.pendingImePassword = undefined;
-        if (pending !== undefined && pending !== password) {
+        // A request that came in meanwhile is served now: a new type needs a
+        // new attach, and a tap during a reattach without the keyboard
+        // still raises it.
+        if (pending !== undefined && (pending !== password || !showKeyboard)) {
           this.showIme(pending);
         }
       }).catch((error: BusinessError): void => {
         this.imeAttachPending = false;
         const pending = this.pendingImePassword;
         this.pendingImePassword = undefined;
-        if (pending !== undefined && pending !== password) {
+        if (pending !== undefined && (pending !== password || !showKeyboard)) {
           this.showIme(pending);
         }
         hilog.error(0x0000, LOG_TAG, 'IME attach failed: %{public}d %{public}s',
