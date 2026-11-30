@@ -574,10 +574,13 @@ pub(super) unsafe extern "C" fn clipboard_result(
                 .filter(|value| !value.is_empty())
         };
         let outcome = match read_int64(env, argv[1]) {
+            // HTML longer than a formatted paste uses is not kept.
             Some(0) => slint_ohos_backend::clipboard::ReadOutcome::Read(
                 slint_ohos_backend::clipboard::Contents {
                     text: read(2),
-                    html: read(3),
+                    html: read(3).filter(|html| {
+                        html.len() <= flectar_mail::platform::MAX_CLIPBOARD_HTML_BYTES
+                    }),
                 },
             ),
             Some(1) => slint_ohos_backend::clipboard::ReadOutcome::Refused,

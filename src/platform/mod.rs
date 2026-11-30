@@ -38,6 +38,10 @@ mod ohos;
 #[cfg(target_env = "ohos")]
 pub use ohos::*;
 
+/// The most clipboard HTML a formatted paste uses, so a host that reads the
+/// clipboard's HTML can leave longer HTML out.
+pub use crate::compose_paste::MAX_HTML_BYTES as MAX_CLIPBOARD_HTML_BYTES;
+
 /// Android and OpenHarmony memory levels, whose mapping every platform tests.
 #[cfg(any(test, target_os = "android", target_env = "ohos"))]
 mod memory_levels;
