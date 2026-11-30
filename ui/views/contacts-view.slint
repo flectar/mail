@@ -407,7 +407,7 @@ export component ContactsView inherits Rectangle {
                                 x: LayoutMetrics.list-row-inset;
                                 width: max(0px, contact-list.visible-width - 2 * LayoutMetrics.list-row-inset);
                                 height: contact-lines.y + contact-lines.height + 9px;
-                                border-radius: 6px;
+                                border-radius: LayoutMetrics.small-radius;
                                 background: contact.selected ? root.selected-row : root.surface;
 
                                 Avatar {
@@ -719,7 +719,7 @@ export component ContactsView inherits Rectangle {
                         if root.is-suggested : Rectangle {
                             height: max(root.compact ? 66px : 52px, suggested-note.preferred-height + 24px);
                             background: root.accent-soft;
-                            border-radius: 8px;
+                            border-radius: LayoutMetrics.corner-radius;
                             HorizontalBox {
                                 padding: 12px;
                                 spacing: 10px;

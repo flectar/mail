@@ -1,5 +1,5 @@
 import { TypeScale } from "../typography.slint";
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 
 // The hover help bubble shared by the application's controls: a box with a
 // caret pointing at what it describes, dark on a light theme and light on a
@@ -45,7 +45,7 @@ export component TooltipBubble inherits Rectangle {
         y: root.caret-side == "top" ? root.caret : 0px;
         width: root.box-width;
         height: root.bubble-height;
-        border-radius: 6px;
+        border-radius: LayoutMetrics.small-radius;
         background: root.bubble-color;
 
         label := Text {

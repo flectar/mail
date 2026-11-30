@@ -3,7 +3,7 @@ import { EmailTemplateRow } from "../models.slint";
 import { Button } from "button.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton, LineEdit, TextEdit } from "controls.slint";
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { PopupMenu } from "popup-menu.slint";
 
@@ -92,7 +92,7 @@ export component EmailTemplates inherits Rectangle {
         y: root.compact ? 0px : (parent.height - self.height) / 2;
         width: root.compact ? parent.width : min(620px, parent.width - 32px);
         height: root.compact ? parent.height : min(560px, parent.height - 32px);
-        border-radius: root.compact ? 0px : 12px;
+        border-radius: root.compact ? 0px : LayoutMetrics.corner-base * 1.2;
         border-width: root.compact ? 0px : 1px;
         border-color: root.ui-border-color;
         background: root.surface-color;
@@ -202,7 +202,7 @@ export component EmailTemplates inherits Rectangle {
                     for template[index] in root.templates : Rectangle {
                         width: max(0px, templates-list.visible-width - 12px);
                         height: template-detail.y + template-detail.height + 12px;
-                        border-radius: 7px;
+                        border-radius: LayoutMetrics.corner-base * 0.7;
                         background: template-hit.has-hover ? root.hover-color : transparent;
 
                         template-name := Text {

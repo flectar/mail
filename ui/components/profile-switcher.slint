@@ -29,7 +29,7 @@ component ProfileMenuRow inherits Rectangle {
     callback activated;
 
     height: 32px;
-    border-radius: 6px;
+    border-radius: LayoutMetrics.small-radius;
     background: root.enabled && (root.highlighted || hit.has-hover) ? AppTheme.control-bg : transparent;
 
     if root.checked : Image {
@@ -46,7 +46,7 @@ component ProfileMenuRow inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: 10px;
         height: 10px;
-        border-radius: 5px;
+        border-radius: self.height / 2;
         background: root.dot-color;
         opacity: root.enabled ? 1 : 0.45;
     }
@@ -165,7 +165,7 @@ export component ProfileSwitcher inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: 10px;
         height: 10px;
-        border-radius: 5px;
+        border-radius: self.height / 2;
         background: root.foreground;
         opacity: 0.9;
     }
@@ -219,7 +219,7 @@ export component ProfileSwitcher inherits Rectangle {
         forward-focus: menu-keys;
 
         Rectangle {
-            border-radius: 8px;
+            border-radius: LayoutMetrics.corner-radius;
             border-width: 1px;
             border-color: AppTheme.border;
             background: AppTheme.surface-raised;

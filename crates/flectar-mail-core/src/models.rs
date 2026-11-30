@@ -3117,6 +3117,42 @@ impl ReadReceiptPolicy {
     }
 }
 
+/// How round the interface's corners are. Every corner follows one base
+/// size (ui/design-system.slint), which this picks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Corners {
+    Square,
+    Small,
+    #[default]
+    Default,
+    Large,
+    Larger,
+}
+
+impl Corners {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Square => "square",
+            Self::Small => "small",
+            Self::Default => "default",
+            Self::Large => "large",
+            Self::Larger => "larger",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "square" => Some(Self::Square),
+            "small" => Some(Self::Small),
+            "default" => Some(Self::Default),
+            "large" => Some(Self::Large),
+            "larger" => Some(Self::Larger),
+            _ => None,
+        }
+    }
+}
+
 /// The interface's text size (#231), as a step on the system's own text size.
 /// Message zoom and the composer's text size stay separate.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3407,6 +3443,9 @@ pub struct Settings {
     /// The interface's text size.
     #[serde(default)]
     pub interface_text_size: InterfaceTextSize,
+    /// How round the interface's corners are.
+    #[serde(default)]
+    pub corners: Corners,
     /// On a metered connection, such as a phone's mobile data, accounts
     /// check for mail but download messages only when they're opened
     /// (#253). Each device keeps its own.
@@ -3922,6 +3961,7 @@ impl Default for Settings {
             message_appearance: MessageAppearance::default(),
             reduce_motion: ReduceMotion::default(),
             interface_text_size: InterfaceTextSize::default(),
+            corners: Corners::default(),
             pause_downloads_when_metered: false,
             read_receipts: ReadReceiptPolicy::default(),
             empty_trash_after_days: 0,
@@ -4473,6 +4513,16 @@ mod tests {
             InterfaceTextSize::Largest,
         ] {
             assert_eq!(InterfaceTextSize::parse(size.as_str()), Some(size));
+        }
+        assert_eq!(s.corners, Corners::Default);
+        for corners in [
+            Corners::Square,
+            Corners::Small,
+            Corners::Default,
+            Corners::Large,
+            Corners::Larger,
+        ] {
+            assert_eq!(Corners::parse(corners.as_str()), Some(corners));
         }
         // Settings saved before the choice existed take the safe default.
         assert_eq!(s.add_invitations, AddInvitations::Known);

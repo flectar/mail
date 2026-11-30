@@ -8,6 +8,7 @@ import { FocusVisibleScope } from "components/focus-visible-scope.slint";
 import { SettingsCard } from "components/settings-components.slint";
 import { AppTheme, LayoutMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
+import { Badge } from "components/badge.slint";
 
 export struct SyncDeviceRow {
     id: string,
@@ -189,20 +190,10 @@ component DeviceRow inherits Rectangle {
                     overflow: elide;
                     vertical-alignment: center;
                 }
-                if root.device.this-device : Rectangle {
-                    width: this-label.preferred-width + 14px;
-                    height: 18px;
+                if root.device.this-device : Badge {
                     y: (parent.height - self.height) / 2;
-                    border-radius: 9px;
-                    background: root.accent-soft;
-                    this-label := Text {
-                        text: @tr("This device");
-                        color: root.accent;
-                        font-size: TypeScale.caption;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
+                    text: @tr("This device");
+                    tone: "accent";
                 }
             }
             Text {
@@ -307,7 +298,7 @@ component PeriodChoice inherits FocusVisibleScope {
     }
 
     Rectangle {
-        border-radius: 15px;
+        border-radius: LayoutMetrics.corner-base * 1.5;
         background: root.selected ? AppTheme.surface : transparent;
         border-width: root.focus-visible ? 2px : root.selected ? 1px : 0px;
         border-color: root.focus-visible ? AppTheme.accent : AppTheme.border;
@@ -324,21 +315,9 @@ component PeriodChoice inherits FocusVisibleScope {
             }
             if root.badge != "" : VerticalLayout {
                 alignment: center;
-                Rectangle {
-                    height: 20px;
-                    border-radius: 10px;
-                    background: AppTheme.accent-soft;
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        Text {
-                            text: root.badge;
-                            color: AppTheme.accent;
-                            font-size: TypeScale.micro;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                        }
-                    }
+                Badge {
+                    text: root.badge;
+                    tone: "accent";
                 }
             }
         }
@@ -359,7 +338,7 @@ component PeriodSwitch inherits Rectangle {
     callback choose(bool /* yearly */);
 
     height: 36px;
-    border-radius: 18px;
+    border-radius: LayoutMetrics.corner-base * 1.8;
     background: AppTheme.control-bg;
     border-width: 1px;
     border-color: AppTheme.border-subtle;
@@ -389,7 +368,7 @@ component PricingCard inherits Rectangle {
     in property <bool> busy;
     callback subscribe();
 
-    border-radius: 12px;
+    border-radius: LayoutMetrics.corner-base * 1.2;
     border-width: 2px;
     border-color: AppTheme.accent;
     background: AppTheme.surface-raised;
@@ -560,7 +539,7 @@ component Notice inherits Rectangle {
 
     height: notice-text.preferred-height + 28px;
     vertical-stretch: 0;
-    border-radius: 10px;
+    border-radius: LayoutMetrics.container-radius;
     background: root.fill;
     notice-text := Text {
         x: 16px;
@@ -993,7 +972,7 @@ component SyncModal inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: min(root.panel-width, parent.width - 32px);
         height: min(content.preferred-height, parent.height - 32px);
-        border-radius: 12px;
+        border-radius: LayoutMetrics.corner-base * 1.2;
         border-width: 1px;
         border-color: root.panel-border-color;
         background: root.surface;
@@ -1048,7 +1027,7 @@ component WordGrid inherits Rectangle {
     private property <int> shown-columns: max(1, min(root.columns, floor((root.width - 24px) / root.cell-width)));
 
     height: (ceil(root.words.length / root.shown-columns) * 30px) + 20px;
-    border-radius: 8px;
+    border-radius: LayoutMetrics.corner-radius;
     background: root.fill;
 
     // The list's widest word in the app's font.
@@ -1095,7 +1074,7 @@ component QrCode inherits Rectangle {
         x: (parent.width - self.width) / 2;
         width: 232px;
         height: 232px;
-        border-radius: 8px;
+        border-radius: LayoutMetrics.corner-radius;
         background: white;
         Image {
             x: 8px;
@@ -1336,7 +1315,7 @@ export component InviteDeviceDialog inherits SyncModal {
     }
     if SyncUi.pairing-stage == "code" && root.with-code : Rectangle {
         height: 64px;
-        border-radius: 8px;
+        border-radius: LayoutMetrics.corner-radius;
         background: root.fill;
         Text {
             text: SyncUi.pairing-code;

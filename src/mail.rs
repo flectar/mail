@@ -2285,6 +2285,17 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn set_corners(&self, corners: &str) -> Result<(), String> {
+        let corners =
+            flectar_mail_core::models::Corners::parse(corners).ok_or("Unknown corners")?;
+        let mut settings = self.load_settings().await?;
+        settings.corners = corners;
+        self.core
+            .set_settings(settings)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn set_reduce_motion(&self, preference: &str) -> Result<(), String> {
         let preference = flectar_mail_core::models::ReduceMotion::parse(preference)
             .ok_or("Unknown reduce motion preference")?;

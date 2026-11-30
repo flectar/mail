@@ -4,6 +4,7 @@ import { LineEdit } from "components/controls.slint";
 import { OAuthBrowserHelp } from "components/oauth-browser-help.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "components/settings-components.slint";
 import { TypeScale } from "typography.slint";
+import { LayoutMetrics } from "design-system.slint";
 
 // A storage service files go by link from, or a Gmail or Microsoft account's storage that
 // can be turned on: its name, and who's signed in where.
@@ -87,7 +88,7 @@ export component LargeFilesCard inherits Rectangle {
 
     height: max(120px, self.preferred-height);
     background: root.surface;
-    border-radius: 8px;
+    border-radius: LayoutMetrics.corner-radius;
     border-width: 1px;
     border-color: root.border-subtle;
 

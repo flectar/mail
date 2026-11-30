@@ -49,7 +49,7 @@ component LabelColorSwatch inherits Rectangle {
 
     width: 30px;
     height: 30px;
-    border-radius: 8px;
+    border-radius: LayoutMetrics.corner-radius;
     border-width: root.selected ? 2px : 1px;
     border-color: root.selected ? root.swatch-color : root.swatch-color.transparentize(0.5);
     background: swatch-hit.has-hover ? root.swatch-color.transparentize(0.8) : transparent;
@@ -59,7 +59,7 @@ component LabelColorSwatch inherits Rectangle {
         y: 7px;
         width: 16px;
         height: 16px;
-        border-radius: 5px;
+        border-radius: LayoutMetrics.corner-base * 0.5;
         background: root.swatch-color;
 
         if root.selected : Rectangle {
@@ -67,7 +67,7 @@ component LabelColorSwatch inherits Rectangle {
             y: 5px;
             width: 6px;
             height: 6px;
-            border-radius: 3px;
+            border-radius: self.height / 2;
             background: white;
         }
     }
@@ -105,7 +105,7 @@ component MessageLoadingSkeleton inherits Rectangle {
         y: 18px;
         width: 40px;
         height: 40px;
-        radius: 20px;
+        radius: self.height / 2;
         active: root.active;
         base-color: root.base-color;
         highlight-color: root.highlight-color;
@@ -230,7 +230,7 @@ component ThreadMessageHeader inherits Rectangle {
         ? (root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size)
         : 0px;
     height: 17px + root.sender-height + root.detail-height;
-    border-radius: 8px;
+    border-radius: LayoutMetrics.corner-radius;
     border-width: root.shown-open ? 0px : 1px;
     border-color: root.border;
     background: root.thread-interactive && header-hit.has-hover
@@ -392,7 +392,7 @@ component ThreadMessageHeader inherits Rectangle {
         details-card := Rectangle {
             width: parent.width;
             background: AppTheme.surface;
-            border-radius: 10px;
+            border-radius: LayoutMetrics.container-radius;
             border-width: 1px;
             border-color: root.border;
             drop-shadow-blur: 18px;
@@ -1134,7 +1134,7 @@ export component MailReadingPane inherits FocusScope {
                                     forward-focus: label-search-field;
 
                                     Rectangle {
-                                        border-radius: 10px;
+                                        border-radius: LayoutMetrics.container-radius;
                                         border-width: 1px;
                                         border-color: root.border;
                                         background: root.surface-raised;
@@ -1182,7 +1182,7 @@ export component MailReadingPane inherits FocusScope {
                                                     for label[index] in root.mail-label-results : Rectangle {
                                                         width: label-list.visible-width;
                                                         height: label-detail.y + label-detail.height + 4px;
-                                                        border-radius: 6px;
+                                                        border-radius: LayoutMetrics.small-radius;
                                                         background: label-hit.has-hover ? root.control-bg : transparent;
 
                                                         Image {
@@ -1436,7 +1436,7 @@ export component MailReadingPane inherits FocusScope {
                                     width: max(0px, email-scroll.visible-width - 2 * root.message-card-inset);
                                     height: root.thread-header-height + root.expanded-message-height;
                                     background: root.surface;
-                                    border-radius: 8px;
+                                    border-radius: LayoutMetrics.corner-radius;
                                     border-width: 1px;
                                     border-color: root.border-subtle;
                                 }
@@ -1452,7 +1452,7 @@ export component MailReadingPane inherits FocusScope {
                                     width: max(0px, email-scroll.visible-width - 2 * root.message-card-inset);
                                     height: row.open ? root.thread-header-height + root.kept-open-height(row) : 0px;
                                     background: root.surface;
-                                    border-radius: 8px;
+                                    border-radius: LayoutMetrics.corner-radius;
                                     border-width: 1px;
                                     border-color: root.border-subtle;
                                     clip: true;
@@ -1726,7 +1726,7 @@ export component MailReadingPane inherits FocusScope {
                                         width: root.email-viewport-width - 24px;
                                         height: 36px;
                                         background: root.control-bg;
-                                        border-radius: 6px;
+                                        border-radius: LayoutMetrics.small-radius;
                                         border-width: 1px;
                                         border-color: root.border;
 
@@ -1886,7 +1886,7 @@ export component MailReadingPane inherits FocusScope {
                                         x: caret.x * 1px - 18px;
                                         y: (caret.y + caret.height) * 1px + (root.remote-images-blocked ? 60px : 0px) - 4px;
                                         width: 36px; height: 36px;
-                                        Rectangle { x: 11px; y: 4px; width: 14px; height: 18px; border-radius: 7px; background: root.accent; }
+                                        Rectangle { x: 11px; y: 4px; width: 14px; height: 18px; border-radius: self.width / 2; background: root.accent; }
                                         TouchArea {
                                             private property <float> origin-x;
                                             private property <float> origin-y;
@@ -2138,7 +2138,7 @@ export component MailReadingPane inherits FocusScope {
                                             Rectangle {
                                                 width: parent.width;
                                                 height: root.attachment-card-height;
-                                                border-radius: 7px;
+                                                border-radius: LayoutMetrics.corner-base * 0.7;
                                                 background: attachment-hit.has-hover || attachment-focus.focus-visible
                                                     ? root.accent-soft
                                                     : transparent;
@@ -2148,7 +2148,7 @@ export component MailReadingPane inherits FocusScope {
                                                     y: (parent.height - self.height) / 2;
                                                     width: 36px;
                                                     height: 36px;
-                                                    border-radius: 6px;
+                                                    border-radius: LayoutMetrics.small-radius;
                                                     border-width: 1px;
                                                     border-color: root.border-subtle;
                                                     background: root.control-bg;
@@ -2508,7 +2508,7 @@ export component MailReadingPane inherits FocusScope {
                         y: (parent.height - self.height) / 2;
                         width: min(360px, parent.width - 32px);
                         height: root.label-editor-id < 0 ? 294px : 250px;
-                        border-radius: 10px;
+                        border-radius: LayoutMetrics.container-radius;
                         border-width: 1px;
                         border-color: root.border;
                         background: root.surface-raised;

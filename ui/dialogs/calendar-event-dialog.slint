@@ -1,7 +1,7 @@
 import { HorizontalBox } from "std-widgets.slint";
 import { Button } from "../components/button.slint";
 import { LineEdit } from "../components/controls.slint";
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 
 export component CalendarEventDialog inherits Rectangle {
@@ -42,7 +42,7 @@ export component CalendarEventDialog inherits Rectangle {
                 width: root.compact ? parent.width : 420px;
                 // Fields stack below their labels, which grow with the platform font.
                 height: root.compact ? parent.height : event-divider.y + 86px;
-                border-radius: root.compact ? 0px : 12px;
+                border-radius: root.compact ? 0px : LayoutMetrics.corner-base * 1.2;
                 border-width: root.compact ? 0px : 1px;
                 border-color: root.border;
                 background: root.surface;
@@ -67,11 +67,11 @@ export component CalendarEventDialog inherits Rectangle {
                     for color in [0, 1, 2, 3] : Rectangle {
                         width: max(30px, (parent.width - 24px) / 4);
                         height: root.compact ? 44px : 36px;
-                        border-radius: 8px;
+                        border-radius: LayoutMetrics.corner-radius;
                         border-width: root.calendar_event_color == color ? 2px : 0px;
                         border-color: root.accent;
                         background: root.control-bg;
-                        Rectangle { x: 10px; y: 10px; width: 16px; height: 16px; border-radius: 5px; background: color == 0 ? #3478f6 : color == 1 ? #8b5cf6 : color == 2 ? #e87924 : #26a269; }
+                        Rectangle { x: 10px; y: 10px; width: 16px; height: 16px; border-radius: LayoutMetrics.corner-base * 0.5; background: color == 0 ? #3478f6 : color == 1 ? #8b5cf6 : color == 2 ? #e87924 : #26a269; }
                         TouchArea {
                             accessible-role: radio-button;
                             accessible-label: color == 0 ? @tr("Blue calendar") : color == 1 ? @tr("Purple calendar") : color == 2 ? @tr("Orange calendar") : @tr("Green calendar");

@@ -5,7 +5,7 @@ import { IconButton } from "controls.slint";
 import { ModeButton, RecipientRow } from "composer-controls.slint";
 import { ComposerContactMenu } from "composer-contact-menu.slint";
 import { TypeScale } from "../typography.slint";
-import { MotionSettings } from "../design-system.slint";
+import { MotionSettings, LayoutMetrics } from "../design-system.slint";
 import { WindowControlsClearance } from "../window-chrome.slint";
 
 // What a composer is for: its heading, and its window's title.
@@ -184,7 +184,7 @@ export component ComposerFromRow inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: max(0px, min(460px, parent.width - self.x - 20px - root.signature-width - root.security-width));
         height: root.compact ? 44px : 32px;
-        border-radius: 7px;
+        border-radius: LayoutMetrics.corner-base * 0.7;
         border-width: 1px;
         border-color: from-popup.is-open || from-focus.has-focus ? root.secondary-color : root.frame-border-color;
         background: from-hit.has-hover ? root.hover-color : root.background-color;
@@ -252,7 +252,7 @@ export component ComposerFromRow inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: root.signature-width;
         height: root.compact ? 44px : 32px;
-        border-radius: 7px;
+        border-radius: LayoutMetrics.corner-base * 0.7;
         border-width: signature-focus.has-focus ? 1px : 0px;
         border-color: root.secondary-color;
         background: signature-hit.has-hover || signature-popup.is-open ? root.hover-color : transparent;
@@ -353,7 +353,7 @@ export component ComposerFromRow inherits Rectangle {
         forward-focus: from-list;
 
         Rectangle {
-            border-radius: 8px;
+            border-radius: LayoutMetrics.corner-radius;
             border-width: 1px;
             border-color: root.frame-border-color;
             background: root.background-color;
@@ -399,7 +399,7 @@ export component ComposerFromRow inherits Rectangle {
                         y: index * root.account-pitch;
                         width: parent.width - 8px;
                         height: root.account-pitch - 4px;
-                        border-radius: 6px;
+                        border-radius: LayoutMetrics.small-radius;
                         background: index == root.highlighted-index || account-row-hit.has-hover
                             ? root.selected-background : transparent;
                         accessible-role: list-item;
@@ -476,7 +476,7 @@ export component ComposerFromRow inherits Rectangle {
                     y: root.senders-top;
                     width: parent.width - 8px;
                     height: root.option-pitch - 2px;
-                    border-radius: 6px;
+                    border-radius: LayoutMetrics.small-radius;
                     background: root.highlighted-index == root.accounts.length || more-hit.has-hover
                         ? root.selected-background : transparent;
                     accessible-role: button;
@@ -509,7 +509,7 @@ export component ComposerFromRow inherits Rectangle {
                     for name[index] in root.sender-names : Rectangle {
                         y: index * root.option-pitch;
                         height: root.option-pitch - 2px;
-                        border-radius: 6px;
+                        border-radius: LayoutMetrics.small-radius;
                         background: root.highlighted-index == root.accounts.length + index || sender-row-hit.has-hover
                             ? root.selected-background : transparent;
                         accessible-role: list-item;
@@ -558,7 +558,7 @@ export component ComposerFromRow inherits Rectangle {
         forward-focus: signature-list;
 
         Rectangle {
-            border-radius: 8px;
+            border-radius: LayoutMetrics.corner-radius;
             border-width: 1px;
             border-color: root.frame-border-color;
             background: root.background-color;
@@ -601,7 +601,7 @@ export component ComposerFromRow inherits Rectangle {
                     for name[index] in root.signature-names : Rectangle {
                         y: index * root.option-pitch;
                         height: root.option-pitch - 2px;
-                        border-radius: 6px;
+                        border-radius: LayoutMetrics.small-radius;
                         background: index == root.highlighted-signature || signature-row-hit.has-hover
                             ? root.selected-background : transparent;
                         accessible-role: list-item;
