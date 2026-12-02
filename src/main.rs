@@ -1572,11 +1572,10 @@ impl InboxState {
         }
     }
 
-    /// The accounts a manual check for new mail covers in the current view:
-    /// the account whose mailbox, folder or label it shows, otherwise the
-    /// shown accounts. `None` stands for every account.
-    fn accounts_in_view(&self) -> Option<Vec<i64>> {
-        let owner = match self.scope {
+    /// The account whose mailbox, folder or label the mail view shows, or
+    /// none for a view across accounts.
+    fn scope_account(&self) -> Option<i64> {
+        match self.scope {
             Scope::Account { account_id, .. } => Some(account_id),
             Scope::Folder(_) => self
                 .mailboxes
@@ -1593,7 +1592,14 @@ impl InboxState {
             | Scope::Other
             | Scope::Snoozed
             | Scope::Scheduled => None,
-        };
+        }
+    }
+
+    /// The accounts a manual check for new mail covers in the current view:
+    /// the account whose mailbox, folder or label it shows, otherwise the
+    /// shown accounts. `None` stands for every account.
+    fn accounts_in_view(&self) -> Option<Vec<i64>> {
+        let owner = self.scope_account();
         let connected = self
             .connected_accounts
             .iter()
