@@ -136,7 +136,8 @@ struct MockJmap {
     /// Email/query refuses to search headers, as a server may (RFC 8621
     /// section 4.4.1).
     no_header_search: bool,
-    /// Email/set refuses every update.
+    /// Email/set refuses every update, naming a property of Email (RFC 8620
+    /// section 5.3), which no other type has to know.
     refuse_updates: bool,
     /// EmailSubmission/set sends at once what it was asked to hold.
     ignore_holds: bool,
@@ -366,7 +367,18 @@ impl MockJmap {
                             hold = hold.max(delay);
                         }
                         match self.answer(method, &call[1]) {
-                            Ok(payload) => responses.push(json!([method, payload, call_id])),
+                            Ok(payload) => {
+                                let implicit = implicit_email_set(method, &call[1], &payload);
+                                responses.push(json!([method, payload, call_id]));
+                                // Its answer follows the submission's, under
+                                // the same call id (RFC 8621 section 7.5).
+                                if let Some(arguments) = implicit {
+                                    responses.push(match self.answer("Email/set", &arguments) {
+                                        Ok(payload) => json!(["Email/set", payload, call_id]),
+                                        Err(error) => json!(["error", error, call_id]),
+                                    });
+                                }
+                            }
                             Err(error) => responses.push(json!(["error", error, call_id])),
                         }
                     }
@@ -480,7 +492,10 @@ impl MockJmap {
                 let mut not_updated = serde_json::Map::new();
                 for (id, patch) in args["update"].as_object().into_iter().flatten() {
                     if self.refuse_updates {
-                        not_updated.insert(id.clone(), json!({"type": "forbidden"}));
+                        not_updated.insert(
+                            id.clone(),
+                            json!({"type": "invalidProperties", "properties": ["mailboxIds"]}),
+                        );
                         continue;
                     }
                     if patch["keywords/$seen"] == true && !self.forget_seen {
@@ -672,6 +687,37 @@ impl MockJmap {
             other => panic!("unexpected method {other}"),
         })
     }
+}
+
+/// The Email/set a server makes after an EmailSubmission/set (RFC 8621
+/// section 7.5), for the `onSuccessUpdateEmail` and `onSuccessDestroyEmail`
+/// of submissions `answer` reports created. Each names one as `#` and its
+/// creation id.
+fn implicit_email_set(method: &str, arguments: &Value, answer: &Value) -> Option<Value> {
+    if method != "EmailSubmission/set" {
+        return None;
+    }
+    let email_of = |reference: &str| {
+        let create_id = reference.strip_prefix('#')?;
+        answer["created"].get(create_id)?;
+        arguments["create"][create_id]["emailId"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let update = arguments["onSuccessUpdateEmail"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(reference, patch)| Some((email_of(reference)?, patch.clone())))
+        .collect::<serde_json::Map<_, _>>();
+    let destroy = arguments["onSuccessDestroyEmail"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|reference| email_of(reference.as_str()?))
+        .collect::<Vec<_>>();
+    (!update.is_empty() || !destroy.is_empty())
+        .then(|| json!({"accountId": arguments["accountId"], "update": update, "destroy": destroy}))
 }
 
 /// The original fixed server: one Email/get object per page, with an
@@ -2561,8 +2607,10 @@ async fn a_message_the_server_took_is_sent_even_where_filing_it_fails() {
         .await
         .unwrap();
     assert_eq!(mock.calls("EmailSubmission/set").len(), 1);
-    // The server refused to file it in Sent. The message went out all the
-    // same: the send is done, with nothing left to retry or take back.
+    // The server refused to file it in Sent, in an answer that follows the
+    // submission's and fits no EmailSubmission/set answer. The message went
+    // out all the same: the send is done, with nothing left to retry or
+    // take back.
     let filed = mock.calls("Email/set");
     assert!(filed.iter().any(|call| call["update"].get("E1").is_some()));
     let (state, _, payload) = action(&ctx, send).await;
@@ -2572,6 +2620,95 @@ async fn a_message_the_server_took_is_sent_even_where_filing_it_fails() {
         folder_role_of(&ctx, draft).await.as_deref(),
         Some(roles::SENT)
     );
+}
+
+/// The account's own address, as an identity that sends.
+async fn reader_identity(ctx: &SyncCtx, config: &AccountConfig) {
+    let mut reader = config.clone();
+    reader.email = "reader@mail.example".into();
+    ctx.db
+        .write(move |conn| repo::sender_identities::ensure_primary(conn, &reader))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_send_the_server_filed_in_sent_is_sent() {
+    // The server answers the filing it was asked for after the submission,
+    // with the same call id (RFC 8621 section 7.5).
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap::default()).await;
+    reader_identity(&ctx, &config).await;
+    let send = send_of(&ctx, draft, json!({"jmapPreparedEmailId": "E1"})).await;
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(mock.calls("EmailSubmission/set").len(), 1);
+    let (state, _, payload) = action(&ctx, send).await;
+    assert_eq!(state, "done");
+    assert_eq!(payload["jmapSubmissionAccepted"], true);
+    assert!(payload.get("uncertain").is_none());
+    let identities = ctx
+        .db
+        .read(|conn| repo::sender_identities::list(conn, 1))
+        .await
+        .unwrap();
+    let reader = identities
+        .iter()
+        .find(|identity| identity.email == "reader@mail.example")
+        .unwrap();
+    assert_eq!(reader.delivery_status, SenderDeliveryStatus::Confirmed);
+}
+
+#[tokio::test]
+async fn a_read_receipt_goes_out_once_and_the_server_removes_it() {
+    let (_dir, ctx, config, mock, _) = with_draft(MockJmap::default()).await;
+    reader_identity(&ctx, &config).await;
+    let receipt = ctx
+        .db
+        .write(|conn| {
+            conn.execute(
+                "INSERT INTO threads (id, account_id, subject_norm, last_message_at)
+                 VALUES (41, 1, 'question', 1)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO messages (thread_id, account_id, folder_id, message_id, subject,
+                                       from_addr, to_json, receipt_to, date, is_read, jmap_id)
+                 VALUES (41, 1, 1, 'question@mail.example', 'Question', 'alice@mail.example',
+                         '[{\"name\":null,\"email\":\"reader@mail.example\"}]',
+                         '[{\"name\":null,\"email\":\"alice@mail.example\"}]', 1, 1, 'M1')",
+                [],
+            )?;
+            let message = conn.last_insert_rowid();
+            repo::actions::enqueue(
+                conn,
+                1,
+                "read_receipt",
+                Some(message),
+                Some(41),
+                &json!({"send": true, "userAgreed": true}),
+                Some(now_ms()),
+            )
+        })
+        .await
+        .unwrap();
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    // The server destroys the receipt's Email once it is submitted, and
+    // answers that after the submission (RFC 8621 section 7.5). The receipt
+    // went out: nothing is left to retry or to destroy.
+    let submitted = mock.calls("EmailSubmission/set");
+    assert_eq!(submitted.len(), 1);
+    assert_eq!(
+        submitted[0]["onSuccessDestroyEmail"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(action(&ctx, receipt).await.0, "done");
+    assert!(destroyed(&mock).is_empty());
 }
 
 /// The draft's message as the server keeps Email `id`: in `mailbox`, with
