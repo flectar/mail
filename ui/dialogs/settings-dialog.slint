@@ -1415,6 +1415,7 @@ export component SettingsDialog inherits Rectangle {
         || MailRules.editing
         || root.account-profile-picker-open
         || AccountMailPreferences.default-sender-picker-open
+        || root.folders-id >= 0
         || root.folder-roles-id >= 0
         || root.delete_data_confirmation
         || root.withdraw_privacy_confirmation
