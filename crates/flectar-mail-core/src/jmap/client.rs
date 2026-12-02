@@ -15,6 +15,7 @@ use jmap_client::core::set::SetObject;
 use jmap_client::email::Email;
 use jmap_client::mailbox::{Mailbox, Role};
 use serde::de::DeserializeOwned;
+use serde_json::value::RawValue;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -212,7 +213,14 @@ impl ConnectedClient {
             .destroyed(id)
     }
 
-    /// Sends a request of one method call and returns its response.
+    /// Sends a request of one method call and returns its response, the
+    /// first of the method responses. A server answers calls in order (RFC
+    /// 8620 section 3.4), and a call that makes an implicit one has its
+    /// answer follow, under the same call id: the `Email/set` of an
+    /// `EmailSubmission/set` with `onSuccessUpdateEmail` or
+    /// `onSuccessDestroyEmail` (RFC 8621 section 7.5), or of a `/copy` with
+    /// `onSuccessDestroyOriginal` (RFC 8620 section 5.4). Those stay
+    /// unparsed, as they need not fit `T`.
     pub async fn send_single<T: DeserializeOwned>(
         &self,
         request: Request<'_>,
@@ -230,15 +238,16 @@ impl ConnectedClient {
             .await?
             .bytes()
             .await?;
-        let response: Response<SingleMethodResponse<T>> = serde_json::from_slice(&body)?;
+        let response: Response<&RawValue> = serde_json::from_slice(&body)?;
         if response.session_state() != self.client.session().state() {
             self.session_changed.store(true, Ordering::Relaxed);
         }
-        match response
+        let answer = response
             .unwrap_method_responses()
-            .pop()
-            .ok_or_else(|| jmap_client::Error::Internal("Server returned no results".into()))?
-        {
+            .into_iter()
+            .next()
+            .ok_or_else(|| jmap_client::Error::Internal("Server returned no results".into()))?;
+        match serde_json::from_str::<SingleMethodResponse<T>>(answer.get())? {
             SingleMethodResponse::Ok((_, response, _)) => Ok(response),
             SingleMethodResponse::Error((_, error, _)) => Err(error.into()),
         }
