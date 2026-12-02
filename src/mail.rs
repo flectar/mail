@@ -112,6 +112,9 @@ pub struct MailMessage {
     pub labels: Vec<i64>,
     pub html: Option<String>,
     pub text: Option<String>,
+    /// The message has HTML of its own, beside or instead of its text. Mail
+    /// with only text always shows as plain text (#544).
+    pub html_part: bool,
     /// The row is showing its snippet while the core fetches the real MIME
     /// body. The shell uses this to retry a missed/late MailUpdated event.
     pub body_pending: bool,
@@ -181,6 +184,7 @@ impl MailMessage {
             labels: Vec::new(),
             html: Some(email.html.to_owned()),
             text: None,
+            html_part: true,
             body_pending: false,
             sender_verification: String::new(),
             can_unsubscribe: false,
@@ -209,6 +213,8 @@ pub struct MailboxEntry {
     pub can_create_children: bool,
     pub can_rename: bool,
     pub can_delete: bool,
+    /// A folder the user can hide from the sidebar (#253).
+    pub can_hide: bool,
     pub label: String,
     /// Absent for account headings, which are not navigation targets.
     pub scope: Option<Scope>,
@@ -765,7 +771,7 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())?;
         let mut folders = self
             .core
-            .list_folders(None)
+            .list_shown_folders(None)
             .await
             .map_err(|error| error.to_string())?;
         let local_mail = self.load_local_mail_account().await?;
@@ -804,7 +810,7 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())?;
         let mut folders = self
             .core
-            .list_folders(None)
+            .list_shown_folders(None)
             .await
             .map_err(|error| error.to_string())?;
         let local_mail = self.load_local_mail_account().await?;
@@ -858,7 +864,7 @@ impl CoreMailSource {
         let mut shown = accounts.clone();
         let local_mail = self.load_local_mail_account().await?;
         let profile = with_local_mail(profile, local_mail);
-        let (scope, page) = match self.core.list_folders(None).await {
+        let (scope, page) = match self.core.list_shown_folders(None).await {
             Ok(mut folders) => {
                 retain_profile_accounts(profile.as_deref(), &mut shown, &mut folders);
                 let mut labels = self.core.list_labels().await.unwrap_or_default();
@@ -904,7 +910,7 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())?;
         let mut folders = self
             .core
-            .list_folders(None)
+            .list_shown_folders(None)
             .await
             .map_err(|error| error.to_string())?;
         let local_mail = self.load_local_mail_account().await?;
@@ -1829,6 +1835,56 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Hide a folder, with the folders in it, from the sidebar and the Move
+    /// to list, or show it again (#253).
+    pub async fn set_folder_hidden(&self, folder_id: i64, hidden: bool) -> Result<(), String> {
+        self.core
+            .set_folder_hidden(folder_id, hidden)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Show a Gmail label in Gmail's label list, or move it under More
+    /// (#253).
+    pub async fn set_label_list_visibility(
+        &self,
+        label_id: i64,
+        visibility: flectar_mail_core::models::LabelListVisibility,
+    ) -> Result<(), String> {
+        self.core
+            .set_label_list_visibility(label_id, visibility)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Choose whether this device syncs an IMAP or JMAP account's folder
+    /// (#253).
+    pub async fn set_folder_synced(&self, folder_id: i64, synced: bool) -> Result<(), String> {
+        self.core
+            .set_folder_synced(folder_id, synced)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Check a folder this device doesn't sync, as it's opened (#253).
+    pub async fn check_folder(&self, folder_id: i64) -> Result<(), String> {
+        self.core
+            .check_folder(folder_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// An account's folders, to choose which show (#253).
+    pub async fn account_folders(
+        &self,
+        account_id: i64,
+    ) -> Result<Vec<flectar_mail_core::models::AccountFolder>, String> {
+        self.core
+            .account_folders(account_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn rename_folder(&self, folder_id: i64, name: String) -> Result<(), String> {
         self.core
             .rename_folder(folder_id, name)
@@ -2098,6 +2154,27 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn set_message_view(
+        &self,
+        view: flectar_mail_core::models::MessageView,
+    ) -> Result<(), String> {
+        let mut settings = self.load_settings().await?;
+        settings.message_view = view;
+        self.core
+            .set_settings(settings)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn set_plain_text_fixed_width(&self, fixed_width: bool) -> Result<(), String> {
+        let mut settings = self.load_settings().await?;
+        settings.plain_text_fixed_width = fixed_width;
+        self.core
+            .set_settings(settings)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn set_contact_discovery_settings(
         &self,
         collect_outgoing: bool,
@@ -2202,6 +2279,17 @@ impl CoreMailSource {
             .ok_or("Unknown interface text size")?;
         let mut settings = self.load_settings().await?;
         settings.interface_text_size = size;
+        self.core
+            .set_settings(settings)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn set_corners(&self, corners: &str) -> Result<(), String> {
+        let corners =
+            flectar_mail_core::models::Corners::parse(corners).ok_or("Unknown corners")?;
+        let mut settings = self.load_settings().await?;
+        settings.corners = corners;
         self.core
             .set_settings(settings)
             .await
@@ -2319,9 +2407,27 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn set_compose_in_window(&self, enabled: bool) -> Result<(), String> {
+        let mut settings = self.load_settings().await?;
+        settings.compose_in_window = enabled;
+        self.core
+            .set_settings(settings)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn set_conversation_view(&self, enabled: bool) -> Result<(), String> {
         let mut settings = self.load_settings().await?;
         settings.conversation_view = enabled;
+        self.core
+            .set_settings(settings)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn set_keep_messages_open(&self, enabled: bool) -> Result<(), String> {
+        let mut settings = self.load_settings().await?;
+        settings.keep_messages_open = enabled;
         self.core
             .set_settings(settings)
             .await
@@ -2658,6 +2764,23 @@ impl CoreMailSource {
         self.core
             .disconnect_carddav(account_id)
             .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Sync the Gmail account's Google Contacts, after Google asks in the
+    /// browser that `open_url` opens.
+    pub async fn connect_google_contacts<F>(
+        &self,
+        account_id: i64,
+        open_url: F,
+    ) -> Result<(), String>
+    where
+        F: FnOnce(String) -> Result<(), String> + Send + 'static,
+    {
+        self.core
+            .connect_google_contacts(account_id, open_url)
+            .await
+            .map(|_| ())
             .map_err(|error| error.to_string())
     }
 
@@ -3620,10 +3743,12 @@ struct FolderTreeRoot<'a> {
     standard_mailbox: Option<StandardMailbox>,
 }
 
+/// `hides` says whether the account's folders can be hidden (#253).
 fn append_folder_tree<'a>(
     entries: &mut Vec<MailboxEntry>,
     root: FolderTreeRoot<'a>,
     account_label: &str,
+    hides: bool,
     children: &std::collections::HashMap<i64, Vec<&'a FolderInfo>>,
     visited: &mut std::collections::HashSet<i64>,
 ) {
@@ -3659,6 +3784,11 @@ fn append_folder_tree<'a>(
             can_create_children: folder.can_create_children,
             can_rename: folder.can_rename,
             can_delete: folder.can_delete,
+            // The Inbox and the folders with a role always show.
+            can_hide: hides
+                && !is_standard
+                && folder.role.is_none()
+                && !folder.path.eq_ignore_ascii_case("INBOX"),
             label,
             scope: Some(
                 standard_mailbox.map_or(Scope::Folder(folder.id), |mailbox| Scope::Account {
@@ -3707,6 +3837,7 @@ fn mailbox_entries(
             can_create_children: account.can_create_top_level_mailbox,
             can_rename: false,
             can_delete: false,
+            can_hide: false,
             label: account_label.clone(),
             scope: None,
             context: account_label.clone(),
@@ -3742,6 +3873,7 @@ fn mailbox_entries(
             can_create_children: true,
             can_rename: false,
             can_delete: false,
+            can_hide: false,
             label: String::new(),
             scope: None,
             context: String::new(),
@@ -3771,6 +3903,9 @@ fn append_mailboxes(
         .iter()
         .filter(|folder| folder.account_id == account_id)
         .collect::<Vec<_>>();
+    // Gmail's labels are its own, and local mail has no settings to show a
+    // hidden folder again (#253).
+    let hides = !gmail && !local;
     let role_folders = StandardMailbox::ALL
         .into_iter()
         .filter_map(|mailbox| {
@@ -3857,6 +3992,7 @@ fn append_mailboxes(
                         standard_mailbox: Some(mailbox),
                     },
                     account_label,
+                    hides,
                     &children,
                     visited,
                 );
@@ -3876,6 +4012,7 @@ fn append_mailboxes(
                 can_create_children: false,
                 can_rename: false,
                 can_delete: false,
+                can_hide: false,
                 label: mailbox.label().to_owned(),
                 scope: Some(Scope::Account {
                     account_id,
@@ -3912,6 +4049,7 @@ fn append_mailboxes(
                 standard_mailbox: None,
             },
             account_label,
+            hides,
             &children,
             &mut visited,
         );
@@ -3934,6 +4072,7 @@ fn append_mailboxes(
                     standard_mailbox: None,
                 },
                 account_label,
+                hides,
                 &children,
                 &mut visited,
             );
@@ -3999,6 +4138,7 @@ fn unified_mailbox_entries(badges: &[MailboxBadgeCounts]) -> Vec<MailboxEntry> {
             can_create_children: false,
             can_rename: false,
             can_delete: false,
+            can_hide: false,
             label: mailbox.label().to_owned(),
             scope: Some(Scope::Unified(mailbox)),
             context: "Unified".to_owned(),
@@ -4347,6 +4487,7 @@ fn summary_to_message(
         is_outgoing: false,
         labels: thread.labels,
         html: None,
+        html_part: false,
         text: None,
         body_pending: true,
         sender_verification: String::new(),
@@ -4476,6 +4617,7 @@ fn message_summary_to_message(
         is_outgoing: message.is_outgoing,
         labels: message.labels,
         html: None,
+        html_part: false,
         text: None,
         body_pending: true,
         sender_verification: String::new(),
@@ -4545,6 +4687,8 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
             &message.snippet,
         )
     });
+    let html_part = body_loaded
+        && own_html(message.html_body.as_deref(), message.text_body.as_deref()).is_some();
 
     let initials = initials(&sender);
     // The scheduled draft keeps when it goes out, or why it did not, which
@@ -4596,6 +4740,7 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         is_outgoing: message.is_outgoing,
         labels: row.labels.clone(),
         html,
+        html_part,
         text: if body_loaded {
             message.text_body.clone()
         } else {
@@ -4643,8 +4788,16 @@ fn detail_to_conversation_message(
     Some(projected)
 }
 
-fn readable_message_html(html: Option<&str>, text: Option<&str>, snippet: &str) -> String {
+/// The HTML a message has of its own: not empty, and not its text in a `<pre>`,
+/// which is how the Gmail sync stores a message that has only text, so that it
+/// shows as plain-text mail from other accounts does.
+fn own_html<'a>(html: Option<&'a str>, text: Option<&str>) -> Option<&'a str> {
     html.filter(|value| !value.trim().is_empty())
+        .filter(|value| !text.is_some_and(|text| is_text_in_pre(value, text)))
+}
+
+fn readable_message_html(html: Option<&str>, text: Option<&str>, snippet: &str) -> String {
+    own_html(html, text)
         .map(str::to_owned)
         .or_else(|| {
             text.filter(|value| !value.trim().is_empty())
@@ -4654,6 +4807,21 @@ fn readable_message_html(html: Option<&str>, text: Option<&str>, snippet: &str) 
         // body row while its MIME sections are in flight. Never turn that
         // transient state into a completely white reading pane.
         .unwrap_or_else(|| text_to_html(&display_preview(snippet)))
+}
+
+/// Whether `html` is `text` in a bare `<pre>`, escaped as the Gmail sync
+/// escapes it.
+fn is_text_in_pre(html: &str, text: &str) -> bool {
+    html.strip_prefix("<pre>")
+        .and_then(|html| html.strip_suffix("</pre>"))
+        .is_some_and(|inner| {
+            inner.len() >= text.len()
+                && inner
+                    == text
+                        .replace('&', "&amp;")
+                        .replace('<', "&lt;")
+                        .replace('>', "&gt;")
+        })
 }
 
 fn account_label(account: &Account) -> String {
@@ -4722,22 +4890,16 @@ fn text_to_html(text: &str) -> String {
     text_to_html_in(text, false)
 }
 
-/// A text body as the reader shows it, written right to left when its
+/// A text body as the reader shows it (#544), written right to left when its
 /// language is, as a translation into Arabic or Hebrew is (#240).
 pub(crate) fn text_to_html_in(text: &str, right_to_left: bool) -> String {
-    const PREFIX: &str = "<html><body style=\"font-family:Arial,sans-serif;padding:32px;line-height:1.6;color:#303348\"";
-    const PRE: &str =
-        "><pre style=\"margin:0;font:inherit;white-space:pre-wrap;overflow-wrap:anywhere\">";
-    const SUFFIX: &str = "</pre></body></html>";
-    let mut html = String::with_capacity(PREFIX.len() + PRE.len() + text.len() + SUFFIX.len() + 10);
-    html.push_str(PREFIX);
-    if right_to_left {
-        html.push_str(" dir=\"rtl\"");
-    }
-    html.push_str(PRE);
-    crate::email_document::append_escaped(&mut html, text);
-    html.push_str(SUFFIX);
-    html
+    crate::plain_text_view::document(
+        text,
+        crate::plain_text_view::Look {
+            right_to_left,
+            ..crate::plain_text_view::look()
+        },
+    )
 }
 
 fn markdown_options() -> Options {
@@ -5149,14 +5311,42 @@ mod tests {
     }
 
     #[test]
+    fn gmail_text_bodies_show_as_plain_text() {
+        // The Gmail sync stores a message that has only text as that text in
+        // a `<pre>`, which reads like plain-text mail from other accounts.
+        let text = "Hi <Ana> & team,\n\n> Earlier reply";
+        let stored = "<pre>Hi &lt;Ana&gt; &amp; team,\n\n&gt; Earlier reply</pre>";
+        assert_eq!(
+            readable_message_html(Some(stored), Some(text), "preview"),
+            readable_message_html(None, Some(text), "preview")
+        );
+        // A sender's own preformatted HTML is left as it is.
+        let authored = "<pre style=\"color:#333\">Hi</pre>";
+        assert_eq!(
+            readable_message_html(Some(authored), Some("Hi"), "preview"),
+            authored
+        );
+    }
+
+    #[test]
     fn plain_text_body_preserves_reply_lines_and_quote_depth() {
+        // Each quote level shows as a bar instead of its marks (#544). A
+        // reply quotes the text as it was written, marks and all.
         let text = "Hi Tomas,\n\n> Earlier reply\n>> Older reply";
         let html = readable_message_html(None, Some(text), "preview");
         let prepared = crate::renderer::prepare_email_html(&html).unwrap();
 
         assert!(html.contains("white-space:pre-wrap"));
-        assert!(html.contains("&gt; Earlier reply\n&gt;&gt; Older reply"));
-        assert_eq!(prepared.plain_text, text);
+        assert!(html.contains(
+            "<div>Hi Tomas,</div><div><br></div><blockquote><div>Earlier reply</div>\
+             <blockquote><div>Older reply</div></blockquote></blockquote>"
+        ));
+        let lines: Vec<&str> = prepared
+            .plain_text
+            .lines()
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert_eq!(lines, ["Hi Tomas,", "Earlier reply", "Older reply"]);
     }
 
     fn message_summary(from: &str, to: &[&str], outgoing: bool) -> MessageSummary {
@@ -5810,6 +6000,7 @@ mod tests {
                 position: 0,
                 owner_account_id: None,
                 is_auto: false,
+                list_visibility: Default::default(),
             },
             Label {
                 id: 32,
@@ -5819,6 +6010,7 @@ mod tests {
                 position: 1,
                 owner_account_id: None,
                 is_auto: true,
+                list_visibility: Default::default(),
             },
         ];
 
@@ -5859,6 +6051,7 @@ mod tests {
             position: 0,
             owner_account_id: Some(7),
             is_auto: false,
+            list_visibility: Default::default(),
         };
         let account_scope = resolve_scope(
             label(LabelKind::Account, 33),

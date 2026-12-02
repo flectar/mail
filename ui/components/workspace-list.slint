@@ -1,5 +1,5 @@
 import { LoadingSkeletonBlock } from "loading-skeleton.slint";
-import { MotionSettings } from "../design-system.slint";
+import { MotionSettings, LayoutMetrics } from "../design-system.slint";
 
 // Shared motion contract for retained item lists. Only semantic navigation
 // (a new scope or a completed replacement load) restarts the reveal. Model
@@ -86,7 +86,7 @@ export component WorkspaceListLoadingRow inherits Rectangle {
     private property <length> content-width: max(0px, root.trailing-x - root.content-x - 12px);
 
     height: root.row-height;
-    border-radius: 6px;
+    border-radius: LayoutMetrics.small-radius;
     background: transparent;
 
     if root.show-leading : LoadingSkeletonBlock {

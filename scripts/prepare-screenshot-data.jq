@@ -92,6 +92,7 @@ def event_defaults:
     | .provider_calendar_connected = (.provider_calendar_connected // false)
     | .provider_calendar_error = (.provider_calendar_error // "")
     | .carddav_connected = (.carddav_connected // false)
+    | .carddav_google = (.carddav_google // false)
     | .carddav_enabled = (.carddav_enabled // false)
     | .carddav_status = (.carddav_status // "")
     | .carddav_url = (.carddav_url // "")
@@ -114,6 +115,7 @@ def event_defaults:
   ]
 | .sidebar_rows |= map(
     .show_row = true
+    | .mailbox.avatar_tone = (.mailbox.avatar_tone // -1)
     | .reveal_row = false
     | .mailbox.role = (.mailbox.role // "none")
     | .mailbox.is_selectable = (if .mailbox.is_selectable == null then true else .mailbox.is_selectable end)
@@ -129,6 +131,8 @@ def event_defaults:
     | .label.expanded = (if .label.expanded == null then true else .label.expanded end)
     | .label.can_create_children = (.label.can_create_children // false)
     | .label.is_global = (.label.is_global // false)
+    | .label.gmail = (.label.gmail // false)
+    | .label.listing = (.label.listing // "shown")
     | .label.count = (.label.count // "")
   )
 | .mail_labels |= map(
@@ -140,6 +144,8 @@ def event_defaults:
     | .expanded = (if .expanded == null then true else .expanded end)
     | .can_create_children = (.can_create_children // false)
     | .is_global = (.is_global // false)
+    | .gmail = (.gmail // false)
+    | .listing = (.listing // "shown")
     | .count = (.count // "")
   )
 | .mail_label_results |= map(
@@ -151,6 +157,8 @@ def event_defaults:
     | .expanded = (if .expanded == null then true else .expanded end)
     | .can_create_children = (.can_create_children // false)
     | .is_global = (.is_global // false)
+    | .gmail = (.gmail // false)
+    | .listing = (.listing // "shown")
     | .count = (.count // "")
   )
 | (.thread_messages // [] | length) as $thread_count
@@ -177,6 +185,8 @@ def event_defaults:
         | .expanded = (if .expanded == null then true else .expanded end)
         | .can_create_children = (.can_create_children // false)
         | .is_global = (.is_global // false)
+        | .gmail = (.gmail // false)
+        | .listing = (.listing // "shown")
       )
     | .favicon = favicon_path(.address)
     | .favicon_small = favicon_path(.address)
@@ -201,5 +211,26 @@ def event_defaults:
     .favicon = favicon_path(if .outgoing then $selected_address else .address end)
     | .favicon_small = favicon_path(if .outgoing then $selected_address else .address end)
     | .has_favicon = (.outgoing | not)
+    | .open = (.open // false)
+    | .body_aspect = (.body_aspect // 0)
+    | .body_extra = (.body_extra // 0)
+    | .aspect_above = (.aspect_above // 0)
+    | .extra_above = (.extra_above // 0)
+    | .width_ratio = (.width_ratio // 1)
+    | .tiles = (.tiles // [])
   )
 | .selected_thread_index = (if $show_threads then (.selected_thread_index // 0) else 0 end)
+# The open message's state is in the ReaderUi global, as a reader shows it
+# (#254), and the viewer sets a global's properties under its name.
+| reduce ([
+    "thread_messages", "selected_thread_index", "mail_labels", "mail_label_results",
+    "selected_mail_label_count", "selected_account_uses_labels", "email_tiles", "email_links",
+    "selected_sender", "selected_address", "selected_subject", "selected_time", "selected_to",
+    "selected_details", "selected_label", "selected_initials", "selected_avatar_tone", "selected_favicon",
+    "selected_has_favicon", "selected_plain_text", "selected_source", "selected_text",
+    "has_selection", "clipboard_request", "clipboard_request_id", "selected_starred",
+    "selected_unread", "selected_is_draft", "selected_sender_verification",
+    "remote-images-blocked", "text_mode", "source_mode", "rendering_info_open",
+    "email-content-aspect", "email-scroll-y"
+  ][]) as $key (.;
+    if has($key) then .["ReaderUi." + $key] = .[$key] | del(.[$key]) else . end)

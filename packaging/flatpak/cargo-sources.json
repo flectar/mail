@@ -1997,14 +1997,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/curve25519-dalek/curve25519-dalek-5.0.0.crate",
-        "sha256": "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23",
-        "dest": "cargo/vendor/curve25519-dalek-5.0.0"
+        "url": "https://static.crates.io/crates/curve25519-dalek/curve25519-dalek-5.1.0.crate",
+        "sha256": "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f",
+        "dest": "cargo/vendor/curve25519-dalek-5.1.0"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23\", \"files\": {}}",
-        "dest": "cargo/vendor/curve25519-dalek-5.0.0",
+        "contents": "{\"package\": \"94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f\", \"files\": {}}",
+        "dest": "cargo/vendor/curve25519-dalek-5.1.0",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -5257,6 +5257,19 @@
         "type": "inline",
         "contents": "{\"package\": \"39c29a617ce3df32c08497bdc1ab6e2376e0b17948ac166a2fbe5977c5954cd9\", \"files\": {}}",
         "dest": "cargo/vendor/link-section-0.19.3",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/linkify/linkify-0.12.0.crate",
+        "sha256": "19ddb16a872aaef460efdefe77da5f20e12226d220580952710c4a9d60e1aa7c",
+        "dest": "cargo/vendor/linkify-0.12.0"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"19ddb16a872aaef460efdefe77da5f20e12226d220580952710c4a9d60e1aa7c\", \"files\": {}}",
+        "dest": "cargo/vendor/linkify-0.12.0",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -9474,14 +9487,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/taffy/taffy-0.15.0.crate",
-        "sha256": "3c8480887e8803986d96a7173729565520d4bbb721ad6b7ad6941a22897207aa",
-        "dest": "cargo/vendor/taffy-0.15.0"
+        "url": "https://static.crates.io/crates/taffy/taffy-0.15.1.crate",
+        "sha256": "31f7bd2d97198df05186f93a3a3c306845f40e8b3c22bf9279cdd7e5cf5fea7d",
+        "dest": "cargo/vendor/taffy-0.15.1"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"3c8480887e8803986d96a7173729565520d4bbb721ad6b7ad6941a22897207aa\", \"files\": {}}",
-        "dest": "cargo/vendor/taffy-0.15.0",
+        "contents": "{\"package\": \"31f7bd2d97198df05186f93a3a3c306845f40e8b3c22bf9279cdd7e5cf5fea7d\", \"files\": {}}",
+        "dest": "cargo/vendor/taffy-0.15.1",
         "dest-filename": ".cargo-checksum.json"
     },
     {

@@ -26,14 +26,21 @@ pub(crate) struct ComposeQuote {
 
 impl ComposeQuote {
     /// A reply quoting `text`, or `html` when the original has an HTML part.
-    /// `attribution` is the "On …, X wrote:" line.
+    /// `attribution` is the "On …, X wrote:" line. Each line takes one more
+    /// `>`, with no space between the marks, as format=flowed reads quote
+    /// levels (RFC 3676 section 4.5).
     pub(crate) fn reply(attribution: &str, text: &str, html: Option<&str>) -> Self {
         let text = text.trim_end();
         let mut plain = String::with_capacity(attribution.len() + text.len() + 64);
         plain.push_str(attribution);
         for line in text.lines() {
-            plain.push_str("\n> ");
-            plain.push_str(line);
+            let (depth, content) = flectar_mail_core::mime::flowed::quote_marks(line);
+            plain.push('\n');
+            plain.extend(std::iter::repeat_n('>', depth + 1));
+            if !content.is_empty() {
+                plain.push(' ');
+                plain.push_str(content);
+            }
         }
         let mut block = format!("<div class=\"{QUOTE_CLASS}\"><div>");
         append_escaped(&mut block, attribution);
@@ -132,6 +139,21 @@ impl ComposeQuote {
             html: block.to_owned(),
         })
     }
+}
+
+/// `text` without its signature: the Usenet separator line "-- " and all
+/// that follows, which a reply leaves out of what it quotes. A quoted
+/// separator belongs to an earlier message and stays.
+pub(crate) fn without_signature(text: &str) -> &str {
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let content = line.strip_suffix('\n').unwrap_or(line);
+        if content.strip_suffix('\r').unwrap_or(content) == "-- " {
+            return text[..offset].trim_end();
+        }
+        offset += line.len();
+    }
+    text
 }
 
 /// Where the quote block starts, if the HTML ends with one.
@@ -282,6 +304,33 @@ mod tests {
     }
 
     #[test]
+    fn nested_quotes_take_one_more_mark_without_spaces() {
+        let quote = ComposeQuote::reply(
+            "Maya wrote:",
+            "Sure\n\n> Earlier\n> > Older, spaced\n>> Older\n  indented",
+            None,
+        );
+        assert_eq!(
+            quote.plain,
+            "Maya wrote:\n> Sure\n>\n>> Earlier\n>>> Older, spaced\n>>> Older\n>   indented"
+        );
+    }
+
+    #[test]
+    fn a_reply_leaves_the_signature_out() {
+        assert_eq!(
+            without_signature("Thanks\n\n-- \nMaya\nBuild team\n"),
+            "Thanks"
+        );
+        assert_eq!(without_signature("Thanks\r\n-- \r\nMaya"), "Thanks");
+        // A quoted signature, and dashes that aren't the separator, stay.
+        assert_eq!(
+            without_signature("Hi\n> -- \n> Pat\n--\nbye"),
+            "Hi\n> -- \n> Pat\n--\nbye"
+        );
+    }
+
+    #[test]
     fn plain_text_originals_are_quoted_line_by_line() {
         let quote = ComposeQuote::reply("Maya wrote:", "a < b\n\nc", None);
         assert!(
@@ -324,6 +373,33 @@ mod tests {
         );
         let forward = ComposeQuote::forward(&["Forwarded".to_owned()], "Body", None);
         assert_eq!(forward.editable_text(), forward.plain);
+    }
+
+    #[test]
+    fn a_reply_kept_as_it_was_sent_splits_into_the_users_text_and_its_quote() {
+        // Undo, or a send that failed, keeps a reply as it was sent: what the user wrote reads
+        // as plain text there, with its link's address written out.
+        let quote = ComposeQuote::reply("Maya wrote:", "Original", Some("<p>Original</p>"));
+        let mut written = crate::rich_compose::RichComposeDocument::default();
+        written.load("Thanks for the plan.", 0, 0);
+        let plan = "Thanks for the ".len() as i32;
+        let source = written.text().to_owned();
+        written.set_link("https://example.org/plan", &source, plan, plan + 4);
+        let (text, html) =
+            quote.below(&written.plain_text(), written.body_html_with(true, |_| None));
+        let text = crate::rich_compose::with_plain_text_quotes(&text);
+        assert!(
+            text.starts_with("Thanks for the plan <https://example.org/plan>.\n\n"),
+            "{text}"
+        );
+
+        let mut document = crate::rich_compose::RichComposeDocument::default();
+        let saved =
+            ComposeQuote::split_saved(&html, &text, |own| document.load_html_start(own, &text))
+                .unwrap();
+        assert_eq!(document.text(), written.text());
+        assert_eq!(document.body_html(), written.body_html());
+        assert_eq!(saved, quote);
     }
 
     #[test]

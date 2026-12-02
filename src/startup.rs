@@ -148,6 +148,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             is_outgoing: false,
             labels: message.labels,
             html: None,
+            html_part: false,
             text: None,
             attachments: Vec::new(),
             body_pending: true,
@@ -192,6 +193,8 @@ pub(crate) struct WarmStartMailbox {
     pub(crate) can_rename: bool,
     #[serde(default)]
     pub(crate) can_delete: bool,
+    #[serde(default)]
+    pub(crate) can_hide: bool,
     pub(crate) label: String,
     /// Absent for account headings, which are not navigation targets.
     #[serde(default)]
@@ -224,6 +227,7 @@ impl From<&mail::MailboxEntry> for WarmStartMailbox {
             can_create_children: mailbox.can_create_children,
             can_rename: mailbox.can_rename,
             can_delete: mailbox.can_delete,
+            can_hide: mailbox.can_hide,
             label: mailbox.label.clone(),
             scope: mailbox.scope,
             context: mailbox.context.clone(),
@@ -248,6 +252,7 @@ impl From<WarmStartMailbox> for mail::MailboxEntry {
             can_create_children: mailbox.can_create_children,
             can_rename: mailbox.can_rename,
             can_delete: mailbox.can_delete,
+            can_hide: mailbox.can_hide,
             label: mailbox.label,
             scope: mailbox.scope,
             context: mailbox.context,
@@ -976,9 +981,17 @@ pub(crate) fn refresh_oauth_availability(app: &AppWindow) {
     app.set_microsoft_oauth_available(resolve_credentials(Provider::Microsoft).is_ok());
 }
 
+/// How messages show when they open, and how plain text looks (#544).
+pub(crate) fn apply_reading(app: &AppWindow, settings: &Settings) {
+    app.set_message_view(settings.message_view.as_str().into());
+    app.set_plain_text_fixed_width(settings.plain_text_fixed_width);
+    crate::plain_text_view::apply_settings(settings.message_view, settings.plain_text_fixed_width);
+}
+
 pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     app.global::<MessageColors>()
         .set_preference(settings.message_appearance.as_str().into());
+    apply_reading(app, settings);
     app.global::<SyncUi>()
         .set_sync_sign_ins(settings.sync_sign_ins);
     crate::mail_rules::apply_cleanup(
@@ -1014,6 +1027,7 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     });
     app.set_undo_send_seconds(i32::try_from(settings.undo_send_seconds.clamp(0, 30)).unwrap_or(10));
     app.set_compose_font(settings.compose_font.as_str().into());
+    app.set_compose_in_window(settings.compose_in_window);
     app.set_compose_text_size(settings.compose_text_size.as_str().into());
     app.set_mark_read(settings.mark_read.as_str().into());
     app.set_collect_outgoing_contacts(settings.collect_outgoing_contacts);
@@ -1031,12 +1045,14 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
         crate::window_chrome::WindowFrame::parse(&settings.window_frame),
     );
     app.set_monochrome_sidebar_icons(settings.monochrome_sidebar_icons);
+    crate::corners::apply(app, settings.corners);
     crate::app_icon::apply(app, settings.app_icon);
     app.set_show_avatars(settings.show_avatars);
     crate::apply_list_rows(app, settings);
     app.set_group_mail_by_date(settings.group_mail_by_date);
     app.set_show_tabs(settings.show_tabs);
     app.set_conversation_view(settings.conversation_view);
+    app.set_keep_messages_open(settings.keep_messages_open);
     app.set_show_account_markers(settings.show_account_badges);
     app.set_workspace_layout(
         match settings.workspace_layout.as_str() {
@@ -1444,6 +1460,7 @@ mod warm_start_tests {
             is_outgoing: false,
             labels: Vec::new(),
             html: Some("<p>body must not enter warm cache</p>".into()),
+            html_part: true,
             text: Some("Plain body must not enter warm cache".into()),
             attachments: Vec::new(),
             body_pending: false,
@@ -1479,6 +1496,7 @@ mod warm_start_tests {
             can_create_children: true,
             can_rename: false,
             can_delete: false,
+            can_hide: false,
             label: "Inbox".into(),
             scope: Some(PERSON_INBOX),
             context: "Person".into(),

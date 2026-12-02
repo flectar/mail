@@ -1,7 +1,10 @@
 //! When sync asks a server again (#251): after a failure, after the server
 //! asked to wait, between checks for new mail, and when many accounts start
 //! at once. Also how many connections an IMAP account opens for work in the
-//! background.
+//! background, and how much of its server's quota an account spent lately.
+//! And when work in the background signs in again after a server refused an
+//! account's sign-in: a refused password or token doesn't start working by
+//! itself, and servers lock accounts or ban addresses that keep failing.
 //!
 //! A failure such as a dropped connection is tried again soon, sooner than
 //! most clients do, since it is usually the network. A server that asked to
@@ -12,7 +15,7 @@
 
 use crate::error::{CoreError, LimitKind};
 use crate::models::{AccountSettings, CheckInterval, now_ms};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -40,6 +43,18 @@ const BULK_CONNECTIONS: usize = 3;
 /// Accounts that download their older headers at the same time.
 const HISTORY_TURNS: usize = 3;
 static HISTORY_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+
+/// How long a server counts what a request cost against the account's
+/// quota: Gmail limits the units a user spends in a minute.
+const QUOTA_WINDOW: Duration = Duration::from_secs(60);
+
+/// After a server refused an account's sign-in, work in the background signs
+/// in again this much later, then twice as late each time it's refused, up
+/// to [`REFUSED_MOST`]. The same sign-in won't work if tried again unchanged
+/// (RFC 9051 7.1), and fail2ban bans an address after 5 failures in 10
+/// minutes by default.
+const REFUSED_FIRST: Duration = Duration::from_secs(5 * 60);
+const REFUSED_MOST: Duration = Duration::from_secs(5 * 60 * 60);
 
 /// Accounts that start together connect at once up to this many; the rest
 /// take turns.
@@ -279,6 +294,13 @@ struct PaceState {
     bulk_owed: usize,
     /// The account's first connection waits until then.
     start: Option<Instant>,
+    /// What the account's requests cost in the last [`QUOTA_WINDOW`] and
+    /// when each went out, oldest first.
+    spent: VecDeque<(Instant, u32)>,
+    /// Sign-ins the server refused since the last that worked, and when work
+    /// in the background may sign in again.
+    refusals: u32,
+    sign_in_again: Option<Instant>,
 }
 
 impl AccountPace {
@@ -290,6 +312,9 @@ impl AccountPace {
                 bulk_allowed: BULK_CONNECTIONS,
                 bulk_owed: 0,
                 start: None,
+                spent: VecDeque::new(),
+                refusals: 0,
+                sign_in_again: None,
             }),
             bulk: Arc::new(Semaphore::new(BULK_CONNECTIONS)),
         }
@@ -370,6 +395,84 @@ impl AccountPace {
             .filter(|start| *start > Instant::now())
     }
 
+    /// A request of the account went out that costs `units` of its
+    /// server's quota.
+    pub(crate) fn spend(&self, units: u32) {
+        let now = Instant::now();
+        let mut state = lock(&self.state);
+        forget_spent(&mut state.spent, now);
+        state.spent.push_back((now, units));
+    }
+
+    /// When `units` more keep what the account spent in the last minute
+    /// within `ceiling`: now, or once enough of it is a minute old. Work in
+    /// the background waits for it, so it only spends what the rest leaves.
+    pub(crate) fn room_at(&self, units: u32, ceiling: u32) -> Instant {
+        let now = Instant::now();
+        let mut state = lock(&self.state);
+        forget_spent(&mut state.spent, now);
+        let (units, ceiling) = (u64::from(units), u64::from(ceiling));
+        let mut spent: u64 = state.spent.iter().map(|(_, cost)| u64::from(*cost)).sum();
+        if spent + units <= ceiling {
+            return now;
+        }
+        for (at, cost) in &state.spent {
+            spent -= u64::from(*cost);
+            if spent + units <= ceiling {
+                return *at + QUOTA_WINDOW;
+            }
+        }
+        // More than the ceiling on its own: once nothing else counts.
+        state.spent.back().map_or(now, |(at, _)| *at + QUOTA_WINDOW)
+    }
+
+    /// The server refused the account's sign-in, as with a password changed
+    /// elsewhere or access taken back: work in the background waits before it
+    /// signs in again, longer each time.
+    pub(crate) fn sign_in_refused(&self) {
+        let mut state = lock(&self.state);
+        let wait = doubled(REFUSED_FIRST, REFUSED_MOST, state.refusals);
+        state.refusals = state.refusals.saturating_add(1);
+        state.sign_in_again = Some(Instant::now() + wait);
+    }
+
+    /// The account signed in, or got new credentials: work in the background
+    /// may sign in whenever it needs.
+    pub(crate) fn signed_in(&self) {
+        let mut state = lock(&self.state);
+        state.refusals = 0;
+        state.sign_in_again = None;
+    }
+
+    /// Whether work in the background waits before it signs in again, after
+    /// the server refused the account's sign-in.
+    pub(crate) fn waits_to_sign_in(&self) -> bool {
+        lock(&self.state)
+            .sign_in_again
+            .is_some_and(|again| again > Instant::now())
+    }
+
+    /// Whether work in the background may sign in now. After a refusal only
+    /// one may try once the wait is over: it takes the turn, and the rest wait
+    /// for how that goes, so the account's connections don't all fail at once.
+    pub(crate) fn may_sign_in(&self) -> bool {
+        let mut state = lock(&self.state);
+        match state.sign_in_again {
+            None => true,
+            Some(again) if again > Instant::now() => false,
+            Some(_) => {
+                // Until this try says how it went.
+                let wait = doubled(
+                    REFUSED_FIRST,
+                    REFUSED_MOST,
+                    state.refusals.saturating_sub(1),
+                );
+                state.sign_in_again = Some(Instant::now() + wait);
+                true
+            }
+        }
+    }
+
     fn fewer_connections(&self, state: &mut PaceState) {
         if state.bulk_allowed <= 1 {
             return;
@@ -440,6 +543,16 @@ impl Drop for BulkPermit {
             state.bulk_owed -= 1;
             permit.forget();
         }
+    }
+}
+
+/// Drops what was spent a [`QUOTA_WINDOW`] or more before `now`.
+fn forget_spent(spent: &mut VecDeque<(Instant, u32)>, now: Instant) {
+    while spent
+        .front()
+        .is_some_and(|(at, _)| now.saturating_duration_since(*at) >= QUOTA_WINDOW)
+    {
+        spent.pop_front();
     }
 }
 
@@ -726,5 +839,65 @@ mod tests {
         tokio::time::advance(START_TOGETHER).await;
         pace.starting(9);
         assert_eq!(pace.account(9).take_start(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_work_spends_what_the_last_minute_left() {
+        let pace = Pace::default();
+        let account = pace.account(1);
+        let start = Instant::now();
+        assert_eq!(account.room_at(60, 2_000), start);
+        // Every task of the account counts toward the same minute.
+        pace.account(1).spend(1_500);
+        tokio::time::advance(Duration::from_secs(10)).await;
+        account.spend(400);
+        assert_eq!(account.room_at(60, 2_000), Instant::now());
+        account.spend(100);
+        // 2,000 spent: room comes when the first 1,500 is a minute old.
+        assert_eq!(account.room_at(60, 2_000), start + QUOTA_WINDOW);
+        assert_eq!(pace.account(2).room_at(60, 2_000), Instant::now());
+        tokio::time::advance(Duration::from_secs(50)).await;
+        assert_eq!(account.room_at(60, 2_000), Instant::now());
+        // Nothing older than a minute counts.
+        tokio::time::advance(Duration::from_secs(10)).await;
+        assert_eq!(account.room_at(1_999, 2_000), Instant::now());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cost_over_the_ceiling_waits_for_an_empty_minute() {
+        let account = Pace::default().account(1);
+        account.spend(20);
+        let last = Instant::now();
+        assert_eq!(account.room_at(3_000, 2_000), last + QUOTA_WINDOW);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_sign_in_is_tried_again_ever_later_and_once_at_a_time() {
+        let account = Pace::default().account(1);
+        assert!(account.may_sign_in() && !account.waits_to_sign_in());
+        account.sign_in_refused();
+        assert!(account.waits_to_sign_in());
+        assert!(!account.may_sign_in());
+        tokio::time::advance(REFUSED_FIRST).await;
+        // One connection takes the turn; the rest wait for how it goes.
+        assert!(account.may_sign_in());
+        assert!(!account.may_sign_in());
+        // Refused again: twice as long.
+        account.sign_in_refused();
+        tokio::time::advance(REFUSED_FIRST).await;
+        assert!(account.waits_to_sign_in());
+        tokio::time::advance(REFUSED_FIRST).await;
+        assert!(account.may_sign_in());
+        // A sign-in that works, or new credentials, end the wait.
+        account.sign_in_refused();
+        account.signed_in();
+        assert!(account.may_sign_in() && account.may_sign_in());
+        assert!(!account.waits_to_sign_in());
+        // Five hours at most.
+        for _ in 0..20 {
+            account.sign_in_refused();
+        }
+        tokio::time::advance(REFUSED_MOST).await;
+        assert!(account.may_sign_in());
     }
 }

@@ -26,7 +26,7 @@ export component TabSwitcherButton inherits ToolbarIconButton {
         y: (parent.height - self.height) / 2;
         width: 19px;
         height: 19px;
-        border-radius: 5px;
+        border-radius: LayoutMetrics.corner-base * 0.5;
         border-width: 2px;
         border-color: root.icon-color;
 
@@ -48,7 +48,7 @@ global TabCardMetrics {
     out property <length> gap: 12px;
     out property <length> height: 156px;
     out property <length> header: 44px;
-    out property <length> radius: 14px;
+    out property <length> radius: LayoutMetrics.corner-base * 1.4;
     // Cards are at least this wide; wider windows fit more columns.
     out property <length> min-width: 150px;
 }

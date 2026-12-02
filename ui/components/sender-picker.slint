@@ -34,7 +34,7 @@ export component SenderPicker inherits Rectangle {
     // Everything on the card but the rows.
     private property <length> chrome-height: root.compact ? 160px : 148px;
 
-    background: #00000066;
+    background: AppTheme.scrim;
     forward-focus: search-field;
     accessible-role: groupbox;
     accessible-label: root.title;
@@ -79,7 +79,7 @@ export component SenderPicker inherits Rectangle {
             root.chrome-height + max(4, min(root.opened-rows, 9)) * root.row-height);
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
-        border-radius: 12px;
+        border-radius: LayoutMetrics.corner-base * 1.2;
         border-width: 1px;
         border-color: AppTheme.border;
         background: AppTheme.surface-raised;
@@ -177,7 +177,7 @@ export component SenderPicker inherits Rectangle {
                             y: 4px + index * root.row-height;
                             width: address-list.visible-width;
                             height: root.row-height;
-                            border-radius: 6px;
+                            border-radius: LayoutMetrics.small-radius;
                             background: index == root.highlighted ? AppTheme.control-bg : transparent;
 
                             Text {

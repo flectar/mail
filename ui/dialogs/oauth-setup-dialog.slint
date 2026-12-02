@@ -2,7 +2,7 @@ import { HorizontalBox, VerticalBox, ScrollView } from "std-widgets.slint";
 import { AppIcon } from "../app-icon.slint";
 import { Button } from "../components/button.slint";
 import { LineEdit } from "../components/controls.slint";
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 
 // Drafts stay local until the host confirms that settings were persisted.
@@ -31,7 +31,7 @@ export component OAuthSetupDialog inherits Rectangle {
     private property <string> draft-ms-id;
 
     visible: root.open;
-    background: #00000066;
+    background: AppTheme.scrim;
     accessible-role: groupbox;
     accessible-label: @tr("Sign-in settings");
     changed open => {
@@ -50,7 +50,7 @@ export component OAuthSetupDialog inherits Rectangle {
     panel := Rectangle {
         width: min(480px, parent.width - 32px);
         height: min(560px, parent.height - 32px);
-        border-radius: 14px;
+        border-radius: LayoutMetrics.corner-base * 1.4;
         border-width: 1px;
         border-color: AppTheme.control-border;
         background: AppTheme.surface;

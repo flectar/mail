@@ -13,14 +13,14 @@
 // FLECTAR_TEXT_FIT_SNAPSHOTS to a directory to save a render of each state.
 
 use flectar_mail::{
-    AccountImport, AccountRow, AppIcon, AppTheme, AppWindow, CalendarAgendaRow, CalendarBar,
-    CalendarConnectionRow, CalendarDay, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock,
-    CalendarWeekDay, ComposerUi, ContactAccountRow, ContactRow, ContactSidebarRow,
-    ContactSidebarRowKind, ContactSyncState, ContactValueRow, EmailRow, ImportAccountRow,
-    ImportFailureRow, ImportFindingRow, ImportProfileRow, LocalizedMessage, MailAttachment,
-    MailAttachments, MailLabelRow, MailListEntry, MailProfileRow, MailboxRole, MailboxRow,
-    MotionSettings, ProfileMemberRow, SidebarRow, SidebarRowKind, StorageUsageRow,
-    ThreadMessageRow,
+    AccountImport, AccountMailPreferences, AccountRow, AppIcon, AppTheme, AppWindow,
+    CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEventRow,
+    CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposerUi, ContactAccountRow,
+    ContactRow, ContactSidebarRow, ContactSidebarRowKind, ContactSyncState, ContactValueRow,
+    EmailRow, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow,
+    LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow, MailListEntry, MailProfileRow,
+    MailboxRole, MailboxRow, MotionSettings, ProfileMemberRow, ReaderUi, SidebarRow,
+    SidebarRowKind, StorageUsageRow, ThreadMessageRow,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -409,18 +409,21 @@ fn apply_fixture(app: &AppWindow) {
     app.set_sidebar_rows(model(sidebar_rows()));
     app.set_unified_count("14".into());
     app.set_has_selected(true);
-    app.set_text_mode(true);
-    app.set_selected_sender("Jamie Rivera".into());
-    app.set_selected_address("jamie.rivera@example.com".into());
-    app.set_selected_subject("Quarterly planning notes and the revised agenda for Thursday".into());
-    app.set_selected_time("Oct 19, 2026, 9:41 AM".into());
-    app.set_selected_to("Alex Morgan".into());
-    app.set_selected_initials("JR".into());
-    app.set_selected_plain_text(
+    let reader = app.global::<ReaderUi>();
+    reader.set_text_mode(true);
+    reader.set_selected_sender("Jamie Rivera".into());
+    reader.set_selected_address("jamie.rivera@example.com".into());
+    reader.set_selected_subject(
+        "Quarterly planning notes and the revised agenda for Thursday".into(),
+    );
+    reader.set_selected_time("Oct 19, 2026, 9:41 AM".into());
+    reader.set_selected_to("Alex Morgan".into());
+    reader.set_selected_initials("JR".into());
+    reader.set_selected_plain_text(
         "Hi Alex,\n\nHere are the notes from today, including the open questions about the launch.\n\nJamie"
             .into(),
     );
-    app.set_thread_messages(model(vec![
+    reader.set_thread_messages(model(vec![
         ThreadMessageRow {
             index: 0,
             sender: "Jamie Rivera".into(),
@@ -461,9 +464,9 @@ fn apply_fixture(app: &AppWindow) {
             ..Default::default()
         })
         .collect();
-    app.set_mail_label_results(model(labels.clone()));
-    app.set_mail_labels(model(labels));
-    app.set_selected_mail_label_count(1);
+    reader.set_mail_label_results(model(labels.clone()));
+    reader.set_mail_labels(model(labels));
+    reader.set_selected_mail_label_count(1);
     app.set_sync_message(message("Local data ready."));
     app.set_app_version("0.1.0-alpha.7".into());
     app.set_storage_loaded(true);
@@ -654,14 +657,12 @@ fn apply_fixture(app: &AppWindow) {
     app.set_contact_sidebar_rows(model(
         [
             ContactSidebarRowKind::UnifiedHeading,
-            ContactSidebarRowKind::UnifiedSection,
             ContactSidebarRowKind::All,
             ContactSidebarRowKind::Favorites,
             ContactSidebarRowKind::Suggestions,
             ContactSidebarRowKind::AccountsHeading,
             ContactSidebarRowKind::Account,
             ContactSidebarRowKind::Contacts,
-            ContactSidebarRowKind::Hint,
         ]
         .into_iter()
         .enumerate()
@@ -731,12 +732,13 @@ fn reset(app: &AppWindow) {
     app.set_active_mail_profile(MailProfileRow::default());
     app.invoke_close_settings();
     app.set_settings_open_account(-1);
+    app.global::<AccountMailPreferences>().set_account_id(-1);
     app.set_contact_source("Personal · jamie.rivera@example.com".into());
     app.set_contact_sync(ContactSyncState::Pending);
     app.set_settings_tab("General".into());
     app.global::<ComposerUi>().set_open(false);
     app.set_calendar_editor_open(false);
-    app.set_rendering_info_open(false);
+    app.global::<ReaderUi>().set_rendering_info_open(false);
     app.set_oauth_setup_open(false);
     app.set_custom_oauth_open(false);
     app.set_account_form_open(false);
@@ -1075,7 +1077,9 @@ fn states() -> Vec<State> {
             composer.set_subject("Re: Quarterly planning notes".into());
             composer.set_open(true);
         }),
-        state("rendering info", |app| app.set_rendering_info_open(true)),
+        state("rendering info", |app| {
+            app.global::<ReaderUi>().set_rendering_info_open(true)
+        }),
         state("oauth setup", |app| app.set_oauth_setup_open(true)),
         state("settings custom theme", |app| {
             app.global::<AppTheme>().set_preset("custom".into());
@@ -1123,6 +1127,22 @@ fn states() -> Vec<State> {
             app.set_caldav_username("alex.morgan@example.com".into());
         }),
     ];
+    // The first account's card on each tab of its mail settings. The tabs
+    // are a row on a desktop and a column on a phone.
+    for tab in ["Signatures", "Composing", "OpenPGP", "Automatic replies"] {
+        states.push(state(&format!("settings account {tab}"), move |app| {
+            app.set_settings_tab("Accounts".into());
+            app.invoke_open_settings();
+            app.set_settings_open_account(1);
+            let preferences = app.global::<AccountMailPreferences>();
+            preferences.set_account_id(1);
+            preferences.set_auto_reply_supported(true);
+            preferences.set_auto_reply_subject_available(true);
+            // A card opens on General.
+            slint::platform::update_timers_and_animations();
+            press(app, tab);
+        }));
+    }
     for tab in [
         "General",
         "Accounts",

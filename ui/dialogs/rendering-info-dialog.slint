@@ -1,5 +1,6 @@
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { Button } from "../components/button.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 
 // Explains the browser fallback without hiding the privacy implications of
@@ -23,7 +24,7 @@ export component RenderingInfoDialog inherits Rectangle {
     private property <int> selected-action: 2;
 
     visible: root.open;
-    background: #00000088;
+    background: AppTheme.scrim;
     z: 1000;
     accessible-role: groupbox;
     accessible-label: @tr("About email rendering");
@@ -67,7 +68,7 @@ export component RenderingInfoDialog inherits Rectangle {
         // Wide enough for the actions, which longer translations widen.
         width: min(max(540px, rendering-actions.preferred-width + (root.compact ? 40px : 48px)), parent.width - 32px);
         height: max(root.compact ? 368px : 312px, rendering-content.preferred-height);
-        border-radius: root.compact ? 12px : 14px;
+        border-radius: root.compact ? LayoutMetrics.corner-base * 1.2 : LayoutMetrics.corner-base * 1.4;
         border-width: 1px;
         border-color: root.border;
         background: root.surface;
@@ -108,7 +109,7 @@ export component RenderingInfoDialog inherits Rectangle {
                     Rectangle {
                         width: 44px;
                         height: 44px;
-                        border-radius: 22px;
+                        border-radius: self.height / 2;
                         background: root.accent-soft;
                         Image {
                             x: 12px;
@@ -142,7 +143,7 @@ export component RenderingInfoDialog inherits Rectangle {
 
                 Rectangle {
                     height: max(root.compact ? 96px : 72px, help-note.preferred-height + 20px);
-                    border-radius: 8px;
+                    border-radius: LayoutMetrics.corner-radius;
                     border-width: 1px;
                     border-color: root.border;
                     background: root.accent-soft;

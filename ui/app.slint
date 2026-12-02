@@ -1,12 +1,16 @@
 export { AccountMailPreferences, SignatureChoice } from "components/account-mail-preferences.slint";
 import { OpenPgpReader } from "components/account-mail-preferences.slint";
 import { MailAttachments } from "models.slint";
+import { ReaderUi } from "reader-ui.slint";
 import { AttachmentPreviewDialog } from "dialogs/attachment-preview-dialog.slint";
 export { MailAttachments, MailAttachment } from "models.slint";
+export { ReaderUi, ReaderWindows } from "reader-ui.slint";
+export { ReaderWindow } from "reader-window.slint";
 export { ZoomApi } from "components/zoom-controls.slint";
 export { ReadReceipts, ReturnedReceipt } from "read-receipts.slint";
 export { FolderRoles, FolderRoleRow } from "folder-roles.slint";
 export { MessageSource } from "message-source.slint";
+export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
 export { Translation, TranslationLanguage } from "translation.slint";
 export { Ai, AiPromptRow } from "ai.slint";
 export { AiSummary } from "ai-summary.slint";
@@ -31,6 +35,7 @@ export { InvitationSettings } from "invitation-settings.slint";
 import { AppIcon, AppIconVariant } from "app-icon.slint";
 import { AgentAccess } from "agent-access.slint";
 import { WindowChrome, WindowControls, WindowDragArea } from "window-chrome.slint";
+import { DialogArea, WindowBackdrop } from "components/window-backdrop.slint";
 // Bundled once at compile time and used throughout the application chrome.
 // Rust registers the separate Noto Emoji face before constructing this window.
 import "../resources/fonts/google-sans-flex/GoogleSansFlex-VariableFont_GRAD,ROND,opsz,slnt,wdth,wght.ttf";
@@ -40,13 +45,14 @@ import { InterfaceText, TypeScale } from "typography.slint";
 import { ActionTooltip, ActionTooltipLayer, TooltipBubble } from "components/tooltip-bubble.slint";
 // The window event filters report key presses to it (window_chrome.rs, composer.rs).
 export { ActionTooltip }
-export { AppTheme, MotionSettings, ThemeUtilities } from "design-system.slint";
+export { AppTheme, LayoutMetrics, MotionSettings, ThemeUtilities } from "design-system.slint";
 export { InterfaceText } from "typography.slint";
 import { AppTheme, LayoutMetrics, MotionSettings } from "design-system.slint";
+import { PopupMenuSpace } from "components/popup-menu.slint";
 import { Button } from "components/button.slint";
 import { LoadingSkeletonBlock } from "components/loading-skeleton.slint";
 import { AccountRow, CalendarAgendaRow, CalendarAgendaFilterRow, CalendarBar, CalendarDay, CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposeAttachment, ComposeContact, ComposeEditorTile, ContactSidebarRow, ContactRow, ContactSyncState, ContactValueRow, EmailLink, EmailRow, EmailTemplateRow, EmailTile, LocalizedMessage, MailListEntry, MailProfileRow, ProfileMemberRow, SidebarRow, MailLabelRow, MessageDetails, StorageUsageRow, ThreadMessageRow } from "models.slint";
-export { EmailReader, ReaderCaret, ReaderImage, ReaderItem, MailDragApi } from "models.slint";
+export { EmailReader, OpenMessages, ReaderCaret, ReaderImage, ReaderItem, MailDragApi } from "models.slint";
 export { MailListNavigation, MailNavigationTarget } from "models.slint";
 export { MessageDetails, ThreadMessageRow, StorageUsageRow } from "models.slint";
 export { CalendarAgendaNavigation } from "components/calendar-agenda.slint";
@@ -57,6 +63,7 @@ export { TabsUi, TabRow } from "components/workspace-navigation.slint";
 import { TabsUi } from "components/workspace-navigation.slint";
 import { TabOverview } from "components/tab-overview.slint";
 import { WorkspaceFrame } from "components/workspace-layout.slint";
+import { SidebarStyle } from "components/sidebar-row.slint";
 import { CalendarEventDialog } from "dialogs/calendar-event-dialog.slint";
 import { ComposeDialog } from "dialogs/compose-dialog.slint";
 import { NoticeToast } from "components/notice-toast.slint";
@@ -98,6 +105,7 @@ export { ThemeDraft } from "components/theme-editor.slint";
 import { ThemeDraft } from "components/theme-editor.slint";
 import { MailView } from "views/mail-view.slint";
 export { MessageColors } from "message-colors.slint";
+import { MessageColors } from "message-colors.slint";
 export { FilesUi, FileRow, OperationRow } from "views/files-view.slint";
 import { FilesView, FilesUi } from "views/files-view.slint";
 import { ContactsView } from "views/contacts-view.slint";
@@ -403,10 +411,12 @@ export global I18n {
         if (key == "{} of {} folders") { return @tr("{0} of {n} folder" | "{0} of {n} folders" % round(second-argument.to-float()), argument); }
         if (key == "Undo send preference saved.") { return @tr("Undo send preference saved."); }
         if (key == "Text style preference saved.") { return @tr("Text style preference saved."); }
+        if (key == "Writing window preference saved.") { return @tr("Writing window preference saved."); }
         if (key == "Could not save notifications: {}") { return @tr("Could not save notifications: {}", argument); }
         if (key == "Could not save the update preference: {}") { return @tr("Could not save the update preference: {}", argument); }
         if (key == "Could not save the undo send preference: {}") { return @tr("Could not save the undo send preference: {}", argument); }
         if (key == "Could not save the text style preference: {}") { return @tr("Could not save the text style preference: {}", argument); }
+        if (key == "Could not save the writing window preference: {}") { return @tr("Could not save the writing window preference: {}", argument); }
         if (key == "Could not save the signature: {}") { return @tr("Could not save the signature: {}", argument); }
         if (key == "Sync interval is active for this session.") { return @tr("Sync interval is active for this session."); }
         if (key == "Sync interval set to {} minutes.") { return @tr("Sync interval set to {} minutes.", argument); }
@@ -431,6 +441,9 @@ export global I18n {
         if (key == "Interface text size saved.") { return @tr("Interface text size saved."); }
         if (key == "Interface text size updated for this session.") { return @tr("Interface text size updated for this session."); }
         if (key == "Could not save the interface text size: {}") { return @tr("Could not save the interface text size: {}", argument); }
+        if (key == "Corners saved.") { return @tr("Corners saved."); }
+        if (key == "Corners updated for this session.") { return @tr("Corners updated for this session."); }
+        if (key == "Could not save the corners: {}") { return @tr("Could not save the corners: {}", argument); }
         if (key == "Could not save theme: {}") { return @tr("Could not save theme: {}", argument); }
         if (key == "Theme palette updated for this session.") { return @tr("Theme palette updated for this session."); }
         if (key == "Theme palette saved.") { return @tr("Theme palette saved."); }
@@ -573,6 +586,9 @@ export global I18n {
         if (key == "Could not remove calendar: {}") { return @tr("Could not remove calendar: {}", argument); }
         if (key == "CardDAV connected and initial sync started.") { return @tr("CardDAV connected and initial sync started."); }
         if (key == "Could not connect CardDAV: {}") { return @tr("Could not connect CardDAV: {}", argument); }
+        if (key == "Authorize contacts access in your browser.") { return @tr("Authorize contacts access in your browser."); }
+        if (key == "Google Contacts connected and initial sync started.") { return @tr("Google Contacts connected and initial sync started."); }
+        if (key == "Could not connect Google Contacts: {}") { return @tr("Could not connect Google Contacts: {}", argument); }
         if (key == "CardDAV sync enabled.") { return @tr("CardDAV sync enabled."); }
         if (key == "CardDAV sync paused.") { return @tr("CardDAV sync paused."); }
         if (key == "Could not update CardDAV sync: {}") { return @tr("Could not update CardDAV sync: {}", argument); }
@@ -664,6 +680,7 @@ export global I18n {
         if (key == "Could not save the read receipt preference: {}") { return @tr("Could not save the read receipt preference: {}", argument); }
         if (key == "Could not answer the read receipt request: {}") { return @tr("Could not answer the read receipt request: {}", argument); }
         if (key == "Could not show the message: {}") { return @tr("Could not show the message: {}", argument); }
+        if (key == "Could not load the message: {}") { return @tr("Could not load the message: {}", argument); }
         if (key == "Could not save the translation setting: {}") { return @tr("Could not save the translation setting: {}", argument); }
         if (key == "Could not remove the key: {}") { return @tr("Could not remove the key: {}", argument); }
         if (key == "Could not save the prompts: {}") { return @tr("Could not save the prompts: {}", argument); }
@@ -835,6 +852,13 @@ export global I18n {
         if (key == "Could not create folder: {}") { return @tr("Could not create folder: {}", argument); }
         if (key == "Could not rename folder: {}") { return @tr("Could not rename folder: {}", argument); }
         if (key == "Could not delete folder: {}") { return @tr("Could not delete folder: {}", argument); }
+        if (key == "Folder hidden. Show it again in Settings → Accounts.") { return @tr("Folder hidden. Show it again in Settings → Accounts."); }
+        if (key == "Could not hide folder: {}") { return @tr("Could not hide folder: {}", argument); }
+        if (key == "Label shown.") { return @tr("Label shown."); }
+        if (key == "Label hidden. It's under More.") { return @tr("Label hidden. It's under More."); }
+        if (key == "Could not show label: {}") { return @tr("Could not show label: {}", argument); }
+        if (key == "Could not hide label: {}") { return @tr("Could not hide label: {}", argument); }
+        if (key == "Could not change the folder: {}") { return @tr("Could not change the folder: {}", argument); }
         if (key == "Could not close preview: {}") { return @tr("Could not close preview: {}", argument); }
         if (key == "Opened the system print view.") { return @tr("Opened the system print view."); }
         if (key == "Could not print message: {}") { return @tr("Could not print message: {}", argument); }
@@ -847,6 +871,7 @@ export global I18n {
         if (key == "Could not open draft: invalid account identifier") { return @tr("Could not open draft: invalid account identifier"); }
         if (key == "Connected account") { return @tr("Connected account"); }
         if (key == "Could not open composer: {}") { return @tr("Could not open composer: {}", argument); }
+        if (key == "Could not open the conversation's window: {}") { return @tr("Could not open the conversation's window: {}", argument); }
         if (key == "Add an account to send mail.") { return @tr("Add an account to send mail."); }
         if (key == "On this device") { return @tr("On this device"); }
         if (key == "Could not open composer: invalid account identifier") { return @tr("Could not open composer: invalid account identifier"); }
@@ -884,6 +909,10 @@ export global I18n {
         if (key == "Formatting and pictures removed. Undo restores them.") { return @tr("Formatting and pictures removed. Undo restores them."); }
         if (key == "Give the signature a name.") { return @tr("Give the signature a name."); }
         if (key == "A signature can hold pictures, but not attachments.") { return @tr("A signature can hold pictures, but not attachments."); }
+        if (key == "Downloading the signature's pictures…") { return @tr("Downloading the signature's pictures…"); }
+        if (key == "Couldn't download {} pictures for the signature.") { return @tr("Couldn't download a picture for the signature." | "Couldn't download {0} pictures for the signature." % round(argument.to-float()), argument); }
+        if (key == "The signature changed while its pictures were downloading, so nothing was added.") { return @tr("The signature changed while its pictures were downloading, so nothing was added."); }
+        if (key == "Nothing in that HTML shows.") { return @tr("Nothing in that HTML shows."); }
         if (key == "Choose the account this message should be sent from.") { return @tr("Choose the account this message should be sent from."); }
         if (key == "Choose a verified sender identity for this message.") { return @tr("Choose a verified sender identity for this message."); }
         if (key == "Connect an account before saving or sending mail.") { return @tr("Connect an account before saving or sending mail."); }
@@ -986,11 +1015,18 @@ export global I18n {
     }
 }
 
-// Everything a composer window copies from the main window's look.
+// Everything composer and conversation windows copy from the main window's
+// look.
 struct Appearance {
     mode: string,
     preset: string,
     icon: AppIconVariant,
+    text-size: length,
+    corners: string,
+    motion: bool,
+    motion-preference: string,
+    motion-reduced: bool,
+    message-colors: string,
     light_primary: color,
     light_page: color,
     light_surface: color,
@@ -1009,6 +1045,8 @@ struct Appearance {
 export component ComposerWindow inherits Window {
     // "light", "dark" or "system": the main window's theme-mode.
     in property <string> theme: "system";
+    // The main window's interface text size (src/text_size.rs).
+    in property <length> interface-text-size: 0px;
     in property <bool> attachment-picker-supported: true;
     // The window's close button asks the composer, which protects a
     // message with content behind its discard confirmation.
@@ -1019,13 +1057,18 @@ export component ComposerWindow inherits Window {
     title: ComposerUi.subject != "" ? ComposerUi.subject : ComposerText.mode-title(ComposerUi.mode);
     icon: AppIcon.window-image(AppIcon.variant);
     default-font-family: "Google Sans Flex";
+    default-font-size: root.interface-text-size;
     preferred-width: 760px;
     preferred-height: 720px;
     min-width: 420px;
     min-height: 480px;
     background: AppTheme.surface;
 
-    init => { root.apply-theme(); }
+    init => {
+        root.apply-theme();
+        PopupMenuSpace.window-height = self.height;
+    }
+    changed height => { PopupMenuSpace.window-height = self.height; }
     changed theme => { root.apply-theme(); }
     request-close => { composer.back-requested(); }
 
@@ -1091,6 +1134,10 @@ export component AppWindow inherits Window {
     callback create_folder(int, int, string);
     callback rename_folder(int, string);
     callback delete_folder(int);
+    // Hide a folder from the sidebar and the Move to list (#253).
+    callback hide_folder(int);
+    // Show a Gmail label in Gmail's label list, or move it under More (#253).
+    callback set_label_listed(int, bool);
     callback load_more();
     callback load_earlier_mail();
     callback sync_mail();
@@ -1113,6 +1160,10 @@ export component AppWindow inherits Window {
     callback search_mail_labels(string);
     callback compose_message_action(string);
     callback close_preview();
+    // Closes the open message for a step back and keeps it, so forward can
+    // open it again; and opens it again, false when there's none.
+    callback close_preview_for_back();
+    callback reopen_closed_email() -> bool;
     callback print_message();
     callback open_message_in_browser();
     callback save_theme(string);
@@ -1122,6 +1173,7 @@ export component AppWindow inherits Window {
     callback save_show_tabs(bool);
     callback save_spelling_enabled(bool);
     callback save_conversation_view(bool);
+    callback save_keep_messages_open(bool);
     callback save_group_mail_by_date(bool);
     callback choose_download_directory();
     callback clear_download_directory();
@@ -1149,7 +1201,10 @@ export component AppWindow inherits Window {
     callback save_sync_interval(int);
     callback save_undo_send(int);
     callback save_compose_text_style(string, string);
+    callback save_compose_in_window(bool);
     callback save_mark_read(string);
+    callback save_message_view(string);
+    callback save_plain_text_fixed_width(bool);
     callback save_list_rows();
     callback save_contact_discovery_settings(bool, bool, bool, bool);
     callback clear_contact_suggestions() -> bool;
@@ -1183,6 +1238,7 @@ export component AppWindow inherits Window {
     callback set_calendar_connection_enabled(int, bool);
     callback remove_calendar_connection(int);
     callback connect_carddav(int, string, string, string);
+    callback connect_google_contacts(int);
     callback set_account_carddav_enabled(int, bool);
     callback disconnect_carddav(int);
     callback export_account_backup();
@@ -1194,12 +1250,7 @@ export component AppWindow inherits Window {
     callback load_storage_usage();
     callback cancel_storage_usage();
     callback open_email_link(string);
-    callback copy_email_status(string);
     callback report_rendering_issue();
-    callback email-pointer-event(float, float, string, bool, bool, bool, bool);
-    callback email-scroll(float, float);
-    callback email-key-event(string, bool, bool, bool, bool, bool, bool);
-    callback select-email-text();
     callback set-remote-images(bool);
     callback load-remote-images-for-message();
     callback calendar-navigate(string, int);
@@ -1236,6 +1287,11 @@ export component AppWindow inherits Window {
     callback load-contacts();
     callback load-more-contacts();
     callback system-back-requested() -> bool;
+    // A step back, and forward again, from Android's back gesture (a close
+    // request on a phone) or a mouse's back and forward buttons. True when
+    // something changed.
+    callback navigate-back() -> bool;
+    callback navigate-forward() -> bool;
     callback retry-startup();
 
     // Host-internal wakeups. Background work only schedules these when data is
@@ -1266,14 +1322,8 @@ export component AppWindow inherits Window {
 
     in property <[EmailRow]> emails: [];
     in property <[MailListEntry]> mail_list_entries: [];
-    in property <[ThreadMessageRow]> thread_messages: [];
-    in property <int> selected_thread_index: 0;
     in property <[SidebarRow]> sidebar_rows: [];
     in-out property <string> folder_filter_query: "";
-    in property <[MailLabelRow]> mail_labels: [];
-    in property <[MailLabelRow]> mail_label_results: [];
-    in property <int> selected_mail_label_count: 0;
-    in property <bool> selected_account_uses_labels: false;
     in property <[AccountRow]> connected_accounts: [];
     in property <bool> has_device_mail: false;
     in property <bool> mail_export_running: false;
@@ -1343,6 +1393,7 @@ export component AppWindow inherits Window {
     in-out property <bool> contact_favorite: false;
     in property <bool> contact_is_suggested: false;
     in property <string> contact_initials: "?";
+    in property <int> contact_avatar_tone: -1;
     in property <string> contact_interactions: "";
     in property <string> contact_last_interacted: "";
     in property <int> contact_total_count: 0;
@@ -1388,37 +1439,15 @@ export component AppWindow inherits Window {
     in-out property <int> mail_preview_lines: 1;
     // Files dragged over the window would start a new message with them.
     in property <bool> drop_starts_message: false;
-    in property <string> selected_sender: "";
-    in property <string> selected_address: "";
-    in property <string> selected_subject: "";
-    in property <string> selected_time: "";
-    in property <string> selected_to: "";
-    in property <MessageDetails> selected_details;
-    in property <string> selected_label: "";
-    in property <bool> selected_is_draft: false;
-    in property <string> selected_initials: "?";
-    in property <image> selected_favicon;
-    in property <bool> selected_has_favicon: false;
     in property <LocalizedMessage> render-message;
     property <string> render_status: I18n.ui-message(root.render-message.key, root.render-message.argument, root.render-message.second_argument, root.render-message.third_argument);
-    in property <string> selected_plain_text: "";
-    in property <string> selected_source: "";
-    in property <string> selected_text: "";
-    in property <bool> has_selection: false;
-    in property <string> clipboard_request: "";
-    in property <int> clipboard_request_id: 0;
     in property <LocalizedMessage> sync-message;
     property <string> sync_status: I18n.ui-message(root.sync-message.key, root.sync-message.argument, root.sync-message.second_argument, root.sync-message.third_argument);
     in property <bool> sync_in_progress: false;
     // Rust: an account's sidebar heading shows a problem.
     in property <bool> account_problem: false;
-    in property <[EmailTile]> email_tiles: [];
-    in property <[EmailLink]> email_links: [];
     // The renderer reports the total laid-out content height while retaining
     // only viewport-adjacent raster tiles.
-    in-out property <float> email-content-aspect: 900 / 520;
-    in-out property <bool> source_mode: false;
-    in-out property <bool> rendering_info_open: false;
     in property <bool> can_load_more: false;
     in property <bool> mail_loading_more: false;
     in property <bool> mail_page_loading: false;
@@ -1427,16 +1456,8 @@ export component AppWindow inherits Window {
     in property <bool> has_selected: true;
     in property <int> previous_email_id: -1;
     in property <int> next_email_id: -1;
-    in property <bool> selected_starred: false;
-    in property <bool> selected_unread: false;
-    in property <string> selected_sender_verification: "";
-    in-out property <bool> text_mode: false;
     // The Rust renderer reads these bindings during Slint's WGPU rendering
     // callback and reflows Blitz at the current logical viewport size.
-    in-out property <length> email-viewport-width: 0px;
-    in-out property <length> email-viewport-height: 0px;
-    in-out property <length> email-scroll-document-height: 0px;
-    in-out property <length> email-scroll-y: 0px;
     private property <bool> settings-open: root.active_view == "settings";
     // The join dialog was opened from the welcome screen, which has no
     // Settings to show it in.
@@ -1511,7 +1532,9 @@ export component AppWindow inherits Window {
     changed search_query => { TabsUi.navigated(); }
     changed search_filter => { TabsUi.navigated(); }
     changed has_selected => { TabsUi.navigated(); }
-    changed selected_subject => { TabsUi.navigated(); }
+    // The open message's subject names its tab.
+    private property <string> open-subject: ReaderUi.selected_subject;
+    changed open-subject => { TabsUi.navigated(); }
     changed calendar_selected_date => { TabsUi.navigated(); }
     changed calendar_view_mode => { TabsUi.navigated(); }
     // Own scan lifetime here: the conditional SettingsDialog is destroyed on
@@ -1544,6 +1567,8 @@ export component AppWindow inherits Window {
     in-out property <bool> group_mail_by_date: true;
     // Group replies into conversations; off lists each message on its own.
     in-out property <bool> conversation_view: true;
+    // Messages opened in a conversation stay open together (#435).
+    in-out property <bool> keep_messages_open: false;
     in-out property <bool> show_account_markers: false;
     in-out property <string> workspace_layout: "default";
     in-out property <length> workspace_list_pane_width: LayoutMetrics.list-pane-width;
@@ -1551,7 +1576,8 @@ export component AppWindow inherits Window {
     // "automatic" follows the regional clock; "12h" and "24h" fix it.
     in-out property <string> time_format: "automatic";
     in property <string> time_format_sample: "13:30";
-    in-out property <bool> monochrome_sidebar_icons: false;
+    // Every sidebar follows Settings' "Monochrome sidebar icons".
+    in-out property <bool> monochrome_sidebar_icons <=> SidebarStyle.monochrome-icons;
     in-out property <bool> notifications_enabled: true;
     in-out property <bool> notification_sound_enabled: true;
     in-out property <bool> unread_badge_enabled: true;
@@ -1560,8 +1586,12 @@ export component AppWindow inherits Window {
     in-out property <int> undo_send_seconds: 10;
     // The font and size new messages start in.
     in-out property <string> compose_font: "default";
+    // On the desktop, messages are written in a window of their own (#254).
+    in-out property <bool> compose_in_window: false;
     in-out property <string> compose_text_size: "normal";
     in-out property <string> mark_read: "immediately";
+    in-out property <string> message_view: "original";
+    in-out property <bool> plain_text_fixed_width: false;
     in-out property <bool> collect_outgoing_contacts: true;
     in-out property <bool> collect_incoming_contacts: false;
     in-out property <bool> contact_suggest_all_accounts: false;
@@ -1576,7 +1606,6 @@ export component AppWindow inherits Window {
     in-out property <bool> oauth_in_progress: false;
     in property <bool> remote-images-available: true;
     in-out property <bool> remote-images-enabled: false;
-    in property <bool> remote-images-blocked: false;
     // The account a new message is written from: one the mail view shows.
     in-out property <int> compose_account_id: -1;
     in-out property <string> compose_from_label: @tr("No connected account");
@@ -1598,6 +1627,9 @@ export component AppWindow inherits Window {
     in-out property <string> carddav_password: "";
     in-out property <bool> carddav_manage_existing: false;
     in property <bool> carddav_connecting: false;
+    // The account whose Google Contacts last failed to connect, and why.
+    in property <int> contacts_connect_error_account: -1;
+    in property <string> contacts_connect_error: "";
     in-out property <string> incoming_security: "tls";
     in-out property <string> smtp_security: "tls";
     in-out property <string> trusted_certificate_pem;
@@ -1703,11 +1735,54 @@ export component AppWindow inherits Window {
     private property <length> content-y: root.safe-area-insets.top + (root.top-bar ? WindowChrome.band-height : 0px);
     private property <length> content-width: root.width - root.safe-area-insets.left - root.safe-area-insets.right;
     private property <length> content-height: root.height - root.content-y - root.safe-area-insets.bottom;
+    // Dialogs dim the whole window. A dialog's own scrim covers the part of
+    // the window it opens over, and the backdrop dims the rest, the top bar,
+    // the tabs and the rail included. The dialogs placed here cover the
+    // content area; on phones the composer, the event editor and the
+    // attachment preview are full pages instead.
+    private property <bool> window-dialog-open: Unsubscribe.stage != ""
+        || BlockSender.stage != ""
+        || ContactImport.stage != ""
+        || root.trash-delete-open
+        || root.mark-all-read-open
+        || MailRules.run-open
+        || AutoReplies.question-open
+        || AccountImport.open
+        || MovePickerUi.open
+        || WhenUi.open
+        || SavedSearchUi.stage != ""
+        || root.folder-dialog-open
+        || (root.welcome-join && SyncUi.dialog == "join" && !(root.has-mail && root.settings-open))
+        || (!root.compact-layout && (ComposerUi.open || root.calendar-editor-shown || MailAttachments.open));
+    // The views report where their own dialogs open. Only the view on screen
+    // counts, since a view that goes away can't take its report back.
+    private property <DialogArea> settings-dialog;
+    private property <DialogArea> files-dialog;
+    private property <DialogArea> calendar-dialog;
+    private property <DialogArea> mail-dialog;
+    private property <DialogArea> no-dialog;
+    private property <DialogArea> view-dialog: !root.has-mail ? root.no-dialog
+        : root.active_view == "settings" ? root.settings-dialog
+        : root.active_view == "files" ? root.files-dialog
+        : root.active_view == "calendar" ? root.calendar-dialog
+        : root.active_view == "mail" ? root.mail-dialog
+        : root.no-dialog;
+    private property <DialogArea> dialog-area: root.window-dialog-open ? {
+        open: true,
+        x: root.content-x,
+        y: root.content-y,
+        width: root.content-width,
+        height: root.content-height,
+    } : root.view-dialog;
+    // Tab shortcuts wait while a dialog is open.
+    out property <bool> dialog-open: root.dialog-area.open;
     // Linux draws the whole frame, so it also provides the resize border and
     // window outline that the window manager would otherwise draw.
     private property <bool> client-frame: root.no-frame && !root.maximized && !root.full-screen;
+    // Settings opens from the drawers on phones, as a full page with its own
+    // close button.
     private property <bool> compact-primary-nav-visible: root.compact-layout
-        && !ComposerUi.open && !root.calendar-editor-shown
+        && !ComposerUi.open && !root.calendar-editor-shown && !root.settings-open
         && !(root.active_view == "mail" && root.mail-compact-page == "message")
         && !(root.active_view == "mail" && root.mail-folders-open)
         && !(root.active_view == "contacts" && root.contacts-detail-visible)
@@ -1817,58 +1892,96 @@ export component AppWindow inherits Window {
         root.folder-dialog-open = true;
     }
 
-    system-back-requested => {
+    // One step back through the app's screens: what Android's back and a
+    // mouse's back button do. "" when there's nothing to go back to, and then
+    // Android leaves the app. Without `navigating` it's what the window's own
+    // close button does first on a desktop: it closes what covers the window,
+    // never Settings, the open message or a Files folder.
+    pure function back-step(navigating: bool) -> string {
         // The import dialog covers everything; accounts being written cannot
         // be abandoned, so back waits for that step to finish.
-        if AccountImport.open {
+        if AccountImport.open { return "import"; }
+        if MailAttachments.open { return "attachments"; }
+        if root.active_view == "files" {
+            if FilesUi.transfers-open { return "files-transfers"; }
+            if FilesUi.dialog != "" { return "files-dialog"; }
+            if FilesUi.setup-open { return "files-setup"; }
+            if FilesUi.navigation-open { return "files-navigation"; }
+            if FilesUi.preview-open { return "files-preview"; }
+            if navigating && FilesUi.can-up && !FilesUi.busy { return "files-up"; }
+        }
+        if root.folder-dialog-open { return "folder-dialog"; }
+        if root.trash-delete-open { return "trash-delete"; }
+        if !root.compact-layout && !navigating { return ""; }
+        if TabsUi.overview-open { return "tab-overview"; }
+        if root.compact-layout && ComposerUi.open { return "composer"; }
+        if root.compact-layout && root.calendar-editor-shown { return "calendar-editor"; }
+        if root.settings-open { return "settings"; }
+        if root.active_view == "mail" && root.compact-layout && root.mail-folders-open { return "mail-folders"; }
+        // A phone goes back from the message to the list; a desktop closes
+        // the open message, which leaves the list as it was.
+        if root.active_view == "mail" && (root.compact-layout ? root.mail-compact-page == "message" : root.has_selected) { return "mail-message"; }
+        if root.active_view == "contacts" && root.compact-layout && root.contacts-detail-visible { return "contact"; }
+        return "";
+    }
+
+    // Takes the step `back-step` chose; false when there was none.
+    function take-back-step(step: string) -> bool {
+        if step == "import" {
             if AccountImport.stage != "importing" { AccountImport.close(); }
-            return true;
-        }
-        if MailAttachments.open { MailAttachments.command("close", ""); return true; }
-        if root.active_view == "files" && FilesUi.transfers-open {FilesUi.transfers-open=false;return true;}
-        if root.active_view == "files" && FilesUi.dialog != "" { FilesUi.dialog = ""; return true; }
-        if root.active_view == "files" && FilesUi.setup-open { FilesUi.setup-open = false; return true; }
-        if root.active_view == "files" && FilesUi.navigation-open { FilesUi.navigation-open = false; return true; }
-        if root.active_view == "files" && FilesUi.preview-open { FilesUi.preview-open = false; if FilesUi.busy { FilesUi.command("cancel", "", ""); } FilesUi.command("release-preview", "", ""); return true; }
-        if root.active_view == "files" && FilesUi.can-up && !FilesUi.busy { FilesUi.command("up", "", ""); return true; }
-        if (root.folder-dialog-open) {
+        } else if step == "attachments" {
+            MailAttachments.command("close", "");
+        } else if step == "files-transfers" {
+            FilesUi.transfers-open = false;
+        } else if step == "files-dialog" {
+            FilesUi.dialog = "";
+        } else if step == "files-setup" {
+            FilesUi.setup-open = false;
+        } else if step == "files-navigation" {
+            FilesUi.navigation-open = false;
+        } else if step == "files-preview" {
+            FilesUi.preview-open = false;
+            if FilesUi.busy { FilesUi.command("cancel", "", ""); }
+            FilesUi.command("release-preview", "", "");
+        } else if step == "files-up" {
+            FilesUi.command("up", "", "");
+        } else if step == "folder-dialog" {
             root.folder-dialog-open = false;
-            return true;
-        }
-        if (root.trash-delete-open) {
+        } else if step == "trash-delete" {
             root.trash-delete-open = false;
-            return true;
-        }
-        if (!root.compact-layout) {
+        } else if step == "tab-overview" {
+            TabsUi.overview-open = false;
+        } else if step == "composer" {
+            root.compose-back-request += 1;
+        } else if step == "calendar-editor" {
+            root.calendar_editor_open = false;
+        } else if step == "settings" {
+            root.close-settings();
+        } else if step == "mail-folders" {
+            root.mail-folders-open = false;
+        } else if step == "mail-message" {
+            root.mail-compact-page = "list";
+            root.close_preview_for_back();
+        } else if step == "contact" {
+            root.contacts-detail-visible = false;
+        } else {
             return false;
         }
-        if TabsUi.overview-open {
-            TabsUi.overview-open = false;
-            return true;
-        }
-        if (ComposerUi.open) {
-            root.compose-back-request += 1;
-            return true;
-        }
-        if (root.calendar-editor-shown) {
-            root.calendar_editor_open = false;
-            return true;
-        }
-        if (root.settings-open) {
-            root.close-settings();
-            return true;
-        }
-        if (root.active_view == "mail" && root.mail-folders-open) {
-            root.mail-folders-open = false;
-            return true;
-        }
-        if (root.active_view == "mail" && root.mail-compact-page == "message") {
-            root.mail-compact-page = "list";
-            root.close_preview();
-            return true;
-        }
-        if (root.active_view == "contacts" && root.contacts-detail-visible) {
-            root.contacts-detail-visible = false;
+        return true;
+    }
+
+    system-back-requested => {
+        return root.take-back-step(root.back-step(false));
+    }
+    navigate-back => {
+        return root.take-back-step(root.back-step(true));
+    }
+    // Forward opens again the message back just closed, as a browser does.
+    navigate-forward => {
+        if root.active_view == "mail" && root.reopen_closed_email() {
+            if root.compact-layout {
+                root.mail-compact-page = "message";
+            }
             return true;
         }
         return false;
@@ -1889,11 +2002,14 @@ export component AppWindow inherits Window {
             : ColorScheme.unknown;
     }
 
-    // Composer windows have their own globals and follow this window's
-    // appearance through Rust.
+    // Composer and conversation windows have their own globals and follow
+    // this window's appearance through Rust.
     callback appearance-changed();
     private property <Appearance> appearance: {
         mode: root.theme-mode, preset: AppTheme.preset, icon: AppIcon.variant,
+        text-size: root.interface-text-size, corners: LayoutMetrics.corners, motion: MotionSettings.enabled,
+        motion-preference: MotionSettings.preference, motion-reduced: MotionSettings.system-reduced,
+        message-colors: MessageColors.preference,
         light_primary: AppTheme.custom-light-primary, light_page: AppTheme.custom-light-page-bg,
         light_surface: AppTheme.custom-light-surface, light_text: AppTheme.custom-light-text,
         light_border: AppTheme.custom-light-border, dark_primary: AppTheme.custom-dark-primary,
@@ -1903,6 +2019,9 @@ export component AppWindow inherits Window {
     changed appearance => { root.appearance-changed(); }
 
     changed width => { root.sync-window-chrome(); }
+    // Menus open above their button when there's no room below it. No init
+    // sets it, as scripts/generate-screenshots.sh adds this window's init.
+    changed height => { PopupMenuSpace.window-height = self.height; }
     changed full-screen => { root.sync-window-chrome(); }
     changed compact-layout => { root.sync-window-chrome(); }
     private property <length> chrome-band: WindowChrome.band-height;
@@ -1972,7 +2091,7 @@ export component AppWindow inherits Window {
             }
             LoadingSkeletonBlock {
                 height: 4px;
-                radius: 2px;
+                radius: self.height / 2;
                 base-color: root.border;
                 highlight-color: root.accent;
             }
@@ -2016,13 +2135,15 @@ export component AppWindow inherits Window {
             // `changed` misses the sizes a new mail view starts with. A phone's
             // window never resizes, so they're the only ones its reader gets.
             init => {
-                root.email-viewport-width = self.email-viewport-width;
-                root.email-viewport-height = self.email-viewport-height;
-                root.email-scroll-document-height = self.email-scroll-document-height;
+                ReaderUi.email-viewport-width = self.email-viewport-width;
+                ReaderUi.email-viewport-height = self.email-viewport-height;
+                ReaderUi.email-scroll-document-height = self.email-scroll-document-height;
+                root.mail-dialog = self.dialog-area;
             }
-            changed email-viewport-width => { root.email-viewport-width = self.email-viewport-width; }
-            changed email-viewport-height => { root.email-viewport-height = self.email-viewport-height; }
-            changed email-scroll-document-height => { root.email-scroll-document-height = self.email-scroll-document-height; }
+            changed dialog-area => { root.mail-dialog = self.dialog-area; }
+            changed email-viewport-width => { ReaderUi.email-viewport-width = self.email-viewport-width; }
+            changed email-viewport-height => { ReaderUi.email-viewport-height = self.email-viewport-height; }
+            changed email-scroll-document-height => { ReaderUi.email-scroll-document-height = self.email-scroll-document-height; }
             compact-page <=> root.mail-compact-page;
             folders-open <=> root.mail-folders-open;
             loading: !root.startup_hydrated || root.mail_page_loading;
@@ -2039,8 +2160,6 @@ export component AppWindow inherits Window {
             emails: root.emails;
             list_entries: root.mail_list_entries;
             group_mail_by_date: root.group_mail_by_date;
-            thread_messages: root.thread_messages;
-            selected_thread_index: root.selected_thread_index;
             sidebar_rows: root.sidebar_rows;
             mail_profiles: root.mail_profiles;
             profiles-in-sidebar: !root.top-bar && !root.compact-layout;
@@ -2053,12 +2172,6 @@ export component AppWindow inherits Window {
                 root.new_profile_requested = true;
             }
             folder_filter_query <=> root.folder_filter_query;
-            mail_labels: root.mail_labels;
-            mail_label_results: root.mail_label_results;
-            selected_mail_label_count: root.selected_mail_label_count;
-            selected_account_uses_labels: root.selected_account_uses_labels;
-            email_tiles: root.email_tiles;
-            email_links: root.email_links;
             active_view: root.active_view;
             selected_scope: root.selected_scope;
             selected_scope_title: root.display_scope_title;
@@ -2069,23 +2182,6 @@ export component AppWindow inherits Window {
             mail_oldest_first: root.mail_oldest_first;
             mail_compact_rows: root.mail_compact_rows;
             mail_preview_lines: root.mail_preview_lines;
-            selected_sender: root.selected_sender;
-            selected_address: root.selected_address;
-            selected_subject: root.selected_subject;
-            selected_time: root.selected_time;
-            selected_to: root.selected_to;
-            selected_details: root.selected_details;
-            selected_label: root.selected_label;
-            selected_is_draft: root.selected_is_draft;
-            selected_initials: root.selected_initials;
-            selected_favicon: root.selected_favicon;
-            selected_has_favicon: root.selected_has_favicon;
-            selected_plain_text: root.selected_plain_text;
-            selected_source: root.selected_source;
-            selected_text: root.selected_text;
-            has_selection: root.has_selection;
-            clipboard_request: root.clipboard_request;
-            clipboard_request_id: root.clipboard_request_id;
             sync_in_progress: root.sync_in_progress;
             account_problem: root.account_problem;
             can_load_more: root.can_load_more;
@@ -2095,22 +2191,14 @@ export component AppWindow inherits Window {
             has_selected: root.startup_ready && root.has_selected;
             previous-email-id: root.previous_email_id;
             next-email-id: root.next_email_id;
-            selected_starred: root.selected_starred;
-            selected_unread: root.selected_unread;
-            selected_sender_verification: root.selected_sender_verification;
-            remote-images-blocked: root.remote-images-blocked;
             monochrome_sidebar_icons: root.monochrome_sidebar_icons;
             print_supported: root.print_supported;
             mail_sidebar_collapsed <=> root.mail_sidebar_collapsed;
-            text_mode <=> root.text_mode;
-            source_mode <=> root.source_mode;
-            rendering_info_open <=> root.rendering_info_open;
-            email-content-aspect <=> root.email-content-aspect;
-            email-scroll-y <=> root.email-scroll-y;
             open-settings(page) => {
                 root.settings_tab = page;
                 root.open-settings();
             }
+            show-settings => { root.open-settings(); }
             settings_sign_in_account <=> root.settings-sign-in-account;
             settings_open_account <=> root.settings-open-account;
             accent: root.accent;
@@ -2146,6 +2234,8 @@ export component AppWindow inherits Window {
             }
             request_folder_rename(id, name) => { root.open-folder-rename(id, name); }
             request_folder_delete(id, name) => { root.open-folder-delete(id, name); }
+            request_folder_hide(id) => { root.hide_folder(id); }
+            request_label_listed(id, listed) => { root.set_label_listed(id, listed); }
             request_label_rename(id, name, color, account, global) => { root.open-label-rename(id, name, color, account, global); }
             request_label_delete(id, name, account, global, has-descendants) => {
                 root.open-label-delete(id, name, account, global, has-descendants);
@@ -2187,16 +2277,7 @@ export component AppWindow inherits Window {
             open_message_in_browser => { root.open_message_in_browser(); }
             open_compose => { root.open_compose(""); }
             open_email_link(url) => { root.open_email_link(url); }
-            copy_email_status(status) => { root.copy_email_status(status); }
             report_rendering_issue => { root.report_rendering_issue(); }
-            email-pointer-event(x, y, kind, control, shift, alt, meta) => {
-                root.email-pointer-event(x, y, kind, control, shift, alt, meta);
-            }
-            email-scroll(offset, viewport-height) => { root.email-scroll(offset, viewport-height); }
-            email-key-event(text, pressed, repeat, control, shift, alt, meta) => {
-                root.email-key-event(text, pressed, repeat, control, shift, alt, meta);
-            }
-            select-email-text => { root.select-email-text(); }
             load-remote-images-for-message => { root.load-remote-images-for-message(); }
         }
         }
@@ -2208,6 +2289,8 @@ export component AppWindow inherits Window {
             available-height: parent.height;
 
         FunctionalCalendarView {
+            init => { root.calendar-dialog = self.dialog-area; }
+            changed dialog-area => { root.calendar-dialog = self.dialog-area; }
             active: root.active_view == "calendar";
             x: 0px;
             y: 0px;
@@ -2293,6 +2376,11 @@ export component AppWindow inherits Window {
             contacts: root.contacts;
             sidebar-rows: root.contact_sidebar_rows;
             toggle-section(key, open) => { root.toggle-contact-section(key, open); }
+            // The + on Accounts, as in Mail.
+            add-account => {
+                root.settings_tab = "Accounts";
+                root.open-settings();
+            }
             query <=> root.contact_search_query;
             filter: root.contact_scope == "Favorites" ? "favorites"
                 : root.contact_scope == "Suggestions" ? "suggestions" : "all";
@@ -2317,6 +2405,7 @@ export component AppWindow inherits Window {
             edit-favorite <=> root.contact_favorite;
             is-suggested: root.contact_is_suggested;
             edit-initials: root.contact_initials;
+            contact-avatar-tone: root.contact_avatar_tone;
             email-values <=> root.contact-emails;
             phone-values <=> root.contact-phones;
             add-value(kind) => { root.add-contact-value(kind); }
@@ -2377,6 +2466,8 @@ export component AppWindow inherits Window {
             available-width: parent.width;
             available-height: parent.height;
             files-view := FilesView {
+                init => { root.files-dialog = self.dialog-area; }
+                changed dialog-area => { root.files-dialog = self.dialog-area; }
                 active: root.active_view == "files";
                 width: parent.width;
                 height: parent.height;
@@ -2386,6 +2477,11 @@ export component AppWindow inherits Window {
                 list-pane-width <=> root.workspace_list_pane_width;
                 account-model: root.connected_accounts;
                 list-pane-width-committed(width) => { root.save_workspace_list_pane_width(width); }
+                show-settings => { root.open-settings(); }
+                add-account => {
+                    root.settings_tab = "Accounts";
+                    root.open-settings();
+                }
             }
         }
 
@@ -2396,6 +2492,8 @@ export component AppWindow inherits Window {
             available-height: parent.height;
 
         SettingsDialog {
+            init => { root.settings-dialog = self.dialog-area; }
+            changed dialog-area => { root.settings-dialog = self.dialog-area; }
             compact: root.compact-layout;
             x: 0px;
             y: 0px;
@@ -2438,9 +2536,8 @@ export component AppWindow inherits Window {
             muted-text: root.muted-text;
             page-bg: root.page-bg;
             secondary-text: root.secondary-text;
-            // Under the tab strip, the sidebar shares the pages' raised
-            // surface, so the Settings tab opens into one color.
-            sidebar-bg: root.top-bar ? root.surface-raised : root.sidebar-bg;
+            // The same sidebar as every workspace's.
+            sidebar-bg: root.sidebar-bg;
             surface: root.surface;
             surface-raised: root.surface-raised;
             title-color: root.title-color;
@@ -2459,6 +2556,7 @@ export component AppWindow inherits Window {
             spelling_system: root.spelling_system;
             group_mail_by_date <=> root.group_mail_by_date;
             conversation_view <=> root.conversation_view;
+            keep_messages_open <=> root.keep_messages_open;
             show_account_markers <=> root.show_account_markers;
             workspace_layout <=> root.workspace_layout;
             language_mode <=> root.language_mode;
@@ -2472,8 +2570,11 @@ export component AppWindow inherits Window {
             sync_interval_minutes <=> root.sync_interval_minutes;
             undo_send_seconds <=> root.undo_send_seconds;
             compose_font <=> root.compose_font;
+            compose_in_window <=> root.compose_in_window;
             compose_text_size <=> root.compose_text_size;
             mark_read <=> root.mark_read;
+            message_view <=> root.message_view;
+            plain_text_fixed_width <=> root.plain_text_fixed_width;
             collect_outgoing_contacts <=> root.collect_outgoing_contacts;
             collect_incoming_contacts <=> root.collect_incoming_contacts;
             contact_suggest_all_accounts <=> root.contact_suggest_all_accounts;
@@ -2501,6 +2602,8 @@ export component AppWindow inherits Window {
             carddav_password <=> root.carddav_password;
             carddav_manage_existing <=> root.carddav_manage_existing;
             carddav_connecting: root.carddav_connecting;
+            contacts_connect_error_account: root.contacts_connect_error_account;
+            contacts_connect_error: root.contacts_connect_error;
             incoming_security <=> root.incoming_security;
             smtp_security <=> root.smtp_security;
             trusted_certificate_pem <=> root.trusted_certificate_pem;
@@ -2585,9 +2688,13 @@ export component AppWindow inherits Window {
             save_sync_interval(minutes) => { root.save_sync_interval(minutes); }
             save_undo_send(seconds) => { root.save_undo_send(seconds); }
             save_compose_text_style(font, size) => { root.save_compose_text_style(font, size); }
+            save_compose_in_window(enabled) => { root.save_compose_in_window(enabled); }
             save_mark_read(choice) => { root.save_mark_read(choice); }
+            save_message_view(choice) => { root.save_message_view(choice); }
+            save_plain_text_fixed_width(on) => { root.save_plain_text_fixed_width(on); }
             save_group_mail_by_date(enabled) => { root.save_group_mail_by_date(enabled); }
             save_conversation_view(enabled) => { root.save_conversation_view(enabled); }
+            save_keep_messages_open(enabled) => { root.save_keep_messages_open(enabled); }
             save_contact_discovery_settings(outgoing, incoming, all-accounts, suggest) => {
                 root.save_contact_discovery_settings(outgoing, incoming, all-accounts, suggest);
             }
@@ -2631,6 +2738,7 @@ export component AppWindow inherits Window {
             set_calendar_connection_enabled(connection-id, enabled) => { root.set_calendar_connection_enabled(connection-id, enabled); }
             remove_calendar_connection(connection-id) => { root.remove_calendar_connection(connection-id); }
             connect_carddav(account-id, url, username, password) => { root.connect_carddav(account-id, url, username, password); }
+            connect_google_contacts(account-id) => { root.connect_google_contacts(account-id); }
             set_account_carddav_enabled(account-id, enabled) => { root.set_account_carddav_enabled(account-id, enabled); }
             disconnect_carddav(account-id) => { root.disconnect_carddav(account-id); }
             export_account_backup => { root.export_account_backup(); }
@@ -2665,7 +2773,6 @@ export component AppWindow inherits Window {
             accent-color: root.accent;
             accent-background: root.accent-soft;
             muted-color: root.muted-text;
-            open-settings => { root.toggle-settings(); }
             select-view(view) => { root.active_view = view; }
         }
 
@@ -2677,7 +2784,7 @@ export component AppWindow inherits Window {
             height: parent.height;
             live-workspace: root.active_view;
             live-title: root.active_view != "mail" ? ""
-                : root.has_selected && root.selected_subject != "" ? root.selected_subject
+                : root.has_selected && ReaderUi.selected_subject != "" ? ReaderUi.selected_subject
                 : root.display_scope_title;
         }
 
@@ -2687,7 +2794,6 @@ export component AppWindow inherits Window {
             y: 0px;
             width: parent.width;
             height: parent.height;
-            dark-mode: root.dark-mode;
             accent: root.accent;
             border: root.border;
             border-subtle: root.border-subtle;
@@ -2711,9 +2817,14 @@ export component AppWindow inherits Window {
         // A message on its way out, with a way to take it back. A phone's
         // composer covers the window, so it waits for that to close.
         if Notice.shown && !(root.compact-layout && ComposerUi.open) : NoticeToast {
+            // While a view's dialog is open, the notice centers on the
+            // dialog's area, so the window backdrop never cuts across it.
+            private property <bool> over-view-dialog: root.view-dialog.open && !root.window-dialog-open;
+            private property <length> room-x: self.over-view-dialog ? root.view-dialog.x - root.content-x : 0px;
+            private property <length> room-width: self.over-view-dialog ? root.view-dialog.width : parent.width;
             text: I18n.ui-message(Notice.message.key, Notice.message.argument, Notice.message.second_argument, Notice.message.third_argument);
-            width: min(parent.width - 32px, min(560px, max(320px, self.preferred-width)));
-            x: (parent.width - self.width) / 2;
+            width: min(self.room-width - 32px, min(560px, max(320px, self.preferred-width)));
+            x: self.room-x + (self.room-width - self.width) / 2;
             // Above the phone's navigation, and above the compose button
             // where it shows.
             y: parent.height - self.height - 20px
@@ -2731,7 +2842,7 @@ export component AppWindow inherits Window {
             width: parent.width - 16px;
             height: parent.height - 16px;
             z: 9500;
-            border-radius: 12px;
+            border-radius: LayoutMetrics.corner-base * 1.2;
             border-width: 2px;
             border-color: AppTheme.accent;
             background: AppTheme.surface.with-alpha(0.92);
@@ -3084,6 +3195,11 @@ export component AppWindow inherits Window {
             root.welcome-join = true;
             SyncUi.join-method = method;
             SyncUi.dialog = "join";
+            if method == "qr" {
+                SyncUi.join-show-qr();
+            } else if method == "scan" {
+                SyncUi.scan();
+            }
         }
         import-accounts => { root.import_accounts(); }
         privacy-policy-url: root.privacy-policy-url;
@@ -3135,7 +3251,7 @@ export component AppWindow inherits Window {
             private property <bool> cramped: parent.height < 420px;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            border-radius: 12px;
+            border-radius: LayoutMetrics.corner-base * 1.2;
             border-width: 1px;
             border-color: root.border;
             background: root.surface;
@@ -3227,7 +3343,7 @@ export component AppWindow inherits Window {
         // open conversation or mailbox.
         live-workspace: root.active_view;
         live-title: root.active_view != "mail" ? ""
-            : root.has_selected && root.selected_subject != "" ? root.selected_subject
+            : root.has_selected && ReaderUi.selected_subject != "" ? ReaderUi.selected_subject
             : root.display_scope_title;
         background-color: root.tab-strip-bg;
         // The active tab opens into what lies under the strip: the raised
@@ -3251,6 +3367,19 @@ export component AppWindow inherits Window {
             root.settings_tab = "Accounts";
             root.open-settings();
         }
+    }
+
+    // Above the top bar and every dialog layer, below the action help and the
+    // window controls, which stay usable.
+    if root.dialog-open : WindowBackdrop {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        z: 45000;
+        area: root.dialog-area;
+        band-y: root.safe-area-insets.top;
+        band-height: WindowChrome.controls-visible ? WindowChrome.band-height : 0px;
     }
 
     // Action help, above the panes and dialogs.

@@ -1,13 +1,15 @@
-import { ComboBox, HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { LayoutMetrics } from "../design-system.slint";
+import { Select } from "select.slint";
 import { LineEdit, Switch } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TypeScale } from "../typography.slint";
-import { SidebarStyle } from "sidebar-row.slint";
+import { SidebarRowSurface, SidebarStyle } from "sidebar-row.slint";
 import { KbdShortcut, KeyboardKeys } from "kbd.slint";
 
-// Settings navigation is intentionally separate from MailSidebar: the latter
-// owns mailbox models, compose actions, and tree expansion state.
-export component SettingsNavItem inherits Rectangle {
+// A Settings page in the Settings sidebar: a sidebar row with SidebarItem's
+// measures, colors and states, without a mail folder's menu and drop target.
+export component SettingsNavItem inherits SidebarRowSurface {
     in property <string> text;
     in property <image> icon;
     in property <bool> selected: false;
@@ -16,14 +18,17 @@ export component SettingsNavItem inherits Rectangle {
     in property <color> body-text;
     in property <color> muted-text;
     in property <color> icon-color: root.selected ? root.accent : root.muted-text;
+    // A phone's drawer gets rows a finger can hit.
+    in property <bool> touch: false;
     callback clicked;
 
-    height: 36px;
-    border-radius: 7px;
-    background: root.selected ? root.accent-soft : nav-hit.has-hover ? root.accent-soft : transparent;
+    height: root.touch ? LayoutMetrics.touch-target : SidebarStyle.row-height;
+    active-background: root.accent-soft;
+    hovered: nav-hit.has-hover;
+    active: root.selected;
 
     Image {
-        x: 10px;
+        x: SidebarStyle.icon-left;
         y: (parent.height - self.height) / 2;
         width: SidebarStyle.icon-size;
         height: SidebarStyle.icon-size;
@@ -33,8 +38,8 @@ export component SettingsNavItem inherits Rectangle {
         accessible-role: none;
     }
     Text {
-        x: 37px;
-        width: parent.width - 47px;
+        x: SidebarStyle.icon-left + SidebarStyle.label-offset;
+        width: max(0px, parent.width - self.x - 6px);
         height: parent.height;
         text: root.text;
         color: root.body-text;
@@ -65,7 +70,7 @@ export component SettingsCard inherits Rectangle {
     out property <length> content-y: description-text.y + description-text.height;
 
     background: root.surface;
-    border-radius: 10px;
+    border-radius: LayoutMetrics.container-radius;
     border-width: 1px;
     border-color: root.card-border-color;
 
@@ -158,16 +163,14 @@ export component SettingsSwitchRow inherits Rectangle {
     }
 }
 
-// A small app-level wrapper keeps select geometry consistent while retaining
-// the platform widget's keyboard navigation, popup behavior, and accessibility.
-export component SettingsSelect inherits ComboBox {
+// The settings rows' select, with their choices and the chosen one's index.
+export component SettingsSelect inherits Select {
     in property <[string]> choices;
     in-out property <int> selected-index: 0;
     callback selection-changed(int, string);
 
     model: root.choices;
     current-index <=> root.selected-index;
-    height: 36px;
     min-width: 180px;
 
     selected(value) => {
@@ -268,7 +271,7 @@ export component SettingsLinkRow inherits Rectangle {
     callback clicked;
 
     height: 18px + link-title.height + link-description.height;
-    border-radius: 7px;
+    border-radius: LayoutMetrics.corner-radius;
     forward-focus: keyboard;
     border-width: keyboard.focus-visible ? 2px : 0px;
     border-color: root.accent;
@@ -328,7 +331,7 @@ export component ShortcutSection inherits Rectangle {
     in property <color> heading;
 
     background: root.surface;
-    border-radius: 8px;
+    border-radius: LayoutMetrics.corner-radius;
     border-width: 1px;
     border-color: root.card-border-color;
     VerticalBox {

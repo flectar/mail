@@ -6,6 +6,7 @@ import { Button } from "button.slint";
 import { ToolbarIconButton } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { ScrollFade } from "scroll-fade.slint";
+import { Badge } from "badge.slint";
 
 export global CalendarAgendaStyle {
     public pure function color(index: int) -> color {
@@ -77,7 +78,7 @@ export component CalendarAgendaFilter inherits Rectangle {
                             height: filter.account == ""
                                 ? max(52px, filter-name.preferred-height + 28px)
                                 : max(52px, filter-account.y + filter-account.height + 6px);
-                            border-radius: 6px;
+                            border-radius: LayoutMetrics.small-radius;
                             background: filter-hit.has-hover ? AppTheme.muted-control-bg : transparent;
                             border-width: filter-keyboard.focus-visible ? 2px : 0px;
                             border-color: AppTheme.accent;
@@ -91,7 +92,7 @@ export component CalendarAgendaFilter inherits Rectangle {
                                 y: (parent.height - self.height) / 2;
                                 width: 18px;
                                 height: 18px;
-                                border-radius: 4px;
+                                border-radius: LayoutMetrics.corner-base * 0.4;
                                 border-width: 1px;
                                 border-color: CalendarAgendaStyle.color(filter.color-index);
                                 background: filter.checked ? CalendarAgendaStyle.color(filter.color-index) : transparent;
@@ -207,13 +208,7 @@ export component CalendarAgenda inherits Rectangle {
                     spacing: 8px;
                     cross-axis-alignment: center;
                     Text { text: row.date-label; color: row.is-today ? AppTheme.accent : AppTheme.heading; font-size: TypeScale.secondary; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
-                    if row.is-today: Rectangle {
-                        width: max(48px, today-label.preferred-width + 12px);
-                        height: max(22px, today-label.preferred-height + 4px);
-                        border-radius: self.height / 2;
-                        background: AppTheme.accent-soft;
-                        today-label := Text { text: @tr("Today"); color: AppTheme.accent; font-size: TypeScale.caption; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                    }
+                    if row.is-today: Badge { text: @tr("Today"); tone: "accent"; }
                     Text { text: @tr("{n} event" | "{n} events" % row.count); color: AppTheme.muted; font-size: TypeScale.caption; }
                 }
                 if row.kind == "day": Rectangle { y: parent.height - 1px; height: 1px; width: parent.width; background: AppTheme.border-subtle; }
@@ -232,7 +227,7 @@ export component CalendarAgenda inherits Rectangle {
                     Rectangle {
                         width: 3px;
                         height: 36px;
-                        border-radius: 2px;
+                        border-radius: self.width / 2;
                         // Hollow while it waits for an answer.
                         border-width: agenda-row.pending ? 1px : 0px;
                         border-color: CalendarAgendaStyle.color(row.event.color-index);
@@ -252,7 +247,7 @@ export component CalendarAgenda inherits Rectangle {
                     if !root.compact: Rectangle {
                         width: min(160px, max(80px, agenda-list.visible-width / 5));
                         height: 26px;
-                        border-radius: 6px;
+                        border-radius: LayoutMetrics.small-radius;
                         background: CalendarAgendaStyle.color(row.event.color-index).with-alpha(AppTheme.dark ? 0.16 : 0.08);
                         HorizontalBox {
                             padding-left: 8px;
@@ -278,7 +273,7 @@ export component CalendarAgenda inherits Rectangle {
                     padding-right: parent.inset;
                     spacing: 8px;
                     cross-axis-alignment: center;
-                    Rectangle { width: 6px; height: 6px; border-radius: 3px; background: AppTheme.destructive; }
+                    Rectangle { width: 6px; height: 6px; border-radius: self.height / 2; background: AppTheme.destructive; }
                     Text { text: @tr("Now · {}", row.time-label); color: AppTheme.destructive; font-size: TypeScale.caption; font-weight: 600; }
                     Rectangle { height: 1px; background: AppTheme.destructive; horizontal-stretch: 1; }
                 }

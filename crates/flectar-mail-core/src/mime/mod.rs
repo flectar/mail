@@ -8,6 +8,10 @@ use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 
 mod embedded;
+pub mod flowed;
+mod seven_bit;
+
+pub use seven_bit::seven_bit;
 
 pub use embedded::{EmbeddedHeaders, is_message_type, message_file_name, message_file_stem};
 pub(crate) use embedded::{planned_messages, shows_in_body, with_messages};
@@ -852,11 +856,14 @@ fn parse_text_entity(mime_header: &[u8], body: &[u8]) -> Result<String> {
     let msg = mail_parser::MessageParser::default()
         .parse(&raw)
         .ok_or_else(|| CoreError::Mime("unparseable MIME section".into()))?;
-    Ok(msg
-        .root_part()
+    let root = msg.root_part();
+    let text = root
         .text_contents()
-        .map(str::to_owned)
-        .unwrap_or_else(|| String::from_utf8_lossy(msg.root_part().contents()).into_owned()))
+        .map(std::borrow::Cow::Borrowed)
+        .unwrap_or_else(|| String::from_utf8_lossy(root.contents()));
+    Ok(flowed::Format::of(root.content_type())
+        .read(&text)
+        .into_owned())
 }
 
 fn decode_text_section_inner(
@@ -1195,6 +1202,43 @@ mod selective_section_tests {
     }
 
     #[test]
+    fn reads_flowed_sections_back_into_paragraphs() {
+        let body = "A paragraph that \r\ngoes on.\r\n> Quoted text that \r\n> flows\r\n";
+        let plain = decode_text_section(
+            TextSectionKind::Plain,
+            Some("7bit"),
+            b"Content-Type: text/plain; charset=utf-8; format=flowed\r\n\r\n",
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            plain.content,
+            "A paragraph that goes on.\r\n> Quoted text that flows\r\n"
+        );
+        // A base64 section, here "Mid wo \r\nrd", keeps its format, and
+        // DelSp=yes takes out the space its writer added.
+        let encoded = "TWlkIHdvIA0KcmQ=\r\n";
+        let plain = decode_text_section(
+            TextSectionKind::Plain,
+            Some("base64"),
+            b"Content-Type: text/plain; format=flowed; delsp=yes\r\n\
+              Content-Transfer-Encoding: base64\r\n\r\n",
+            encoded.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(plain.content, "Mid word");
+        // Fixed text stays as it is.
+        let plain = decode_text_section(
+            TextSectionKind::Plain,
+            Some("7bit"),
+            b"Content-Type: text/plain; charset=utf-8\r\n\r\n",
+            body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(plain.content, body);
+    }
+
+    #[test]
     fn decodes_charset_and_sanitizes_html_sections() {
         let plain = decode_text_section(
             TextSectionKind::Plain,
@@ -1354,7 +1398,30 @@ fn is_data_url(url: &str) -> bool {
         .eq("data:".chars())
 }
 
-static SANITIZER: Lazy<ammonia::Builder<'static>> = Lazy::new(|| {
+/// The URL schemes mail may link and load from.
+const MAIL_URL_SCHEMES: [&str; 6] = ["http", "https", "mailto", "tel", "cid", "data"];
+
+static SANITIZER: Lazy<ammonia::Builder<'static>> = Lazy::new(mail_sanitizer);
+
+/// A `<body>`'s attributes, which are cleaned as a `<div>`'s, with its text
+/// colour, background and margins kept as well, which browsers render.
+static BODY_SANITIZER: Lazy<ammonia::Builder<'static>> = Lazy::new(|| {
+    let mut b = mail_sanitizer();
+    b.add_tag_attributes(
+        "div",
+        [
+            "text",
+            "background",
+            "leftmargin",
+            "topmargin",
+            "marginwidth",
+            "marginheight",
+        ],
+    );
+    b
+});
+
+fn mail_sanitizer() -> ammonia::Builder<'static> {
     let mut b = ammonia::Builder::default();
     b.add_generic_attributes([
         "style",
@@ -1377,30 +1444,66 @@ static SANITIZER: Lazy<ammonia::Builder<'static>> = Lazy::new(|| {
         "html", "head", "body", "meta", "title", "table", "thead", "tbody", "tfoot", "tr", "td",
         "th", "center", "font", "img", "style",
     ])
+    // Elements that browsers render, which ammonia's defaults leave out and
+    // other mail clients' sanitizers keep. Dropping one drops its box and its
+    // style with it.
+    .add_tags(["section", "main", "address", "big", "nobr", "dir", "menu"])
     // Not `http-equiv`, which can refresh or redirect the page it is in.
     .add_tag_attributes("meta", ["name", "content"])
     .add_tag_attributes("img", ["src", "alt", "width", "height"])
     .add_tag_attributes("font", ["face", "size", "color"])
-    .add_tag_attributes("a", ["href", "title"])
+    // An anchor's `name` is where a link to `#name` in the message lands.
+    // Thunderbird, Roundcube and DOMPurify keep it too.
+    .add_tag_attributes("a", ["href", "title", "name"])
     // Whether a collapsible section starts open, and the group of which only
     // one may be open at a time. DOMPurify keeps both too.
     .add_tag_attributes("details", ["open", "name"])
-    .url_schemes(std::collections::HashSet::from([
-        "http", "https", "mailto", "tel", "cid", "data",
-    ]))
+    // Presentational attributes that browsers render, as other mail
+    // clients' sanitizers keep them.
+    .add_tag_attributes("img", ["hspace", "vspace"])
+    .add_tag_attributes("table", ["background", "frame", "rules"])
+    .add_tag_attributes("thead", ["background"])
+    .add_tag_attributes("tbody", ["background"])
+    .add_tag_attributes("tfoot", ["background"])
+    .add_tag_attributes("tr", ["background"])
+    .add_tag_attributes("td", ["background", "nowrap"])
+    .add_tag_attributes("th", ["background", "nowrap"])
+    .add_tag_attributes("hr", ["noshade"])
+    .add_tag_attributes("br", ["clear"])
+    .add_tag_attributes("ol", ["type", "reversed"])
+    .add_tag_attributes("ul", ["type"])
+    .add_tag_attributes("li", ["type", "value"])
+    // A `background` is an image URL, which ammonia checks only in `src`.
     // `data:` is for pictures a message carries. As a link target it is a
     // page the message wrote, which a browser shows at an address that
     // names no site, so links keep their text and lose such targets.
-    .attribute_filter(|_, attribute, value| {
-        (attribute != "href" || !is_data_url(value)).then(|| value.into())
+    // Ammonia takes one attribute filter, so it does both.
+    .attribute_filter(|_element, attribute, value| {
+        let keep = match attribute {
+            "background" => is_mail_url(value),
+            "href" => !is_data_url(value),
+            _ => true,
+        };
+        keep.then_some(std::borrow::Cow::Borrowed(value))
     })
+    .url_schemes(std::collections::HashSet::from(MAIL_URL_SCHEMES))
     // CSS is needed by the native Blitz renderer for email typography and
     // layout. It is still inert here because executable script content stays
     // stripped and the renderer does not execute HTML.
     .clean_content_tags(std::collections::HashSet::from(["script"]))
     .link_rel(Some("noopener noreferrer"));
     b
-});
+}
+
+/// Whether ammonia would keep a URL in a `src`: one with a mail URL scheme,
+/// or a relative one.
+fn is_mail_url(value: &str) -> bool {
+    match url::Url::parse(value) {
+        Ok(url) => MAIL_URL_SCHEMES.contains(&url.scheme()),
+        Err(url::ParseError::RelativeUrlWithoutBase) => true,
+        Err(_) => false,
+    }
+}
 
 pub fn sanitize_html(html: &str) -> String {
     let Some(body) = html_document_section(html, "body") else {
@@ -1417,9 +1520,9 @@ pub fn sanitize_html(html: &str) -> String {
         .map(|section| SANITIZER.clean(section.content).to_string())
         .unwrap_or_default();
     let body_content = SANITIZER.clean(body.content).to_string();
-    let body_attributes = sanitize_container_attributes(body.attributes);
+    let body_attributes = sanitize_container_attributes(body.attributes, &BODY_SANITIZER);
     let html_attributes = html_document_section(html, "html")
-        .map(|section| sanitize_container_attributes(section.attributes))
+        .map(|section| sanitize_container_attributes(section.attributes, &SANITIZER))
         .unwrap_or_default();
 
     let capacity = "<html><head></head><body></body></html>".len()
@@ -1510,12 +1613,12 @@ fn html_tag_end(html: &str, start: usize) -> Option<usize> {
 /// Reuse Ammonia's attribute policy by cleaning the attributes on an allowed
 /// neutral element, then transplanting the serialized safe attributes onto
 /// html/body. Event handlers and other unknown attributes never pass through.
-fn sanitize_container_attributes(attributes: &str) -> String {
+fn sanitize_container_attributes(attributes: &str, sanitizer: &ammonia::Builder) -> String {
     if attributes.trim().is_empty() {
         return String::new();
     }
     let probe = format!("<div{attributes}></div>");
-    let cleaned = SANITIZER.clean(&probe).to_string();
+    let cleaned = sanitizer.clean(&probe).to_string();
     let Some(start) = find_html_tag(&cleaned, "div", 0, false) else {
         return String::new();
     };
@@ -1585,45 +1688,91 @@ pub fn body_text<'a>(
         })
 }
 
-/// `src="cid:<id>"` / `src='cid:<id>'` in a body (id in group 2 or 3).
-static CID_SRC: Lazy<regex::Regex> =
-    Lazy::new(|| regex::Regex::new(r#"(?i)src\s*=\s*(?:"cid:([^"]+)"|'cid:([^']+)')"#).unwrap());
+/// A `cid:` reference to an inline image in a body: an image's `src` or a
+/// `background` attribute (the attribute's name in group 1, the Content-ID
+/// in group 2 or 3), or a CSS `url()` (the Content-ID in groups 4 to 7), as
+/// in a style sheet or a `style` attribute, where serialized HTML writes a
+/// double quote as `&quot;`.
+static CID_REFERENCE: Lazy<regex::Regex> = Lazy::new(|| {
+    regex::Regex::new(
+        r#"(?i)(src|background)\s*=\s*(?:"cid:([^"]+)"|'cid:([^']+)')|url\(\s*(?:"cid:([^"]+)"|'cid:([^']+)'|&quot;cid:([^&]+)&quot;|cid:([^)\s"']+))"#,
+    )
+    .unwrap()
+});
+
+/// A `cid:` reference in a body: its Content-ID, and the range of the body
+/// that the image's URL replaces, with the text written before and after
+/// the URL. An attribute's whole value is replaced, quotes included.
+struct CidReference<'h> {
+    id: &'h str,
+    range: std::ops::Range<usize>,
+    before: &'static str,
+    after: &'static str,
+}
+
+fn cid_references(html: &str) -> impl Iterator<Item = CidReference<'_>> {
+    CID_REFERENCE.captures_iter(html).filter_map(|caps| {
+        if let Some(name) = caps.get(1) {
+            let id = caps.get(2).or_else(|| caps.get(3))?;
+            let before = if name.as_str().eq_ignore_ascii_case("src") {
+                "src=\""
+            } else {
+                "background=\""
+            };
+            Some(CidReference {
+                id: id.as_str(),
+                range: caps.get(0)?.range(),
+                before,
+                after: "\"",
+            })
+        } else {
+            let id = (4..=7).find_map(|group| caps.get(group))?;
+            Some(CidReference {
+                id: id.as_str(),
+                range: id.start() - "cid:".len()..id.end(),
+                before: "",
+                after: "",
+            })
+        }
+    })
+}
 
 /// Normalize a Content-ID / `cid:` reference for matching (drop `<>` + spaces).
 pub fn normalize_cid(id: &str) -> String {
     id.trim().trim_matches(|c| c == '<' || c == '>').to_string()
 }
 
-/// Normalized Content-IDs that are actually referenced by image sources.
-/// Callers use this before loading attachment blobs so unrelated inline parts
-/// never consume I/O or memory merely because they share the message.
+/// Normalized Content-IDs that are actually referenced by image sources and
+/// backgrounds. Callers use this before loading attachment blobs so unrelated
+/// inline parts never consume I/O or memory merely because they share the
+/// message.
 pub fn referenced_cids(html: &str) -> std::collections::HashSet<String> {
-    CID_SRC
-        .captures_iter(html)
-        .filter_map(|captures| captures.get(1).or_else(|| captures.get(2)))
-        .map(|value| normalize_cid(value.as_str()))
+    cid_references(html)
+        .map(|reference| normalize_cid(reference.id))
         .collect()
 }
 
-/// Rewrite inline `src="cid:<id>"` references to `data:` URIs using `map`
-/// (keyed by [`normalize_cid`]). Unknown cids are left untouched - the browser
-/// still can't fetch them, but nothing else is changed.
-pub fn rewrite_cid_src(html: &str, map: &std::collections::HashMap<String, String>) -> String {
-    let data_for = |caps: &regex::Captures| {
-        let cid = caps.get(1).or_else(|| caps.get(2))?.as_str();
-        map.get(cid.trim().trim_matches(|c| c == '<' || c == '>'))
+/// Replace each `cid:` reference that `image` finds an image for with the
+/// image's URL, which is `url_len` bytes long and which `write_url` writes.
+fn rewrite_cid_references<V>(
+    html: &str,
+    image: impl Fn(&str) -> Option<V>,
+    url_len: impl Fn(&V) -> usize,
+    write_url: impl Fn(&mut String, &V),
+) -> String {
+    let image_for = |reference: &CidReference| {
+        image(reference.id.trim().trim_matches(|c| c == '<' || c == '>'))
     };
     let mut capacity = html.len();
     let mut found = false;
-    for caps in CID_SRC.captures_iter(html) {
-        let Some(data_uri) = data_for(&caps) else {
+    for reference in cid_references(html) {
+        let Some(image) = image_for(&reference) else {
             continue;
         };
         found = true;
         capacity = capacity
-            .checked_add("src=\"\"".len())
-            .and_then(|size| size.checked_add(data_uri.len()))
-            .and_then(|size| size.checked_sub(caps.get(0).unwrap().len()))
+            .checked_add(reference.before.len() + url_len(&image) + reference.after.len())
+            .and_then(|size| size.checked_sub(reference.range.len()))
             .expect("rewritten CID HTML length overflow");
     }
     if !found {
@@ -1631,20 +1780,30 @@ pub fn rewrite_cid_src(html: &str, map: &std::collections::HashMap<String, Strin
     }
     let mut rewritten = String::with_capacity(capacity);
     let mut offset = 0;
-    for caps in CID_SRC.captures_iter(html) {
-        let whole = caps.get(0).unwrap();
-        rewritten.push_str(&html[offset..whole.start()]);
-        if let Some(data_uri) = data_for(&caps) {
-            rewritten.push_str("src=\"");
-            rewritten.push_str(data_uri);
-            rewritten.push('"');
-        } else {
-            rewritten.push_str(whole.as_str());
-        }
-        offset = whole.end();
+    for reference in cid_references(html) {
+        let Some(image) = image_for(&reference) else {
+            continue;
+        };
+        rewritten.push_str(&html[offset..reference.range.start]);
+        rewritten.push_str(reference.before);
+        write_url(&mut rewritten, &image);
+        rewritten.push_str(reference.after);
+        offset = reference.range.end;
     }
     rewritten.push_str(&html[offset..]);
     rewritten
+}
+
+/// Rewrite inline `cid:<id>` image sources and backgrounds to `data:` URIs
+/// using `map` (keyed by [`normalize_cid`]). Unknown cids are left untouched -
+/// the browser still can't fetch them, but nothing else is changed.
+pub fn rewrite_cid_src(html: &str, map: &std::collections::HashMap<String, String>) -> String {
+    rewrite_cid_references(
+        html,
+        |id| map.get(id),
+        |data_uri| data_uri.len(),
+        |rewritten, data_uri| rewritten.push_str(data_uri),
+    )
 }
 
 /// Write cached CID image bytes directly into the final HTML. This avoids a
@@ -1655,46 +1814,21 @@ pub fn rewrite_cid_src_with_images(
 ) -> String {
     use base64::Engine;
 
-    let image_for = |caps: &regex::Captures| {
-        let cid = caps.get(1).or_else(|| caps.get(2))?.as_str();
-        map.get(cid.trim().trim_matches(|c| c == '<' || c == '>'))
-    };
-    let mut capacity = html.len();
-    let mut found = false;
-    for caps in CID_SRC.captures_iter(html) {
-        let Some((mime, bytes)) = image_for(&caps) else {
-            continue;
-        };
-        found = true;
-        let encoded_len = base64::encoded_len(bytes.len(), true)
-            .expect("bounded inline CID image cannot overflow base64 length");
-        let replacement_len = "src=\"data:;base64,\"".len() + mime.len() + encoded_len;
-        capacity = capacity
-            .checked_add(replacement_len)
-            .and_then(|size| size.checked_sub(caps.get(0).unwrap().len()))
-            .expect("rewritten CID HTML length overflow");
-    }
-    if !found {
-        return html.to_owned();
-    }
-    let mut rewritten = String::with_capacity(capacity);
-    let mut offset = 0;
-    for caps in CID_SRC.captures_iter(html) {
-        let whole = caps.get(0).unwrap();
-        rewritten.push_str(&html[offset..whole.start()]);
-        if let Some((mime, bytes)) = image_for(&caps) {
-            rewritten.push_str("src=\"data:");
+    rewrite_cid_references(
+        html,
+        |id| map.get(id),
+        |(mime, bytes)| {
+            let encoded_len = base64::encoded_len(bytes.len(), true)
+                .expect("bounded inline CID image cannot overflow base64 length");
+            "data:;base64,".len() + mime.len() + encoded_len
+        },
+        |rewritten, (mime, bytes)| {
+            rewritten.push_str("data:");
             rewritten.push_str(mime);
             rewritten.push_str(";base64,");
-            base64::engine::general_purpose::STANDARD.encode_string(bytes, &mut rewritten);
-            rewritten.push('"');
-        } else {
-            rewritten.push_str(whole.as_str());
-        }
-        offset = whole.end();
-    }
-    rewritten.push_str(&html[offset..]);
-    rewritten
+            base64::engine::general_purpose::STANDARD.encode_string(bytes, rewritten);
+        },
+    )
 }
 
 #[cfg(test)]
@@ -1758,6 +1892,27 @@ mod cid_tests {
         );
         let out = rewrite_cid_src(r#"<img src="cid:abc@host">"#, &map);
         assert!(out.contains("data:image/gif;base64,BBBB"));
+    }
+
+    #[test]
+    fn rewrites_background_attributes_and_css_urls() {
+        let map = HashMap::from([("bg@x".to_string(), "data:image/png;base64,AA".to_string())]);
+        let html = concat!(
+            r#"<body BACKGROUND='cid:bg@x'><table background="cid:<bg@x>">"#,
+            r#"<td style="background:url(cid:bg@x) top;background-image:url(&quot;cid:bg@x&quot;)">"#,
+            r#"<style>p{background:url( 'cid:bg@x' )}i{background:url("cid:gone")}</style>"#,
+        );
+        assert_eq!(
+            rewrite_cid_src(html, &map),
+            concat!(
+                r#"<body background="data:image/png;base64,AA"><table background="data:image/png;base64,AA">"#,
+                r#"<td style="background:url(data:image/png;base64,AA) top;background-image:url(&quot;data:image/png;base64,AA&quot;)">"#,
+                r#"<style>p{background:url( 'data:image/png;base64,AA' )}i{background:url("cid:gone")}</style>"#,
+            )
+        );
+        let cids = referenced_cids(html);
+        assert_eq!(cids.len(), 2);
+        assert!(cids.contains("bg@x") && cids.contains("gone"));
     }
 }
 
@@ -3156,6 +3311,16 @@ pub fn preview(raw: &[u8], text: &str) -> Vec<u8> {
     out
 }
 
+/// The text of `message`'s first text body, as `body_text(0)` gives it, with
+/// a format=flowed part's paragraphs each back on one line (RFC 3676).
+pub(crate) fn first_body_text(message: &mail_parser::Message<'_>) -> Option<String> {
+    let text = message.body_text(0)?;
+    let format = message.text_part(0).map_or(flowed::Format::Fixed, |part| {
+        flowed::Format::of(part.content_type())
+    });
+    Some(format.read(&text).into_owned())
+}
+
 pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
     let msg = mail_parser::MessageParser::default()
         .parse(raw)
@@ -3163,7 +3328,7 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
 
     let headers = parse_headers(&msg);
 
-    let text = msg.body_text(0).map(|t| t.into_owned());
+    let text = first_body_text(&msg);
     let html = msg.body_html(0).map(|h| sanitize_html(&h));
     // The messages it carries that the body shows, below its own text (#455).
     let (text, html) = with_messages(text, html, &embedded::shown_in(&msg, 0));
@@ -3584,7 +3749,7 @@ fn imip_body<'a>(
     let method = imip_method(&calendar.mime_type)
         .unwrap_or_default()
         .to_ascii_uppercase();
-    let mut alternatives = vec![MimePart::new("text/plain", out.body_text)];
+    let mut alternatives = vec![plain_text_part(out.body_text)];
     if let Some(html) = out.body_html.filter(|html| !html.trim().is_empty()) {
         alternatives.push(MimePart::new("text/html", html));
     }
@@ -3604,6 +3769,36 @@ fn imip_body<'a>(
     );
     parts.extend(attachments.into_iter().map(attachment_part));
     MimePart::new("multipart/mixed", parts)
+}
+
+/// The message's text as a text/plain part in format=flowed (RFC 3676), which
+/// mail apps that read it show at any width, and the rest as lines that fit
+/// 78 columns. It goes as it is, in 7bit or 8bit: section 4.2 asks not to
+/// use quoted-printable only to keep the trailing spaces that say a line
+/// goes on. Only a line SMTP can't carry makes it base64.
+fn plain_text_part(text: &str) -> mail_builder::mime::MimePart<'static> {
+    use mail_builder::headers::content_type::ContentType;
+    use mail_builder::mime::MimePart;
+
+    let flowed = flowed::encode(text);
+    let encoding = flowed::transfer_encoding(&flowed);
+    let body = match encoding {
+        flowed::TransferEncoding::Base64 => base64_lines(flowed.as_bytes()),
+        flowed::TransferEncoding::SevenBit | flowed::TransferEncoding::EightBit => flowed,
+    };
+    let content_type = ContentType::new("text/plain")
+        .attribute("charset", "utf-8")
+        .attribute("format", "flowed")
+        .attribute("delsp", "no");
+    MimePart::new(content_type, body).transfer_encoding(encoding.as_str())
+}
+
+/// `bytes` in base64, in lines of 76 characters.
+pub(crate) fn base64_lines(bytes: &[u8]) -> String {
+    let mut encoded = Vec::with_capacity(bytes.len() / 3 * 4 + bytes.len() / 57 * 2 + 4);
+    mail_builder::encoders::base64::base64_encode_mime(bytes, &mut encoded, false)
+        .expect("writing to a Vec doesn't fail");
+    String::from_utf8(encoded).expect("base64 is ASCII")
 }
 
 /// An attachment's part, as mail-builder writes those it adds itself.
@@ -3902,8 +4097,8 @@ fn build_message_with_attachments<'a>(
             out.from.name.as_deref().unwrap_or_default(),
             out.from.email.as_str(),
         ))
-        .subject(header_text(out.subject).into_owned())
-        .text_body(out.body_text);
+        .subject(header_text(out.subject).into_owned());
+    builder.text_body = Some(plain_text_part(out.body_text));
     if let Some(reply_to) = &out.reply_to {
         builder = builder.reply_to(mail_builder::headers::address::Address::new_address(
             reply_to
@@ -3994,7 +4189,7 @@ fn build_message_with_attachments<'a>(
         use mail_builder::mime::MimePart;
         let alternative = MimePart::new(
             "multipart/alternative",
-            vec![MimePart::new("text/plain", out.body_text), html],
+            vec![plain_text_part(out.body_text), html],
         );
         builder = builder.body(if attachments.is_empty() {
             alternative
@@ -4852,6 +5047,71 @@ mod tests {
     }
 
     #[test]
+    fn sanitizing_html_keeps_presentational_attributes_browsers_render() {
+        let cleaned = sanitize_html(
+            r##"<html><body text="#333333" background="https://example.com/bg.png" leftmargin="0" topmargin="0" marginwidth="0" marginheight="0" link="#00f" onload="x()">
+            <table background="cid:bg@mail" frame="box" rules="all" bordercolor="red"><tr background="https://e.com/r.png"><td nowrap background="data:image/png;base64,AAAA">a</td><th nowrap>b</th></tr></table>
+            <hr noshade size="1" color="#ccc"><br clear="all"><img src="https://e.com/i.png" hspace="10" vspace="5" align="left">
+            <ol type="a" start="3" reversed><li type="I" value="7">x</li></ol><ul type="square"><li>y</li></ul>
+            <div type="x" value="y" nowrap background="https://e.com/d.png">d</div>
+            </body></html>"##,
+        );
+        for kept in [
+            r##"<body text="#333333" background="https://example.com/bg.png" leftmargin="0" topmargin="0" marginwidth="0" marginheight="0">"##,
+            r#"<table background="cid:bg@mail" frame="box" rules="all">"#,
+            r#"<tr background="https://e.com/r.png">"#,
+            r#"<td nowrap="" background="data:image/png;base64,AAAA">"#,
+            r#"<th nowrap="">"#,
+            r##"<hr noshade="" size="1" color="#ccc">"##,
+            r#"<br clear="all">"#,
+            r#"hspace="10""#,
+            r#"vspace="5""#,
+            r#"<ol type="a" start="3" reversed="">"#,
+            r#"<li type="I" value="7">"#,
+            r#"<ul type="square">"#,
+            "<div>d</div>",
+        ] {
+            assert!(cleaned.contains(kept), "{kept} missing in {cleaned}");
+        }
+        for dropped in ["bordercolor", "onload", "link="] {
+            assert!(!cleaned.contains(dropped), "{dropped} kept in {cleaned}");
+        }
+    }
+
+    #[test]
+    fn sanitizing_html_keeps_the_boxes_browsers_render() {
+        let cleaned = sanitize_html(
+            r#"<main style="max-width:600px"><section class="hero" style="padding:24px">Hi <big>big</big> <nobr>no break</nobr></section><address>Street 1</address><dir><li>a</li></dir><menu><li>b</li></menu></main>"#,
+        );
+        for kept in [
+            r#"<main style="max-width:600px">"#,
+            r#"<section class="hero" style="padding:24px">"#,
+            "<big>big</big>",
+            "<nobr>no break</nobr>",
+            "<address>Street 1</address>",
+            "<dir><li>a</li></dir>",
+            "<menu><li>b</li></menu>",
+        ] {
+            assert!(cleaned.contains(kept), "{kept} missing in {cleaned}");
+        }
+    }
+
+    #[test]
+    fn background_urls_keep_only_mail_schemes() {
+        let cleaned = sanitize_html(
+            r#"<table background="javascript:alert(1)"><tr><td background="vbscript:x">a</td><td background="images/bg.png">b</td></tr></table>"#,
+        );
+        assert!(!cleaned.contains("javascript:"), "cleaned: {cleaned}");
+        assert!(!cleaned.contains("vbscript:"), "cleaned: {cleaned}");
+        assert!(
+            cleaned.contains(r#"<td background="images/bg.png">"#),
+            "cleaned: {cleaned}"
+        );
+        assert!(is_mail_url("cid:part1@mail"));
+        assert!(!is_mail_url("file:///etc/passwd"));
+    }
+
+    #[test]
     fn sanitizing_html_keeps_collapsible_sections() {
         let cleaned = sanitize_html(
             r#"<details open name="faq" ontoggle="steal()"><summary>Question</summary><p>Answer</p></details><details><summary><h3>Changelog</h3></summary><ul><li>Fix</li></ul></details>"#,
@@ -4870,6 +5130,17 @@ mod tests {
             "cleaned: {cleaned}"
         );
         assert!(!cleaned.contains("ontoggle"), "cleaned: {cleaned}");
+    }
+
+    #[test]
+    fn sanitizing_html_keeps_anchor_names() {
+        let cleaned = sanitize_html(
+            r##"<a href="#part2">Part 2</a><p>One</p><a name="part2"></a><h2>Part 2</h2>"##,
+        );
+        assert!(
+            cleaned.contains(r#"<a name="part2" "#),
+            "cleaned: {cleaned}"
+        );
     }
 
     #[test]
@@ -5022,6 +5293,56 @@ mod tests {
             receipt_to: &[],
             importance: Importance::Normal,
         }
+    }
+
+    #[test]
+    fn reads_flowed_messages_back_into_paragraphs() {
+        let raw = "From: a@example.com\r\nSubject: Hi\r\n\
+                   Content-Type: text/plain; charset=utf-8; format=flowed; delsp=yes\r\n\r\n\
+                   A paragraph that wraps mid wo \r\nrd and  \r\ngoes on.\r\n\
+                   > Quoted text that  \r\n> flows\r\n";
+        let parsed = parse_message(raw.as_bytes()).unwrap();
+        assert_eq!(
+            parsed.text.as_deref(),
+            Some("A paragraph that wraps mid word and goes on.\r\n> Quoted text that flows\r\n")
+        );
+    }
+
+    #[test]
+    fn text_goes_out_flowed() {
+        let text = "word ".repeat(40);
+        let text = text.trim_end();
+        let (_, raw) = build_message(&outgoing(text, None)).unwrap();
+        let message = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        let content_type = message.text_part(0).unwrap().content_type().unwrap();
+        assert_eq!(content_type.attribute("charset"), Some("utf-8"));
+        assert_eq!(content_type.attribute("format"), Some("flowed"));
+        assert_eq!(content_type.attribute("delsp"), Some("no"));
+        let written = String::from_utf8(raw.clone()).unwrap();
+        let (_, body) = written.split_once("\r\n\r\n").unwrap();
+        assert!(
+            written.contains("Content-Transfer-Encoding: 7bit\r\n"),
+            "{written}"
+        );
+        assert!(body.split("\r\n").all(|line| line.len() <= 72), "{body}");
+        assert_eq!(parse_message(&raw).unwrap().text.as_deref(), Some(text));
+
+        // Beyond ASCII it goes as 8bit, not quoted-printable (RFC 3676
+        // section 4.2).
+        let (_, raw) = build_message(&outgoing("Grüße aus Berlin", None)).unwrap();
+        let written = String::from_utf8(raw).unwrap();
+        assert!(
+            written.contains("Content-Transfer-Encoding: 8bit\r\n\r\nGrüße aus Berlin"),
+            "{written}"
+        );
+
+        // So does the text beside HTML.
+        let (_, raw) = build_message(&outgoing(text, Some("<p>rich</p>"))).unwrap();
+        let message = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        let content_type = message.text_part(0).unwrap().content_type().unwrap();
+        assert_eq!(content_type.attribute("format"), Some("flowed"));
+        let parsed = parse_message(&raw).unwrap();
+        assert_eq!(parsed.text.as_deref().map(str::trim_end), Some(text));
     }
 
     #[test]
