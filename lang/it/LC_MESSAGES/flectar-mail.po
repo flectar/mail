@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-11-30 05:02+0000\n"
+"PO-Revision-Date: 2026-12-01 22:35+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Italian <https://translate.flectar.com/projects/flectar-mail/"
 "mail/it/>\n"
@@ -1331,22 +1331,16 @@ msgid "Could not save the interface text size: {}"
 msgstr "Impossibile salvare la dimensione del testo dell'interfaccia: {}"
 
 #: ui/app.slint:444
-#, fuzzy
-#| msgid "Copies saved."
 msgid "Corners saved."
-msgstr "Copie salvate."
+msgstr "Angoli salvati."
 
 #: ui/app.slint:445
-#, fuzzy
-#| msgid "Theme updated for this session."
 msgid "Corners updated for this session."
-msgstr "Tema aggiornato per questa sessione."
+msgstr "Angoli aggiornati per questa sessione."
 
 #: ui/app.slint:446
-#, fuzzy
-#| msgid "Could not save the copies: {}"
 msgid "Could not save the corners: {}"
-msgstr "Impossibile salvare le copie: {}"
+msgstr "Impossibile salvare gli angoli: {}"
 
 #: ui/app.slint:447
 msgid "Could not save theme: {}"
@@ -9737,22 +9731,19 @@ msgstr "Massimo"
 
 #: ui/dialogs/settings-dialog.slint:1664
 msgid "Corners"
-msgstr ""
+msgstr "Angoli"
 
 #: ui/dialogs/settings-dialog.slint:1665
 msgid "How round buttons, fields, cards and menus are."
-msgstr ""
+msgstr "Quanto sono arrotondati pulsanti, campi, schede e menu."
 
 #: ui/dialogs/settings-dialog.slint:1666
 msgid "Square"
-msgstr ""
+msgstr "Squadrati"
 
 #: ui/dialogs/settings-dialog.slint:1666
-#, fuzzy
-#| msgctxt "text size"
-#| msgid "Small"
 msgid "Small"
-msgstr "Piccolo"
+msgstr "Piccoli"
 
 #: ui/dialogs/settings-dialog.slint:1679
 msgid "Workspace layout"

@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-11-30 05:01+0000\n"
+"PO-Revision-Date: 2026-12-01 22:35+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Russian <https://translate.flectar.com/projects/flectar-mail/"
 "mail/ru/>\n"
@@ -1334,22 +1334,16 @@ msgid "Could not save the interface text size: {}"
 msgstr "Не удалось сохранить размер текста интерфейса: {}"
 
 #: ui/app.slint:444
-#, fuzzy
-#| msgid "Copies saved."
 msgid "Corners saved."
-msgstr "Копии сохранены."
+msgstr "Скругления сохранены."
 
 #: ui/app.slint:445
-#, fuzzy
-#| msgid "Theme updated for this session."
 msgid "Corners updated for this session."
-msgstr "Тема обновлена для этого сеанса."
+msgstr "Скругления обновлены для этой сессии."
 
 #: ui/app.slint:446
-#, fuzzy
-#| msgid "Could not save the copies: {}"
 msgid "Could not save the corners: {}"
-msgstr "Не удалось сохранить копии: {}"
+msgstr "Не удалось сохранить скругления: {}"
 
 #: ui/app.slint:447
 msgid "Could not save theme: {}"
@@ -9722,22 +9716,19 @@ msgstr "Наибольший"
 
 #: ui/dialogs/settings-dialog.slint:1664
 msgid "Corners"
-msgstr ""
+msgstr "Скругления"
 
 #: ui/dialogs/settings-dialog.slint:1665
 msgid "How round buttons, fields, cards and menus are."
-msgstr ""
+msgstr "Насколько скруглены кнопки, поля, карточки и меню."
 
 #: ui/dialogs/settings-dialog.slint:1666
 msgid "Square"
-msgstr ""
+msgstr "Прямые"
 
 #: ui/dialogs/settings-dialog.slint:1666
-#, fuzzy
-#| msgctxt "text size"
-#| msgid "Small"
 msgid "Small"
-msgstr "Маленький"
+msgstr "Малые"
 
 #: ui/dialogs/settings-dialog.slint:1679
 msgid "Workspace layout"

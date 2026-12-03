@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-11-30 05:01+0000\n"
+"PO-Revision-Date: 2026-12-01 22:35+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Turkish <https://translate.flectar.com/projects/flectar-mail/"
 "mail/tr/>\n"
@@ -1319,22 +1319,16 @@ msgid "Could not save the interface text size: {}"
 msgstr "Arayüz metin boyutu kaydedilemedi: {}"
 
 #: ui/app.slint:444
-#, fuzzy
-#| msgid "Copies saved."
 msgid "Corners saved."
-msgstr "Kopyalar kaydedildi."
+msgstr "Köşeler kaydedildi."
 
 #: ui/app.slint:445
-#, fuzzy
-#| msgid "Theme updated for this session."
 msgid "Corners updated for this session."
-msgstr "Tema bu oturum için güncellendi."
+msgstr "Köşeler bu oturum için güncellendi."
 
 #: ui/app.slint:446
-#, fuzzy
-#| msgid "Could not save the copies: {}"
 msgid "Could not save the corners: {}"
-msgstr "Kopyalar kaydedilemedi: {}"
+msgstr "Köşeler kaydedilemedi: {}"
 
 #: ui/app.slint:447
 msgid "Could not save theme: {}"
@@ -9610,20 +9604,17 @@ msgstr "En büyük"
 
 #: ui/dialogs/settings-dialog.slint:1664
 msgid "Corners"
-msgstr ""
+msgstr "Köşeler"
 
 #: ui/dialogs/settings-dialog.slint:1665
 msgid "How round buttons, fields, cards and menus are."
-msgstr ""
+msgstr "Düğmelerin, alanların, kartların ve menülerin ne kadar yuvarlak olduğu."
 
 #: ui/dialogs/settings-dialog.slint:1666
 msgid "Square"
-msgstr ""
+msgstr "Köşeli"
 
 #: ui/dialogs/settings-dialog.slint:1666
-#, fuzzy
-#| msgctxt "text size"
-#| msgid "Small"
 msgid "Small"
 msgstr "Küçük"
 

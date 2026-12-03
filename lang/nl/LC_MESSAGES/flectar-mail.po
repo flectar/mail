@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-11-30 05:02+0000\n"
+"PO-Revision-Date: 2026-12-01 22:35+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Dutch <https://translate.flectar.com/projects/flectar-mail/"
 "mail/nl/>\n"
@@ -1327,22 +1327,16 @@ msgid "Could not save the interface text size: {}"
 msgstr "Kon de tekstgrootte van de interface niet opslaan: {}"
 
 #: ui/app.slint:444
-#, fuzzy
-#| msgid "Copies saved."
 msgid "Corners saved."
-msgstr "Kopieën opgeslagen."
+msgstr "Hoeken opgeslagen."
 
 #: ui/app.slint:445
-#, fuzzy
-#| msgid "Theme updated for this session."
 msgid "Corners updated for this session."
-msgstr "Thema bijgewerkt voor deze sessie."
+msgstr "Hoeken bijgewerkt voor deze sessie."
 
 #: ui/app.slint:446
-#, fuzzy
-#| msgid "Could not save the copies: {}"
 msgid "Could not save the corners: {}"
-msgstr "Kon de kopieën niet opslaan: {}"
+msgstr "Kon de hoeken niet opslaan: {}"
 
 #: ui/app.slint:447
 msgid "Could not save theme: {}"
@@ -9710,20 +9704,17 @@ msgstr "Grootst"
 
 #: ui/dialogs/settings-dialog.slint:1664
 msgid "Corners"
-msgstr ""
+msgstr "Hoeken"
 
 #: ui/dialogs/settings-dialog.slint:1665
 msgid "How round buttons, fields, cards and menus are."
-msgstr ""
+msgstr "Hoe rond knoppen, velden, kaarten en menu's zijn."
 
 #: ui/dialogs/settings-dialog.slint:1666
 msgid "Square"
-msgstr ""
+msgstr "Recht"
 
 #: ui/dialogs/settings-dialog.slint:1666
-#, fuzzy
-#| msgctxt "text size"
-#| msgid "Small"
 msgid "Small"
 msgstr "Klein"
 
