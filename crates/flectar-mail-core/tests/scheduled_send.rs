@@ -150,7 +150,7 @@ async fn a_scheduled_draft_waits_moves_and_cancels() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn trash_stops_a_scheduled_send_and_archive_does_not() {
+async fn a_scheduled_draft_moves_to_trash_only_once_cancelled() {
     let tmp = tempfile::tempdir().unwrap();
     let paths = Paths::for_tests(tmp.path());
     paths.ensure().unwrap();
@@ -167,23 +167,40 @@ async fn trash_stops_a_scheduled_send_and_archive_does_not() {
     .await
     .expect("schedule");
     let thread_id = core.scheduled_sends().await.unwrap()[0].thread_id.unwrap();
-    let file = async |kind| {
+    let received = db
+        .write(move |conn| {
+            conn.execute(
+                "INSERT INTO messages (thread_id, account_id, folder_id, uid, subject, from_addr, date)
+                 SELECT ?1, ?2, id, 1, 'Monday plans', 'alice@example.com', 1000
+                 FROM folders WHERE account_id = ?2 AND role = 'inbox'",
+                [thread_id, account_id],
+            )?;
+            Ok(conn.last_insert_rowid())
+        })
+        .await
+        .unwrap();
+    let file = async |kind, target| {
         core.perform_action(PerformActionArgs {
             kind,
-            target: ActionTarget::Threads(vec![thread_id]),
+            target,
             params: None,
         })
         .await
-        .unwrap()
-        .action_ids
-        .len()
+        .map(|result| result.action_ids.len())
     };
+    let thread = || ActionTarget::Threads(vec![thread_id]);
+    let message = |id| ActionTarget::Messages(vec![id]);
 
-    assert_eq!(file(ActionKind::Archive).await, 0);
+    // Refused as a whole, and the send still waits.
+    assert!(file(ActionKind::Trash, thread()).await.is_err());
+    assert!(file(ActionKind::Trash, message(draft_id)).await.is_err());
+    // The rest of its conversation moves without it.
+    assert_eq!(file(ActionKind::Archive, thread()).await.unwrap(), 1);
+    assert_eq!(file(ActionKind::Trash, message(received)).await.unwrap(), 1);
     assert_eq!(scheduled_threads(&core).await, 1);
 
-    assert_eq!(file(ActionKind::Trash).await, 1);
-    assert!(core.scheduled_sends().await.unwrap().is_empty());
+    core.cancel_scheduled_send(draft_id).await.unwrap();
+    assert_eq!(file(ActionKind::Trash, message(draft_id)).await.unwrap(), 1);
     assert_eq!(drafts(&core).await, 0);
 }
 

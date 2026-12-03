@@ -875,7 +875,8 @@ The clock beside **Send** in the composer schedules the message for
 **Tomorrow morning**, **Tomorrow afternoon**, **Monday morning**, or a date and
 time of your own. Scheduled messages wait in **Scheduled** in the sidebar.
 Open one to send it now, pick another time, or **Cancel send**, which makes it
-a draft again.
+a draft again. Cancel the send before you move the message, or a conversation
+with it, to Trash. Archiving the conversation keeps the message scheduled.
 
 The device you scheduled a message on sends it at its time, as long as
 Flectar Mail runs there. With **Keep running in system tray** (**Keep running

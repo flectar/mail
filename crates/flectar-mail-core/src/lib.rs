@@ -6110,17 +6110,20 @@ impl Core {
             }
         };
         let thread_ids = scopes.iter().map(|(id, _)| *id).collect::<Vec<_>>();
-        // A draft thrown away no longer goes out, as with `delete_draft`.
+        // Scheduled mail is thrown away after Cancel send, as it is edited. Told
+        // before anything changes.
         if args.kind == ActionKind::Trash {
             for send in self.scheduled_sends().await? {
-                let trashed = scopes.iter().any(|(thread_id, messages)| {
+                let targeted = scopes.iter().any(|(thread_id, messages)| {
                     send.thread_id == Some(*thread_id)
                         && messages
                             .as_ref()
                             .is_none_or(|messages| messages.contains(&send.draft_id))
                 });
-                if trashed {
-                    self.cancel_scheduled_send(send.draft_id).await?;
+                if targeted {
+                    return Err(CoreError::Other(
+                        "a scheduled message must be cancelled before it moves to Trash".into(),
+                    ));
                 }
             }
         }
@@ -13503,7 +13506,8 @@ pub(crate) fn apply_thread_action_in(
     // Most thread actions intentionally ignore drafts. Archive and Trash are
     // exceptions: users can file or discard a draft from the Drafts view, and
     // excluding it here made the optimistic removal snap back on reconciliation.
-    // A draft chosen on its own is acted on like any other message.
+    // A draft chosen on its own is acted on like any other message, unless it
+    // waits to be sent.
     let include_drafts = only.is_some()
         || matches!(
             kind,
