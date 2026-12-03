@@ -23,8 +23,14 @@ export struct RulesNotice {
     account: string,
     // "run-before": the server runs the user's own filter script, named in
     // `detail`. "others": it runs rules saved on another device. "edited":
-    // Flectar Mail's script there was changed elsewhere. "failed": the
-    // server can't take them, for the reason in `detail`.
+    // Flectar Mail's script there was changed elsewhere. "allow": Gmail or
+    // Outlook can run some once the user lets Flectar Mail, which "google"
+    // or "microsoft" in `detail` asks. "changed": the filters or inbox rules
+    // Flectar Mail put there were changed elsewhere, and replacing them
+    // removes them when this device has no rules for the account.
+    // "alongside": the user's own filters there, "google" or "microsoft" in
+    // `detail`, file mail away and would leave the rules to run on it too.
+    // "failed": the server can't take them, for the reason in `detail`.
     kind: string,
     detail: string,
     // This device has rules for the account to put there.
@@ -83,7 +89,8 @@ export global MailRules {
     in-out property <bool> stop;
     // Where the rule in the editor runs, as `RuleRow.place` says, and why
     // it runs in the app: "pattern", "attachments", "case", "name",
-    // "folder", "label", "unsupported" or "after". "" for a new rule.
+    // "folder", "label", "unsupported", "after", "text", "address",
+    // "combined", "size" or "order". "" for a new rule.
     in property <string> place;
     in property <string> place-why;
     in property <string> error;

@@ -4,8 +4,8 @@
 use crate::MailboxRole;
 use crate::mail_scope::label_role;
 use flectar_mail_core::models::{
-    Account, FolderInfo, Label, MailProtocol, MailRule, RuleAction, RuleField, RuleHereWhy, RuleOp,
-    ServerRules, ServerRulesState,
+    Account, FolderInfo, Label, MailProtocol, MailRule, Provider, RuleAction, RuleField,
+    RuleHereWhy, RuleOp, ServerRules, ServerRulesState,
 };
 
 /// What a category the rule editor offers is called.
@@ -289,6 +289,11 @@ pub(super) fn place(
             RuleHereWhy::Label => "label",
             RuleHereWhy::Unsupported => "unsupported",
             RuleHereWhy::After => "after",
+            RuleHereWhy::Text => "text",
+            RuleHereWhy::Address => "address",
+            RuleHereWhy::Combined => "combined",
+            RuleHereWhy::Size => "size",
+            RuleHereWhy::Order => "order",
         });
     ("app", why)
 }
@@ -322,6 +327,25 @@ pub(super) fn notices(
                 ServerRulesState::RunBefore(theirs) => ("run-before", theirs.clone()),
                 ServerRulesState::Others => ("others", String::new()),
                 ServerRulesState::Edited => ("edited", String::new()),
+                // Who asks for the permission.
+                ServerRulesState::Allow => (
+                    "allow",
+                    match account.provider {
+                        Provider::Gmail => "google",
+                        _ => "microsoft",
+                    }
+                    .to_owned(),
+                ),
+                ServerRulesState::Changed => ("changed", String::new()),
+                // Whose filters file mail away.
+                ServerRulesState::Alongside => (
+                    "alongside",
+                    match account.provider {
+                        Provider::Gmail => "google",
+                        _ => "microsoft",
+                    }
+                    .to_owned(),
+                ),
                 // As the notice's second sentence.
                 ServerRulesState::Failed(why) if why.ends_with(['.', '!', '?']) => {
                     ("failed", why.clone())
@@ -498,6 +522,61 @@ mod tests {
             &[],
         )];
         assert_eq!(notices(&accounts, &failed, &rules)[0].detail, "No room.");
+    }
+
+    #[test]
+    fn gmail_and_outlook_ask_before_rules_run_there() {
+        let gmail = Account {
+            provider: flectar_mail_core::models::Provider::Gmail,
+            mail_protocol: MailProtocol::Gmail,
+            ..account(1, MailProtocol::Gmail)
+        };
+        let outlook = Account {
+            provider: flectar_mail_core::models::Provider::Microsoft,
+            ..account(2, MailProtocol::Imap)
+        };
+        let accounts = [gmail, outlook];
+        let servers = [
+            server(1, ServerRulesState::Allow, &[], &[]),
+            server(2, ServerRulesState::Allow, &[], &[]),
+        ];
+        let rules = [mail_rule(10, Some(1))];
+        let asked = notices(&accounts, &servers, &rules)
+            .into_iter()
+            .map(|notice| (notice.kind, notice.detail, notice.has_rules))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            asked,
+            [
+                ("allow", "google".to_owned(), true),
+                ("allow", "microsoft".to_owned(), false),
+            ]
+        );
+        // Until then, the rules run here.
+        assert_eq!(
+            place(&mail_rule(10, Some(1)), &accounts, &servers),
+            ("app", "")
+        );
+        let changed = [server(2, ServerRulesState::Changed, &[], &[])];
+        assert_eq!(notices(&accounts, &changed, &rules)[0].kind, "changed");
+        let alongside = [server(1, ServerRulesState::Alongside, &[], &[])];
+        let asked = &notices(&accounts, &alongside, &rules)[0];
+        assert_eq!((asked.kind, asked.detail.as_str()), ("alongside", "google"));
+        // Each reason has a name the editor tells.
+        let reasons = [
+            (RuleHereWhy::Text, "text"),
+            (RuleHereWhy::Address, "address"),
+            (RuleHereWhy::Combined, "combined"),
+            (RuleHereWhy::Size, "size"),
+            (RuleHereWhy::Order, "order"),
+        ];
+        for (why, name) in reasons {
+            let servers = [server(1, ServerRulesState::Runs, &[], &[(10, why)])];
+            assert_eq!(
+                place(&mail_rule(10, Some(1)), &accounts, &servers),
+                ("app", name)
+            );
+        }
     }
 
     #[test]

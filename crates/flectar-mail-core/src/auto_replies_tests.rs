@@ -7,11 +7,11 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
 /// A request the stand-in server answered: method, target and body.
-pub(super) type Request = (String, String, String);
+pub(crate) type Request = (String, String, String);
 
 /// A Gmail or Microsoft Graph stand-in that answers each request with
 /// `answer`'s status and JSON, and keeps the requests.
-pub(super) async fn server(
+pub(crate) async fn server(
     answer: impl Fn(&Request) -> (u16, Value) + Send + Sync + 'static,
 ) -> (String, Arc<Mutex<Vec<Request>>>) {
     raw_server(move |request| {

@@ -2683,7 +2683,7 @@ export component SettingsDialog inherits Rectangle {
                             for notice in MailRules.notices : Rectangle {
                                 height: notice-layout.preferred-height;
                                 background: root.accent-soft;
-                                border-radius: LayoutMetrics.corner-radius;
+                                border-radius: LayoutMetrics.container-radius;
                                 notice-layout := GridLayout {
                                     padding: 12px;
                                     spacing: 12px;
@@ -2696,23 +2696,37 @@ export component SettingsDialog inherits Rectangle {
                                             : notice.kind == "others" && notice.has-rules ? @tr("The server for {} runs rules saved on another device, so the rules here run while Flectar Mail is open.", notice.account)
                                             : notice.kind == "others" ? @tr("The server for {} runs rules saved on another device.", notice.account)
                                             : notice.kind == "edited" ? @tr("The script Flectar Mail keeps on the server for {} was changed elsewhere, so the rules here run while Flectar Mail is open.", notice.account)
+                                            : notice.kind == "allow" && notice.detail == "google" && !notice.has-rules ? @tr("Gmail still runs filters Flectar Mail put there for {}. Google asks you to let Flectar Mail change Gmail settings again, so it can remove them.", notice.account)
+                                            : notice.kind == "allow" && !notice.has-rules ? @tr("Outlook still runs inbox rules Flectar Mail put there for {}. Microsoft asks you to let Flectar Mail change Outlook settings again, so it can remove them.", notice.account)
+                                            : notice.kind == "allow" && notice.detail == "google" ? @tr("Gmail can run some of these rules for {}, so they work while Flectar Mail is closed. Google asks you to let Flectar Mail change Gmail settings first.", notice.account)
+                                            : notice.kind == "allow" ? @tr("Outlook can run some of these rules for {}, so they work while Flectar Mail is closed. Microsoft asks you to let Flectar Mail change Outlook settings and see your folders first.", notice.account)
+                                            : notice.kind == "changed" && notice.has-rules ? @tr("The rules Flectar Mail put on the server for {} were changed elsewhere, so the rules here run while Flectar Mail is open.", notice.account)
+                                            : notice.kind == "changed" ? @tr("The rules Flectar Mail put on the server for {} were changed elsewhere.", notice.account)
+                                            : notice.kind == "alongside" && notice.detail == "google" ? @tr("Your own Gmail filters for {} move some mail out of the Inbox. Flectar Mail can run its rules on Gmail too, so they work while it's closed, but Gmail would then run them on that mail as well.", notice.account)
+                                            : notice.kind == "alongside" ? @tr("Your own Outlook rules for {} move some mail without stopping the rules after them. Flectar Mail can run its rules on Outlook too, so they work while it's closed, but Outlook would then run them on that mail as well.", notice.account)
                                             : @tr("The rules couldn't go to the server for {}. {}", notice.account, notice.detail);
                                         color: root.body-text;
                                         font-size: TypeScale.secondary;
                                         wrap: word-wrap;
                                     }
-                                    // Below the text on a phone, beside it otherwise.
+                                    // Below the text and as wide as it on a phone, beside it
+                                    // otherwise.
                                     HorizontalLayout {
                                         row: root.compact ? 1 : 0;
                                         col: root.compact ? 0 : 1;
                                         horizontal-stretch: 0;
-                                        alignment: start;
+                                        alignment: root.compact ? LayoutAlignment.stretch : LayoutAlignment.start;
                                         Button {
-                                            width: self.content-width;
+                                            min-width: max(64px, self.content-width);
+                                            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                             text: notice.kind == "run-before" ? @tr("Run rules there")
                                                 : notice.kind == "others" && notice.has-rules ? @tr("Replace them")
                                                 : notice.kind == "others" ? @tr("Remove them")
                                                 : notice.kind == "edited" ? @tr("Replace the changes")
+                                                : notice.kind == "allow" ? @tr("Allow")
+                                                : notice.kind == "changed" && notice.has-rules ? @tr("Replace them")
+                                                : notice.kind == "changed" ? @tr("Remove them")
+                                                : notice.kind == "alongside" ? @tr("Run rules there")
                                                 : @tr("Try again");
                                             clicked => { MailRules.notice-action(notice.account-id); }
                                         }

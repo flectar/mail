@@ -98,6 +98,111 @@ pub fn store(
     }))
 }
 
+/// What the app put on a Gmail or Microsoft server for an account's rules,
+/// where no script of its own holds them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Mirror {
+    /// The user let the app change the account's mail settings.
+    pub allowed: bool,
+    /// The digest of the rules last written, as the app compiles them.
+    pub wanted: Option<String>,
+    /// The digest of what the server kept of them, as it gives them back.
+    pub kept: Option<String>,
+    /// The ids of the filters or rules the app keeps there, in order.
+    pub ids: Vec<String>,
+    /// Those of `ids` it didn't make, which were there already, the user's
+    /// own or another device's. The app never deletes these.
+    pub shared: Vec<String>,
+    /// A write began and may not have ended.
+    pub writing: bool,
+    /// The filter a write was making when it stopped, as JSON.
+    pub pending: Option<String>,
+    /// The provider refused the app right after the user allowed it.
+    pub refused: bool,
+    /// The user let the rules run beside their own filters, which file some
+    /// mail away.
+    pub alongside: bool,
+}
+
+impl Mirror {
+    /// The ids of what the app made there itself.
+    pub fn made(&self) -> impl Iterator<Item = &String> {
+        self.ids.iter().filter(|id| !self.shared.contains(id))
+    }
+}
+
+/// What the app put on account `account_id`'s server, nothing until it was
+/// let.
+pub fn mirror(conn: &Connection, account_id: i64) -> Result<Mirror> {
+    Ok(conn
+        .query_row(
+            "SELECT allowed, wanted, kept, ids_json, shared_json, writing, pending, refused,
+                    alongside
+             FROM server_rule_mirrors WHERE account_id = ?1",
+            params![account_id],
+            |row| {
+                // Ids a later version wrote another way are lost, and what
+                // they stood for counts as changed elsewhere.
+                let ids = |index| {
+                    row.get::<_, String>(index)
+                        .map(|json| serde_json::from_str(&json).unwrap_or_default())
+                };
+                Ok(Mirror {
+                    allowed: row.get(0)?,
+                    wanted: row.get(1)?,
+                    kept: row.get(2)?,
+                    ids: ids(3)?,
+                    shared: ids(4)?,
+                    writing: row.get(5)?,
+                    pending: row.get(6)?,
+                    refused: row.get(7)?,
+                    alongside: row.get(8)?,
+                })
+            },
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
+/// Keeps `mirror` as what the app put on account `account_id`'s server.
+pub fn set_mirror(conn: &Connection, account_id: i64, mirror: &Mirror) -> Result<()> {
+    conn.execute(
+        "INSERT INTO server_rule_mirrors
+           (account_id, allowed, wanted, kept, ids_json, shared_json, writing, pending,
+            refused, alongside)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(account_id) DO UPDATE SET
+           allowed = excluded.allowed,
+           wanted = excluded.wanted,
+           kept = excluded.kept,
+           ids_json = excluded.ids_json,
+           shared_json = excluded.shared_json,
+           writing = excluded.writing,
+           pending = excluded.pending,
+           refused = excluded.refused,
+           alongside = excluded.alongside",
+        params![
+            account_id,
+            mirror.allowed,
+            mirror.wanted,
+            mirror.kept,
+            serde_json::to_string(&mirror.ids)?,
+            serde_json::to_string(&mirror.shared)?,
+            mirror.writing,
+            mirror.pending,
+            mirror.refused,
+            mirror.alongside,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Whether the user let the app change account `account_id`'s mail settings
+/// for its rules.
+pub fn allowed(conn: &Connection, account_id: i64) -> Result<bool> {
+    Ok(mirror(conn, account_id)?.allowed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,5 +247,38 @@ mod tests {
         assert_eq!(all(&conn).unwrap(), vec![runs.clone()]);
         assert!(!store(&conn, &runs, Some(None)).unwrap());
         assert_eq!(written(&conn, account_id).unwrap(), None);
+    }
+
+    #[test]
+    fn what_the_app_put_on_a_server_is_kept_until_the_account_goes() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        assert_eq!(mirror(&conn, 1).unwrap(), Mirror::default());
+        assert!(!allowed(&conn, 1).unwrap());
+        let written = Mirror {
+            allowed: true,
+            wanted: Some("w".into()),
+            kept: Some("k".into()),
+            ids: vec!["a".into(), "b".into()],
+            shared: vec!["b".into()],
+            writing: false,
+            pending: Some("{}".into()),
+            refused: true,
+            alongside: true,
+        };
+        set_mirror(&conn, 1, &written).unwrap();
+        assert_eq!(mirror(&conn, 1).unwrap(), written);
+        assert_eq!(written.made().collect::<Vec<_>>(), ["a"]);
+        assert!(allowed(&conn, 1).unwrap());
+        let writing = Mirror {
+            writing: true,
+            ids: vec![],
+            ..written
+        };
+        set_mirror(&conn, 1, &writing).unwrap();
+        assert_eq!(mirror(&conn, 1).unwrap(), writing);
+        conn.execute("DELETE FROM accounts WHERE id = 1", [])
+            .unwrap();
+        assert_eq!(mirror(&conn, 1).unwrap(), Mirror::default());
     }
 }
