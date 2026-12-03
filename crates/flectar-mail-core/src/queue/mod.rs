@@ -845,11 +845,17 @@ async fn move_action(
     let message_id = action
         .message_id
         .ok_or_else(|| CoreError::NotFound("message for queued move".into()))?;
-    // The server has no copy of a draft written here: the local move is all.
-    if crate::sync::is_local_only_draft(ctx, message_id).await? {
-        return Ok(());
-    }
-    let (_src, uid) = resolve_source(ctx, session, action, message_id).await?;
+    let uid = match resolve_source(ctx, session, action, message_id).await {
+        Ok((_src, uid)) => uid,
+        // The server has no copy of a draft written here, or not even its
+        // mailbox: the local move is all.
+        Err(CoreError::NotFound(_) | CoreError::ImapRefused(_))
+            if crate::sync::is_local_only_draft(ctx, message_id).await? =>
+        {
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
     let tfid = action.payload["targetFolderId"]
         .as_i64()
         .ok_or_else(|| CoreError::NotFound("target mailbox for queued move".into()))?;

@@ -55,6 +55,13 @@ impl Server {
                         break;
                     }
                     let (tag, command) = line.trim_end().split_once(' ').unwrap();
+                    if let Some(name) = command.strip_prefix("SELECT ")
+                        && !state.lock().unwrap().contains_key(name.trim_matches('"'))
+                    {
+                        let refusal = format!("{tag} NO [NONEXISTENT] Unknown Mailbox\r\n");
+                        stream.write_all(refusal.as_bytes()).await.unwrap();
+                        continue;
+                    }
                     let response = respond(&mut state.lock().unwrap(), &mut selected, command);
                     stream
                         .write_all(format!("{response}{tag} OK done\r\n").as_bytes())
@@ -527,7 +534,8 @@ async fn blocking_a_sender_moves_their_inbox_mail_to_spam_until_undone() {
 }
 
 /// A draft written on an IMAP account is only on this device. Move to trash,
-/// its Undo and Archive change it here, and the server has nothing to move.
+/// its Undo and Archive change it here, also where the server has no such
+/// mailbox. A copy that the server does have moves there too.
 #[tokio::test]
 async fn a_draft_the_server_does_not_have_moves_to_trash_and_back() {
     let temp = tempfile::tempdir().unwrap();
@@ -572,7 +580,6 @@ async fn a_draft_the_server_does_not_have_moves_to_trash_and_back() {
             "Drafts".into(),
             (6, vec![stored(5, "other@mail.example", &[])]),
         ),
-        ("Trash".into(), (1, Vec::new())),
         ("Archive".into(), (1, Vec::new())),
     ]))
     .await;
@@ -598,9 +605,31 @@ async fn a_draft_the_server_does_not_have_moves_to_trash_and_back() {
     execute_due(&ctx, &config, &mut session).await.unwrap();
     assert_eq!(folder().await.unwrap(), Some(2));
 
-    perform(ActionKind::Archive).await.unwrap();
+    let archived = perform(ActionKind::Archive).await.unwrap().action_ids;
     execute_due(&ctx, &config, &mut session).await.unwrap();
     assert_eq!(folder().await.unwrap(), Some(4));
+    assert_eq!(
+        server.mailbox("Drafts"),
+        [stored(5, "other@mail.example", &[])]
+    );
+
+    // As a draft that JMAP uploaded before the account changed to IMAP.
+    core.db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET message_id = 'plans@mail.example' WHERE id = ?1",
+                [draft_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    server.mailboxes.lock().unwrap().insert(
+        "Archive".into(),
+        (2, vec![stored(1, "plans@mail.example", &[])]),
+    );
+    assert!(core.undo_actions(archived).await.unwrap());
+    execute_due(&ctx, &config, &mut session).await.unwrap();
 
     let states = core
         .db
@@ -618,10 +647,14 @@ async fn a_draft_the_server_does_not_have_moves_to_trash_and_back() {
             ("trash".into(), "done".into()),
             ("move".into(), "done".into()),
             ("archive".into(), "done".into()),
+            ("move".into(), "done".into()),
         ]
     );
     assert_eq!(
         server.mailbox("Drafts"),
-        [stored(5, "other@mail.example", &[])]
+        [
+            stored(5, "other@mail.example", &[]),
+            stored(6, "plans@mail.example", &[]),
+        ]
     );
 }
