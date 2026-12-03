@@ -470,11 +470,16 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     // dedicated submission worker that never waits behind mailbox sync.
     let (joins, send_tx, restore_tx) =
         crate::net::timeouts::sync_scope(server_timeout, || match config.mail_protocol {
-            MailProtocol::Gmail => (
-                crate::sync::gmail::spawn(ctx, config, rx, body_rx, settings_rx),
-                None,
-                None,
-            ),
+            MailProtocol::Gmail => {
+                // Rules can run there as Gmail filters.
+                let rules = crate::net::timeouts::spawn(crate::server_rules::watch(
+                    ctx.clone(),
+                    config.clone(),
+                ));
+                let mut joins = crate::sync::gmail::spawn(ctx, config, rx, body_rx, settings_rx);
+                joins.push(rules);
+                (joins, None, None)
+            }
             MailProtocol::Jmap => (
                 crate::jmap::sync::spawn(
                     ctx,
@@ -529,10 +534,15 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                         settings_rx,
                     )),
                 ];
-                // Other IMAP servers may keep automatic replies in a Sieve
-                // script. Microsoft keeps them in the mailbox settings.
+                // Other IMAP servers may keep automatic replies and rules in
+                // a Sieve script. Microsoft keeps replies in the mailbox
+                // settings, and rules as inbox rules.
                 if config.provider == Provider::Generic {
                     joins.push(crate::net::timeouts::spawn(crate::sieve::watch(
+                        ctx, config,
+                    )));
+                } else if config.provider == Provider::Microsoft {
+                    joins.push(crate::net::timeouts::spawn(crate::server_rules::watch(
                         ctx, config,
                     )));
                 }

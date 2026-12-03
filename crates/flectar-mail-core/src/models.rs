@@ -2163,6 +2163,17 @@ pub enum ServerRulesState {
     /// Flectar Mail's script on the server was changed elsewhere. Rules run
     /// there again once the user lets the app replace those changes.
     Edited,
+    /// Gmail or Microsoft can run some of the rules once the user lets the
+    /// app change the account's mail settings.
+    Allow,
+    /// The filters or inbox rules the app put on Gmail or Microsoft's server
+    /// were changed there or by another device. Rules run there again once
+    /// the user lets the app replace them.
+    Changed,
+    /// The user's own Gmail filters or Outlook rules move mail out of the
+    /// Inbox and leave the app's rules to run on it too, though the app
+    /// never sees that mail. Rules run there once the user lets them.
+    Alongside,
     /// The server can't take the rules, for this reason.
     Failed(String),
 }
@@ -2195,6 +2206,18 @@ pub enum RuleHereWhy {
     Unsupported,
     /// A rule before it runs in the app, and server rules run first.
     After,
+    /// It compares text, which the server doesn't compare as the app does.
+    Text,
+    /// It compares part of an address, or a name, where the server compares
+    /// whole addresses only.
+    Address,
+    /// It combines conditions, which the server can't do as the app does.
+    Combined,
+    /// It compares sizes, which the server measures another way.
+    Size,
+    /// A rule before it files mail away or stops the rules, which the
+    /// server can't do in order.
+    Order,
 }
 
 /// The user's go-ahead for a [`ServerRulesState`] that waits for one.
@@ -2206,6 +2229,9 @@ pub enum ServerRulesAnswer {
     ReplaceChanges,
     /// Replace the rules another device put on the server.
     ReplaceOthers,
+    /// Run the rules on Gmail or Microsoft's server beside the user's own
+    /// filters there, which file some mail away.
+    RunAlongside,
 }
 
 /// How the user can leave a mailing list, for the confirmation shown before

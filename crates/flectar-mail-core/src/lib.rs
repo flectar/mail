@@ -9553,6 +9553,19 @@ impl Core {
         scope: &str,
         open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
     ) -> Result<String> {
+        self.graph_token_with_consents(account_id, &[scope], open_url)
+            .await
+    }
+
+    /// As [`Self::graph_token_with_consent`], for several Graph scopes at
+    /// once, which one consent page asks for.
+    async fn graph_token_with_consents(
+        &self,
+        account_id: i64,
+        scopes: &[&str],
+        open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
+    ) -> Result<String> {
+        let scope = scopes.join(" ");
         let account = self
             .db
             .read(move |conn| repo::accounts::get(conn, account_id))
@@ -9562,10 +9575,9 @@ impl Core {
             return Err(CoreError::Auth("needs a Microsoft account".into()));
         }
 
-        let extra_scopes = [scope];
         match self
             .tokens
-            .access_token_for_scope(account_id, Provider::Microsoft, scope)
+            .access_token_for_scope(account_id, Provider::Microsoft, &scope)
             .await
         {
             Ok(t) => Ok(t),
@@ -9576,7 +9588,7 @@ impl Core {
                 let outcome = tokio::select! {
                     r = oauth::flow::authorize_with_broker(
                         Provider::Microsoft,
-                        &extra_scopes,
+                        scopes,
                         Some(&account.email),
                         self.oauth_redirects.clone(),
                         open_url,
@@ -9587,7 +9599,7 @@ impl Core {
                 };
                 self.store_sign_in(&account, outcome).await?;
                 self.tokens
-                    .access_token_for_scope(account_id, Provider::Microsoft, scope)
+                    .access_token_for_scope(account_id, Provider::Microsoft, &scope)
                     .await
             }
             Err(e) => Err(e),
