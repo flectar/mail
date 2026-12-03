@@ -6,8 +6,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-01 22:35+0000\n"
-"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
+"PO-Revision-Date: 2026-12-03 01:54+0000\n"
+"Last-Translator: Admin <admin@flectar.com>\n"
 "Language-Team: Russian <https://translate.flectar.com/projects/flectar-mail/"
 "mail/ru/>\n"
 "Language: ru\n"
@@ -789,10 +789,8 @@ msgid "No account sends mail"
 msgstr "Ни один аккаунт не отправляет почту"
 
 #: ui/app.slint:281
-#, fuzzy
-#| msgid "Account order saved."
 msgid "Account you're viewing"
-msgstr "Порядок учётных записей сохранён."
+msgstr "Просматриваемая учётная запись"
 
 #: ui/app.slint:283
 msgid "{n} interaction"
@@ -1224,10 +1222,8 @@ msgid "Writing window preference saved."
 msgstr "Настройка окна написания сохранена."
 
 #: ui/app.slint:419
-#, fuzzy
-#| msgid "Message list preference saved."
 msgid "New message preference saved."
-msgstr "Настройка списка сообщений сохранена."
+msgstr "Настройка новых сообщений сохранена."
 
 #: ui/app.slint:420
 msgid "Could not save notifications: {}"
@@ -1250,10 +1246,8 @@ msgid "Could not save the writing window preference: {}"
 msgstr "Не удалось сохранить настройку окна написания: {}"
 
 #: ui/app.slint:425
-#, fuzzy
-#| msgid "Could not save the undo send preference: {}"
 msgid "Could not save the new message preference: {}"
-msgstr "Не удалось сохранить настройку отмены отправки: {}"
+msgstr "Не удалось сохранить настройку новых сообщений: {}"
 
 #: ui/app.slint:426
 msgid "Could not save the signature: {}"
@@ -9435,7 +9429,7 @@ msgstr "написание стиль текста по умолчанию шр�
 
 #: ui/dialogs/settings-dialog.slint:996
 msgid "send new messages from account sender address"
-msgstr ""
+msgstr "отправлять новые сообщения от учётная запись отправитель адрес"
 
 #: ui/dialogs/settings-dialog.slint:997
 msgid "message list density compact comfortable rows preview lines"
@@ -9944,19 +9938,14 @@ msgid "Writing"
 msgstr "Написание"
 
 #: ui/dialogs/settings-dialog.slint:1955
-#, fuzzy
-#| msgid "{n} new message"
-#| msgid_plural "{n} new messages"
 msgid "Send new messages from"
-msgstr "{n} новое сообщение"
+msgstr "Отправлять новые сообщения от"
 
 #: ui/dialogs/settings-dialog.slint:1956
-#, fuzzy
-#| msgid "Replies and forwards to plain-text messages start as plain text."
 msgid "Replies and forwards still go from the address the message reached."
 msgstr ""
-"Ответы и пересылки на сообщения в виде обычного текста начинаются как "
-"обычный текст."
+"Ответы и пересылки по-прежнему отправляются с адреса, на который пришло "
+"сообщение."
 
 #: ui/dialogs/settings-dialog.slint:1970
 msgid ""
