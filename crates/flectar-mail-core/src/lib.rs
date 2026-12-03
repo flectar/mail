@@ -6122,7 +6122,7 @@ impl Core {
                 });
                 if targeted {
                     return Err(CoreError::Other(
-                        "a scheduled message must be cancelled before it moves to Trash".into(),
+                        "a message in Scheduled cannot move to Trash".into(),
                     ));
                 }
             }
