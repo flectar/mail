@@ -6110,6 +6110,20 @@ impl Core {
             }
         };
         let thread_ids = scopes.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        // A draft thrown away no longer goes out, as with `delete_draft`.
+        if args.kind == ActionKind::Trash {
+            for send in self.scheduled_sends().await? {
+                let trashed = scopes.iter().any(|(thread_id, messages)| {
+                    send.thread_id == Some(*thread_id)
+                        && messages
+                            .as_ref()
+                            .is_none_or(|messages| messages.contains(&send.draft_id))
+                });
+                if trashed {
+                    self.cancel_scheduled_send(send.draft_id).await?;
+                }
+            }
+        }
         for (thread_id, messages) in scopes {
             let kind = args.kind;
             let params = args.params.clone();
@@ -13495,14 +13509,27 @@ pub(crate) fn apply_thread_action_in(
             kind,
             ActionKind::Archive | ActionKind::Trash | ActionKind::DeletePermanently
         );
+    // A draft that waits to be sent stays in Drafts until its send files it.
+    let moves = matches!(
+        kind,
+        ActionKind::Archive
+            | ActionKind::Unarchive
+            | ActionKind::Trash
+            | ActionKind::Spam
+            | ActionKind::NotSpam
+            | ActionKind::Move
+    );
     let mut stmt = tx.prepare(
         "SELECT m.id, m.folder_id, m.uid, m.is_read, m.is_starred, COALESCE(f.role,'')
          FROM messages m LEFT JOIN folders f ON f.id = m.folder_id
-         WHERE m.thread_id = ?1 AND (m.is_draft = 0 OR ?2 = 1)",
+         WHERE m.thread_id = ?1 AND (m.is_draft = 0 OR ?2 = 1)
+           AND NOT (?3 = 1 AND m.is_draft = 1 AND EXISTS(
+             SELECT 1 FROM pending_actions
+             WHERE message_id = m.id AND kind = 'send' AND state IN ('pending','inflight')))",
     )?;
     #[allow(clippy::type_complexity)]
     let msgs: Vec<(i64, Option<i64>, Option<i64>, bool, bool, String)> = stmt
-        .query_map(rusqlite::params![thread_id, include_drafts as i64], |r| {
+        .query_map(rusqlite::params![thread_id, include_drafts, moves], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,

@@ -45,6 +45,8 @@ async fn seed(db: &Db, port: u16) -> i64 {
             ("INBOX", roles::INBOX),
             ("Sent", roles::SENT),
             ("Drafts", roles::DRAFTS),
+            ("Archive", roles::ARCHIVE),
+            ("Trash", roles::TRASH),
         ] {
             repo::folders::upsert(conn, account_id, path, None, Some(role))?;
         }
@@ -145,6 +147,44 @@ async fn a_scheduled_draft_waits_moves_and_cancels() {
     assert!(core.scheduled_sends().await.unwrap().is_empty());
     assert_eq!(scheduled_threads(&core).await, 0);
     assert_eq!(drafts(&core).await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trash_stops_a_scheduled_send_and_archive_does_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = Paths::for_tests(tmp.path());
+    paths.ensure().unwrap();
+    let db = Db::open(&paths.db_file()).unwrap();
+    let account_id = seed(&db, dead_port()).await;
+    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+
+    let draft_id = draft(&core, account_id).await;
+    core.queue_send(QueueSendArgs {
+        draft_id,
+        send_at: Some(now_ms() + 3_600_000),
+        remind_at: None,
+    })
+    .await
+    .expect("schedule");
+    let thread_id = core.scheduled_sends().await.unwrap()[0].thread_id.unwrap();
+    let file = async |kind| {
+        core.perform_action(PerformActionArgs {
+            kind,
+            target: ActionTarget::Threads(vec![thread_id]),
+            params: None,
+        })
+        .await
+        .unwrap()
+        .action_ids
+        .len()
+    };
+
+    assert_eq!(file(ActionKind::Archive).await, 0);
+    assert_eq!(scheduled_threads(&core).await, 1);
+
+    assert_eq!(file(ActionKind::Trash).await, 1);
+    assert!(core.scheduled_sends().await.unwrap().is_empty());
+    assert_eq!(drafts(&core).await, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
