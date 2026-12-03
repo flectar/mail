@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-11-28 11:41+0000\n"
+"PO-Revision-Date: 2026-11-30 05:01+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: French <https://translate.flectar.com/projects/flectar-mail/"
 "mail/fr/>\n"
@@ -3149,28 +3149,26 @@ msgid "A signature can hold pictures, but not attachments."
 msgstr "Une signature peut contenir des images, mais pas de pièces jointes."
 
 #: ui/app.slint:909
-#, fuzzy
-#| msgid "Attaching the original's files…"
 msgid "Downloading the signature's pictures…"
-msgstr "Ajout des fichiers du message d’origine…"
+msgstr "Téléchargement des images de la signature…"
 
 #: ui/app.slint:910
-#, fuzzy
-#| msgid "Could not save the signature: {}"
 msgid "Couldn't download a picture for the signature."
 msgid_plural "Couldn't download {0} pictures for the signature."
-msgstr[0] "Impossible d’enregistrer la signature : {}"
-msgstr[1] "Impossible d’enregistrer la signature : {}"
+msgstr[0] "Impossible de télécharger une image pour la signature."
+msgstr[1] "Impossible de télécharger {0} images pour la signature."
 
 #: ui/app.slint:911
 msgid ""
 "The signature changed while its pictures were downloading, so nothing was "
 "added."
 msgstr ""
+"La signature a changé pendant le téléchargement de ses images, donc rien n'a "
+"été ajouté."
 
 #: ui/app.slint:912
 msgid "Nothing in that HTML shows."
-msgstr ""
+msgstr "Rien dans ce HTML ne s'affiche."
 
 #: ui/app.slint:913
 msgid "Choose the account this message should be sent from."
@@ -5241,16 +5239,12 @@ msgid "Remove image"
 msgstr "Retirer l’image"
 
 #: ui/components/composer-actions.slint:1207
-#, fuzzy
-#| msgid "Edit as new"
 msgid "Edit as text"
-msgstr "Modifier comme nouveau"
+msgstr "Modifier en tant que texte"
 
 #: ui/components/composer-actions.slint:1214
-#, fuzzy
-#| msgid "Edit {}"
 msgid "Edit HTML"
-msgstr "Modifier {}"
+msgstr "Modifier le HTML"
 
 #: ui/components/composer-actions.slint:1378
 msgid ""
@@ -5274,6 +5268,10 @@ msgid ""
 "web are downloaded into it when you save, and scripts and anything else that "
 "would load from the web are left out."
 msgstr ""
+"Ses propres images apparaissent sous forme de références cid:image. Les "
+"images liées depuis le web sont téléchargées dans la signature à "
+"l'enregistrement, tandis que les scripts et tout ce qui se chargerait depuis "
+"le web sont exclus."
 
 #: ui/components/composer-actions.slint:1592
 msgid "Edit link"
@@ -12970,17 +12968,12 @@ msgid "Transfers"
 msgstr "Transferts de fichiers"
 
 #: ui/views/files-view.slint:219
-#, fuzzy
-#| msgid "Storage"
 msgid "Storage used"
-msgstr "Espace de stockage"
+msgstr "Stockage utilisé"
 
 #: ui/views/files-view.slint:220 ui/views/files-view.slint:231
-#, fuzzy
-#| msgid "{0} of {n} folder"
-#| msgid_plural "{0} of {n} folders"
 msgid "{} of {} used"
-msgstr "{0} dossier sur {n}"
+msgstr "{} sur {} utilisés"
 
 #: ui/views/files-view.slint:401 ui/views/files-view.slint:657
 msgid "File sources"

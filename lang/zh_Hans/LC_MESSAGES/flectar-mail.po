@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-11-28 11:41+0000\n"
+"PO-Revision-Date: 2026-11-30 05:01+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Chinese (Simplified Han script) <https://"
 "translate.flectar.com/projects/flectar-mail/mail/zh_Hans/>\n"
@@ -2999,27 +2999,23 @@ msgid "A signature can hold pictures, but not attachments."
 msgstr "签名可以包含图片，但不能包含附件。"
 
 #: ui/app.slint:909
-#, fuzzy
-#| msgid "Attaching the original's files…"
 msgid "Downloading the signature's pictures…"
-msgstr "正在添加原邮件的附件…"
+msgstr "正在下载签名中的图片…"
 
 #: ui/app.slint:910
-#, fuzzy
-#| msgid "Could not save the signature: {}"
 msgid "Couldn't download a picture for the signature."
 msgid_plural "Couldn't download {0} pictures for the signature."
-msgstr[0] "无法保存签名：{}"
+msgstr[0] "无法为签名下载 {0} 张图片。"
 
 #: ui/app.slint:911
 msgid ""
 "The signature changed while its pictures were downloading, so nothing was "
 "added."
-msgstr ""
+msgstr "下载图片期间签名发生了更改，因此未添加任何内容。"
 
 #: ui/app.slint:912
 msgid "Nothing in that HTML shows."
-msgstr ""
+msgstr "该 HTML 中不显示任何内容。"
 
 #: ui/app.slint:913
 msgid "Choose the account this message should be sent from."
@@ -4987,16 +4983,12 @@ msgid "Remove image"
 msgstr "移除图片"
 
 #: ui/components/composer-actions.slint:1207
-#, fuzzy
-#| msgid "Edit as new"
 msgid "Edit as text"
-msgstr "作为新邮件编辑"
+msgstr "以文本编辑"
 
 #: ui/components/composer-actions.slint:1214
-#, fuzzy
-#| msgid "Edit {}"
 msgid "Edit HTML"
-msgstr "编辑 {}"
+msgstr "编辑 HTML"
 
 #: ui/components/composer-actions.slint:1378
 msgid ""
@@ -5018,6 +5010,8 @@ msgid ""
 "web are downloaded into it when you save, and scripts and anything else that "
 "would load from the web are left out."
 msgstr ""
+"其自身的图片以 cid:图片 引用的形式显示。它从网络链接的图片会在保存时下载并嵌"
+"入，而脚本以及其他会从网络加载的内容则会被排除。"
 
 #: ui/components/composer-actions.slint:1592
 msgid "Edit link"
@@ -12211,17 +12205,12 @@ msgid "Transfers"
 msgstr "传输"
 
 #: ui/views/files-view.slint:219
-#, fuzzy
-#| msgid "Storage"
 msgid "Storage used"
-msgstr "存储"
+msgstr "已用存储"
 
 #: ui/views/files-view.slint:220 ui/views/files-view.slint:231
-#, fuzzy
-#| msgid "{0} of {n} folder"
-#| msgid_plural "{0} of {n} folders"
 msgid "{} of {} used"
-msgstr "{n} 个文件夹中的 {0} 个"
+msgstr "已使用 {} / {}"
 
 #: ui/views/files-view.slint:401 ui/views/files-view.slint:657
 msgid "File sources"

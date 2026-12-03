@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-11-28 11:41+0000\n"
+"PO-Revision-Date: 2026-11-30 05:02+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Dutch <https://translate.flectar.com/projects/flectar-mail/"
 "mail/nl/>\n"
@@ -3114,28 +3114,26 @@ msgid "A signature can hold pictures, but not attachments."
 msgstr "Een handtekening kan afbeeldingen bevatten, maar geen bijlagen."
 
 #: ui/app.slint:909
-#, fuzzy
-#| msgid "Attaching the original's files…"
 msgid "Downloading the signature's pictures…"
-msgstr "Bestanden van het origineel worden toegevoegd…"
+msgstr "De afbeeldingen van de handtekening worden gedownload…"
 
 #: ui/app.slint:910
-#, fuzzy
-#| msgid "Could not save the signature: {}"
 msgid "Couldn't download a picture for the signature."
 msgid_plural "Couldn't download {0} pictures for the signature."
-msgstr[0] "Kon de handtekening niet opslaan: {}"
-msgstr[1] "Kon de handtekening niet opslaan: {}"
+msgstr[0] "Kon één afbeelding voor de handtekening niet downloaden."
+msgstr[1] "Kon {0} afbeeldingen voor de handtekening niet downloaden."
 
 #: ui/app.slint:911
 msgid ""
 "The signature changed while its pictures were downloading, so nothing was "
 "added."
 msgstr ""
+"De handtekening is gewijzigd terwijl de afbeeldingen werden gedownload, dus "
+"er is niets toegevoegd."
 
 #: ui/app.slint:912
 msgid "Nothing in that HTML shows."
-msgstr ""
+msgstr "Er wordt niets in die HTML getoond."
 
 #: ui/app.slint:913
 msgid "Choose the account this message should be sent from."
@@ -5186,16 +5184,12 @@ msgid "Remove image"
 msgstr "Afbeelding verwijderen"
 
 #: ui/components/composer-actions.slint:1207
-#, fuzzy
-#| msgid "Edit as new"
 msgid "Edit as text"
-msgstr "Bewerken als nieuw"
+msgstr "Als tekst bewerken"
 
 #: ui/components/composer-actions.slint:1214
-#, fuzzy
-#| msgid "Edit {}"
 msgid "Edit HTML"
-msgstr "{} bewerken"
+msgstr "HTML bewerken"
 
 #: ui/components/composer-actions.slint:1378
 msgid ""
@@ -5219,6 +5213,9 @@ msgid ""
 "web are downloaded into it when you save, and scripts and anything else that "
 "would load from the web are left out."
 msgstr ""
+"Eigen afbeeldingen verschijnen als cid:afbeelding-verwijzingen. Afbeeldingen "
+"die het van het web linkt, worden bij het opslaan erin gedownload, terwijl "
+"scripts en al het andere dat van het web zou laden, worden weggelaten."
 
 #: ui/components/composer-actions.slint:1592
 msgid "Edit link"
@@ -12828,17 +12825,12 @@ msgid "Transfers"
 msgstr "Overdrachten"
 
 #: ui/views/files-view.slint:219
-#, fuzzy
-#| msgid "Storage"
 msgid "Storage used"
-msgstr "Opslag"
+msgstr "Gebruikte opslag"
 
 #: ui/views/files-view.slint:220 ui/views/files-view.slint:231
-#, fuzzy
-#| msgid "{0} of {n} folder"
-#| msgid_plural "{0} of {n} folders"
 msgid "{} of {} used"
-msgstr "{0} van {n} map"
+msgstr "{} van {} gebruikt"
 
 #: ui/views/files-view.slint:401 ui/views/files-view.slint:657
 msgid "File sources"

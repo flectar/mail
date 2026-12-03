@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-11-28 11:41+0000\n"
+"PO-Revision-Date: 2026-11-30 05:02+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Japanese <https://translate.flectar.com/projects/flectar-mail/"
 "mail/ja/>\n"
@@ -3063,27 +3063,23 @@ msgid "A signature can hold pictures, but not attachments."
 msgstr "署名には画像を含められますが、添付ファイルは含められません。"
 
 #: ui/app.slint:909
-#, fuzzy
-#| msgid "Attaching the original's files…"
 msgid "Downloading the signature's pictures…"
-msgstr "元のメールのファイルを添付しています…"
+msgstr "署名の画像をダウンロードしています…"
 
 #: ui/app.slint:910
-#, fuzzy
-#| msgid "Could not save the signature: {}"
 msgid "Couldn't download a picture for the signature."
 msgid_plural "Couldn't download {0} pictures for the signature."
-msgstr[0] "署名を保存できませんでした：{}"
+msgstr[0] "署名用の画像を {0} 枚ダウンロードできませんでした。"
 
 #: ui/app.slint:911
 msgid ""
 "The signature changed while its pictures were downloading, so nothing was "
 "added."
-msgstr ""
+msgstr "画像のダウンロード中に署名が変更されたため、何も追加されませんでした。"
 
 #: ui/app.slint:912
 msgid "Nothing in that HTML shows."
-msgstr ""
+msgstr "その HTML には表示される内容がありません。"
 
 #: ui/app.slint:913
 msgid "Choose the account this message should be sent from."
@@ -5099,16 +5095,12 @@ msgid "Remove image"
 msgstr "画像を削除"
 
 #: ui/components/composer-actions.slint:1207
-#, fuzzy
-#| msgid "Edit as new"
 msgid "Edit as text"
-msgstr "新しいメールとして編集"
+msgstr "テキストとして編集"
 
 #: ui/components/composer-actions.slint:1214
-#, fuzzy
-#| msgid "Edit {}"
 msgid "Edit HTML"
-msgstr "{} を編集"
+msgstr "HTML を編集"
 
 #: ui/components/composer-actions.slint:1378
 msgid ""
@@ -5132,6 +5124,9 @@ msgid ""
 "web are downloaded into it when you save, and scripts and anything else that "
 "would load from the web are left out."
 msgstr ""
+"署名自身の画像は cid:画像 参照として表示されます。ウェブからリンクされた画像"
+"は保存時に署名内にダウンロードされ、スクリプトなどウェブから読み込まれるもの"
+"は除外されます。"
 
 #: ui/components/composer-actions.slint:1592
 msgid "Edit link"
@@ -12640,17 +12635,12 @@ msgid "Transfers"
 msgstr "転送"
 
 #: ui/views/files-view.slint:219
-#, fuzzy
-#| msgid "Storage"
 msgid "Storage used"
-msgstr "ストレージ"
+msgstr "使用中のストレージ"
 
 #: ui/views/files-view.slint:220 ui/views/files-view.slint:231
-#, fuzzy
-#| msgid "{0} of {n} folder"
-#| msgid_plural "{0} of {n} folders"
 msgid "{} of {} used"
-msgstr "{0} / {n} フォルダー"
+msgstr "{} / {} 使用中"
 
 #: ui/views/files-view.slint:401 ui/views/files-view.slint:657
 msgid "File sources"

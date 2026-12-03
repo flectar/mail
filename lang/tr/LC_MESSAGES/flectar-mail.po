@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-11-28 11:41+0000\n"
+"PO-Revision-Date: 2026-11-30 05:01+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Turkish <https://translate.flectar.com/projects/flectar-mail/"
 "mail/tr/>\n"
@@ -3083,28 +3083,24 @@ msgid "A signature can hold pictures, but not attachments."
 msgstr "Bir imza resim içerebilir ama ek içeremez."
 
 #: ui/app.slint:909
-#, fuzzy
-#| msgid "Attaching the original's files…"
 msgid "Downloading the signature's pictures…"
-msgstr "Özgün iletinin dosyaları ekleniyor…"
+msgstr "İmzanın görselleri indiriliyor…"
 
 #: ui/app.slint:910
-#, fuzzy
-#| msgid "Could not save the signature: {}"
 msgid "Couldn't download a picture for the signature."
 msgid_plural "Couldn't download {0} pictures for the signature."
-msgstr[0] "İmza kaydedilemedi: {}"
-msgstr[1] "İmza kaydedilemedi: {}"
+msgstr[0] "İmza için bir görsel indirilemedi."
+msgstr[1] "İmza için {0} görsel indirilemedi."
 
 #: ui/app.slint:911
 msgid ""
 "The signature changed while its pictures were downloading, so nothing was "
 "added."
-msgstr ""
+msgstr "Görselleri indirilirken imza değişti, bu yüzden hiçbir şey eklenmedi."
 
 #: ui/app.slint:912
 msgid "Nothing in that HTML shows."
-msgstr ""
+msgstr "Bu HTML'de hiçbir şey görünmüyor."
 
 #: ui/app.slint:913
 msgid "Choose the account this message should be sent from."
@@ -5134,16 +5130,12 @@ msgid "Remove image"
 msgstr "Görseli kaldır"
 
 #: ui/components/composer-actions.slint:1207
-#, fuzzy
-#| msgid "Edit as new"
 msgid "Edit as text"
-msgstr "Yeni olarak düzenle"
+msgstr "Metin olarak düzenle"
 
 #: ui/components/composer-actions.slint:1214
-#, fuzzy
-#| msgid "Edit {}"
 msgid "Edit HTML"
-msgstr "Düzenle: {}"
+msgstr "HTML'yi düzenle"
 
 #: ui/components/composer-actions.slint:1378
 msgid ""
@@ -5167,6 +5159,9 @@ msgid ""
 "web are downloaded into it when you save, and scripts and anything else that "
 "would load from the web are left out."
 msgstr ""
+"Kendi görselleri cid:görsel başvuruları olarak görünür. Web'den bağlanan "
+"görseller kaydettiğinizde imzanın içine indirilir; betikler ve web'den "
+"yüklenecek diğer her şey dışarıda bırakılır."
 
 #: ui/components/composer-actions.slint:1592
 msgid "Edit link"
@@ -12694,17 +12689,12 @@ msgid "Transfers"
 msgstr "Aktarımlar"
 
 #: ui/views/files-view.slint:219
-#, fuzzy
-#| msgid "Storage"
 msgid "Storage used"
-msgstr "Depolama"
+msgstr "Kullanılan depolama"
 
 #: ui/views/files-view.slint:220 ui/views/files-view.slint:231
-#, fuzzy
-#| msgid "{0} of {n} folder"
-#| msgid_plural "{0} of {n} folders"
 msgid "{} of {} used"
-msgstr "{n} klasörden {0}"
+msgstr "{} / {} kullanıldı"
 
 #: ui/views/files-view.slint:401 ui/views/files-view.slint:657
 msgid "File sources"

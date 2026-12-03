@@ -6,7 +6,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-11-28 11:41+0000\n"
+"PO-Revision-Date: 2026-11-30 05:01+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Russian <https://translate.flectar.com/projects/flectar-mail/"
 "mail/ru/>\n"
@@ -3126,29 +3126,27 @@ msgid "A signature can hold pictures, but not attachments."
 msgstr "Подпись может содержать изображения, но не вложения."
 
 #: ui/app.slint:909
-#, fuzzy
-#| msgid "Attaching the original's files…"
 msgid "Downloading the signature's pictures…"
-msgstr "Прикрепление файлов исходного письма…"
+msgstr "Загрузка изображений подписи…"
 
 #: ui/app.slint:910
-#, fuzzy
-#| msgid "Could not save the signature: {}"
 msgid "Couldn't download a picture for the signature."
 msgid_plural "Couldn't download {0} pictures for the signature."
-msgstr[0] "Не удалось сохранить подпись: {}"
-msgstr[1] "Не удалось сохранить подпись: {}"
-msgstr[2] "Не удалось сохранить подпись: {}"
+msgstr[0] "Не удалось загрузить изображение для подписи."
+msgstr[1] "Не удалось загрузить {0} изображения для подписи."
+msgstr[2] "Не удалось загрузить {0} изображений для подписи."
 
 #: ui/app.slint:911
 msgid ""
 "The signature changed while its pictures were downloading, so nothing was "
 "added."
 msgstr ""
+"Подпись изменилась во время загрузки её изображений, поэтому ничего не "
+"добавлено."
 
 #: ui/app.slint:912
 msgid "Nothing in that HTML shows."
-msgstr ""
+msgstr "В этом HTML ничего не отображается."
 
 #: ui/app.slint:913
 msgid "Choose the account this message should be sent from."
@@ -5199,16 +5197,12 @@ msgid "Remove image"
 msgstr "Удалить изображение"
 
 #: ui/components/composer-actions.slint:1207
-#, fuzzy
-#| msgid "Edit as new"
 msgid "Edit as text"
-msgstr "Изменить как новое"
+msgstr "Редактировать как текст"
 
 #: ui/components/composer-actions.slint:1214
-#, fuzzy
-#| msgid "Edit {}"
 msgid "Edit HTML"
-msgstr "Изменить {}"
+msgstr "Редактировать HTML"
 
 #: ui/components/composer-actions.slint:1378
 msgid ""
@@ -5232,6 +5226,10 @@ msgid ""
 "web are downloaded into it when you save, and scripts and anything else that "
 "would load from the web are left out."
 msgstr ""
+"Собственные изображения отображаются как ссылки cid:изображение. "
+"Изображения, на которые есть ссылки из интернета, загружаются в неё при "
+"сохранении, а скрипты и всё остальное, что загружалось бы из интернета, "
+"исключаются."
 
 #: ui/components/composer-actions.slint:1592
 msgid "Edit link"
@@ -12823,17 +12821,12 @@ msgid "Transfers"
 msgstr "Передачи"
 
 #: ui/views/files-view.slint:219
-#, fuzzy
-#| msgid "Storage"
 msgid "Storage used"
-msgstr "Хранилище"
+msgstr "Использовано"
 
 #: ui/views/files-view.slint:220 ui/views/files-view.slint:231
-#, fuzzy
-#| msgid "{0} of {n} folder"
-#| msgid_plural "{0} of {n} folders"
 msgid "{} of {} used"
-msgstr "{0} из {n} папки"
+msgstr "Использовано {} из {}"
 
 #: ui/views/files-view.slint:401 ui/views/files-view.slint:657
 msgid "File sources"
