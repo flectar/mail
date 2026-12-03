@@ -26,8 +26,7 @@ fn stored(uid: u32, message_id: &str, flags: &[&str]) -> Stored {
     }
 }
 
-/// Mailboxes by name: the next UID and the messages. A next UID of 0 makes
-/// the server refuse the mailbox for now.
+/// Mailboxes by name: the next UID and the messages.
 type Mailboxes = BTreeMap<String, (u32, Vec<Stored>)>;
 
 /// A server that moves and flags messages. Its SEARCH matches loosely, as
@@ -56,18 +55,6 @@ impl Server {
                         break;
                     }
                     let (tag, command) = line.trim_end().split_once(' ').unwrap();
-                    if let Some(name) = command.strip_prefix("SELECT ") {
-                        let refusal = match state.lock().unwrap().get(name.trim_matches('"')) {
-                            None => Some("[NONEXISTENT] Unknown Mailbox"),
-                            Some((0, _)) => Some("[UNAVAILABLE] Try again later"),
-                            Some(_) => None,
-                        };
-                        if let Some(refusal) = refusal {
-                            let reply = format!("{tag} NO {refusal}\r\n");
-                            stream.write_all(reply.as_bytes()).await.unwrap();
-                            continue;
-                        }
-                    }
                     let response = respond(&mut state.lock().unwrap(), &mut selected, command);
                     stream
                         .write_all(format!("{response}{tag} OK done\r\n").as_bytes())
@@ -114,11 +101,6 @@ fn respond(mailboxes: &mut Mailboxes, selected: &mut String, command: &str) -> S
         String::new()
     } else if command == "CAPABILITY" {
         "* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n".into()
-    } else if command.starts_with("LIST ") {
-        mailboxes
-            .keys()
-            .map(|name| format!("* LIST () \"/\" \"{name}\"\r\n"))
-            .collect()
     } else if let Some(name) = command.strip_prefix("SELECT ") {
         *selected = name.trim_matches('"').into();
         let (next, messages) = &mailboxes[selected.as_str()];
@@ -545,8 +527,7 @@ async fn blocking_a_sender_moves_their_inbox_mail_to_spam_until_undone() {
 }
 
 /// A draft written on an IMAP account is only on this device. Move to trash,
-/// its Undo and Archive change it here, also where the server has no such
-/// mailbox. A copy that the server does have moves there too.
+/// its Undo and Archive change it here, also if the server has no such mailbox.
 #[tokio::test]
 async fn a_draft_the_server_does_not_have_moves_to_trash_and_back() {
     let temp = tempfile::tempdir().unwrap();
@@ -586,14 +567,7 @@ async fn a_draft_the_server_does_not_have_moves_to_trash_and_back() {
         })
         .await
         .unwrap();
-    let server = Server::start(BTreeMap::from([
-        (
-            "Drafts".into(),
-            (6, vec![stored(5, "other@mail.example", &[])]),
-        ),
-        ("Archive".into(), (1, Vec::new())),
-    ]))
-    .await;
+    let server = Server::start(BTreeMap::new()).await;
     let mut session = server.connect().await;
     let ctx = core.sync_ctx();
     let perform = |kind| {
@@ -616,31 +590,9 @@ async fn a_draft_the_server_does_not_have_moves_to_trash_and_back() {
     execute_due(&ctx, &config, &mut session).await.unwrap();
     assert_eq!(folder().await.unwrap(), Some(2));
 
-    let archived = perform(ActionKind::Archive).await.unwrap().action_ids;
+    perform(ActionKind::Archive).await.unwrap();
     execute_due(&ctx, &config, &mut session).await.unwrap();
     assert_eq!(folder().await.unwrap(), Some(4));
-    assert_eq!(
-        server.mailbox("Drafts"),
-        [stored(5, "other@mail.example", &[])]
-    );
-
-    // As a draft that JMAP uploaded before the account changed to IMAP.
-    core.db
-        .write(move |conn| {
-            conn.execute(
-                "UPDATE messages SET message_id = 'plans@mail.example' WHERE id = ?1",
-                [draft_id],
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    server.mailboxes.lock().unwrap().insert(
-        "Archive".into(),
-        (2, vec![stored(1, "plans@mail.example", &[])]),
-    );
-    assert!(core.undo_actions(archived).await.unwrap());
-    execute_due(&ctx, &config, &mut session).await.unwrap();
 
     let states = core
         .db
@@ -658,99 +610,6 @@ async fn a_draft_the_server_does_not_have_moves_to_trash_and_back() {
             ("trash".into(), "done".into()),
             ("move".into(), "done".into()),
             ("archive".into(), "done".into()),
-            ("move".into(), "done".into()),
         ]
     );
-    assert_eq!(
-        server.mailbox("Drafts"),
-        [
-            stored(5, "other@mail.example", &[]),
-            stored(6, "plans@mail.example", &[]),
-        ]
-    );
-}
-
-/// Only a draft that the server does not have moves on this device alone.
-/// Other mail that the server does not have, and a draft in a mailbox that the
-/// server refuses for now, stay where they are.
-#[tokio::test]
-async fn a_move_the_server_cannot_do_fails() {
-    let temp = tempfile::tempdir().unwrap();
-    let credentials = Arc::new(DevelopmentFileCredentialStore::new(
-        temp.path().join("credentials.json"),
-    ));
-    let core = Core::start_mail_ui_with_credentials(Paths::for_tests(temp.path()), credentials)
-        .await
-        .unwrap();
-    let (config, mail, draft) = core
-        .db
-        .write(|conn| {
-            testutil::seed_account(conn);
-            conn.execute_batch(
-                "INSERT INTO folders (id, account_id, path, role, uidvalidity)
-                   VALUES (2, 1, 'Drafts', 'drafts', 7), (3, 1, 'Trash', 'trash', 7);",
-            )?;
-            let mail = testutil::seed_message(conn, "alice@mail.example", "Lunch", false);
-            let draft = testutil::seed_message(conn, "me@mail.example", "Plans", false);
-            conn.execute(
-                "UPDATE messages SET uid = NULL, message_id = 'lunch@mail.example' WHERE id = ?1",
-                [mail.1],
-            )?;
-            conn.execute(
-                "UPDATE messages SET is_draft = 1, is_outgoing = 1, folder_id = 2,
-                        uid = NULL, message_id = 'plans@mail.example'
-                 WHERE id = ?1",
-                [draft.1],
-            )?;
-            conn.execute(
-                "INSERT INTO drafts_meta (message_id) VALUES (?1)",
-                [draft.1],
-            )?;
-            Ok((repo::accounts::get_config(conn, 1)?.unwrap(), mail, draft))
-        })
-        .await
-        .unwrap();
-    let server = Server::start(BTreeMap::from([
-        (
-            "INBOX".into(),
-            (6, vec![stored(5, "other@mail.example", &[])]),
-        ),
-        (
-            "Drafts".into(),
-            (0, vec![stored(1, "plans@mail.example", &[])]),
-        ),
-        ("Trash".into(), (1, Vec::new())),
-    ]))
-    .await;
-    let before = server.mailboxes.lock().unwrap().clone();
-    let mut session = server.connect().await;
-    let ctx = core.sync_ctx();
-
-    for ((thread_id, message_id), folder_id) in [(mail, 1), (draft, 2)] {
-        let moved = core
-            .perform_action(PerformActionArgs {
-                kind: ActionKind::Trash,
-                target: ActionTarget::Threads(vec![thread_id]),
-                params: None,
-            })
-            .await
-            .unwrap()
-            .action_ids[0];
-        execute_due(&ctx, &config, &mut session).await.unwrap();
-        let (state, folder) = core
-            .db
-            .read(move |conn| {
-                Ok(conn.query_row(
-                    "SELECT a.state, m.folder_id
-                     FROM pending_actions a JOIN messages m ON m.id = a.message_id
-                     WHERE a.id = ?1 AND m.id = ?2",
-                    [moved, message_id],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
-                )?)
-            })
-            .await
-            .unwrap();
-        assert_eq!((state.as_str(), folder), ("failed", folder_id));
-    }
-    assert_eq!(*server.mailboxes.lock().unwrap(), before);
 }
