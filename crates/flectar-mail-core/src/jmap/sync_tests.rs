@@ -3,7 +3,7 @@ use crate::accounts::credentials::{CredentialStoreHandle, DevelopmentFileCredent
 use crate::config::Paths;
 use crate::db::Db;
 use crate::events::EventBus;
-use crate::models::MailHistory;
+use crate::models::{ActionKind, ActionParams, MailHistory};
 use crate::oauth::tokens::TokenProvider;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -2919,7 +2919,7 @@ async fn an_email_another_device_sent_is_never_replaced() {
     assert_eq!(destroyed(&mock), vec![json!("E1")]);
 }
 
-/// A protected draft stays on this device, and so does its move.
+/// A draft that was never uploaded stays on this device, and so does its move.
 #[tokio::test]
 async fn a_draft_the_server_does_not_have_moves_on_this_device() {
     let (_dir, ctx, config, mock, draft) = with_draft(MockJmap::default()).await;
@@ -2937,6 +2937,40 @@ async fn a_draft_the_server_does_not_have_moves_on_this_device() {
         .unwrap();
     assert_eq!(action(&ctx, moved).await.0, "done");
     assert!(mock.calls("Email/set").is_empty());
+}
+
+#[tokio::test]
+async fn a_draft_moved_before_its_first_upload_stays_moved() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap::default()).await;
+    ctx.db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            tx.execute("UPDATE messages SET jmap_id = NULL WHERE id = ?1", [draft])?;
+            let save = json!({"draftId": draft});
+            repo::actions::enqueue(&tx, 1, "save_draft", Some(draft), Some(40), &save, None)?;
+            let inbox = repo::folders::by_jmap_role(&tx, 1, roles::INBOX)?.unwrap();
+            let params = ActionParams {
+                wake_at: None,
+                target_folder_id: Some(inbox.id),
+                label_id: None,
+            };
+            let only = [draft];
+            crate::apply_thread_action_in(&tx, 40, Some(&only), ActionKind::Move, Some(&params))?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(mock.calls("Email/import").len(), 1);
+    let moved = json!(mock.calls("Email/set")).to_string();
+    assert!(moved.contains("inbox-remote") && !moved.contains("drafts-remote"));
+    assert_eq!(
+        folder_role_of(&ctx, draft).await.as_deref(),
+        Some(roles::INBOX)
+    );
 }
 
 /// Inbox mail: a1 unread before the request, a2 already read, a3 unread

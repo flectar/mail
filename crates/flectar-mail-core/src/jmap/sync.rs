@@ -3077,7 +3077,7 @@ async fn execute_action(
         // A move and a copy both leave the Email in the mailboxes it is in
         // here.
         "archive" | "unarchive" | "trash" | "spam" | "not_spam" | "move" | "copy" => {
-            // A protected draft is never uploaded: the local move is all.
+            // The server has no copy of the draft: the local move is all.
             if let Some(message_id) = action.message_id
                 && crate::sync::is_local_only_draft(ctx, message_id).await?
             {
@@ -3294,11 +3294,15 @@ async fn persist_remote_draft(
                     CoreError::Jmap("local Drafts mailbox projection is missing".into())
                 })?;
             repo::messages::set_jmap_remote(&tx, draft_id, &remote, blob.as_deref())?;
-            tx.execute(
-                "UPDATE messages SET folder_id=?2 WHERE id=?1 AND is_draft=1",
-                params![draft_id, draft_folder_id],
-            )?;
-            repo::gmail::set_message_folders(&tx, draft_id, &[draft_folder_id])?;
+            // A move that waits takes the Email out of Drafts next.
+            let (_, moving) = repo::actions::jmap_reconciliation_guards(&tx, draft_id)?;
+            if !moving {
+                tx.execute(
+                    "UPDATE messages SET folder_id=?2 WHERE id=?1 AND is_draft=1",
+                    params![draft_id, draft_folder_id],
+                )?;
+                repo::gmail::set_message_folders(&tx, draft_id, &[draft_folder_id])?;
+            }
             if let Some(thread) = thread {
                 tx.execute(
                     "UPDATE threads SET jmap_id=COALESCE(jmap_id,?2)
