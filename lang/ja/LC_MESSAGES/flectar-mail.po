@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-11-30 15:05+0000\n"
+"PO-Revision-Date: 2026-12-01 03:19+0000\n"
 "Last-Translator: miyaji255 <84168445+miyaji255@users.noreply.github.com>\n"
 "Language-Team: Japanese <https://translate.flectar.com/projects/flectar-mail/"
 "mail/ja/>\n"
@@ -1317,22 +1317,16 @@ msgid "Could not save the interface text size: {}"
 msgstr "インターフェースの文字サイズを保存できませんでした：{}"
 
 #: ui/app.slint:444
-#, fuzzy
-#| msgid "Copies saved."
 msgid "Corners saved."
-msgstr "コピー設定を保存しました。"
+msgstr "角丸の設定を保存しました。"
 
 #: ui/app.slint:445
-#, fuzzy
-#| msgid "Theme updated for this session."
 msgid "Corners updated for this session."
-msgstr "テーマをこのセッション用に更新しました。"
+msgstr "角丸の設定をこのセッション用に更新しました。"
 
 #: ui/app.slint:446
-#, fuzzy
-#| msgid "Could not save the copies: {}"
 msgid "Could not save the corners: {}"
-msgstr "コピー設定を保存できませんでした：{}"
+msgstr "角丸の設定を保存できませんでした：{}"
 
 #: ui/app.slint:447
 msgid "Could not save theme: {}"
@@ -9589,20 +9583,17 @@ msgstr "最大"
 
 #: ui/dialogs/settings-dialog.slint:1664
 msgid "Corners"
-msgstr ""
+msgstr "角丸"
 
 #: ui/dialogs/settings-dialog.slint:1665
 msgid "How round buttons, fields, cards and menus are."
-msgstr ""
+msgstr "ボタン、入力欄、カード、メニューの角丸の大きさを設定します。"
 
 #: ui/dialogs/settings-dialog.slint:1666
 msgid "Square"
-msgstr ""
+msgstr "直角"
 
 #: ui/dialogs/settings-dialog.slint:1666
-#, fuzzy
-#| msgctxt "text size"
-#| msgid "Small"
 msgid "Small"
 msgstr "小"
 
