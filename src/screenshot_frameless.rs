@@ -54,20 +54,21 @@ fn frameless_screenshots() {
             TabRow {
                 id: 1,
                 workspace: "mail".into(),
-                title: "".into(),
                 active: true,
+                ..Default::default()
             },
             TabRow {
                 id: 2,
                 workspace: "mail".into(),
                 title: subject(1),
                 active: false,
+                ..Default::default()
             },
             TabRow {
                 id: 3,
                 workspace: "calendar".into(),
-                title: "".into(),
                 active: false,
+                ..Default::default()
             },
         ])));
 
@@ -134,7 +135,7 @@ fn frameless_screenshots() {
     linux("adwaita", &[], &gtk_default);
     draw("linux-compact-light", 900, 760);
 
-    app.set_settings_open(true);
+    app.invoke_open_settings();
     for (mode, suffix) in themes {
         app.set_theme_mode(mode.into());
         app.set_settings_tab("General".into());

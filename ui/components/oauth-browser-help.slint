@@ -1,7 +1,7 @@
 import { VerticalBox, HorizontalBox } from "std-widgets.slint";
 import { Button } from "button.slint";
 import { LineEdit } from "controls.slint";
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TypeScale } from "../typography.slint";
 
@@ -17,7 +17,7 @@ export component OAuthBrowserHelp inherits VerticalBox {
 
     help-header := Rectangle {
         height: 36px;
-        border-radius: 6px;
+        border-radius: LayoutMetrics.small-radius;
         border-width: header-focus.focus-visible ? 2px : 1px;
         border-color: header-focus.focus-visible ? AppTheme.accent : AppTheme.control-border;
         background: header-hit.pressed ? AppTheme.muted-control-bg
@@ -70,7 +70,7 @@ export component OAuthBrowserHelp inherits VerticalBox {
         padding: 0px;
         spacing: 8px;
         Text {
-            text: root.launch-failed ? @tr("Flectar could not reach the system browser from this app environment. Open the link again or copy it into a browser on this device.") : @tr("Open the sign-in page again or copy its link into a browser on this device.");
+            text: root.launch-failed ? @tr("Flectar Mail could not reach the system browser from this app environment. Open the link again or copy it into a browser on this device.") : @tr("Open the sign-in page again or copy its link into a browser on this device.");
             color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
         }
         HorizontalBox {

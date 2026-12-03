@@ -8,6 +8,7 @@
 //! already has, here or in the server's folder, is skipped, so an upload
 //! that stopped part way can be run again.
 
+use super::state::Recorded;
 use super::write::{Incoming, Item, READ_AHEAD, folder_name, read_folders};
 use super::{MailImportProgress, MailImportReport, MailSource, SourceFolder};
 use crate::db::repo;
@@ -42,7 +43,8 @@ struct Target {
     folder_id: i64,
     path: String,
     jmap_id: Option<String>,
-    gmail_label: Option<String>,
+    /// The Gmail labels that put a message in it; none for Archive.
+    gmail_labels: Option<Vec<String>>,
 }
 
 /// What became of one message.
@@ -54,7 +56,26 @@ enum Outcome {
     Refused(String),
 }
 
-/// The upload's connection to the server, made when first needed.
+/// Connections a run of transfers uploads over, one per account, kept
+/// until the run ends.
+#[derive(Default)]
+pub(crate) struct Uploads {
+    remotes: HashMap<i64, (AccountConfig, Remote)>,
+}
+
+/// What became of a message [`crate::Core::upload_to_folder`] uploaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Uploaded {
+    Copied,
+    /// The account has it already.
+    Present,
+    /// The server refused it, for the reason given.
+    Refused(String),
+}
+
+/// The upload's connection to the server, made when first needed. The
+/// JMAP and Gmail connections are boxed, as they are much larger than an
+/// IMAP one.
 enum Remote {
     Imap {
         session: Option<imap::Session>,
@@ -63,10 +84,13 @@ enum Remote {
         first_uids: HashMap<i64, i64>,
     },
     Jmap {
-        client: Option<jmap::client::ConnectedClient>,
+        client: Option<Box<jmap::client::ConnectedClient>>,
     },
     Gmail {
-        uploader: sync::gmail::Uploader,
+        uploader: Box<sync::gmail::Uploader>,
+        /// Insert the mail as it is, as IMAP APPEND does, rather than
+        /// import it like mail that arrives.
+        insert: bool,
     },
 }
 
@@ -93,7 +117,8 @@ impl crate::Core {
             },
             MailProtocol::Jmap => Remote::Jmap { client: None },
             MailProtocol::Gmail => Remote::Gmail {
-                uploader: sync::gmail::Uploader::new(self.sync_ctx(), config.clone())?,
+                uploader: Box::new(sync::gmail::Uploader::new(self.sync_ctx(), config.clone())?),
+                insert: false,
             },
             MailProtocol::Pop3 | MailProtocol::Local => {
                 return Err(CoreError::Other(
@@ -107,18 +132,26 @@ impl crate::Core {
             // Folders are made over connections of their own, so this one
             // ends first: some servers allow few at a time.
             Remote::Imap { .. } => {
-                let mut session = sync::engine::connect(&self.sync_ctx(), &config).await?;
-                let listed =
-                    sync::engine::discover_folders(&self.sync_ctx(), &config, &mut session).await;
-                imap::logout(session).await;
-                listed?;
+                crate::net::timeouts::scope(config.settings.connection.server_timeout(), async {
+                    let mut session = sync::engine::connect(&self.sync_ctx(), &config).await?;
+                    let listed = sync::engine::discover_folders(
+                        &self.sync_ctx(),
+                        &config,
+                        &mut session,
+                        config.settings.subscribed_folders_only,
+                    )
+                    .await;
+                    imap::logout(session).await;
+                    listed
+                })
+                .await?;
             }
             Remote::Jmap { client } => {
                 let client = self.jmap_client(&config, client).await?;
                 jmap::sync::persist_session(&self.sync_ctx(), account_id, client).await?;
                 jmap::sync::sync_mailboxes(&self.sync_ctx(), account_id, client).await?;
             }
-            Remote::Gmail { uploader } => uploader.refresh_labels().await?,
+            Remote::Gmail { uploader, .. } => uploader.refresh_labels().await?,
         }
         let targets = self
             .upload_targets(account_id, &source.folders, &chosen, &parent_folder)
@@ -214,6 +247,108 @@ impl crate::Core {
         Ok(report)
     }
 
+    /// Uploads one message to a folder of an IMAP, JMAP or Gmail account,
+    /// with its date and its read and starred states, unless the account
+    /// has it already. Gmail gets it inserted as it is, as IMAP APPEND
+    /// keeps it, not delivered like arriving mail.
+    pub(crate) async fn upload_to_folder(
+        &self,
+        uploads: &mut Uploads,
+        folder_id: i64,
+        raw: Vec<u8>,
+        seen: bool,
+        flagged: bool,
+        date_ms: Option<i64>,
+    ) -> Result<Uploaded> {
+        let (folder, gmail_label, protocol) = self
+            .db
+            .read(move |conn| {
+                let folder = repo::folders::get(conn, folder_id)?
+                    .ok_or_else(|| CoreError::NotFound(format!("folder {folder_id}")))?;
+                let label =
+                    repo::gmail::provider_label_for_folder(conn, folder.account_id, folder_id)?;
+                let protocol = repo::accounts::protocol(conn, folder.account_id)?
+                    .ok_or_else(|| CoreError::NotFound(format!("account {}", folder.account_id)))?;
+                Ok((folder, label, protocol))
+            })
+            .await?;
+        let (config, remote) = match uploads.remotes.entry(folder.account_id) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let config = self.folder_account_config(folder.account_id).await?;
+                let remote = match protocol {
+                    MailProtocol::Imap => Remote::Imap {
+                        session: None,
+                        selected: None,
+                        first_uids: HashMap::new(),
+                    },
+                    MailProtocol::Jmap => Remote::Jmap { client: None },
+                    MailProtocol::Gmail => Remote::Gmail {
+                        uploader: Box::new(sync::gmail::Uploader::new(
+                            self.sync_ctx(),
+                            config.clone(),
+                        )?),
+                        insert: true,
+                    },
+                    MailProtocol::Pop3 | MailProtocol::Local => {
+                        return Err(CoreError::Other(
+                            "mail kept on this device is not uploaded".into(),
+                        ));
+                    }
+                };
+                entry.insert((config, remote))
+            }
+        };
+        // Gmail files mail by label, and archived mail has none.
+        let gmail_labels = match folder.role.as_deref() {
+            Some(roles::INBOX) => Some(vec!["INBOX".to_owned()]),
+            Some(roles::SPAM) => Some(vec!["SPAM".to_owned()]),
+            Some(roles::TRASH) => Some(vec!["TRASH".to_owned()]),
+            Some(roles::ARCHIVE | roles::ALL) => Some(Vec::new()),
+            _ => gmail_label.map(|label| vec![label]),
+        };
+        let target = Target {
+            folder_id,
+            path: folder.path,
+            jmap_id: folder.jmap_id,
+            gmail_labels,
+        };
+        let message = Incoming {
+            folder: 0,
+            parsed: sync::ingest::parse_or_text(&raw),
+            raw,
+            stored_at: date_ms,
+            recorded: Recorded {
+                read: Some(seen),
+                starred: flagged,
+                deleted: false,
+            },
+            read: 0,
+        };
+        Ok(
+            match self
+                .upload_message(config, remote, &message, &target)
+                .await?
+            {
+                Outcome::Uploaded => Uploaded::Copied,
+                Outcome::Present => Uploaded::Present,
+                Outcome::Refused(reason) => Uploaded::Refused(reason),
+            },
+        )
+    }
+
+    /// Ends a run of uploads: closes their connections, and has each
+    /// account sync what it got.
+    pub(crate) async fn finish_uploads(&self, uploads: Uploads) -> Result<()> {
+        let mut failure = None;
+        for (account_id, (_, mut remote)) in uploads.remotes {
+            if let Err(error) = self.finish_upload(account_id, &mut remote).await {
+                failure.get_or_insert(error);
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
     /// The folders the chosen source folders go into, created where they
     /// don't exist yet: a folder named `parent` at the top of the account,
     /// or in its Inbox where the top is closed, with the source's folders
@@ -284,7 +419,7 @@ impl crate::Core {
                     folder_id: folder.id,
                     path: folder.path,
                     jmap_id: folder.jmap_id,
-                    gmail_label,
+                    gmail_labels: gmail_label.map(|label| vec![label]),
                 },
             );
         }
@@ -368,6 +503,7 @@ impl crate::Core {
                             flagged,
                             internal_date: date_ms
                                 .and_then(chrono::DateTime::from_timestamp_millis),
+                            ..Default::default()
                         },
                     )
                     .await
@@ -385,9 +521,10 @@ impl crate::Core {
                     )
                     .await
                 }
-                Remote::Gmail { uploader } => {
+                Remote::Gmail { uploader, insert } => {
                     gmail_upload(
                         uploader,
+                        *insert,
                         message,
                         target,
                         message_id.as_deref(),
@@ -399,6 +536,15 @@ impl crate::Core {
             };
             match result {
                 Err(error) if attempt < RETRIES && retryable(&error) => {
+                    // A server that named a wait gets it, and one that asks
+                    // for more than a minute ends the tries.
+                    let named = match &error {
+                        CoreError::RateLimited { retry_after, .. } => *retry_after,
+                        _ => None,
+                    };
+                    if named.is_some_and(|wait| wait > Duration::from_secs(60)) {
+                        return Err(error);
+                    }
                     attempt += 1;
                     tracing::warn!(account_id = config.id, %error, attempt, "uploading a message failed; retrying");
                     match remote {
@@ -411,7 +557,11 @@ impl crate::Core {
                         Remote::Jmap { client } => *client = None,
                         Remote::Gmail { .. } => {}
                     }
-                    tokio::time::sleep(Duration::from_secs(2u64.pow(attempt).min(60))).await;
+                    tokio::time::sleep(
+                        Duration::from_secs(2u64.pow(attempt).min(60))
+                            .max(named.unwrap_or_default()),
+                    )
+                    .await;
                 }
                 result => return result,
             }
@@ -420,6 +570,28 @@ impl crate::Core {
 
     #[allow(clippy::too_many_arguments)]
     async fn imap_upload(
+        &self,
+        config: &AccountConfig,
+        session: &mut Option<imap::Session>,
+        selected: &mut Option<i64>,
+        first_uids: &mut HashMap<i64, i64>,
+        message: &Incoming,
+        target: &Target,
+        message_id: Option<&str>,
+        options: imap::AppendOptions,
+    ) -> Result<Outcome> {
+        // As long as the account's server timeout says (#252).
+        crate::net::timeouts::scope(
+            config.settings.connection.server_timeout(),
+            self.imap_upload_steps(
+                config, session, selected, first_uids, message, target, message_id, options,
+            ),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn imap_upload_steps(
         &self,
         config: &AccountConfig,
         session: &mut Option<imap::Session>,
@@ -459,6 +631,7 @@ impl crate::Core {
         }
         match imap::append_message(session, &target.path, &message.raw, options).await {
             Ok(_) => Ok(Outcome::Uploaded),
+            Err(CoreError::ImapRefused(reason)) => Ok(Outcome::Refused(reason)),
             Err(CoreError::Imap(reason)) if !queue::is_connection_failure(&reason) => {
                 Ok(Outcome::Refused(reason))
             }
@@ -470,7 +643,7 @@ impl crate::Core {
     async fn jmap_upload(
         &self,
         config: &AccountConfig,
-        client: &mut Option<jmap::client::ConnectedClient>,
+        client: &mut Option<Box<jmap::client::ConnectedClient>>,
         message: &Incoming,
         target: &Target,
         message_id: Option<&str>,
@@ -582,7 +755,7 @@ impl crate::Core {
     async fn jmap_client<'a>(
         &self,
         config: &AccountConfig,
-        client: &'a mut Option<jmap::client::ConnectedClient>,
+        client: &'a mut Option<Box<jmap::client::ConnectedClient>>,
     ) -> Result<&'a mut jmap::client::ConnectedClient> {
         if client.is_none() {
             let secret = crate::accounts::credentials::load_async(
@@ -591,10 +764,10 @@ impl crate::Core {
                 crate::accounts::credentials::Slot::Password,
             )
             .await?;
-            *client = Some(jmap::client::connect(config, &secret).await?);
+            *client = Some(Box::new(jmap::client::connect(config, &secret).await?));
         }
         client
-            .as_mut()
+            .as_deref_mut()
             .ok_or_else(|| CoreError::Jmap("no JMAP session".into()))
     }
 
@@ -637,29 +810,35 @@ impl crate::Core {
 
 async fn gmail_upload(
     uploader: &sync::gmail::Uploader,
+    insert: bool,
     message: &Incoming,
     target: &Target,
     message_id: Option<&str>,
     seen: bool,
     flagged: bool,
 ) -> Result<Outcome> {
-    let label = target
-        .gmail_label
-        .as_deref()
+    let labels = target
+        .gmail_labels
+        .as_ref()
         .ok_or_else(|| CoreError::Other(format!("folder {} has no Gmail label", target.path)))?;
     if let Some(message_id) = message_id
         && uploader.has_message(message_id).await?
     {
         return Ok(Outcome::Present);
     }
-    let mut labels = vec![label];
+    let mut labels = labels.iter().map(String::as_str).collect::<Vec<_>>();
     if !seen {
         labels.push("UNREAD");
     }
     if flagged {
         labels.push("STARRED");
     }
-    match uploader.import(&message.raw, &labels).await {
+    let uploaded = if insert {
+        uploader.insert(&message.raw, &labels).await
+    } else {
+        uploader.import(&message.raw, &labels).await
+    };
+    match uploaded {
         Ok(()) => Ok(Outcome::Uploaded),
         Err(CoreError::Other(reason)) => Ok(Outcome::Refused(reason)),
         Err(error) => Err(error),
@@ -670,7 +849,7 @@ async fn gmail_upload(
 /// asked to slow down.
 fn retryable(error: &CoreError) -> bool {
     match error {
-        CoreError::Network(_) | CoreError::Offline => true,
+        CoreError::Network(_) | CoreError::Offline | CoreError::RateLimited { .. } => true,
         CoreError::Imap(reason) | CoreError::Jmap(reason) => queue::is_connection_failure(reason),
         _ => false,
     }

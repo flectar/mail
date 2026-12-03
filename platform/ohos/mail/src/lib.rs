@@ -23,7 +23,10 @@ use flectar_mail::flectar_mail_core::error::{CoreError, Result as CoreResult};
 use slint_ohos_backend::ffi::{self, napi_env, napi_value};
 
 mod bridge;
+mod device;
 mod documents;
+mod metered;
+mod proxy;
 
 /// NAPI module name; must match the XComponent `libraryname` in the ArkTS page
 /// (the loader resolves it to `libflectar_mail_ohos.so`).
@@ -160,8 +163,9 @@ unsafe extern "C" fn module_init(env: napi_env, exports: napi_value) -> napi_val
 
 /// Expose the bridge entry points on the module object. The ArkTS page calls
 /// `setBridge({ ... })` from the XComponent `onLoad` callback with the closures
-/// native code needs, and `submitBridgeResult(...)` when a callback-based flow
-/// (the file picker) finishes.
+/// native code needs, `pickerClosed(...)` once a picker window closes, and
+/// `submitBridgeResult(...)` when a callback-based flow (the file picker)
+/// finishes.
 ///
 /// SAFETY: `env` and `exports` must be the live NAPI module-init arguments.
 unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
@@ -175,6 +179,10 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
             (
                 &b"submitBridgeResult\0"[..],
                 bridge::submit_bridge_result as ffi::napi_callback,
+            ),
+            (
+                &b"pickerClosed\0"[..],
+                bridge::picker_closed as ffi::napi_callback,
             ),
             (
                 &b"imeCommit\0"[..],
@@ -197,8 +205,20 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
                 bridge::suspend_preview as ffi::napi_callback,
             ),
             (
+                &b"memoryLevel\0"[..],
+                bridge::memory_level as ffi::napi_callback,
+            ),
+            (
+                &b"reduceMotion\0"[..],
+                bridge::reduce_motion as ffi::napi_callback,
+            ),
+            (
                 &b"setClipboardText\0"[..],
                 bridge::set_clipboard_text as ffi::napi_callback,
+            ),
+            (
+                &b"setNotificationAvailability\0"[..],
+                bridge::set_notification_availability as ffi::napi_callback,
             ),
         ] {
             let mut function: napi_value = core::ptr::null_mut();
@@ -253,6 +273,25 @@ fn configure_native_libraries() -> std::result::Result<(), String> {
     flectar_mail::platform::configure_pdfium(directory.to_path_buf())
 }
 
+/// Scans with Scan Kit's scanner through the page (`bridge::scan_qr`), which
+/// needs no camera permission.
+struct PageQrScanner;
+
+impl flectar_mail::QrScannerHost for PageQrScanner {
+    fn available(&self) -> bool {
+        device::scans_qr()
+    }
+
+    /// Scan Kit's scanner has words of its own.
+    fn scan(&self, _texts: flectar_mail::ScanTexts) -> flectar_mail::ScanFuture {
+        Box::pin(async {
+            bridge::scan_qr()
+                .await
+                .map_err(flectar_mail::ScanError::Unavailable)
+        })
+    }
+}
+
 /// Runs on the Slint thread spawned by the backend.
 fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Application stderr is not reliably visible on device; route panics to
@@ -304,9 +343,69 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     let mut platform =
         flectar_mail::PlatformContext::app_private(internal, cache, documents, credentials, oauth);
     platform.external_urls = flectar_mail::ExternalUrlOpener::new(bridge::open_url);
+    platform.notifications = Some(Arc::new(PageNotifications));
+    platform.qr_scanner = Some(Arc::new(PageQrScanner));
+    platform.privacy_consent = flectar_mail::PrivacyConsent::new(bridge::withdraw_privacy_consent);
+    let app_language = flectar_mail::AppLanguage::new(|mode, selected| {
+        let _ = bridge::set_app_language(mode, selected);
+    });
+    bridge::install_app_language(app_language.clone());
+    platform.app_language = app_language;
+    // Flectar Mail Sync lists this device by its market name.
+    if let Some(name) = device::name() {
+        flectar_mail::platform::configure_device_name(&name);
+    }
+    // Mail content and the composer fall back to the same system faces as the
+    // Slint UI the backend set up.
+    flectar_mail::platform::configure_email_fonts(flectar_mail::platform::EmailFonts {
+        dir: std::path::Path::new(slint_ohos_backend::fonts::SYSTEM_FONT_DIR),
+        han_families: &slint_ohos_backend::fonts::HAN_FAMILIES,
+        fallback_scripts: &slint_ohos_backend::fonts::FALLBACK_SCRIPTS,
+    });
+    // Read the system HTTP proxy before the first connection; the shared
+    // network layer applies it to HTTP(S) traffic.
+    proxy::install();
+    // Whether the network is metered, for Pause downloads in Settings.
+    metered::install();
     slint_ohos_backend::ohos_info!("mail: entering flectar_mail::run");
     flectar_mail::run(platform).map_err(|err| err.to_string())?;
     Ok(())
+}
+
+/// New-mail notifications through the page's NotificationKit hook. HarmonyOS
+/// grants apps notifications without asking; the page doesn't take them back
+/// yet.
+struct PageNotifications;
+
+impl flectar_mail::NotificationHost for PageNotifications {
+    fn show(
+        &self,
+        alerts: Vec<flectar_mail::Alert>,
+    ) -> flectar_mail::HostFuture<Vec<Result<(), flectar_mail::Failure>>> {
+        let shown = alerts
+            .iter()
+            .map(|alert| bridge::notify(alert).map_err(flectar_mail::Failure::Retry))
+            .collect();
+        Box::pin(std::future::ready(shown))
+    }
+
+    fn withdraw(&self, _ids: Vec<flectar_mail::AlertId>) -> flectar_mail::HostFuture<()> {
+        Box::pin(std::future::ready(()))
+    }
+
+    fn availability(&self) -> flectar_mail::HostFuture<flectar_mail::Availability> {
+        let availability = match bridge::notification_availability() {
+            1 => flectar_mail::Availability::Allowed,
+            2 => flectar_mail::Availability::Denied,
+            _ => flectar_mail::Availability::NotAsked,
+        };
+        Box::pin(std::future::ready(availability))
+    }
+
+    fn request_permission(&self) -> flectar_mail::HostFuture<flectar_mail::Availability> {
+        let _ = bridge::request_notification_permission();
+        self.availability()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -415,7 +514,7 @@ impl CredentialStore for OhosFileCredentialStore {
 /// (see `slint_ohos_backend::asset`). No per-app permission is required.
 struct OhosAssetCredentialStore;
 
-const ALL_SLOTS: [Slot; 9] = [
+const ALL_SLOTS: [Slot; 12] = [
     Slot::Password,
     Slot::RefreshToken,
     Slot::AccessToken,
@@ -425,6 +524,9 @@ const ALL_SLOTS: [Slot; 9] = [
     Slot::AiApiKey,
     Slot::AccountCaldavPassword,
     Slot::CarddavPassword,
+    Slot::DeviceSync,
+    Slot::SyncTrial,
+    Slot::ProxyPassword,
 ];
 
 impl OhosAssetCredentialStore {

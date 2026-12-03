@@ -5,6 +5,10 @@ use crate::models::Provider;
 /// the default GOOGLE scopes: mail-only accounts should not be asked for it.
 pub const GOOGLE_CALENDAR_SCOPE: &str = "https://www.googleapis.com/auth/calendar";
 
+/// Incremental-consent scope for Google Contacts (CardDAV access), asked for
+/// only when the account connects its contacts, as the calendar's is.
+pub const GOOGLE_CONTACTS_SCOPE: &str = "https://www.googleapis.com/auth/carddav";
+
 /// Incremental-consent scope (Microsoft Graph) for creating Teams meetings.
 /// Kept out of the default MICROSOFT scopes: those all target
 /// `outlook.office.com`, and Microsoft issues a single-resource access token,
@@ -17,6 +21,28 @@ pub const MS_ONLINE_MEETINGS_SCOPE: &str = "https://graph.microsoft.com/OnlineMe
 /// user's Outlook / Microsoft 365 calendar, so events created in the app show
 /// up in Outlook and Teams. Same single-resource caveat as the meetings scope.
 pub const MS_CALENDARS_SCOPE: &str = "https://graph.microsoft.com/Calendars.ReadWrite";
+/// Reading and changing a Microsoft mailbox's settings, such as its automatic
+/// replies (#239). It needs no admin consent and works for personal accounts.
+pub const MS_MAILBOX_SETTINGS_SCOPE: &str = "https://graph.microsoft.com/MailboxSettings.ReadWrite";
+/// Reading a Microsoft mailbox's folders, but not its mail, so that inbox
+/// rules can file mail into them (#238). It needs no admin consent and works
+/// for personal accounts.
+pub const MS_MAIL_READ_BASIC_SCOPE: &str = "https://graph.microsoft.com/Mail.ReadBasic";
+/// What putting rules in a Microsoft mailbox needs: its inbox rules live in
+/// its settings, and the folders they file mail into are looked up by name.
+pub const MS_RULES_SCOPES: [&str; 2] = [MS_MAILBOX_SETTINGS_SCOPE, MS_MAIL_READ_BASIC_SCOPE];
+
+/// Incremental-consent scope for Google Drive, to send large files by link. It reaches only
+/// files the app made, and Google counts it as non-sensitive.
+pub const GOOGLE_DRIVE_FILE_SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
+/// Changing Gmail settings such as the vacation responder, for automatic
+/// replies (#239), and its filters, for rules (#238). Reading them needs only
+/// the mail scope.
+pub const GMAIL_SETTINGS_SCOPE: &str = "https://www.googleapis.com/auth/gmail.settings.basic";
+
+/// Incremental-consent scope (Microsoft Graph) for OneDrive, to send large files by link.
+/// Same single-resource caveat as the meetings scope.
+pub const MS_FILES_SCOPE: &str = "https://graph.microsoft.com/Files.ReadWrite";
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
 
@@ -154,10 +180,11 @@ pub fn set_configured(provider: Provider, client_id: &str, client_secret: &str) 
 }
 
 fn bundled_credentials(provider: Provider) -> Option<(String, Option<String>)> {
+    // build.rs fills these from the mobile platform's own registrations.
     #[cfg(mobile)]
     let (client_id, client_secret) = match provider {
-        Provider::Gmail => (option_env!("FLECTAR_GOOGLE_ANDROID_CLIENT_ID"), None),
-        Provider::Microsoft => (option_env!("FLECTAR_MICROSOFT_ANDROID_CLIENT_ID"), None),
+        Provider::Gmail => (option_env!("FLECTAR_MOBILE_GOOGLE_CLIENT_ID"), None),
+        Provider::Microsoft => (option_env!("FLECTAR_MOBILE_MICROSOFT_CLIENT_ID"), None),
         Provider::Generic => return None,
     };
     #[cfg(desktop)]
@@ -172,6 +199,27 @@ fn bundled_credentials(provider: Provider) -> Option<(String, Option<String>)> {
     // Invalid build-time defaults must not enable the sign-in buttons. Runtime
     // or user configuration may still provide a real registration.
     checked_credentials(provider, client_id?, client_secret).ok()
+}
+
+/// The custom-scheme redirect of a Google iOS OAuth client: its client ID
+/// reversed into a URL scheme, as Google's own iOS libraries use.
+pub fn google_reversed_client_id_redirect(client_id: &str) -> Result<String> {
+    client_id
+        .trim()
+        .strip_suffix(".apps.googleusercontent.com")
+        .filter(|id| {
+            !id.is_empty()
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+        .map(|id| format!("com.googleusercontent.apps.{id}:/oauth2redirect"))
+        .ok_or_else(|| {
+            CoreError::Auth(
+                "Google sign-in here needs an iOS OAuth client ID ending in .apps.googleusercontent.com"
+                    .into(),
+            )
+        })
 }
 
 pub fn has_bundled_credentials(provider: Provider) -> bool {
@@ -215,7 +263,7 @@ pub fn resolve_credentials(provider: Provider) -> Result<(String, Option<String>
         return checked_credentials(provider, &id, secret.as_deref());
     }
     Err(CoreError::Auth(format!(
-        "no OAuth app configured for {}: use custom OAuth credentials in Settings → General, or build with {}",
+        "no app keys for {} on this device: add them under OAuth app credentials in Settings → Accounts, or build with {}",
         provider.as_str(),
         bundled_client_id_env(provider)
     )))
@@ -224,8 +272,8 @@ pub fn resolve_credentials(provider: Provider) -> Result<(String, Option<String>
 fn bundled_client_id_env(provider: Provider) -> &'static str {
     #[cfg(mobile)]
     return match provider {
-        Provider::Gmail => "FLECTAR_GOOGLE_ANDROID_CLIENT_ID",
-        Provider::Microsoft => "FLECTAR_MICROSOFT_ANDROID_CLIENT_ID",
+        Provider::Gmail => env!("FLECTAR_MOBILE_GOOGLE_CLIENT_ID_SOURCE"),
+        Provider::Microsoft => env!("FLECTAR_MOBILE_MICROSOFT_CLIENT_ID_SOURCE"),
         Provider::Generic => "",
     };
     #[cfg(desktop)]
@@ -270,6 +318,25 @@ mod tests {
             assert!(secret.is_none());
         }
         assert!(validate_custom_client_id(Provider::Microsoft, "  ").is_ok());
+    }
+
+    #[test]
+    fn google_ios_clients_redirect_to_their_reversed_client_id() {
+        assert_eq!(
+            google_reversed_client_id_redirect(" 1234-abc9.apps.googleusercontent.com ").unwrap(),
+            "com.googleusercontent.apps.1234-abc9:/oauth2redirect"
+        );
+        // Anything else would not form a valid URL scheme.
+        for id in [
+            "",
+            ".apps.googleusercontent.com",
+            "1234-abc9",
+            "1234 abc.apps.googleusercontent.com",
+            "1234/abc.apps.googleusercontent.com",
+            "1234_abc.apps.googleusercontent.com",
+        ] {
+            assert!(google_reversed_client_id_redirect(id).is_err(), "{id:?}");
+        }
     }
 
     #[test]

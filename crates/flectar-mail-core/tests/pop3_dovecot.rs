@@ -61,10 +61,13 @@ async fn seed(subjects: &[&str]) {
 
 fn server(port: u16, security: ConnectionSecurity) -> pop3::Server<'static> {
     pop3::Server {
+        owner: flectar_mail_core::net::proxy::Owner::App,
         host: "127.0.0.1",
         port,
         security,
         trusted_certificate_pem: "",
+        login: flectar_mail_core::models::LoginMethod::Automatic,
+        timeout: flectar_mail_core::net::timeouts::STANDARD,
     }
 }
 
@@ -166,6 +169,7 @@ async fn account_against_dovecot() {
             incoming_port: 10995,
             smtp_host: "127.0.0.1".into(),
             smtp_port: 10587,
+            smtp_password: None,
             connection: MailConnectionSettings::new(
                 ConnectionSecurity::Tls,
                 ConnectionSecurity::Starttls,

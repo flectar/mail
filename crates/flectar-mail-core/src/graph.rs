@@ -8,6 +8,7 @@
 
 use crate::error::{CoreError, Result};
 use crate::http_body;
+use crate::net::proxy::{Owner, SharedClient};
 
 pub const GRAPH_BASE: &str = "https://graph.microsoft.com/v1.0";
 const MAX_GRAPH_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -15,19 +16,16 @@ const MAX_GRAPH_PAGINATION_URL_BYTES: usize = 16 * 1024;
 const MAX_GRAPH_CALENDAR_PAGES: usize = 100;
 const MAX_GRAPH_CALENDARS: usize = 10_000;
 
-fn graph_http_client() -> Result<&'static reqwest::Client> {
-    static HTTP: once_cell::sync::Lazy<std::result::Result<reqwest::Client, String>> =
-        once_cell::sync::Lazy::new(|| {
-            reqwest::Client::builder()
-                .user_agent("flectar-mail-graph/0.1")
-                .connect_timeout(std::time::Duration::from_secs(10))
-                .timeout(std::time::Duration::from_secs(30))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .map_err(|error| format!("graph HTTP client: {error}"))
-        });
-    HTTP.as_ref()
-        .map_err(|message| CoreError::Network(message.clone()))
+fn graph_http_client(owner: Owner) -> Result<reqwest::Client> {
+    static HTTP: SharedClient = SharedClient::new(|builder| {
+        builder
+            .user_agent("flectar-mail-graph/0.1")
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+    });
+    HTTP.get(owner)
+        .map_err(|error| CoreError::Network(format!("graph HTTP client: {error}")))
 }
 
 /// A created Teams online meeting (only the fields we surface today).
@@ -57,6 +55,7 @@ pub struct GraphEvent<'a> {
 /// `401`/`403` map to `NeedsReauth` so callers can trigger consent. Returns
 /// the HTTP status and raw body so callers can react to e.g. `410 Gone`.
 async fn request_raw(
+    owner: Owner,
     method: reqwest::Method,
     access_token: &str,
     path_or_url: &str,
@@ -65,7 +64,7 @@ async fn request_raw(
     let url = validated_graph_url(path_or_url)?;
     // reqwest is built without the `json` feature here, so set the body/headers
     // by hand rather than `.json()`.
-    let mut req = graph_http_client()?
+    let mut req = graph_http_client(owner)?
         .request(method, url)
         .bearer_auth(access_token);
     if let Some(body) = body {
@@ -82,24 +81,49 @@ async fn request_raw(
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
         return Err(CoreError::NeedsReauth);
     }
+    let named_wait = crate::net::retry_after::of(resp.headers());
     let text = http_body::text(
         resp,
         MAX_GRAPH_RESPONSE_BODY_BYTES,
         "Microsoft Graph response",
     )
     .await?;
+    if let Some(limit) = throttled(status.as_u16(), named_wait, &text) {
+        return Err(limit);
+    }
     Ok((status.as_u16(), text))
+}
+
+/// Microsoft Graph throttles with 429, and sometimes 503 or 509, naming the
+/// wait in Retry-After. A 503 without a wait is any other server error.
+fn throttled(
+    status: u16,
+    retry_after: Option<std::time::Duration>,
+    body: &str,
+) -> Option<CoreError> {
+    let kind = match (status, retry_after) {
+        (429 | 509, _) => crate::error::LimitKind::Requests,
+        (503, Some(_)) => crate::error::LimitKind::Busy,
+        _ => return None,
+    };
+    Some(CoreError::RateLimited {
+        service: "Microsoft 365".into(),
+        kind,
+        retry_after,
+        detail: format!("HTTP {status}: {}", response_excerpt(body)),
+    })
 }
 
 /// Like `request_raw`, but any non-2xx is an error and the body is parsed.
 async fn request_json(
+    owner: Owner,
     method: reqwest::Method,
     access_token: &str,
     path_or_url: &str,
     body: Option<&serde_json::Value>,
 ) -> Result<serde_json::Value> {
     let m = method.clone();
-    let (status, text) = request_raw(method, access_token, path_or_url, body).await?;
+    let (status, text) = request_raw(owner, method, access_token, path_or_url, body).await?;
     if !(200..300).contains(&status) {
         return Err(CoreError::Network(format!(
             "graph {m} request failed ({status}): {}",
@@ -158,11 +182,12 @@ fn response_excerpt(body: &str) -> String {
 }
 
 async fn post(
+    owner: Owner,
     access_token: &str,
     path: &str,
     body: &serde_json::Value,
 ) -> Result<serde_json::Value> {
-    request_json(reqwest::Method::POST, access_token, path, Some(body)).await
+    request_json(owner, reqwest::Method::POST, access_token, path, Some(body)).await
 }
 
 /// Create an ad-hoc Teams meeting via `POST /me/onlineMeetings`.
@@ -171,6 +196,7 @@ async fn post(
 /// is advisory for an online meeting (the join URL stays valid regardless), but
 /// a sensible start/end keeps it tidy in the organizer's Teams calendar.
 pub async fn create_online_meeting(
+    owner: Owner,
     access_token: &str,
     subject: &str,
     start_ms: i64,
@@ -181,7 +207,7 @@ pub async fn create_online_meeting(
         "startDateTime": rfc3339(start_ms)?,
         "endDateTime": rfc3339(end_ms)?,
     });
-    let parsed = post(access_token, "/me/onlineMeetings", &payload).await?;
+    let parsed = post(owner, access_token, "/me/onlineMeetings", &payload).await?;
     // v1.0 returns `joinWebUrl`; older payloads used `joinUrl`. Accept either.
     let join_url = parsed
         .get("joinWebUrl")
@@ -226,6 +252,7 @@ fn event_payload(ev: &GraphEvent<'_>) -> Result<serde_json::Value> {
 /// Outlook/Teams render them in the viewer's own timezone. Returns the Graph
 /// event id so sync can track the resource.
 pub async fn create_calendar_event(
+    owner: Owner,
     access_token: &str,
     calendar_id: Option<&str>,
     ev: &GraphEvent<'_>,
@@ -234,7 +261,7 @@ pub async fn create_calendar_event(
         Some(id) => graph_resource_url(&["me", "calendars", id, "events"])?.to_string(),
         None => "/me/events".to_string(),
     };
-    let created = post(access_token, &path, &event_payload(ev)?).await?;
+    let created = post(owner, access_token, &path, &event_payload(ev)?).await?;
     Ok(created
         .get("id")
         .and_then(|v| v.as_str())
@@ -244,12 +271,14 @@ pub async fn create_calendar_event(
 
 /// Update an existing event via `PATCH /me/events/{id}`.
 pub async fn update_calendar_event(
+    owner: Owner,
     access_token: &str,
     event_id: &str,
     ev: &GraphEvent<'_>,
 ) -> Result<()> {
     let url = graph_resource_url(&["me", "events", event_id])?;
     request_json(
+        owner,
         reqwest::Method::PATCH,
         access_token,
         url.as_str(),
@@ -261,10 +290,16 @@ pub async fn update_calendar_event(
 
 /// Delete an event via `DELETE /me/events/{id}`. A 404 counts as success
 /// (already gone remotely).
-pub async fn delete_calendar_event(access_token: &str, event_id: &str) -> Result<()> {
+pub async fn delete_calendar_event(owner: Owner, access_token: &str, event_id: &str) -> Result<()> {
     let url = graph_resource_url(&["me", "events", event_id])?;
-    let (status, text) =
-        request_raw(reqwest::Method::DELETE, access_token, url.as_str(), None).await?;
+    let (status, text) = request_raw(
+        owner,
+        reqwest::Method::DELETE,
+        access_token,
+        url.as_str(),
+        None,
+    )
+    .await?;
     if (200..300).contains(&status) || status == 404 {
         Ok(())
     } else {
@@ -273,6 +308,125 @@ pub async fn delete_calendar_event(access_token: &str, event_id: &str) -> Result
             response_excerpt(&text)
         )))
     }
+}
+
+/// The Graph action that answers a meeting with an iCalendar participation
+/// status.
+fn answer_action(partstat: &str) -> Result<&'static str> {
+    match partstat {
+        "ACCEPTED" => Ok("accept"),
+        "TENTATIVE" => Ok("tentativelyAccept"),
+        "DECLINED" => Ok("decline"),
+        other => Err(CoreError::Other(format!("no meeting answer is {other}"))),
+    }
+}
+
+/// The body of an answer: whether Exchange tells the organizer, and the
+/// note that goes with it.
+fn answer_body(comment: Option<&str>, send_response: bool) -> serde_json::Value {
+    let mut body = serde_json::json!({ "sendResponse": send_response });
+    if let Some(comment) = comment.map(str::trim).filter(|comment| !comment.is_empty()) {
+        body["comment"] = comment.into();
+    }
+    body
+}
+
+/// Answer a meeting the user is invited to: `POST /me/events/{id}/accept`,
+/// `tentativelyAccept` or `decline`. With `send_response` Exchange sends the
+/// organizer the answer and its comment.
+pub async fn answer_event(
+    owner: Owner,
+    access_token: &str,
+    event_id: &str,
+    partstat: &str,
+    comment: Option<&str>,
+    send_response: bool,
+) -> Result<()> {
+    let action = answer_action(partstat)?;
+    let url = graph_resource_url(&["me", "events", event_id, action])?;
+    let body = answer_body(comment, send_response);
+    let (status, text) = request_raw(
+        owner,
+        reqwest::Method::POST,
+        access_token,
+        url.as_str(),
+        Some(&body),
+    )
+    .await?;
+    if (200..300).contains(&status) {
+        Ok(())
+    } else {
+        Err(CoreError::Network(format!(
+            "graph {action} failed ({status}): {}",
+            response_excerpt(&text)
+        )))
+    }
+}
+
+/// The id of one occurrence of the meeting series `series_id` in the user's
+/// calendar: the one whose original start is `original`, its RECURRENCE-ID.
+/// Exchange lists occurrences by when they take place, so the range asked
+/// for covers both the original start and `moved_to`, where an occurrence
+/// changed on its own takes place now.
+pub async fn occurrence_id(
+    owner: Owner,
+    access_token: &str,
+    series_id: &str,
+    original: i64,
+    moved_to: i64,
+    all_day: bool,
+) -> Result<Option<String>> {
+    const DAY_MS: i64 = 24 * 60 * 60_000;
+    let mut url = graph_resource_url(&["me", "events", series_id, "instances"])?;
+    url.query_pairs_mut()
+        .append_pair("startDateTime", &utc_time(original.min(moved_to) - DAY_MS))
+        .append_pair("endDateTime", &utc_time(original.max(moved_to) + DAY_MS))
+        .append_pair("$select", "id,originalStart,start")
+        .append_pair("$top", "100");
+    let page = request_json(
+        owner,
+        reqwest::Method::GET,
+        access_token,
+        url.as_str(),
+        None,
+    )
+    .await?;
+    Ok(occurrence_in(&page, original, all_day))
+}
+
+/// A time as Graph takes it in a range: RFC 3339, in UTC.
+fn utc_time(ms: i64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+        .map(|time| time.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_default()
+}
+
+/// The occurrence in a page of `instances` whose original start is
+/// `original`. Exchange gives an all-day occurrence's original start as the
+/// start of its day where the event was made, up to 14 hours from the UTC
+/// day an all-day RECURRENCE-ID names, so the nearest one counts, and on a
+/// tie the one still on that day.
+fn occurrence_in(page: &serde_json::Value, original: i64, all_day: bool) -> Option<String> {
+    let tolerance = if all_day { 14 * 60 * 60_000 } else { 60_000 };
+    let day = utc_time(original).get(..10).map(str::to_owned);
+    page.get("value")?
+        .as_array()?
+        .iter()
+        .filter_map(|event| {
+            let start = event.get("originalStart")?.as_str()?;
+            let start = chrono::DateTime::parse_from_rfc3339(start)
+                .ok()?
+                .timestamp_millis();
+            let distance = (start - original).abs();
+            let on_the_day = event
+                .pointer("/start/dateTime")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|time| Some(time.get(..10).unwrap_or_default()) == day.as_deref());
+            let id = event.get("id")?.as_str()?;
+            (distance < tolerance).then(|| (distance, !on_the_day, id.to_owned()))
+        })
+        .min()
+        .map(|(_, _, id)| id)
 }
 
 /// One calendar from `GET /me/calendars`.
@@ -286,13 +440,13 @@ pub struct GraphCalendar {
 }
 
 /// List the account's calendars.
-pub async fn list_calendars(access_token: &str) -> Result<Vec<GraphCalendar>> {
+pub async fn list_calendars(owner: Owner, access_token: &str) -> Result<Vec<GraphCalendar>> {
     let mut out = Vec::new();
     let mut url =
         "/me/calendars?$select=id,name,hexColor,isDefaultCalendar,canEdit&$top=100".to_string();
     let mut seen_links = std::collections::HashSet::new();
     for _ in 0..MAX_GRAPH_CALENDAR_PAGES {
-        let page = request_json(reqwest::Method::GET, access_token, &url, None).await?;
+        let page = request_json(owner, reqwest::Method::GET, access_token, &url, None).await?;
         for c in page
             .get("value")
             .and_then(|v| v.as_array())
@@ -393,8 +547,8 @@ pub fn delta_url(calendar_id: &str, start_ms: i64, end_ms: i64) -> Result<String
 /// Fetch one delta page (initial URL, nextLink or deltaLink). `Ok(None)`
 /// means the delta token expired (`410 Gone`): the caller restarts from a
 /// fresh `delta_url`.
-pub async fn delta_page(access_token: &str, url: &str) -> Result<Option<DeltaPage>> {
-    let (status, text) = request_raw(reqwest::Method::GET, access_token, url, None).await?;
+pub async fn delta_page(owner: Owner, access_token: &str, url: &str) -> Result<Option<DeltaPage>> {
+    let (status, text) = request_raw(owner, reqwest::Method::GET, access_token, url, None).await?;
     if status == 410 {
         return Ok(None);
     }
@@ -548,6 +702,65 @@ fn graph_datetime(ms: i64, all_day: bool) -> Result<String> {
 mod tests {
     use super::*;
 
+    fn ms(time: &str) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(time)
+            .unwrap()
+            .timestamp_millis()
+    }
+
+    #[test]
+    fn one_occurrence_is_found_by_its_original_start() {
+        let page = serde_json::json!({ "value": [
+            { "id": "occ-1", "originalStart": "2026-11-16T09:00:00Z",
+              "start": { "dateTime": "2026-11-16T10:00:00.0000000", "timeZone": "Romance Standard Time" } },
+            { "id": "occ-2", "originalStart": "2026-11-23T09:00:00Z",
+              "start": { "dateTime": "2026-11-24T10:00:00.0000000", "timeZone": "Romance Standard Time" } }
+        ]});
+        assert_eq!(
+            occurrence_in(&page, ms("2026-11-23T09:00:00Z"), false).as_deref(),
+            Some("occ-2")
+        );
+        assert_eq!(
+            occurrence_in(&page, ms("2026-11-23T09:30:00Z"), false),
+            None
+        );
+        // All day, made twelve hours ahead of UTC: each day starts at noon
+        // UTC the day before, as near the next day's date as its own.
+        let days = serde_json::json!({ "value": [
+            { "id": "day-1", "originalStart": "2026-11-15T12:00:00Z",
+              "start": { "dateTime": "2026-11-16T00:00:00.0000000", "timeZone": "New Zealand Standard Time" } },
+            { "id": "day-2", "originalStart": "2026-11-16T12:00:00Z",
+              "start": { "dateTime": "2026-11-17T00:00:00.0000000", "timeZone": "New Zealand Standard Time" } }
+        ]});
+        assert_eq!(
+            occurrence_in(&days, ms("2026-11-16T00:00:00Z"), true).as_deref(),
+            Some("day-1")
+        );
+        assert_eq!(utc_time(ms("2026-11-23T09:00:00Z")), "2026-11-23T09:00:00Z");
+    }
+
+    #[test]
+    fn a_meeting_is_answered_with_its_own_graph_action() {
+        assert_eq!(answer_action("ACCEPTED").unwrap(), "accept");
+        assert_eq!(answer_action("TENTATIVE").unwrap(), "tentativelyAccept");
+        assert_eq!(answer_action("DECLINED").unwrap(), "decline");
+        assert!(answer_action("NEEDS-ACTION").is_err());
+        assert_eq!(
+            answer_body(Some(" Running late "), true),
+            serde_json::json!({ "sendResponse": true, "comment": "Running late" })
+        );
+        assert_eq!(
+            answer_body(Some("  "), false),
+            serde_json::json!({ "sendResponse": false })
+        );
+        assert_eq!(
+            graph_resource_url(&["me", "events", "AAMk/AD1=", "accept"])
+                .unwrap()
+                .as_str(),
+            "https://graph.microsoft.com/v1.0/me/events/AAMk%2FAD1=/accept"
+        );
+    }
+
     #[test]
     fn parses_delta_event_fields() {
         let v = serde_json::json!({
@@ -606,6 +819,24 @@ mod tests {
         let ev = parse_delta_event(&v).unwrap();
         assert!(ev.removed);
         assert_eq!(ev.id, "gone1");
+    }
+
+    #[test]
+    fn throttling_names_its_wait() {
+        let body = r#"{"error":{"code":"TooManyRequests","message":"Please retry again later."}}"#;
+        match throttled(429, Some(std::time::Duration::from_secs(10)), body) {
+            Some(CoreError::RateLimited {
+                kind: crate::error::LimitKind::Requests,
+                retry_after,
+                ..
+            }) => assert_eq!(retry_after, Some(std::time::Duration::from_secs(10))),
+            other => panic!("{other:?}"),
+        }
+        assert!(throttled(509, None, body).is_some());
+        assert!(throttled(503, Some(std::time::Duration::from_secs(5)), body).is_some());
+        assert!(throttled(503, None, body).is_none());
+        assert!(throttled(500, Some(std::time::Duration::from_secs(5)), body).is_none());
+        assert!(throttled(200, None, "{}").is_none());
     }
 
     #[test]

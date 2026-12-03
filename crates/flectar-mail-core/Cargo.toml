@@ -7,12 +7,6 @@ repository = "https://github.com/flectar/mail"
 homepage = "https://flectar.com"
 publish = false
 
-# Exercise the vendored ZIP compatibility patch with the application's lockfile.
-[[test]]
-name = "embedding_archives"
-path = "../candle-core/tests/serialization_tests.rs"
-required-features = ["local-embeddings"]
-
 [features]
 # Keep the protocol/database core lean by default. Hosts that expose semantic
 # search opt in explicitly; mail-only applications should never compile or
@@ -29,16 +23,16 @@ local-embeddings = [
 [dependencies]
 tokio = { workspace = true, features = ["process"] }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 chrono.workspace = true
 
 # email protocols
-async-imap = { version = "0.11", default-features = false, features = ["runtime-tokio"] }
+async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 jmap-client = { version = "0.4.2", default-features = false, features = ["async", "ring"] }
-lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1", "hostname"] }
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1"] }
 # full_encoding pulls in encoding_rs so non-UTF-8 header/body charsets
 # (GB2312/GBK/Big5, Shift-JIS, EUC-KR, ...) decode correctly instead of
 # turning into U+FFFD replacement chars. Default features are empty in 0.11.
@@ -53,7 +47,7 @@ webpki-roots = "1"
 futures = "0.3"
 
 # storage
-rusqlite = { version = "0.40", features = ["backup", "bundled", "functions"] }
+rusqlite = { version = "0.41", features = ["backup", "bundled", "functions"] }
 
 # Local embeddings use Candle's CPU backend only: no MKL, CUDA, Metal, or
 # Accelerate runtime. Match Candle's tokenizer version so the opt-in feature
@@ -61,22 +55,35 @@ rusqlite = { version = "0.40", features = ["backup", "bundled", "functions"] }
 candle-core = { version = "0.11", optional = true }
 candle-nn = { version = "0.11", optional = true }
 candle-transformers = { version = "0.11", optional = true }
-tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"], optional = true }
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"], optional = true }
 hf-hub = { version = "1", default-features = false, features = ["rustls-tls"], optional = true }
 
 # auth
 base64 = "0.23"
 sha2 = "0.10"
+# Display columns of wide characters, for lines written as format=flowed.
+unicode-width = "0.2"
 url = "2"
 percent-encoding = "2"
 
 # CalDAV (HTTP + multistatus XML); rustls keeps the no-native-TLS property
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "form", "json", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "form", "json", "socks", "stream", "gzip"] }
 quick-xml = { version = "0.42", features = ["encoding"] }
 async-trait = "0.1"
 
+# Flectar Mail Sync (issue #39): end-to-end encrypted sync of the app's setup
+# between the user's devices. See flectar/mail-sync-client.
+flectar-mail-sync-client = { git = "https://github.com/flectar/mail-sync-client", rev = "f09489df8b9c7c870e95a0421ec1818d0ff1eaf6" }
+flectar-mail-sync-crypto = { git = "https://github.com/flectar/mail-sync-client", rev = "f09489df8b9c7c870e95a0421ec1818d0ff1eaf6" }
+# Names this device in the list of synced devices.
+hostname = "0.4"
+
 # misc
-ammonia = "4.1.8"
+ammonia = "4.1.9"
+# The version ammonia parses with, so no second copy is built.
+html5ever = "0.39"
+# Finds the language a message is written in, for translation (#240).
+whatlang = "0.18"
 deunicode = "1"
 rand = "0.9"
 regex = "1"
@@ -86,6 +93,9 @@ tempfile = "3"
 ring = "0.17"
 # Reads settings from Thunderbird profile exports; flate2 is already linked.
 zip = { version = "9.0.4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# The registrable domain of a mail server, for autoconfig's MX step: the
+# Public Suffix List keeps it from looking under a suffix such as co.uk.
+psl = "2"
 
 # Used only by build.rs, which cargo-machete does not scan.
 [package.metadata.cargo-machete]
@@ -98,6 +108,12 @@ cfg_aliases = "0.2"
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+# This is `not(platform_trust)`. The operating system verifies server
+# certificates, as for reqwest. Mozilla's bundled roots are the fallback when a
+# Linux system has no CA bundle.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rustls-platform-verifier = "0.7"
+
 # Cargo cannot evaluate build.rs aliases; this is `rename_noreplace`.
 [target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios"))'.dependencies]
 rustix = { version = "1", features = ["fs"] }
@@ -107,3 +123,22 @@ rustix = { version = "1", features = ["fs"] }
 [target.'cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))'.dependencies]
 dirs = "6"
 keyring = { version = "3", features = ["sync-secret-service", "apple-native", "windows-native"] }
+
+# This is `secret_service`. keyring reaches the Secret Service through this
+# client; the core uses it to create a missing default collection and to explain
+# keyring's errors.
+[target.'cfg(all(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"), not(target_env = "ohos")))'.dependencies]
+dbus-secret-service = "4"
+
+# connect_tcp turns off SYN resends for loopback connections and checks the
+# Windows build first.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_NetworkManagement_Dns", "Win32_Networking_WinSock", "Win32_System_IO", "Win32_System_SystemInformation"] }
+
+# net::dns asks the system resolver through the C library (res_query,
+# android_res_nquery, DNS-SD) and needs poll and dlsym.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(all(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"), not(target_env = "ohos")))'.dev-dependencies]
+dbus = "0.9"

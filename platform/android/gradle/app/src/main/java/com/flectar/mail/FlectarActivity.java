@@ -10,6 +10,8 @@ import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.util.Base64;
 import android.util.Log;
 
@@ -34,34 +36,133 @@ public final class FlectarActivity extends NativeActivity {
     }
 
     private static native void nativeSuspendPdfPreview();
+    private static native void nativeTrimMemory(int level, int sdk);
+    private static native void nativeResumed();
+    private static native void nativePaused();
+    private static native void nativeNotificationOpened(String request);
+    private static native void nativeNotificationPermissionAnswered();
+
+    /**
+     * The app is in front of the user: what came while it wasn't running is
+     * no news for a check in the background, and with an account set up it is
+     * the moment to ask for permission to notify.
+     */
+    @Override
+    protected void onResume() {
+        super.onResume();
+        nativeResumed();
+    }
+
+    /** Mail on screen no longer counts as seen once the app leaves the front. */
+    @Override
+    protected void onPause() {
+        nativePaused();
+        super.onPause();
+    }
+
+    /** A tap on a new-mail notification, which opens what it is about. */
+    private static void openNotification(Intent intent) {
+        String request = Notifications.request(intent);
+        if (request != null) {
+            nativeNotificationOpened(request);
+        }
+    }
+
+    private static final int NOTIFICATION_PERMISSION_REQUEST = 0xF1A5;
+
+    /** Called from Rust: ask the user to allow notifications. */
+    public void askNotificationPermission() {
+        runOnUiThread(() -> {
+            Notifications.markAsked(this);
+            if (Build.VERSION.SDK_INT >= 33) {
+                requestPermissions(
+                        new String[] {android.Manifest.permission.POST_NOTIFICATIONS},
+                        NOTIFICATION_PERMISSION_REQUEST);
+            } else {
+                // Allowed unless turned off in Settings, which isn't asked.
+                nativeNotificationPermissionAnswered();
+            }
+        });
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == NOTIFICATION_PERMISSION_REQUEST) {
+            nativeNotificationPermissionAnswered();
+        }
+    }
+
+    @Override
+    public void startActivityForResult(Intent intent, int requestCode, Bundle options) {
+        LauncherIconChoice.openingOwnScreen();
+        try {
+            super.startActivityForResult(intent, requestCode, options);
+        } catch (RuntimeException error) {
+            LauncherIconChoice.inFront();
+            throw error;
+        }
+    }
+
+    @Override
+    public void startIntentSenderForResult(IntentSender intent, int requestCode,
+            Intent fillInIntent, int flagsMask, int flagsValues, int extraFlags, Bundle options)
+            throws IntentSender.SendIntentException {
+        LauncherIconChoice.openingOwnScreen();
+        try {
+            super.startIntentSenderForResult(intent, requestCode, fillInIntent, flagsMask,
+                    flagsValues, extraFlags, options);
+        } catch (IntentSender.SendIntentException | RuntimeException error) {
+            LauncherIconChoice.inFront();
+            throw error;
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        LauncherIconChoice.inFront();
+    }
 
     @Override
     protected void onStop() {
-        applyLauncherIcon();
+        String icon = LauncherIconChoice.takeOnStop(
+                getSystemService(PowerManager.class).isInteractive());
+        if (icon != null) {
+            try {
+                LauncherIcons.choose(this, icon);
+            } catch (RuntimeException error) {
+                Log.e("flectar-mail", "could not change the launcher icon", error);
+            }
+        }
         nativeSuspendPdfPreview();
         super.onStop();
     }
 
-    private volatile String pendingLauncherIcon;
-
     /**
-     * Called from Rust with the icon chosen in Settings. Switching launcher
-     * entries can close a visible app on some launchers, so the switch waits
-     * until the app leaves the foreground.
+     * NativeActivity forwards only onLowMemory, which Android 14 no longer
+     * sends. Rust maps the trim level, for this API level, to the memory it
+     * releases. Releases that still send onLowMemory also send
+     * TRIM_MEMORY_COMPLETE.
      */
-    public void setLauncherIcon(String icon) {
-        if (LauncherIcons.exists(icon)) pendingLauncherIcon = icon;
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        nativeTrimMemory(level, Build.VERSION.SDK_INT);
     }
 
-    private void applyLauncherIcon() {
-        String chosen = pendingLauncherIcon;
-        pendingLauncherIcon = null;
-        if (chosen == null) return;
-        try {
-            LauncherIcons.choose(this, chosen);
-        } catch (RuntimeException error) {
-            Log.e("flectar-mail", "could not change the launcher icon", error);
-        }
+    /** Called from Rust with the icon chosen in Settings (LauncherIconChoice). */
+    public void setLauncherIcon(String icon) {
+        LauncherIconChoice.choose(icon);
+    }
+
+    /**
+     * Called from Rust for the Reduce motion setting. Remove animations, in
+     * the accessibility settings, sets every animation scale to 0.
+     */
+    public boolean animationsRemoved() {
+        return Settings.Global.getFloat(getContentResolver(),
+                Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
     }
 
     private static final int FILE_DOCUMENT_REQUEST = 0xF11E;
@@ -244,6 +345,9 @@ public final class FlectarActivity extends NativeActivity {
             pendingDocumentRequest=savedInstanceState.getLong("pendingDocumentRequest",-1);
             pendingDocumentExport=savedInstanceState.getString("pendingDocumentExport","");
             pendingGoogleRequest = savedInstanceState.getLong("pendingGoogleRequest", -1);
+        } else {
+            // Rust keeps the tap until the mail store opens.
+            openNotification(getIntent());
         }
     }
 
@@ -290,6 +394,7 @@ public final class FlectarActivity extends NativeActivity {
                 && "com.flectar.mail".equals(intent.getData().getHost())) {
             nativeMicrosoftRedirect(intent.getData().toString());
         }
+        openNotification(intent);
     }
 
     /** Called from Rust. Must return quickly; Play Services completes asynchronously. */

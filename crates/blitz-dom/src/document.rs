@@ -38,8 +38,8 @@ use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, RwLockReadGuard, RwLockWriteGuard};
 use std::task::{Context as TaskContext, Waker};
 use style::Atom;
 use style::animation::DocumentAnimationSet;
@@ -69,13 +69,44 @@ use thin_vec::ThinVec;
 use url::Url;
 use web_time::Instant;
 
-// Resource completions may retain decoded image buffers until the document is
-// polled. Keep the queue bounded so a hidden or stalled view has a fixed
-// memory ceiling; producers apply backpressure until the UI drains it.
-const DOCUMENT_EVENT_QUEUE_CAPACITY: usize = 16;
-
 #[cfg(feature = "parallel-construct")]
 use thread_local::ThreadLocal;
+
+/// A user-agent stylesheet, parsed with a read-only lock so that it can be shared between documents.
+///
+/// Documents with the same user-agent stylesheets (in the same order) also share Stylo's
+/// cached user-agent cascade data. `@import` rules are ignored.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UserAgentStylesheet(DocumentStyleSheet);
+
+impl UserAgentStylesheet {
+    pub fn parse(css: &str) -> Self {
+        let lock = SharedRwLock::read_only();
+        let data = Stylesheet::from_str(
+            css,
+            DocumentUrl::default().url_extra_data(),
+            Origin::UserAgent,
+            ServoArc::new(lock.wrap(MediaList::empty())),
+            lock,
+            None,
+            None,
+            QuirksMode::NoQuirks,
+            AllowImportRules::No,
+        );
+        Self(DocumentStyleSheet(ServoArc::new(data)))
+    }
+
+    /// The default user-agent stylesheet ([`DEFAULT_CSS`]), parsed once.
+    pub fn default_sheet() -> Self {
+        static SHEET: LazyLock<UserAgentStylesheet> =
+            LazyLock::new(|| UserAgentStylesheet::parse(DEFAULT_CSS));
+        SHEET.clone()
+    }
+
+    pub fn sheet(&self) -> &DocumentStyleSheet {
+        &self.0
+    }
+}
 
 pub enum DocGuard<'a> {
     Ref(&'a BaseDocument),
@@ -194,6 +225,10 @@ pub enum DocumentEvent {
     },
 }
 
+/// How many repainted nodes a document keeps before treating the whole
+/// document as damaged.
+const MAX_PAINT_UPDATES: usize = 4096;
+
 /// Damage from delivered resources. Paint-only updates preserve resolved layout.
 #[derive(Default, Debug)]
 pub struct ResourceUpdates {
@@ -202,23 +237,60 @@ pub struct ResourceUpdates {
     pub paint_nodes: Vec<NodeId>,
 }
 
-fn image_has_fixed_size(node: &Node) -> bool {
+/// Whether an image's layout cannot depend on its pixels, so a decoded image
+/// only needs a repaint. Its width and height must be fixed lengths, and its
+/// last layout must have used exactly those sizes: when a min/max constraint
+/// applies (such as a reader's `img { max-width: 100% }` in a narrow column),
+/// replaced sizing brings in the natural aspect ratio. Flex and grid items are
+/// excluded because their automatic minimum size depends on the image, as in
+/// Blink's `LayoutImage::NeedsLayoutOnNaturalSizeChange`.
+fn image_has_fixed_size(doc: &BaseDocument, node: &Node) -> bool {
+    use style::values::specified::box_::DisplayInside;
     use taffy::CoreStyle as _;
     if node.primary_styles().is_none() {
         return false;
     }
-    let size = node.layout_style().size();
-    size.width
-        .into_option()
-        .is_some_and(|v| v.is_finite() && v > 0.0)
-        && size
-            .height
-            .into_option()
-            .is_some_and(|v| v.is_finite() && v > 0.0)
+    let in_flex_or_grid = node
+        .layout_parent
+        .get()
+        .and_then(|id| doc.get_node(id))
+        .and_then(|parent| parent.display_style())
+        .is_some_and(|display| {
+            matches!(display.inside(), DisplayInside::Flex | DisplayInside::Grid)
+        });
+    if in_flex_or_grid {
+        return false;
+    }
+    let style = node.layout_style();
+    let size = style.size();
+    let (Some(width), Some(height)) = (size.width.into_option(), size.height.into_option()) else {
+        return false;
+    };
+    if !(width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0) {
+        return false;
+    }
+    let border_box = style.box_sizing() == taffy::BoxSizing::BorderBox;
+    drop(style);
+    let layout = node.unrounded_layout();
+    let (width, height) = if border_box {
+        (width, height)
+    } else {
+        let (padding, border) = (layout.padding, layout.border);
+        (
+            width + padding.left + padding.right + border.left + border.right,
+            height + padding.top + padding.bottom + border.top + border.bottom,
+        )
+    };
+    (layout.size.width - width).abs() < 0.01 && (layout.size.height - height).abs() < 0.01
 }
 
 pub struct BaseDocument {
     pub(crate) image_decode_limits: Option<crate::net::ImageDecodeLimits>,
+    /// Damage from resource events handled since the embedder last drained
+    /// it, including events that `resolve` handled.
+    resource_updates: ResourceUpdates,
+    /// The scale at which nodes' overflow and transforms were last resolved.
+    pub(crate) transforms_scale: f64,
     /// ID of the document
     id: usize,
 
@@ -246,7 +318,7 @@ pub struct BaseDocument {
     pub(crate) subdocument_depth: usize,
 
     // Events
-    pub(crate) tx: SyncSender<DocumentEvent>,
+    pub(crate) tx: Sender<DocumentEvent>,
     // rx will always be Some, except temporarily while processing events
     pub(crate) rx: Option<Receiver<DocumentEvent>>,
 
@@ -313,6 +385,8 @@ pub struct BaseDocument {
 
     /// Text selection state (for non-input text)
     pub(crate) text_selection: TextSelection,
+    /// Highlighted text, such as find-in-page matches
+    pub(crate) text_highlights: Vec<crate::TextHighlight>,
 
     // TODO: collapse animating state into a bitflags
     /// Whether there are active CSS animations/transitions (so we should re-render every frame)
@@ -332,9 +406,6 @@ pub struct BaseDocument {
     /// added, replaced or removed), so that CSSOM wrappers can detect that
     /// their cached rule data is stale.
     pub(crate) stylesheet_generation: u64,
-    /// Stylesheets added by the useragent
-    /// where the key is the hashed CSS
-    pub(crate) ua_stylesheets: HashMap<String, DocumentStyleSheet>,
     /// Map from form control node ID's to their associated forms node ID's
     pub(crate) controls_to_form: HashMap<NodeId, NodeId>,
     /// Nodes that contain sub documents
@@ -461,10 +532,12 @@ impl BaseDocument {
             .html_parser_provider
             .unwrap_or_else(|| Arc::new(DummyHtmlParserProvider));
 
-        let (tx, rx) = sync_channel(DOCUMENT_EVENT_QUEUE_CAPACITY);
+        let (tx, rx) = channel();
 
         let mut doc = Self {
             image_decode_limits: config.image_decode_limits,
+            resource_updates: ResourceUpdates::default(),
+            transforms_scale: 0.0,
             id,
             tx,
             rx: Some(rx),
@@ -484,7 +557,6 @@ impl BaseDocument {
             subdocument_depth: config.subdocument_depth,
             devtool_settings: DevtoolSettings::default(),
             url: base_url,
-            ua_stylesheets: HashMap::new(),
             nodes_to_stylesheet: BTreeMap::new(),
             stylesheet_generation: 0,
             font_ctx,
@@ -530,19 +602,16 @@ impl BaseDocument {
             scrollbar_activity: HashMap::new(),
             scroll_animation: ScrollAnimationState::None,
             text_selection: TextSelection::default(),
+            text_highlights: Vec::new(),
         };
 
         // Initialise document with root Document node
         doc.root_node_id = doc.create_node(NodeData::Document(Box::default()));
         doc.root_node_mut().flags.insert(NodeFlags::IS_IN_DOCUMENT);
+        doc.share_url_with_hints();
 
-        match config.ua_stylesheets {
-            Some(stylesheets) => {
-                for ss in &stylesheets {
-                    doc.add_user_agent_stylesheet(ss);
-                }
-            }
-            None => doc.add_user_agent_stylesheet(DEFAULT_CSS),
+        for sheet in config.ua_stylesheets {
+            doc.add_user_agent_stylesheet(sheet);
         }
 
         // Stylo data on the root node container is needed to render the node
@@ -585,6 +654,15 @@ impl BaseDocument {
     /// Set base url for resolving linked resources (stylesheets, images, fonts, etc)
     pub fn set_base_url(&mut self, url: &str) {
         self.url = DocumentUrl::from(Url::parse(url).unwrap());
+        self.share_url_with_hints();
+    }
+
+    /// Resolve URLs in presentational hints, such as `<td background>`,
+    /// against the document's URL.
+    fn share_url_with_hints(&self) {
+        if let NodeData::Document(data) = &self.root_node().data {
+            data.presentational_hints.set_url(self.url.url_extra_data());
+        }
     }
 
     /// The base url used for resolving linked resources (stylesheets, images, fonts, etc)
@@ -1097,13 +1175,8 @@ impl BaseDocument {
         node
     }
 
-    pub(crate) fn resolve_url(&self, raw: &str) -> url::Url {
-        self.url.resolve_relative(raw).unwrap_or_else(|| {
-            panic!(
-                "to be able to resolve {raw} with the base_url: {:?}",
-                *self.url
-            )
-        })
+    pub(crate) fn resolve_url(&self, raw: &str) -> Option<url::Url> {
+        self.url.resolve_relative(raw)
     }
 
     pub fn print_tree(&self) {
@@ -1124,8 +1197,9 @@ impl BaseDocument {
             if element.name.local == local_name!("link") {
                 if let Some(href) = element.attr(local_name!("href")) {
                     // println!("Node {node_id} {href} {href_to_reload} {} {}", resolved_href.as_str(), resolved_href.as_str() == url_to_reload);
-                    if href == href_to_reload {
-                        let resolved_href = self.resolve_url(href);
+                    if href == href_to_reload
+                        && let Some(resolved_href) = self.resolve_url(href)
+                    {
                         self.net_provider.fetch(
                             self.id(),
                             self.build_request(resolved_href.clone()),
@@ -1155,9 +1229,10 @@ impl BaseDocument {
         self.add_stylesheet_for_node(sheet, target_id);
     }
 
-    pub fn remove_user_agent_stylesheet(&mut self, contents: &str) {
-        if let Some(sheet) = self.ua_stylesheets.remove(contents) {
-            self.stylist.remove_stylesheet(sheet, &self.guard.read());
+    pub fn remove_user_agent_stylesheet(&mut self, sheet: &UserAgentStylesheet) {
+        if self.useragent_stylesheets().any(|s| *s == sheet.0) {
+            self.stylist
+                .remove_stylesheet(sheet.0.clone(), &self.guard.read());
         }
     }
 
@@ -1174,18 +1249,21 @@ impl BaseDocument {
 
     /// Iterate over the user-agent stylesheets currently associated with this document
     pub fn useragent_stylesheets(&self) -> impl Iterator<Item = &DocumentStyleSheet> {
-        self.ua_stylesheets.values()
+        (0..self.stylist.sheet_count(Origin::UserAgent))
+            .filter_map(|i| self.stylist.sheet_at(Origin::UserAgent, i))
     }
 
-    pub fn add_user_agent_stylesheet(&mut self, css: &str) {
-        let sheet = self.make_stylesheet(css, Origin::UserAgent);
-        self.ua_stylesheets.insert(css.to_string(), sheet.clone());
-        self.stylist.append_stylesheet(sheet, &self.guard.read());
+    /// Append a user-agent stylesheet. Adding a sheet that is already present is a no-op.
+    pub fn add_user_agent_stylesheet(&mut self, sheet: UserAgentStylesheet) {
+        if self.useragent_stylesheets().any(|s| *s == sheet.0) {
+            return;
+        }
+        self.stylist.append_stylesheet(sheet.0, &self.guard.read());
     }
 
     pub fn make_stylesheet(&self, css: impl AsRef<str>, origin: Origin) -> DocumentStyleSheet {
         let data = Stylesheet::from_str(
-            css.as_ref(),
+            &crate::util::rewrite_legacy_word_break(css.as_ref()),
             self.url.url_extra_data(),
             origin,
             ServoArc::new(self.guard.wrap(MediaList::empty())),
@@ -1255,17 +1333,10 @@ impl BaseDocument {
         }
     }
 
+    /// Handle pending resource events. Their damage accumulates until
+    /// `drain_pending_updates` takes it.
     pub fn handle_messages(&mut self) {
-        self.drain_pending_messages();
-    }
-
-    /// Drain resource events, reporting whether layout may have changed.
-    pub fn drain_pending_messages(&mut self) -> bool {
-        self.drain_pending_updates().changed
-    }
-
-    pub fn drain_pending_updates(&mut self) -> ResourceUpdates {
-        let mut updates = ResourceUpdates::default();
+        let mut updates = std::mem::take(&mut self.resource_updates);
         // Remove event Reciever from the Document so that we can process events
         // without holding a borrow to the Document
         let rx = self.rx.take().unwrap();
@@ -1276,7 +1347,9 @@ impl BaseDocument {
                 DocumentEvent::ResourceLoad(res) => {
                     updates.layout |= self.pending_critical_resources.contains(&res.request_id);
                     match &res.result {
-                        Ok(Resource::Image(..) | Resource::Raster(..)) => {
+                        // An image that fails to load lays out with its alt
+                        // text, so it changes layout as a loaded one does.
+                        Ok(Resource::Image(..) | Resource::Raster(..)) | Err(_) => {
                             if let Some(waiting) = res
                                 .resolved_url
                                 .as_ref()
@@ -1286,7 +1359,7 @@ impl BaseDocument {
                                     if matches!(kind, ImageType::Image)
                                         && self
                                             .get_node(id)
-                                            .is_some_and(|node| !image_has_fixed_size(node))
+                                            .is_some_and(|node| !image_has_fixed_size(self, node))
                                     {
                                         updates.layout = true;
                                     }
@@ -1294,7 +1367,7 @@ impl BaseDocument {
                                 }
                             }
                         }
-                        Ok(Resource::None) | Err(_) => {}
+                        Ok(Resource::None) => {}
                         _ => updates.layout = true,
                     }
                 }
@@ -1305,6 +1378,29 @@ impl BaseDocument {
 
         // Put Reciever back
         self.rx = Some(rx);
+        // An embedder that never drains must not grow the list without bound;
+        // past that, everything is damaged anyway.
+        if updates.paint_nodes.len() > MAX_PAINT_UPDATES {
+            updates.paint_nodes.sort_unstable();
+            updates.paint_nodes.dedup();
+            if updates.paint_nodes.len() > MAX_PAINT_UPDATES {
+                updates.paint_nodes.clear();
+                updates.layout = true;
+            }
+        }
+        self.resource_updates = updates;
+    }
+
+    /// Drain resource events, reporting whether layout may have changed.
+    pub fn drain_pending_messages(&mut self) -> bool {
+        self.drain_pending_updates().changed
+    }
+
+    /// Handle pending resource events and take the damage of every event
+    /// handled since the last call, including events `resolve` handled.
+    pub fn drain_pending_updates(&mut self) -> ResourceUpdates {
+        self.handle_messages();
+        let mut updates = std::mem::take(&mut self.resource_updates);
         updates.paint_nodes.sort_unstable();
         updates.paint_nodes.dedup();
         updates
@@ -1330,6 +1426,7 @@ impl BaseDocument {
             Err(err) => {
                 if let Some(url) = res.resolved_url.as_ref() {
                     let waiting_nodes = self.pending_images.remove(url).unwrap_or_default();
+                    self.mark_images_unavailable(&waiting_nodes);
                     #[cfg(feature = "tracing")]
                     tracing::warn!(
                         url = url.as_str(),
@@ -1441,6 +1538,62 @@ impl BaseDocument {
 
     /// Cache a loaded image and apply it to all nodes waiting on it
     /// (`<img>` elements, `background-image` layers and `mask-image` layers).
+    /// The URLs of images still waiting for a response.
+    pub fn pending_image_urls(&self) -> impl Iterator<Item = &str> + '_ {
+        self.pending_images.keys().map(String::as_str)
+    }
+
+    /// Tells the document that the image at `url` won't load, as when the
+    /// embedder blocks it. The `<img>` elements waiting for it then lay out
+    /// with their alt text, as browsers lay out an image they can't show, and
+    /// the next [`Self::drain_pending_updates`] reports the change.
+    pub fn fail_image(&mut self, url: &str) {
+        let Some(waiting) = self.pending_images.remove(url) else {
+            return;
+        };
+        self.mark_images_unavailable(&waiting);
+        self.resource_updates.changed = true;
+        for &(id, kind) in &waiting {
+            if matches!(kind, ImageType::Image)
+                && self
+                    .get_node(id)
+                    .is_some_and(|node| !image_has_fixed_size(self, node))
+            {
+                self.resource_updates.layout = true;
+            }
+            self.resource_updates.paint_nodes.push(id);
+        }
+    }
+
+    pub(crate) fn mark_images_unavailable(&mut self, waiting: &[(NodeId, ImageType)]) {
+        for &(id, kind) in waiting {
+            if !matches!(kind, ImageType::Image) {
+                continue;
+            }
+            let Some(node) = self.get_node_mut(id) else {
+                continue;
+            };
+            let Some(element) = node.element_data_mut() else {
+                continue;
+            };
+            #[cfg(feature = "custom-widget")]
+            if element.custom_widget_data().is_some() {
+                continue;
+            }
+            // An image that never loaded has no image data yet.
+            let unloaded = match &element.special_data {
+                SpecialElementData::None => true,
+                SpecialElementData::Image(image) => matches!(**image, ImageData::None),
+                _ => false,
+            };
+            if unloaded {
+                element.special_data = SpecialElementData::Image(Box::new(ImageData::Unavailable));
+                node.clear_layout_cache();
+                node.insert_damage(ALL_DAMAGE);
+            }
+        }
+    }
+
     fn apply_loaded_image(&mut self, url: &str, image: ImageData) {
         // Get all nodes waiting for this image
         let waiting_nodes = self.pending_images.remove(url).unwrap_or_default();
@@ -1456,13 +1609,15 @@ impl BaseDocument {
 
         // Apply to all waiting nodes
         for (node_id, image_type) in waiting_nodes {
+            let fixed_size = self
+                .get_node(node_id)
+                .is_some_and(|node| image_has_fixed_size(self, node));
             let Some(node) = self.get_node_mut(node_id) else {
                 continue;
             };
 
             match image_type {
                 ImageType::Image => {
-                    let fixed_size = image_has_fixed_size(node);
                     let element = node.element_data_mut().unwrap();
                     #[cfg(feature = "custom-widget")]
                     if element.custom_widget_data().is_some() {
@@ -2627,6 +2782,18 @@ impl BaseDocument {
         self.text_selection.clear();
     }
 
+    /// Highlights parts of the text, replacing the highlights before, as find
+    /// in page highlights its matches. They're painted as Blink paints
+    /// matches: yellow, the active one orange, with black text.
+    pub fn set_text_highlights(&mut self, highlights: Vec<crate::TextHighlight>) {
+        self.text_highlights = highlights;
+    }
+
+    /// The text highlighted by [`Self::set_text_highlights`].
+    pub fn text_highlights(&self) -> &[crate::TextHighlight] {
+        &self.text_highlights
+    }
+
     /// Update the selection focus point (used during mouse drag to extend selection).
     pub fn update_selection_focus(&mut self, focus_node: NodeId, focus_offset: usize) {
         // For anonymous blocks, store parent+sibling_index; otherwise store node directly
@@ -2685,21 +2852,24 @@ impl BaseDocument {
         }
 
         let mut result = String::new();
+        let mut previous = None;
         for (node_id, start, end) in &ranges {
             let node = self.get_node(*node_id)?;
             let element_data = node.element_data()?;
             let inline_layout = element_data.inline_layout_data.as_ref()?;
 
-            if *end > inline_layout.text.len() {
+            if inline_layout.text.get(*start..*end).is_none() {
                 continue;
             }
-
-            if !result.is_empty() {
-                result.push('\n');
+            let text = self.visible_text(inline_layout, *start..*end);
+            if text.is_empty() {
+                continue;
             }
-            if let Some(text) = inline_layout.text.get(*start..*end) {
-                result.push_str(text);
+            if let Some(previous) = previous {
+                result.push_str(self.selection_separator(previous, *node_id));
             }
+            result.push_str(&text);
+            previous = Some(*node_id);
         }
 
         if result.is_empty() {
@@ -2709,18 +2879,145 @@ impl BaseDocument {
         }
     }
 
+    /// The text of `range` in an inline formatting context, leaving out text
+    /// whose `visibility` hides it, as browsers do when copying.
+    fn visible_text(
+        &self,
+        inline_layout: &crate::node::TextLayout,
+        range: std::ops::Range<usize>,
+    ) -> String {
+        use style::computed_values::visibility::T as Visibility;
+        let mut hidden: Vec<std::ops::Range<usize>> = Vec::new();
+        let mut last: Option<(NodeId, bool)> = None;
+        for line in inline_layout.layout.lines() {
+            for run in line.runs() {
+                for cluster in run.clusters() {
+                    let text_range = cluster.text_range();
+                    if text_range.end <= range.start || range.end <= text_range.start {
+                        continue;
+                    }
+                    // A run can mix styles, so each cluster is checked.
+                    let brush = cluster.style().brush;
+                    if brush.generated != crate::node::GeneratedText::None {
+                        // An inline element's edge is laid out as a
+                        // placeholder character that isn't the document's.
+                        hidden
+                            .push(text_range.start.max(range.start)..text_range.end.min(range.end));
+                        continue;
+                    }
+                    let id = brush.id;
+                    let is_hidden = match last {
+                        Some((last_id, is_hidden)) if last_id == id => is_hidden,
+                        _ => {
+                            let is_hidden = self
+                                .get_node(id)
+                                .and_then(|node| node.primary_styles())
+                                .is_some_and(|styles| {
+                                    styles.get_inherited_box().visibility != Visibility::Visible
+                                });
+                            last = Some((id, is_hidden));
+                            is_hidden
+                        }
+                    };
+                    if is_hidden {
+                        hidden
+                            .push(text_range.start.max(range.start)..text_range.end.min(range.end));
+                    }
+                }
+            }
+        }
+        // A preserved tab is laid out as the spaces up to its tab stop, and
+        // copies as the tab.
+        let mut replaced: Vec<(std::ops::Range<usize>, &str)> =
+            hidden.into_iter().map(|hidden| (hidden, "")).collect();
+        for tab in &inline_layout.tabs {
+            let tab = tab.start.max(range.start)..tab.end.min(range.end);
+            if !tab.is_empty()
+                && !replaced
+                    .iter()
+                    .any(|(hidden, _)| hidden.contains(&tab.start))
+            {
+                replaced.push((tab, "\t"));
+            }
+        }
+        replaced.sort_by_key(|(replaced, _)| replaced.start);
+
+        let text = &inline_layout.text;
+        let mut visible = String::new();
+        let mut cursor = range.start;
+        for (replaced, with) in replaced {
+            if replaced.start > cursor {
+                visible.push_str(text.get(cursor..replaced.start).unwrap_or_default());
+            }
+            if replaced.start >= cursor {
+                visible.push_str(with);
+            }
+            cursor = cursor.max(replaced.end);
+        }
+        if cursor < range.end {
+            visible.push_str(text.get(cursor..range.end).unwrap_or_default());
+        }
+        visible
+    }
+
+    /// What separates the selected text of two consecutive inline formatting
+    /// contexts, as `innerText` and browsers' `Selection.toString()` do: a tab
+    /// between cells of one row, a blank line around a paragraph, and a line
+    /// break between other blocks.
+    fn selection_separator(&self, previous: NodeId, next: NodeId) -> &'static str {
+        use style::values::specified::box_::DisplayInside;
+        let ancestor = |id: NodeId, matches: &dyn Fn(&Node) -> bool| {
+            let mut current = Some(id);
+            while let Some(id) = current {
+                let node = self.get_node(id)?;
+                if matches(node) {
+                    return Some(id);
+                }
+                current = node.parent;
+            }
+            None
+        };
+        let cell = |id| {
+            ancestor(id, &|node| {
+                node.display_style()
+                    .is_some_and(|display| display.inside() == DisplayInside::TableCell)
+            })
+        };
+        let paragraph = |id| {
+            ancestor(id, &|node| {
+                node.data.is_element_with_tag_name(&local_name!("p"))
+            })
+        };
+        let parent = |id: NodeId| self.get_node(id).and_then(|node| node.parent);
+        match (cell(previous), cell(next)) {
+            (Some(a), Some(b)) if a != b && parent(a) == parent(b) => "\t",
+            _ if paragraph(previous) != paragraph(next) => "\n\n",
+            _ => "\n",
+        }
+    }
+
     /// Get all selection ranges as Vec<(node_id, start_offset, end_offset)>.
     /// Returns empty vec if no selection.
     pub fn get_text_selection_ranges(&self) -> Vec<(NodeId, usize, usize)> {
+        self.get_text_selection_ranges_and_end().0
+    }
+
+    /// The text selection's ranges, as [`Self::get_text_selection_ranges`]
+    /// gives them, and the inline root where the selection ends in document
+    /// order. A selection that ends at the start of a root has no range
+    /// there, but still selects the line break at the end of the root before.
+    pub fn get_text_selection_ranges_and_end(
+        &self,
+    ) -> (Vec<(NodeId, usize, usize)>, Option<NodeId>) {
         let lookup = |parent_id, idx| self.find_anonymous_block_by_index(parent_id, idx);
 
         let anchor_node = match self.text_selection.anchor.resolve_node_id(lookup) {
             Some(id) => id,
-            None => return Vec::new(),
+            None => return (Vec::new(), None),
         };
         let focus_node = match self.text_selection.focus.resolve_node_id(lookup) {
             Some(id) => id,
-            None => return Vec::new(),
+            None => return (Vec::new(), None),
         };
 
         // Guard against stale selection endpoints: nodes may have been removed from
@@ -2731,7 +3028,7 @@ impl BaseDocument {
                 .is_some_and(|node| node.flags.is_in_document())
         };
         if !node_is_in_doc(anchor_node) || !node_is_in_doc(focus_node) {
-            return Vec::new();
+            return (Vec::new(), None);
         }
 
         // Single node selection
@@ -2748,15 +3045,15 @@ impl BaseDocument {
                 .max(self.text_selection.focus.offset);
 
             if start == end {
-                return Vec::new();
+                return (Vec::new(), None);
             }
-            return vec![(anchor_node, start, end)];
+            return (vec![(anchor_node, start, end)], Some(anchor_node));
         }
 
         // Multi-node selection: collect all inline roots between anchor and focus
         let inline_roots = self.collect_inline_roots_in_range(anchor_node, focus_node);
         if inline_roots.is_empty() {
-            return Vec::new();
+            return (Vec::new(), None);
         }
 
         // Determine document order using the collected inline_roots order
@@ -2816,7 +3113,7 @@ impl BaseDocument {
             }
         }
 
-        ranges
+        (ranges, Some(last_node))
     }
 }
 
@@ -3001,9 +3298,10 @@ mod hover_invalidation_tests {
             viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
             ..Default::default()
         });
-        doc.add_user_agent_stylesheet(
+        let sheet = UserAgentStylesheet::parse(
             "div:hover { background-color: rgb(255, 0, 0); } div:hover span { color: rgb(0, 255, 0); }",
         );
+        doc.add_user_agent_stylesheet(sheet);
         let root_id = doc.root_node().id;
         let style = |value: &str| Attribute {
             name: qual_name!("style"),
@@ -3088,9 +3386,10 @@ mod hover_invalidation_tests {
             viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
             ..Default::default()
         });
-        doc.add_user_agent_stylesheet(
+        let sheet = UserAgentStylesheet::parse(
             ".promo:link:hover .headline, .promo:visited:hover .headline { color: rgb(184, 0, 0); text-decoration-line: underline; }",
         );
+        doc.add_user_agent_stylesheet(sheet);
         let root_id = doc.root_node().id;
         let attr = |name: QualName, value: &str| Attribute {
             name,
@@ -3157,9 +3456,10 @@ mod hover_invalidation_tests {
             viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
             ..Default::default()
         });
-        doc.add_user_agent_stylesheet(
+        let sheet = UserAgentStylesheet::parse(
             "input:checked { color: rgb(184, 0, 0); } input:checked + label { color: rgb(0, 184, 0); }",
         );
+        doc.add_user_agent_stylesheet(sheet);
         let root_id = doc.root_node().id;
         let attr = |name: QualName, value: &str| Attribute {
             name,
@@ -3236,10 +3536,11 @@ mod hover_invalidation_tests {
             viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
             ..Default::default()
         });
-        doc.add_user_agent_stylesheet(
+        let sheet = UserAgentStylesheet::parse(
             "div::before { content: \"x\"; color: rgb(1, 2, 3); } \
              div:hover::before { color: rgb(0, 0, 255); }",
         );
+        doc.add_user_agent_stylesheet(sheet);
         let root_id = doc.root_node().id;
         let style = |value: &str| Attribute {
             name: qual_name!("style"),
@@ -3292,10 +3593,11 @@ mod hover_invalidation_tests {
             viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
             ..Default::default()
         });
-        doc.add_user_agent_stylesheet(
+        let sheet = UserAgentStylesheet::parse(
             "div { background-image: url(\"https://example.com/a.png\"); } \
              div:hover { background-image: url(\"https://example.com/b.png\"); }",
         );
+        doc.add_user_agent_stylesheet(sheet);
         let root_id = doc.root_node().id;
         let style = |value: &str| Attribute {
             name: qual_name!("style"),

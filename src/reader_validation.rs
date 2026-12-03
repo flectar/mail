@@ -34,12 +34,10 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     app.set_active_view("mail".into());
     app.window().set_size(slint::PhysicalSize::new(1280, 900));
     app.show().unwrap();
-    let runtime = Rc::new(
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap(),
-    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let (fav, _) = bounded_ui_channel();
     let (avatars, _) = bounded_ui_channel();
@@ -50,7 +48,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
         false,
         false,
-        WarmStartCacheWriter::spawn(&runtime, dir.path().join("warm.json")),
+        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
     );
     state.messages = mail::fixture_messages();
     state.messages.truncate(2);
@@ -72,7 +70,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     let opened_urls = Arc::new(std::sync::Mutex::new(Vec::new()));
     let recorded_urls = opened_urls.clone();
     register_renderer_input_callbacks(
-        &app,
+        &ReaderRef::main(&app),
         &renderer,
         false,
         ExternalUrlOpener::new(move |url| {
@@ -89,10 +87,13 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     assert_eq!(app.get_render_message().argument, "test host unavailable");
     app.invoke_open_email_link("javascript:alert(1)".into());
     app.invoke_open_email_link("#fragment".into());
-    app.invoke_open_email_link("mailto:person@example.com?subject=Hello%20there".into());
-    assert_eq!(app.get_compose_to(), "person@example.com");
-    assert_eq!(app.get_compose_subject(), "Hello there");
+    // Mail links never go to the browser. This one waits for the composer,
+    // which is connected at the end of the test.
+    app.invoke_open_email_link(
+        "mailto:person+list@example.com?subject=Hello+there%21&bcc=hidden@example.com".into(),
+    );
     assert_eq!(opened_urls.lock().unwrap().len(), 1);
+    assert!(!app.global::<ComposerUi>().get_open());
     let requests = Rc::new(RefCell::new(Vec::new()));
     let requests2 = requests.clone();
     app.global::<EmailReader>()
@@ -100,12 +101,12 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     app.set_emails(state.email_rows.clone().into());
     app.set_sidebar_rows(Rc::clone(&state.sidebar_rows).into());
     let state = Rc::new(RefCell::new(state));
-    register_settings_preference_callbacks(&app, &state, &runtime);
-    render_current(&app, &state, &runtime).unwrap();
+    register_settings_preference_callbacks(&app, &state, runtime.handle());
+    render_current(&app, &state, runtime.handle()).unwrap();
     assert_eq!(requests.borrow().last(), Some(&ids[0]));
     let sidebar = app.get_sidebar_rows();
     assert!(sidebar.row_count() > 0);
-    render_current(&app, &state, &runtime).unwrap();
+    render_current(&app, &state, runtime.handle()).unwrap();
     assert_eq!(
         sidebar,
         app.get_sidebar_rows(),
@@ -114,7 +115,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     // Archive removes the current row, and render_current chooses the next.
     app.global::<MessageColors>().set_original(true);
     state.borrow_mut().messages.remove(0);
-    render_current(&app, &state, &runtime).unwrap();
+    render_current(&app, &state, runtime.handle()).unwrap();
     assert!(
         !app.global::<MessageColors>().get_original(),
         "original colors apply only to the current message"
@@ -122,7 +123,8 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     assert_eq!(requests.borrow().last(), Some(&ids[1]));
     assert_eq!(app.global::<EmailReader>().get_message_id(), ids[1]);
     assert!(
-        app.get_selected_plain_text()
+        app.global::<ReaderUi>()
+            .get_selected_plain_text()
             .contains("Reader verification 1")
     );
     let draw = |name: &str, width: u32, height: u32| {
@@ -138,15 +140,15 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         window.draw_if_needed(|r| {
             r.render(&mut pixels, width as usize);
         });
-        let (w, h) = email_viewport_size(&app);
+        let (w, h) = email_viewport_size(&ReaderRef::main(&app));
         if let Some(frame) = renderer
             .borrow_mut()
             .render_cpu_if_needed(w, h, 1.0)
             .unwrap()
         {
-            apply_cpu_frame(&app, frame);
+            apply_cpu_frame(&ReaderRef::main(&app), frame);
         }
-        sync_reader_metadata(&app, &renderer);
+        sync_reader_metadata(&ReaderRef::main(&app), &renderer);
         app.window().request_redraw();
         window.draw_if_needed(|r| {
             r.render(&mut pixels, width as usize);
@@ -200,7 +202,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     // Icon controls must remain keyboard operable after replacing native buttons.
     pointer(721.0, 263.0);
     assert_eq!(
-        app.get_email_scroll_y(),
+        app.global::<ReaderUi>().get_email_scroll_y(),
         0.0,
         "zoom must not hide the remote-image consent banner"
     );
@@ -288,7 +290,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     key("a".into(), true);
     key("a".into(), false);
     assert!(
-        app.get_has_selection(),
+        app.global::<ReaderUi>().get_has_selection(),
         "Ctrl+A must reach the rendered body"
     );
     key("c".into(), true);
@@ -317,13 +319,13 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     app.set_theme_mode("dark".into());
     draw("desktop-dark", 1280, 900);
     assert!(app.global::<MessageColors>().get_dark());
-    let source = app.get_selected_source();
+    let source = app.global::<ReaderUi>().get_selected_source();
     let selection = renderer.borrow().selected_text();
     let loaded_key = renderer.borrow().loaded_key;
     let tile_count = renderer.borrow().tile_count;
     app.global::<MessageColors>().set_original(true);
     draw("message-original-colors", 1280, 900);
-    assert_eq!(app.get_selected_source(), source);
+    assert_eq!(app.global::<ReaderUi>().get_selected_source(), source);
     assert_eq!(renderer.borrow().selected_text(), selection);
     assert_eq!(renderer.borrow().loaded_key, loaded_key);
     assert!(renderer.borrow().tile_count > tile_count);
@@ -385,26 +387,28 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         state.messages[0].body_pending = false;
     }
     app.global::<EmailReader>().set_reader_mode(false);
-    render_current(&app, &state, &runtime).unwrap();
+    render_current(&app, &state, runtime.handle()).unwrap();
     draw("html-before-reader", 1280, 900);
-    let long_html_aspect = app.get_email_content_aspect();
+    let long_html_aspect = app.global::<ReaderUi>().get_email_content_aspect();
     assert!(
-        long_html_aspect * app.get_email_viewport_width() > 2.0 * app.get_email_viewport_height(),
+        long_html_aspect * app.global::<ReaderUi>().get_email_viewport_width()
+            > 2.0 * app.global::<ReaderUi>().get_email_viewport_height(),
         "The HTML fixture must actually be taller than the viewport"
     );
     app.global::<EmailReader>().invoke_command("end".into());
     assert!(
-        -app.get_email_scroll_y() > app.get_email_viewport_height(),
+        -app.global::<ReaderUi>().get_email_scroll_y()
+            > app.global::<ReaderUi>().get_email_viewport_height(),
         "The long HTML message should have a real outer scroll range"
     );
     app.global::<EmailReader>().set_reader_mode(true);
     draw("reader-long-html", 1280, 900);
     assert!(!app.global::<EmailReader>().get_body_pending());
     assert!(app.global::<EmailReader>().get_items().row_count() > 0);
-    assert_eq!(app.get_email_scroll_y(), 0.0);
+    assert_eq!(app.global::<ReaderUi>().get_email_scroll_y(), 0.0);
     app.global::<EmailReader>().invoke_command("end".into());
     assert!(
-        app.get_email_scroll_y().abs() <= 1.0,
+        app.global::<ReaderUi>().get_email_scroll_y().abs() <= 1.0,
         "Reader mode must keep the header in view when its content fits"
     );
     let header_pixels = |pixels: &[Rgb8Pixel]| {
@@ -427,7 +431,9 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
             });
         std::thread::sleep(std::time::Duration::from_millis(300));
         slint::platform::update_timers_and_animations();
-        assert!((app.get_email_content_aspect() - long_html_aspect).abs() < 0.1);
+        assert!(
+            (app.global::<ReaderUi>().get_email_content_aspect() - long_html_aspect).abs() < 0.1
+        );
         assert_eq!(
             header_pixels(&flush_reader_layout()),
             header_before_wheel,
@@ -438,14 +444,15 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     draw("html-after-reader", 1280, 900);
     app.global::<EmailReader>().invoke_command("end".into());
     assert!(
-        -app.get_email_scroll_y() > app.get_email_viewport_height(),
+        -app.global::<ReaderUi>().get_email_scroll_y()
+            > app.global::<ReaderUi>().get_email_viewport_height(),
         "Switching back must restore the HTML scroll range"
     );
     state.borrow_mut().messages[0].html = original_html;
-    render_current(&app, &state, &runtime).unwrap();
+    render_current(&app, &state, runtime.handle()).unwrap();
     app.global::<EmailReader>().set_reader_mode(true);
-    app.invoke_select_email_text();
-    assert!(app.get_has_selection());
+    app.global::<ReaderUi>().invoke_select_email_text();
+    assert!(app.global::<ReaderUi>().get_has_selection());
     // Hydrated attachments must survive a body-rendering failure and remain
     // projected independently of the HTML/plain-text reader.
     state.borrow_mut().messages[0].attachments = vec![
@@ -464,20 +471,21 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
             is_inline: false,
         },
     ];
-    render_current(&app, &state, &runtime).unwrap();
+    render_current(&app, &state, runtime.handle()).unwrap();
     assert_eq!(app.global::<MailAttachments>().get_rows().row_count(), 2);
     // A structural rejection while the reader is open must never leave the
     // previous message's accessible content visible over the fallback.
     state.borrow_mut().messages[0].html = Some("<span>x</span>".repeat(16_000));
-    render_current(&app, &state, &runtime).unwrap();
-    assert!(app.get_text_mode());
+    render_current(&app, &state, runtime.handle()).unwrap();
+    assert!(app.global::<ReaderUi>().get_text_mode());
     assert!(!app.global::<EmailReader>().get_available());
-    assert!(!app.get_has_selection());
-    assert!(app.get_selected_text().is_empty());
+    assert!(!app.global::<ReaderUi>().get_has_selection());
+    assert!(app.global::<ReaderUi>().get_selected_text().is_empty());
     assert!(!app.global::<EmailReader>().get_reader_mode());
     assert_eq!(app.global::<EmailReader>().get_items().row_count(), 0);
     assert!(
-        !app.get_selected_plain_text()
+        !app.global::<ReaderUi>()
+            .get_selected_plain_text()
             .contains("Reader verification")
     );
     assert_eq!(app.global::<MailAttachments>().get_rows().row_count(), 2);
@@ -494,11 +502,11 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     draw("mail-attachments-fallback", 1280, 900);
     draw("mail-attachments-landscape", 844, 390);
     assert!(
-        app.get_email_viewport_height() >= 40.0,
+        app.global::<ReaderUi>().get_email_viewport_height() >= 40.0,
         "Short windows must retain room for the body while attachments remain available in the toolbar"
     );
-    app.set_text_mode(false);
-    app.set_email_content_aspect(8.0);
+    app.global::<ReaderUi>().set_text_mode(false);
+    app.global::<ReaderUi>().set_email_content_aspect(8.0);
     app.global::<EmailReader>().invoke_command("end".into());
     draw("mail-long-message-actions", 1280, 900);
 
@@ -591,8 +599,8 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     );
     // High-frequency scroll input updates the final position immediately,
     // but raster work is deferred and coalesced into one timer callback.
-    app.set_remote_images_blocked(false);
-    app.set_text_mode(false);
+    app.global::<ReaderUi>().set_remote_images_blocked(false);
+    app.global::<ReaderUi>().set_text_mode(false);
     let html = format!(
         "<body>{}</body>",
         "<p style='height:110px'>Scroll integration</p>".repeat(100)
@@ -602,18 +610,19 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     renderer
         .borrow_mut()
         .set_email(renderer::prepare_email_html(&html).unwrap());
-    let (width, height) = email_viewport_size(&app);
+    let (width, height) = email_viewport_size(&ReaderRef::main(&app));
     let frame = renderer
         .borrow_mut()
         .render_cpu_if_needed(width, height, 1.0)
         .unwrap()
         .unwrap();
-    apply_cpu_frame(&app, frame);
-    let tiles_model = app.get_email_tiles();
+    apply_cpu_frame(&ReaderRef::main(&app), frame);
+    let tiles_model = app.global::<ReaderUi>().get_email_tiles();
     let tiles_before = renderer.borrow().tile_count;
     let layouts_before = renderer.borrow().layout_count;
     for y in [600.0, 1500.0, 3000.0] {
-        app.invoke_email_scroll(y, height as f32);
+        app.global::<ReaderUi>()
+            .invoke_email_scroll(y, height as f32);
     }
     assert_eq!(
         renderer.borrow().tile_count,
@@ -626,13 +635,13 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     assert!(renderer.borrow().tile_count <= tiles_before + 5);
     assert_eq!(renderer.borrow().layout_count, layouts_before);
     assert_eq!(
-        app.get_email_tiles(),
+        app.global::<ReaderUi>().get_email_tiles(),
         tiles_model,
         "scroll must retain Slint's tile model"
     );
 
     state.borrow_mut().messages.clear();
-    render_current(&app, &state, &runtime).unwrap();
+    render_current(&app, &state, runtime.handle()).unwrap();
     assert_eq!(app.global::<MailAttachments>().get_rows().row_count(), 0);
     assert_eq!(app.global::<EmailReader>().get_message_id(), -1);
     assert!(app.global::<EmailReader>().get_notice().is_empty());
@@ -658,8 +667,9 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     assert_eq!(renderer_settings.get_active(), "cpu");
     assert!(renderer_settings.get_restart_required());
     app.set_theme_mode("light".into());
+    let view_before_settings = app.get_active_view();
     app.set_settings_tab("General".into());
-    app.set_settings_open(true);
+    app.invoke_open_settings();
     draw("renderer-settings-desktop", 1280, 900);
     draw("renderer-settings-phone", 390, 844);
     renderer_settings.invoke_choose("cpu".into());
@@ -692,7 +702,15 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     assert!(renderer_settings.get_gpu_failed());
     assert_eq!(renderer_settings.get_preferred(), "gpu");
     assert_eq!(renderer_settings.get_active(), "cpu");
-    app.set_settings_open(false);
+    // Escape leaves Settings for the screen it was opened from.
+    key(slint::platform::Key::Escape.into(), true);
+    key(slint::platform::Key::Escape.into(), false);
+    assert_eq!(
+        app.get_active_view(),
+        view_before_settings,
+        "Escape must close Settings"
+    );
+    app.invoke_close_settings();
     app.set_active_view("contacts".into());
     app.set_contacts(ModelRc::default());
     app.set_contact_loading_more(true);
@@ -716,8 +734,8 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         app.set_active_view(view.into());
         draw(&format!("product-switch-{view}"), 1280, 900);
         if view == "mail" {
-            assert!(app.get_email_viewport_width() > 1.0);
-            assert!(app.get_email_viewport_height() > 1.0);
+            assert!(app.global::<ReaderUi>().get_email_viewport_width() > 1.0);
+            assert!(app.global::<ReaderUi>().get_email_viewport_height() > 1.0);
         }
     }
     // Releasing a product must retain the source record of an edited contact.
@@ -766,13 +784,100 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         &mut directory.borrow_mut()
     ));
     assert!(directory.borrow().contacts.is_empty());
+    app.set_active_view("mail".into());
+    mailto_links_open_without_losing_the_draft(&app, &state, runtime.handle());
     app.hide().unwrap();
 }
 
+fn mailto_links_open_without_losing_the_draft(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+) {
+    state.borrow_mut().connected_accounts = vec![Account {
+        id: 1,
+        email: "me@example.test".into(),
+        display_name: None,
+        name: None,
+        avatar_url: None,
+        provider: Provider::Generic,
+        auth_kind: flectar_mail_core::models::AuthKind::Password,
+        mail_protocol: MailProtocol::Imap,
+        sync_state: "idle".into(),
+        sync_error: None,
+        sync_retry_at: None,
+        can_create_top_level_mailbox: true,
+        server_keeps_mail_days: None,
+        caught_up_at: None,
+    }];
+    app.set_compose_account_id(1);
+    let frame = || {
+        slint::platform::update_timers_and_animations();
+        let _ = app.window().size();
+    };
+
+    // A phone writes one message at a time inside the main window.
+    let composers = composer::install(
+        app,
+        state,
+        runtime,
+        crate::documents::default_provider(),
+        std::env::temp_dir(),
+        false,
+    );
+    mailto_links::install(app, composers);
+    frame();
+    let ui = app.global::<ComposerUi>();
+    assert!(ui.get_open(), "the waiting link opens once it can");
+    assert_eq!(ui.get_to(), "person+list@example.com");
+    assert_eq!(ui.get_subject(), "Hello+there!");
+    assert_eq!(ui.get_bcc(), "hidden@example.com");
+
+    // The message's sender identity has loaded, so it can be saved.
+    app.global::<AccountMailPreferences>()
+        .set_composer_sender_email("me@example.test".into());
+    ui.set_subject("My own subject".into());
+    let saved = Rc::new(RefCell::new(Vec::new()));
+    let weak = app.as_weak();
+    let recorded = saved.clone();
+    ui.on_save(move |_, to, _, _, subject, _, send| {
+        assert!(!send, "a link must never send");
+        recorded
+            .borrow_mut()
+            .push((to.to_string(), subject.to_string()));
+        weak.unwrap().global::<ComposerUi>().invoke_close();
+    });
+    // The reader's link handler was replaced by a recorder above; open the
+    // link the way it does.
+    mailto_links::open(
+        app,
+        "message",
+        ["mailto:second@example.com?attach=/etc/passwd"],
+    );
+    frame();
+    assert_eq!(
+        *saved.borrow(),
+        [(
+            "person+list@example.com".to_owned(),
+            "My own subject".to_owned()
+        )],
+        "what the user wrote is saved to Drafts before the next link opens"
+    );
+    assert!(ui.get_open());
+    assert_eq!(ui.get_to(), "second@example.com");
+    assert_eq!(ui.get_bcc(), "");
+    assert_eq!(
+        ui.get_message().key,
+        "Files from links are never attached for you. Attach them yourself if you trust them: {}"
+    );
+    assert_eq!(ui.get_message().argument, "/etc/passwd");
+    assert!(ui.get_attachments().row_count() == 0);
+}
+
 /// The desktop mail view at scale 2, drawn by Slint's software renderer like
-/// CPU mode. That renderer panics when it paints a rectangle reaching past
-/// ±32767 physical pixels (#35), so reader surfaces sized by a long message
-/// must keep painting within the visible window.
+/// CPU mode. Before Slint 1.19, that renderer panicked when it painted a
+/// rectangle reaching past ±32767 physical pixels (#35), and reader surfaces
+/// are as tall as a long message.
 struct SoftwareReader {
     window: Rc<MinimalSoftwareWindow>,
     app: AppWindow,
@@ -780,18 +885,37 @@ struct SoftwareReader {
     state: Rc<RefCell<InboxState>>,
     renderer: Rc<RefCell<GpuEmailRenderer>>,
     pixels: RefCell<Vec<Rgb8Pixel>>,
+    /// The window's size in physical pixels.
+    size: (u32, u32),
     _cache: tempfile::TempDir,
 }
 
 impl SoftwareReader {
-    const SIZE: (u32, u32) = (2560, 1800);
-
     fn new(messages: Vec<MailMessage>) -> Self {
+        Self::build(messages, (2560, 1800), 2.0, false)
+    }
+
+    /// A phone's window, 1080x2400 at 420 dpi, which has its final size
+    /// before the mail view appears and never resizes it.
+    fn phone(messages: Vec<MailMessage>) -> Self {
+        Self::build(messages, (1080, 2400), 2.625, true)
+    }
+
+    fn build(
+        messages: Vec<MailMessage>,
+        (width, height): (u32, u32),
+        scale_factor: f32,
+        sized_first: bool,
+    ) -> Self {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Headless(window.clone(), Rc::default()))).unwrap();
         let app = AppWindow::new().unwrap();
         app.window()
-            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
+            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor });
+        if sized_first {
+            app.window()
+                .set_size(slint::PhysicalSize::new(width, height));
+        }
         app.set_startup_ready(true);
         app.set_startup_hydrated(true);
         app.set_connected_accounts(ModelRc::new(VecModel::from(vec![AccountRow {
@@ -799,7 +923,6 @@ impl SoftwareReader {
             ..Default::default()
         }])));
         app.set_active_view("mail".into());
-        let (width, height) = Self::SIZE;
         app.window()
             .set_size(slint::PhysicalSize::new(width, height));
         app.show().unwrap();
@@ -817,15 +940,16 @@ impl SoftwareReader {
             UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
             false,
             false,
-            WarmStartCacheWriter::spawn(&runtime, cache.path().join("warm.json")),
+            WarmStartCacheWriter::spawn(runtime.handle(), cache.path().join("warm.json")),
         );
         state.messages = messages;
         state.mailboxes = fixture_mailboxes(&state.messages);
         app.set_emails(state.email_rows.clone().into());
-        app.set_thread_messages(state.conversation_rows.clone().into());
+        app.global::<ReaderUi>()
+            .set_thread_messages(state.conversation_rows.clone().into());
         let renderer = state.email_renderer.clone();
         register_renderer_input_callbacks(
-            &app,
+            &ReaderRef::main(&app),
             &renderer,
             false,
             ExternalUrlOpener::new(|_| Err("test host unavailable".into())),
@@ -837,39 +961,40 @@ impl SoftwareReader {
             state: Rc::new(RefCell::new(state)),
             renderer,
             pixels: RefCell::new(vec![Rgb8Pixel::default(); (width * height) as usize]),
+            size: (width, height),
             _cache: cache,
         }
     }
 
     /// Project the selected conversation, then draw it.
     fn render(&self) {
-        render_current(&self.app, &self.state, &self.runtime).unwrap();
+        render_current(&self.app, &self.state, self.runtime.handle()).unwrap();
         self.paint();
     }
 
     /// Render any missing email tiles, then draw a frame.
     fn paint(&self) {
         slint::platform::update_timers_and_animations();
-        let (width, height) = email_viewport_size(&self.app);
+        let (width, height) = email_viewport_size(&ReaderRef::main(&self.app));
         if let Some(frame) = self
             .renderer
             .borrow_mut()
             .render_cpu_if_needed(width, height, self.app.window().scale_factor())
             .unwrap()
         {
-            apply_cpu_frame(&self.app, frame);
+            apply_cpu_frame(&ReaderRef::main(&self.app), frame);
         }
         self.app.window().request_redraw();
         self.window.draw_if_needed(|r| {
-            r.render(&mut self.pixels.borrow_mut(), Self::SIZE.0 as usize);
+            r.render(&mut self.pixels.borrow_mut(), self.size.0 as usize);
         });
     }
 
     /// Height of the open message's rendered body in physical pixels.
     fn body_height(&self) -> f32 {
-        self.app.get_email_viewport_width()
+        self.app.global::<ReaderUi>().get_email_viewport_width()
             * self.app.global::<EmailReader>().get_width_ratio()
-            * self.app.get_email_content_aspect()
+            * self.app.global::<ReaderUi>().get_email_content_aspect()
             * self.app.window().scale_factor()
     }
 
@@ -882,6 +1007,68 @@ impl SoftwareReader {
             self.paint();
         }
     }
+}
+
+/// A message a few tiles tall: a red block across half the width, on blue.
+fn blocks_message() -> MailMessage {
+    let mut message = mail::fixture_messages().remove(0);
+    message.folder = "Inbox".into();
+    message.body_pending = false;
+    message.html = Some(
+        "<body style='margin:0;background:#00f'>\
+         <div style='width:50%;height:600px;background:#f00'></div>\
+         <p style='height:1200px'>End of message</p></body>"
+            .into(),
+    );
+    message
+}
+
+/// Until the window reports the reading pane's width, tiles are painted for
+/// the fallback width, and the ratio they're drawn at must follow it: against
+/// a width of 0 it scaled them up hundreds of times.
+#[test]
+fn an_unreported_reader_width_keeps_the_fallback_ratio() {
+    let view = SoftwareReader::new(vec![blocks_message()]);
+    let app = &view.app;
+    app.global::<ReaderUi>().set_email_viewport_width(0.0);
+    view.render();
+    sync_reader_metadata(&ReaderRef::main(app), &view.renderer);
+    let (fallback, _) = email_viewport_size(&ReaderRef::main(app));
+    let expected = (view.renderer.borrow().layout_width / fallback as f32).max(1.0);
+    let ratio = app.global::<EmailReader>().get_width_ratio();
+    assert!(
+        (ratio - expected).abs() < 0.01,
+        "width ratio {ratio}, expected {expected}"
+    );
+    app.hide().unwrap();
+}
+
+/// A phone's window has its final size before the mail view appears and never
+/// resizes it. The reader must still learn the reading pane's width: without
+/// it each tile was drawn hundreds of times too large, and the body showed
+/// only the color of its first pixel.
+#[test]
+fn readers_that_never_resize_draw_tiles_at_their_painted_size() {
+    let view = SoftwareReader::phone(vec![blocks_message()]);
+    view.render();
+    sync_reader_metadata(&ReaderRef::main(&view.app), &view.renderer);
+    view.paint();
+    let app = &view.app;
+    let width = app.global::<ReaderUi>().get_email_viewport_width();
+    assert!(width > 0.0, "the reader never learned the pane's width");
+    let ratio = app.global::<EmailReader>().get_width_ratio();
+    let scale = app.window().scale_factor();
+    let tiles = app.global::<ReaderUi>().get_email_tiles();
+    assert!(tiles.row_count() > 1, "the message spans several tiles");
+    for tile in tiles.iter() {
+        let drawn = tile.height * width * ratio * scale;
+        let painted = tile.image.size().height as f32;
+        assert!(
+            (drawn - painted).abs() <= 2.0,
+            "a tile painted {painted} px tall is drawn {drawn} px tall"
+        );
+    }
+    app.hide().unwrap();
 }
 
 #[test]
@@ -908,7 +1095,7 @@ fn tall_messages_paint_with_the_software_renderer() {
         "the message must exceed the software renderer's range, got {physical_height}"
     );
     assert!(reader.get_body_pending());
-    assert!(!app.get_text_mode());
+    assert!(!app.global::<ReaderUi>().get_text_mode());
     assert!(reader.get_images().row_count() > 0);
     // The skeleton fades out over the loaded body.
     reader.set_body_pending(false);
@@ -937,7 +1124,7 @@ fn tall_messages_paint_with_the_software_renderer() {
     view.paint();
     reader.invoke_command("end".into());
     view.paint();
-    assert!(!app.get_text_mode());
+    assert!(!app.global::<ReaderUi>().get_text_mode());
     app.hide().unwrap();
 }
 
@@ -981,6 +1168,7 @@ fn long_quoted_conversations_paint_with_the_software_renderer() {
             MailMessage {
                 id: 100 + index,
                 html: Some(quoted.clone()),
+                html_part: true,
                 ..thread.clone()
             }
         })
@@ -996,7 +1184,13 @@ fn long_quoted_conversations_paint_with_the_software_renderer() {
         state.conversation_selected_index = 45;
     }
     view.render();
-    assert_eq!(view.app.get_thread_messages().row_count(), 46);
+    assert_eq!(
+        view.app
+            .global::<ReaderUi>()
+            .get_thread_messages()
+            .row_count(),
+        46
+    );
     let physical_height = view.body_height();
     assert!(
         physical_height > f32::from(i16::MAX),
@@ -1004,11 +1198,11 @@ fn long_quoted_conversations_paint_with_the_software_renderer() {
     );
     view.scroll_through();
     // An earlier reply is tall as well, and the newer headers follow it.
-    select_thread_message(&view.app, &view.state, &view.runtime, 40).unwrap();
+    select_thread_message(&view.app, &view.state, view.runtime.handle(), 40).unwrap();
     view.paint();
     assert!(view.body_height() > f32::from(i16::MAX));
     view.scroll_through();
-    assert!(!view.app.get_text_mode());
+    assert!(!view.app.global::<ReaderUi>().get_text_mode());
     view.app.hide().unwrap();
 }
 
@@ -1065,7 +1259,7 @@ fn messages_growing_as_images_load_paint_with_the_software_renderer() {
             .block_on(async { tokio::time::sleep(Duration::from_millis(10)).await });
         if view.renderer.borrow_mut().poll_resources() {
             view.paint();
-            sync_reader_metadata(&view.app, &view.renderer);
+            sync_reader_metadata(&ReaderRef::main(&view.app), &view.renderer);
             view.paint();
         }
     }
@@ -1075,6 +1269,6 @@ fn messages_growing_as_images_load_paint_with_the_software_renderer() {
         "loaded images must grow the message past the renderer's range, got {physical_height}"
     );
     view.scroll_through();
-    assert!(!view.app.get_text_mode());
+    assert!(!view.app.global::<ReaderUi>().get_text_mode());
     view.app.hide().unwrap();
 }

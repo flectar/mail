@@ -7,6 +7,8 @@ use flectar_mail_core::sender_identities::{is_own_address, reply_sender};
 pub(super) struct ComposeIntent {
     pub mode: String,
     pub in_reply_to_message_id: Option<i64>,
+    /// The Message-ID a reply answers when that message is not stored here.
+    pub in_reply_to_header: Option<String>,
     pub draft_id: Option<i64>,
 }
 
@@ -15,6 +17,7 @@ impl Default for ComposeIntent {
         Self {
             mode: "new".to_owned(),
             in_reply_to_message_id: None,
+            in_reply_to_header: None,
             draft_id: None,
         }
     }
@@ -27,19 +30,36 @@ pub(super) struct PreparedMessageCompose {
     pub to: String,
     pub cc: String,
     pub subject: String,
+    /// What the editor starts with.
     pub body: String,
+    /// A message edited as new keeps its formatting when this is its own.
+    pub saved: Option<SavedBody>,
+    /// The original a reply or forward carries below the editor.
+    pub quote: Option<ComposeQuote>,
     pub intent: ComposeIntent,
+    /// The original is plain text only, which a message edited as new keeps, and replies and
+    /// forwards may follow.
+    pub plain_original: bool,
 }
 
-/// Prepares a reply or forward. `translate` renders the quotation headers in
-/// the interface language, as mail clients write them for their user.
+/// A message as it was sent: its HTML, and the plain text that has to say
+/// the same for the HTML's formatting to be kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SavedBody {
+    pub html: String,
+    pub text: String,
+}
+
+/// Prepares a reply or forward, or a message edited as new. `translate`
+/// renders the quotation headers in the interface language, as mail clients
+/// write them for their user.
 pub(super) fn prepare_message_compose(
     source: &ComposeSource,
     action: &str,
     rendered_plain_text: &str,
     translate: impl Fn(UiMessage) -> String,
 ) -> Result<PreparedMessageCompose, String> {
-    if !matches!(action, "reply" | "reply_all" | "forward") {
+    if !matches!(action, "reply" | "reply_all" | "forward" | "edit_as_new") {
         return Err(format!("unsupported compose action: {action}"));
     }
 
@@ -54,12 +74,40 @@ pub(super) fn prepare_message_compose(
         .single()
         .map(|date| date_format::current().date_time(DateStyle::WeekdayMedium, date.naive_local()));
 
+    // Thunderbird's Edit As New Message: the message as it was, to send
+    // again or anew, from the address that sent it when that is one's own.
+    if action == "edit_as_new" {
+        let sender_email = if is_own_address(&source.sender_identities, &source.from.email) {
+            source.from.email.clone()
+        } else {
+            reply_sender(
+                &source.sender_identities,
+                source.to.iter().chain(source.cc.iter()),
+            )
+            .unwrap_or_else(|| source.default_sender_email.clone())
+        };
+        return Ok(PreparedMessageCompose {
+            account_id: source.account_id,
+            sender_email,
+            to: join_addresses(&source.to),
+            cc: join_addresses(&source.cc),
+            subject: source.subject.clone(),
+            body: original_body.trim_end().to_owned(),
+            saved: source.html_body.clone().map(|html| SavedBody {
+                html,
+                text: source.text_body.clone(),
+            }),
+            quote: None,
+            intent: ComposeIntent::default(),
+            plain_original: source.html_body.is_none(),
+        });
+    }
+
     if action == "forward" {
-        let original_body = original_body.trim_end();
-        let mut header = format!(
-            "\n\n---------- {} ----------\n",
+        let mut header = vec![format!(
+            "---------- {} ----------",
             translate(UiMessage::plain("Forwarded message"))
-        );
+        )];
         let lines = [
             Some(UiMessage::detail("From: {}", &sender)),
             sent_at
@@ -68,14 +116,8 @@ pub(super) fn prepare_message_compose(
             Some(UiMessage::detail("Subject: {}", &source.subject)),
             Some(UiMessage::detail("To: {}", join_addresses(&source.to))),
         ];
-        for line in lines.into_iter().flatten() {
-            header.push_str(&translate(line));
-            header.push('\n');
-        }
-        header.push('\n');
-        let mut body = String::with_capacity(header.len() + original_body.len());
-        body.push_str(&header);
-        body.push_str(original_body);
+        header.extend(lines.into_iter().flatten().map(&translate));
+        let quote = ComposeQuote::forward(&header, original_body, source.html_body.as_deref());
         // Like a reply, forward from the address the message reached.
         let sender_email = reply_sender(
             &source.sender_identities,
@@ -88,12 +130,16 @@ pub(super) fn prepare_message_compose(
             to: String::new(),
             cc: String::new(),
             subject: prefixed_subject(&source.subject, "Fwd"),
-            body,
+            body: String::new(),
+            saved: None,
+            quote: Some(quote),
             intent: ComposeIntent {
                 mode: "forward".to_owned(),
                 in_reply_to_message_id: None,
+                in_reply_to_header: None,
                 draft_id: None,
             },
+            plain_original: source.html_body.is_none(),
         });
     }
 
@@ -120,27 +166,16 @@ pub(super) fn prepare_message_compose(
     } else {
         String::new()
     };
-    let text = original_body.trim_end();
-    let quoted_len = text
-        .lines()
-        .map(|line| line.len() + 3)
-        .sum::<usize>()
-        .saturating_sub(usize::from(!text.is_empty()));
     let attribution = translate(match &sent_at {
         Some(sent_at) => UiMessage::arguments("On {}, {} wrote:", sent_at, &sender),
         None => UiMessage::detail("{} wrote:", &sender),
     });
-    let mut body = String::with_capacity(attribution.len() + 3 + quoted_len);
-    body.push_str("\n\n");
-    body.push_str(&attribution);
-    body.push('\n');
-    for (index, line) in text.lines().enumerate() {
-        if index > 0 {
-            body.push('\n');
-        }
-        body.push_str("> ");
-        body.push_str(line);
-    }
+    // A reply leaves the original's signature out of what it quotes (#544).
+    let quote = ComposeQuote::reply(
+        &attribution,
+        crate::compose_quote::without_signature(original_body),
+        source.html_body.as_deref(),
+    );
 
     Ok(PreparedMessageCompose {
         account_id: source.account_id,
@@ -148,12 +183,16 @@ pub(super) fn prepare_message_compose(
         to: format_address(primary),
         cc,
         subject: prefixed_subject(&source.subject, "Re"),
-        body,
+        body: String::new(),
+        saved: None,
+        quote: Some(quote),
         intent: ComposeIntent {
             mode: action.to_owned(),
             in_reply_to_message_id: Some(source.message_id),
+            in_reply_to_header: None,
             draft_id: None,
         },
+        plain_original: source.html_body.is_none(),
     })
 }
 
@@ -200,7 +239,7 @@ fn append_addresses<'a>(
     }
 }
 
-fn format_address(address: &flectar_mail_core::models::Address) -> String {
+pub(super) fn format_address(address: &flectar_mail_core::models::Address) -> String {
     let mut output = String::new();
     append_address(&mut output, address);
     output
@@ -214,18 +253,27 @@ fn append_address(output: &mut String, address: &flectar_mail_core::models::Addr
         .filter(|name| !name.is_empty())
     {
         Some(name) => {
-            let name = if name.contains([',', ';', '<', '>', '\r', '\n']) {
-                std::borrow::Cow::Owned(
-                    name.chars()
-                        .filter(|character| {
-                            !matches!(character, ',' | ';' | '<' | '>' | '\r' | '\n')
-                        })
-                        .collect::<String>(),
-                )
+            // A name never spans lines. One with a character that would end
+            // or split the entry goes in quotes, which the field reads back
+            // (RFC 5322 section 3.2.4), so a name from received mail can't
+            // make the field send to fewer people than it shows.
+            let name: String = name
+                .chars()
+                .filter(|character| !character.is_control())
+                .collect();
+            let name = name.trim();
+            if name.contains([',', ';', '<', '>', '"', '\\']) {
+                output.push('"');
+                for character in name.chars() {
+                    if matches!(character, '"' | '\\') {
+                        output.push('\\');
+                    }
+                    output.push(character);
+                }
+                output.push('"');
             } else {
-                std::borrow::Cow::Borrowed(name)
-            };
-            output.push_str(name.trim());
+                output.push_str(name);
+            }
             output.push_str(" <");
             output.push_str(&address.email);
             output.push('>');
@@ -234,7 +282,7 @@ fn append_address(output: &mut String, address: &flectar_mail_core::models::Addr
     }
 }
 
-fn prefixed_subject(subject: &str, prefix: &str) -> String {
+pub(super) fn prefixed_subject(subject: &str, prefix: &str) -> String {
     let subject = subject.trim();
     let already_prefixed = match prefix {
         "Re" => subject
@@ -262,17 +310,17 @@ fn prefixed_subject(subject: &str, prefix: &str) -> String {
 pub(super) fn perform_selected_action(
     _app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
-    _runtime: &tokio::runtime::Runtime,
+    _runtime: &tokio::runtime::Handle,
     action: &str,
 ) -> Result<(), String> {
-    let (selected_id, thread_id, core, using_core) = {
+    let (selected_id, target, core, using_core) = {
         let state = state.borrow();
         let selected = state
             .selected_id
             .and_then(|id| state.messages.iter().find(|message| message.id == id));
         (
             state.selected_id,
-            selected.and_then(|message| message.thread_id),
+            selected.and_then(MailTarget::of),
             state.core.clone(),
             state.using_core,
         )
@@ -281,13 +329,13 @@ pub(super) fn perform_selected_action(
         return Err("mail account is not ready".to_owned());
     }
     let core = core.ok_or_else(|| "mail core is unavailable".to_owned())?;
-    let thread_id = thread_id.ok_or_else(|| "no message is selected".to_owned())?;
+    let target = target.ok_or_else(|| "no message is selected".to_owned())?;
     mail_work::enqueue(
         state,
         core,
         vec![(
             selected_id.unwrap(),
-            thread_id,
+            target,
             mail_work::Operation::Action(action.to_owned()),
         )],
     )
@@ -296,16 +344,19 @@ pub(super) fn perform_selected_action(
 pub(super) fn format_file_size(size: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
     if size < 1024 {
         format!("{size} B")
     } else if (size as f64) < MB {
         format!("{:.1} KB", size as f64 / KB)
-    } else {
+    } else if (size as f64) < GB {
         format!("{:.1} MB", size as f64 / MB)
+    } else {
+        format!("{:.1} GB", size as f64 / GB)
     }
 }
 
-pub(super) fn apply_compose_files(app: &AppWindow, files: &[ComposeFile]) {
+pub(super) fn apply_compose_files(ui: &ComposerUi<'_>, files: &[ComposeFile]) {
     let rows = files
         .iter()
         .map(|file| {
@@ -323,8 +374,8 @@ pub(super) fn apply_compose_files(app: &AppWindow, files: &[ComposeFile]) {
         })
         .collect::<Vec<_>>();
     let total = files.iter().map(|file| file.size).sum::<u64>();
-    app.set_compose_attachments(ModelRc::new(VecModel::from(rows)));
-    app.set_compose_attachment_summary(
+    ui.set_attachments(ModelRc::new(VecModel::from(rows)));
+    ui.set_attachment_summary(
         if files.is_empty() {
             "".to_owned()
         } else {
@@ -339,28 +390,37 @@ pub(super) fn apply_compose_files(app: &AppWindow, files: &[ComposeFile]) {
     );
 }
 
+/// Where a composer is shown: its window's `ComposerUi`, the window itself
+/// for the scale factor, and whether that window paints at all.
+pub(super) struct ComposeView<'a> {
+    pub(super) ui: ComposerUi<'a>,
+    pub(super) window: &'a slint::Window,
+    pub(super) suspended: bool,
+}
+
 pub(super) fn apply_rich_compose(
-    app: &AppWindow,
+    view: &ComposeView<'_>,
     document: &RichComposeDocument,
     selection: ComposeSelection,
     editor: &mut LazyComposeEditor,
 ) {
-    app.set_compose_body(document.text().into());
-    apply_rich_compose_state(app, document, selection);
-    apply_compose_editor_surface(app, document, selection, editor);
+    view.ui.set_body(document.text().into());
+    apply_rich_compose_state(&view.ui, document, selection);
+    apply_compose_editor_surface(view, document, selection, editor);
 }
 
 pub(super) fn apply_compose_editor_surface(
-    app: &AppWindow,
+    view: &ComposeView<'_>,
     document: &RichComposeDocument,
     selection: ComposeSelection,
     editor: &mut LazyComposeEditor,
 ) {
-    if app.get_render_suspended() || !app.get_compose_open() {
+    let ui = &view.ui;
+    if view.suspended || !ui.get_open() {
         return;
     }
-    let width = app.get_compose_editor_width().max(1.0);
-    let viewport_height = app.get_compose_editor_viewport_height().max(1.0);
+    let width = ui.get_editor_width().max(1.0);
+    let viewport_height = ui.get_editor_viewport_height().max(1.0);
     let (width, viewport_height) = if width <= 1.0 || viewport_height <= 1.0 {
         (640.0, 360.0)
     } else {
@@ -371,15 +431,15 @@ pub(super) fn apply_compose_editor_surface(
         selection,
         width,
         viewport_height,
-        app.get_compose_editor_scroll_y().max(0.0),
-        app.window().scale_factor(),
-        compose_editor_style(app),
-        app.get_compose_editor_preedit_text().as_str(),
+        ui.get_editor_scroll_y().max(0.0),
+        view.window.scale_factor(),
+        compose_editor_style(ui),
+        ui.get_editor_preedit_text().as_str(),
     );
-    apply_rendered_compose_editor(app, rendered);
+    apply_rendered_compose_editor(ui, rendered);
 }
 
-pub(super) fn apply_rendered_compose_editor(app: &AppWindow, rendered: RenderedComposeEditor) {
+pub(super) fn apply_rendered_compose_editor(ui: &ComposerUi<'_>, rendered: RenderedComposeEditor) {
     let started = crate::renderer::render_timings_enabled().then(std::time::Instant::now);
     let tiles = rendered
         .tiles
@@ -391,7 +451,7 @@ pub(super) fn apply_rendered_compose_editor(app: &AppWindow, rendered: RenderedC
         })
         .collect::<Vec<_>>();
     let tile_count = tiles.len();
-    let retained = app.get_compose_editor_tiles();
+    let retained = ui.get_editor_tiles();
     let replaced_model = if let Some(model) = retained
         .as_any()
         .downcast_ref::<VecModel<ComposeEditorTile>>()
@@ -399,13 +459,19 @@ pub(super) fn apply_rendered_compose_editor(app: &AppWindow, rendered: RenderedC
         crate::reconcile_model_rows_by(model, tiles, |tile| tile.y.to_bits(), PartialEq::eq);
         false
     } else {
-        app.set_compose_editor_tiles(ModelRc::new(VecModel::from(tiles)));
+        ui.set_editor_tiles(ModelRc::new(VecModel::from(tiles)));
         true
     };
-    app.set_compose_editor_content_height(rendered.content_height);
-    app.set_compose_editor_caret_x(rendered.caret_x);
-    app.set_compose_editor_caret_y(rendered.caret_y);
-    app.set_compose_editor_caret_height(rendered.caret_height);
+    ui.set_editor_content_height(rendered.content_height);
+    ui.set_editor_caret_x(rendered.caret_x);
+    ui.set_editor_caret_y(rendered.caret_y);
+    ui.set_editor_caret_height(rendered.caret_height);
+    let [x, y, width, height] = rendered.object_box.unwrap_or_default();
+    ui.set_editor_object_shown(rendered.object_box.is_some());
+    ui.set_editor_object_x(x);
+    ui.set_editor_object_y(y);
+    ui.set_editor_object_width(width);
+    ui.set_editor_object_height(height);
     if let Some(started) = started {
         eprintln!(
             "compose Slint model update: {:.2}ms tiles={tile_count} replaced_model={replaced_model}",
@@ -414,39 +480,73 @@ pub(super) fn apply_rendered_compose_editor(app: &AppWindow, rendered: RenderedC
     }
 }
 
-pub(super) fn compose_editor_style(app: &AppWindow) -> ComposeEditorStyle {
-    let selection = app.get_compose_editor_selection_color();
+pub(super) fn compose_editor_style(ui: &ComposerUi<'_>) -> ComposeEditorStyle {
+    let selection = ui.get_editor_selection_color();
     ComposeEditorStyle {
-        text: app.get_compose_editor_text_color(),
-        link: app.get_compose_editor_link_color(),
+        text: ui.get_editor_text_color(),
+        link: ui.get_editor_link_color(),
         selection: slint::Color::from_argb_u8(
             140,
             selection.red(),
             selection.green(),
             selection.blue(),
         ),
-        selected_text: app.get_compose_editor_selected_text_color(),
+        selected_text: ui.get_editor_selected_text_color(),
+        misspelling: ui.get_editor_misspelling_color(),
+        // Plain text is written in the font it's read in (#544).
+        fixed_width: ui.get_plain_text() && crate::plain_text_view::look().fixed_width,
+        layout_colors: crate::composer::message_colors(),
     }
 }
 
 pub(super) fn apply_rich_compose_state(
-    app: &AppWindow,
+    ui: &ComposerUi<'_>,
     document: &RichComposeDocument,
     selection: ComposeSelection,
 ) {
     let active = document.active_marks();
-    app.set_compose_selection_start(selection.start);
-    app.set_compose_selection_end(selection.end);
-    app.set_compose_bold_active(active.bold);
-    app.set_compose_italic_active(active.italic);
-    app.set_compose_underline_active(active.underline);
-    app.set_compose_strike_active(active.strike);
-    app.set_compose_code_active(active.code);
-    app.set_compose_active_link_url(document.active_link().unwrap_or_default().into());
+    ui.set_selection_start(selection.start);
+    ui.set_selection_end(selection.end);
+    ui.set_bold_active(active.bold);
+    ui.set_italic_active(active.italic);
+    ui.set_underline_active(active.underline);
+    ui.set_strike_active(active.strike);
+    ui.set_code_active(active.code);
+    ui.set_active_link_url(document.active_link().unwrap_or_default().into());
+    ui.set_active_color(color_choice(active.color));
+    ui.set_active_highlight(color_choice(active.highlight));
+    ui.set_active_size(active.size.map_or("", |size| size.name()).into());
+    ui.set_active_family(active.family.map_or("", |family| family.name()).into());
+    ui.set_active_align(active.align.name().into());
+    let image = document.selected_image();
+    ui.set_active_image_size(
+        match image {
+            Some(image) => rich_compose::ImageSize::of(image).map_or("custom", |size| size.name()),
+            None => "",
+        }
+        .into(),
+    );
+    ui.set_active_image_alt(image.map_or("", |image| &*image.alt).into());
+    ui.set_active_image_width(image.map_or(0, |image| image.width.min(i32::MAX as u32) as i32));
+    ui.set_signature_edited(document.changed_since_saved());
+    ui.set_active_image_shown_width(
+        image.map_or(0, |image| image.shown_size().0.min(i32::MAX as u32) as i32),
+    );
+    ui.set_active_layout(document.selected_layout().is_some());
+}
+
+/// A color the selection shares as the toolbar shows it: `#rrggbb`, `none` when it has none,
+/// or nothing when it mixes several.
+fn color_choice(color: Option<Option<rich_compose::Rgb>>) -> slint::SharedString {
+    match color {
+        Some(Some(color)) => rich_compose::css_rgb(color).into(),
+        Some(None) => "none".into(),
+        None => slint::SharedString::new(),
+    }
 }
 
 pub(super) fn apply_compose_contacts(
-    app: &AppWindow,
+    ui: &ComposerUi<'_>,
     contacts: &[flectar_mail_core::models::Address],
 ) {
     let rows = contacts
@@ -455,13 +555,14 @@ pub(super) fn apply_compose_contacts(
             name: contact.name.clone().unwrap_or_default().into(),
             email: contact.email.clone().into(),
             initials: contact_initials(contact).into(),
+            avatar_tone: crate::avatar_tone::avatar_tone(&contact.email),
         })
         .collect::<Vec<_>>();
-    app.set_compose_contact_suggestions(ModelRc::new(VecModel::from(rows)));
+    ui.set_contact_suggestions(ModelRc::new(VecModel::from(rows)));
 }
 
 pub(super) fn apply_email_templates(
-    app: &AppWindow,
+    ui: &ComposerUi<'_>,
     templates: &[flectar_mail_core::models::Snippet],
 ) {
     let rows = templates
@@ -476,7 +577,7 @@ pub(super) fn apply_email_templates(
             })
         })
         .collect::<Vec<_>>();
-    app.set_compose_templates(ModelRc::new(VecModel::from(rows)));
+    ui.set_templates(ModelRc::new(VecModel::from(rows)));
 }
 
 pub(super) fn contact_initials(contact: &flectar_mail_core::models::Address) -> String {
@@ -497,7 +598,7 @@ pub(super) fn contact_initials(contact: &flectar_mail_core::models::Address) -> 
 }
 
 pub(super) fn compose_recipient_query(recipients: &str) -> String {
-    let token_start = recipients.rfind([',', ';']).map_or(0, |index| index + 1);
+    let token_start = recipients.rfind([',', ';', '\n']).map_or(0, |index| index + 1);
     recipients[token_start..].trim().to_owned()
 }
 
@@ -511,7 +612,7 @@ pub(super) fn complete_compose_recipient(
     {
         return recipients.to_owned();
     }
-    let token_start = recipients.rfind([',', ';']).map_or(0, |index| index + 1);
+    let token_start = recipients.rfind([',', ';', '\n']).map_or(0, |index| index + 1);
     let prefix = recipients[..token_start].trim_end();
     let clean_name = contact
         .name
@@ -528,43 +629,17 @@ pub(super) fn complete_compose_recipient(
         };
     if prefix.is_empty() {
         format!("{recipient}, ")
-    } else {
+    } else if prefix.ends_with([',', ';']) {
         format!("{prefix} {recipient}, ")
+    } else {
+        // A newline-separated prefix normalizes to a comma separator so the
+        // completed address never glues onto the previous line.
+        format!("{prefix}, {recipient}, ")
     }
 }
 
-pub(super) fn clear_compose(
-    app: &AppWindow,
-    files: &Rc<RefCell<Vec<ComposeFile>>>,
-    session: &Cell<u64>,
-    document: &Rc<RefCell<RichComposeDocument>>,
-    editor: &Rc<RefCell<LazyComposeEditor>>,
-    contacts: &Rc<RefCell<Vec<flectar_mail_core::models::Address>>>,
-) {
-    files.borrow_mut().clear();
-    // A picker still open for this composer must not attach to the next one.
-    session.set(session.get().wrapping_add(1));
-    app.global::<AccountMailPreferences>()
-        .invoke_composer_reset();
-    document.borrow_mut().reset();
-    editor.borrow_mut().release();
-    app.set_compose_editor_tiles(ModelRc::default());
-    contacts.borrow_mut().clear();
-    apply_compose_files(app, &[]);
-    apply_compose_contacts(app, &[]);
-    app.set_compose_sending(false);
-    app.set_compose_open(false);
-    app.set_compose_mode("new".into());
-    app.set_compose_to("".into());
-    app.set_compose_cc("".into());
-    app.set_compose_bcc("".into());
-    app.set_compose_subject("".into());
-    app.set_compose_body("".into());
-    app.set_compose_notice(UiMessage::EMPTY);
-    app.set_compose_notice_is_error(false);
-    apply_rich_compose_state(app, &document.borrow(), ComposeSelection::default());
-}
-
+/// The original's files once fetched: each one's path, name and size, or
+/// why it could not be had.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -596,6 +671,7 @@ mod tests {
             source: SenderIdentitySource::Provider,
             delivery_status: SenderDeliveryStatus::Unknown,
             delivery_error: None,
+            bcc: Vec::new(),
         }
     }
 
@@ -621,6 +697,8 @@ mod tests {
             subject: "Launch plan".to_owned(),
             date: 1_777_000_000_000,
             text_body: "First line\nSecond line".to_owned(),
+            html_body: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -636,7 +714,14 @@ mod tests {
             "Jon <jon@example.com>, Lena <lena@example.com>"
         );
         assert_eq!(prepared.subject, "Re: Launch plan");
-        assert!(prepared.body.contains("> First line\n> Second line"));
+        assert!(prepared.body.is_empty(), "the reply starts empty");
+        assert!(
+            prepared
+                .quote
+                .unwrap()
+                .plain
+                .ends_with("wrote:\n> First line\n> Second line")
+        );
         assert_eq!(prepared.intent.in_reply_to_message_id, Some(91));
     }
 
@@ -688,6 +773,25 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_quotes_the_original_without_its_signature() {
+        let mut source = source();
+        source.html_body = None;
+        let body = "The plan is ready.\n\n-- \nMaya\nBuild team";
+        let reply = prepare_message_compose(&source, "reply", body, english).unwrap();
+        let quote = reply.quote.unwrap();
+        assert!(
+            quote.plain.ends_with("> The plan is ready."),
+            "{}",
+            quote.plain
+        );
+        assert!(!quote.plain.contains("Maya\n"), "{}", quote.plain);
+        assert!(!quote.html.contains("Build team"), "{}", quote.html);
+        // A forward passes the whole message on.
+        let forward = prepare_message_compose(&source, "forward", body, english).unwrap();
+        assert!(forward.quote.unwrap().plain.ends_with("Build team"));
+    }
+
+    #[test]
     fn forward_starts_unaddressed_and_does_not_join_the_original_thread() {
         let prepared =
             prepare_message_compose(&source(), "forward", "Rendered body", english).unwrap();
@@ -695,14 +799,56 @@ mod tests {
         assert!(prepared.to.is_empty());
         assert!(prepared.cc.is_empty());
         assert_eq!(prepared.subject, "Fwd: Launch plan");
+        let quote = prepared.quote.unwrap();
+        assert!(quote.forward);
         assert!(
-            prepared
-                .body
-                .contains("---------- Forwarded message ----------")
+            quote
+                .plain
+                .starts_with("---------- Forwarded message ----------")
         );
-        assert!(prepared.body.ends_with("Rendered body"));
+        assert!(quote.plain.ends_with("Rendered body"));
         assert_eq!(prepared.intent.mode, "forward");
         assert_eq!(prepared.intent.in_reply_to_message_id, None);
+    }
+
+    #[test]
+    fn a_message_edited_as_new_is_the_message_as_it_was_and_no_reply() {
+        let prepared =
+            prepare_message_compose(&source(), "edit_as_new", "Rendered body\n\n", english)
+                .unwrap();
+
+        assert_eq!(prepared.account_id, 7);
+        assert_eq!(
+            prepared.to, "Alex <alex@example.com>, Jon <jon@example.com>",
+            "the same recipients, the account's own address too"
+        );
+        assert_eq!(
+            prepared.cc,
+            "Jon Duplicate <JON@example.com>, Lena <lena@example.com>"
+        );
+        assert_eq!(prepared.subject, "Launch plan", "no prefix");
+        assert_eq!(prepared.body, "Rendered body");
+        assert_eq!(prepared.intent, ComposeIntent::default());
+        // Received: sent from the address it reached.
+        assert_eq!(prepared.sender_email, "alex@example.com");
+
+        // Sent from an alias: sent from it again.
+        let mut sent = source();
+        sent.from = address("Alex at work", "work@example.net");
+        let prepared = prepare_message_compose(&sent, "edit_as_new", "", english).unwrap();
+        assert_eq!(prepared.sender_email, "work@example.net");
+        assert_eq!(prepared.body, "First line\nSecond line");
+        assert!(prepared.saved.is_none(), "no HTML to keep");
+
+        // Its HTML comes with the plain text it was sent with, which the
+        // HTML has to match for its formatting to be kept.
+        sent.html_body = Some("<div>First line</div><div>Second line</div>".to_owned());
+        let prepared =
+            prepare_message_compose(&sent, "edit_as_new", "Rendered body", english).unwrap();
+        let saved = prepared.saved.unwrap();
+        assert_eq!(saved.html, "<div>First line</div><div>Second line</div>");
+        assert_eq!(saved.text, sent.text_body);
+        assert_eq!(prepared.body, "Rendered body");
     }
 
     #[test]
@@ -716,17 +862,15 @@ mod tests {
         );
         let reply = prepare_message_compose(&source(), "reply", "", english).unwrap();
         assert_eq!(
-            reply.body,
-            format!(
-                "\n\nOn {sent_at}, Maya <maya@example.com> wrote:\n> First line\n> Second line"
-            )
+            reply.quote.unwrap().plain,
+            format!("On {sent_at}, Maya <maya@example.com> wrote:\n> First line\n> Second line")
         );
 
         let forward = prepare_message_compose(&source(), "forward", "", english).unwrap();
         assert_eq!(
-            forward.body,
+            forward.quote.unwrap().plain,
             format!(
-                "\n\n---------- Forwarded message ----------\nFrom: Maya <maya@example.com>\n\
+                "---------- Forwarded message ----------\nFrom: Maya <maya@example.com>\n\
                  Date: {sent_at}\nSubject: Launch plan\n\
                  To: Alex <alex@example.com>, Jon <jon@example.com>\n\nFirst line\nSecond line"
             )
@@ -734,16 +878,30 @@ mod tests {
 
         let shouted = |message: UiMessage| message.english().to_uppercase();
         let forward = prepare_message_compose(&source(), "forward", "", shouted).unwrap();
-        assert!(forward.body.starts_with(
-            "\n\n---------- FORWARDED MESSAGE ----------\nFROM: MAYA <MAYA@EXAMPLE.COM>\nDATE: "
+        assert!(forward.quote.unwrap().plain.starts_with(
+            "---------- FORWARDED MESSAGE ----------\nFROM: MAYA <MAYA@EXAMPLE.COM>\nDATE: "
         ));
         let mut undated = source();
         undated.date = i64::MAX;
         let reply = prepare_message_compose(&undated, "reply", "", english).unwrap();
         assert!(
             reply
-                .body
-                .starts_with("\n\nMaya <maya@example.com> wrote:\n> First line")
+                .quote
+                .unwrap()
+                .plain
+                .starts_with("Maya <maya@example.com> wrote:\n> First line")
+        );
+
+        // An HTML original is quoted as HTML.
+        let mut html = source();
+        html.html_body = Some("<body><p>First <b>line</b></p></body>".to_owned());
+        let reply = prepare_message_compose(&html, "reply", "", english).unwrap();
+        assert!(
+            reply
+                .quote
+                .unwrap()
+                .html
+                .contains("<p>First <b>line</b></p></blockquote>")
         );
     }
 
@@ -764,6 +922,25 @@ mod tests {
                 .unwrap()
                 .subject,
             "FW: Launch plan"
+        );
+    }
+
+    #[test]
+    fn recipient_query_uses_text_after_last_separator_including_newlines() {
+        assert_eq!(compose_recipient_query("ada@example.com, gr"), "gr");
+        assert_eq!(compose_recipient_query("ada@example.com; gr"), "gr");
+        assert_eq!(compose_recipient_query("ada@example.com\ngr"), "gr");
+    }
+
+    #[test]
+    fn complete_recipient_keeps_newline_separated_prefix_usable() {
+        let completed = complete_compose_recipient(
+            "ada@example.com\ngr",
+            &address("Grace", "grace@example.com"),
+        );
+        assert_eq!(
+            completed,
+            "ada@example.com, Grace <grace@example.com>, "
         );
     }
 }

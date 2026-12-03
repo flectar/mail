@@ -123,6 +123,7 @@ async fn hundred_k_messages_stay_instant() {
                 folder_id: None,
                 cursor: None,
                 limit: 50,
+                order: flectar_mail_core::models::ListOrder::NewestFirst,
             },
         )
     })
@@ -143,6 +144,7 @@ async fn hundred_k_messages_stay_instant() {
                     folder_id: None,
                     cursor: None,
                     limit: 50,
+                    order: flectar_mail_core::models::ListOrder::NewestFirst,
                 },
             )
         })
@@ -165,6 +167,7 @@ async fn hundred_k_messages_stay_instant() {
                     folder_id: None,
                     cursor: None,
                     limit: 1,
+                    order: flectar_mail_core::models::ListOrder::NewestFirst,
                 },
             )
         })
@@ -176,7 +179,12 @@ async fn hundred_k_messages_stay_instant() {
     // All native sidebar badges are refreshed together after mutations.
     let t0 = Instant::now();
     let badges = db
-        .read(|conn| repo::counts::mailbox_badge_counts(conn))
+        .read(|conn| {
+            repo::counts::mailbox_badge_counts(
+                conn,
+                flectar_mail_core::models::MailGrouping::Conversations,
+            )
+        })
         .await
         .unwrap();
     let badge_ms = t0.elapsed().as_millis();
@@ -202,6 +210,7 @@ async fn hundred_k_messages_stay_instant() {
                             thread_id: i64::MAX,
                         }),
                         limit: 50,
+                        order: flectar_mail_core::models::ListOrder::NewestFirst,
                     },
                 )
             }

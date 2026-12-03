@@ -1,48 +1,117 @@
 mod account_controller;
+mod account_discovery;
 mod account_mail_preferences;
+mod account_status;
+#[cfg(desktop)]
+pub mod agents;
+mod ai_features;
 mod app_icon;
 #[cfg(test)]
 mod account_removal_tests;
+mod app_runtime;
 mod attachment_controller;
+mod attachment_reminder;
+mod auto_replies;
 #[cfg(desktop)]
 mod autostart;
+mod avatar_tone;
+/// The unread count where the app draws it itself.
+#[cfg(any(
+    test,
+    target_os = "windows",
+    all(linux_desktop, not(feature = "flatpak"))
+))]
+mod badge_pixels;
+mod block_sender;
 mod browser;
 pub use browser::ExternalUrlOpener;
 mod calendar;
+mod calendar_layout;
 mod compose_controller;
 mod compose_editor;
+mod compose_paste;
+mod compose_quote;
+mod composer;
+mod contact_import;
 mod contacts;
+mod corners;
 mod data_controller;
 mod date_format;
+mod dav_discovery;
+#[cfg(desktop)]
+mod default_email_app;
 mod document_preview;
 pub mod documents;
 mod email_document;
 pub mod favicon;
 mod files_controller;
+#[cfg(all(linux_desktop, feature = "flatpak"))]
+mod flatpak_secrets;
+mod folder_roles;
+mod folder_visibility;
+mod han_fallback;
 mod import_controller;
+mod invitation;
+mod kept_messages;
 mod keyboard_keys;
 mod latest_load;
+mod link_services;
 mod mail;
 #[cfg(test)]
 mod mail_drop_tests;
 mod mail_groups;
 mod mail_navigation;
 mod mail_render_projection;
+mod mail_rules;
 mod mail_scope;
 mod mail_setup;
 mod mail_view_model;
-mod mail_work;
-mod message_appearance;
-mod number_format;
-mod oauth_browser;
 #[cfg(test)]
-mod on_screen_surface_tests;
+mod mail_window_tests;
+mod mail_work;
+mod mailto_links;
+mod memory;
+mod message_appearance;
+mod message_source;
+mod motion;
+mod move_picker;
+mod network;
+mod notifications;
+/// What Android asks of the app without its window.
+#[cfg(background_engine)]
+pub use notifications::engine::{
+    EngineServices, check_for_mail, respond_in_background, stop_check, window_ended,
+    window_starting,
+};
+pub use notifications::{
+    Act, Alert, AlertId, Availability, Badge, Controls, Failure, FixedWords, HostFuture,
+    NewMailNotification, NotificationHost, Response, Route, parse_payload, payload, respond,
+};
+mod app_language;
+mod automatic_copies;
+pub use app_language::AppLanguage;
+mod number_format;
+mod privacy_consent;
+pub use privacy_consent::PrivacyConsent;
+mod oauth_browser;
+mod open_messages;
 pub mod pdf_preview;
+mod photo_shrink;
+mod plain_text_view;
 pub mod platform;
 mod preview_controls;
+pub mod qr_scanner;
+pub use qr_scanner::{QrScannerHost, ScanError, ScanFuture, ScanResult, ScanTexts};
+mod read_marking;
+mod read_receipts;
 mod reader_clipboard;
+mod reader_host;
 #[cfg(test)]
 mod reader_validation;
+#[cfg(desktop)]
+mod reader_window;
+#[cfg(all(test, desktop))]
+mod reader_window_tests;
 #[cfg(test)]
 mod screenshot_email;
 #[cfg(test)]
@@ -55,20 +124,41 @@ mod remote;
 mod renderer;
 mod renderer_input_controller;
 mod renderer_preferences;
+mod rendering_report;
 mod retained_model;
 mod rich_compose;
+mod saved_searches;
+mod sender_picker;
+mod server_search;
 mod settings_controller;
+#[cfg(feature = "remote-content")]
+mod signature_pictures;
+pub mod spelling;
+pub use spelling::{SpellingHost, SpellingSession};
 mod sidebar_model;
 #[cfg(desktop)]
 mod single_instance;
 mod startup;
 mod startup_metrics;
+mod sync_controller;
 mod tabs;
+#[cfg(test)]
+mod tall_surface_tests;
+mod text_size;
 mod theme;
+mod translation;
+mod tray;
 mod ui_dispatch;
 mod ui_message;
+mod undo;
+mod unsubscribe;
+mod updates;
+mod when_picker;
 mod window_chrome;
 mod window_controller;
+#[cfg(desktop)]
+mod window_places;
+mod word_diff;
 
 slint::include_modules!();
 
@@ -83,6 +173,7 @@ use calendar::{LocalCalendarState, apply_calendar, first_of_month, refresh_calen
 use chrono::{Duration as ChronoDuration, Local, NaiveDate, NaiveTime, TimeZone};
 use compose_controller::*;
 use compose_editor::{ComposeEditorStyle, LazyComposeEditor, RenderedComposeEditor};
+use compose_quote::ComposeQuote;
 use contacts::{
     ContactDirectoryState, apply_contact_directory, apply_contact_rows, clear_contact_form,
 };
@@ -97,22 +188,24 @@ use flectar_mail_core::config::Paths;
 use flectar_mail_core::models::ThreadCursor;
 use flectar_mail_core::models::{
     Account, AccountConfig, AddPasswordAccountArgs, CalendarConnection, CardDavConnection,
-    ConnectionSecurity, ContactRecord, ContactRecordCursor, ContactRecordPage, CreateEventArgs,
-    DraftAttachmentIn, Label, MailConnectionSettings, MailProfile, MailProtocol, Provider,
-    Settings, Snippet, UpdateEventArgs,
+    CheckInterval, ConnectionSecurity, ContactRecord, ContactRecordCursor, ContactRecordPage,
+    CreateEventArgs, DraftAttachmentIn, Label, ListOrder, LoginMethod, MailConnectionSettings,
+    MailGrouping, MailProfile, MailProtocol, Provider, Settings, Snippet, UpdateEventArgs,
 };
 #[cfg(test)]
 use mail::fixture_messages;
 use mail::{
-    ComposeMessage, ComposeSource, CoreMailSource, MailCursor, MailMessage, MailboxEntry,
-    display_preview,
+    ComposeMessage, ComposeSource, CoreMailSource, MailCursor, MailMessage, MailMetadata,
+    MailTarget, MailboxEntry, SidebarBadges, display_preview, preview_document,
 };
 use mail_groups::{
-    MailGroupState, mail_group_key, mail_list_entry_key, project_mail_list, same_mail_list_entry,
+    MailGroupState, earlier_entry, mail_group_key, mail_list_entry_key, project_mail_list,
+    same_mail_list_entry, server_only_entry,
 };
 use mail_render_projection::*;
-use mail_scope::{Scope, StandardMailbox};
+use mail_scope::{Scope, StandardMailbox, accounts_to_check};
 use mail_view_model::*;
+use reader_host::{PerReader, ReaderHost, ReaderKey, ReaderRef};
 use renderer::{GpuEmailRenderer, RenderedEmail};
 use renderer_input_controller::register_renderer_input_callbacks;
 use rich_compose::{ComposeSelection, RichComposeDocument};
@@ -121,7 +214,7 @@ use sidebar_model::{SidebarAnimation, SidebarModel, refresh_sidebar, refresh_sid
 use slint::{DataTransfer, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, VecModel};
 use startup::{
     PendingCoreUpdates, StartupCalendarSnapshot, StartupSnapshot, StartupUpdate,
-    WarmStartCacheWriter, WarmStartProjection, WarmStartSnapshot, apply_settings,
+    WarmStartCacheWriter, WarmStartCursor, WarmStartProjection, WarmStartSnapshot, apply_settings,
     apply_warm_start_snapshot, load_startup_calendar_snapshot, load_startup_mail_metadata,
     load_startup_snapshot, load_warm_start_snapshot, spawn_core_event_listener,
 };
@@ -354,6 +447,11 @@ struct ComposeFile {
     /// clearing the composer releases it; drafts and sends stage the file in
     /// Core first.
     _import: Option<Rc<documents::ImportedDocument>>,
+    /// A JPEG photo large enough to go out shrunk.
+    shrinkable: bool,
+    /// The photo this file is a shrunk copy of, which comes back when the message's photos
+    /// no longer go out shrunk.
+    original: Option<Box<ComposeFile>>,
 }
 
 struct FaviconUpdate {
@@ -377,6 +475,8 @@ struct ProfileAvatarUpdate {
 }
 
 struct SyncUpdate {
+    /// The accounts checked, or every account.
+    accounts: Option<Vec<i64>>,
     result: Result<(), String>,
     metadata: Option<mail::MailMetadata>,
 }
@@ -397,10 +497,43 @@ struct MailListUpdate {
 enum MailListUpdateKind {
     Refresh,
     Pagination { cursor: MailCursor, generation: u64 },
+    /// The rows before the first one, which `first` is the cursor of.
+    Earlier {
+        first: MailCursor,
+        generation: u64,
+    },
 }
 
 struct MailMetadataUpdate {
     result: Result<mail::MailMetadata, String>,
+}
+
+/// A folder and every folder in it, as the sidebar lists them.
+fn folder_tree_ids(mailboxes: &[MailboxEntry], folder_id: i64) -> Vec<i64> {
+    let parents = mailboxes
+        .iter()
+        .filter(|mailbox| mailbox.folder_id >= 0)
+        .map(|mailbox| (mailbox.folder_id, mailbox.parent_folder_id))
+        .collect::<HashMap<_, _>>();
+    std::iter::once(folder_id)
+        .chain(
+            parents
+                .keys()
+                .copied()
+                .filter(|&folder| folder != folder_id),
+        )
+        .filter(|&folder| {
+            let mut candidate = folder;
+            let mut visited = HashSet::new();
+            while candidate >= 0 && visited.insert(candidate) {
+                if candidate == folder_id {
+                    return true;
+                }
+                candidate = parents.get(&candidate).copied().unwrap_or(-1);
+            }
+            false
+        })
+        .collect()
 }
 
 struct FolderMutationUpdate {
@@ -431,7 +564,7 @@ struct ContactLoadUpdate {
 }
 
 fn spawn_contact_page(
-    runtime: &tokio::runtime::Runtime,
+    runtime: &tokio::runtime::Handle,
     core: CoreMailSource,
     updates: UiSender<ContactLoadUpdate>,
     scope: String,
@@ -496,7 +629,6 @@ struct AccountPresentationSettings {
     active_profile: Option<String>,
     show_markers: bool,
     account_colors: HashMap<String, String>,
-    account_short_names: HashMap<String, String>,
 }
 
 impl AccountPresentationSettings {
@@ -506,7 +638,6 @@ impl AccountPresentationSettings {
             active_profile: settings.active_mail_profile.clone(),
             show_markers: settings.show_account_badges,
             account_colors: settings.account_colors.clone(),
-            account_short_names: settings.account_short_names.clone(),
         }
     }
 
@@ -552,14 +683,6 @@ impl AccountPresentationSettings {
         self.account_colors.contains_key(&account_id.to_string())
     }
 
-    fn account_label<'a>(&'a self, account_id: i64, fallback: &'a str) -> &'a str {
-        self.account_short_names
-            .get(&account_id.to_string())
-            .map(String::as_str)
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or(fallback)
-    }
-
     fn remove_account(&mut self, account_id: i64) {
         for profile in &mut self.profiles {
             profile.account_ids.retain(|id| *id != account_id);
@@ -568,9 +691,7 @@ impl AccountPresentationSettings {
         if self.active_profile().is_none() {
             self.active_profile = None;
         }
-        let key = account_id.to_string();
-        self.account_colors.remove(&key);
-        self.account_short_names.remove(&key);
+        self.account_colors.remove(&account_id.to_string());
     }
 }
 
@@ -613,12 +734,22 @@ struct InboxState {
     conversation_messages: Vec<MailMessage>,
     conversation_selected_index: usize,
     conversation_rows: Rc<VecModel<ThreadMessageRow>>,
+    /// The messages open in the conversation, and the renderers of the ones
+    /// kept open beside the active message in `email_renderer` (#435).
+    kept: kept_messages::KeptMessages,
     labels: Vec<Label>,
     email_rows: Rc<VecModel<EmailRow>>,
     mail_list_entries: Rc<VecModel<MailListEntry>>,
     mail_groups: MailGroupState,
     mailboxes: Vec<MailboxEntry>,
     unified_mailboxes: Vec<MailboxEntry>,
+    sidebar_badges: SidebarBadges,
+    /// Unread mail only on the server of the scope it was counted for.
+    server_only: Option<(Scope, u32)>,
+    /// The searches the sidebar keeps, with their unread mail.
+    saved_searches: Vec<mail::SavedSearchEntry>,
+    /// The search of the servers for the list's search.
+    server_search: server_search::ServerSearch,
     mail_work: Option<mail_work::MailWork>,
     collapsed_folder_ids: HashSet<i64>,
     collapsed_sidebar_sections: HashSet<String>,
@@ -635,7 +766,14 @@ struct InboxState {
     inbox_count: usize,
     page: usize,
     next_cursor: Option<MailCursor>,
+    /// Where the rows start when the list's earlier rows aren't loaded: a
+    /// list opened at a message further down than one read goes. Refreshes
+    /// read from here, and the list offers the rows before.
+    window_start: Option<MailCursor>,
     selected_id: Option<i32>,
+    /// The message a step back last closed, which forward opens again until
+    /// another message or folder opens.
+    reopen_id: Option<i32>,
     /// Conversation to select once the next replacing page arrives, for a
     /// tab restored without cached rows.
     pending_selection: Option<i32>,
@@ -658,6 +796,8 @@ struct InboxState {
     favicon_generation: u64,
     favicon_tx: UiSender<FaviconUpdate>,
     connected_accounts: Vec<Account>,
+    /// How each account's checks are going, for its sidebar heading.
+    account_activity: account_status::AccountActivity,
     account_configs: Vec<AccountConfig>,
     /// Mail imported into folders on this device, which belongs to no
     /// account.
@@ -680,7 +820,15 @@ struct InboxState {
     profile_avatar_tx: UiSender<ProfileAvatarUpdate>,
     remote_images_enabled: bool,
     remote_images_override_id: Option<i32>,
-    mark_read_on_open: bool,
+    /// When an opened unread message counts as read.
+    mark_read: flectar_mail_core::models::MarkRead,
+    /// Whether the mail list shows conversations or each message on its own.
+    grouping: MailGrouping,
+    /// A scheduled send is being sent now, cancelled or moved. The mail
+    /// server may still be letting go of it, so another change waits.
+    changing_send: bool,
+    /// The order of `messages`, which their date sections follow.
+    list_order: ListOrder,
     warm_start_cache: WarmStartCacheWriter,
 }
 
@@ -699,6 +847,8 @@ struct MailDragItem {
 enum MailDropDestination {
     Action(&'static str),
     Folder(i64),
+    /// A folder of another account.
+    Transfer(i64),
     Label(i64),
     Route(String),
 }
@@ -746,7 +896,7 @@ fn resolve_single_mail_drop(
     target_scope: Scope,
     target_account_id: i32,
     target_folder_id: i32,
-) -> Result<(i64, MailDropDestination), String> {
+) -> Result<(MailTarget, MailDropDestination), String> {
     if !state.using_core || state.core.is_none() {
         return Err("mail account is not ready".to_owned());
     }
@@ -755,13 +905,32 @@ fn resolve_single_mail_drop(
         .iter()
         .find(|message| message.id == item.message_id)
         .ok_or_else(|| "message is no longer available".to_owned())?;
-    let thread_id = message
-        .thread_id
-        .ok_or_else(|| "message thread is unavailable".to_owned())?;
     if message.account_id != i64::from(item.account_id) {
         return Err("dragged message account is stale".to_owned());
     }
-    if state.scope == target_scope {
+    resolve_mail_move(
+        state,
+        message,
+        state.scope,
+        target_scope,
+        target_account_id,
+        target_folder_id,
+    )
+}
+
+/// Where moving the mail of `message`, which `from` shows, to the target
+/// takes it.
+fn resolve_mail_move(
+    state: &InboxState,
+    message: &MailMessage,
+    from: Scope,
+    target_scope: Scope,
+    target_account_id: i32,
+    target_folder_id: i32,
+) -> Result<(MailTarget, MailDropDestination), String> {
+    let target =
+        MailTarget::of(message).ok_or_else(|| "message thread is unavailable".to_owned())?;
+    if from == target_scope {
         return Err("message is already in this destination".to_owned());
     }
 
@@ -825,16 +994,21 @@ fn resolve_single_mail_drop(
         Scope::Unified(_) => {
             return Err("this unified mailbox is not a drop destination".to_owned());
         }
+        // Snoozing needs a time, which Snooze asks for.
+        Scope::Snoozed => {
+            return Err("Snoozed is not a drop destination".to_owned());
+        }
+        // Only a draft can be scheduled, from the composer.
+        Scope::Scheduled => {
+            return Err("Scheduled is not a drop destination".to_owned());
+        }
         Scope::Folder(_) | Scope::Account { .. } => {
-            if i64::from(target_account_id) != message.account_id {
-                return Err("messages cannot be moved between accounts".to_owned());
-            }
             let target = state
                 .mailboxes
                 .iter()
                 .find(|mailbox| {
                     !mailbox.is_account
-                        && mailbox.account_id == message.account_id
+                        && mailbox.account_id == i64::from(target_account_id)
                         && mailbox.scope == Some(target_scope)
                         && mailbox.folder_id == i64::from(target_folder_id)
                 })
@@ -842,15 +1016,32 @@ fn resolve_single_mail_drop(
             if !target.is_selectable {
                 return Err("this mailbox is a hierarchy container".to_owned());
             }
-            if target.label == message.folder {
-                return Err("message is already in this destination".to_owned());
-            }
             // Custom folders are plain moves even when named like a
             // standard mailbox.
             let standard = match target_scope {
                 Scope::Account { mailbox, .. } => Some(mailbox),
                 _ => None,
             };
+            // Mail moves to another account as Thunderbird moves it: a copy
+            // goes there, and the original goes once the copy is in place.
+            if target.account_id != message.account_id {
+                return match standard {
+                    Some(
+                        StandardMailbox::Sent | StandardMailbox::Drafts | StandardMailbox::Starred,
+                    ) => Err("this mailbox is not a drop destination".to_owned()),
+                    _ if target.folder_id >= 0 => Ok((
+                        MailTarget::of(message)
+                            .ok_or_else(|| "message thread is unavailable".to_owned())?,
+                        MailDropDestination::Transfer(target.folder_id),
+                    )),
+                    _ => Err("mailbox destination is unavailable".to_owned()),
+                };
+            }
+            // Folders are told apart by scope: another folder can have the
+            // name of the one shown.
+            if from.shows_mail_in(target_scope) {
+                return Err("message is already in this destination".to_owned());
+            }
             match standard {
                 Some(StandardMailbox::Starred) if !message.starred => {
                     MailDropDestination::Action("star")
@@ -877,7 +1068,7 @@ fn resolve_single_mail_drop(
         }
     };
 
-    Ok((thread_id, destination))
+    Ok((target, destination))
 }
 
 fn resolve_mail_drop(
@@ -886,7 +1077,7 @@ fn resolve_mail_drop(
     target_scope: Scope,
     target_account_id: i32,
     target_folder_id: i32,
-) -> Result<Vec<(i32, i64, MailDropDestination)>, String> {
+) -> Result<Vec<(i32, MailTarget, MailDropDestination)>, String> {
     if payload.items.is_empty() {
         return Err("no messages were dragged".to_owned());
     }
@@ -901,15 +1092,53 @@ fn resolve_mail_drop(
                 target_account_id,
                 target_folder_id,
             )
-            .map(|(thread_id, destination)| (item.message_id, thread_id, destination))
+            .map(|(target, destination)| (item.message_id, target, destination))
         })
         .collect()
+}
+
+/// Move the mail of `rows`, which `from` shows, to the mailbox chosen in a
+/// reader's or the list's move picker.
+fn perform_mail_move(
+    state: &Rc<RefCell<InboxState>>,
+    rows: &[MailMessage],
+    from: Scope,
+    target_scope: Scope,
+    target_account_id: i32,
+    target_folder_id: i32,
+) -> Result<(), String> {
+    let (core, operations) = {
+        let state = state.borrow();
+        if !state.using_core {
+            return Err("mail account is not ready".to_owned());
+        }
+        let core = state
+            .core
+            .clone()
+            .ok_or_else(|| "mail core is unavailable".to_owned())?;
+        let operations = rows
+            .iter()
+            .map(|row| {
+                let (target, destination) = resolve_mail_move(
+                    &state,
+                    row,
+                    from,
+                    target_scope,
+                    target_account_id,
+                    target_folder_id,
+                )?;
+                Ok((row.id, target, mail_work::Operation::Drop(destination)))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        (core, operations)
+    };
+    mail_work::enqueue(state, core, operations)
 }
 
 fn perform_mail_drop(
     _app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
-    _runtime: &tokio::runtime::Runtime,
+    _runtime: &tokio::runtime::Handle,
     payload: &MailDragPayload,
     target_scope: Scope,
     target_account_id: i32,
@@ -938,15 +1167,73 @@ fn perform_mail_drop(
         core,
         operations
             .into_iter()
-            .map(|(id, thread, destination)| (id, thread, mail_work::Operation::Drop(destination)))
+            .map(|(id, target, destination)| (id, target, mail_work::Operation::Drop(destination)))
             .collect(),
     )
+}
+
+/// Shows the mail list's rows as dense as `settings` keep them, with as many
+/// lines of each message's text.
+pub(crate) fn apply_list_rows(app: &AppWindow, settings: &Settings) {
+    app.set_mail_compact_rows(
+        settings.list_density == flectar_mail_core::models::ListDensity::Compact,
+    );
+    app.set_mail_preview_lines(i32::from(
+        settings
+            .preview_lines
+            .min(flectar_mail_core::models::MAX_PREVIEW_LINES),
+    ));
+}
+
+/// Show conversations, or each message on its own. The list starts over like
+/// a newly chosen mailbox, and tabs forget the conversations or messages they
+/// had open, whose ids belong to the other grouping. Returns whether the
+/// grouping changed.
+fn apply_mail_grouping(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    grouping: MailGrouping,
+) -> bool {
+    app.set_conversation_view(grouping == MailGrouping::Conversations);
+    let core = state.borrow().core.clone();
+    let changed = core.is_some_and(|core| core.set_grouping(grouping));
+    if state.borrow().grouping == grouping && !changed {
+        return false;
+    }
+    {
+        let mut state = state.borrow_mut();
+        state.grouping = grouping;
+        state.pending_selection = None;
+        state.pending_selection_opens = false;
+        state.restore_thread_message = None;
+        state.mail_groups.clear();
+        state.page = 1;
+        state.next_cursor = None;
+        state.selected_id = None;
+        state.checked_ids.clear();
+        state.preview_closed = true;
+        state.conversation_owner_id = None;
+        state.conversation_messages.clear();
+        state.conversation_selected_index = 0;
+    }
+    let tabs = app.global::<TabsUi>();
+    tabs.set_list_offset(0.0);
+    tabs.set_list_restore(-1.0);
+    tabs.invoke_regroup();
+    // Single-pane layouts go back to the list, as for a tab with nothing open.
+    tabs.set_shown_conversation(false);
+    tabs.set_shown(tabs.get_shown().wrapping_add(1));
+    if changed && let Err(error) = refresh_from_source(app, state, runtime, false, &[]) {
+        app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
+    }
+    true
 }
 
 fn perform_mail_list_action(
     _app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
-    _runtime: &tokio::runtime::Runtime,
+    _runtime: &tokio::runtime::Handle,
     trigger_id: i32,
     action: &str,
     use_checked_selection: bool,
@@ -975,9 +1262,8 @@ fn perform_mail_list_action(
                     return None;
                 }
                 Some(
-                    message
-                        .thread_id
-                        .map(|thread_id| (id, thread_id))
+                    MailTarget::of(message)
+                        .map(|target| (id, target))
                         .ok_or_else(|| "message thread is unavailable".to_owned()),
                 )
             })
@@ -996,7 +1282,7 @@ fn perform_mail_list_action(
         core,
         operations
             .into_iter()
-            .map(|(id, thread)| (id, thread, mail_work::Operation::Action(action.to_owned())))
+            .map(|(id, target)| (id, target, mail_work::Operation::Action(action.to_owned())))
             .collect(),
     )
 }
@@ -1060,6 +1346,18 @@ fn bundled_language_for_locale(locale: &str) -> Option<&'static str> {
     (!is_traditional).then_some("zh_Hans")
 }
 
+/// The app's privacy policy on flectar.com, in the UI language when the site
+/// has that translation and in English otherwise.
+fn privacy_policy_url(language: &str) -> &'static str {
+    match language {
+        "es" => "https://flectar.com/es/mail/privacy/",
+        "ru" => "https://flectar.com/ru/mail/privacy/",
+        "tr" => "https://flectar.com/tr/mail/privacy/",
+        "zh_Hans" => "https://flectar.com/zh-hans/mail/privacy/",
+        _ => "https://flectar.com/mail/privacy/",
+    }
+}
+
 fn apply_language(app: &AppWindow, preference: &str) {
     let language_mode = normalized_language_preference(preference);
     let system_locale = sys_locale::get_locale();
@@ -1071,11 +1369,32 @@ fn apply_language(app: &AppWindow, preference: &str) {
         language => language,
     };
     number_format::set_language(selected);
+    spelling::apply_display_language(language_mode);
+    // Before the translation, whose text is laid out again with these fonts.
+    han_fallback::set_ui_language(selected, slint::fontique_012::shared_collection);
     if let Err(error) = slint::select_bundled_translation(selected) {
         eprintln!("could not select {selected} translation: {error}");
     }
+    sidebar_model::reload_mailbox_names(app);
+    renderer::set_default_summary(&app.global::<I18n>().invoke_details_summary());
+    let line = |message: UiMessage| translated(app, &message).to_string();
+    renderer::set_header_lines(renderer::HeaderLines {
+        from: line(UiMessage::detail("From: {}", renderer::HEADER_VALUE)),
+        date: line(UiMessage::detail("Date: {}", renderer::HEADER_VALUE)),
+        subject: line(UiMessage::detail("Subject: {}", renderer::HEADER_VALUE)),
+        to: line(UiMessage::detail("To: {}", renderer::HEADER_VALUE)),
+        cc: line(UiMessage::detail("Cc: {}", renderer::HEADER_VALUE)),
+    });
+    attachment_controller::set_unnamed_message(&translated(
+        app,
+        &UiMessage::plain("Forwarded message"),
+    ));
     app.set_language_mode(language_mode.into());
+    app.set_privacy_policy_url(privacy_policy_url(selected).into());
+    app.invoke_app_language_changed(language_mode.into(), selected.into());
     date_format::reload(app);
+    notifications::ui::language_changed(app);
+    translation::language_changed(app, selected, language_mode != "system");
 }
 
 impl InboxState {
@@ -1095,6 +1414,10 @@ impl InboxState {
             using_core: false,
             mailboxes: Vec::new(),
             unified_mailboxes: Vec::new(),
+            sidebar_badges: SidebarBadges::default(),
+            server_only: None,
+            saved_searches: Vec::new(),
+            server_search: Default::default(),
             mail_work: None,
             collapsed_folder_ids: HashSet::new(),
             collapsed_sidebar_sections: HashSet::from([
@@ -1112,6 +1435,7 @@ impl InboxState {
             conversation_messages: Vec::new(),
             conversation_selected_index: 0,
             conversation_rows: Rc::new(VecModel::default()),
+            kept: kept_messages::KeptMessages::default(),
             labels: Vec::new(),
             email_rows: Rc::new(VecModel::default()),
             mail_list_entries: Rc::new(VecModel::default()),
@@ -1121,7 +1445,9 @@ impl InboxState {
             search_filter: "All mail".to_owned(),
             page: 1,
             next_cursor: None,
+            window_start: None,
             selected_id: None,
+            reopen_id: None,
             pending_selection: None,
             pending_selection_opens: false,
             restore_thread_message: None,
@@ -1137,6 +1463,7 @@ impl InboxState {
             favicon_generation: 0,
             favicon_tx,
             connected_accounts: Vec::new(),
+            account_activity: account_status::AccountActivity::default(),
             account_configs: Vec::new(),
             local_mail: None,
             local_mail_reloads: 0,
@@ -1153,8 +1480,26 @@ impl InboxState {
             profile_avatar_tx,
             remote_images_enabled,
             remote_images_override_id: None,
-            mark_read_on_open: true,
+            mark_read: flectar_mail_core::models::MarkRead::Immediately,
+            grouping: MailGrouping::Conversations,
+            changing_send: false,
+            list_order: ListOrder::NewestFirst,
             warm_start_cache,
+        }
+    }
+
+    /// Starts a change to a scheduled send, or returns false while another
+    /// is still under way. Clear `changing_send` once it is done.
+    fn start_send_change(&mut self) -> bool {
+        !std::mem::replace(&mut self.changing_send, true)
+    }
+
+    /// The order the list of the current mailbox and search loads in: the
+    /// mailbox's own, except search results, which are newest first.
+    fn list_order_for_view(&self) -> ListOrder {
+        match &self.core {
+            Some(core) if self.query.trim().is_empty() => core.order(self.scope),
+            _ => ListOrder::NewestFirst,
         }
     }
 
@@ -1190,6 +1535,79 @@ impl InboxState {
             .collect()
     }
 
+    /// Takes the sidebar's mailboxes and badges from fresh metadata.
+    /// Returns whether the end of the list says something else now.
+    fn set_mail_metadata(&mut self, metadata: MailMetadata) -> bool {
+        let note = self.server_only_note();
+        self.mailboxes = metadata.mailboxes;
+        self.unified_mailboxes = metadata.unified_mailboxes;
+        self.sidebar_badges = metadata.sidebar_badges;
+        self.saved_searches = metadata.saved_searches;
+        self.inbox_count = metadata.inbox_count;
+        self.server_only = Some((metadata.scope, metadata.server_only_unread));
+        self.server_only_note() != note
+    }
+
+    /// How many older unread messages of the list are only on the server,
+    /// which the list's old end mentions once it is shown. A list shown
+    /// oldest first starts there, and a newest first one gets there once all
+    /// of its mail is in. Not for searches, nor for filters other than
+    /// unread mail.
+    fn server_only_note(&self) -> u32 {
+        let at_old_end = match self.list_order {
+            ListOrder::OldestFirst => self.window_start.is_none(),
+            ListOrder::NewestFirst => self.next_cursor.is_none(),
+        };
+        match self.server_only {
+            Some((scope, count))
+                if scope == self.scope
+                    && self.using_core
+                    && at_old_end
+                    && self.query.trim().is_empty()
+                    && matches!(self.search_filter.as_str(), "All mail" | "Unread") =>
+            {
+                count
+            }
+            _ => 0,
+        }
+    }
+
+    /// The account whose mailbox, folder or label the mail view shows, or
+    /// none for a view across accounts.
+    fn scope_account(&self) -> Option<i64> {
+        match self.scope {
+            Scope::Account { account_id, .. } => Some(account_id),
+            Scope::Folder(_) => self
+                .mailboxes
+                .iter()
+                .find(|mailbox| mailbox.scope == Some(self.scope))
+                .map(|mailbox| mailbox.account_id),
+            Scope::Label { id, .. } => self
+                .labels
+                .iter()
+                .find(|label| label.id == id)
+                .and_then(|label| label.owner_account_id),
+            Scope::Unified(_)
+            | Scope::Important
+            | Scope::Other
+            | Scope::Snoozed
+            | Scope::Scheduled => None,
+        }
+    }
+
+    /// The accounts a manual check for new mail covers in the current view:
+    /// the account whose mailbox, folder or label it shows, otherwise the
+    /// shown accounts. `None` stands for every account.
+    fn accounts_in_view(&self) -> Option<Vec<i64>> {
+        let owner = self.scope_account();
+        let connected = self
+            .connected_accounts
+            .iter()
+            .map(|account| account.id)
+            .collect::<Vec<_>>();
+        accounts_to_check(owner, &connected, self.profile_accounts.as_deref())
+    }
+
     /// Whether there is any mail to show: an account's, or mail kept on this
     /// device.
     fn has_mail(&self) -> bool {
@@ -1201,7 +1619,11 @@ impl InboxState {
     /// inbox if they are not.
     fn shows_scope(&self, scope: Scope) -> bool {
         match scope {
-            Scope::Unified(_) | Scope::Important | Scope::Other => true,
+            Scope::Unified(_)
+            | Scope::Important
+            | Scope::Other
+            | Scope::Snoozed
+            | Scope::Scheduled => true,
             Scope::Account { account_id, .. } => self.shows_account(account_id),
             Scope::Folder(_) => self
                 .mailboxes
@@ -1253,17 +1675,20 @@ impl InboxState {
         }
         // Search results and temporary filters are intentionally session-only;
         // keep the last ordinary mailbox page as the repeat-launch surface.
-        if !self.query.trim().is_empty() || self.search_filter != "All mail" {
+        // A list opened further down starts at its start next time.
+        if !self.query.trim().is_empty()
+            || self.search_filter != "All mail"
+            || self.window_start.is_some()
+        {
             return;
         }
         self.warm_start_cache
             .save(WarmStartSnapshot::capture(WarmStartProjection {
                 scope: self.scope,
                 inbox_count: self.inbox_count,
-                next_cursor: self.next_cursor.and_then(|cursor| match cursor {
-                    MailCursor::Thread(cursor) => Some(cursor),
-                    MailCursor::Search(_) => None,
-                }),
+                grouping: self.grouping,
+                order: self.list_order,
+                next_cursor: self.next_cursor.and_then(WarmStartCursor::of),
                 accounts: &self.connected_accounts,
                 profile_accounts: self.profile_accounts.as_deref(),
                 messages: &self.messages,
@@ -1280,6 +1705,21 @@ impl InboxState {
 pub struct PlatformContext {
     /// Host URL dispatch for mail links and browser-based authorization.
     pub external_urls: ExternalUrlOpener,
+    /// The system's notification service for new mail; `None` where the host
+    /// has none. Desktop builds leave it empty: `run` creates the platform's
+    /// own once this process owns the profile.
+    pub notifications: Option<Arc<dyn NotificationHost>>,
+    /// Host hook for withdrawing a first-use privacy consent, when the host
+    /// stores one.
+    pub privacy_consent: PrivacyConsent,
+    /// Host hook for a native app language that must follow the shared UI.
+    pub app_language: AppLanguage,
+    /// The system's spell checker, where the app has none of its own for the
+    /// platform: Android's. `None` elsewhere.
+    pub spelling: Option<Arc<dyn SpellingHost>>,
+    /// The phone's QR code scanner, for pairing devices in Flectar Mail
+    /// Sync. `None` on computers, which show codes but don't scan them.
+    pub qr_scanner: Option<Arc<dyn QrScannerHost>>,
     pub paths: Paths,
     pub documents: Arc<dyn documents::DocumentProvider>,
     pub credentials: flectar_mail_core::accounts::credentials::CredentialStoreHandle,
@@ -1294,6 +1734,11 @@ impl PlatformContext {
         Ok(Self {
             paths,
             external_urls: ExternalUrlOpener::default(),
+            notifications: None,
+            privacy_consent: PrivacyConsent::default(),
+            app_language: AppLanguage::default(),
+            spelling: None,
+            qr_scanner: None,
             documents: documents::default_provider(),
             credentials,
             oauth_redirects: Arc::new(
@@ -1312,12 +1757,23 @@ impl PlatformContext {
         oauth_redirects: flectar_mail_core::oauth::redirect::OAuthRedirectBrokerHandle,
     ) -> Self {
         Self {
-            paths: Paths::new(data_root.join("data"), cache_dir),
+            paths: Self::app_private_paths(data_root, cache_dir),
             external_urls: ExternalUrlOpener::default(),
+            notifications: None,
+            privacy_consent: PrivacyConsent::default(),
+            app_language: AppLanguage::default(),
+            spelling: None,
+            qr_scanner: None,
             documents,
             credentials,
             oauth_redirects,
         }
+    }
+
+    /// The profile in a host-owned sandbox, as [`Self::app_private`] keeps it:
+    /// what a process that runs without the window opens too.
+    pub fn app_private_paths(data_root: PathBuf, cache_dir: PathBuf) -> Paths {
+        Paths::new(data_root.join("data"), cache_dir)
     }
 }
 
@@ -1336,9 +1792,10 @@ fn desktop_credential_store(
             flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore::new(path),
         );
     }
-    #[cfg(not(all(linux_desktop, debug_assertions)))]
-    let _ = paths;
-    Arc::new(flectar_mail_core::accounts::credentials::SystemCredentialStore)
+    #[cfg(all(linux_desktop, feature = "flatpak"))]
+    return flatpak_secrets::credential_store(paths);
+    #[cfg(not(all(linux_desktop, feature = "flatpak")))]
+    Arc::new(flectar_mail_core::accounts::credentials::SystemCredentialStore::for_profile(paths))
 }
 
 #[cfg(all(linux_desktop, debug_assertions))]
@@ -1407,7 +1864,7 @@ fn startup_diagnostics(paths: &Paths, diagnostic_id: &str, error: &str) -> Strin
 }
 
 fn spawn_startup_load(
-    runtime: &tokio::runtime::Runtime,
+    runtime: &tokio::runtime::Handle,
     paths: Paths,
     credentials: flectar_mail_core::accounts::credentials::CredentialStoreHandle,
     oauth_redirects: flectar_mail_core::oauth::redirect::OAuthRedirectBrokerHandle,
@@ -1424,7 +1881,11 @@ fn spawn_startup_load(
                 }
             }
         }
-        let warm = load_warm_start_snapshot(&paths.warm_start_file()).await;
+        // Rows saved in the other grouping would be replaced at once.
+        let grouping = flectar_mail_core::startup_presentation(&paths).grouping;
+        let warm = load_warm_start_snapshot(&paths.warm_start_file())
+            .await
+            .filter(|snapshot| snapshot.grouping == grouping);
         let preferred_scope = warm
             .as_ref()
             .map_or(Scope::UNIFIED_INBOX, |snapshot| snapshot.scope);
@@ -1486,6 +1947,18 @@ fn spawn_startup_load(
     });
 }
 
+/// Keep the launcher's activation token and clear it from the environment,
+/// so programs Flectar Mail starts do not inherit it.
+///
+/// # Safety
+///
+/// Changes the environment: call it before any other thread starts.
+#[cfg(desktop)]
+pub unsafe fn take_launch_activation_token() {
+    // SAFETY: forwarded from the caller.
+    unsafe { window_chrome::take_launch_activation_token() };
+}
+
 /// Slint installs one backend per process. Retry failed GPU startup in a fresh
 /// CPU process, releasing the failed device and keeping the saved choice intact.
 pub fn run_desktop(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> {
@@ -1507,11 +1980,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let benchmark_disable_background =
         std::env::var("FLECTAR_BENCHMARK_DISABLE_SYNC").as_deref() == Ok("1");
     normalize_appimage_environment();
+    // Overlaps the system's font lookups with the rest of startup.
+    han_fallback::warm_up();
+    // Before any connection: those that follow the system's proxy settings
+    // read them through the platform.
+    platform::install_system_proxy();
 
     // Created before the backend: claiming the profile uses its reactor, and
     // a launch that only forwards to a running instance should exit before
-    // any renderer or window is initialized.
-    let runtime = Rc::new(
+    // any renderer or window is initialized. Everything that uses it is
+    // declared later and dropped first, so the runtime shuts down last.
+    let app_runtime = app_runtime::AppRuntime::new(
         tokio::runtime::Builder::new_multi_thread()
             // Mail sync is I/O-bound. Avoid reserving one Tokio worker per
             // logical CPU in a desktop shell while leaving room for the UI,
@@ -1521,17 +2000,22 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             .enable_all()
             .build()?,
     );
+    let runtime = app_runtime.handle().clone();
     #[cfg(desktop)]
-    let background_launch = autostart::launched_in_background();
+    let launch_links = mailto_links::launch_links(std::env::args_os().skip(1));
+    // A mail link launch always shows the window, whatever else it says.
+    #[cfg(desktop)]
+    let background_launch = launch_links.is_none() && autostart::launched_in_background();
     #[cfg(desktop)]
     let mut instance = {
-        use single_instance::{Acquired, Request};
+        use single_instance::{Acquired, Activation, Request};
         let request = if background_launch {
             Request::Nothing
         } else {
-            Request::Show {
+            Request::Show(Activation {
                 activation_token: window_chrome::launch_activation_token(),
-            }
+                links: launch_links.clone().unwrap_or_default(),
+            })
         };
         match single_instance::acquire(&runtime, &platform.paths.data_dir, request) {
             Ok(Acquired::Primary(primary)) => Some(primary),
@@ -1546,6 +2030,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 None
             }
         }
+    };
+    // Set up by the process that owns the profile, before any window: Windows
+    // takes the app's identity before the first one, and macOS needs the
+    // notification delegate before the application finishes launching, so a
+    // click that launched it reaches the app.
+    #[cfg(desktop)]
+    let platform = PlatformContext {
+        notifications: platform.notifications.clone().or_else(notifications::host),
+        ..platform
     };
 
     let renderer_preference_path = platform.paths.data_dir.join("renderer.json");
@@ -1564,8 +2057,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // when the window is created. This is the same zero-wait lookup used for
     // the rest of the first frame's presentation state.
     let startup_presentation = flectar_mail_core::startup_presentation(&platform.paths);
-    let window_frame = window_chrome::WindowFrame::parse(
-        startup_presentation.window_frame.as_deref().unwrap_or_default(),
+    let window_frame = startup_presentation.window_frame.as_deref().map_or_else(
+        window_chrome::WindowFrame::default,
+        window_chrome::WindowFrame::parse,
     );
     #[cfg(desktop)]
     let (use_wgpu, cpu_renderer) = (
@@ -1597,8 +2091,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     ))]
     slint::set_xdg_app_id("com.flectar.mail")?;
 
-    // Register the deterministic emoji face before any initial text is measured.
+    // Register the deterministic emoji face and the Han fallback before any
+    // initial text is measured.
     configure_emoji_font_fallback()?;
+    han_fallback::install_ui(&mut slint::fontique_012::shared_collection());
 
     // Construct the window before opening or migrating either database. Seed
     // the presentation preferences visible in the inert mailbox shell from
@@ -1614,8 +2110,24 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_workspace_list_pane_width(width as f32);
     }
     window_chrome::register(&app, &runtime);
+    // The window comes back at the size and place it had (#254).
+    #[cfg(desktop)]
+    {
+        window_places::install(&platform.paths.data_dir, &runtime);
+        window_places::restore(window_places::Kind::Main, &app);
+    }
+    motion::watch(&app, &runtime);
     app_icon::apply(&app, startup_presentation.app_icon);
     app.set_app_version(env!("CARGO_PKG_VERSION").into());
+    let privacy_consent = platform.privacy_consent.clone();
+    app.set_privacy_consent_withdrawable(privacy_consent.is_supported());
+    app.on_withdraw_privacy_consent(move || {
+        // Withdrawal only fails when the host never wired its hook. Hosts log
+        // `tracing` where stderr is not visible, such as OpenHarmony's hilog.
+        if let Err(error) = privacy_consent.withdraw() {
+            tracing::warn!(%error, "withdrawing privacy consent failed");
+        }
+    });
     app.on_settings_search_matches(|haystack, query| {
         let query = query.to_string().trim().to_lowercase();
         query.is_empty() || haystack.to_string().to_lowercase().contains(&query)
@@ -1632,24 +2144,28 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         .on_resolve(|action, current, minimum, maximum| {
             crate::preview_controls::zoom(&action, current, minimum, maximum)
         });
-    theme::register_theme_utilities(&app);
+    theme::register_theme_utilities(&app.global::<ThemeUtilities>());
     app.set_print_supported(!cfg!(mobile));
     // Every host provides a document provider now: desktop dialogs on desktop,
     // the system picker on mobile. The document entry points (compose
     // attachments, account backups, database snapshots) stay available.
     app.set_document_apis_supported(true);
-    // A sign-in launch stays in the tray only when the user keeps the app
-    // there and a tray can actually show it; otherwise the window opens.
+    // A sign-in launch stays hidden only when the user keeps the app running
+    // with its window closed and has a way back to it; otherwise the window
+    // opens. So does a launch for a click on a notification: a button needs
+    // no window, and a click on the notification itself shows it.
     #[cfg(desktop)]
-    let start_hidden = background_launch
+    let start_hidden = (background_launch || notifications::launched_for_click())
         && startup_presentation.close_to_tray
-        && window_controller::tray_host_available(&runtime);
+        && window_controller::can_start_hidden(&runtime);
     #[cfg(mobile)]
     let start_hidden = false;
     if start_hidden {
         startup_metrics.emit("started_in_tray", serde_json::Value::Null);
     } else {
         renderer_preferences::initialize_step(use_wgpu, || app.show())?;
+        #[cfg(desktop)]
+        window_places::shown(window_places::Kind::Main, &app);
         startup_metrics.emit(
             "window_shown",
             serde_json::json!({
@@ -1671,6 +2187,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let (profile_avatar_raw_tx, profile_avatar_rx) = bounded_ui_channel();
     let profile_avatar_tx = UiSender::new(profile_avatar_raw_tx, profile_avatar_wake);
 
+    spelling::install(
+        &runtime,
+        &platform.paths.cache_dir,
+        platform.spelling.clone(),
+    );
     let profile_avatar_loader = if benchmark_disable_background {
         None
     } else {
@@ -1683,7 +2204,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
     };
     let warm_start_cache = WarmStartCacheWriter::spawn(&runtime, platform.paths.warm_start_file());
-    let initial_state = InboxState::empty(
+    let mut initial_state = InboxState::empty(
         None,
         favicon_tx,
         profile_avatar_loader,
@@ -1692,6 +2213,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         false,
         warm_start_cache,
     );
+    let kept_resource_wake = resource_wake.clone();
+    initial_state
+        .kept
+        .configure(runtime.clone(), Arc::new(move || kept_resource_wake.wake()));
     initial_state
         .email_renderer
         .borrow_mut()
@@ -1699,7 +2224,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     if let Err(error) = initial_state
         .email_renderer
         .borrow_mut()
-        .configure_resources(runtime.handle().clone(), false)
+        .configure_resources(runtime.clone(), false)
     {
         eprintln!("email images unavailable: {error}");
     }
@@ -1725,14 +2250,29 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     if start_hidden {
         app.set_close_to_tray(true);
     }
-    let tray = create_and_register_window_lifecycle(&app)?;
+    let tray = create_and_register_window_lifecycle(&app, &runtime)?;
     #[cfg(desktop)]
     if let Some(instance) = instance.as_mut() {
         let app = app.as_weak();
-        instance.serve(&runtime, move |activation_token| {
+        instance.serve(&runtime, move |activation| {
             let _ = app.upgrade_in_event_loop(move |app| {
-                window_controller::activate(&app, activation_token);
+                window_controller::activate(&app, activation.activation_token);
+                mailto_links::open(&app, "forwarded", activation.links);
             });
+        });
+    }
+    // They open once the mail store is ready and the composer connected.
+    #[cfg(desktop)]
+    mailto_links::open(&app, "launch", launch_links.unwrap_or_default());
+    // The launcher's token was meant for this window: it lets the desktop
+    // focus it (Wayland) and ends the launch feedback (X11).
+    #[cfg(desktop)]
+    if !start_hidden && let Some(token) = window_chrome::launch_activation_token() {
+        let weak = app.as_weak();
+        window_controller::when_first_shown(&app, move || {
+            if let Some(app) = weak.upgrade() {
+                window_chrome::focus(&app, Some(token));
+            }
         });
     }
     let email_renderer = Rc::clone(&initial_state.email_renderer);
@@ -1807,8 +2347,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     return;
                 };
 
-                let logical_width = app.get_email_viewport_width();
-                let logical_height = app.get_email_viewport_height();
+                let logical_width = app.global::<ReaderUi>().get_email_viewport_width();
+                let logical_height = app.global::<ReaderUi>().get_email_viewport_height();
                 let scale_factor = app.window().scale_factor();
                 let complex_message = email_renderer_for_notifier
                     .borrow()
@@ -1823,8 +2363,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         );
                     match fallback {
                         Ok(Some(frame)) => {
-                            apply_cpu_frame(&app, frame);
-                            sync_reader_metadata(&app, &email_renderer_for_notifier);
+                            apply_cpu_frame(&ReaderRef::main(&app), frame);
+                            sync_reader_metadata(
+                                &ReaderRef::main(&app),
+                                &email_renderer_for_notifier,
+                            );
                             if complex_message {
                                 app.set_render_status(UiMessage::plain(
                                     "Large message rendered in compatibility mode.",
@@ -1837,13 +2380,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             }
                         }
                         Ok(None) => {
-                            sync_reader_metadata(&app, &email_renderer_for_notifier);
+                            sync_reader_metadata(
+                                &ReaderRef::main(&app),
+                                &email_renderer_for_notifier,
+                            );
                         }
                         Err(cpu_error) => {
                             app.global::<EmailReader>()
                                 .set_notice(cpu_error.clone().into());
-                            clear_reader_projection(&app);
-                            app.set_text_mode(true);
+                            clear_reader_projection(&ReaderRef::main(&app));
+                            app.global::<ReaderUi>().set_text_mode(true);
                             app.set_render_status(UiMessage::detail(
                                 "Software email render failed: {}",
                                 cpu_error,
@@ -1861,8 +2407,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 );
                 match result {
                     Ok(Some(frame)) => {
-                        apply_gpu_frame(&app, frame);
-                        sync_reader_metadata(&app, &email_renderer_for_notifier);
+                        apply_gpu_frame(&ReaderRef::main(&app), frame);
+                        sync_reader_metadata(&ReaderRef::main(&app), &email_renderer_for_notifier);
                     }
                     Ok(None) => {}
                     Err(gpu_error) => {
@@ -1879,21 +2425,27 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             );
                         match fallback {
                             Ok(Some(frame)) => {
-                                apply_cpu_frame(&app, frame);
-                                sync_reader_metadata(&app, &email_renderer_for_notifier);
+                                apply_cpu_frame(&ReaderRef::main(&app), frame);
+                                sync_reader_metadata(
+                                    &ReaderRef::main(&app),
+                                    &email_renderer_for_notifier,
+                                );
                                 app.set_render_status(UiMessage::detail(
                                     "Rendered with software fallback after GPU error: {}",
                                     gpu_error,
                                 ));
                             }
                             Ok(None) => {
-                                sync_reader_metadata(&app, &email_renderer_for_notifier);
+                                sync_reader_metadata(
+                                    &ReaderRef::main(&app),
+                                    &email_renderer_for_notifier,
+                                );
                             }
                             Err(cpu_error) => {
                                 app.global::<EmailReader>()
                                     .set_notice(cpu_error.clone().into());
-                                clear_reader_projection(&app);
-                                app.set_text_mode(true);
+                                clear_reader_projection(&ReaderRef::main(&app));
+                                app.global::<ReaderUi>().set_text_mode(true);
                                 app.set_render_status(UiMessage::arguments(
                                     "Blitz render failed (GPU: {}; software: {})",
                                     gpu_error,
@@ -1908,10 +2460,30 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     app.set_emails(Rc::clone(&initial_state.email_rows).into());
     app.set_mail_list_entries(Rc::clone(&initial_state.mail_list_entries).into());
-    app.set_thread_messages(Rc::clone(&initial_state.conversation_rows).into());
+    app.global::<ReaderUi>()
+        .set_thread_messages(Rc::clone(&initial_state.conversation_rows).into());
     app.set_sidebar_rows(Rc::clone(&initial_state.sidebar_rows).into());
     let state = Rc::new(RefCell::new(initial_state));
+    let app_language = platform.app_language.clone();
+    let language_state = Rc::downgrade(&state);
+    app.on_app_language_changed(move |mode, selected| {
+        app_language.set(mode.as_str(), selected.as_str());
+        // A folder filter matches standard mailboxes by their names in the
+        // new language too. It runs again on the next event-loop turn,
+        // outside whatever state the caller is holding.
+        let state = language_state.clone();
+        Timer::single_shot(Duration::ZERO, move || {
+            let Some(state) = state.upgrade() else {
+                return;
+            };
+            let filtering = !state.borrow().folder_filter.trim().is_empty();
+            if filtering {
+                refresh_sidebar(&state);
+            }
+        });
+    });
     mail_work::register(&app, &state, &runtime);
+    move_picker::register(&app, &state, &runtime);
     files_controller::register(
         &app,
         &state,
@@ -1920,7 +2492,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         platform.paths.temp_dir(),
     );
 
-    attachment_controller::register(&app, &state, &runtime, platform.documents.clone());
+    attachment_controller::register(
+        &ReaderRef::main(&app),
+        &state,
+        &runtime,
+        platform.documents.clone(),
+    );
 
     let state_for_mail_drag = Rc::clone(&state);
     app.global::<MailDragApi>()
@@ -1969,7 +2546,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
     let app_for_mail_drop = app.as_weak();
     let state_for_mail_drop = Rc::clone(&state);
-    let runtime_for_mail_drop = Rc::clone(&runtime);
+    let runtime_for_mail_drop = runtime.clone();
     app.global::<MailDragApi>().on_drop_on_mailbox(
         move |data, target_scope, target_account_id, target_folder_id| {
             let Some(app) = app_for_mail_drop.upgrade() else {
@@ -2130,7 +2707,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let app_weak = app.as_weak();
     let contacts_for_search = Rc::clone(&contact_state);
     let inbox_for_contact_search = Rc::clone(&state);
-    let runtime_for_contact_search = Rc::clone(&runtime);
+    let runtime_for_contact_search = runtime.clone();
     let contact_load_tx_for_search = contact_load_tx.clone();
     let contact_load_generation_for_search = Rc::clone(&contact_load_generation);
     let contacts_loading_for_search = Rc::clone(&contacts_loading);
@@ -2176,7 +2753,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let app_weak = app.as_weak();
     let contacts_for_scope = Rc::clone(&contact_state);
     let inbox_for_contact_scope = Rc::clone(&state);
-    let runtime_for_contact_scope = Rc::clone(&runtime);
+    let runtime_for_contact_scope = runtime.clone();
     let contact_load_tx_for_scope = contact_load_tx.clone();
     let contact_load_generation_for_scope = Rc::clone(&contact_load_generation);
     let contacts_loading_for_scope = Rc::clone(&contacts_loading);
@@ -2228,7 +2805,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let app_weak = app.as_weak();
     let contacts_for_more = Rc::clone(&contact_state);
     let inbox_for_contact_more = Rc::clone(&state);
-    let runtime_for_contact_more = Rc::clone(&runtime);
+    let runtime_for_contact_more = runtime.clone();
     let contact_load_tx_for_more = contact_load_tx.clone();
     let contact_load_generation_for_more = Rc::clone(&contact_load_generation);
     let contacts_loading_for_more = Rc::clone(&contacts_loading);
@@ -2278,7 +2855,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let app_weak = app.as_weak();
     let contacts_for_new = Rc::clone(&contact_state);
     let inbox_for_new_contact = Rc::clone(&state);
-    let runtime_for_new_contact = Rc::clone(&runtime);
+    let runtime_for_new_contact = runtime.clone();
     app.on_new_contact(move || {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -2363,7 +2940,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let conflict_app = app.as_weak();
     let conflict_contacts = Rc::clone(&contact_state);
     let conflict_inbox = Rc::clone(&state);
-    let conflict_runtime = Rc::clone(&runtime);
+    let conflict_runtime = runtime.clone();
     let conflict_loaded = Rc::clone(&contacts_loaded);
     app.on_resolve_contact_conflict(move |keep_local| {
         let Some(app) = conflict_app.upgrade() else {
@@ -2400,7 +2977,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let app_weak = app.as_weak();
     let contacts_for_save = Rc::clone(&contact_state);
     let inbox_for_contact_save = Rc::clone(&state);
-    let runtime_for_save = Rc::clone(&runtime);
+    let runtime_for_save = runtime.clone();
     let contact_load_tx_for_save = contact_load_tx.clone();
     let contact_load_generation_for_save = Rc::clone(&contact_load_generation);
     let contacts_loading_for_save = Rc::clone(&contacts_loading);
@@ -2553,7 +3130,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let app_weak = app.as_weak();
     let contacts_for_delete = Rc::clone(&contact_state);
     let inbox_for_contact_delete = Rc::clone(&state);
-    let runtime_for_delete = Rc::clone(&runtime);
+    let runtime_for_delete = runtime.clone();
     let contact_load_tx_for_delete = contact_load_tx.clone();
     let contact_load_generation_for_delete = Rc::clone(&contact_load_generation);
     let contacts_loading_for_delete = Rc::clone(&contacts_loading);
@@ -2625,7 +3202,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let contacts_loaded_for_load = Rc::clone(&contacts_loaded);
     let contacts_loading_for_load = Rc::clone(&contacts_loading);
     let inbox_for_contact_load = Rc::clone(&state);
-    let runtime_for_contact_load = Rc::clone(&runtime);
+    let runtime_for_contact_load = runtime.clone();
     let contact_load_tx_for_load = contact_load_tx.clone();
     let contact_load_generation_for_load = Rc::clone(&contact_load_generation);
     app.on_load_contacts(move || {
@@ -2679,10 +3256,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_dates = Rc::clone(&state);
-    let runtime_for_dates = Rc::clone(&runtime);
+    let runtime_for_dates = runtime.clone();
     let calendar_for_dates = Rc::clone(&calendar_state);
     let contacts_for_dates = Rc::clone(&contact_state);
-    date_format::on_change(move || {
+    app.on_date_formats_changed(move || {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
@@ -2693,12 +3270,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             Local::now().date_naive(),
         );
         apply_contact_rows(&app, &contacts_for_dates);
+        files_controller::refresh_dates(&app);
     });
 
     let app_weak = app.as_weak();
     let calendar_for_navigation = Rc::clone(&calendar_state);
     let inbox_for_calendar_navigation = Rc::clone(&state);
-    let runtime_for_navigation = Rc::clone(&runtime);
+    let runtime_for_navigation = runtime.clone();
     app.on_calendar_navigate(move |scope, direction| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -2725,7 +3303,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let app_weak = app.as_weak();
     let calendar_for_selection = Rc::clone(&calendar_state);
     let inbox_for_calendar_selection = Rc::clone(&state);
-    let runtime_for_selection = Rc::clone(&runtime);
+    let runtime_for_selection = runtime.clone();
     app.on_calendar_select_date(move |date| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -2756,7 +3334,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let app_weak = app.as_weak();
     let calendar_for_view = Rc::clone(&calendar_state);
     let inbox_for_calendar_view = Rc::clone(&state);
-    let runtime_for_view = Rc::clone(&runtime);
+    let runtime_for_view = runtime.clone();
     app.on_calendar_set_view(move |view| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -2818,7 +3396,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let app_weak = app.as_weak();
     let calendar_for_source_toggle = Rc::clone(&calendar_state);
     let inbox_for_source_toggle = Rc::clone(&state);
-    let runtime_for_source_toggle = Rc::clone(&runtime);
+    let runtime_for_source_toggle = runtime.clone();
     app.on_calendar_set_source_enabled(move |calendar_id, enabled| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -2854,7 +3432,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let app_weak = app.as_weak();
     let calendar_for_today = Rc::clone(&calendar_state);
     let inbox_for_calendar_today = Rc::clone(&state);
-    let runtime_for_today = Rc::clone(&runtime);
+    let runtime_for_today = runtime.clone();
     app.on_calendar_today(move || {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -2928,25 +3506,63 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let app_weak = app.as_weak();
+    let calendar_for_answer = Rc::clone(&calendar_state);
+    let runtime_for_calendar_answer = runtime.clone();
+    let inbox_for_calendar_answer = Rc::clone(&state);
+    app.on_calendar_answer_event(move |event_id, response, occurrence| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = inbox_for_calendar_answer.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain("Calendar storage is unavailable."));
+            return;
+        };
+        // An occurrence of a repeating event comes by its RECURRENCE-ID, or
+        // empty for the whole event.
+        let occurrence = occurrence.parse::<i64>().ok();
+        if let Err(error) = runtime_for_calendar_answer.block_on(core.rsvp_event(
+            i64::from(event_id),
+            response.as_str(),
+            occurrence,
+        )) {
+            app.set_sync_status(UiMessage::detail("Could not answer: {}", error));
+        }
+        let today = Local::now().date_naive();
+        let mut calendar = calendar_for_answer.borrow_mut();
+        if let Err(error) = refresh_calendar_events(
+            &core,
+            &runtime_for_calendar_answer,
+            &mut calendar,
+            &inbox_for_calendar_answer.borrow().connected_accounts,
+        ) {
+            app.set_sync_status(UiMessage::detail("Could not load calendar: {}", error));
+        }
+        apply_calendar(&app, &calendar, today);
+    });
+
+    let app_weak = app.as_weak();
     let calendar_for_delete = Rc::clone(&calendar_state);
-    let runtime_for_calendar_delete = Rc::clone(&runtime);
+    let runtime_for_calendar_delete = runtime.clone();
     let inbox_for_calendar_delete = Rc::clone(&state);
     let editing_event_for_delete = Rc::clone(&calendar_editing_event_id);
     app.on_calendar_delete_event(move |event_id| {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        let is_local = calendar_for_delete
+        // Events created here, and cancelled ones from others, which leave
+        // the calendar without telling anyone.
+        let Some(is_local) = calendar_for_delete
             .borrow()
             .events
             .iter()
-            .any(|event| event.id == event_id && event.is_local);
-        if !is_local {
+            .find(|event| event.id == event_id && (event.is_local || event.cancelled()))
+            .map(|event| event.is_local)
+        else {
             app.set_sync_status(UiMessage::plain(
                 "Only events created in Flectar Mail can be deleted.",
             ));
             return;
-        }
+        };
         let Some(core) = inbox_for_calendar_delete.borrow().core.clone() else {
             app.set_sync_status(UiMessage::plain("Calendar storage is unavailable."));
             return;
@@ -2974,15 +3590,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 "Event deleted, but refresh failed: {}",
                 error,
             ));
-        } else {
+        } else if is_local {
             app.set_sync_status(UiMessage::plain("Event deleted."));
+        } else {
+            app.set_sync_status(UiMessage::plain("Removed from your calendar."));
         }
         apply_calendar(&app, &calendar, today);
     });
 
     let app_weak = app.as_weak();
     let calendar_for_save = Rc::clone(&calendar_state);
-    let runtime_for_calendar_save = Rc::clone(&runtime);
+    let runtime_for_calendar_save = runtime.clone();
     let inbox_for_calendar_save = Rc::clone(&state);
     let editing_event_for_save = Rc::clone(&calendar_editing_event_id);
     app.on_calendar_save_event(move |title, date, time, duration, _color| {
@@ -3105,17 +3723,30 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // renderer feedback loop; unlike the old repeated timer it has no idle
     // wakeups.
     let resource_renderer = Rc::clone(&email_renderer);
+    let resource_state = Rc::downgrade(&state);
     let resource_app = app.as_weak();
     let resource_callback_pending = Rc::new(Cell::new(false));
     app.on_refresh_email_resources(move || {
         if resource_callback_pending.replace(true) {
             return;
         }
-        let renderer = Rc::clone(&resource_renderer);
+        let renderer = Rc::downgrade(&resource_renderer);
+        let kept_state = resource_state.clone();
         let app = resource_app.clone();
         let pending = Rc::clone(&resource_callback_pending);
         Timer::single_shot(Duration::from_millis(50), move || {
             pending.set(false);
+            // Messages kept open load their images as well (#435).
+            if let (Some(app), Some(state)) = (app.upgrade(), kept_state.upgrade())
+                && let Ok(mut state) = state.try_borrow_mut()
+                && state.kept.poll_resources()
+                && kept_messages::paint(&app, &mut state)
+            {
+                refresh_thread_rows(&app, &state);
+            }
+            let Some(renderer) = renderer.upgrade() else {
+                return;
+            };
             if !renderer.borrow_mut().poll_resources() {
                 return;
             }
@@ -3123,17 +3754,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 return;
             };
             if !use_wgpu {
-                let (width, height) = email_viewport_size(&app);
+                let (width, height) = email_viewport_size(&ReaderRef::main(&app));
                 match renderer.borrow_mut().render_cpu_if_needed(
                     width,
                     height,
                     app.window().scale_factor(),
                 ) {
-                    Ok(Some(frame)) => apply_cpu_frame(&app, frame),
+                    Ok(Some(frame)) => apply_cpu_frame(&ReaderRef::main(&app), frame),
                     Ok(None) => {}
                     Err(error) => {
                         app.global::<EmailReader>().set_notice(error.clone().into());
-                        app.set_text_mode(true);
+                        app.global::<ReaderUi>().set_text_mode(true);
                         app.set_render_status(UiMessage::detail(
                             "Email resource render failed: {}",
                             error,
@@ -3141,7 +3772,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     }
                 }
             }
-            sync_reader_metadata(&app, &renderer);
+            sync_reader_metadata(&ReaderRef::main(&app), &renderer);
             app.window().request_redraw();
         });
     });
@@ -3150,6 +3781,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // that replaces its temporary snippet with the real body.
     let pending_core_updates = Arc::new(Mutex::new(PendingCoreUpdates::default()));
     let core_updates_wake = UiWake::new(app.as_weak(), |app| app.invoke_drain_core_updates());
+    let device_sync = Rc::new(sync_controller::SyncController::default());
+
+    // Long-running account and OAuth work always stays on Tokio. This bridge
+    // applies only small, already-materialized results on the Slint thread.
+    let (ui_task_raw_tx, ui_task_rx) = bounded_ui_channel::<UiTaskUpdate>();
+    let ui_task_tx = UiSender::new(
+        ui_task_raw_tx,
+        UiWake::new(app.as_weak(), |app| app.invoke_drain_ui_task_updates()),
+    );
 
     let (message_load_raw_tx, message_load_rx) = bounded_ui_channel::<MessageLoadUpdate>();
     let message_load_tx = UiSender::new(
@@ -3183,6 +3823,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }
         },
     ));
+    app.global::<EmailReader>()
+        .on_mailbox_text(|name, address| mailbox_text(&name, &address).into());
     let body_state = Rc::clone(&state);
     let pending = body_pending.clone();
     let generation = body_generation.clone();
@@ -3270,7 +3912,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
     let folder_rx = Rc::new(RefCell::new(folder_rx));
     let folder_update_state = Rc::clone(&state);
-    let folder_update_runtime = Rc::clone(&runtime);
+    let folder_update_runtime = runtime.clone();
     let folder_update_app = app.as_weak();
     app.on_drain_folder_updates(move || {
         while let Ok(update) = folder_rx.borrow_mut().try_recv() {
@@ -3293,9 +3935,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 } else if navigate {
                     state.set_scope(metadata.scope);
                 }
-                state.mailboxes = metadata.mailboxes;
-                state.unified_mailboxes = metadata.unified_mailboxes;
-                state.inbox_count = metadata.inbox_count;
+                state.set_mail_metadata(metadata);
                 if let Some(parent_id) = update.reveal_parent_id {
                     state.initialized_sidebar_folders.insert(parent_id);
                     state.collapsed_folder_ids.remove(&parent_id);
@@ -3315,7 +3955,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
                 }
             }
-            app.set_sync_status(update.message);
+            if !update.message.is_empty() {
+                app.set_sync_status(update.message);
+            }
         }
     });
 
@@ -3335,7 +3977,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
         let animate = section_toggle_app
             .upgrade()
-            .is_some_and(|app| app.global::<MotionSettings>().get_enabled());
+            .is_some_and(|app| app.global::<MotionSettings>().get_movement());
         refresh_sidebar_with_motion(&section_toggle_state, animate);
     });
 
@@ -3356,7 +3998,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
         let animate = folder_toggle_app
             .upgrade()
-            .is_some_and(|app| app.global::<MotionSettings>().get_enabled());
+            .is_some_and(|app| app.global::<MotionSettings>().get_movement());
         refresh_sidebar_with_motion(&folder_toggle_state, animate);
     });
 
@@ -3367,7 +4009,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let create_folder_state = Rc::clone(&state);
-    let create_folder_runtime = Rc::clone(&runtime);
+    let create_folder_runtime = runtime.clone();
     let create_folder_updates = folder_tx.clone();
     app.on_create_folder(move |account_id, parent_id, name| {
         let Some(core) = create_folder_state.borrow().core.clone() else {
@@ -3406,7 +4048,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let rename_folder_state = Rc::clone(&state);
-    let rename_folder_runtime = Rc::clone(&runtime);
+    let rename_folder_runtime = runtime.clone();
     let rename_folder_updates = folder_tx.clone();
     app.on_rename_folder(move |folder_id, name| {
         let Some(core) = rename_folder_state.borrow().core.clone() else {
@@ -3439,8 +4081,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let delete_folder_state = Rc::clone(&state);
-    let delete_folder_runtime = Rc::clone(&runtime);
-    let delete_folder_updates = folder_tx;
+    let delete_folder_runtime = runtime.clone();
+    let delete_folder_updates = folder_tx.clone();
     app.on_delete_folder(move |folder_id| {
         let Some(core) = delete_folder_state.borrow().core.clone() else {
             return;
@@ -3448,33 +4090,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let folder_id = i64::from(folder_id);
         let (current_scope, removed_folders) = {
             let state = delete_folder_state.borrow();
-            let parents = state
-                .mailboxes
-                .iter()
-                .filter(|mailbox| mailbox.folder_id >= 0)
-                .map(|mailbox| (mailbox.folder_id, mailbox.parent_folder_id))
-                .collect::<HashMap<_, _>>();
-            // The folder and everything under it.
-            let removed_folders = std::iter::once(folder_id)
-                .chain(
-                    parents
-                        .keys()
-                        .copied()
-                        .filter(|&folder| folder != folder_id),
-                )
-                .filter(|&folder| {
-                    let mut candidate = folder;
-                    let mut visited = HashSet::new();
-                    while candidate >= 0 && visited.insert(candidate) {
-                        if candidate == folder_id {
-                            return true;
-                        }
-                        candidate = parents.get(&candidate).copied().unwrap_or(-1);
-                    }
-                    false
-                })
-                .collect::<Vec<_>>();
-            (state.scope, removed_folders)
+            (state.scope, folder_tree_ids(&state.mailboxes, folder_id))
         };
         let selected_folder_is_deleted = matches!(
             current_scope,
@@ -3508,8 +4124,93 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .await;
         });
     });
+    // Hiding a folder takes it and the folders in it from the sidebar, as
+    // deleting would, and a list showing one goes to the inbox (#253).
+    let hide_folder_state = Rc::clone(&state);
+    let hide_folder_runtime = runtime.clone();
+    let hide_folder_updates = folder_tx.clone();
+    app.on_hide_folder(move |folder_id| {
+        let Some(core) = hide_folder_state.borrow().core.clone() else {
+            return;
+        };
+        let folder_id = i64::from(folder_id);
+        let (current_scope, hidden_folders) = {
+            let state = hide_folder_state.borrow();
+            (state.scope, folder_tree_ids(&state.mailboxes, folder_id))
+        };
+        let scope = if matches!(current_scope, Scope::Folder(id) if hidden_folders.contains(&id)) {
+            Scope::UNIFIED_INBOX
+        } else {
+            current_scope
+        };
+        let updates = hide_folder_updates.clone();
+        hide_folder_runtime.spawn(async move {
+            let result = core.set_folder_hidden(folder_id, true).await;
+            let metadata = if result.is_ok() {
+                core.load_mail_metadata(scope).await.ok()
+            } else {
+                None
+            };
+            let message = match result {
+                Ok(()) => UiMessage::plain("Folder hidden. Show it again in Settings → Accounts."),
+                Err(error) => UiMessage::detail("Could not hide folder: {}", error),
+            };
+            let _ = updates
+                .send(FolderMutationUpdate {
+                    message,
+                    metadata,
+                    reveal_parent_id: None,
+                    issued_scope: current_scope,
+                    removed_folders: hidden_folders,
+                })
+                .await;
+        });
+    });
+    // A Gmail label shows in Gmail's label list, or goes under More, in
+    // Gmail too (#253). It stays open if it's the list shown.
+    let label_listing_state = Rc::clone(&state);
+    let label_listing_runtime = runtime.clone();
+    let label_listing_updates = folder_tx;
+    app.on_set_label_listed(move |label_id, listed| {
+        let Some(core) = label_listing_state.borrow().core.clone() else {
+            return;
+        };
+        let scope = label_listing_state.borrow().scope;
+        let updates = label_listing_updates.clone();
+        label_listing_runtime.spawn(async move {
+            use flectar_mail_core::models::LabelListVisibility;
+            let visibility = if listed {
+                LabelListVisibility::Show
+            } else {
+                LabelListVisibility::Hide
+            };
+            let result = core
+                .set_label_list_visibility(i64::from(label_id), visibility)
+                .await;
+            let metadata = if result.is_ok() {
+                core.load_mail_metadata(scope).await.ok()
+            } else {
+                None
+            };
+            let message = match (result, listed) {
+                (Ok(()), true) => UiMessage::plain("Label shown."),
+                (Ok(()), false) => UiMessage::plain("Label hidden. It's under More."),
+                (Err(error), true) => UiMessage::detail("Could not show label: {}", error),
+                (Err(error), false) => UiMessage::detail("Could not hide label: {}", error),
+            };
+            let _ = updates
+                .send(FolderMutationUpdate {
+                    message,
+                    metadata,
+                    reveal_parent_id: None,
+                    issued_scope: scope,
+                    removed_folders: Vec::new(),
+                })
+                .await;
+        });
+    });
     let mail_update_state = Rc::clone(&state);
-    let mail_update_runtime = Rc::clone(&runtime);
+    let mail_update_runtime = runtime.clone();
     let mail_update_app = app.as_weak();
     let pending_core_updates_for_ui = Arc::clone(&pending_core_updates);
     let calendar_for_core_updates = Rc::clone(&calendar_state);
@@ -3599,6 +4300,37 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         app.set_mail_list_revision(app.get_mail_list_revision().wrapping_add(1));
                     }
                 }
+                MailListUpdateKind::Earlier { first, generation } => {
+                    if generation != mail_pagination_generation_for_result.get() {
+                        continue;
+                    }
+                    mail_pagination_in_progress_for_result.set(false);
+                    let still_current = mail_work::accepts_background(
+                        &mail_update_state.borrow(),
+                        update.view_generation,
+                    ) && update.scope == current_scope
+                        && update.query == current_query
+                        && mail_update_state
+                            .borrow()
+                            .messages
+                            .first()
+                            .is_some_and(|row| mail::cursor_of(row) == first);
+                    if still_current
+                        && let Err(error) = update.result.map(|page| {
+                            mail_view_model::prepend_mail_page(
+                                &app,
+                                &mail_update_state,
+                                &mail_update_runtime,
+                                page,
+                            )
+                        })
+                    {
+                        app.set_render_status(UiMessage::detail(
+                            "Mail pagination failed: {}",
+                            error,
+                        ));
+                    }
+                }
             }
         }
         if let Some(app) = mail_list_app.upgrade() {
@@ -3609,7 +4341,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let mail_metadata_state = Rc::clone(&state);
-    let mail_metadata_runtime = Rc::clone(&runtime);
+    let mail_metadata_runtime = runtime.clone();
     let mail_metadata_app = app.as_weak();
     let mail_metadata_refresh_in_progress_for_result =
         Rc::clone(&mail_metadata_refresh_in_progress);
@@ -3629,10 +4361,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     let local_mail = metadata.local_mail;
                     let local_mail_changed =
                         local_mail != state.local_mail.map(|local| local.account_id);
-                    state.mailboxes = metadata.mailboxes;
-                    state.unified_mailboxes = metadata.unified_mailboxes;
-                    state.inbox_count = metadata.inbox_count;
+                    let note_changed = state.set_mail_metadata(metadata);
                     drop(state);
+                    if note_changed {
+                        refresh_rows_only(&app, &mail_metadata_state, &mail_metadata_runtime);
+                    }
                     if local_mail_changed {
                         // Its section is named at once; its size follows.
                         apply_local_mail(
@@ -3659,7 +4392,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let mail_update_state = Rc::clone(&state);
-    let mail_update_runtime = Rc::clone(&runtime);
+    let mail_update_runtime = runtime.clone();
     let mail_update_app = app.as_weak();
     let mail_list_refresh_requested_for_core = Rc::clone(&mail_list_refresh_requested);
     let mail_list_refresh_in_progress_for_core = Rc::clone(&mail_list_refresh_in_progress);
@@ -3672,6 +4405,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let contacts_loaded_for_core = Rc::clone(&contacts_loaded);
     let contacts_loading_for_core = Rc::clone(&contacts_loading);
     let contact_state_for_core_updates = Rc::clone(&contact_state);
+    let device_sync_for_core_updates = Rc::clone(&device_sync);
+    let ui_task_tx_for_device_sync = ui_task_tx.clone();
     app.on_drain_core_updates(move || {
         let pending = {
             let mut pending = pending_core_updates_for_ui
@@ -3681,6 +4416,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         if pending.all_mail_changed || !pending.changed_threads.is_empty() {
             mail_list_refresh_requested_for_core.set(true);
+            mail_metadata_refresh_requested_for_core.set(true);
+        }
+        // The end of the list says how much older unread mail is only on
+        // the server; the badge refresh brings it.
+        if pending.server_only_changed {
             mail_metadata_refresh_requested_for_core.set(true);
         }
         let mail_active = mail_update_app
@@ -3730,13 +4470,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             && !mail_work::actions_pending(&mail_update_state.borrow())
             && !mail_work::loading(&mail_update_state.borrow())
         {
-            let (using_core, core, scope, query, limit) = {
+            let (using_core, core, scope, query, start, limit) = {
                 let state = mail_update_state.borrow();
                 (
                     state.using_core,
                     state.core.clone(),
                     state.scope,
                     state.query.clone(),
+                    state.window_start,
                     mail_work::refresh_limit(state.messages.len(), &state.query),
                 )
             };
@@ -3746,7 +4487,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 let view_generation = mail_work::generation(&mail_update_state.borrow());
                 let updates = mail_list_tx_for_core.clone();
                 mail_update_runtime.spawn(async move {
-                    let result = core.load_page(scope, &query, None, limit, false).await;
+                    let result = core.load_page(scope, &query, start, limit, false).await;
                     let _ = updates
                         .send(MailListUpdate {
                             view_generation,
@@ -3759,10 +4500,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 });
             }
         }
-        if !pending.account_states.is_empty()
+        if !(pending.account_states.is_empty() && pending.caught_up.is_empty())
             && let Some(app) = mail_update_app.upgrade()
         {
-            apply_account_states(&app, &mail_update_state, &pending.account_states);
+            apply_account_states(
+                &app,
+                &mail_update_state,
+                &pending.account_states,
+                &pending.caught_up,
+            );
         }
         if let Some(error) = pending.action_error
             && let Some(app) = mail_update_app.upgrade()
@@ -3771,11 +4517,28 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             app.set_render_status(message.clone());
             app.set_sync_status(message);
         }
+        if pending.send_uncertain
+            && let Some(app) = mail_update_app.upgrade()
+        {
+            let message = UiMessage::plain(
+                "Your message may have gone out, but the mail server didn't confirm it. Check Sent before you send it again.",
+            );
+            app.set_render_status(message.clone());
+            app.set_sync_status(message);
+        }
+        if let Some(report) = pending.transfers
+            && let Some(app) = mail_update_app.upgrade()
+        {
+            app.set_render_status(move_picker::transfer_message(&report));
+        }
         if pending.calendar_changed
             && let Some(app) = mail_update_app.upgrade()
-            && app.get_settings_open()
+            && app.get_active_view() == "settings"
         {
             app.invoke_reload_calendar_connections();
+        }
+        if pending.calendar_changed {
+            invitation::refresh();
         }
         if pending.calendar_changed
             && let Some(app) = mail_update_app.upgrade()
@@ -3805,6 +4568,21 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             {
                 app.invoke_load_contacts();
             }
+        }
+        if let Some(app) = mail_update_app.upgrade() {
+            device_sync_for_core_updates.apply(
+                &app,
+                &mail_update_state,
+                &mail_update_runtime,
+                &ui_task_tx_for_device_sync,
+                pending.device_sync,
+            );
+        }
+        // Conversation windows show their mail whichever view the main
+        // window shows.
+        #[cfg(desktop)]
+        if pending.all_mail_changed || !pending.changed_threads.is_empty() {
+            reader_window::mail_changed(&pending.changed_threads, pending.all_mail_changed);
         }
         if !mail_active {
             return;
@@ -3854,7 +4632,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // but keep all of that work on Tokio so list input remains responsive.
     let message_load_rx = Rc::new(RefCell::new(message_load_rx));
     let message_load_state = Rc::clone(&state);
-    let message_load_runtime = Rc::clone(&runtime);
+    let message_load_runtime = runtime.clone();
     let message_load_pending_for_ui = body_pending.clone();
     let message_load_app = app.as_weak();
     app.on_drain_message_load_updates(move || {
@@ -3891,8 +4669,18 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                     .get(state.conversation_selected_index)
                                     .map(|message| message.id)
                             });
+                            let mut messages = conversation.messages;
+                            // Messages kept open keep their bodies when the
+                            // same conversation loads again (#435).
+                            if state.conversation_owner_id == Some(update.id) {
+                                kept_messages::keep_bodies(
+                                    &state.kept,
+                                    &state.conversation_messages,
+                                    &mut messages,
+                                );
+                            }
                             state.conversation_owner_id = Some(update.id);
-                            state.conversation_messages = conversation.messages;
+                            state.conversation_messages = messages;
                             state.conversation_selected_index = selected_message_id
                                 .and_then(|id| {
                                     state
@@ -3943,7 +4731,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // native UI state remains !Send and is touched only by this callback.
     let favicon_rx = Rc::new(RefCell::new(favicon_rx));
     let favicon_state = Rc::clone(&state);
-    let favicon_runtime = Rc::clone(&runtime);
+    let favicon_runtime = runtime.clone();
     let favicon_app = app.as_weak();
     app.on_drain_favicon_updates(move || {
         let mut changed = false;
@@ -4003,13 +4791,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             if let Some((domain, retry_at, delay)) = retry {
                 let retry_app = favicon_app.clone();
                 let retry_state = Rc::downgrade(&favicon_state);
-                let retry_runtime = Rc::downgrade(&favicon_runtime);
+                let runtime = favicon_runtime.clone();
                 Timer::single_shot(delay, move || {
-                    let (Some(app), Some(state), Some(runtime)) = (
-                        retry_app.upgrade(),
-                        retry_state.upgrade(),
-                        retry_runtime.upgrade(),
-                    ) else {
+                    let (Some(app), Some(state)) = (retry_app.upgrade(), retry_state.upgrade())
+                    else {
                         return;
                     };
                     let still_current = state
@@ -4055,7 +4840,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // software renderer sees them.
     let profile_avatar_rx = Rc::new(RefCell::new(profile_avatar_rx));
     let profile_avatar_state = Rc::clone(&state);
-    let profile_avatar_runtime = Rc::clone(&runtime);
+    let profile_avatar_runtime = runtime.clone();
     let profile_avatar_app = app.as_weak();
     app.on_drain_profile_avatar_updates(move || {
         let mut changed = false;
@@ -4121,9 +4906,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let startup_rx = Rc::new(RefCell::new(startup_rx));
     let startup_state = Rc::clone(&state);
     let startup_calendar = Rc::clone(&calendar_state);
-    let startup_runtime = Rc::clone(&runtime);
+    let startup_runtime = runtime.clone();
     let startup_pending_core_updates = Arc::clone(&pending_core_updates);
     let startup_core_wake = core_updates_wake.clone();
+    let startup_device_sync = Rc::clone(&device_sync);
+    let startup_notification_host = platform.notifications.clone();
     let startup_app = app.as_weak();
     let startup_paths_for_ui = platform.paths.clone();
     let startup_tray = tray.as_ref().map(|tray| tray.as_weak());
@@ -4211,9 +4998,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         state.local_mail = local_mail;
                         state.set_scope(scope);
                         state.remote_images_enabled = allow_remote_images;
-                        state.mark_read_on_open = settings
+                        state.mark_read = settings
                             .as_ref()
-                            .is_none_or(|settings| settings.mark_read_on_open);
+                            .map(|settings| settings.mark_read)
+                            .unwrap_or_default();
+                        state.grouping = core.grouping();
                         state.favicon_loader = if allow_remote_images {
                             match FaviconLoader::new(&startup_paths_for_ui.cache_dir) {
                                 Ok(loader) => Some(loader),
@@ -4233,6 +5022,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 state.inbox_count = page.messages.len();
                             }
                             state.messages = page.messages;
+                            state.list_order = page.order;
                             state.labels = page.labels;
                             state.mailboxes = page.mailboxes;
                             state.unified_mailboxes = page.unified_mailboxes;
@@ -4258,7 +5048,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             .email_renderer
                             .borrow_mut()
                             .configure_resources(
-                                startup_runtime.handle().clone(),
+                                startup_runtime.clone(),
                                 allow_remote_images,
                             );
                         if let Err(error) = configure_result {
@@ -4270,12 +5060,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
                     if let Some(settings) = settings.as_ref() {
                         apply_settings(&app, settings);
-                        #[cfg(any(mobile, feature = "flatpak"))]
-                        app.set_close_to_tray(false);
                         if let Some(tray) =
                             startup_tray.as_ref().and_then(|tray| tray.upgrade())
                         {
                             tray.set_enabled(app.get_close_to_tray());
+                        }
+                        // A start in the background, now in the user's
+                        // language.
+                        #[cfg(feature = "flatpak")]
+                        if app.get_close_to_tray() && !app.window().is_visible() {
+                            window_controller::describe_background(&app, &startup_runtime);
                         }
                     }
                     app.set_remote_images_enabled(
@@ -4287,6 +5081,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     refresh_list_metadata(&app, &startup_state);
                     app.set_startup_hydrated(true);
                     app.set_startup_ready(true);
+                    mailto_links::open_pending_soon(&app);
+                    block_sender::refresh();
+                    mail_rules::refresh();
                     app.invoke_product_changed(app.get_active_view());
                     app.global::<TabsUi>().invoke_restore_active();
                     app.set_startup_failed(false);
@@ -4301,6 +5098,24 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         Arc::clone(&startup_pending_core_updates),
                         startup_core_wake.clone(),
                     );
+                    startup_device_sync.attach(&app, &core);
+                    notifications::spawn_dispatcher(
+                        &startup_runtime,
+                        core.file_core(),
+                        startup_notification_host.clone(),
+                    );
+                    #[cfg(desktop)]
+                    agents::core_ready(
+                        &startup_runtime,
+                        &startup_paths_for_ui.data_dir,
+                        core.file_core(),
+                    );
+                    notifications::ui::core_ready();
+                    auto_replies::core_ready(&app, &startup_runtime, core.file_core());
+                    mail_rules::core_ready(&startup_runtime, core.file_core());
+                    network::watch_metered(core.file_core(), app.as_weak(), &startup_runtime);
+                    translation::core_ready(core.file_core());
+                    ai_features::core_ready();
                     if !startup_benchmark_disable_background {
                         core.notify_ui_ready();
                     }
@@ -4318,11 +5133,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 }
                 StartupUpdate::MailMetadata(result) => match result {
                     Ok(metadata) => {
-                        {
-                            let mut state = startup_state.borrow_mut();
-                            state.mailboxes = metadata.mailboxes;
-                            state.unified_mailboxes = metadata.unified_mailboxes;
-                            state.inbox_count = metadata.inbox_count;
+                        let note_changed = startup_state.borrow_mut().set_mail_metadata(metadata);
+                        if note_changed {
+                            refresh_rows_only(&app, &startup_state, &startup_runtime);
                         }
                         refresh_list_metadata(&app, &startup_state);
                     }
@@ -4355,6 +5168,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         calendar.accounts = calendar_accounts;
                         calendar.sources = calendar_sources;
                         apply_calendar(&app, &calendar, Local::now().date_naive());
+                        calendar::reveal_asked_event(&app, &mut calendar);
                     }
                     refresh_connected_accounts(&app, &startup_state);
                 }
@@ -4414,26 +5228,34 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let generation = product_generation.get().wrapping_add(1);
         product_generation.set(generation);
         let previous = previous_product.replace(view.to_string());
+        let mail_returned = previous != view.as_str() && view == "mail";
         if previous != view.as_str() {
             if previous == "mail" {
+                // Tabs keep where mail was before its reader goes.
+                app.global::<TabsUi>().invoke_mail_hidden();
                 product_body_generation.set(product_body_generation.get().wrapping_add(1));
                 product_body_pending.set(None);
                 product_body_requests.send_replace(None);
                 let mut state = product_state.borrow_mut();
                 state.email_renderer.borrow_mut().clear();
                 release_unselected_bodies(&mut state.messages, None);
-                clear_reader_projection(&app);
-                app.set_selected_source("".into());
-                app.set_selected_plain_text("".into());
+                clear_reader_projection(&ReaderRef::main(&app));
+                app.global::<ReaderUi>().set_selected_source("".into());
+                app.global::<ReaderUi>().set_selected_plain_text("".into());
+                // The next reader starts at the top, and tabs scroll it back.
+                app.global::<ReaderUi>().set_email_scroll_y(0.0);
             }
             if previous == "calendar" {
                 let mut calendar = product_calendar.borrow_mut();
                 calendar.events = Vec::new();
                 calendar.sources = Vec::new();
                 calendar.accounts = Vec::new();
-                app.set_calendar_events(Default::default());
                 app.set_calendar_month_days(Default::default());
+                app.set_calendar_month_bars(Default::default());
                 app.set_calendar_week_days(Default::default());
+                app.set_calendar_week_bars(Default::default());
+                app.set_calendar_timed_blocks(Default::default());
+                app.set_calendar_selected_day_events(Default::default());
                 calendar
                     .source_rows
                     .reconcile_by(Vec::new(), |row| row.id, |_, _| true);
@@ -4467,8 +5289,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             if active != "mail" {
                 let _ = store_core.db.release_idle_connections().await;
             }
+            // The previous product's models and connections are gone. Give
+            // Slint a moment to drop its view, then return the freed pages.
+            tokio::time::sleep(window_controller::TRIM_DELAY).await;
+            crate::memory::release_free_heap();
         });
-        if app.get_settings_open() {
+        if view == "settings" {
             let updates = product_updates.clone();
             product_runtime.spawn(async move {
                 let (calendar, contacts) = tokio::join!(
@@ -4506,11 +5332,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         } else if view == "mail" {
             app.invoke_drain_core_updates();
             let _ = render_current(&app, &product_state, &product_runtime);
+            if mail_returned {
+                app.global::<TabsUi>().invoke_mail_shown();
+            }
         }
     });
 
     app.set_sync_status(UiMessage::plain("Loading local data…"));
-    let retry_runtime = Rc::clone(&runtime);
+    let retry_runtime = runtime.clone();
     let retry_paths = platform.paths.clone();
     let retry_credentials = platform.credentials.clone();
     let retry_oauth_redirects = platform.oauth_redirects.clone();
@@ -4543,16 +5372,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     render_current(&app, &state, &runtime)?;
 
-    // Long-running account and OAuth work always stays on Tokio. This bridge
-    // applies only small, already-materialized results on the Slint thread.
-    let (ui_task_raw_tx, ui_task_rx) = bounded_ui_channel::<UiTaskUpdate>();
-    let ui_task_tx = UiSender::new(
-        ui_task_raw_tx,
-        UiWake::new(app.as_weak(), |app| app.invoke_drain_ui_task_updates()),
-    );
     let ui_task_rx = Rc::new(RefCell::new(ui_task_rx));
     let ui_task_state = Rc::clone(&state);
-    let ui_task_runtime = Rc::clone(&runtime);
+    let ui_task_runtime = runtime.clone();
     let ui_task_app = app.as_weak();
     let ui_task_tray = tray.as_ref().map(|tray| tray.as_weak());
     let removal_contacts = contact_state.clone();
@@ -4705,14 +5527,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 app.set_incoming_port("993".into());
                 app.set_smtp_host("".into());
                 app.set_smtp_port("465".into());
+                app.set_account_sends_mail(true);
+                app.set_incoming_login("automatic".into());
+                app.set_smtp_login("automatic".into());
+                app.set_smtp_username("".into());
+                app.set_smtp_password("".into());
             }
             if let Some(removal) = update.account_removal.as_mut().filter(|removal| removal.removed) {
                 let current_page = {
                     let mut state = ui_task_state.borrow_mut();
                     if let Some(metadata) = removal.metadata.take().filter(|_| state.has_mail()) {
-                        state.mailboxes = metadata.mailboxes;
-                        state.unified_mailboxes = metadata.unified_mailboxes;
-                        state.inbox_count = metadata.inbox_count;
+                        state.set_mail_metadata(metadata);
                     }
                     let current = removal.scope == state.scope && removal.query == state.query;
                     let has_page = removal.page.is_some();
@@ -4724,6 +5549,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             selected_id,
                         );
                         state.messages = page.messages;
+                        state.list_order = page.order;
                         state.labels = page.labels;
                         state.next_cursor = page.next_cursor;
                     }
@@ -4767,7 +5593,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 }
                 apply_calendar(&app, &calendar, Local::now().date_naive());
             }
-            app.set_sync_status(update.message);
+            if !update.message.is_empty() {
+                app.set_sync_status(update.message);
+            }
         }
     });
 
@@ -4777,7 +5605,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         tabs::TabContext {
             app: app.as_weak(),
             state: Rc::clone(&state),
-            runtime: Rc::clone(&runtime),
+            runtime: runtime.clone(),
             calendar: Rc::clone(&calendar_state),
             mail_pagination_generation: Rc::clone(&mail_pagination_generation),
             mail_pagination_in_progress: Rc::clone(&mail_pagination_in_progress),
@@ -4790,7 +5618,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_account_order = Rc::clone(&state);
-    let runtime_for_account_order = Rc::clone(&runtime);
+    let runtime_for_account_order = runtime.clone();
     let ui_task_tx_for_account_order = ui_task_tx.clone();
     app.on_reorder_account(move |source, target, after| {
         let Some(app) = app_weak.upgrade() else {
@@ -4845,7 +5673,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_account_delete = Rc::clone(&state);
-    let runtime_for_account_delete = Rc::clone(&runtime);
+    let runtime_for_account_delete = runtime.clone();
     let ui_task_tx_for_account_delete = ui_task_tx.clone();
     let calendar_for_account_delete = calendar_state.clone();
     app.on_delete_account(move |account_id| {
@@ -4859,7 +5687,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         }
         let account_id = i64::from(account_id);
-        let (core, scope, query, limit, profile, local) = {
+        let calendar_month = calendar_for_account_delete.borrow().visible_month;
+        let (core, view, local) = {
             let state = state_for_account_delete.borrow();
             let Some(core) = state.core.clone() else {
                 return;
@@ -4876,24 +5705,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             {
                 return;
             }
-            let scope = if account_owns_scope(&state, account_id) {
-                Scope::UNIFIED_INBOX
-            } else {
-                state.scope
-            };
-            // Keep a surviving selection reachable after browsing past the
-            // first page, including when deleting from a unified scope.
-            let limit = state.messages.len().max(PAGE_SIZE) as i64;
             (
                 core,
-                scope,
-                state.query.clone(),
-                limit,
-                state.profile_accounts.clone(),
+                RemovalView::of(&state, account_id, calendar_month),
                 local,
             )
         };
-        let calendar_month = calendar_for_account_delete.borrow().visible_month;
         app.set_account_setup_in_progress(true);
         app.set_sync_status(if local {
             UiMessage::plain("Deleting mail on this device…")
@@ -4903,6 +5720,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let updates = ui_task_tx_for_account_delete.clone();
         runtime_for_account_delete.spawn(async move {
             let result = core.remove_account(account_id).await;
+            crate::notifications::accounts_removed();
             let accounts = core.load_account_snapshot().await.ok();
             // Core deletion is journaled across stores. A late cleanup error
             // can occur after the account row was deleted; reflect that fact.
@@ -4915,47 +5733,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             } else {
                 account_was_removed(account_id, &result, accounts.as_ref())
             };
-            // Match the selection `reconcile_removed_account` will leave.
-            let scope = accounts.as_ref().map_or(scope, |snapshot| {
-                let shown = snapshot
-                    .accounts
-                    .iter()
-                    .filter(|account| {
-                        profile
-                            .as_ref()
-                            .is_none_or(|accounts| accounts.binary_search(&account.id).is_ok())
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>();
-                scope.visible_for(&shown)
-            });
-            let (metadata, page) = if removed {
-                let (metadata, page) = tokio::join!(
-                    core.load_mail_metadata(scope),
-                    core.load_page(scope, &query, None, limit, false)
-                );
-                (metadata.ok(), page.ok())
-            } else {
-                (None, None)
-            };
-            let calendar_sources = core
-                .load_calendars(None)
-                .await
-                .ok()
-                .map(calendar::calendar_sources);
-            let calendar_events =
-                if let Ok((start, end)) = calendar::calendar_range_millis(calendar_month) {
-                    core.load_events(start, end).await.ok().map(|events| {
-                        events
-                            .into_iter()
-                            .map(calendar::core_calendar_event)
-                            .collect()
-                    })
-                } else {
-                    None
-                };
+            let removal =
+                read_account_removal(&core, account_id, removed, accounts.as_ref(), view).await;
+            let incomplete = removal.metadata.is_none() || removal.page.is_none();
             let message = match result {
-                Ok(()) if local && (metadata.is_none() || page.is_none()) => {
+                Ok(()) if local && incomplete => {
                     UiMessage::plain("Mail on this device deleted. Mail refresh will retry.")
                 }
                 Ok(()) if local => UiMessage::plain("Mail on this device deleted."),
@@ -4966,7 +5748,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 Err(error) if local => {
                     UiMessage::detail("Could not delete mail on this device: {}", error)
                 }
-                Ok(()) if metadata.is_none() || page.is_none() => {
+                Ok(()) if incomplete => {
                     UiMessage::plain("Account removed. Mail refresh will retry.")
                 }
                 Ok(()) => UiMessage::plain("Account removed from this device."),
@@ -4979,17 +5761,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .send(UiTaskUpdate {
                     message,
                     accounts,
-                    account_removal: Some(AccountRemovalUpdate {
-                        account_id,
-                        removed,
-                        scope,
-                        query,
-                        metadata,
-                        page,
-                        calendar_month,
-                        calendar_events,
-                        calendar_sources,
-                    }),
+                    account_removal: Some(removal),
                     calendar_connections: core.load_calendar_connections().await.ok(),
                     carddav_connections: core.load_carddav_connections().await.ok(),
                     calendar_error: None,
@@ -5004,7 +5776,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_mail_history = Rc::clone(&state);
-    let runtime_for_mail_history = Rc::clone(&runtime);
+    let runtime_for_mail_history = runtime.clone();
     let ui_task_tx_for_mail_history = ui_task_tx.clone();
     app.on_save_account_mail_history(move |account_id, value| {
         let Some(app) = app_weak.upgrade() else {
@@ -5047,7 +5819,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_keep_on_server = Rc::clone(&state);
-    let runtime_for_keep_on_server = Rc::clone(&runtime);
+    let runtime_for_keep_on_server = runtime.clone();
     let ui_task_tx_for_keep_on_server = ui_task_tx.clone();
     app.on_save_account_keep_on_server(move |account_id, value| {
         let Some(app) = app_weak.upgrade() else {
@@ -5088,8 +5860,255 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let app_weak = app.as_weak();
+    let state_for_subscribed_folders = Rc::clone(&state);
+    let runtime_for_subscribed_folders = runtime.clone();
+    let ui_task_tx_for_subscribed_folders = ui_task_tx.clone();
+    app.on_save_account_subscribed_folders_only(move |account_id, enabled| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_subscribed_folders.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain("Folder settings require local mail data."));
+            return;
+        };
+        let account_id = i64::from(account_id);
+        app.set_sync_status(UiMessage::plain("Updating folder settings…"));
+        let updates = ui_task_tx_for_subscribed_folders.clone();
+        runtime_for_subscribed_folders.spawn(async move {
+            let message = match core
+                .set_account_subscribed_folders_only(account_id, enabled)
+                .await
+            {
+                Ok(()) => UiMessage::plain("Folder settings updated."),
+                Err(error) => UiMessage::detail("Could not update folder settings: {}", error),
+            };
+            // Reload either way so the switch shows the saved choice.
+            let accounts = core.load_account_snapshot().await.ok();
+            let _ = updates
+                .send(UiTaskUpdate {
+                    message,
+                    accounts,
+                    calendar_connections: None,
+                    carddav_connections: None,
+                    calendar_error: None,
+                    account_removal: None,
+                    clear_account_form: false,
+                    finishes_account_setup: false,
+                    finishes_oauth: false,
+                    close_to_tray: None,
+                })
+                .await;
+        });
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_check_interval = Rc::clone(&state);
+    let runtime_for_check_interval = runtime.clone();
+    let ui_task_tx_for_check_interval = ui_task_tx.clone();
+    app.on_save_account_check_interval(move |account_id, value| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_check_interval.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain("Sync settings require local mail data."));
+            return;
+        };
+        let account_id = i64::from(account_id);
+        let interval = account_controller::check_interval_from_choice(value.as_str());
+        app.set_sync_status(UiMessage::plain("Updating sync settings…"));
+        let updates = ui_task_tx_for_check_interval.clone();
+        runtime_for_check_interval.spawn(async move {
+            let saved = match interval {
+                Some(interval) => core.set_account_check_interval(account_id, interval).await,
+                None => Err(format!("unsupported check interval: {value}")),
+            };
+            let message = match saved {
+                Ok(()) => UiMessage::plain("Sync settings updated."),
+                Err(error) => UiMessage::detail("Could not update sync settings: {}", error),
+            };
+            // Reload either way so the choice shows what was saved.
+            let accounts = core.load_account_snapshot().await.ok();
+            let _ = updates
+                .send(UiTaskUpdate {
+                    message,
+                    accounts,
+                    calendar_connections: None,
+                    carddav_connections: None,
+                    calendar_error: None,
+                    account_removal: None,
+                    clear_account_form: false,
+                    finishes_account_setup: false,
+                    finishes_oauth: false,
+                    close_to_tray: None,
+                })
+                .await;
+        });
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_name = Rc::clone(&state);
+    let runtime_for_name = runtime.clone();
+    let ui_task_tx_for_name = ui_task_tx.clone();
+    app.on_save_account_name(move |account_id, name| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_name.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain("Account names require local mail data."));
+            return;
+        };
+        let account_id = i64::from(account_id);
+        app.set_sync_status(UiMessage::plain("Saving the account name…"));
+        let updates = ui_task_tx_for_name.clone();
+        runtime_for_name.spawn(async move {
+            let message = match core.set_account_name(account_id, &name).await {
+                Ok(()) => UiMessage::plain("Account name saved."),
+                Err(error) => UiMessage::detail("Could not save the account name: {}", error),
+            };
+            // Reload either way so the field shows the saved name.
+            let accounts = core.load_account_snapshot().await.ok();
+            let _ = updates
+                .send(UiTaskUpdate {
+                    message,
+                    accounts,
+                    calendar_connections: None,
+                    carddav_connections: None,
+                    calendar_error: None,
+                    account_removal: None,
+                    clear_account_form: false,
+                    finishes_account_setup: false,
+                    finishes_oauth: false,
+                    close_to_tray: None,
+                })
+                .await;
+        });
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_push = Rc::clone(&state);
+    let runtime_for_push = runtime.clone();
+    let ui_task_tx_for_push = ui_task_tx.clone();
+    app.on_save_account_push(move |account_id, enabled| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_push.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain("Sync settings require local mail data."));
+            return;
+        };
+        let account_id = i64::from(account_id);
+        app.set_sync_status(UiMessage::plain("Updating sync settings…"));
+        let updates = ui_task_tx_for_push.clone();
+        runtime_for_push.spawn(async move {
+            let message = match core.set_account_push(account_id, enabled).await {
+                Ok(()) => UiMessage::plain("Sync settings updated."),
+                Err(error) => UiMessage::detail("Could not update sync settings: {}", error),
+            };
+            // Reload either way so the switch shows the saved choice.
+            let accounts = core.load_account_snapshot().await.ok();
+            let _ = updates
+                .send(UiTaskUpdate {
+                    message,
+                    accounts,
+                    calendar_connections: None,
+                    carddav_connections: None,
+                    calendar_error: None,
+                    account_removal: None,
+                    clear_account_form: false,
+                    finishes_account_setup: false,
+                    finishes_oauth: false,
+                    close_to_tray: None,
+                })
+                .await;
+        });
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_server_timeout = Rc::clone(&state);
+    let runtime_for_server_timeout = runtime.clone();
+    let ui_task_tx_for_server_timeout = ui_task_tx.clone();
+    app.on_save_account_server_timeout(move |account_id, seconds| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_server_timeout.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain("Sync settings require local mail data."));
+            return;
+        };
+        let account_id = i64::from(account_id);
+        app.set_sync_status(UiMessage::plain("Updating sync settings…"));
+        let updates = ui_task_tx_for_server_timeout.clone();
+        runtime_for_server_timeout.spawn(async move {
+            let saved = match u32::try_from(seconds) {
+                Ok(seconds) => core.set_account_server_timeout(account_id, seconds).await,
+                Err(_) => Err(format!("unsupported server timeout: {seconds}")),
+            };
+            let message = match saved {
+                Ok(()) => UiMessage::plain("Sync settings updated."),
+                Err(error) => UiMessage::detail("Could not update sync settings: {}", error),
+            };
+            // Reload either way so the choice shows what was saved.
+            let accounts = core.load_account_snapshot().await.ok();
+            let _ = updates
+                .send(UiTaskUpdate {
+                    message,
+                    accounts,
+                    calendar_connections: None,
+                    carddav_connections: None,
+                    calendar_error: None,
+                    account_removal: None,
+                    clear_account_form: false,
+                    finishes_account_setup: false,
+                    finishes_oauth: false,
+                    close_to_tray: None,
+                })
+                .await;
+        });
+    });
+
+    let app_weak_for_download = app.as_weak();
+    let state_for_download = Rc::clone(&state);
+    let runtime_for_download = runtime.clone();
+    let ui_task_tx_for_download = ui_task_tx.clone();
+    app.on_save_account_download(move |account_id, value| {
+        let Some(app) = app_weak_for_download.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_download.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain("Sync settings require local mail data."));
+            return;
+        };
+        let account_id = i64::from(account_id);
+        let value = value.to_string();
+        app.set_sync_status(UiMessage::plain("Updating download settings…"));
+        let updates = ui_task_tx_for_download.clone();
+        runtime_for_download.spawn(async move {
+            let message = match core.set_account_download(account_id, &value).await {
+                Ok(()) => UiMessage::plain("Download settings updated."),
+                Err(error) => UiMessage::detail("Could not update download settings: {}", error),
+            };
+            // Reload either way so the choice shows what was saved.
+            let accounts = core.load_account_snapshot().await.ok();
+            let _ = updates
+                .send(UiTaskUpdate {
+                    message,
+                    accounts,
+                    calendar_connections: None,
+                    carddav_connections: None,
+                    calendar_error: None,
+                    account_removal: None,
+                    clear_account_form: false,
+                    finishes_account_setup: false,
+                    finishes_oauth: false,
+                    close_to_tray: None,
+                })
+                .await;
+        });
+    });
+
+    let app_weak = app.as_weak();
     let state_for_sent_copy_policy = Rc::clone(&state);
-    let runtime_for_sent_copy_policy = Rc::clone(&runtime);
+    let runtime_for_sent_copy_policy = runtime.clone();
     let ui_task_tx_for_sent_copy_policy = ui_task_tx.clone();
     app.on_save_account_sent_copy_policy(move |account_id, value| {
         let Some(app) = app_weak.upgrade() else {
@@ -5132,7 +6151,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_remote_images = Rc::clone(&state);
-    let runtime_for_remote_images = Rc::clone(&runtime);
+    let runtime_for_remote_images = runtime.clone();
     let remote_images_cache_dir = platform.paths.cache_dir.clone();
     app.on_set_remote_images(move |enabled| {
         let Some(app) = app_weak.upgrade() else {
@@ -5183,7 +6202,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let renderer = Rc::clone(&state.email_renderer);
             let configure_result = renderer
                 .borrow_mut()
-                .configure_resources(runtime_for_remote_images.handle().clone(), enabled);
+                .configure_resources(runtime_for_remote_images.clone(), enabled);
             if let Err(error) = configure_result {
                 state.remote_images_enabled = false;
                 state.favicon_loader = None;
@@ -5192,14 +6211,18 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 }
                 let _ = renderer
                     .borrow_mut()
-                    .configure_resources(runtime_for_remote_images.handle().clone(), false);
+                    .configure_resources(runtime_for_remote_images.clone(), false);
                 app.set_remote_images_enabled(false);
                 app.set_sync_status(UiMessage::detail("Remote images unavailable: {}", error));
                 return;
             }
+            // Messages kept open load images the same way (#435).
+            state.kept.allow_remote_images(enabled);
         }
 
         app.set_remote_images_enabled(enabled);
+        #[cfg(desktop)]
+        reader_window::remote_images_changed(enabled);
         app.set_sync_status(if let Some(error) = sender_icon_error {
             UiMessage::detail("Remote sender icons unavailable: {}", error)
         } else if enabled {
@@ -5219,7 +6242,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let retry_app = app.as_weak();
     let retry_state = Rc::clone(&state);
-    let retry_runtime = Rc::clone(&runtime);
+    let retry_runtime = runtime.clone();
     app.global::<EmailReader>().on_retry_images(move || {
         let Some(app) = retry_app.upgrade() else {
             return;
@@ -5235,7 +6258,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_message_images = Rc::clone(&state);
-    let runtime_for_message_images = Rc::clone(&runtime);
+    let runtime_for_message_images = runtime.clone();
     app.on_load_remote_images_for_message(move || {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -5274,10 +6297,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let sync_in_progress = Rc::new(Cell::new(false));
     let sync_rx = Rc::new(RefCell::new(sync_rx));
     let sync_state = Rc::clone(&state);
-    let sync_runtime = Rc::clone(&runtime);
+    let sync_runtime = runtime.clone();
     let sync_progress = Rc::clone(&sync_in_progress);
     let sync_app = app.as_weak();
-    let sync_tx_for_all = sync_tx.clone();
     app.on_drain_sync_updates(move || {
         while let Ok(update) = sync_rx.borrow_mut().try_recv() {
             sync_progress.set(false);
@@ -5295,9 +6317,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                                 core.account_revision() == metadata.account_revision
                             })
                         }) {
-                            state.mailboxes = metadata.mailboxes;
-                            state.unified_mailboxes = metadata.unified_mailboxes;
-                            state.inbox_count = metadata.inbox_count;
+                            state.set_mail_metadata(metadata);
                         }
                     }
                     if let Err(error) =
@@ -5313,85 +6333,78 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 }
                 Err(error) => app.set_sync_status(UiMessage::detail("Sync failed: {}", error)),
             }
+            // The failures this check ended in show on their accounts at once.
+            account_status::checked_on_request(&app, &sync_state, update.accounts.as_deref());
         }
     });
 
-    let app_weak = app.as_weak();
-    let state_for_sync = Rc::clone(&state);
-    let runtime_for_sync = Rc::clone(&runtime);
-    let sync_progress_for_click = Rc::clone(&sync_in_progress);
-    app.on_sync_mail(move || {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        if sync_progress_for_click.replace(true) {
-            return;
-        }
-        let (core, scope) = {
-            let state = state_for_sync.borrow();
-            (state.core.clone(), state.scope)
-        };
-        let Some(core) = core else {
-            sync_progress_for_click.set(false);
-            app.set_sync_status(UiMessage::plain(
-                "Local mail data is unavailable; preview data is read-only.",
-            ));
-            return;
-        };
-        app.set_sync_in_progress(true);
-        app.set_sync_status(UiMessage::plain("Synchronizing accounts…"));
-        let sync_tx = sync_tx.clone();
-        runtime_for_sync.spawn(async move {
-            let result = core.sync_now(None).await;
-            let metadata = if result.is_ok() {
-                core.load_mail_metadata(scope).await.ok()
-            } else {
-                None
+    // Manual checks for new mail. The toolbar button and Shift+F5 check every
+    // account, an account's menu that account, and F5 the accounts in view.
+    let start_sync: Rc<dyn Fn(Option<Vec<i64>>)> = {
+        let app_weak = app.as_weak();
+        let state = Rc::clone(&state);
+        let runtime = runtime.clone();
+        let in_progress = Rc::clone(&sync_in_progress);
+        Rc::new(move |accounts: Option<Vec<i64>>| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
             };
-            let _ = sync_tx.send(SyncUpdate { result, metadata }).await;
-        });
-    });
-
-    let app_weak = app.as_weak();
-    let state_for_account_sync = Rc::clone(&state);
-    let runtime_for_account_sync = Rc::clone(&runtime);
-    let sync_progress_for_account_click = Rc::clone(&sync_in_progress);
-    app.on_sync_account(move |account_id| {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        if sync_progress_for_account_click.replace(true) {
-            return;
-        }
-        let (core, scope) = {
-            let state = state_for_account_sync.borrow();
-            (state.core.clone(), state.scope)
-        };
-        let Some(core) = core else {
-            sync_progress_for_account_click.set(false);
-            app.set_sync_status(UiMessage::plain(
-                "Local mail data is unavailable; preview data is read-only.",
-            ));
-            return;
-        };
-        app.set_sync_in_progress(true);
-        app.set_sync_status(UiMessage::plain("Synchronizing account…"));
-        let sync_tx = sync_tx_for_all.clone();
-        let account_id = i64::from(account_id);
-        runtime_for_account_sync.spawn(async move {
-            let result = core.sync_now(Some(account_id)).await;
-            let metadata = if result.is_ok() {
-                core.load_mail_metadata(scope).await.ok()
-            } else {
-                None
+            if accounts.as_ref().is_some_and(Vec::is_empty) || in_progress.replace(true) {
+                return;
+            }
+            let (core, scope) = {
+                let state = state.borrow();
+                (state.core.clone(), state.scope)
             };
-            let _ = sync_tx.send(SyncUpdate { result, metadata }).await;
+            let Some(core) = core else {
+                in_progress.set(false);
+                app.set_sync_status(UiMessage::plain(
+                    "Local mail data is unavailable; preview data is read-only.",
+                ));
+                return;
+            };
+            app.set_sync_in_progress(true);
+            app.set_sync_status(match accounts.as_deref() {
+                Some([_]) => UiMessage::plain("Synchronizing account…"),
+                _ => UiMessage::plain("Synchronizing accounts…"),
+            });
+            let sync_tx = sync_tx.clone();
+            runtime.spawn(async move {
+                let result = core.sync_accounts(accounts.as_deref()).await;
+                let metadata = if result.is_ok() {
+                    core.load_mail_metadata(scope).await.ok()
+                } else {
+                    None
+                };
+                let _ = sync_tx
+                    .send(SyncUpdate {
+                        accounts,
+                        result,
+                        metadata,
+                    })
+                    .await;
+            });
+        })
+    };
+    {
+        let start_sync = Rc::clone(&start_sync);
+        app.on_sync_mail(move || start_sync(None));
+    }
+    {
+        let start_sync = Rc::clone(&start_sync);
+        app.on_sync_account(move |account_id| start_sync(Some(vec![i64::from(account_id)])));
+    }
+    {
+        let state = Rc::clone(&state);
+        app.on_check_mail_in_view(move || {
+            let accounts = state.borrow().accounts_in_view();
+            start_sync(accounts);
         });
-    });
+    }
 
     let app_weak = app.as_weak();
     let state_for_check = Rc::clone(&state);
-    let runtime_for_check = Rc::clone(&runtime);
+    let runtime_for_check = runtime.clone();
     app.on_set_email_checked(move |id, checked| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -5413,7 +6426,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_check_all = Rc::clone(&state);
-    let runtime_for_check_all = Rc::clone(&runtime);
+    let runtime_for_check_all = runtime.clone();
     app.on_set_all_emails_checked(move |checked| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -5438,7 +6451,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_mail_group = Rc::clone(&state);
-    let runtime_for_mail_group = Rc::clone(&runtime);
+    let runtime_for_mail_group = runtime.clone();
     app.on_toggle_mail_group(move |key| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -5455,7 +6468,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if !header_exists {
             return;
         }
-        let motion_enabled = app.global::<MotionSettings>().get_enabled();
+        let motion_enabled = app.global::<MotionSettings>().get_movement();
         let generation = {
             let mut state = state_for_mail_group.borrow_mut();
             let (generation, _) = state.mail_groups.toggle(&key);
@@ -5466,10 +6479,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         refresh_rows_only(&app, &state_for_mail_group, &runtime_for_mail_group);
         if motion_enabled {
-            let state = Rc::clone(&state_for_mail_group);
-            let runtime = Rc::clone(&runtime_for_mail_group);
+            let state = Rc::downgrade(&state_for_mail_group);
+            let runtime = runtime_for_mail_group.clone();
             let app_weak = app.as_weak();
             Timer::single_shot(Duration::from_millis(330), move || {
+                let Some(state) = state.upgrade() else {
+                    return;
+                };
                 if state.borrow_mut().mail_groups.finish_transition(&key, generation)
                     && let Some(app) = app_weak.upgrade()
                 {
@@ -5481,7 +6497,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_action = Rc::clone(&state);
-    let runtime_for_action = Rc::clone(&runtime);
+    let runtime_for_action = runtime.clone();
     app.on_message_action(move |action| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -5495,7 +6511,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_row_action = Rc::clone(&state);
-    let runtime_for_row_action = Rc::clone(&runtime);
+    let runtime_for_row_action = runtime.clone();
     app.on_message_action_for_email(move |id, action| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -5514,7 +6530,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_bulk_action = Rc::clone(&state);
-    let runtime_for_bulk_action = Rc::clone(&runtime);
+    let runtime_for_bulk_action = runtime.clone();
     app.on_bulk_message_action(move |action| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -5528,6 +6544,38 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         else {
             return;
         };
+        // The chosen messages, or conversations, go as attachments of a new message.
+        if action == "forward_attachment" {
+            let targets = {
+                let state = state_for_bulk_action.borrow();
+                let mut threads = Vec::new();
+                let mut messages = Vec::new();
+                for id in mail_operation_ids(&state.messages, &state.checked_ids, trigger_id) {
+                    match state
+                        .messages
+                        .iter()
+                        .find(|message| message.id == id)
+                        .and_then(MailTarget::of)
+                    {
+                        Some(MailTarget::Thread(thread)) => threads.push(thread),
+                        Some(MailTarget::Message { id, .. }) => messages.push(id),
+                        None => {}
+                    }
+                }
+                [
+                    flectar_mail_core::models::ActionTarget::Threads(threads),
+                    flectar_mail_core::models::ActionTarget::Messages(messages),
+                ]
+                .into_iter()
+                .filter(|target| match target {
+                    flectar_mail_core::models::ActionTarget::Threads(ids)
+                    | flectar_mail_core::models::ActionTarget::Messages(ids) => !ids.is_empty(),
+                })
+                .collect::<Vec<_>>()
+            };
+            composer::with_composers(|composers| composers.forward_as_attachment(&app, targets));
+            return;
+        }
         if let Err(error) = perform_mail_list_action(
             &app,
             &state_for_bulk_action,
@@ -5538,6 +6586,34 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         ) {
             app.set_render_status(UiMessage::detail("Message action failed: {}", error));
         }
+    });
+
+    // "Mark all as read…" from a sidebar row, once confirmed (#234).
+    let app_weak = app.as_weak();
+    let state_for_mark_all = Rc::clone(&state);
+    let runtime_for_mark_all = runtime.clone();
+    app.on_mark_all_read(move |scope| {
+        let Ok(scope) = scope.parse::<Scope>() else {
+            return;
+        };
+        let core = {
+            let state = state_for_mark_all.borrow();
+            state.core.clone().filter(|_| state.using_core)
+        };
+        let Some(core) = core else {
+            return;
+        };
+        let app = app_weak.clone();
+        runtime_for_mark_all.spawn(async move {
+            if let Err(error) = core.mark_all_read(scope).await {
+                let _ = app.upgrade_in_event_loop(move |app| {
+                    app.set_render_status(UiMessage::detail(
+                        "Could not mark all as read: {}",
+                        error,
+                    ));
+                });
+            }
+        });
     });
 
     let app_weak = app.as_weak();
@@ -5559,9 +6635,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let operations = match (account_id, &state.profile_accounts) {
                 (None, Some(accounts)) => accounts
                     .iter()
-                    .map(|account| (-1, 0, mail_work::Operation::EmptyTrash(Some(*account))))
+                    .map(|account| {
+                        (
+                            -1,
+                            MailTarget::Thread(0),
+                            mail_work::Operation::EmptyTrash(Some(*account)),
+                        )
+                    })
                     .collect(),
-                (account_id, _) => vec![(-1, 0, mail_work::Operation::EmptyTrash(account_id))],
+                (account_id, _) => vec![(
+                    -1,
+                    MailTarget::Thread(0),
+                    mail_work::Operation::EmptyTrash(account_id),
+                )],
             };
             state.core.clone().map(|core| (core, operations))
         };
@@ -5579,136 +6665,41 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        let (core, selected_id, thread_id) = {
-            let state = state_for_label.borrow();
-            let thread_id = state
-                .selected_id
-                .and_then(|id| state.messages.iter().find(|message| message.id == id))
-                .and_then(|message| message.thread_id);
-            (state.core.clone(), state.selected_id, thread_id)
-        };
-        let result = (|| {
-            let core = core.ok_or_else(|| "mail core is unavailable".to_owned())?;
-            let thread_id = thread_id.ok_or_else(|| "no message is selected".to_owned())?;
-            mail_work::enqueue(
-                &state_for_label,
-                core,
-                vec![(
-                    selected_id.unwrap(),
-                    thread_id,
-                    mail_work::Operation::Label(i64::from(label_id), applied),
-                )],
-            )
-        })();
-        if let Err(error) = result {
+        let row = selected_row(&state_for_label.borrow()).cloned();
+        if let Err(error) = toggle_mail_label(&state_for_label, row.as_ref(), label_id, applied) {
             app.set_render_status(UiMessage::detail("Could not update label: {}", error));
         }
     });
 
     let app_weak = app.as_weak();
     let state_for_save_label = Rc::clone(&state);
-    let runtime_for_save_label = Rc::clone(&runtime);
+    let runtime_for_save_label = runtime.clone();
     app.on_save_mail_label(
         move |label_id, owner_account_id, name, color, global, parent_label_id| {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        let (core, thread_id, selected_account_id, parent_path) = {
-            let state = state_for_save_label.borrow();
-            let selected = state
-                .selected_id
-                .and_then(|id| state.messages.iter().find(|message| message.id == id));
-            (
-                state.core.clone(),
-                selected.and_then(|message| message.thread_id),
-                selected.map(|message| message.account_id),
-                if parent_label_id >= 0 {
-                    state
-                        .labels
-                        .iter()
-                        .find(|label| {
-                            label.id == i64::from(parent_label_id)
-                                && !label.is_auto
-                                && label.owner_account_id == Some(i64::from(owner_account_id))
-                        })
-                        .map(|label| label.name.clone())
-                        .ok_or_else(|| "the parent label no longer exists".to_owned())
-                        .map(Some)
-                } else {
-                    Ok(None)
-                },
-            )
-        };
-        let existing_id = (label_id >= 0).then_some(i64::from(label_id));
-        let color = format!(
-            "#{:02x}{:02x}{:02x}",
-            color.red(),
-            color.green(),
-            color.blue()
-        );
-        let result: Result<bool, String> = (|| {
-            let core = core.ok_or_else(|| "mail core is unavailable".to_owned())?;
-            let parent_path = parent_path?;
-            let leaf = name.trim();
-            if existing_id.is_none() && owner_account_id >= 0 && leaf.contains('/') {
-                return Err(
-                    "label names cannot contain '/'; create each nesting level separately"
-                        .to_owned(),
-                );
-            }
-            let full_name = if existing_id.is_none()
-                && let Some(parent_path) = parent_path
-            {
-                format!("{}/{leaf}", parent_path.trim_end_matches('/'))
-            } else {
-                leaf.to_owned()
+            let Some(app) = app_weak.upgrade() else {
+                return;
             };
-            let label = runtime_for_save_label.block_on(core.save_label(
-                existing_id,
-                &full_name,
-                color.as_str(),
-                if existing_id.is_none() && !global {
-                    Some(if owner_account_id >= 0 {
-                        i64::from(owner_account_id)
-                    } else {
-                        selected_account_id.ok_or_else(|| {
-                            "select a message before creating an account label".to_owned()
-                        })?
-                    })
-                } else {
-                    None
-                },
-            ))?;
-            if existing_id.is_none() && owner_account_id < 0 {
-                let thread_id = thread_id.ok_or_else(|| "no message is selected".to_owned())?;
-                runtime_for_save_label
-                    .block_on(core.perform_label_action(thread_id, label.id, true))?;
-            }
-            refresh_from_source(
+            let row = selected_row(&state_for_save_label.borrow()).cloned();
+            save_mail_label(
                 &app,
                 &state_for_save_label,
                 &runtime_for_save_label,
-                true,
-                &[],
-            )?;
-            Ok(existing_id.is_some())
-        })();
-        match result {
-            Ok(true) => app.set_render_status(UiMessage::plain("Label updated.")),
-            Ok(false) if owner_account_id >= 0 => {
-                app.set_render_status(UiMessage::plain("Label created."))
-            }
-            Ok(false) => app.set_render_status(UiMessage::plain("Label created and added.")),
-            Err(error) => {
-                app.set_render_status(UiMessage::detail("Could not save label: {}", error))
-            }
-        }
-    },
+                row.as_ref(),
+                LabelEdit {
+                    label_id,
+                    owner_account_id,
+                    name: name.to_string(),
+                    color,
+                    global,
+                    parent_label_id,
+                },
+            );
+        },
     );
 
     let app_weak = app.as_weak();
     let state_for_delete_label = Rc::clone(&state);
-    let runtime_for_delete_label = Rc::clone(&runtime);
+    let runtime_for_delete_label = runtime.clone();
     app.on_delete_mail_label(move |label_id| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -5770,16 +6761,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let selected = state
             .selected_id
             .and_then(|id| state.messages.iter().find(|message| message.id == id));
-        app.set_mail_label_results(ModelRc::new(VecModel::from(make_label_rows(
-            &state.labels,
-            selected,
-            query.as_str(),
-        ))));
+        app.global::<ReaderUi>()
+            .set_mail_label_results(ModelRc::new(VecModel::from(make_label_rows(
+                &state.labels,
+                selected,
+                query.as_str(),
+            ))));
     });
 
     let app_weak = app.as_weak();
     let state_for_close_preview = Rc::clone(&state);
-    let runtime_for_close_preview = Rc::clone(&runtime);
+    let runtime_for_close_preview = runtime.clone();
     app.on_close_preview(move || {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -5797,12 +6789,40 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let app_weak = app.as_weak();
+    let state_for_back = Rc::clone(&state);
+    app.on_close_preview_for_back(move || {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        {
+            let mut state = state_for_back.borrow_mut();
+            let open = state.selected_id.filter(|_| !state.preview_closed);
+            state.reopen_id = open;
+        }
+        app.invoke_close_preview();
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_forward = Rc::clone(&state);
+    app.on_reopen_closed_email(move || {
+        let Some(app) = app_weak.upgrade() else {
+            return false;
+        };
+        let reopen = state_for_forward.borrow_mut().reopen_id.take();
+        let Some(id) = reopen else {
+            return false;
+        };
+        app.invoke_select_email(id);
+        true
+    });
+
+    let app_weak = app.as_weak();
     let state_for_print = Rc::clone(&state);
     app.on_print_message(move || {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        match print_selected_message(&state_for_print) {
+        match print_shown_message(&state_for_print, ReaderKey::Main) {
             Ok(()) => app.set_render_status(UiMessage::plain("Opened the system print view.")),
             Err(error) => {
                 app.set_render_status(UiMessage::detail("Could not print message: {}", error))
@@ -5816,7 +6836,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        match open_selected_message_in_browser(&state_for_browser) {
+        match open_shown_message_in_browser(&state_for_browser, ReaderKey::Main) {
             Ok(()) => {
                 app.set_render_status(UiMessage::plain("Opened the message in your browser."))
             }
@@ -5828,1097 +6848,65 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     register_settings_preference_callbacks(&app, &state, &runtime);
+    settings_controller::register_update_callbacks(&app, &state, &runtime, &platform.paths.cache_dir);
+    #[cfg(desktop)]
+    agents::register_settings(&app, &state, &runtime);
 
-    let compose_files = Rc::new(RefCell::new(Vec::<ComposeFile>::new()));
-    let compose_session = Rc::new(Cell::new(0u64));
-    let compose_document = Rc::new(RefCell::new(RichComposeDocument::default()));
-    let compose_editor = Rc::new(RefCell::new(LazyComposeEditor::default()));
-    let compose_contacts = Rc::new(RefCell::new(
-        Vec::<flectar_mail_core::models::Address>::new(),
-    ));
-    let compose_intent = Rc::new(RefCell::new(ComposeIntent::default()));
-    let compose_send_action = Rc::new(Cell::new(None::<i64>));
-    let (compose_send_raw_tx, compose_send_rx) = bounded_ui_channel::<ComposeSendUpdate>();
-    let compose_send_tx = UiSender::new(
-        compose_send_raw_tx,
-        UiWake::new(app.as_weak(), |app| app.invoke_drain_compose_send_updates()),
+    account_mail_preferences::register(&app, &state, &runtime);
+    auto_replies::register(&app, &state, &runtime, platform.external_urls.clone());
+    let composers = composer::install(
+        &app,
+        &state,
+        &runtime,
+        platform.documents.clone(),
+        platform.paths.temp_dir(),
+        cfg!(desktop),
     );
-    let compose_templates = Rc::new(RefCell::new(Vec::<Snippet>::new()));
-    account_mail_preferences::register(&app, &state, &runtime, &compose_document, &compose_editor);
-    apply_compose_files(&app, &compose_files.borrow());
-    apply_compose_contacts(&app, &[]);
-    apply_email_templates(&app, &[]);
-
-    let app_weak = app.as_weak();
-    let state_for_templates = Rc::clone(&state);
-    let runtime_for_templates = Rc::clone(&runtime);
-    let templates_for_refresh = Rc::clone(&compose_templates);
-    app.on_refresh_email_templates(move || {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        let Some(core) = state_for_templates.borrow().core.clone() else {
-            app.set_compose_notice(UiMessage::plain(
-                "Connect an account before managing email templates.",
-            ));
-            app.set_compose_notice_is_error(true);
-            return;
-        };
-        match runtime_for_templates.block_on(core.list_email_templates()) {
-            Ok(templates) => {
-                apply_email_templates(&app, &templates);
-                *templates_for_refresh.borrow_mut() = templates;
-                app.set_compose_notice(UiMessage::EMPTY);
-                app.set_compose_notice_is_error(false);
-            }
-            Err(error) => {
-                app.set_compose_notice(UiMessage::detail(
-                    "Could not load email templates: {}",
-                    error,
-                ));
-                app.set_compose_notice_is_error(true);
-            }
-        }
-    });
-
-    let app_weak = app.as_weak();
-    let state_for_template_save = Rc::clone(&state);
-    let runtime_for_template_save = Rc::clone(&runtime);
-    let templates_for_save = Rc::clone(&compose_templates);
-    app.on_save_email_template(move |id, name, shortcut, subject, body| {
-        let Some(app) = app_weak.upgrade() else {
-            return false;
-        };
-        let name = name.trim();
-        let subject = subject.trim();
-        if name.is_empty() {
-            app.set_compose_notice(UiMessage::plain("Enter a template name."));
-            app.set_compose_notice_is_error(true);
-            return false;
-        }
-        if subject.is_empty() && body.trim().is_empty() {
-            app.set_compose_notice(UiMessage::plain(
-                "Add a subject or message to the template.",
-            ));
-            app.set_compose_notice_is_error(true);
-            return false;
-        }
-        let Some(core) = state_for_template_save.borrow().core.clone() else {
-            app.set_compose_notice(UiMessage::plain(
-                "Connect an account before managing email templates.",
-            ));
-            app.set_compose_notice_is_error(true);
-            return false;
-        };
-        let shortcut = shortcut.trim().trim_start_matches('/').trim();
-        let result = runtime_for_template_save.block_on(core.save_email_template(
-            (id >= 0).then_some(i64::from(id)),
-            name.to_owned(),
-            (!shortcut.is_empty()).then(|| shortcut.to_owned()),
-            (!subject.is_empty()).then(|| subject.to_owned()),
-            body.to_string(),
-        ));
-        match result {
-            Ok(saved) => {
-                let mut templates = templates_for_save.borrow_mut();
-                if let Some(existing) = templates.iter_mut().find(|item| item.id == saved.id) {
-                    *existing = saved;
-                } else {
-                    templates.push(saved);
-                }
-                templates.sort_by(|left, right| {
-                    right
-                        .usage_count
-                        .cmp(&left.usage_count)
-                        .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
-                });
-                apply_email_templates(&app, &templates);
-                app.set_compose_notice(UiMessage::plain("Email template saved."));
-                app.set_compose_notice_is_error(false);
-                true
-            }
-            Err(error) => {
-                app.set_compose_notice(UiMessage::detail(
-                    "Could not save email template: {}",
-                    error,
-                ));
-                app.set_compose_notice_is_error(true);
-                false
-            }
-        }
-    });
-
-    let app_weak = app.as_weak();
-    let state_for_template_delete = Rc::clone(&state);
-    let runtime_for_template_delete = Rc::clone(&runtime);
-    let templates_for_delete = Rc::clone(&compose_templates);
-    app.on_delete_email_template(move |id| {
-        let Some(app) = app_weak.upgrade() else {
-            return false;
-        };
-        let Some(core) = state_for_template_delete.borrow().core.clone() else {
-            app.set_compose_notice(UiMessage::plain(
-                "Connect an account before managing email templates.",
-            ));
-            app.set_compose_notice_is_error(true);
-            return false;
-        };
-        match runtime_for_template_delete.block_on(core.delete_email_template(i64::from(id))) {
-            Ok(()) => {
-                let mut templates = templates_for_delete.borrow_mut();
-                templates.retain(|template| template.id != i64::from(id));
-                apply_email_templates(&app, &templates);
-                app.set_compose_notice(UiMessage::plain("Email template deleted."));
-                app.set_compose_notice_is_error(false);
-                true
-            }
-            Err(error) => {
-                app.set_compose_notice(UiMessage::detail(
-                    "Could not delete email template: {}",
-                    error,
-                ));
-                app.set_compose_notice_is_error(true);
-                false
-            }
-        }
-    });
-
-    let app_weak = app.as_weak();
-    let state_for_template_use = Rc::clone(&state);
-    let runtime_for_template_use = Rc::clone(&runtime);
-    let templates_for_use = Rc::clone(&compose_templates);
-    let document_for_template_use = Rc::clone(&compose_document);
-    let editor_for_template_use = Rc::clone(&compose_editor);
-    app.on_use_email_template(move |id| {
-        let Some(app) = app_weak.upgrade() else {
-            return false;
-        };
-        let Some(template) = templates_for_use
-            .borrow()
-            .iter()
-            .find(|template| template.id == i64::from(id))
-            .cloned()
-        else {
-            app.set_compose_notice(UiMessage::plain("Email template is no longer available."));
-            app.set_compose_notice_is_error(true);
-            return false;
-        };
-
-        if app.get_compose_subject().trim().is_empty()
-            && let Some(subject) = template.subject.as_deref()
-            && !subject.trim().is_empty()
-        {
-            app.set_compose_subject(subject.into());
-        }
-        {
-            let mut document = document_for_template_use.borrow_mut();
-            let selection = document.insert_text(&template.body_text);
-            apply_rich_compose(
-                &app,
-                &document,
-                selection,
-                &mut editor_for_template_use.borrow_mut(),
-            );
-        }
-
-        let usage_result =
-            state_for_template_use.borrow().core.clone().map(|core| {
-                runtime_for_template_use.block_on(core.use_email_template(template.id))
-            });
-        if matches!(usage_result, Some(Ok(()))) {
-            let mut templates = templates_for_use.borrow_mut();
-            if let Some(used) = templates.iter_mut().find(|item| item.id == template.id) {
-                used.usage_count = used.usage_count.saturating_add(1);
-            }
-            templates.sort_by(|left, right| {
-                right
-                    .usage_count
-                    .cmp(&left.usage_count)
-                    .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
-            });
-            apply_email_templates(&app, &templates);
-            app.set_compose_notice(UiMessage::plain("Email template inserted."));
-            app.set_compose_notice_is_error(false);
-        } else if let Some(Err(error)) = usage_result {
-            app.set_compose_notice(UiMessage::detail(
-                "Email template inserted, but its usage could not be saved: {}",
-                error,
-            ));
-            app.set_compose_notice_is_error(true);
-        } else {
-            app.set_compose_notice(UiMessage::plain("Email template inserted."));
-            app.set_compose_notice_is_error(false);
-        }
-        true
-    });
-
-    let app_weak = app.as_weak();
-    let state_for_open = Rc::clone(&state);
-    let intent_for_open = Rc::clone(&compose_intent);
-    let document_for_open = Rc::clone(&compose_document);
-    let editor_for_open = Rc::clone(&compose_editor);
-    app.on_open_compose(move || {
-        if let Some(app) = app_weak.upgrade() {
-            if app.get_compose_open() {
-                return;
-            }
-            // Only local mail is here: nothing could send it.
-            if state_for_open.borrow().connected_accounts.is_empty() {
-                app.set_render_status(UiMessage::plain("Add an account to send mail."));
-                return;
-            }
-            *intent_for_open.borrow_mut() = ComposeIntent::default();
-            app.set_compose_mode("new".into());
-            app.global::<AccountMailPreferences>()
-                .invoke_composer_reset();
-            app.global::<AccountMailPreferences>()
-                .invoke_composer_account_changed(app.get_compose_account_id());
-            app.set_compose_notice(UiMessage::EMPTY);
-            app.set_compose_notice_is_error(false);
-            app.set_compose_open(true);
-            let document = document_for_open.borrow();
-            apply_rich_compose(
-                &app,
-                &document,
-                document.selection(),
-                &mut editor_for_open.borrow_mut(),
-            );
-        }
-    });
-
-    let app_weak = app.as_weak();
-    let state_for_message_compose = Rc::clone(&state);
-    let runtime_for_message_compose = Rc::clone(&runtime);
-    let files_for_message_compose = Rc::clone(&compose_files);
-    let session_for_message_compose = Rc::clone(&compose_session);
-    let document_for_message_compose = Rc::clone(&compose_document);
-    let editor_for_message_compose = Rc::clone(&compose_editor);
-    let contacts_for_message_compose = Rc::clone(&compose_contacts);
-    let intent_for_message_compose = Rc::clone(&compose_intent);
-    app.on_compose_message_action(move |action| {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        let (core, row, conversation_message_id) = {
-            let state = state_for_message_compose.borrow();
-            let row = state
-                .selected_id
-                .and_then(|id| state.messages.iter().find(|message| message.id == id))
-                .cloned();
-            let conversation_message_id = row.as_ref().and_then(|row| {
-                (state.conversation_owner_id == Some(row.id))
-                    .then(|| {
-                        state
-                            .conversation_messages
-                            .get(state.conversation_selected_index)
-                            .map(|message| i64::from(message.id))
-                    })
-                    .flatten()
-            });
-            (state.core.clone(), row, conversation_message_id)
-        };
-        let Some(core) = core else {
-            app.set_render_status(UiMessage::plain(
-                "Connect an account before replying or forwarding.",
-            ));
-            return;
-        };
-        let Some(row) = row else {
-            app.set_render_status(UiMessage::plain("Choose a message first."));
-            return;
-        };
-
-        if action.as_str() == "edit_draft" {
-            if row.folder != "Drafts" && row.label != "DRAFT" {
-                app.set_render_status(UiMessage::plain("Only drafts can be reopened for editing."));
-                return;
-            }
-            let draft = match runtime_for_message_compose.block_on(core.load_draft(&row)) {
-                Ok(draft) => draft,
-                Err(error) => {
-                    app.set_render_status(UiMessage::detail("Could not open draft: {}", error));
-                    return;
-                }
-            };
-            let Ok(account_id) = i32::try_from(draft.account_id) else {
-                app.set_render_status(UiMessage::plain(
-                    "Could not open draft: invalid account identifier",
-                ));
-                return;
-            };
-            let account_label = state_for_message_compose
-                .borrow()
-                .connected_accounts
-                .iter()
-                .find(|account| account.id == draft.account_id)
-                .map(|account| {
-                    let name = account
-                        .display_name
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|name| !name.is_empty());
-                    match name {
-                        Some(name) if name != account.email => {
-                            format!("{name}  <{}>", account.email)
-                        }
-                        _ => account.email.clone(),
-                    }
-                })
-                .unwrap_or_else(|| {
-                    translated(&app, &UiMessage::plain("Connected account")).to_string()
-                });
-
-            let draft_sender_email = draft
-                .from
-                .as_ref()
-                .map(|address| address.email.clone())
-                .unwrap_or_default();
-            clear_compose(
-                &app,
-                &files_for_message_compose,
-                &session_for_message_compose,
-                &document_for_message_compose,
-                &editor_for_message_compose,
-                &contacts_for_message_compose,
-            );
-            app.set_compose_account_id(account_id);
-            app.set_compose_from_label(account_label.into());
-            app.set_compose_to(compose_addresses(&draft.to).into());
-            app.set_compose_cc(compose_addresses(&draft.cc).into());
-            app.set_compose_bcc(compose_addresses(&draft.bcc).into());
-            app.set_compose_subject(draft.subject.clone().into());
-
-            let loaded_files = draft
-                .attachments
-                .iter()
-                .map(|attachment| {
-                    let path = PathBuf::from(&attachment.file_path);
-                    let size = std::fs::metadata(&path)
-                        .map(|metadata| metadata.len())
-                        .unwrap_or_default();
-                    ComposeFile {
-                        path,
-                        filename: attachment.filename.clone(),
-                        size,
-                        _import: None,
-                    }
-                })
-                .collect::<Vec<_>>();
-            *files_for_message_compose.borrow_mut() = loaded_files;
-            apply_compose_files(&app, &files_for_message_compose.borrow());
-
-            {
-                let mut document = document_for_message_compose.borrow_mut();
-                let cursor = i32::try_from(draft.body_text.len()).unwrap_or(i32::MAX);
-                let selection = document.synchronize(&draft.body_text, cursor, cursor);
-                editor_for_message_compose.borrow_mut().reset();
-                apply_rich_compose(
-                    &app,
-                    &document,
-                    selection,
-                    &mut editor_for_message_compose.borrow_mut(),
-                );
-            }
-            *intent_for_message_compose.borrow_mut() = ComposeIntent {
-                mode: draft.mode,
-                in_reply_to_message_id: draft.in_reply_to_message_id,
-                draft_id: draft.draft_id,
-            };
-            app.set_compose_mode("draft".into());
-            app.global::<AccountMailPreferences>()
-                .invoke_composer_reset();
-            app.global::<AccountMailPreferences>()
-                .set_composer_sender_email(draft_sender_email.into());
-            app.global::<AccountMailPreferences>()
-                .invoke_composer_account_changed(account_id);
-            app.set_compose_open(true);
-            return;
-        }
-
-        // Local mail is answered from an account.
-        if state_for_message_compose
-            .borrow()
-            .connected_accounts
-            .is_empty()
-        {
-            app.set_render_status(UiMessage::plain("Add an account to send mail."));
-            return;
-        }
-        let source = match runtime_for_message_compose
-            .block_on(core.load_compose_source(&row, conversation_message_id))
-        {
-            Ok(source) => source,
-            Err(error) => {
-                app.set_render_status(UiMessage::detail("Could not open composer: {}", error));
-                return;
-            }
-        };
-        let account_name = state_for_message_compose
-            .borrow()
-            .connected_accounts
-            .iter()
-            .find(|account| account.id == source.account_id)
-            .map(|account| {
-                account
-                    .display_name
-                    .clone()
-                    .filter(|name| !name.trim().is_empty())
-                    .unwrap_or_else(|| account.email.clone())
-            });
-        let prepared = match prepare_message_compose(
-            &source,
-            action.as_str(),
-            app.get_selected_plain_text().as_str(),
-            |message| translated(&app, &message).into(),
-        ) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                app.set_render_status(UiMessage::detail("Could not open composer: {}", error));
-                return;
-            }
-        };
-        let Ok(account_id) = i32::try_from(prepared.account_id) else {
-            app.set_render_status(UiMessage::plain(
-                "Could not open composer: invalid account identifier",
-            ));
-            return;
-        };
-        let prepared_sender_email = prepared.sender_email.clone();
-
-        clear_compose(
-            &app,
-            &files_for_message_compose,
-            &session_for_message_compose,
-            &document_for_message_compose,
-            &editor_for_message_compose,
-            &contacts_for_message_compose,
-        );
-        app.set_compose_account_id(account_id);
-        let display_name = account_name.unwrap_or_else(|| source.account_email.clone());
-        app.set_compose_from_label(if display_name == source.account_email {
-            source.account_email.clone().into()
-        } else {
-            format!("{display_name}  <{}>", source.account_email).into()
-        });
-        app.set_compose_to(prepared.to.into());
-        app.set_compose_cc(prepared.cc.into());
-        app.set_compose_bcc("".into());
-        app.set_compose_subject(prepared.subject.into());
-        {
-            let mut document = document_for_message_compose.borrow_mut();
-            let selection = document.synchronize(&prepared.body, 0, 0);
-            editor_for_message_compose.borrow_mut().reset();
-            apply_rich_compose(
-                &app,
-                &document,
-                selection,
-                &mut editor_for_message_compose.borrow_mut(),
-            );
-        }
-        *intent_for_message_compose.borrow_mut() = prepared.intent;
-        app.set_compose_mode(action);
-        app.global::<AccountMailPreferences>()
-            .invoke_composer_reset();
-        app.global::<AccountMailPreferences>()
-            .set_composer_sender_email(prepared_sender_email.into());
-        app.global::<AccountMailPreferences>()
-            .invoke_composer_account_changed(account_id);
-        app.set_compose_open(true);
-    });
-
-    let app_weak = app.as_weak();
-    let files_for_close = Rc::clone(&compose_files);
-    let session_for_close = Rc::clone(&compose_session);
-    let document_for_close = Rc::clone(&compose_document);
-    let editor_for_close = Rc::clone(&compose_editor);
-    let contacts_for_close = Rc::clone(&compose_contacts);
-    let intent_for_close = Rc::clone(&compose_intent);
-    let send_action_for_close = Rc::clone(&compose_send_action);
-    app.on_close_compose(move || {
-        if let Some(app) = app_weak.upgrade() {
-            if send_action_for_close.get().is_some() {
-                return;
-            }
-            clear_compose(
-                &app,
-                &files_for_close,
-                &session_for_close,
-                &document_for_close,
-                &editor_for_close,
-                &contacts_for_close,
-            );
-            *intent_for_close.borrow_mut() = ComposeIntent::default();
-        }
-    });
-
-    let app_weak = app.as_weak();
-    let files_for_picker = Rc::clone(&compose_files);
-    let session_for_picker = Rc::clone(&compose_session);
-    let documents_for_picker = platform.documents.clone();
-    let runtime_for_picker = Rc::clone(&runtime);
-    let picking_for_picker = Rc::new(Cell::new(false));
-    app.on_pick_compose_attachments(move || {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        if picking_for_picker.replace(true) {
-            return;
-        }
-        let dialog = documents::DocumentDialog::titled(translated(
-            &app,
-            &UiMessage::plain("Attach files to this email"),
-        ));
-        let request = documents_for_picker.import_many(MAX_COMPOSE_ATTACHMENT_FILES, dialog);
+    mailto_links::install(&app, composers);
+    // Composer and conversation windows have their own globals, and follow
+    // the main window's look through here.
+    #[cfg(desktop)]
+    {
         let app_weak = app.as_weak();
-        let files = Rc::clone(&files_for_picker);
-        let session = Rc::clone(&session_for_picker);
-        let picked_in = session.get();
-        let picking = Rc::clone(&picking_for_picker);
-        documents::run_request(&runtime_for_picker, request, move |imported| {
-            picking.set(false);
-            let Some(app) = app_weak.upgrade() else {
-                return;
-            };
-            // The composer was sent, discarded or replaced while the picker
-            // was open; dropping the documents releases their copies.
-            if session.get() != picked_in {
-                return;
-            }
-            let documents = match imported {
-                Ok(documents) => documents,
-                Err(error) => {
-                    tracing::warn!(%error, "compose attachment picker failed");
-                    app.set_compose_notice(UiMessage::detail(
-                        "Could not add attachments: {}",
-                        error,
-                    ));
-                    app.set_compose_notice_is_error(true);
-                    return;
-                }
-            };
-            if documents.is_empty() {
-                return;
-            }
-            let mut compose_files = files.borrow_mut();
-            let mut total_size = compose_files.iter().map(|file| file.size).sum::<u64>();
-            let mut added = 0usize;
-            let mut skipped = 0usize;
-            for document in documents {
-                let path = std::fs::canonicalize(document.path())
-                    .unwrap_or_else(|_| document.path().to_path_buf());
-                if compose_files.iter().any(|file| file.path == path) {
-                    skipped += 1;
-                    continue;
-                }
-                let Ok(metadata) = std::fs::metadata(&path) else {
-                    skipped += 1;
-                    continue;
-                };
-                if !metadata.is_file()
-                    || total_size.saturating_add(metadata.len()) > MAX_COMPOSE_ATTACHMENT_BYTES
-                {
-                    skipped += 1;
-                    continue;
-                }
-                let Some(filename) = document.name() else {
-                    skipped += 1;
-                    continue;
-                };
-                total_size += metadata.len();
-                compose_files.push(ComposeFile {
-                    path,
-                    filename,
-                    size: metadata.len(),
-                    _import: Some(Rc::new(document)),
-                });
-                added += 1;
-            }
-            apply_compose_files(&app, &compose_files);
-            if skipped == 0 {
-                app.set_compose_notice(if added == 1 {
-                    UiMessage::plain("Added 1 attachment.")
-                } else {
-                    UiMessage::detail("Added {} attachments.", added)
-                });
-                app.set_compose_notice_is_error(false);
-            } else {
-                app.set_compose_notice(UiMessage::arguments(
-                    "Attachments added: {}. Skipped: {} (duplicate, unreadable, or over the 25 MB total limit).",
-                    added,
-                    skipped,
-                ));
-                app.set_compose_notice_is_error(added == 0);
+        app.on_appearance_changed(move || {
+            if let Some(app) = app_weak.upgrade() {
+                composer::appearance_changed(&app);
+                reader_window::appearance_changed(&app);
             }
         });
-    });
+    }
+    undo::install(&app, &state, &runtime);
+    unsubscribe::install(&app, &state, &runtime, platform.external_urls.clone());
+    link_services::install(&app, &state, &runtime, platform.external_urls.clone());
+    read_receipts::install(&app, &state, &runtime);
+    folder_roles::install(&app, &state, &runtime);
+    message_source::install(&app, &state, &runtime, platform.documents.clone());
+    folder_visibility::install(&app, &state, &runtime);
+    translation::install(&app, &state, &runtime);
+    plain_text_view::install(&app, &state, &runtime);
+    ai_features::install(&app, &state, &runtime);
+    network::install(&app, &state, &runtime);
+    block_sender::install(&app, &state, &runtime);
+    saved_searches::install(&app, &state, &runtime);
+    server_search::install(&app, &state, &runtime);
+    mail_rules::install(&app, &state, &runtime, platform.external_urls.clone());
+    invitation::install(&app, &state, &calendar_state, &runtime);
+    #[cfg(target_os = "macos")]
+    mailto_links::receive_from_macos(&app);
+    notifications::ui::attach(&app, &state, &runtime, platform.notifications.clone());
 
-    let app_weak = app.as_weak();
-    let files_for_remove = Rc::clone(&compose_files);
-    app.on_remove_compose_attachment(move |index| {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        let Ok(index) = usize::try_from(index) else {
-            return;
-        };
-        let mut files = files_for_remove.borrow_mut();
-        if index < files.len() {
-            files.remove(index);
-            apply_compose_files(&app, &files);
-            app.set_compose_notice(UiMessage::plain("Attachment removed."));
-            app.set_compose_notice_is_error(false);
-        }
-    });
-
-    let app_weak = app.as_weak();
-    let document_for_edit = Rc::clone(&compose_document);
-    let editor_for_edit = Rc::clone(&compose_editor);
-    app.on_edit_compose_body(move |body, anchor, cursor, key_text| {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        let mut document = document_for_edit.borrow_mut();
-        let selection =
-            document.synchronize_key_edit(body.as_str(), anchor, cursor, key_text.as_str());
-        apply_rich_compose(
-            &app,
-            &document,
-            selection,
-            &mut editor_for_edit.borrow_mut(),
-        );
-    });
-
-    let app_weak = app.as_weak();
-    let document_for_selection = Rc::clone(&compose_document);
-    let editor_for_selection = Rc::clone(&compose_editor);
-    app.on_update_compose_selection(move |body, anchor, cursor| {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        let mut document = document_for_selection.borrow_mut();
-        // Slint emits the new caret position before `edited`. The document
-        // still has the old text at that point, so wait for the edit callback
-        // to update both text and selection together.
-        if body.as_str() != document.text() {
-            return;
-        }
-        let selection = document.update_selection(anchor, cursor);
-        apply_rich_compose_state(&app, &document, selection);
-        apply_compose_editor_surface(
-            &app,
-            &document,
-            selection,
-            &mut editor_for_selection.borrow_mut(),
-        );
-    });
-
-    let app_weak = app.as_weak();
-    let document_for_format = Rc::clone(&compose_document);
-    let editor_for_format = Rc::clone(&compose_editor);
-    app.on_format_compose(move |kind, body, anchor, cursor| {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        let mut document = document_for_format.borrow_mut();
-        let selection = document.format(kind.as_str(), body.as_str(), anchor, cursor);
-        apply_rich_compose(
-            &app,
-            &document,
-            selection,
-            &mut editor_for_format.borrow_mut(),
-        );
-    });
-
-    let app_weak = app.as_weak();
-    let document_for_link = Rc::clone(&compose_document);
-    let editor_for_link = Rc::clone(&compose_editor);
-    app.on_link_compose(move |url, body, anchor, cursor| {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        let mut document = document_for_link.borrow_mut();
-        let selection = document.set_link(url.as_str(), body.as_str(), anchor, cursor);
-        apply_rich_compose(
-            &app,
-            &document,
-            selection,
-            &mut editor_for_link.borrow_mut(),
-        );
-    });
-
-    let app_weak = app.as_weak();
-    let document_for_history = Rc::clone(&compose_document);
-    let editor_for_history = Rc::clone(&compose_editor);
-    app.on_compose_history(move |direction| {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        let mut document = document_for_history.borrow_mut();
-        if let Some(selection) = document.history(direction.as_str()) {
-            apply_rich_compose(
-                &app,
-                &document,
-                selection,
-                &mut editor_for_history.borrow_mut(),
-            );
-        }
-    });
-
-    let app_weak = app.as_weak();
-    let document_for_editor_pointer = Rc::clone(&compose_document);
-    let editor_for_pointer = Rc::clone(&compose_editor);
-    app.on_compose_editor_pointer_event(move |x, y, kind, _control, shift, _alt, _meta| {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        let width = app.get_compose_editor_width().max(1.0);
-        let scale_factor = app.window().scale_factor();
-        let style = compose_editor_style(&app);
-        let preedit_text = app.get_compose_editor_preedit_text();
-        let next_selection = {
-            let document = document_for_editor_pointer.borrow();
-            editor_for_pointer.borrow_mut().handle_pointer(
-                &document,
-                document.selection(),
-                width,
-                scale_factor,
-                style,
-                preedit_text.as_str(),
-                x,
-                y,
-                kind.as_str(),
-                shift,
-            )
-        };
-        let Some(next_selection) = next_selection else {
-            return;
-        };
-        let mut document = document_for_editor_pointer.borrow_mut();
-        let selection = document.update_selection(next_selection.start, next_selection.end);
-        apply_rich_compose_state(&app, &document, selection);
-        apply_compose_editor_surface(
-            &app,
-            &document,
-            selection,
-            &mut editor_for_pointer.borrow_mut(),
-        );
-    });
-
-    let app_weak = app.as_weak();
-    let document_for_editor_key = Rc::clone(&compose_document);
-    let editor_for_key = Rc::clone(&compose_editor);
-    app.on_compose_editor_key_event(move |key, control, shift, alt, meta| {
-        let Some(app) = app_weak.upgrade() else {
-            return false;
-        };
-        let width = app.get_compose_editor_width().max(1.0);
-        let scale_factor = app.window().scale_factor();
-        let style = compose_editor_style(&app);
-        let preedit_text = app.get_compose_editor_preedit_text();
-        let next_selection = {
-            let document = document_for_editor_key.borrow();
-            editor_for_key.borrow_mut().handle_navigation(
-                &document,
-                document.selection(),
-                width,
-                scale_factor,
-                style,
-                preedit_text.as_str(),
-                key.as_str(),
-                control,
-                shift,
-                alt,
-                meta,
-            )
-        };
-        let Some(next_selection) = next_selection else {
-            return false;
-        };
-        let mut document = document_for_editor_key.borrow_mut();
-        let selection = document.update_selection(next_selection.start, next_selection.end);
-        apply_rich_compose_state(&app, &document, selection);
-        apply_compose_editor_surface(&app, &document, selection, &mut editor_for_key.borrow_mut());
-        true
-    });
-
-    let app_weak = app.as_weak();
-    let document_for_editor_layout = Rc::clone(&compose_document);
-    let editor_for_layout = Rc::clone(&compose_editor);
-    app.on_compose_editor_layout_changed(move || {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        if !app.get_compose_open() || app.get_render_suspended() {
-            return;
-        }
-        let Ok(document) = document_for_editor_layout.try_borrow() else {
-            return;
-        };
-        let Ok(mut editor) = editor_for_layout.try_borrow_mut() else {
-            return;
-        };
-        apply_compose_editor_surface(&app, &document, document.selection(), &mut editor);
-    });
-
-    let app_weak = app.as_weak();
-    let state_for_contacts = Rc::clone(&state);
-    let runtime_for_contacts = Rc::clone(&runtime);
-    let contacts_for_search = Rc::clone(&compose_contacts);
-    app.on_search_compose_contacts(move |recipients, account_id| {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        let query = compose_recipient_query(recipients.as_str());
-        if query.is_empty() {
-            contacts_for_search.borrow_mut().clear();
-            apply_compose_contacts(&app, &[]);
-            return;
-        }
-        let Some(core) = state_for_contacts.borrow().core.clone() else {
-            contacts_for_search.borrow_mut().clear();
-            apply_compose_contacts(&app, &[]);
-            return;
-        };
-        let account_id = (account_id > 0).then_some(i64::from(account_id));
-        match runtime_for_contacts.block_on(core.list_contacts(query, account_id, 6)) {
-            Ok(mut contacts) => {
-                let existing = recipients.to_lowercase();
-                contacts.retain(|contact| !existing.contains(&contact.email.to_lowercase()));
-                *contacts_for_search.borrow_mut() = contacts;
-                apply_compose_contacts(&app, &contacts_for_search.borrow());
-            }
-            Err(error) => {
-                contacts_for_search.borrow_mut().clear();
-                apply_compose_contacts(&app, &[]);
-                app.set_compose_notice(UiMessage::detail("Could not load contacts: {}", error));
-                app.set_compose_notice_is_error(true);
-            }
-        }
-    });
-
-    let app_weak = app.as_weak();
-    let contacts_for_select = Rc::clone(&compose_contacts);
-    app.on_select_compose_contact(move |index, current_recipients| {
-        let Some(app) = app_weak.upgrade() else {
-            return "".into();
-        };
-        let Ok(index) = usize::try_from(index) else {
-            return current_recipients;
-        };
-        let Some(contact) = contacts_for_select.borrow().get(index).cloned() else {
-            return current_recipients;
-        };
-        let recipients = complete_compose_recipient(current_recipients.as_str(), &contact);
-        contacts_for_select.borrow_mut().clear();
-        apply_compose_contacts(&app, &[]);
-        recipients.into()
-    });
-
-    let app_weak = app.as_weak();
-    let state_for_compose = Rc::clone(&state);
-    let runtime_for_compose = Rc::clone(&runtime);
-    let files_for_save = Rc::clone(&compose_files);
-    let session_for_save = Rc::clone(&compose_session);
-    let document_for_save = Rc::clone(&compose_document);
-    let editor_for_save = Rc::clone(&compose_editor);
-    let contacts_for_save = Rc::clone(&compose_contacts);
-    let intent_for_save = Rc::clone(&compose_intent);
-    let send_action_for_save = Rc::clone(&compose_send_action);
-    let send_updates_for_save = compose_send_tx.clone();
-    app.on_save_compose(move |account_id, to, cc, bcc, subject, body, send| {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        if send_action_for_save.get().is_some() || app.get_compose_sending() {
-            return;
-        }
-        if send
-            && !app
-                .global::<AccountMailPreferences>()
-                .get_composer_preferences_ready()
-        {
-            return;
-        }
-        if account_id <= 0 {
-            app.set_compose_notice(UiMessage::plain(
-                "Choose the account this message should be sent from.",
-            ));
-            app.set_compose_notice_is_error(true);
-            return;
-        }
-        let Some(core) = state_for_compose.borrow().core.clone() else {
-            let message = UiMessage::plain("Connect an account before saving or sending mail.");
-            app.set_compose_notice(message.clone());
-            app.set_compose_notice_is_error(true);
-            app.set_sync_status(message);
-            return;
-        };
-        let attachments = files_for_save
-            .borrow()
-            .iter()
-            .map(|file| DraftAttachmentIn {
-                file_path: file.path.to_string_lossy().into_owned(),
-                filename: file.filename.clone(),
-            })
-            .collect::<Vec<_>>();
-        let body_html = {
-            let mut document = document_for_save.borrow_mut();
-            if document.text() != body.as_str() {
-                document.synchronize(body.as_str(), body.len() as i32, body.len() as i32);
-            }
-            document.body_html()
-        };
-        let intent = intent_for_save.borrow().clone();
-        let sender_email = app
-            .global::<AccountMailPreferences>()
-            .get_composer_sender_email();
-        if sender_email.is_empty() {
-            app.set_compose_notice(UiMessage::plain(
-                "Choose a verified sender identity for this message.",
-            ));
-            app.set_compose_notice_is_error(true);
-            return;
-        }
-        if send {
-            match runtime_for_compose.block_on(core.send_new_message(ComposeMessage {
-                draft_id: intent.draft_id,
-                account_id: i64::from(account_id),
-                sender_email: Some(sender_email.as_str()),
-                to: to.as_str(),
-                cc: cc.as_str(),
-                bcc: bcc.as_str(),
-                subject: subject.as_str(),
-                body: body.as_str(),
-                body_html: body_html.as_deref(),
-                attachments: &attachments,
-                mode: intent.mode.as_str(),
-                in_reply_to_message_id: intent.in_reply_to_message_id,
-            })) {
-                Ok(queued) => {
-                    // Keep the exact saved draft attached to this composer so
-                    // a failed submission can be edited and retried in place.
-                    intent_for_save.borrow_mut().draft_id = Some(queued.draft_id);
-                    send_action_for_save.set(Some(queued.action_id));
-                    app.set_compose_sending(true);
-                    app.set_compose_notice(UiMessage::plain("Sending message…"));
-                    app.set_compose_notice_is_error(false);
-                    app.set_sync_status(UiMessage::plain("Sending message…"));
-
-                    let monitor = core.clone();
-                    let updates = send_updates_for_save.clone();
-                    let action_id = queued.action_id;
-                    runtime_for_compose.spawn(async move {
-                        let result = monitor.wait_for_send(action_id).await;
-                        let _ = updates.send(ComposeSendUpdate { action_id, result }).await;
-                    });
-                }
-                Err(error) => {
-                    let message = UiMessage::detail("Compose failed: {}", error);
-                    app.set_compose_notice(message.clone());
-                    app.set_compose_notice_is_error(true);
-                    app.set_sync_status(message);
-                }
-            }
-            return;
-        }
-
-        let result = runtime_for_compose
-            .block_on(core.save_new_draft(ComposeMessage {
-                draft_id: intent.draft_id,
-                account_id: i64::from(account_id),
-                sender_email: Some(sender_email.as_str()),
-                to: to.as_str(),
-                cc: cc.as_str(),
-                bcc: bcc.as_str(),
-                subject: subject.as_str(),
-                body: body.as_str(),
-                body_html: body_html.as_deref(),
-                attachments: &attachments,
-                mode: intent.mode.as_str(),
-                in_reply_to_message_id: intent.in_reply_to_message_id,
-            }))
-            .map(|draft_id| UiMessage::detail("Draft saved locally (#{}).", draft_id));
-        match result {
-            Ok(message) => {
-                clear_compose(
-                    &app,
-                    &files_for_save,
-                    &session_for_save,
-                    &document_for_save,
-                    &editor_for_save,
-                    &contacts_for_save,
-                );
-                *intent_for_save.borrow_mut() = ComposeIntent::default();
-                app.set_sync_status(message);
-                let _ =
-                    refresh_from_source(&app, &state_for_compose, &runtime_for_compose, true, &[]);
-            }
-            Err(error) => {
-                let message = UiMessage::detail("Compose failed: {}", error);
-                app.set_compose_notice(message.clone());
-                app.set_compose_notice_is_error(true);
-                app.set_sync_status(message);
-            }
-        }
-    });
-
-    let compose_send_rx = Rc::new(RefCell::new(compose_send_rx));
-    let app_weak = app.as_weak();
-    let state_for_send_result = Rc::clone(&state);
-    let runtime_for_send_result = Rc::clone(&runtime);
-    let files_for_send_result = Rc::clone(&compose_files);
-    let session_for_send_result = Rc::clone(&compose_session);
-    let document_for_send_result = Rc::clone(&compose_document);
-    let editor_for_send_result = Rc::clone(&compose_editor);
-    let contacts_for_send_result = Rc::clone(&compose_contacts);
-    let intent_for_send_result = Rc::clone(&compose_intent);
-    let send_action_for_result = Rc::clone(&compose_send_action);
-    app.on_drain_compose_send_updates(move || {
-        while let Ok(update) = compose_send_rx.borrow_mut().try_recv() {
-            if send_action_for_result.get() != Some(update.action_id) {
-                continue;
-            }
-            let Some(app) = app_weak.upgrade() else {
-                return;
-            };
-            send_action_for_result.set(None);
-            app.set_compose_sending(false);
-            match update.result {
-                Ok(()) => {
-                    clear_compose(
-                        &app,
-                        &files_for_send_result,
-                        &session_for_send_result,
-                        &document_for_send_result,
-                        &editor_for_send_result,
-                        &contacts_for_send_result,
-                    );
-                    *intent_for_send_result.borrow_mut() = ComposeIntent::default();
-                    app.set_sync_status(UiMessage::plain("Message sent."));
-                    let _ = refresh_from_source(
-                        &app,
-                        &state_for_send_result,
-                        &runtime_for_send_result,
-                        true,
-                        &[],
-                    );
-                }
-                Err(error) => {
-                    let message = UiMessage::detail(
-                        "Message was not sent: {} Your draft is preserved.",
-                        error,
-                    );
-                    app.set_compose_notice(message.clone());
-                    app.set_compose_notice_is_error(true);
-                    app.set_sync_status(message);
-                }
-            }
-        }
-    });
-
+    when_picker::register(&app, &state, &runtime);
+    #[cfg(desktop)]
+    reader_window::install(
+        &app,
+        &state,
+        &runtime,
+        platform.documents.clone(),
+        platform.external_urls.clone(),
+    );
     let app_weak = app.as_weak();
     let state_for_account = Rc::clone(&state);
-    let runtime_for_account = Rc::clone(&runtime);
+    let runtime_for_account = runtime.clone();
     let ui_task_tx_for_account = ui_task_tx.clone();
     oauth_browser::register(
         &app,
@@ -6926,81 +6914,31 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         platform.external_urls.clone(),
     );
     mail_setup::register(&app, &runtime, &platform.documents);
+    contact_import::install(
+        &app,
+        &state,
+        &contact_state,
+        &runtime,
+        &platform.documents,
+        platform.paths.temp_dir(),
+    );
+
+    dav_discovery::install(&app, &state, &runtime);
 
     let suggestion_app = app.as_weak();
     let suggestion_state = Rc::clone(&state);
-    let last_suggested_transport = Rc::new(RefCell::new(None::<AccountConfig>));
+    let suggestion_runtime = runtime.clone();
     app.on_suggest_account_settings(move |email| {
         let Some(app) = suggestion_app.upgrade() else {
             return;
         };
-        // Only server settings that the form shows are suggested.
-        let (protocol, standard_incoming_port) =
-            match MailProtocol::parse(app.get_account_protocol().as_str()) {
-                Some(MailProtocol::Imap) => (MailProtocol::Imap, "993"),
-                Some(MailProtocol::Pop3) => (MailProtocol::Pop3, "995"),
-                Some(MailProtocol::Gmail | MailProtocol::Jmap | MailProtocol::Local) | None => {
-                    return;
-                }
-            };
-        let transport_matches_last_suggestion = last_suggested_transport
-            .borrow()
-            .as_ref()
-            .is_some_and(|config| {
-                app.get_incoming_host().as_str() == config.incoming_host
-                    && app.get_incoming_port().as_str() == config.incoming_port.to_string()
-                    && app.get_smtp_host().as_str() == config.smtp_host
-                    && app.get_smtp_port().as_str() == config.smtp_port.to_string()
-                    && app.get_incoming_security().as_str()
-                        == config.settings.connection.incoming_security.as_str()
-                    && app.get_smtp_security().as_str()
-                        == config.settings.connection.smtp_security.as_str()
-                    && app.get_trusted_certificate_pem().as_str()
-                        == config.settings.connection.trusted_certificate_pem
-            });
-        let transport_is_pristine = app.get_incoming_host().trim().is_empty()
-            && app.get_smtp_host().trim().is_empty()
-            && app.get_incoming_port().as_str() == standard_incoming_port
-            && app.get_smtp_port().as_str() == "465"
-            && app.get_incoming_security().as_str() == "tls"
-            && app.get_smtp_security().as_str() == "tls"
-            && app.get_trusted_certificate_pem().trim().is_empty();
-        if !transport_is_pristine && !transport_matches_last_suggestion {
-            last_suggested_transport.borrow_mut().take();
-            return;
-        }
-        let suggestion = {
-            let state = suggestion_state.borrow();
-            reusable_mail_transport(&state.account_configs, email.as_str(), protocol).cloned()
-        };
-        let Some(config) = suggestion else {
-            if transport_matches_last_suggestion {
-                app.set_incoming_host("".into());
-                app.set_incoming_port(standard_incoming_port.into());
-                app.set_smtp_host("".into());
-                app.set_smtp_port("465".into());
-                app.set_incoming_security("tls".into());
-                app.set_smtp_security("tls".into());
-                app.set_trusted_certificate_pem("".into());
-            }
-            last_suggested_transport.borrow_mut().take();
-            return;
-        };
-        app.set_incoming_host(config.incoming_host.clone().into());
-        app.set_incoming_port(config.incoming_port.to_string().into());
-        app.set_smtp_host(config.smtp_host.clone().into());
-        app.set_smtp_port(config.smtp_port.to_string().into());
-        app.set_incoming_security(config.settings.connection.incoming_security.as_str().into());
-        app.set_smtp_security(config.settings.connection.smtp_security.as_str().into());
-        app.set_trusted_certificate_pem(
-            config
-                .settings
-                .connection
-                .trusted_certificate_pem
-                .clone()
-                .into(),
+        let state = suggestion_state.borrow();
+        account_discovery::suggest(
+            &app,
+            &state.account_configs,
+            email.as_str(),
+            &suggestion_runtime,
         );
-        *last_suggested_transport.borrow_mut() = Some(config);
     });
 
     app.on_add_password_account(
@@ -7024,14 +6962,25 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     "Choose a supported account type and connection security.",
                 ))
             };
-            let (Some(mail_protocol), Some(incoming_security), Some(smtp_security)) = (
+            let (
+                Some(mail_protocol),
+                Some(incoming_security),
+                Some(smtp_security),
+                Some(incoming_login),
+                Some(smtp_login),
+            ) = (
                 MailProtocol::parse(protocol.as_str()),
                 ConnectionSecurity::parse(app.get_incoming_security().as_str()),
                 ConnectionSecurity::parse(app.get_smtp_security().as_str()),
-            ) else {
+                LoginMethod::parse(app.get_incoming_login().as_str()),
+                LoginMethod::parse(app.get_smtp_login().as_str()),
+            )
+            else {
                 unsupported();
                 return;
             };
+            // An account without an SMTP server only receives mail (#252).
+            let sends_mail = mail_protocol == MailProtocol::Jmap || app.get_account_sends_mail();
             let port = |value: &str| value.trim().parse::<u16>().ok().filter(|port| *port > 0);
             let (incoming_port, smtp_port, progress) = match mail_protocol {
                 // JMAP discovers its endpoints; the server ports are unused.
@@ -7050,20 +6999,29 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         });
                         return;
                     };
-                    let Some(smtp_port) = port(&smtp_port) else {
-                        app.set_sync_status(UiMessage::plain(
-                            "SMTP port must be between 1 and 65535.",
-                        ));
-                        return;
+                    let smtp_port = if sends_mail {
+                        let Some(smtp_port) = port(&smtp_port) else {
+                            app.set_sync_status(UiMessage::plain(
+                                "SMTP port must be between 1 and 65535.",
+                            ));
+                            return;
+                        };
+                        smtp_port
+                    } else {
+                        0
                     };
                     (
                         incoming_port,
                         smtp_port,
-                        match mail_protocol {
-                            MailProtocol::Pop3 => {
+                        match (mail_protocol, sends_mail) {
+                            (MailProtocol::Pop3, true) => {
                                 UiMessage::plain("Testing POP3 and SMTP connections…")
                             }
-                            _ => UiMessage::plain("Testing IMAP and SMTP connections…"),
+                            (MailProtocol::Pop3, false) => {
+                                UiMessage::plain("Testing the POP3 connection…")
+                            }
+                            (_, true) => UiMessage::plain("Testing IMAP and SMTP connections…"),
+                            (_, false) => UiMessage::plain("Testing the IMAP connection…"),
                         },
                     )
                 }
@@ -7088,10 +7046,21 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 jmap_url: jmap_url.to_string(),
                 incoming_host: incoming_host.to_string(),
                 incoming_port,
-                smtp_host: smtp_host.to_string(),
+                smtp_host: if sends_mail {
+                    smtp_host.to_string()
+                } else {
+                    String::new()
+                },
                 smtp_port,
+                // Empty keeps the saved one, or the account's password.
+                smtp_password: Some(app.get_smtp_password().to_string())
+                    .filter(|password| !password.is_empty()),
                 connection: MailConnectionSettings {
                     trusted_certificate_pem: app.get_trusted_certificate_pem().to_string(),
+                    incoming_login,
+                    smtp_login,
+                    smtp_username: Some(app.get_smtp_username().trim().to_owned())
+                        .filter(|username| !username.is_empty()),
                     ..MailConnectionSettings::new(incoming_security, smtp_security)
                 },
             };
@@ -7140,7 +7109,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_oauth = Rc::clone(&state);
-    let runtime_for_oauth = Rc::clone(&runtime);
+    let runtime_for_oauth = runtime.clone();
     let ui_task_tx_for_oauth = ui_task_tx.clone();
     let opener_for_oauth = platform.external_urls.clone();
     app.on_start_oauth(move |provider| {
@@ -7230,7 +7199,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_reauth = Rc::clone(&state);
-    let runtime_for_reauth = Rc::clone(&runtime);
+    let runtime_for_reauth = runtime.clone();
     let ui_task_tx_for_reauth = ui_task_tx.clone();
     let opener_for_reauth = platform.external_urls.clone();
     app.on_reauth_account(move |account_id| {
@@ -7317,7 +7286,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_calendar_connect = Rc::clone(&state);
-    let runtime_for_calendar_connect = Rc::clone(&runtime);
+    let runtime_for_calendar_connect = runtime.clone();
     let updates_for_calendar_connect = ui_task_tx.clone();
     let opener_for_calendar_connect = platform.external_urls.clone();
     app.on_connect_account_calendar(move |account_id| {
@@ -7389,7 +7358,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let state_for_calendar_toggle = Rc::clone(&state);
-    let runtime_for_calendar_toggle = Rc::clone(&runtime);
+    let runtime_for_calendar_toggle = runtime.clone();
     let updates_for_calendar_toggle = ui_task_tx.clone();
     app.on_set_calendar_connection_enabled(move |connection_id, enabled| {
         let Some(core) = state_for_calendar_toggle.borrow().core.clone() else {
@@ -7429,7 +7398,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let state_for_calendar_removal = Rc::clone(&state);
-    let runtime_for_calendar_removal = Rc::clone(&runtime);
+    let runtime_for_calendar_removal = runtime.clone();
     let updates_for_calendar_removal = ui_task_tx.clone();
     app.on_remove_calendar_connection(move |connection_id| {
         let Some(core) = state_for_calendar_removal.borrow().core.clone() else {
@@ -7463,7 +7432,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let state_for_caldav = Rc::clone(&state);
-    let runtime_for_caldav = Rc::clone(&runtime);
+    let runtime_for_caldav = runtime.clone();
     let updates_for_caldav = ui_task_tx.clone();
     let app_for_caldav = app.as_weak();
     app.on_connect_caldav(move |account_id, connection_id, url, username, password| {
@@ -7526,13 +7495,20 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let state_for_carddav = Rc::clone(&state);
-    let runtime_for_carddav = Rc::clone(&runtime);
+    let runtime_for_carddav = runtime.clone();
     let updates_for_carddav = ui_task_tx.clone();
     let app_for_carddav = app.as_weak();
     app.on_connect_carddav(move |account_id, url, username, password| {
+        let Some(app) = app_for_carddav.upgrade() else {
+            return;
+        };
+        if app.get_carddav_connecting() {
+            return;
+        }
         let Some(core) = state_for_carddav.borrow().core.clone() else {
             return;
         };
+        app.set_carddav_connecting(true);
         let updates = updates_for_carddav.clone();
         let app = app_for_carddav.clone();
         runtime_for_carddav.spawn(async move {
@@ -7549,13 +7525,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 Ok(_) => UiMessage::plain("CardDAV connected and initial sync started."),
                 Err(error) => UiMessage::detail("Could not connect CardDAV: {}", error),
             };
-            if connected {
-                let _ = app.upgrade_in_event_loop(|app| {
+            let _ = app.upgrade_in_event_loop(move |app| {
+                app.set_carddav_connecting(false);
+                // Close the dialog only when it still shows this account.
+                if connected && app.get_carddav_account_id() == account_id {
                     app.set_carddav_account_id(-1);
                     app.set_carddav_password("".into());
                     app.set_carddav_manage_existing(false);
-                });
-            }
+                }
+            });
             let connections = core.load_carddav_connections().await.ok();
             let _ = updates
                 .send(UiTaskUpdate {
@@ -7575,7 +7553,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let state_for_carddav_toggle = Rc::clone(&state);
-    let runtime_for_carddav_toggle = Rc::clone(&runtime);
+    let runtime_for_carddav_toggle = runtime.clone();
     let updates_for_carddav_toggle = ui_task_tx.clone();
     app.on_set_account_carddav_enabled(move |account_id, enabled| {
         let Some(core) = state_for_carddav_toggle.borrow().core.clone() else {
@@ -7610,7 +7588,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let state_for_carddav_disconnect = Rc::clone(&state);
-    let runtime_for_carddav_disconnect = Rc::clone(&runtime);
+    let runtime_for_carddav_disconnect = runtime.clone();
     let updates_for_carddav_disconnect = ui_task_tx.clone();
     app.on_disconnect_carddav(move |account_id| {
         let Some(core) = state_for_carddav_disconnect.borrow().core.clone() else {
@@ -7640,6 +7618,77 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         });
     });
 
+    let app_for_google_contacts = app.as_weak();
+    let state_for_google_contacts = Rc::clone(&state);
+    let runtime_for_google_contacts = runtime.clone();
+    let updates_for_google_contacts = ui_task_tx.clone();
+    let opener_for_google_contacts = platform.external_urls.clone();
+    app.on_connect_google_contacts(move |account_id| {
+        let Some(app) = app_for_google_contacts.upgrade() else {
+            return;
+        };
+        if app.get_oauth_settings_saving() {
+            return;
+        }
+        if app.get_oauth_in_progress() {
+            app.set_sync_status(UiMessage::plain(
+                "Another browser authorization is already in progress; finish it or choose Cancel.",
+            ));
+            return;
+        }
+        let Some(core) = state_for_google_contacts.borrow().core.clone() else {
+            return;
+        };
+        app.set_contacts_connect_error_account(-1);
+        app.set_contacts_connect_error("".into());
+        app.set_oauth_authorization_url("".into());
+        app.set_oauth_browser_error(false);
+        app.set_oauth_in_progress(true);
+        app.set_sync_status(UiMessage::plain(
+            "Authorize contacts access in your browser.",
+        ));
+        let updates = updates_for_google_contacts.clone();
+        let browser_app = app.as_weak();
+        let error_app = app.as_weak();
+        let opener = opener_for_google_contacts.clone();
+        runtime_for_google_contacts.spawn(async move {
+            let result = core
+                .connect_google_contacts(i64::from(account_id), move |url| {
+                    oauth_browser::begin(browser_app.clone(), url, opener.clone())
+                })
+                .await;
+            let message = match &result {
+                Ok(()) => UiMessage::plain("Google Contacts connected and initial sync started."),
+                Err(error) => UiMessage::detail("Could not connect Google Contacts: {}", error),
+            };
+            // Shown under the account's Contacts row until the next attempt,
+            // unless the person cancelled the browser sign-in.
+            if let Err(error) = result
+                && !error.ends_with("sign-in cancelled")
+            {
+                let _ = error_app.upgrade_in_event_loop(move |app| {
+                    app.set_contacts_connect_error_account(account_id);
+                    app.set_contacts_connect_error(error.into());
+                });
+            }
+            let connections = core.load_carddav_connections().await.ok();
+            let _ = updates
+                .send(UiTaskUpdate {
+                    message,
+                    accounts: None,
+                    calendar_connections: None,
+                    carddav_connections: connections,
+                    calendar_error: None,
+                    account_removal: None,
+                    clear_account_form: false,
+                    finishes_account_setup: false,
+                    finishes_oauth: true,
+                    close_to_tray: None,
+                })
+                .await;
+        });
+    });
+
     settings_controller::register_oauth_settings_callbacks(&app, &state, &runtime);
 
     register_data_management_callbacks(
@@ -7657,17 +7706,33 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     );
 
     import_controller::register_import_callbacks(&app, &platform.documents, &state, &runtime);
+    device_sync.register(&app, &state, &runtime, &platform);
 
     register_renderer_input_callbacks(
-        &app,
+        &ReaderRef::main(&app),
         &email_renderer,
         use_wgpu,
+        platform.external_urls.clone(),
+    );
+    let state_for_report = Rc::clone(&state);
+    rendering_report::register(
+        &app,
+        move || {
+            state_for_report
+                .borrow()
+                .core
+                .as_ref()
+                .map(|core| core.file_core())
+        },
+        &runtime,
+        platform.documents.clone(),
+        platform.paths.temp_dir(),
         platform.external_urls.clone(),
     );
 
     let app_weak = app.as_weak();
     let state_for_search = Rc::clone(&state);
-    let runtime_for_search = Rc::clone(&runtime);
+    let runtime_for_search = runtime.clone();
     let mail_pagination_generation_for_search = Rc::clone(&mail_pagination_generation);
     let mail_pagination_in_progress_for_search = Rc::clone(&mail_pagination_in_progress);
     app.on_search_changed(move |query| {
@@ -7700,7 +7765,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_filter = Rc::clone(&state);
-    let runtime_for_filter = Rc::clone(&runtime);
+    let runtime_for_filter = runtime.clone();
     app.on_set_search_filter(move |filter| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -7718,9 +7783,70 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
     });
 
+    // Turning a list around is like opening it again: it starts over at the
+    // top, in the new order, and keeps that order from now on.
+    let app_weak = app.as_weak();
+    let state_for_order = Rc::clone(&state);
+    let runtime_for_order = runtime.clone();
+    let mail_pagination_generation_for_order = Rc::clone(&mail_pagination_generation);
+    let mail_pagination_in_progress_for_order = Rc::clone(&mail_pagination_in_progress);
+    app.on_set_mail_oldest_first(move |oldest_first| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let order = if oldest_first {
+            ListOrder::OldestFirst
+        } else {
+            ListOrder::NewestFirst
+        };
+        let (core, scope) = {
+            let state = state_for_order.borrow();
+            (state.core.clone().filter(|_| state.using_core), state.scope)
+        };
+        let Some(core) = core else {
+            return;
+        };
+        if !core.set_order(scope, order) {
+            return;
+        }
+        mail_pagination_generation_for_order
+            .set(mail_pagination_generation_for_order.get().wrapping_add(1));
+        mail_pagination_in_progress_for_order.set(false);
+        app.set_mail_loading_more(false);
+        {
+            let mut state = state_for_order.borrow_mut();
+            state.list_order = state.list_order_for_view();
+            state.pending_selection = None;
+            state.pending_selection_opens = false;
+            state.restore_thread_message = None;
+            state.mail_groups.clear();
+            state.page = 1;
+            state.next_cursor = None;
+            state.selected_id = None;
+            state.checked_ids.clear();
+            state.preview_closed = false;
+        }
+        if let Err(error) =
+            refresh_from_source(&app, &state_for_order, &runtime_for_order, false, &[])
+        {
+            app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
+        }
+        let app = app.as_weak();
+        runtime_for_order.spawn(async move {
+            if let Err(error) = core.save_order(scope, order).await {
+                let _ = app.upgrade_in_event_loop(move |app| {
+                    app.set_render_status(UiMessage::detail(
+                        "Could not save the order of this list: {}",
+                        error,
+                    ));
+                });
+            }
+        });
+    });
+
     let app_weak = app.as_weak();
     let state_for_scope = Rc::clone(&state);
-    let runtime_for_scope = Rc::clone(&runtime);
+    let runtime_for_scope = runtime.clone();
     let mail_metadata_refresh_requested_for_scope = Rc::clone(&mail_metadata_refresh_requested);
     let mail_pagination_generation_for_scope = Rc::clone(&mail_pagination_generation);
     let mail_pagination_in_progress_for_scope = Rc::clone(&mail_pagination_in_progress);
@@ -7728,15 +7854,27 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
+        state_for_scope.borrow_mut().reopen_id = None;
         mail_pagination_generation_for_scope
             .set(mail_pagination_generation_for_scope.get().wrapping_add(1));
         mail_pagination_in_progress_for_scope.set(false);
         app.set_mail_loading_more(false);
+        let scope = scope.parse().unwrap_or(Scope::UNIFIED_INBOX);
+        // A folder this device doesn't sync is checked as it's opened (#253).
+        if let Scope::Folder(folder_id) = scope
+            && let Some(core) = state_for_scope.borrow().core.clone()
+        {
+            runtime_for_scope.spawn(async move {
+                if let Err(error) = core.check_folder(folder_id).await {
+                    tracing::debug!(folder_id, %error, "an opened folder couldn't be checked");
+                }
+            });
+        }
         {
             let mut state = state_for_scope.borrow_mut();
             // An unknown key cannot come from the sidebar; keep the inbox
             // reachable rather than presenting a list for no mailbox.
-            state.set_scope(scope.parse().unwrap_or(Scope::UNIFIED_INBOX));
+            state.set_scope(scope);
             state.pending_selection = None;
             state.pending_selection_opens = false;
             state.restore_thread_message = None;
@@ -7758,7 +7896,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_profile = Rc::clone(&state);
-    let runtime_for_profile = Rc::clone(&runtime);
+    let runtime_for_profile = runtime.clone();
     let mail_metadata_refresh_requested_for_profile = Rc::clone(&mail_metadata_refresh_requested);
     let mail_pagination_generation_for_profile = Rc::clone(&mail_pagination_generation);
     let mail_pagination_in_progress_for_profile = Rc::clone(&mail_pagination_in_progress);
@@ -7815,7 +7953,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_more = Rc::clone(&state);
-    let runtime_for_more = Rc::clone(&runtime);
+    let runtime_for_more = runtime.clone();
     let mail_list_tx_for_more = mail_list_tx.clone();
     let mail_pagination_generation_for_more = Rc::clone(&mail_pagination_generation);
     let mail_pagination_in_progress_for_more = Rc::clone(&mail_pagination_in_progress);
@@ -7873,18 +8011,65 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         });
     });
 
+    // A list opened further down shows the rows before its first one on
+    // request, read toward the list's start.
+    let state_for_earlier = Rc::clone(&state);
+    let runtime_for_earlier = runtime.clone();
+    let mail_list_tx_for_earlier = mail_list_tx.clone();
+    let mail_pagination_generation_for_earlier = Rc::clone(&mail_pagination_generation);
+    let mail_pagination_in_progress_for_earlier = Rc::clone(&mail_pagination_in_progress);
+    app.on_load_earlier_mail(move || {
+        let (core, scope, first) = {
+            let state = state_for_earlier.borrow();
+            (
+                state.core.clone().filter(|_| state.using_core),
+                state.scope,
+                state
+                    .window_start
+                    .and(state.messages.first().map(mail::cursor_of)),
+            )
+        };
+        let (Some(core), Some(first)) = (core, first) else {
+            return;
+        };
+        if mail_pagination_in_progress_for_earlier.replace(true) {
+            return;
+        }
+        let generation = mail_pagination_generation_for_earlier.get();
+        let view_generation = mail_work::generation(&state_for_earlier.borrow());
+        let updates = mail_list_tx_for_earlier.clone();
+        runtime_for_earlier.spawn(async move {
+            let result = core.load_earlier(scope, first, PAGE_SIZE as i64).await;
+            let _ = updates
+                .send(MailListUpdate {
+                    view_generation,
+                    scope,
+                    query: String::new(),
+                    kind: MailListUpdateKind::Earlier { first, generation },
+                    result,
+                })
+                .await;
+        });
+    });
+
     // Automatic read marking must never wait for SQLite or a page refresh
     // inside the pointer callback. A bounded, serial worker preserves requests.
-    let (mark_read_tx, mut mark_read_rx) = tokio::sync::mpsc::channel::<(CoreMailSource, i64)>(64);
-    let (read_result_tx, read_result_rx) = bounded_ui_channel::<(i64, Result<(), String>)>();
+    // A conversation's row marks the conversation read; a single message's
+    // row marks only that message.
+    let (mark_read_tx, mut mark_read_rx) =
+        tokio::sync::mpsc::channel::<(CoreMailSource, MailTarget)>(64);
+    let (read_result_tx, read_result_rx) = bounded_ui_channel::<(MailTarget, Result<(), String>)>();
     let read_results = UiSender::new(
         read_result_tx,
         UiWake::new(app.as_weak(), |app| app.invoke_drain_read_updates()),
     );
     runtime.spawn(async move {
-        while let Some((core, thread_id)) = mark_read_rx.recv().await {
-            let result = core.perform_message_action(thread_id, "mark_read").await;
-            let _ = read_results.send((thread_id, result)).await;
+        while let Some((core, target)) = mark_read_rx.recv().await {
+            let result = core
+                .perform_message_action(target, "mark_read")
+                .await
+                .map(|_| ());
+            let _ = read_results.send((target, result)).await;
         }
     });
     let pending_reads = Rc::new(RefCell::new(HashSet::new()));
@@ -7892,8 +8077,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let read_result_rx = Rc::new(RefCell::new(read_result_rx));
     let read_app = app.as_weak();
     app.on_drain_read_updates(move || {
-        while let Ok((thread_id, result)) = read_result_rx.borrow_mut().try_recv() {
-            pending_reads_for_results.borrow_mut().remove(&thread_id);
+        while let Ok((target, result)) = read_result_rx.borrow_mut().try_recv() {
+            pending_reads_for_results.borrow_mut().remove(&target);
             // Successful mutations publish CoreEvent updates, which use the
             // existing asynchronous list refresh and preserve the current selection.
             if let Err(error) = result
@@ -7909,23 +8094,28 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let state_for_selection = Rc::clone(&state);
-    let runtime_for_selection = Rc::clone(&runtime);
+    let runtime_for_selection = runtime.clone();
     app.on_select_email(move |id| {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
+        state_for_selection.borrow_mut().reopen_id = None;
+        // Opening another message ends the wait for the one before, which
+        // stays unread.
+        read_marking::cancel();
         let read_target = {
             let state = state_for_selection.borrow();
             state
-                .core
-                .clone()
-                .filter(|_| state.mark_read_on_open && state.using_core)
+                .mark_read
+                .delay()
+                .filter(|_| state.using_core)
+                .zip(state.core.clone())
                 .zip(
                     state
                         .messages
                         .iter()
                         .find(|row| row.id == id && row.unread)
-                        .and_then(|row| row.thread_id),
+                        .and_then(MailTarget::of),
                 )
         };
         match select_message(&app, &state_for_selection, &runtime_for_selection, id) {
@@ -7935,25 +8125,44 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 return;
             }
         };
-        if let Some((core, thread_id)) = read_target
-            && ui_dispatch::enqueue_once(
-                &mark_read_tx,
-                &pending_reads,
-                thread_id,
-                (core, thread_id),
-            )
-            .is_err()
-        {
-            app.set_render_status(UiMessage::detail(
-                "Could not mark message as read: {}",
-                "read queue is busy; reopen the message to retry",
-            ));
+        let Some(((delay, core), target)) = read_target else {
+            return;
+        };
+        let mark = {
+            let app = app.as_weak();
+            let mark_read_tx = mark_read_tx.clone();
+            let pending_reads = Rc::clone(&pending_reads);
+            move || {
+                if ui_dispatch::enqueue_once(&mark_read_tx, &pending_reads, target, (core, target))
+                    .is_err()
+                    && let Some(app) = app.upgrade()
+                {
+                    app.set_render_status(UiMessage::detail(
+                        "Could not mark message as read: {}",
+                        "read queue is busy; reopen the message to retry",
+                    ));
+                }
+            }
+        };
+        if delay.is_zero() {
+            mark();
+            return;
         }
+        // Only a message still open when the wait ends counts as read.
+        let state = Rc::downgrade(&state_for_selection);
+        read_marking::after(delay, move || {
+            if state
+                .upgrade()
+                .is_some_and(|state| state.borrow().selected_id == Some(id))
+            {
+                mark();
+            }
+        });
     });
 
     let app_weak = app.as_weak();
     let state_for_thread_selection = Rc::clone(&state);
-    let runtime_for_thread_selection = Rc::clone(&runtime);
+    let runtime_for_thread_selection = runtime.clone();
     app.on_select_thread_message(move |index| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -7967,6 +8176,68 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             app.set_render_status(UiMessage::detail("Message load failed: {}", error));
         }
     });
+
+    // Messages kept open in a conversation (#435).
+    let app_weak = app.as_weak();
+    let state_for_collapse = Rc::clone(&state);
+    let runtime_for_collapse = runtime.clone();
+    app.global::<OpenMessages>().on_collapse(move |index| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let next = {
+            let mut state = state_for_collapse.borrow_mut();
+            let state = &mut *state;
+            let Some(id) = usize::try_from(index)
+                .ok()
+                .and_then(|index| state.conversation_messages.get(index))
+                .map(|message| message.id)
+            else {
+                return;
+            };
+            let was_active = state.kept.open.active() == Some(id);
+            if !state.kept.open.collapse(id) {
+                return;
+            }
+            // Closing the active message returns to the one opened before it.
+            was_active
+                .then(|| state.kept.open.active())
+                .flatten()
+                .and_then(|active| {
+                    state
+                        .conversation_messages
+                        .iter()
+                        .position(|message| message.id == active)
+                })
+        };
+        let result = match next {
+            Some(position) => select_thread_message(
+                &app,
+                &state_for_collapse,
+                &runtime_for_collapse,
+                i32::try_from(position).unwrap_or(i32::MAX),
+            ),
+            None => render_current(&app, &state_for_collapse, &runtime_for_collapse),
+        };
+        if let Err(error) = result {
+            app.set_render_status(UiMessage::detail("Message load failed: {}", error));
+        }
+    });
+    let app_weak = app.as_weak();
+    let state_for_regions = Rc::clone(&state);
+    app.global::<OpenMessages>()
+        .on_region(move |index, start, height| {
+            let (Some(app), Ok(index)) = (app_weak.upgrade(), usize::try_from(index)) else {
+                return;
+            };
+            let Ok(mut state) = state_for_regions.try_borrow_mut() else {
+                return;
+            };
+            kept_messages::set_region(&mut state, index, start, height);
+            if kept_messages::paint(&app, &mut state) {
+                refresh_thread_rows(&app, &state);
+            }
+        });
 
     if use_wgpu {
         // Slint can retain a deferred window-surface error without
@@ -7990,7 +8261,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // A mailbox left open overnight must promote its date sections and row
     // timestamps without waiting for a network sync or a folder change.
     let date_refresh_state = Rc::clone(&state);
-    let date_refresh_runtime = Rc::clone(&runtime);
+    let date_refresh_runtime = runtime.clone();
     let date_refresh_app = app.as_weak();
     let date_refresh_calendar = Rc::clone(&calendar_state);
     let last_local_date = Cell::new(Local::now().date_naive());
@@ -8022,8 +8293,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let visibility_app = app.as_weak();
     let visibility_renderer = email_renderer.clone();
-    let visibility_editor = compose_editor.clone();
-    let visibility_document = compose_document.clone();
+    let visibility_state = Rc::downgrade(&state);
     app.on_suspend_rendering(move |suspended| {
         let Some(app) = visibility_app.upgrade() else {
             return;
@@ -8033,19 +8303,28 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
         app.set_render_suspended(suspended);
         visibility_renderer.borrow_mut().set_suspended(suspended);
+        // Messages kept open give their pixels back too, and paint again on
+        // the way back (#435).
+        if let Some(state) = visibility_state.upgrade()
+            && let Ok(mut state) = state.try_borrow_mut()
+        {
+            state.kept.set_suspended(suspended);
+            if !suspended && kept_messages::paint(&app, &mut state) {
+                refresh_thread_rows(&app, &state);
+            }
+        }
+        composer::main_window_suspended(suspended);
         if suspended {
-            app.set_email_tiles(ModelRc::default());
-            app.set_compose_editor_tiles(ModelRc::default());
-            visibility_editor.borrow_mut().release();
+            app.global::<ReaderUi>().set_email_tiles(ModelRc::default());
         } else {
             if !use_wgpu {
-                let (width, height) = email_viewport_size(&app);
+                let (width, height) = email_viewport_size(&ReaderRef::main(&app));
                 match visibility_renderer.borrow_mut().render_cpu_if_needed(
                     width,
                     height,
                     app.window().scale_factor(),
                 ) {
-                    Ok(Some(frame)) => apply_cpu_frame(&app, frame),
+                    Ok(Some(frame)) => apply_cpu_frame(&ReaderRef::main(&app), frame),
                     Ok(None) => {}
                     Err(error) => app.set_render_status(UiMessage::detail(
                         "Email resource render failed: {}",
@@ -8053,15 +8332,49 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     )),
                 }
             }
-            if app.get_compose_open() {
-                let document = visibility_document.borrow();
-                apply_rich_compose(
-                    &app,
-                    &document,
-                    document.selection(),
-                    &mut visibility_editor.borrow_mut(),
-                );
+        }
+    });
+
+    // Memory pressure from the system: free what the screen doesn't need and
+    // is cheap to rebuild, then the database caches, then free heap pages.
+    // The handler lives in a thread-local past this function, so like pending
+    // timers it holds the app's state weakly.
+    let pressure_app = app.as_weak();
+    let pressure_renderer = Rc::downgrade(&email_renderer);
+    let pressure_state = Rc::downgrade(&state);
+    let pressure_runtime = runtime.clone();
+    memory::on_memory_pressure(move |level| {
+        let (Some(app), Some(renderer), Some(state)) = (
+            pressure_app.upgrade(),
+            pressure_renderer.upgrade(),
+            pressure_state.upgrade(),
+        ) else {
+            return;
+        };
+        let until = std::time::Instant::now() + memory::PRESSURE_WINDOW;
+        if renderer.borrow_mut().release_caches(until) {
+            let tiles = renderer.borrow().retained_tiles();
+            mail_render_projection::retain_email_tiles(&ReaderRef::main(&app), tiles);
+        }
+        if let Ok(mut state) = state.try_borrow_mut() {
+            state.kept.release_caches(until);
+        }
+        mail_view_model::release_sender_images();
+        let core = state.borrow().core.clone();
+        pressure_runtime.spawn(async move {
+            if let Some(core) = core {
+                let _ = core.file_core().release_cache_memory().await;
             }
+            memory::release_heap(level);
+        });
+    });
+    memory::watch_pressure(&runtime);
+    let idle_renderer = Rc::downgrade(&email_renderer);
+    memory::on_ui_idle(move || {
+        if let Some(renderer) = idle_renderer.upgrade()
+            && let Ok(mut renderer) = renderer.try_borrow_mut()
+        {
+            renderer.release_paint_buffers();
         }
     });
 
@@ -8073,15 +8386,31 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // tray participates in the same process-wide event loop. This is Slint's
     // documented multi-component pattern; calling AppWindow::run() here would
     // redundantly show the main window a second time. A start in the tray has
-    // no visible window, so only an explicit quit may end the loop.
+    // no visible window, so only an explicit quit may end the loop. Neither
+    // does the Flatpak's closed window, with no tray icon to keep the loop
+    // running in the background; every way out of the app quits explicitly.
     startup_metrics.emit("event_loop_entered", serde_json::Value::Null);
-    let event_loop_result = if benchmark_tray || start_hidden {
+    let event_loop_result = if benchmark_tray || start_hidden || cfg!(feature = "flatpak") {
         slint::run_event_loop_until_quit()
     } else {
         slint::run_event_loop()
     };
     // Timers stop with the event loop, so a pending tab save is written now.
     app.global::<TabsUi>().invoke_flush();
+    // And where the windows were.
+    #[cfg(desktop)]
+    window_places::flush();
+    // So are the messages still being written.
+    composer::save_open_messages();
+    // Messages sent with an undo delay leave now, not at the next start.
+    undo::send_before_exit(&runtime);
+    // Agents can't reach a closing app, and its endpoint goes with it.
+    #[cfg(desktop)]
+    agents::shutdown();
+    let core = state.borrow().core.as_ref().map(CoreMailSource::file_core);
+    notifications::withdraw_before_exit(&runtime, core, platform.notifications.clone());
+    // The runtime ends with this function.
+    notifications::core_closed();
     event_loop_result.map_err(|error| {
         renderer_preferences::startup_error(error, use_wgpu && !gpu_startup_completed.get())
     })?;
@@ -8098,14 +8427,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 /// shaping mixed text, so configuring its generic family keeps the normal UI
 /// font and emoji font separate without rewriting folder names into image runs.
 fn configure_emoji_font_fallback() -> Result<(), Box<dyn std::error::Error>> {
-    use slint::fontique_011::fontique::{Blob, GenericFamily};
+    use slint::fontique_012::fontique::{Blob, GenericFamily};
 
     const NOTO_EMOJI: &[u8] = include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/resources/fonts/noto-emoji/NotoEmoji[wght].ttf"
     ));
 
-    let mut fonts = slint::fontique_011::shared_collection();
+    let mut fonts = slint::fontique_012::shared_collection();
     let noto_emoji = fonts
         .register_fonts(Blob::new(Arc::new(NOTO_EMOJI)), None)
         .first()
@@ -8407,6 +8736,14 @@ mod tests {
         assert_eq!(display_preview(""), "(No content)");
         assert_eq!(display_preview(" \n\t"), "(No content)");
         assert_eq!(display_preview("Message body"), "Message body");
+        // A preview is text, even when it looks like markup.
+        let shown = preview_document("<svg><image href=\"/x.png\"/></svg> a & b");
+        assert!(
+            shown.contains(
+                "<p>&lt;svg&gt;&lt;image href=&quot;/x.png&quot;/&gt;&lt;/svg&gt; a &amp; b</p>"
+            ),
+            "{shown}"
+        );
     }
 
     #[test]
@@ -8460,6 +8797,7 @@ mod tests {
             ("RU-ru", Some("ru")),
             ("zh", Some("zh_Hans")),
             ("zh_CN.UTF-8", Some("zh_Hans")),
+            ("zh-Hans-CN", Some("zh_Hans")),
             ("zh_SG", Some("zh_Hans")),
             ("zh-Hans-TW", Some("zh_Hans")),
             ("zh_TW", None),
@@ -8469,6 +8807,105 @@ mod tests {
             ("en_US", None),
         ] {
             assert_eq!(bundled_language_for_locale(locale), expected, "{locale}");
+        }
+    }
+
+    #[test]
+    fn standard_mailboxes_are_named_in_the_selected_language() {
+        use slint::platform::{
+            Platform, WindowAdapter,
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+        };
+
+        struct Headless;
+        impl Platform for Headless {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+            }
+        }
+        slint::platform::set_platform(Box::new(Headless)).unwrap();
+        let app = AppWindow::new().unwrap();
+        let words = app.global::<MailboxWords>();
+        let title = |role, account: &str, unified| {
+            words.invoke_title(
+                MailboxTitle {
+                    role,
+                    account: account.into(),
+                    unified,
+                },
+                "Receipts".into(),
+            )
+        };
+
+        slint::select_bundled_translation("en").unwrap();
+        for mailbox in StandardMailbox::ALL {
+            assert_eq!(words.invoke_name(mailbox.role()), mailbox.label());
+            assert_eq!(
+                title(mailbox.role(), "", true),
+                Scope::Unified(mailbox).to_string()
+            );
+        }
+        assert_eq!(title(MailboxRole::Inbox, "Person", false), "Person / Inbox");
+        assert_eq!(title(MailboxRole::Other, "", false), "Other");
+        assert_eq!(title(MailboxRole::Snoozed, "", false), "Snoozed");
+        assert_eq!(title(MailboxRole::Scheduled, "", false), "Scheduled");
+        assert_eq!(title(MailboxRole::None, "Person", true), "Receipts");
+        // The automatic categories are named by their roles as well.
+        for category in flectar_mail_core::autolabel::Category::ALL {
+            let role = mail_scope::category_role(category);
+            assert_eq!(words.invoke_name(role), category.default_name());
+            assert_eq!(title(role, "", false), category.default_name());
+        }
+        // A conversation's labels are read in the order the chips show them:
+        // its categories first.
+        let note = |categories: &[MailboxRole], text: &str| {
+            words.invoke_label_note(
+                ModelRc::new(VecModel::from(categories.to_vec())),
+                text.into(),
+            )
+        };
+        assert_eq!(note(&[], ""), "");
+        assert_eq!(note(&[], "Travel"), ", Travel");
+        assert_eq!(note(&[MailboxRole::News], ""), ", News");
+        assert_eq!(
+            note(&[MailboxRole::News, MailboxRole::Pitch], "Travel · Work"),
+            ", News · Pitch · Travel · Work"
+        );
+
+        // Chosen in Settings, or followed from the system.
+        let chosen = normalized_language_preference("zh_Hans");
+        let system = bundled_language_for_locale("zh-Hans-CN").unwrap();
+        for language in [chosen, system] {
+            slint::select_bundled_translation(language).unwrap();
+            let inbox = words.invoke_name(MailboxRole::Inbox);
+            assert_ne!(inbox, "Inbox");
+            assert_eq!(
+                title(MailboxRole::Inbox, "Person", false),
+                format!("Person / {inbox}")
+            );
+            assert_eq!(title(MailboxRole::None, "", false), "Receipts");
+            // Whatever a catalog calls the categories, a title names one by
+            // the same words as its role.
+            for category in flectar_mail_core::autolabel::Category::ALL {
+                let role = mail_scope::category_role(category);
+                let name = words.invoke_name(role);
+                assert_eq!(title(role, "", false), name);
+            }
+        }
+    }
+
+    #[test]
+    fn privacy_policy_opens_in_the_ui_language() {
+        for (language, url) in [
+            ("en", "https://flectar.com/mail/privacy/"),
+            ("es", "https://flectar.com/es/mail/privacy/"),
+            ("ru", "https://flectar.com/ru/mail/privacy/"),
+            ("tr", "https://flectar.com/tr/mail/privacy/"),
+            ("zh_Hans", "https://flectar.com/zh-hans/mail/privacy/"),
+            // A catalog the site has no translated policy for.
+            ("de", "https://flectar.com/mail/privacy/"),
+        ] {
+            assert_eq!(privacy_policy_url(language), url, "{language}");
         }
     }
 
@@ -8536,4 +8973,139 @@ mod tests {
 pub fn suspend_file_preview() {
     files_controller::suspend();
     attachment_controller::suspend();
+}
+
+/// A label as the reader's label editor saves it.
+struct LabelEdit {
+    label_id: i32,
+    owner_account_id: i32,
+    name: String,
+    color: slint::Color,
+    global: bool,
+    parent_label_id: i32,
+}
+
+/// The list row of the conversation the main window's reader shows.
+fn selected_row(state: &InboxState) -> Option<&MailMessage> {
+    state
+        .selected_id
+        .and_then(|id| state.messages.iter().find(|message| message.id == id))
+}
+
+/// Add the label `label_id` to the conversation of `row`, or take it off.
+fn toggle_mail_label(
+    state: &Rc<RefCell<InboxState>>,
+    row: Option<&MailMessage>,
+    label_id: i32,
+    applied: bool,
+) -> Result<(), String> {
+    let core = state.borrow().core.clone();
+    let core = core.ok_or_else(|| "mail core is unavailable".to_owned())?;
+    let row = row.ok_or_else(|| "no message is selected".to_owned())?;
+    let target = MailTarget::of(row).ok_or_else(|| "no message is selected".to_owned())?;
+    mail_work::enqueue(
+        state,
+        core,
+        vec![(
+            row.id,
+            target,
+            mail_work::Operation::Label(i64::from(label_id), applied),
+        )],
+    )
+}
+
+/// Create or change a label from a reader, which shows the conversation of
+/// `row`: a new label of no account goes on that conversation.
+fn save_mail_label(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    row: Option<&MailMessage>,
+    edit: LabelEdit,
+) {
+    let LabelEdit {
+        label_id,
+        owner_account_id,
+        name,
+        color,
+        global,
+        parent_label_id,
+    } = edit;
+    let (core, target, selected_account_id, parent_path) = {
+        let state = state.borrow();
+        (
+            state.core.clone(),
+            row.and_then(MailTarget::of),
+            row.map(|message| message.account_id),
+            if parent_label_id >= 0 {
+                state
+                    .labels
+                    .iter()
+                    .find(|label| {
+                        label.id == i64::from(parent_label_id)
+                            && !label.is_auto
+                            && label.owner_account_id == Some(i64::from(owner_account_id))
+                    })
+                    .map(|label| label.name.clone())
+                    .ok_or_else(|| "the parent label no longer exists".to_owned())
+                    .map(Some)
+            } else {
+                Ok(None)
+            },
+        )
+    };
+    let existing_id = (label_id >= 0).then_some(i64::from(label_id));
+    let color = format!(
+        "#{:02x}{:02x}{:02x}",
+        color.red(),
+        color.green(),
+        color.blue()
+    );
+    let result: Result<bool, String> = (|| {
+        let core = core.ok_or_else(|| "mail core is unavailable".to_owned())?;
+        let parent_path = parent_path?;
+        let leaf = name.trim();
+        if existing_id.is_none() && owner_account_id >= 0 && leaf.contains('/') {
+            return Err(
+                "label names cannot contain '/'; create each nesting level separately".to_owned(),
+            );
+        }
+        let full_name = if existing_id.is_none()
+            && let Some(parent_path) = parent_path
+        {
+            format!("{}/{leaf}", parent_path.trim_end_matches('/'))
+        } else {
+            leaf.to_owned()
+        };
+        let label = runtime.block_on(core.save_label(
+            existing_id,
+            &full_name,
+            color.as_str(),
+            if existing_id.is_none() && !global {
+                Some(if owner_account_id >= 0 {
+                    i64::from(owner_account_id)
+                } else {
+                    selected_account_id.ok_or_else(|| {
+                        "select a message before creating an account label".to_owned()
+                    })?
+                })
+            } else {
+                None
+            },
+        ))?;
+        if existing_id.is_none() && owner_account_id < 0 {
+            let target = target.ok_or_else(|| "no message is selected".to_owned())?;
+            runtime.block_on(core.perform_label_action(target, label.id, true))?;
+        }
+        refresh_from_source(app, state, runtime, true, &[])?;
+        Ok(existing_id.is_some())
+    })();
+    match result {
+        Ok(true) => app.set_render_status(UiMessage::plain("Label updated.")),
+        Ok(false) if owner_account_id >= 0 => {
+            app.set_render_status(UiMessage::plain("Label created."))
+        }
+        Ok(false) => app.set_render_status(UiMessage::plain("Label created and added.")),
+        Err(error) => app.set_render_status(UiMessage::detail("Could not save label: {}", error)),
+    }
 }

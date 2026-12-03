@@ -1,8 +1,8 @@
 //! Background startup snapshot and coalesced core-event ingestion.
 
 use crate::{
-    AccountPresentationSettings, AccountRow, AppTheme, AppWindow, InboxState, MessageColors,
-    PAGE_SIZE,
+    AccountPresentationSettings, AccountRow, AppTheme, AppWindow, InboxState, InvitationSettings,
+    MessageColors, PAGE_SIZE, SyncUi, Updates,
     account_controller::apply_connected_account_rows,
     avatar_initials,
     calendar::{
@@ -18,10 +18,10 @@ use crate::{
 };
 use flectar_mail_core::{
     config::Paths,
-    events::CoreEvent,
+    events::{CoreEvent, TransferReport},
     models::{
-        Account, AccountConfig, CalendarConnection, CardDavConnection, Settings, ThreadCursor,
-        normalized_workspace_list_pane_width,
+        Account, AccountConfig, CalendarConnection, CardDavConnection, ListOrder, MailGrouping,
+        MessageCursor, Settings, ThreadCursor, normalized_workspace_list_pane_width,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -38,7 +38,9 @@ use tokio::io::AsyncReadExt;
 // Version 4 keys account mailboxes by id instead of display name. Version 5
 // stores the provider and mail protocol names of the current account model.
 // Version 6 keeps message dates as timestamps instead of English text.
-const WARM_START_FORMAT_VERSION: u32 = 6;
+// Version 7 records whether the rows are conversations or single messages.
+// Version 8 stores mailbox badges as numbers.
+const WARM_START_FORMAT_VERSION: u32 = 8;
 const MAX_WARM_START_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_WARM_START_ACCOUNTS: usize = 64;
 const MAX_WARM_START_MESSAGES: usize = 25;
@@ -48,6 +50,8 @@ const MAX_WARM_START_MAILBOXES: usize = 512;
 pub(crate) struct WarmStartMessage {
     pub(crate) id: i32,
     pub(crate) thread_id: Option<i64>,
+    #[serde(default)]
+    pub(crate) message_id: Option<i64>,
     #[serde(default = "missing_folder_id")]
     pub(crate) account_id: i64,
     pub(crate) account: String,
@@ -68,6 +72,8 @@ pub(crate) struct WarmStartMessage {
     #[serde(default)]
     pub(crate) has_replied: bool,
     #[serde(default)]
+    pub(crate) high_importance: bool,
+    #[serde(default)]
     pub(crate) labels: Vec<i64>,
     pub(crate) sender_verification: String,
     #[serde(default)]
@@ -82,6 +88,7 @@ impl From<&mail::MailMessage> for WarmStartMessage {
         Self {
             id: message.id,
             thread_id: message.thread_id,
+            message_id: message.message_id,
             account_id: message.account_id,
             account: message.account.clone(),
             folder: message.folder.clone(),
@@ -98,6 +105,7 @@ impl From<&mail::MailMessage> for WarmStartMessage {
             has_attachments: message.has_attachments,
             message_count: message.message_count,
             has_replied: message.has_replied,
+            high_importance: message.high_importance,
             labels: message.labels.clone(),
             sender_verification: message.sender_verification.clone(),
             account_uses_labels: message.account_uses_labels,
@@ -110,6 +118,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
         Self {
             id: message.id,
             thread_id: message.thread_id,
+            message_id: message.message_id,
             account_id: message.account_id,
             account: message.account,
             folder: message.folder,
@@ -120,20 +129,37 @@ impl From<WarmStartMessage> for mail::MailMessage {
             subject: message.subject,
             preview: message.preview,
             date_ms: message.date_ms,
+            snoozed_until: None,
+            send_at: None,
+            send_error: None,
+            send_uncertain: false,
+            reply_reminder_at: None,
+            reply_reminder_due: false,
             to: String::new(),
+            to_people: Vec::new(),
+            cc_people: Vec::new(),
             label: message.label,
             unread: message.unread,
             starred: message.starred,
             has_attachments: message.has_attachments,
             message_count: message.message_count.max(1),
             has_replied: message.has_replied,
+            high_importance: message.high_importance,
             is_outgoing: false,
             labels: message.labels,
             html: None,
+            html_part: false,
             text: None,
             attachments: Vec::new(),
             body_pending: true,
             sender_verification: message.sender_verification,
+            // The banner waits for the message itself.
+            can_unsubscribe: false,
+            can_block: false,
+            sender_blocked: false,
+            invitation: None,
+            receipt: None,
+            returned_receipts: Vec::new(),
             verification_code: None,
             account_uses_labels: message.account_uses_labels,
             first_attachment: None,
@@ -167,6 +193,8 @@ pub(crate) struct WarmStartMailbox {
     pub(crate) can_rename: bool,
     #[serde(default)]
     pub(crate) can_delete: bool,
+    #[serde(default)]
+    pub(crate) can_hide: bool,
     pub(crate) label: String,
     /// Absent for account headings, which are not navigation targets.
     #[serde(default)]
@@ -175,7 +203,7 @@ pub(crate) struct WarmStartMailbox {
     pub(crate) detail: String,
     pub(crate) avatar: String,
     pub(crate) is_account: bool,
-    pub(crate) count: String,
+    pub(crate) count: u32,
 }
 
 fn missing_folder_id() -> i64 {
@@ -199,13 +227,14 @@ impl From<&mail::MailboxEntry> for WarmStartMailbox {
             can_create_children: mailbox.can_create_children,
             can_rename: mailbox.can_rename,
             can_delete: mailbox.can_delete,
+            can_hide: mailbox.can_hide,
             label: mailbox.label.clone(),
             scope: mailbox.scope,
             context: mailbox.context.clone(),
             detail: mailbox.detail.clone(),
             avatar: mailbox.avatar.clone(),
             is_account: mailbox.is_account,
-            count: mailbox.count.clone(),
+            count: mailbox.count,
         }
     }
 }
@@ -223,6 +252,7 @@ impl From<WarmStartMailbox> for mail::MailboxEntry {
             can_create_children: mailbox.can_create_children,
             can_rename: mailbox.can_rename,
             can_delete: mailbox.can_delete,
+            can_hide: mailbox.can_hide,
             label: mailbox.label,
             scope: mailbox.scope,
             context: mailbox.context,
@@ -234,13 +264,45 @@ impl From<WarmStartMailbox> for mail::MailboxEntry {
     }
 }
 
+/// Where the saved rows' mailbox continues: after a conversation, or after a
+/// message in lists without conversations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WarmStartCursor {
+    Thread(ThreadCursor),
+    Message(MessageCursor),
+}
+
+impl WarmStartCursor {
+    /// Search results are not saved, so neither is a search cursor.
+    pub(crate) fn of(cursor: MailCursor) -> Option<Self> {
+        match cursor {
+            MailCursor::Thread(cursor) => Some(Self::Thread(cursor)),
+            MailCursor::Message(cursor) => Some(Self::Message(cursor)),
+            MailCursor::Search(_) | MailCursor::MessageSearch(_) => None,
+        }
+    }
+
+    fn mail_cursor(self) -> MailCursor {
+        match self {
+            Self::Thread(cursor) => MailCursor::Thread(cursor),
+            Self::Message(cursor) => MailCursor::Message(cursor),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct WarmStartSnapshot {
     format_version: u32,
     pub(crate) saved_at_ms: i64,
     pub(crate) scope: Scope,
     pub(crate) inbox_count: usize,
-    pub(crate) next_cursor: Option<ThreadCursor>,
+    /// Whether the saved rows are conversations or single messages.
+    pub(crate) grouping: MailGrouping,
+    /// The order of the saved rows, which `next_cursor` continues.
+    #[serde(default)]
+    pub(crate) order: ListOrder,
+    pub(crate) next_cursor: Option<WarmStartCursor>,
     pub(crate) accounts: Vec<Account>,
     /// The active profile's accounts, which the saved rows show.
     #[serde(default)]
@@ -253,7 +315,9 @@ pub(crate) struct WarmStartSnapshot {
 pub(crate) struct WarmStartProjection<'a> {
     pub(crate) scope: Scope,
     pub(crate) inbox_count: usize,
-    pub(crate) next_cursor: Option<ThreadCursor>,
+    pub(crate) grouping: MailGrouping,
+    pub(crate) order: ListOrder,
+    pub(crate) next_cursor: Option<WarmStartCursor>,
     pub(crate) accounts: &'a [Account],
     pub(crate) profile_accounts: Option<&'a [i64]>,
     pub(crate) messages: &'a [mail::MailMessage],
@@ -275,6 +339,8 @@ impl WarmStartSnapshot {
             saved_at_ms: chrono::Utc::now().timestamp_millis(),
             scope: projection.scope,
             inbox_count: projection.inbox_count,
+            grouping: projection.grouping,
+            order: projection.order,
             next_cursor: projection.next_cursor,
             accounts: projection
                 .accounts
@@ -319,30 +385,32 @@ impl WarmStartSnapshot {
 pub(crate) fn apply_warm_start_snapshot(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
-    runtime: &tokio::runtime::Runtime,
+    runtime: &tokio::runtime::Handle,
     snapshot: WarmStartSnapshot,
 ) {
     // The cache contains account summaries, not connection settings. Project
     // these directly: the full settings projection requires AccountConfig and
     // would filter every cached account out before the database has opened.
+    let now = chrono::Local::now();
     let account_rows = snapshot
         .accounts
         .iter()
         .filter_map(|account| {
-            let name = account
-                .display_name
-                .as_ref()
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or(&account.email);
+            let name = account.label();
+            let (checked_day, checked_at) =
+                crate::account_status::last_checked(account.caught_up_at, &now);
             Some(AccountRow {
                 id: i32::try_from(account.id).ok()?,
                 drag_key: account.id.to_string().into(),
-                name: name.as_str().into(),
+                name: name.into(),
+                custom_name: account.name.as_deref().unwrap_or_default().into(),
                 email: account.email.as_str().into(),
                 provider: account.provider.as_str().into(),
                 mail_protocol: account.mail_protocol.as_str().into(),
                 status: account.sync_state.as_str().into(),
                 sync_error: account.sync_error.as_deref().unwrap_or_default().into(),
+                checked_day,
+                checked_at: checked_at.into(),
                 initials: avatar_initials(name).into(),
                 ..Default::default()
             })
@@ -359,7 +427,9 @@ pub(crate) fn apply_warm_start_snapshot(
         let _ = state.set_connected_accounts(snapshot.accounts);
         state.set_scope(snapshot.scope);
         state.inbox_count = snapshot.inbox_count;
-        state.next_cursor = snapshot.next_cursor.map(MailCursor::Thread);
+        state.grouping = snapshot.grouping;
+        state.list_order = snapshot.order;
+        state.next_cursor = snapshot.next_cursor.map(WarmStartCursor::mail_cursor);
         state.messages = snapshot
             .messages
             .into_iter()
@@ -397,7 +467,7 @@ pub(crate) struct WarmStartCacheWriter {
 }
 
 impl WarmStartCacheWriter {
-    pub(crate) fn spawn(runtime: &tokio::runtime::Runtime, path: PathBuf) -> Self {
+    pub(crate) fn spawn(runtime: &tokio::runtime::Handle, path: PathBuf) -> Self {
         // A cache file is a projection, not a journal. `watch` retains exactly
         // the newest command while a slow disk write is in flight, placing a
         // hard one-snapshot bound on queued memory.
@@ -536,6 +606,17 @@ pub(crate) enum StartupUpdate {
 }
 
 const MAX_PENDING_THREAD_UPDATES: usize = 2_048;
+const MAX_PENDING_PAIRING_STEPS: usize = 16;
+
+/// An account's latest sync state, as its last `AccountState` event told it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AccountSyncState {
+    pub(crate) state: String,
+    pub(crate) error: Option<String>,
+    /// When a check waiting for the server goes ahead, in milliseconds since
+    /// the Unix epoch.
+    pub(crate) retry_at: Option<i64>,
+}
 
 /// Cross-thread core events are collapsed to the latest meaningful state.
 /// A massive backfill can therefore never grow an unbounded UI queue or make
@@ -544,10 +625,38 @@ const MAX_PENDING_THREAD_UPDATES: usize = 2_048;
 pub(crate) struct PendingCoreUpdates {
     pub(crate) changed_threads: HashSet<i64>,
     pub(crate) all_mail_changed: bool,
-    pub(crate) account_states: HashMap<i64, (String, Option<String>)>,
+    pub(crate) account_states: HashMap<i64, AccountSyncState>,
+    /// When each account's latest check caught its Inbox up.
+    pub(crate) caught_up: HashMap<i64, i64>,
     pub(crate) action_error: Option<String>,
+    /// A send ended without the mail server confirming it.
+    pub(crate) send_uncertain: bool,
+    /// What became of the latest mail copied or moved to other accounts.
+    pub(crate) transfers: Option<TransferReport>,
+    /// A sync counted older unread mail only on the server again.
+    pub(crate) server_only_changed: bool,
     pub(crate) calendar_changed: bool,
     pub(crate) contacts_changed: bool,
+    pub(crate) device_sync: DeviceSyncUpdates,
+}
+
+/// What Flectar Mail Sync reported since the window last looked.
+#[derive(Default)]
+pub(crate) struct DeviceSyncUpdates {
+    /// Where sync stands, as last reported.
+    pub(crate) status: Option<flectar_mail_core::device_sync::DeviceSyncStatus>,
+    /// Steps of adding a device, by pairing, oldest first. A pairing the
+    /// user ended can still report one; the window keeps only its own.
+    pub(crate) pairing: Vec<(u64, flectar_mail_core::device_sync::PairingEvent)>,
+    /// Another device changed synced preferences.
+    pub(crate) settings_changed: bool,
+    /// Another device changed accounts.
+    pub(crate) accounts_changed: bool,
+    /// Another device blocked a sender, or stopped blocking one.
+    pub(crate) blocked_changed: bool,
+    /// Events were lost, so the accounts are read again, without saying
+    /// another device changed them.
+    pub(crate) accounts_reread: bool,
 }
 
 impl PendingCoreUpdates {
@@ -578,6 +687,12 @@ pub(crate) async fn load_startup_snapshot(
     metrics.emit("core_opened", serde_json::Value::Null);
     // The first page shows only the active profile's accounts.
     let settings = core.load_settings().await.ok();
+    // The first page is listed the way the saved preference groups mail.
+    let _ = core.set_grouping(
+        settings
+            .as_ref()
+            .map_or(MailGrouping::Conversations, Settings::mail_grouping),
+    );
     let _ = core.set_profile_accounts(settings.as_ref().and_then(|settings| {
         AccountPresentationSettings::from_settings(settings).active_profile_accounts()
     }));
@@ -590,8 +705,7 @@ pub(crate) async fn load_startup_snapshot(
         core.load_local_mail(),
     );
 
-    let (accounts, scope, page) =
-        mail.unwrap_or_else(|_| (Vec::new(), Scope::UNIFIED_INBOX, None));
+    let (accounts, scope, page) = mail.unwrap_or_else(|_| (Vec::new(), Scope::UNIFIED_INBOX, None));
     metrics.emit(
         "startup_queries_loaded",
         serde_json::json!({
@@ -652,18 +766,54 @@ pub(crate) async fn load_startup_calendar_snapshot(
     }
 }
 
+/// How long the core must stay quiet after a burst of work before its SQLite
+/// caches and the allocator's free pages go back to the operating system.
+const IDLE_RELEASE_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn until(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
 pub(crate) fn spawn_core_event_listener(
-    runtime: &tokio::runtime::Runtime,
+    runtime: &tokio::runtime::Handle,
     core: CoreMailSource,
     pending: Arc<Mutex<PendingCoreUpdates>>,
     wake: UiWake,
 ) {
     let mut events = core.subscribe_events();
+    // Weak, so the loop still ends when the core and its event bus are gone.
+    let stores = Arc::downgrade(&core.file_core());
+    let accounts_changed = core.account_change_notice();
     runtime.spawn(async move {
         use tokio::sync::broadcast::error::RecvError;
 
+        // Core events come from database work: sync steps, new and changed
+        // mail, actions, calendar and contact pulls. A sync leaves the page
+        // caches full and the freed pages with the allocator, so hand both
+        // back once no event has arrived for a while.
+        let mut release_at = None;
         loop {
-            let should_wake = match events.recv().await {
+            let event = tokio::select! {
+                event = events.recv() => event,
+                () = until(release_at) => {
+                    release_at = None;
+                    // On its own task: the release waits behind any job
+                    // still queued on a database thread.
+                    let stores = stores.clone();
+                    tokio::spawn(async move {
+                        if let Some(core) = stores.upgrade() {
+                            let _ = core.release_cache_memory().await;
+                        }
+                        crate::memory::release_free_heap();
+                    });
+                    continue;
+                }
+            };
+            release_at = Some(tokio::time::Instant::now() + IDLE_RELEASE_DELAY);
+            let should_wake = match event {
                 Ok(CoreEvent::MailUpdated { thread_ids }) => {
                     pending
                         .lock()
@@ -675,12 +825,28 @@ pub(crate) fn spawn_core_event_listener(
                     account_id,
                     sync_state,
                     sync_error,
+                    sync_retry_at,
                 }) => {
                     pending
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .account_states
-                        .insert(account_id, (sync_state, sync_error));
+                        .insert(
+                            account_id,
+                            AccountSyncState {
+                                state: sync_state,
+                                error: sync_error,
+                                retry_at: sync_retry_at,
+                            },
+                        );
+                    true
+                }
+                Ok(CoreEvent::AccountCaughtUp { account_id, at }) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .caught_up
+                        .insert(account_id, at);
                     true
                 }
                 Ok(CoreEvent::ActionState {
@@ -692,6 +858,21 @@ pub(crate) fn spawn_core_event_listener(
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .action_error = Some(error);
+                    true
+                }
+                // A send the mail server may have taken without saying so.
+                Ok(CoreEvent::ActionState { state, .. }) if state == "uncertain" => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .send_uncertain = true;
+                    true
+                }
+                Ok(CoreEvent::TransfersFinished(report)) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .transfers = Some(report);
                     true
                 }
                 Ok(CoreEvent::CalendarUpdated { .. })
@@ -709,7 +890,66 @@ pub(crate) fn spawn_core_event_listener(
                         .contacts_changed = true;
                     true
                 }
+                Ok(CoreEvent::ServerOnlyUnreadChanged { .. }) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .server_only_changed = true;
+                    true
+                }
+                Ok(CoreEvent::DeviceSync(status)) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .device_sync
+                        .status = Some(*status);
+                    true
+                }
+                Ok(CoreEvent::DeviceSyncPairing { pairing, event }) => {
+                    let mut pending = pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let steps = &mut pending.device_sync.pairing;
+                    // A pairing has a handful of steps; never let a stalled
+                    // window queue more.
+                    if steps.len() == MAX_PENDING_PAIRING_STEPS {
+                        steps.remove(0);
+                    }
+                    steps.push((pairing, event));
+                    true
+                }
+                Ok(CoreEvent::SettingsChanged) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .device_sync
+                        .settings_changed = true;
+                    true
+                }
+                Ok(CoreEvent::BlockedSendersChanged) => {
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .device_sync
+                        .blocked_changed = true;
+                    true
+                }
+                Ok(CoreEvent::AccountsChanged) => {
+                    // Before the window reads the accounts again, so a
+                    // snapshot read earlier can't put back what changed.
+                    accounts_changed.note();
+                    pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .device_sync
+                        .accounts_changed = true;
+                    true
+                }
                 Err(RecvError::Lagged(_)) => {
+                    // Settings and accounts may have changed by sync, and
+                    // the status it reported is lost: read them again.
+                    accounts_changed.note();
+                    let status = stores.upgrade().map(|core| core.device_sync_status());
                     let mut pending = pending
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -717,6 +957,12 @@ pub(crate) fn spawn_core_event_listener(
                     pending.all_mail_changed = true;
                     pending.calendar_changed = true;
                     pending.contacts_changed = true;
+                    if status.is_some() {
+                        pending.device_sync.status = status;
+                    }
+                    pending.device_sync.settings_changed = true;
+                    pending.device_sync.blocked_changed = true;
+                    pending.device_sync.accounts_reread = true;
                     true
                 }
                 Ok(_) => false,
@@ -735,9 +981,26 @@ pub(crate) fn refresh_oauth_availability(app: &AppWindow) {
     app.set_microsoft_oauth_available(resolve_credentials(Provider::Microsoft).is_ok());
 }
 
+/// How messages show when they open, and how plain text looks (#544).
+pub(crate) fn apply_reading(app: &AppWindow, settings: &Settings) {
+    app.set_message_view(settings.message_view.as_str().into());
+    app.set_plain_text_fixed_width(settings.plain_text_fixed_width);
+    crate::plain_text_view::apply_settings(settings.message_view, settings.plain_text_fixed_width);
+}
+
 pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     app.global::<MessageColors>()
         .set_preference(settings.message_appearance.as_str().into());
+    apply_reading(app, settings);
+    app.global::<SyncUi>()
+        .set_sync_sign_ins(settings.sync_sign_ins);
+    crate::mail_rules::apply_cleanup(
+        app,
+        settings.empty_trash_after_days,
+        settings.empty_junk_after_days,
+    );
+    app.global::<InvitationSettings>()
+        .set_add(settings.add_invitations.as_str().into());
     refresh_oauth_availability(app);
     app.set_time_format(settings.time_format.as_str().into());
     crate::apply_language(app, &settings.language);
@@ -747,27 +1010,50 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     app.set_google_client_id(settings.google_client_id.clone().into());
     app.set_google_client_secret(settings.google_client_secret.clone().into());
     app.set_ms_client_id(settings.ms_client_id.clone().into());
+    app.set_download_directory(
+        crate::documents::download_directory_label(&settings.download_directory).into(),
+    );
+    app.set_download_directory_available(cfg!(desktop));
     app.set_notifications_enabled(settings.notifications_enabled);
     app.set_notification_sound_enabled(settings.sound_enabled);
+    app.set_unread_badge_enabled(settings.unread_badge_enabled);
+    app.global::<Updates>()
+        .set_enabled(settings.check_for_updates);
+    crate::updates::set_enabled(settings.check_for_updates);
     app.set_notification_scope(settings.notification_scope.clone().into());
     app.set_sync_interval_minutes(match settings.sync_interval_minutes {
         1 | 5 | 15 => settings.sync_interval_minutes as i32,
         _ => 5,
     });
-    app.set_mark_read_on_open(settings.mark_read_on_open);
+    app.set_undo_send_seconds(i32::try_from(settings.undo_send_seconds.clamp(0, 30)).unwrap_or(10));
+    app.set_compose_font(settings.compose_font.as_str().into());
+    app.set_compose_in_window(settings.compose_in_window);
+    crate::account_controller::apply_new_mail_account(app, settings.new_mail_account);
+    app.set_compose_text_size(settings.compose_text_size.as_str().into());
+    app.set_mark_read(settings.mark_read.as_str().into());
     app.set_collect_outgoing_contacts(settings.collect_outgoing_contacts);
     app.set_collect_incoming_contacts(settings.collect_incoming_contacts);
     app.set_contact_suggest_all_accounts(settings.contact_suggest_all_accounts);
+    crate::spelling::apply_settings(
+        settings.spelling_enabled,
+        settings.spelling_languages.clone(),
+    );
+    crate::spelling::apply_to_window(app);
     app.set_suggest_learned_contacts(settings.suggest_learned_contacts);
-    app.set_close_to_tray(settings.close_to_tray && !cfg!(feature = "flatpak"));
+    app.set_close_to_tray(settings.close_to_tray && !cfg!(mobile));
     crate::window_chrome::apply_preference(
         app,
         crate::window_chrome::WindowFrame::parse(&settings.window_frame),
     );
     app.set_monochrome_sidebar_icons(settings.monochrome_sidebar_icons);
+    crate::corners::apply(app, settings.corners);
     crate::app_icon::apply(app, settings.app_icon);
     app.set_show_avatars(settings.show_avatars);
+    crate::apply_list_rows(app, settings);
     app.set_group_mail_by_date(settings.group_mail_by_date);
+    app.set_show_tabs(settings.show_tabs);
+    app.set_conversation_view(settings.conversation_view);
+    app.set_keep_messages_open(settings.keep_messages_open);
     app.set_show_account_markers(settings.show_account_badges);
     app.set_workspace_layout(
         match settings.workspace_layout.as_str() {
@@ -779,6 +1065,11 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     app.set_workspace_list_pane_width(normalized_workspace_list_pane_width(
         settings.workspace_list_pane_width,
     ) as f32);
+    apply_theme(app, settings);
+}
+
+/// The light or dark mode, palette and custom colors.
+pub(crate) fn apply_theme(app: &AppWindow, settings: &Settings) {
     app.set_theme_mode(
         match settings.theme.as_str() {
             "carbon" | "dark" => "dark",
@@ -870,7 +1161,7 @@ mod warm_start_tests {
                 crate::UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
                 false,
                 false,
-                WarmStartCacheWriter::spawn(&runtime, cache.path().join("warm.json")),
+                WarmStartCacheWriter::spawn(runtime.handle(), cache.path().join("warm.json")),
             );
             app.set_emails(state.email_rows.clone().into());
             app.set_mail_list_entries(state.mail_list_entries.clone().into());
@@ -889,7 +1180,7 @@ mod warm_start_tests {
             apply_warm_start_snapshot(
                 &self.app,
                 &self.state,
-                &self.runtime,
+                self.runtime.handle(),
                 single_account_snapshot(),
             );
         }
@@ -954,7 +1245,7 @@ mod warm_start_tests {
             is_standard: false,
             label: "Person".into(),
             scope: None,
-            count: String::new(),
+            count: 0,
             ..mailbox()
         }];
         for (index, mailbox_kind) in crate::StandardMailbox::ALL.into_iter().enumerate() {
@@ -965,17 +1256,15 @@ mod warm_start_tests {
                     mailbox: mailbox_kind,
                 }),
                 folder_id: index as i64 + 1,
-                count: if index == 0 {
-                    "3".into()
-                } else {
-                    String::new()
-                },
+                count: if index == 0 { 3 } else { 0 },
                 ..mailbox()
             });
         }
         WarmStartSnapshot::capture(WarmStartProjection {
             scope: Scope::UNIFIED_INBOX,
             inbox_count: 3,
+            grouping: MailGrouping::Conversations,
+            order: ListOrder::NewestFirst,
             next_cursor: None,
             accounts: &[account()],
             profile_accounts: None,
@@ -1018,7 +1307,13 @@ mod warm_start_tests {
         // which the sidebar lists first, without a unified section.
         assert_eq!(state.borrow().scope, PERSON_INBOX);
         assert_eq!(app.get_selected_scope(), PERSON_INBOX.to_string());
-        assert_eq!(app.get_selected_scope_title(), "Person / Inbox");
+        assert_eq!(
+            app.global::<crate::MailboxWords>().invoke_title(
+                app.get_selected_scope_mailbox(),
+                app.get_selected_scope_title()
+            ),
+            "Person / Inbox"
+        );
         let rows = state.borrow().sidebar_rows.iter().collect::<Vec<_>>();
         assert_eq!(rows[0].kind, crate::SidebarRowKind::Account);
         assert!(!harness.shows_unified_inbox());
@@ -1095,7 +1390,9 @@ mod warm_start_tests {
         }
 
         // A unified selection that would disappear moves to the survivor.
-        state.borrow_mut().set_scope(Scope::Unified(crate::StandardMailbox::Sent));
+        state
+            .borrow_mut()
+            .set_scope(Scope::Unified(crate::StandardMailbox::Sent));
         assert!(state.borrow_mut().set_connected_accounts(vec![account()]));
         assert_eq!(
             state.borrow().scope,
@@ -1116,14 +1413,17 @@ mod warm_start_tests {
             id: 7,
             email: "person@example.com".into(),
             display_name: Some("Person".into()),
+            name: None,
             avatar_url: None,
             provider: Provider::Generic,
             auth_kind: AuthKind::Password,
             mail_protocol: MailProtocol::Imap,
             sync_state: "idle".into(),
             sync_error: None,
+            sync_retry_at: None,
             can_create_top_level_mailbox: true,
             server_keeps_mail_days: None,
+            caught_up_at: None,
         }
     }
 
@@ -1131,6 +1431,7 @@ mod warm_start_tests {
         mail::MailMessage {
             id: 9,
             thread_id: Some(19),
+            message_id: None,
             account_id: 7,
             account: "Person".into(),
             folder: "Inbox".into(),
@@ -1141,20 +1442,36 @@ mod warm_start_tests {
             subject: "Cached subject".into(),
             preview: "Cached preview".into(),
             date_ms: 1_700_000_000_000,
+            snoozed_until: None,
+            send_at: None,
+            send_error: None,
+            send_uncertain: false,
+            reply_reminder_at: None,
+            reply_reminder_due: false,
             to: "secret-recipient@example.com".into(),
+            to_people: Vec::new(),
+            cc_people: Vec::new(),
             label: "UNREAD".into(),
             unread: true,
             starred: false,
             has_attachments: false,
             message_count: 2,
             has_replied: true,
+            high_importance: false,
             is_outgoing: false,
             labels: Vec::new(),
             html: Some("<p>body must not enter warm cache</p>".into()),
+            html_part: true,
             text: Some("Plain body must not enter warm cache".into()),
             attachments: Vec::new(),
             body_pending: false,
             sender_verification: "domain".into(),
+            can_unsubscribe: false,
+            can_block: false,
+            sender_blocked: false,
+            invitation: None,
+            receipt: None,
+            returned_receipts: Vec::new(),
             verification_code: Some("48291375".into()),
             account_uses_labels: true,
             first_attachment: Some(flectar_mail_core::models::AttachmentMeta {
@@ -1180,13 +1497,14 @@ mod warm_start_tests {
             can_create_children: true,
             can_rename: false,
             can_delete: false,
+            can_hide: false,
             label: "Inbox".into(),
             scope: Some(PERSON_INBOX),
             context: "Person".into(),
             detail: "person@example.com".into(),
             avatar: "P".into(),
             is_account: false,
-            count: "3".into(),
+            count: 3,
         }
     }
 
@@ -1200,10 +1518,12 @@ mod warm_start_tests {
         let snapshot = WarmStartSnapshot::capture(WarmStartProjection {
             scope: PERSON_INBOX,
             inbox_count: 3,
-            next_cursor: Some(ThreadCursor {
-                last_message_at: 123,
-                thread_id: 7,
-            }),
+            grouping: MailGrouping::Messages,
+            order: ListOrder::NewestFirst,
+            next_cursor: Some(WarmStartCursor::Message(MessageCursor {
+                date: 123,
+                message_id: 9,
+            })),
             accounts: &accounts,
             profile_accounts: Some(&[7]),
             messages: &messages,
@@ -1221,6 +1541,14 @@ mod warm_start_tests {
 
         let restored = load_warm_start_snapshot(&path).await.unwrap();
         assert_eq!(restored.scope, PERSON_INBOX);
+        assert_eq!(restored.grouping, MailGrouping::Messages);
+        assert_eq!(
+            restored.next_cursor,
+            Some(WarmStartCursor::Message(MessageCursor {
+                date: 123,
+                message_id: 9,
+            }))
+        );
         assert_eq!(restored.profile_accounts, Some(vec![7]));
         assert_eq!(restored.messages.len(), 1);
         let restored_message = mail::MailMessage::from(restored.messages[0].clone());
@@ -1273,6 +1601,8 @@ mod warm_start_tests {
         let snapshot = WarmStartSnapshot::capture(WarmStartProjection {
             scope: Scope::UNIFIED_INBOX,
             inbox_count: messages.len(),
+            grouping: MailGrouping::Conversations,
+            order: ListOrder::NewestFirst,
             next_cursor: None,
             accounts: &accounts,
             profile_accounts: None,
@@ -1287,7 +1617,7 @@ mod warm_start_tests {
     #[test]
     fn benchmark_warm_cache_fixture_matches_the_current_format() {
         let snapshot: WarmStartSnapshot = serde_json::from_str(include_str!(
-            "../resources/benchmarks/warm-cache/warm-start-mailbox-v6.json"
+            "../resources/benchmarks/warm-cache/warm-start-mailbox-v8.json"
         ))
         .unwrap();
 
@@ -1295,5 +1625,6 @@ mod warm_start_tests {
         assert_eq!(snapshot.messages.len(), 3);
         // Caches written before profiles filtered mail show every account.
         assert_eq!(snapshot.profile_accounts, None);
+        assert_eq!(snapshot.grouping, MailGrouping::Conversations);
     }
 }

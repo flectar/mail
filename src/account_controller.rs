@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn mail_domain(address: &str) -> Option<&str> {
+pub(super) fn mail_domain(address: &str) -> Option<&str> {
     let address = address.trim();
     if address.is_empty() || address.chars().any(char::is_whitespace) {
         return None;
@@ -29,7 +29,7 @@ fn same_mail_transport(left: &AccountConfig, right: &AccountConfig) -> bool {
 /// Reuse transport details only when every manual account of the form's
 /// protocol for the domain agrees. Ambiguous configurations deliberately leave
 /// the new form untouched.
-pub(super) fn reusable_mail_transport<'a>(
+fn reusable_mail_transport<'a>(
     configs: &'a [AccountConfig],
     address: &str,
     protocol: MailProtocol,
@@ -47,6 +47,51 @@ pub(super) fn reusable_mail_transport<'a>(
         .then_some(first)
 }
 
+/// Gmail's IMAP and SMTP servers for a gmail.com address, so an app password
+/// is all the form still needs. Other Google addresses use their own domain
+/// and are left alone.
+fn gmail_mail_transport(address: &str, protocol: MailProtocol) -> Option<AccountConfig> {
+    let domain = mail_domain(address)?;
+    if protocol != MailProtocol::Imap
+        || !["gmail.com", "googlemail.com"]
+            .iter()
+            .any(|gmail| domain.eq_ignore_ascii_case(gmail))
+    {
+        return None;
+    }
+    let servers = &flectar_mail_core::accounts::providers::GMAIL;
+    Some(AccountConfig {
+        id: 0,
+        email: address.trim().into(),
+        display_name: None,
+        name: None,
+        avatar_url: None,
+        provider: Provider::Generic,
+        auth_kind: flectar_mail_core::models::AuthKind::Password,
+        mail_protocol: MailProtocol::Imap,
+        username: String::new(),
+        jmap_url: String::new(),
+        jmap_account_id: None,
+        incoming_host: servers.incoming_host.into(),
+        incoming_port: servers.incoming_port,
+        smtp_host: servers.smtp_host.into(),
+        smtp_port: servers.smtp_port,
+        settings: flectar_mail_core::models::AccountSettings::new(servers.connection()),
+    })
+}
+
+/// The servers to fill in for a new manual account. The user's other
+/// accounts on the domain come first, then Gmail's for a Gmail address.
+pub(super) fn suggested_mail_transport(
+    configs: &[AccountConfig],
+    address: &str,
+    protocol: MailProtocol,
+) -> Option<AccountConfig> {
+    reusable_mail_transport(configs, address, protocol)
+        .cloned()
+        .or_else(|| gmail_mail_transport(address, protocol))
+}
+
 pub(super) struct AccountRemovalUpdate {
     pub account_id: i64,
     pub removed: bool,
@@ -57,6 +102,97 @@ pub(super) struct AccountRemovalUpdate {
     pub calendar_month: NaiveDate,
     pub calendar_events: Option<Vec<calendar::LocalCalendarEvent>>,
     pub calendar_sources: Option<Vec<calendar::LocalCalendarSource>>,
+}
+
+/// What the window showed as an account went away, read on the UI thread.
+pub(super) struct RemovalView {
+    scope: Scope,
+    query: String,
+    limit: i64,
+    profile: Option<Vec<i64>>,
+    calendar_month: NaiveDate,
+}
+
+impl RemovalView {
+    /// The view of `state` as `account_id` goes. A selection inside the
+    /// account falls back to the unified inbox.
+    pub(super) fn of(state: &InboxState, account_id: i64, calendar_month: NaiveDate) -> Self {
+        Self {
+            scope: if account_owns_scope(state, account_id) {
+                Scope::UNIFIED_INBOX
+            } else {
+                state.scope
+            },
+            query: state.query.clone(),
+            // Keep a surviving selection reachable after browsing past the
+            // first page, including when deleting from a unified scope.
+            limit: state.messages.len().max(PAGE_SIZE) as i64,
+            profile: state.profile_accounts.clone(),
+            calendar_month,
+        }
+    }
+}
+
+/// Reads what the window shows once `account_id` is gone: the mail page and
+/// counts without it, and the calendars that remain. `accounts` are the ones
+/// left, read after the removal.
+pub(super) async fn read_account_removal(
+    core: &CoreMailSource,
+    account_id: i64,
+    removed: bool,
+    accounts: Option<&mail::AccountSnapshot>,
+    view: RemovalView,
+) -> AccountRemovalUpdate {
+    // Match the selection `reconcile_removed_account` will leave.
+    let scope = accounts.map_or(view.scope, |snapshot| {
+        let shown = snapshot
+            .accounts
+            .iter()
+            .filter(|account| {
+                view.profile
+                    .as_ref()
+                    .is_none_or(|accounts| accounts.binary_search(&account.id).is_ok())
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        view.scope.visible_for(&shown)
+    });
+    let (metadata, page) = if removed {
+        let (metadata, page) = tokio::join!(
+            core.load_mail_metadata(scope),
+            core.load_page(scope, &view.query, None, view.limit, false)
+        );
+        (metadata.ok(), page.ok())
+    } else {
+        (None, None)
+    };
+    let calendar_sources = core
+        .load_calendars(None)
+        .await
+        .ok()
+        .map(calendar::calendar_sources);
+    let calendar_events =
+        if let Ok((start, end)) = calendar::calendar_range_millis(view.calendar_month) {
+            core.load_events(start, end).await.ok().map(|events| {
+                events
+                    .into_iter()
+                    .map(calendar::core_calendar_event)
+                    .collect()
+            })
+        } else {
+            None
+        };
+    AccountRemovalUpdate {
+        account_id,
+        removed,
+        scope,
+        query: view.query,
+        metadata,
+        page,
+        calendar_month: view.calendar_month,
+        calendar_events,
+        calendar_sources,
+    }
 }
 
 pub(super) fn account_was_removed(
@@ -100,7 +236,9 @@ pub(super) fn scope_owned_by(state: &InboxState, scope: Scope, account_id: i64) 
             .labels
             .iter()
             .any(|label| label.id == id && label.owner_account_id == Some(account_id)),
-        Scope::Unified(_) | Scope::Important | Scope::Other => false,
+        Scope::Unified(_) | Scope::Important | Scope::Other | Scope::Snoozed | Scope::Scheduled => {
+            false
+        }
     }
 }
 
@@ -156,6 +294,9 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
     state
         .collapsed_sidebar_sections
         .remove(&format!("account-labels:{account_id}"));
+    state
+        .collapsed_sidebar_sections
+        .remove(&format!("account-labels-more:{account_id}"));
     state.collapsed_folder_ids.retain(|id| {
         state
             .mailboxes
@@ -173,8 +314,9 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
     state.page = 1;
     state.inbox_count = 0;
     for mailbox in &mut state.unified_mailboxes {
-        mailbox.count.clear();
+        mailbox.count = 0;
     }
+    state.sidebar_badges = Default::default();
     if !state.has_mail() {
         state.messages.clear();
         state.mailboxes.clear();
@@ -215,16 +357,12 @@ pub(super) fn apply_connected_accounts(
         .iter()
         .map(|connection| (connection.account_id, connection))
         .collect();
+    let now = Local::now();
     let rows = accounts
         .iter()
         .filter_map(|account| {
             let config = configs.get(&account.id)?;
-            let name = account
-                .display_name
-                .as_ref()
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or(&account.email)
-                .clone();
+            let name = account.label().to_owned();
             let avatar = avatars.get(&account.id);
             let calendars = account_calendars
                 .get(&account.id)
@@ -232,16 +370,35 @@ pub(super) fn apply_connected_accounts(
                 .unwrap_or_default();
             let carddav = carddav_connections.get(&account.id);
             let profile = presentation.profile(account.id);
+            let (checked_day, checked_at) =
+                account_status::last_checked(account.caught_up_at, &now);
+            let (resume_day, resume_at) = if account.sync_state == "throttled" {
+                account_status::checks_again(account.sync_retry_at, &now)
+            } else {
+                (-1, String::new())
+            };
             Some(AccountRow {
                 id: i32::try_from(account.id).ok()?,
                 drag_key: account.id.to_string().into(),
                 name: name.clone().into(),
+                custom_name: account.name.clone().unwrap_or_default().into(),
+                default_name: flectar_mail_core::models::account_label(
+                    None,
+                    account.display_name.as_deref(),
+                    &account.email,
+                )
+                .into(),
                 email: account.email.clone().into(),
                 provider: account.provider.as_str().to_owned().into(),
                 mail_protocol: account.mail_protocol.as_str().to_owned().into(),
                 status: account.sync_state.clone().into(),
                 sync_error: account.sync_error.clone().unwrap_or_default().into(),
+                checked_day,
+                checked_at: checked_at.into(),
+                resume_day,
+                resume_at: resume_at.into(),
                 initials: avatar_initials(&name).into(),
+                avatar_tone: crate::avatar_tone::avatar_tone(&account.email),
                 avatar: avatar
                     .map(|images| slint_image(&images.regular))
                     .unwrap_or_default(),
@@ -274,9 +431,30 @@ pub(super) fn apply_connected_accounts(
                 incoming_port: config.incoming_port.to_string().into(),
                 smtp_host: config.smtp_host.clone().into(),
                 smtp_port: config.smtp_port.to_string().into(),
+                receive_only: !config.sends_mail(),
+                incoming_login: config.settings.connection.incoming_login.as_str().into(),
+                smtp_login: config.settings.connection.smtp_login.as_str().into(),
+                smtp_username: config
+                    .settings
+                    .connection
+                    .smtp_username
+                    .clone()
+                    .unwrap_or_default()
+                    .into(),
                 mail_history: config.settings.mail_history.as_str().into(),
+                download: config.settings.download.as_str().into(),
                 sent_copy_policy: config.settings.sent_copy_policy.as_str().into(),
                 keep_on_server: config.settings.keep_on_server.as_str().into(),
+                subscribed_folders_only: config.settings.subscribed_folders_only,
+                check_interval: check_interval_choice(config.settings.check_interval).into(),
+                push: config.settings.push,
+                server_timeout: config
+                    .settings
+                    .connection
+                    .server_timeout()
+                    .as_secs()
+                    .to_string()
+                    .into(),
                 server_keeps_mail_days: account
                     .server_keeps_mail_days
                     .and_then(|days| i32::try_from(days).ok())
@@ -291,6 +469,9 @@ pub(super) fn apply_connected_accounts(
                     .unwrap_or_default()
                     .into(),
                 carddav_connected: carddav.is_some(),
+                carddav_google: carddav.is_some_and(|connection| {
+                    connection.kind == flectar_mail_core::models::CardDavKind::Google
+                }),
                 carddav_enabled: carddav.is_some_and(|connection| connection.enabled),
                 carddav_status: carddav
                     .and_then(|connection| connection.last_error.clone())
@@ -349,6 +530,7 @@ pub(super) fn apply_connected_accounts(
 }
 
 pub(super) fn refresh_connected_accounts(app: &AppWindow, state: &Rc<RefCell<InboxState>>) {
+    let weak_state = Rc::downgrade(state);
     let state = state.borrow();
     apply_connected_accounts(
         app,
@@ -386,6 +568,16 @@ pub(super) fn refresh_connected_accounts(app: &AppWindow, state: &Rc<RefCell<Inb
     app.global::<AccountMailPreferences>()
         .invoke_context_changed();
     app.global::<FilesUi>().invoke_context_changed();
+    // A link that waited for an account to send from can open now.
+    mailto_links::open_pending_soon(app);
+    // The accounts may have come with other states. Outside any borrow the
+    // caller still holds.
+    let app = app.as_weak();
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        if let (Some(app), Some(state)) = (app.upgrade(), weak_state.upgrade()) {
+            account_status::refresh(&app, &state);
+        }
+    });
 }
 
 /// Show the mail kept on this device, or that there is none.
@@ -403,7 +595,7 @@ pub(super) fn apply_local_mail(
 pub(super) fn refresh_local_mail(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
-    runtime: &tokio::runtime::Runtime,
+    runtime: &tokio::runtime::Handle,
 ) {
     let (core, reload) = {
         let mut state = state.borrow_mut();
@@ -434,7 +626,7 @@ pub(super) fn refresh_local_mail(
 pub(super) fn update_connected_accounts(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
-    runtime: &tokio::runtime::Runtime,
+    runtime: &tokio::runtime::Handle,
     accounts: Vec<Account>,
     configs: Vec<AccountConfig>,
 ) {
@@ -531,13 +723,56 @@ pub(super) fn connected_account_rows(app: &AppWindow) -> Vec<AccountRow> {
         .collect()
 }
 
+/// The accounts mail can be written from, leaving out those that only
+/// receive mail (#252).
+pub(super) fn sending_accounts(app: &AppWindow) -> ModelRc<AccountRow> {
+    ModelRc::new(VecModel::from(
+        connected_account_rows(app)
+            .into_iter()
+            .filter(|account| !account.receive_only)
+            .collect::<Vec<_>>(),
+    ))
+}
+
 pub(super) fn apply_connected_account_rows(app: &AppWindow, rows: Vec<AccountRow>) {
     let selected = rows
         .iter()
-        .find(|account| account.id == app.get_compose_account_id())
-        .or_else(|| rows.first());
-    set_compose_account(app, selected);
+        .find(|account| account.id == app.get_new_mail_account() && !account.receive_only)
+        .or_else(|| {
+            rows.iter()
+                .find(|account| account.id == app.get_compose_account_id() && !account.receive_only)
+        })
+        .or_else(|| rows.iter().find(|account| !account.receive_only));
+    if selected.is_none() && !rows.is_empty() {
+        app.set_compose_account_id(-1);
+        app.set_compose_from_label(app.global::<I18n>().invoke_no_sending_account());
+    } else {
+        set_compose_account(app, selected);
+    }
     app.set_connected_accounts(ModelRc::new(VecModel::from(rows)));
+    show_new_mail_accounts(app);
+    composer::accounts_changed(app);
+    #[cfg(mobile)]
+    crate::notifications::ui::ask_for_permission(app);
+}
+
+/// New mail starts from the account the last message was written from,
+/// unless Settings names an account that sends to start it from.
+pub(super) fn remember_compose_account(app: &AppWindow, account_id: i32) {
+    let configured = app.get_new_mail_account();
+    if app.get_compose_account_id() == account_id
+        || new_mail_choices(app)
+            .iter()
+            .any(|account| account.id == configured)
+    {
+        return;
+    }
+    if let Some(account) = connected_account_rows(app)
+        .iter()
+        .find(|account| account.id == account_id && !account.receive_only)
+    {
+        set_compose_account(app, Some(account));
+    }
 }
 
 fn set_compose_account(app: &AppWindow, account: Option<&AccountRow>) {
@@ -554,43 +789,139 @@ fn set_compose_account(app: &AppWindow, account: Option<&AccountRow>) {
     }
 }
 
-/// New mail starts from an account the mail view shows, so writing from a
-/// profile sends from one of its accounts.
+/// New mail starts from the account Settings names (#571), else from the
+/// account whose mailbox, folder or label the mail view shows, else from an
+/// account the view shows, so writing from a profile sends from one of its
+/// accounts.
 pub(super) fn prefer_shown_compose_account(app: &AppWindow, state: &InboxState) {
+    let rows = connected_account_rows(app);
+    let sending = |id: i64| {
+        rows.iter()
+            .find(|account| i64::from(account.id) == id && !account.receive_only)
+    };
+    let chosen = sending(i64::from(app.get_new_mail_account()))
+        .or_else(|| state.scope_account().and_then(sending));
+    if let Some(account) = chosen {
+        if account.id != app.get_compose_account_id() {
+            set_compose_account(app, Some(account));
+        }
+        return;
+    }
     if state.shows_account(i64::from(app.get_compose_account_id())) {
         return;
     }
-    let rows = connected_account_rows(app);
     if let Some(account) = rows
         .iter()
-        .find(|account| state.shows_account(i64::from(account.id)))
+        .find(|account| state.shows_account(i64::from(account.id)) && !account.receive_only)
     {
         set_compose_account(app, Some(account));
     }
 }
 
+/// What Settings offers new mail to start from (#571): the account the mail
+/// view shows, then each account that sends, by address.
+fn show_new_mail_accounts(app: &AppWindow) {
+    let accounts = new_mail_choices(app);
+    let configured = app.get_new_mail_account();
+    let mut choices = vec![app.global::<I18n>().invoke_new_mail_from_view()];
+    choices.extend(accounts.iter().map(|account| account.email.clone()));
+    let index = accounts
+        .iter()
+        .position(|account| account.id == configured)
+        .map_or(0, |index| index + 1);
+    app.set_new_mail_account_choices(ModelRc::new(VecModel::from(choices)));
+    app.set_new_mail_account_index(i32::try_from(index).unwrap_or(0));
+}
+
+/// The accounts Settings lists for new mail to start from, in its order.
+fn new_mail_choices(app: &AppWindow) -> Vec<AccountRow> {
+    connected_account_rows(app)
+        .into_iter()
+        .filter(|account| !account.receive_only)
+        .collect()
+}
+
+/// The account choice `index` of Settings names, or none for the account
+/// the mail view shows.
+pub(super) fn new_mail_account_at(app: &AppWindow, index: i32) -> Option<i64> {
+    let index = usize::try_from(index).ok()?.checked_sub(1)?;
+    new_mail_choices(app)
+        .get(index)
+        .map(|account| i64::from(account.id))
+}
+
+/// Start new mail from `account`, or from the account the mail view shows
+/// when there is none.
+pub(super) fn apply_new_mail_account(app: &AppWindow, account: Option<i64>) {
+    app.set_new_mail_account(
+        account
+            .and_then(|account| i32::try_from(account).ok())
+            .unwrap_or(-1),
+    );
+    show_new_mail_accounts(app);
+    if let Some(account) = new_mail_choices(app)
+        .iter()
+        .find(|row| row.id == app.get_new_mail_account())
+    {
+        set_compose_account(app, Some(account));
+    }
+}
+
+/// How Settings names an account's check interval: "app", the minutes, or
+/// "manual".
+fn check_interval_choice(interval: CheckInterval) -> String {
+    match interval {
+        CheckInterval::App => "app".to_owned(),
+        CheckInterval::Minutes(minutes) => minutes.to_string(),
+        CheckInterval::Manual => "manual".to_owned(),
+    }
+}
+
+/// The interval Settings' choice `value` names.
+pub(super) fn check_interval_from_choice(value: &str) -> Option<CheckInterval> {
+    let interval = match value {
+        "app" => CheckInterval::App,
+        "manual" => CheckInterval::Manual,
+        minutes => CheckInterval::Minutes(minutes.parse().ok()?),
+    };
+    interval.is_offered().then_some(interval)
+}
+
+/// Accounts' checks moved on: their states, and when a check last caught
+/// each Inbox up. Only the status shown for them changes.
 pub(super) fn apply_account_states(
     app: &AppWindow,
     inbox_state: &Rc<RefCell<InboxState>>,
-    states: &HashMap<i64, (String, Option<String>)>,
+    states: &HashMap<i64, crate::startup::AccountSyncState>,
+    caught_up: &HashMap<i64, i64>,
 ) {
     let mut state_guard = inbox_state.borrow_mut();
     let mut changed = false;
     for account in &mut state_guard.connected_accounts {
-        if let Some((sync_state, sync_error)) = states.get(&account.id) {
-            if account.sync_state != *sync_state {
-                account.sync_state.clone_from(sync_state);
+        if let Some(synced) = states.get(&account.id) {
+            if account.sync_state != synced.state {
+                account.sync_state.clone_from(&synced.state);
                 changed = true;
             }
-            if account.sync_error != *sync_error {
-                account.sync_error.clone_from(sync_error);
+            if account.sync_error != synced.error {
+                account.sync_error.clone_from(&synced.error);
                 changed = true;
             }
+            if account.sync_retry_at != synced.retry_at {
+                account.sync_retry_at = synced.retry_at;
+                changed = true;
+            }
+        }
+        if let Some(&at) = caught_up.get(&account.id)
+            && account.caught_up_at != Some(at)
+        {
+            account.caught_up_at = Some(at);
+            changed = true;
         }
     }
     drop(state_guard);
     if changed {
-        refresh_connected_accounts(app, inbox_state);
+        account_status::refresh(app, inbox_state);
     }
 }
 
@@ -619,56 +950,29 @@ pub(super) fn reorder_connected_account_rows(
     true
 }
 
-pub(super) fn print_selected_message(state: &Rc<RefCell<InboxState>>) -> Result<(), String> {
-    let html = {
-        let state = state.borrow();
-        let selected_id = state
-            .selected_id
-            .ok_or_else(|| "no message is selected".to_owned())?;
-        let selected = state
-            .conversation_messages
-            .get(state.conversation_selected_index)
-            .filter(|_| state.conversation_owner_id == Some(selected_id))
-            .or_else(|| {
-                state
-                    .messages
-                    .iter()
-                    .find(|message| message.id == selected_id)
-            });
-        selected
-            .and_then(|message| message.html.clone())
-            .ok_or_else(|| "message body is not ready".to_owned())?
-    };
+/// Print the message `reader` shows.
+pub(super) fn print_shown_message(
+    state: &Rc<RefCell<InboxState>>,
+    reader: ReaderKey,
+) -> Result<(), String> {
+    let html = crate::reader_host::shown_message(state, reader)
+        .ok_or_else(|| "no message is selected".to_owned())?
+        .html
+        .ok_or_else(|| "message body is not ready".to_owned())?;
     let printable = crate::email_document::export_html(&html, true);
     open_temporary_html("flectar-mail-print-", &printable)
 }
 
-pub(super) fn open_selected_message_in_browser(
+/// Open the message `reader` shows in the browser.
+pub(super) fn open_shown_message_in_browser(
     state: &Rc<RefCell<InboxState>>,
+    reader: ReaderKey,
 ) -> Result<(), String> {
-    let html = {
-        let state = state.borrow();
-        let selected_id = state
-            .selected_id
-            .ok_or_else(|| "no message is selected".to_owned())?;
-        let message = state
-            .conversation_messages
-            .get(state.conversation_selected_index)
-            .filter(|_| state.conversation_owner_id == Some(selected_id))
-            .or_else(|| {
-                state
-                    .messages
-                    .iter()
-                    .find(|message| message.id == selected_id)
-            })
-            .ok_or_else(|| "selected message is no longer available".to_owned())?;
-        message.html.clone().unwrap_or_else(|| {
-            let preview = display_preview(&message.preview);
-            format!(
-                "<html><body style=\"font-family:Arial,sans-serif;padding:32px;line-height:1.6;color:#303348\"><p>{preview}</p></body></html>"
-            )
-        })
-    };
+    let message = crate::reader_host::shown_message(state, reader)
+        .ok_or_else(|| "selected message is no longer available".to_owned())?;
+    let html = message
+        .html
+        .unwrap_or_else(|| preview_document(&message.preview));
     open_temporary_html(
         "flectar-mail-message-",
         &crate::email_document::export_html(&html, false),
@@ -729,6 +1033,7 @@ mod mail_transport_suggestion_tests {
             id,
             email: email.into(),
             display_name: None,
+            name: None,
             avatar_url: None,
             provider: Provider::Generic,
             auth_kind: flectar_mail_core::models::AuthKind::Password,
@@ -801,5 +1106,161 @@ mod mail_transport_suggestion_tests {
         assert_eq!(host(MailProtocol::Pop3), Some("pop.example.com"));
         assert_eq!(host(MailProtocol::Imap), Some("imap.example.com"));
         assert_eq!(host(MailProtocol::Jmap), None);
+    }
+
+    #[test]
+    fn gmail_addresses_get_gmails_servers() {
+        let suggestion =
+            suggested_mail_transport(&[], "Someone@GMail.com", MailProtocol::Imap).unwrap();
+        assert_eq!(
+            (suggestion.incoming_host.as_str(), suggestion.incoming_port),
+            ("imap.gmail.com", 993)
+        );
+        assert_eq!(
+            (suggestion.smtp_host.as_str(), suggestion.smtp_port),
+            ("smtp.gmail.com", 465)
+        );
+        assert_eq!(
+            suggestion.settings.connection,
+            MailConnectionSettings::new(ConnectionSecurity::Tls, ConnectionSecurity::Tls)
+        );
+        assert!(
+            suggested_mail_transport(&[], "someone@googlemail.com", MailProtocol::Imap).is_some()
+        );
+        assert!(suggested_mail_transport(&[], "someone@gmail.com", MailProtocol::Pop3).is_none());
+        assert!(suggested_mail_transport(&[], "someone@gmail.co", MailProtocol::Imap).is_none());
+    }
+
+    #[test]
+    fn the_users_own_gmail_settings_win() {
+        let configs = vec![config(
+            1,
+            "first@gmail.com",
+            "imap.proxy.example",
+            "smtp.proxy.example",
+        )];
+        let suggestion =
+            suggested_mail_transport(&configs, "second@gmail.com", MailProtocol::Imap).unwrap();
+        assert_eq!(suggestion.incoming_host, "imap.proxy.example");
+    }
+}
+
+#[cfg(test)]
+mod new_mail_account_tests {
+    use super::*;
+    use slint::platform::{
+        Platform, WindowAdapter,
+        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+    };
+
+    struct Headless(Rc<MinimalSoftwareWindow>);
+    impl Platform for Headless {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    fn row(id: i32, receive_only: bool) -> AccountRow {
+        AccountRow {
+            id,
+            email: format!("account-{id}@example.test").into(),
+            name: format!("Account {id}").into(),
+            receive_only,
+            ..Default::default()
+        }
+    }
+
+    fn choices(app: &AppWindow) -> Vec<String> {
+        app.get_new_mail_account_choices()
+            .iter()
+            .map(|choice| choice.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn new_mail_starts_from_the_account_settings_or_the_view_names() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (favicons, _) = bounded_ui_channel();
+        let (avatars, _) = bounded_ui_channel();
+        let mut state = InboxState::empty(
+            None,
+            UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+            None,
+            UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+            false,
+            false,
+            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        );
+        apply_new_mail_account(&app, None);
+        apply_connected_account_rows(&app, vec![row(1, false), row(2, false), row(3, true)]);
+        assert_eq!(app.get_compose_account_id(), 1);
+        // Settings lists the accounts that send, after the account the view
+        // shows.
+        assert_eq!(
+            choices(&app)[1..],
+            ["account-1@example.test", "account-2@example.test"]
+        );
+        assert_eq!(app.get_new_mail_account_index(), 0);
+
+        // The account whose mailbox the view shows, and the last one in a
+        // view across accounts.
+        state.scope = Scope::Account {
+            account_id: 2,
+            mailbox: StandardMailbox::Inbox,
+        };
+        prefer_shown_compose_account(&app, &state);
+        assert_eq!(app.get_compose_account_id(), 2);
+        state.scope = Scope::UNIFIED_INBOX;
+        prefer_shown_compose_account(&app, &state);
+        assert_eq!(app.get_compose_account_id(), 2);
+        // A receive-only account's mailbox leaves it as it was.
+        state.scope = Scope::Account {
+            account_id: 3,
+            mailbox: StandardMailbox::Inbox,
+        };
+        prefer_shown_compose_account(&app, &state);
+        assert_eq!(app.get_compose_account_id(), 2);
+
+        // The account Settings names holds wherever the view goes, and
+        // writing from another account once doesn't change it.
+        assert_eq!(new_mail_account_at(&app, 1), Some(1));
+        assert_eq!(new_mail_account_at(&app, 0), None);
+        assert_eq!(new_mail_account_at(&app, 3), None);
+        apply_new_mail_account(&app, Some(1));
+        assert_eq!(app.get_compose_account_id(), 1);
+        assert_eq!(app.get_new_mail_account_index(), 1);
+        state.scope = Scope::Account {
+            account_id: 2,
+            mailbox: StandardMailbox::Inbox,
+        };
+        prefer_shown_compose_account(&app, &state);
+        assert_eq!(app.get_compose_account_id(), 1);
+        remember_compose_account(&app, 2);
+        assert_eq!(app.get_compose_account_id(), 1);
+        apply_connected_account_rows(&app, vec![row(2, false), row(1, false)]);
+        assert_eq!(app.get_compose_account_id(), 1);
+        assert_eq!(app.get_new_mail_account_index(), 2);
+
+        // Back to the account the view shows.
+        apply_new_mail_account(&app, None);
+        prefer_shown_compose_account(&app, &state);
+        assert_eq!(app.get_compose_account_id(), 2);
+        assert_eq!(app.get_new_mail_account_index(), 0);
+
+        // Once the account Settings named is gone, new mail starts as if it
+        // named none.
+        apply_new_mail_account(&app, Some(1));
+        apply_connected_account_rows(&app, vec![row(2, false), row(4, false)]);
+        assert_eq!(app.get_compose_account_id(), 2);
+        assert_eq!(app.get_new_mail_account_index(), 0);
+        remember_compose_account(&app, 4);
+        assert_eq!(app.get_compose_account_id(), 4);
     }
 }

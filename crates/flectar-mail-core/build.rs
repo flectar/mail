@@ -8,6 +8,41 @@ const DESKTOP_OAUTH_ENV: [&str; 3] = [
     "FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID",
 ];
 
+/// Mobile OAuth registrations are client types of one platform, so each
+/// platform bundles its own: the name the core reads, and the build
+/// variable that supplies it on Android (also used by OpenHarmony) and on
+/// iOS.
+const MOBILE_OAUTH_ENV: [(&str, &str, &str); 2] = [
+    (
+        "FLECTAR_MOBILE_GOOGLE_CLIENT_ID",
+        "FLECTAR_GOOGLE_ANDROID_CLIENT_ID",
+        "FLECTAR_GOOGLE_IOS_CLIENT_ID",
+    ),
+    (
+        "FLECTAR_MOBILE_MICROSOFT_CLIENT_ID",
+        "FLECTAR_MICROSOFT_ANDROID_CLIENT_ID",
+        "FLECTAR_MICROSOFT_IOS_CLIENT_ID",
+    ),
+];
+
+/// Which builds can take each other's OAuth sign-ins: those that sign in
+/// with the same kind of registration. OpenHarmony borrows Android's
+/// registrations, but its sign-ins stay among OpenHarmony devices.
+fn sign_in_family(target_os: &str, target_env: &str) -> &'static str {
+    match (target_os, target_env) {
+        (_, "ohos") => "ohos",
+        ("android", _) => "android",
+        ("ios", _) => "ios",
+        _ => "desktop",
+    }
+}
+
+/// The build variable that supplies `name` when building for `target_os`.
+fn mobile_oauth_source(target_os: &str, name: &str) -> Option<&'static str> {
+    let &(_, android, ios) = MOBILE_OAUTH_ENV.iter().find(|(core, ..)| *core == name)?;
+    Some(if target_os == "ios" { ios } else { android })
+}
+
 fn main() {
     // Keep `mobile` identical to the application's build.rs; see
     // platform/README.md.
@@ -16,6 +51,19 @@ fn main() {
         desktop: { not(mobile) },
         // rustix exposes renameat2/renameatx_np with RENAME_NOREPLACE here.
         rename_noreplace: { any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios") },
+        // keyring stores secrets through the freedesktop Secret Service.
+        // OpenHarmony reports target_os = "linux" but has no Secret Service.
+        secret_service: { all(desktop, any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"), not(target_env = "ohos")) },
+        // The platform layer checks server certificates with the system
+        // (net::tls::use_platform_trust). On Android, rustls-platform-verifier
+        // asks for an online revocation check that refuses certificates
+        // without an OCSP responder.
+        platform_trust: { target_os = "android" },
+        // Which system resolver net::dns asks: Android's own (API 29+),
+        // Apple's DNS-SD, Windows' DNS client, or the C library's res_query.
+        android_resolver: { target_os = "android" },
+        apple_resolver: { target_vendor = "apple" },
+        res_query: { all(unix, not(any(android_resolver, apple_resolver))) },
     }
 
     let workspace_env = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.env");
@@ -36,6 +84,27 @@ fn main() {
             // Make the selected value available to option_env! in the core so
             // packaged binaries retain their desktop OAuth registration.
             println!("cargo:rustc-env={key}={value}");
+        }
+    }
+
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    println!(
+        "cargo:rustc-env=FLECTAR_SIGN_IN_FAMILY={}",
+        sign_in_family(&target_os, &target_env)
+    );
+    for (name, ..) in MOBILE_OAUTH_ENV {
+        let Some(source) = mobile_oauth_source(&target_os, name) else {
+            continue;
+        };
+        println!("cargo:rerun-if-env-changed={source}");
+        // Error messages name the variable to set for this platform.
+        println!("cargo:rustc-env={name}_SOURCE={source}");
+        if let Some(value) = std::env::var(source)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+        {
+            println!("cargo:rustc-env={name}={value}");
         }
     }
 }
@@ -90,5 +159,37 @@ mod tests {
         );
         assert_eq!(values["FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID"], "ms-id");
         assert!(!values.contains_key("UNRELATED"));
+    }
+
+    #[test]
+    fn mobile_builds_bundle_their_own_platform_registrations() {
+        for (target_os, google, microsoft) in [
+            (
+                "ios",
+                "FLECTAR_GOOGLE_IOS_CLIENT_ID",
+                "FLECTAR_MICROSOFT_IOS_CLIENT_ID",
+            ),
+            (
+                "android",
+                "FLECTAR_GOOGLE_ANDROID_CLIENT_ID",
+                "FLECTAR_MICROSOFT_ANDROID_CLIENT_ID",
+            ),
+            // OpenHarmony reports target_os = "linux".
+            (
+                "linux",
+                "FLECTAR_GOOGLE_ANDROID_CLIENT_ID",
+                "FLECTAR_MICROSOFT_ANDROID_CLIENT_ID",
+            ),
+        ] {
+            assert_eq!(
+                mobile_oauth_source(target_os, "FLECTAR_MOBILE_GOOGLE_CLIENT_ID"),
+                Some(google)
+            );
+            assert_eq!(
+                mobile_oauth_source(target_os, "FLECTAR_MOBILE_MICROSOFT_CLIENT_ID"),
+                Some(microsoft)
+            );
+        }
+        assert_eq!(mobile_oauth_source("ios", "UNRELATED"), None);
     }
 }

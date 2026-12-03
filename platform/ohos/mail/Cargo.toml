@@ -2,7 +2,7 @@
 name = "flectar-mail-ohos"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.92"
+rust-version = "1.95"
 license = "AGPL-3.0-only"
 description = "Flectar Mail shell for OpenHarmony"
 publish = false
@@ -20,3 +20,4 @@ serde_json = "1"
 tokio = { version = "1", features = ["sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+url = "2"

@@ -14,13 +14,14 @@ mod storage_tests;
 pub mod store;
 pub mod sync;
 mod text_index;
-mod transport;
+pub(crate) mod transport;
 
 use crate::{
     Core,
     accounts::credentials::{self, Slot},
     error::{CoreError, Result},
     models::AuthKind,
+    net::proxy::Owner,
 };
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -216,7 +217,7 @@ fn attachment_page(
                     id: r.get(0)?,
                     account_id: r.get(1)?,
                     thread_id: r.get(2)?,
-                    filename: r.get(3)?,
+                    filename: crate::mime::shown_attachment_name(&r.get::<_, String>(3)?),
                     media_type: r.get(4)?,
                     size: r.get::<_, i64>(5)?.max(0) as u64,
                     sender: r.get(6)?,
@@ -306,7 +307,13 @@ impl Core {
         };
         if settings.webdav {
             Ok(FileClient::Dav(
-                dav::DavClient::connect(&settings.endpoint, user, &secret).await?,
+                dav::DavClient::connect_as(
+                    Owner::Account(account),
+                    &settings.endpoint,
+                    user,
+                    &secret,
+                )
+                .await?,
             ))
         } else {
             let endpoint = if settings.endpoint.is_empty() {
@@ -316,8 +323,14 @@ impl Core {
             };
             let base = crate::jmap::client::normalize_base_url(endpoint, &config.email)?;
             Ok(FileClient::Jmap(
-                jmap::FileClient::connect(&base, user, &secret, config.jmap_account_id.as_deref())
-                    .await?,
+                jmap::FileClient::connect_as(
+                    Owner::Account(account),
+                    &base,
+                    user,
+                    &secret,
+                    config.jmap_account_id.as_deref(),
+                )
+                .await?,
             ))
         }
     }
@@ -326,18 +339,6 @@ impl Core {
 pub enum FileClient {
     Jmap(jmap::FileClient),
     Dav(dav::DavClient),
-}
-
-/// Save via a private sibling temporary file. A failed/cancelled transfer cannot
-/// truncate an existing destination, and persist_new never replaces one.
-pub async fn save_bytes(destination: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = destination
-        .parent()
-        .ok_or_else(|| err("Invalid destination."))?;
-    let temp = tempfile::NamedTempFile::new_in(parent)?;
-    tokio::fs::write(temp.path(), bytes).await?;
-    tokio::fs::File::open(temp.path()).await?.sync_all().await?;
-    persist_new(temp, destination)
 }
 
 /// Stream a selected file with a fixed byte length. The opened handle pins the
@@ -496,9 +497,13 @@ mod tests {
     #[tokio::test]
     async fn save_does_not_clobber() {
         let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original");
+        let replacement = dir.path().join("replacement");
+        std::fs::write(&original, b"original").unwrap();
+        std::fs::write(&replacement, b"replacement").unwrap();
         let path = dir.path().join("file");
-        save_bytes(&path, b"original").await.unwrap();
-        assert!(save_bytes(&path, b"replacement").await.is_err());
+        save_cached_file(&original, &path).await.unwrap();
+        assert!(save_cached_file(&replacement, &path).await.is_err());
         assert_eq!(std::fs::read(path).unwrap(), b"original");
     }
     // A finished temporary file whose no-clobber move failed the way a hard

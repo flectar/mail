@@ -1,5 +1,7 @@
 import { HorizontalBox } from "std-widgets.slint";
 import { TypeScale } from "../typography.slint";
+import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
+import { LayoutMetrics } from "../design-system.slint";
 
 // Shared by onboarding and account settings so provider entry points keep the
 // same recognizable brand treatment throughout the app.
@@ -18,7 +20,7 @@ export component ProviderButton inherits Rectangle {
     callback clicked;
 
     height: 48px;
-    border-radius: 8px;
+    border-radius: LayoutMetrics.corner-radius;
     border-width: 1px;
     border-color: root.enabled ? root.button-border : root.button-border.transparentize(0.5);
     background: provider-hit.has-hover && root.enabled ? root.hover-surface : root.surface;
@@ -73,29 +75,28 @@ export component ProviderButton inherits Rectangle {
 
     provider-hit := TouchArea {
         clicked => {
+            // A disabled provider's help says why it is disabled, so a click
+            // on it, which does nothing else, keeps the help up.
             if root.enabled {
+                tooltip.hide();
                 root.clicked();
+            }
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.move {
+                ActionTooltip.keyboard = false;
             }
         }
         mouse-cursor: root.enabled ? pointer : default;
     }
 
-    Rectangle {
-        visible: root.tooltip-text != "" && provider-hit.has-hover;
-        x: (parent.width - self.width) / 2;
-        y: -self.height - 6px;
-        width: tooltip-label.preferred-width + 16px;
-        height: 28px;
-        border-radius: 5px;
-        background: #292929;
-        z: 10000;
-
-        tooltip-label := Text {
-            text: root.tooltip-text;
-            color: white;
-            font-size: TypeScale.secondary;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
+    // Centred above the button, drawn by the window, so a scrolled list does
+    // not clip it.
+    tooltip := ActionTooltipSource {
+        width: parent.width;
+        height: parent.height;
+        shown: provider-hit.has-hover && !ActionTooltip.keyboard;
+        text: root.tooltip-text;
+        above: true;
     }
 }

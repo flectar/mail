@@ -48,11 +48,22 @@ struct Scan {
     remote: bool,
     export: String,
     raw: Option<html5ever::LocalName>,
+    /// The text of the open `<style>`. The tokenizer hands it over a line at
+    /// a time, and a URL or a block can span lines.
+    style: String,
     emit_export: bool,
     collect_text: bool,
     truncated: bool,
 }
 impl Scan {
+    fn end_style(&mut self) {
+        if self.style.is_empty() {
+            return;
+        }
+        let style = std::mem::take(&mut self.style);
+        self.remote |= css_remote(&style);
+        self.excessive |= excessive_css(&style);
+    }
     fn append_text(&mut self, text: &str) {
         if !self.collect_text {
             return;
@@ -79,6 +90,7 @@ impl TokenSink for Sink {
                         s.stack.truncate(index);
                     }
                     if matches!(name.as_str(), "script" | "style" | "title") {
+                        s.end_style();
                         s.raw = None;
                     }
                     if s.emit_export
@@ -176,8 +188,7 @@ impl TokenSink for Sink {
             }
             Token::CharacterTokens(text) => {
                 if s.raw.as_deref() == Some("style") {
-                    s.remote |= css_remote(&text);
-                    s.excessive |= excessive_css(&text);
+                    s.style.push_str(&text);
                     if s.emit_export {
                         s.export.push_str(&text);
                     }
@@ -190,6 +201,8 @@ impl TokenSink for Sink {
                     }
                 }
             }
+            // A sheet left open runs to the end of the message.
+            Token::EOFToken => s.end_style(),
             _ => {}
         }
         TokenSinkResult::Continue
@@ -303,23 +316,61 @@ fn readable_fallback(text: &str) -> String {
     result
 }
 
+/// Whether `value` is a web address, read the way URL parsers read it: they
+/// skip spaces and control characters before it and drop tabs and line
+/// breaks anywhere in it.
 fn is_remote(value: &str) -> bool {
-    let value = value.trim().as_bytes();
-    value
-        .get(..6)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"https:"))
-        || value
-            .get(..5)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"http:"))
-        || value.starts_with(b"//")
+    let start: String = value
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .skip_while(|c| *c <= ' ')
+        .take(6)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    start.starts_with("https:") || start.starts_with("http:") || start.starts_with("//")
 }
+
+/// Whether CSS names something on the web: in `url()`, or as a string such
+/// as `@import "https://…"` or `image-set()` takes. The tokens are read as
+/// a CSS parser reads them, escapes resolved. Any string that reads as a
+/// web address counts, since this only decides whether to offer loading
+/// remote content.
 fn css_remote(css: &str) -> bool {
-    // CSS escapes are conservatively counted as remote when a URL is present.
-    contains_ascii_case_insensitive(css, b"url(")
-        && (contains_ascii_case_insensitive(css, b"http:")
-            || contains_ascii_case_insensitive(css, b"https:")
-            || css.contains("//")
-            || css.contains('\\'))
+    css_tokens_remote(&mut cssparser::Parser::new(css), 0)
+}
+
+fn css_tokens_remote(parser: &mut cssparser::Parser<'_>, depth: usize) -> bool {
+    use cssparser::Token as CssToken;
+    if depth > 64 {
+        return true;
+    }
+    while let Ok(token) = parser.next() {
+        match token {
+            CssToken::UnquotedUrl(value)
+            | CssToken::BadUrl(value)
+            | CssToken::QuotedString(value)
+                if is_remote(value) =>
+            {
+                return true;
+            }
+            CssToken::Function(_)
+            | CssToken::ParenthesisBlock
+            | CssToken::CurlyBracketBlock
+            | CssToken::SquareBracketBlock => {
+                let mut remote = false;
+                let _: Result<(), cssparser::ParseError<()>> =
+                    parser.parse_nested_block(|nested| {
+                        remote = css_tokens_remote(nested, depth + 1);
+                        Ok(())
+                    });
+                if remote {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn contains_ascii_case_insensitive(value: &str, needle: &[u8]) -> bool {
@@ -344,7 +395,7 @@ pub fn bounded_html(html: &str) -> (String, Option<String>) {
     if s.excessive {
         return (
             format!(
-                "<pre style='margin:16px;white-space:pre-wrap;overflow-wrap:anywhere;color:#111;background:#fff'>{}</pre>",
+                "<pre style='margin:16px;font-size:16px;white-space:pre-wrap;overflow-wrap:anywhere;color:#111;background:#fff'>{}</pre>",
                 escape(&readable_fallback(&s.text))
             ),
             Some(if s.truncated { "Message text exceeds the display limit. Full content is available in the original source." } else { "Complex message shown as plain text." }.into()),
@@ -390,6 +441,180 @@ pub fn export_html(html: &str, print: bool) -> String {
     output
 }
 
+/// The largest message whose style sheets a quote copies onto its elements.
+/// Replies are built as the composer opens, so bigger ones skip that work.
+const MAX_INLINED_HTML_BYTES: usize = 2 * 1024 * 1024;
+
+/// A message's body as it goes inside a reply or forward: what lies within
+/// `<body>`, without the head, style sheets, scripts or event handlers, which
+/// would otherwise restyle or act in the message quoting it. The sheets' rules
+/// stay on the elements they style, and the body's colors and fonts on a
+/// `<div>` around the rest, so the original keeps its look.
+pub fn quoted_body(html: &str) -> String {
+    struct Quote {
+        output: String,
+        in_head: bool,
+        skipped: Option<html5ever::LocalName>,
+        wrapped: bool,
+    }
+    struct QuoteSink(RefCell<Quote>);
+    impl TokenSink for QuoteSink {
+        type Handle = ();
+        fn process_token(&self, token: Token, _: u64) -> TokenSinkResult<()> {
+            let mut quote = self.0.borrow_mut();
+            match token {
+                Token::TagToken(tag) => {
+                    let name = tag.name.as_str();
+                    if tag.kind == TagKind::EndTag {
+                        if quote.skipped.as_ref() == Some(&tag.name) {
+                            quote.skipped = None;
+                        } else if name == "head" {
+                            quote.in_head = false;
+                        } else if !quote.in_head
+                            && !matches!(name, "html" | "body" | "meta" | "base" | "link")
+                        {
+                            quote.output.push_str("</");
+                            quote.output.push_str(name);
+                            quote.output.push('>');
+                        }
+                        return TokenSinkResult::Continue;
+                    }
+                    if matches!(name, "style" | "script" | "title" | "noscript") {
+                        quote.skipped = Some(tag.name.clone());
+                        return TokenSinkResult::RawData(
+                            html5ever::tokenizer::states::RawKind::Rawtext,
+                        );
+                    }
+                    match name {
+                        "head" => quote.in_head = true,
+                        "body" => {
+                            quote.in_head = false;
+                            let look = body_look(&tag.attrs);
+                            if !look.is_empty() && !quote.wrapped {
+                                quote.wrapped = true;
+                                quote.output.push_str("<div style=\"");
+                                append_escaped(&mut quote.output, &look);
+                                quote.output.push_str("\">");
+                            }
+                        }
+                        "html" | "meta" | "base" | "link" => {}
+                        _ if quote.in_head => {}
+                        _ => {
+                            quote.output.push('<');
+                            quote.output.push_str(name);
+                            for attribute in &tag.attrs {
+                                let attribute_name = attribute.name.local.as_str();
+                                if attribute_name.starts_with("on") || attribute_name == "srcdoc" {
+                                    continue;
+                                }
+                                quote.output.push(' ');
+                                quote.output.push_str(attribute_name);
+                                quote.output.push_str("=\"");
+                                append_escaped(&mut quote.output, &attribute.value);
+                                quote.output.push('"');
+                            }
+                            quote.output.push('>');
+                        }
+                    }
+                }
+                Token::CharacterTokens(text) if quote.skipped.is_none() && !quote.in_head => {
+                    append_escaped(&mut quote.output, &text);
+                }
+                _ => {}
+            }
+            TokenSinkResult::Continue
+        }
+    }
+    let html = &html[..html.floor_char_boundary(html.len().min(MAX_HTML_BYTES))];
+    let inlined = inline_style_sheets(html);
+    let html = inlined.as_deref().unwrap_or(html);
+    let sink = QuoteSink(RefCell::new(Quote {
+        output: String::with_capacity(html.len()),
+        in_head: false,
+        skipped: None,
+        wrapped: false,
+    }));
+    let tokenizer = Tokenizer::new(sink, Default::default());
+    let input = BufferQueue::default();
+    input.push_back(html.into());
+    let _ = tokenizer.feed(&input);
+    tokenizer.end();
+    let mut quote = tokenizer.sink.0.into_inner();
+    if quote.wrapped {
+        quote.output.push_str("</div>");
+    }
+    quote.output
+}
+
+/// `html` with its style sheets' rules copied onto the elements they match,
+/// or `None` when it has no sheet or is too big to do that as a reply opens.
+fn inline_style_sheets(html: &str) -> Option<String> {
+    if html.len() > MAX_INLINED_HTML_BYTES || !contains_ascii_case_insensitive(html, b"<style") {
+        return None;
+    }
+    // css-inline writes its result out with a call per nested element, on
+    // the thread the composer opens on. Markup the reader shows as text, such
+    // as thousands of nested elements, would overflow that thread's stack.
+    if scan(html, false, false).excessive {
+        return None;
+    }
+    css_inline::CSSInliner::options()
+        // Only the message's own sheets: linked ones are never fetched.
+        .load_remote_stylesheets(false)
+        // The sheets that define custom properties are left out of the quote.
+        .resolve_css_variables(true)
+        .minify_css(true)
+        .build()
+        .inline(html)
+        .ok()
+}
+
+/// The colors and fonts a message's `<body>` gives all of it, as CSS for a
+/// `<div>` around its quote. Its size, spacing and images stay out.
+fn body_look(attributes: &[html5ever::Attribute]) -> String {
+    let mut look = String::new();
+    let mut add = |name: &str, value: &str| {
+        look.push_str(name);
+        look.push(':');
+        look.push_str(value);
+        look.push(';');
+    };
+    // The legacy attributes come first, so the body's own CSS overrides them.
+    for attribute in attributes {
+        let value = attribute.value.trim();
+        let plain = !value.is_empty()
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'#');
+        match attribute.name.local.as_str() {
+            "bgcolor" if plain => add("background-color", value),
+            "text" if plain => add("color", value),
+            _ => {}
+        }
+    }
+    for attribute in attributes {
+        if attribute.name.local.as_str() != "style" {
+            continue;
+        }
+        for declaration in attribute.value.split(';') {
+            let Some((name, value)) = declaration.split_once(':') else {
+                continue;
+            };
+            let name = name.trim().to_ascii_lowercase();
+            let value = value.trim();
+            let kept = match name.as_str() {
+                "background-color" | "color" | "font-family" | "font-size" | "line-height" => true,
+                "background" => !contains_ascii_case_insensitive(value, b"url("),
+                _ => false,
+            };
+            if kept && !value.is_empty() {
+                add(&name, value);
+            }
+        }
+    }
+    look
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,25 +635,123 @@ mod tests {
                 old.starts_with("https:") || old.starts_with("http:") || old.starts_with("//")
             );
         }
-        for value in [
-            "éURL(HTTPS:x)",
-            "URL(\\68ttp:x)",
-            "url(cid:x)",
-            "Url(//test.dev)",
-            "url(x) HTTP:y",
-            "url",
-            "",
+        // URL parsers drop tabs and line breaks anywhere in an address.
+        assert!(is_remote("ht\ntps://test.dev/a"));
+        assert!(is_remote("\u{1}\thttps://test.dev/a"));
+        for (css, remote) in [
+            ("URL(\\68ttp:x)", true),
+            ("Url(//test.dev)", true),
+            ("background:url( 'HTTPS://test.dev/a.png' )", true),
+            ("background:url(\"ht\\9tps://test.dev/a.png\")", true),
+            ("@import \"https://test.dev/a.css\";", true),
+            ("@import '//test.dev/a.css' screen;", true),
+            ("@\\69mport \"https://test.dev/a.css\";", true),
+            (
+                "@media screen { p { background: url(https://test.dev/a.png) } }",
+                true,
+            ),
+            (
+                "background-image: image-set(\"https://test.dev/a.png\" 1x)",
+                true,
+            ),
+            ("url(cid:x)", false),
+            ("éURL(HTTPS:x)", false),
+            ("url(x) HTTP:y", false),
+            ("font-family: \"Segoe UI\", Arial", false),
+            ("url", false),
+            ("", false),
         ] {
-            let old = value.to_ascii_lowercase();
-            assert_eq!(
-                css_remote(value),
-                old.contains("url(")
-                    && (old.contains("http:")
-                        || old.contains("https:")
-                        || old.contains("//")
-                        || old.contains('\\'))
-            );
+            assert_eq!(css_remote(css), remote, "{css}");
         }
+    }
+    #[test]
+    fn style_sheets_are_judged_whole() {
+        // The tokenizer hands a sheet over a line at a time.
+        assert!(has_remote_images(
+            "<style>\np { background: url(\n  https://test.dev/a.png) }\n</style><p>x</p>"
+        ));
+        assert!(has_remote_images(
+            "<style>\n@import\n  \"https://test.dev/a.css\";\n</style><p>x</p>"
+        ));
+        assert!(!has_remote_images(
+            "<style>\np { color: red }\n</style><p>https://test.dev</p>"
+        ));
+        // A sheet left open runs to the end.
+        assert!(has_remote_images(
+            "<p>x</p><style>\n@import\n'//test.dev/a.css'"
+        ));
+        let nested = format!(
+            "<style>{}p{{color:red}}{}</style><p>x</p>",
+            "@media screen {\n".repeat(70),
+            "}\n".repeat(70)
+        );
+        assert!(bounded_html(&nested).1.is_some());
+    }
+    #[test]
+    fn quoted_bodies_keep_the_body_and_its_styles_without_head_or_handlers() {
+        let html = "<!doctype html><html><head><title>Sale</title><style>p{color:red}</style>\
+            <meta charset=utf-8></head><body style=\"margin:0\"><p class=\"lead\" onclick=\"x()\">\
+            Hello &amp; <b>welcome</b></p><style>.x{}</style><img src=\"data:image/png;base64,AA\" alt=\"a&quot;b\">\
+            <script>alert(1)</script><br></body></html>";
+        assert_eq!(
+            quoted_body(html),
+            "<p class=\"lead\" style=\"color:red\">Hello &amp; <b>welcome</b></p><img src=\"data:image/png;base64,AA\" alt=\"a&quot;b\"><br>"
+        );
+        assert_eq!(
+            quoted_body("<div>Fragment</div> text"),
+            "<div>Fragment</div> text"
+        );
+    }
+    #[test]
+    fn quoted_outlook_paragraphs_keep_their_spacing_and_font() {
+        // Outlook spaces paragraphs only through its style sheet.
+        let html = "<html><head><style><!--\np.MsoNormal, li.MsoNormal\n\t{margin:0cm;\n\t\
+            font-size:11.0pt;\n\tfont-family:\"Calibri\",sans-serif;}\n--></style></head>\
+            <body lang=\"EN-GB\" style=\"word-wrap:break-word\"><div class=\"WordSection1\">\
+            <p class=\"MsoNormal\">Hi Maya,<o:p></o:p></p><p class=\"MsoNormal\"><o:p>&nbsp;</o:p></p>\
+            </div></body></html>";
+        assert_eq!(
+            quoted_body(html),
+            "<div class=\"WordSection1\"><p class=\"MsoNormal\" style=\"margin:0cm;font-size:11.0pt;\
+            font-family:'Calibri',sans-serif\">Hi Maya,<o:p></o:p></p><p class=\"MsoNormal\" \
+            style=\"margin:0cm;font-size:11.0pt;font-family:'Calibri',sans-serif\"><o:p>\u{a0}</o:p></p></div>"
+        );
+    }
+    #[test]
+    fn quotes_keep_the_body_colors_and_fonts_but_not_its_size_or_images() {
+        let html = "<html><head><style>body{background:#101820;color:#f0f0f0;font-family:Georgia;\
+            height:100%}</style></head><body bgcolor=\"#000000\" text=\"red;position:fixed\" \
+            style=\"margin:0;background-image:url(https://t.example/p.gif)\"><p>Dark</p></body></html>";
+        assert_eq!(
+            quoted_body(html),
+            "<div style=\"background-color:#000000;background:#101820;color:#f0f0f0;font-family:Georgia;\">\
+            <p>Dark</p></div>"
+        );
+        // A body with nothing but spacing gets no wrapper.
+        assert_eq!(
+            quoted_body("<body style=\"margin:0\"><p>Light</p></body>"),
+            "<p>Light</p>"
+        );
+    }
+    #[test]
+    fn deeply_nested_quotes_keep_their_sheets_out() {
+        // css-inline would write each level out with another call and
+        // overflow the stack.
+        let depth = 50_000;
+        let html = format!(
+            "<style>p {{ color: red }}</style>{}<p>Deep</p>{}",
+            "<div>".repeat(depth),
+            "</div>".repeat(depth)
+        );
+        let quoted = quoted_body(&html);
+        assert!(quoted.contains("<p>Deep</p>"));
+        assert!(!quoted.contains("color"));
+    }
+    #[test]
+    fn style_sheets_of_very_large_messages_are_left_out_of_quotes() {
+        let mut html = "<style>p{color:red}</style><p>x</p>".to_owned();
+        html.push_str(&"<br>".repeat(MAX_INLINED_HTML_BYTES / 4));
+        assert!(quoted_body(&html).starts_with("<p>x</p>"));
     }
     #[test]
     fn escaping_reserves_only_the_final_unicode_output() {

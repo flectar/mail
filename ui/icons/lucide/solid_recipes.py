@@ -94,6 +94,10 @@ def build(sources):
         "alert": Recipe("triangle-alert", cut(
             solid(p("triangle-alert", 0)), lines("triangle-alert", 1, 2)),
             "Solid warning triangle; exclamation cutout."),
+        "alarm-clock": Recipe("alarm-clock", group(
+            cut(solid(p("alarm-clock", 0)), line(p("alarm-clock", 1))),
+            lines("alarm-clock", 2, 3, 4, 5)),
+            "Solid alarm-clock face with a hands cutout; original bell and foot strokes."),
         "archive": Recipe("archive", over(
             cut(solid(p("archive", 1, append="Z")), line(p("archive", 2))),
             solid(p("archive", 0)), gap=1),
@@ -110,6 +114,8 @@ def build(sources):
             "Solid calendar; header seam and date cutouts; binding strokes."),
         "calendar-add": Recipe("calendar-plus", over(calendar(), lines("calendar-plus", 0, 2)),
             "Complete calendar body with separated exterior plus badge."),
+        "clock": Recipe("clock", cut(solid(p("clock", 0)), line(p("clock", 1))),
+            "Solid clock face with a hands cutout."),
         "cloud": Recipe("cloud", solid(p("cloud", 0)),
             "Original closed cloud silhouette for hosted services."),
         "cloud-sync": Recipe("cloud-sync", over(
@@ -159,8 +165,12 @@ def build(sources):
         "folders": Recipe("folders", over(
             solid(p("folders", 1, append="V8.268Z")), solid(p("folders", 0))),
             "Close hidden rear folder; separate original solid foreground folder."),
+        "bot": Recipe("bot", group(cut(solid(p("bot", 1)), lines("bot", 4, 5)), lines("bot", 0, 2, 3)),
+            "Solid head; original eyes become cutouts; antenna and ears stay lines."),
         "gear": Recipe("settings", cut(solid(p("settings", 0)), solid(p("settings", 1))),
             "Solid gear; central hole."),
+        "globe": Recipe("globe", cut(solid(p("globe", 0)), line(p("globe", 1)), line(p("globe", 2))),
+            "Solid globe; meridians and equator cutouts."),
         "inbox": Recipe("inbox", cut(solid(p("inbox", 1)), line(p("inbox", 0), 1.8)),
             "Solid tray; original lip becomes a cutout."),
         "inbox-flectar": Recipe(None, inbox_flectar,
@@ -193,6 +203,10 @@ def build(sources):
             "Original line-based controls at active weight."),
         "stack": Recipe("layers-3", group(solid(p("layers-3", 0)), lines("layers-3", 1, 2, width=2.5)),
             "Solid top layer; original lower layer contours at active weight."),
+        "filter": Recipe("filter", solid(p("filter", 0)), "Original closed funnel silhouette."),
+        "sparkles": Recipe("sparkles", group(
+            solid(p("sparkles", 0)), lines("sparkles", 1, 2, width=2.5), solid(p("sparkles", 3))),
+            "Solid star and dot; the small plus at a heavier weight."),
         "star": Recipe("star", solid(p("star", 0)), "Original closed star silhouette."),
         "tag": Recipe("tag", cut(solid(p("tag", 0)), solid(p("tag", 1), width=2)),
             "Solid tag; hole includes the original circle's stroke footprint."),
@@ -202,7 +216,7 @@ def build(sources):
             "Close solid bin; slot cutouts; separate lid and handle."),
     }
     for filename, source in {
-        "bold": "bold", "code": "code-xml", "italic": "italic",
+        "bold": "bold", "code": "code-xml", "italic": "italic", "languages": "languages",
         "link": "link-2", "paperclip": "paperclip", "screen-full": "maximize",
         "search": "search", "strikethrough": "strikethrough", "typography": "underline",
     }.items():

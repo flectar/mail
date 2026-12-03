@@ -60,6 +60,10 @@ pub enum Error {
     },
     #[error("the server accepts no password on this connection")]
     NoPasswordSignIn,
+    /// The account is set to a sign-in the server doesn't offer on this
+    /// unencrypted connection, though it offers another (#252).
+    #[error("the server doesn't offer this sign-in without encryption")]
+    MethodNotOffered,
     /// A line break or NUL would corrupt the commands, and USER and PASS
     /// must fit the 255-octet command limit.
     #[error("the user name or password cannot be sent to a POP3 server")]
@@ -177,11 +181,18 @@ impl Capabilities {
 
 /// Where and how to reach the server.
 pub struct Server<'a> {
+    /// Whose proxy settings the connection follows.
+    pub owner: net::proxy::Owner,
     pub host: &'a str,
     pub port: u16,
     pub security: ConnectionSecurity,
     /// Additional trusted certificates of the account, as PEM.
     pub trusted_certificate_pem: &'a str,
+    /// How to sign in, with SASL PLAIN when announced and USER and PASS
+    /// otherwise, or only the way the account was set to (#252).
+    pub login: crate::models::LoginMethod,
+    /// The account's server timeout, which stretches every wait (#252).
+    pub timeout: Duration,
 }
 
 /// An authenticated session in the TRANSACTION state.
@@ -191,31 +202,40 @@ pub struct Session {
     /// A response was cut short or the connection failed; the next bytes
     /// cannot be trusted to start a response.
     ended: bool,
+    /// How long one read or write may wait for the server.
+    idle: Duration,
 }
 
 impl Session {
     /// Connect, secure the connection as configured, and sign in.
     pub async fn connect(server: &Server<'_>, user: &str, password: &str) -> Result<Self> {
-        tokio::time::timeout(CONNECT_TIMEOUT, Self::open(server, user, password))
+        let timeout = net::timeouts::stretch(CONNECT_TIMEOUT, server.timeout);
+        tokio::time::timeout(timeout, Self::open(server, user, password))
             .await
-            .map_err(|_| Error::Timeout(CONNECT_TIMEOUT))?
+            .map_err(|_| Error::Timeout(timeout))?
     }
 
     async fn open(server: &Server<'_>, user: &str, password: &str) -> Result<Self> {
         let connector = net::tls::connector(server.trusted_certificate_pem)
             .map_err(|error| Error::Tls(error.to_string()))?;
-        let tcp = net::connect_tcp(server.host, server.port).await?;
+        let scheme = if server.security == ConnectionSecurity::Tls {
+            "pop3s"
+        } else {
+            "pop3"
+        };
+        let tcp = net::proxy::connect_for(server.owner, scheme, server.host, server.port).await?;
         let stream = match server.security {
             ConnectionSecurity::Tls => tls_handshake(&connector, tcp, server.host).await?,
             ConnectionSecurity::Starttls | ConnectionSecurity::None => MailStream::Plain(tcp),
         };
-        let mut session = Self::new(stream);
+        let idle = net::timeouts::stretch(IDLE_TIMEOUT, server.timeout);
+        let mut session = Self::new(stream, idle);
         session.expect_ok("greeting").await?;
         if server.security == ConnectionSecurity::Starttls {
             session = session.start_tls(&connector, server.host).await?;
         }
         session.capabilities = session.query_capabilities().await?;
-        session.sign_in(user, password).await?;
+        session.sign_in(user, password, server.login).await?;
         // Values such as EXPIRE can depend on the user and are only final
         // after sign-in.
         let capabilities = session.query_capabilities().await?;
@@ -225,11 +245,12 @@ impl Session {
         Ok(session)
     }
 
-    fn new(stream: MailStream) -> Self {
+    fn new(stream: MailStream, idle: Duration) -> Self {
         Self {
             stream: BufReader::new(stream),
             capabilities: Capabilities::default(),
             ended: false,
+            idle,
         }
     }
 
@@ -249,7 +270,10 @@ impl Session {
         let MailStream::Plain(tcp) = self.stream.into_inner() else {
             return Err(Error::Tls("STLS needs an unencrypted connection".into()));
         };
-        Ok(Self::new(tls_handshake(connector, tcp, host).await?))
+        Ok(Self::new(
+            tls_handshake(connector, tcp, host).await?,
+            self.idle,
+        ))
     }
 
     async fn query_capabilities(&mut self) -> Result<Capabilities> {
@@ -261,22 +285,43 @@ impl Session {
         }
     }
 
-    /// SASL PLAIN when offered, otherwise USER and PASS. Credentials travel
-    /// as UTF-8 either way.
-    async fn sign_in(&mut self, user: &str, password: &str) -> Result<()> {
+    /// SASL PLAIN when offered, otherwise USER and PASS, unless the account
+    /// was set to one of them. That one goes out even unannounced, but over
+    /// an unencrypted connection a password goes out only as the server
+    /// offers, or by USER and PASS to a server that lists nothing (RFC 1939).
+    /// Credentials travel as UTF-8 either way.
+    async fn sign_in(
+        &mut self,
+        user: &str,
+        password: &str,
+        login: crate::models::LoginMethod,
+    ) -> Result<()> {
+        use crate::models::LoginMethod;
         if [user, password]
             .iter()
             .any(|value| value.contains(['\r', '\n', '\0']))
         {
             return Err(Error::UnsendableCredentials);
         }
-        let plain = self
+        let offers_plain = self
             .capabilities
             .sasl
             .iter()
             .any(|mechanism| mechanism == "PLAIN");
-        if !plain && self.capabilities.announced && !self.capabilities.user {
-            return Err(Error::NoPasswordSignIn);
+        let offers_user = !self.capabilities.announced || self.capabilities.user;
+        let plain = match login {
+            LoginMethod::Plain => true,
+            LoginMethod::Login => false,
+            LoginMethod::Automatic | LoginMethod::None => offers_plain,
+        };
+        let chosen = matches!(login, LoginMethod::Plain | LoginMethod::Login);
+        let offered = if plain { offers_plain } else { offers_user };
+        if !offered && !(chosen && self.stream.get_ref().is_encrypted()) {
+            return Err(if offers_plain || offers_user {
+                Error::MethodNotOffered
+            } else {
+                Error::NoPasswordSignIn
+            });
         }
         // Without UTF-8 mode, the server may replace internationalized
         // messages with a surrogate or refuse them. The mode can only be
@@ -437,7 +482,7 @@ impl Session {
             stream.write_all(b"\r\n").await?;
             stream.flush().await
         };
-        match tokio::time::timeout(IDLE_TIMEOUT, write).await {
+        match tokio::time::timeout(self.idle, write).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => {
                 self.ended = true;
@@ -445,7 +490,7 @@ impl Session {
             }
             Err(_) => {
                 self.ended = true;
-                Err(Error::Timeout(IDLE_TIMEOUT))
+                Err(Error::Timeout(self.idle))
             }
         }
     }
@@ -457,7 +502,7 @@ impl Session {
         }
         let mut line = Vec::new();
         loop {
-            let available = match tokio::time::timeout(IDLE_TIMEOUT, self.stream.fill_buf()).await {
+            let available = match tokio::time::timeout(self.idle, self.stream.fill_buf()).await {
                 Ok(Ok(available)) if !available.is_empty() => available,
                 Ok(Ok(_)) => {
                     self.ended = true;
@@ -469,7 +514,7 @@ impl Session {
                 }
                 Err(_) => {
                     self.ended = true;
-                    return Err(Error::Timeout(IDLE_TIMEOUT));
+                    return Err(Error::Timeout(self.idle));
                 }
             };
             let (length, complete) = match available.iter().position(|&byte| byte == b'\n') {
@@ -593,7 +638,7 @@ impl Session {
 async fn tls_handshake(connector: &TlsConnector, tcp: TcpStream, host: &str) -> Result<MailStream> {
     let tls = net::tls::handshake(connector, tcp, host)
         .await
-        .map_err(|error| Error::Tls(error.to_string()))?;
+        .map_err(|error| Error::Tls(format!("{error}. {}", net::tls::handshake_advice(&error))))?;
     Ok(MailStream::Tls(Box::new(tls)))
 }
 

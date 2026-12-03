@@ -1,29 +1,45 @@
 //! One desktop process per profile.
 //!
-//! The first process owns the profile and listens on a private local endpoint:
-//! a Unix socket guarded by an advisory lock, or a named pipe whose first
-//! instance is exclusive on Windows. A later launch asks that process to show
-//! its window and exits, so opening Flectar Mail from a launcher while it runs
-//! in the tray restores the existing window instead of starting a second sync
-//! engine on the same database. A sign-in launch that finds the application
-//! already running exits without disturbing it.
+//! The process that locks `instance.lock` in the profile's data directory owns
+//! the profile and listens on a private local endpoint: a Unix socket, or on
+//! Windows a named pipe only this user can open. A later launch asks that
+//! process to show its window, passing on any mail links it was opened with,
+//! and exits. So opening Flectar Mail from a launcher or a `mailto:` link while
+//! it runs in the tray uses the existing window instead of starting a second
+//! sync engine on the same database. A sign-in launch that finds the
+//! application already running exits without disturbing it.
 //!
-//! Both the lock and the pipe are released by the kernel when the owner exits,
-//! even after a crash, so a stale endpoint never blocks a later launch.
+//! Other users can't lock a file in this user's data directory, so they can't
+//! keep a launch from owning the profile. Pipe names are shared by every user
+//! of the computer, so on Windows the owner listens under a new random name
+//! each run, and a later launch talks only to this user's process in this
+//! session.
+//!
+//! Both the lock and the endpoint are released by the kernel when the owner
+//! exits, even after a crash, so a stale endpoint never blocks a later launch.
 
+use crate::mailto_links::MAX_LAUNCH_LINKS;
+use flectar_mail_core::mailto;
 use sha2::{Digest, Sha256};
-use std::{io, path::Path, sync::Arc, time::Duration};
-use tokio::{io::AsyncReadExt, runtime::Runtime, task::JoinHandle};
+use std::{
+    fs::{File, TryLockError},
+    io,
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{io::AsyncReadExt, runtime::Handle, task::JoinHandle};
 
-/// The only request: show and focus the main window, optionally followed by
+/// The only request: show and focus the main window. The first line may add
 /// the launcher's activation token so the compositor lets the window take
-/// focus.
+/// focus; each further line is a mail link to open.
 const SHOW: &str = "show";
 /// Activation tokens are short opaque strings; bound what we accept.
 const MAX_TOKEN: usize = 512;
 /// Longer than any valid request, so a misbehaving client cannot make the
 /// owner buffer more.
-const MAX_REQUEST: u64 = (SHOW.len() + 1 + MAX_TOKEN + 1) as u64;
+const MAX_REQUEST: u64 =
+    (SHOW.len() + 1 + MAX_TOKEN + 1 + MAX_LAUNCH_LINKS * (mailto::MAX_URI_BYTES + 1)) as u64;
 /// How long the owner waits for a connected client to send its request.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a later launch waits for a starting owner to accept requests.
@@ -43,33 +59,42 @@ pub(crate) enum Acquired {
 /// What a launch should ask of an already running instance.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Request {
-    /// Show the window, passing on the launcher's activation token.
-    Show { activation_token: Option<String> },
+    /// Show the window and open the mail links.
+    Show(Activation),
     /// A sign-in launch: leave a running instance exactly as it is.
     Nothing,
 }
 
-/// Runs on a runtime worker thread with the forwarded activation token.
-type ShowCallback = Arc<dyn Fn(Option<String>) + Send + Sync>;
+/// A launch handed to the running instance.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Activation {
+    /// The launcher's token, for the compositor to let the window take focus.
+    pub(crate) activation_token: Option<String>,
+    /// `mailto:` links the launch was opened with.
+    pub(crate) links: Vec<String>,
+}
+
+/// Runs on a runtime worker thread with each forwarded launch.
+type ShowCallback = Arc<dyn Fn(Activation) + Send + Sync>;
 
 pub(crate) struct Primary {
     endpoint: imp::Endpoint,
-    server: Option<(tokio::runtime::Handle, JoinHandle<()>)>,
+    server: Option<(Handle, JoinHandle<()>)>,
 }
 
 impl Primary {
-    /// Start answering later launches. `show` receives the forwarded
-    /// activation token on a runtime worker thread and must forward to the
-    /// UI thread itself.
+    /// Start answering later launches. `show` receives each forwarded
+    /// launch on a runtime worker thread and must forward to the UI thread
+    /// itself.
     pub(crate) fn serve(
         &mut self,
-        runtime: &Runtime,
-        show: impl Fn(Option<String>) + Send + Sync + 'static,
+        runtime: &Handle,
+        show: impl Fn(Activation) + Send + Sync + 'static,
     ) {
         let show: ShowCallback = Arc::new(show);
         let _context = runtime.enter();
         if let Some(task) = self.endpoint.serve(show) {
-            self.server = Some((runtime.handle().clone(), task));
+            self.server = Some((runtime.clone(), task));
         }
     }
 }
@@ -87,11 +112,7 @@ impl Drop for Primary {
 
 /// Claim the profile in `data_dir`, or hand `request` to the process that
 /// already owns it.
-pub(crate) fn acquire(
-    runtime: &Runtime,
-    data_dir: &Path,
-    request: Request,
-) -> io::Result<Acquired> {
+pub(crate) fn acquire(runtime: &Handle, data_dir: &Path, request: Request) -> io::Result<Acquired> {
     std::fs::create_dir_all(data_dir)?;
     let _context = runtime.enter();
     let mut retried = false;
@@ -102,10 +123,10 @@ pub(crate) fn acquire(
                 server: None,
             }));
         }
-        let Request::Show { activation_token } = &request else {
+        let Request::Show(activation) = &request else {
             return Ok(Acquired::Forwarded);
         };
-        let message = encode_show(activation_token.as_deref());
+        let message = encode_show(activation);
         match runtime.block_on(imp::forward(data_dir, &message)) {
             Ok(()) => return Ok(Acquired::Forwarded),
             // The owner may have exited after the claim failed; claim again.
@@ -117,12 +138,29 @@ pub(crate) fn acquire(
 
 /// A short, stable name for the profile; endpoints share a namespace across
 /// profiles and, for named pipes, across users.
-fn profile_key(data_dir: &Path) -> String {
+pub(crate) fn profile_key(data_dir: &Path) -> String {
     let digest = Sha256::digest(data_dir.as_os_str().as_encoded_bytes());
-    digest[..12]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    hex(&digest[..12])
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Lock the profile for this process, or `None` while another process holds
+/// the lock. The kernel drops it when the process exits.
+fn lock(data_dir: &Path) -> io::Result<Option<File>> {
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data_dir.join("instance.lock"))?;
+    match lock.try_lock() {
+        Ok(()) => Ok(Some(lock)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
 }
 
 async fn read_request(stream: impl tokio::io::AsyncRead + Unpin) -> Option<Vec<u8>> {
@@ -139,38 +177,71 @@ fn valid_token(token: &str) -> bool {
     (1..=MAX_TOKEN).contains(&token.len()) && token.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
-fn encode_show(activation_token: Option<&str>) -> Vec<u8> {
-    match activation_token.filter(|token| valid_token(token)) {
-        Some(token) => format!("{SHOW} {token}\n").into_bytes(),
-        None => format!("{SHOW}\n").into_bytes(),
+fn encode_show(activation: &Activation) -> Vec<u8> {
+    let mut request = match activation
+        .activation_token
+        .as_deref()
+        .filter(|token| valid_token(token))
+    {
+        Some(token) => format!("{SHOW} {token}\n"),
+        None => format!("{SHOW}\n"),
+    };
+    // Line breaks mean the same percent-encoded inside a mailto link, so a
+    // link always fits on one line. Links the owner would refuse are dropped
+    // here rather than failing the whole launch.
+    let links = activation
+        .links
+        .iter()
+        .map(|link| link.replace('\r', "%0D").replace('\n', "%0A"))
+        .filter(|link| valid_link(link))
+        .take(MAX_LAUNCH_LINKS);
+    for link in links {
+        request.push_str(&link);
+        request.push('\n');
     }
+    request.into_bytes()
 }
 
-/// `Some(token)` for a well-formed show request; anything else is ignored.
-fn parse_show(request: &[u8]) -> Option<Option<String>> {
-    let line = std::str::from_utf8(request).ok()?.strip_suffix('\n')?;
-    match line.split_once(' ') {
-        None => (line == SHOW).then_some(None),
-        Some((SHOW, token)) => valid_token(token).then(|| Some(token.to_owned())),
-        Some(_) => None,
+/// The launch for a well-formed show request; anything else is ignored.
+fn parse_show(request: &[u8]) -> Option<Activation> {
+    let request = std::str::from_utf8(request).ok()?.strip_suffix('\n')?;
+    let mut lines = request.split('\n');
+    let first = lines.next()?;
+    let activation_token = match first.split_once(' ') {
+        None if first == SHOW => None,
+        Some((SHOW, token)) if valid_token(token) => Some(token.to_owned()),
+        _ => return None,
+    };
+    let links = lines.map(str::to_owned).collect::<Vec<_>>();
+    if links.len() > MAX_LAUNCH_LINKS || !links.iter().all(|link| valid_link(link)) {
+        return None;
     }
+    Some(Activation {
+        activation_token,
+        links,
+    })
 }
 
-fn handle_request(request: Option<Vec<u8>>, show: &(dyn Fn(Option<String>) + Send + Sync)) {
-    if let Some(activation_token) = request.as_deref().and_then(parse_show) {
-        show(activation_token);
+fn valid_link(link: &str) -> bool {
+    mailto::is_mailto(link) && link.len() <= mailto::MAX_URI_BYTES && !link.contains(['\r', '\n'])
+}
+
+fn handle_request(request: Option<Vec<u8>>, show: &(dyn Fn(Activation) + Send + Sync)) {
+    if let Some(activation) = request.as_deref().and_then(parse_show) {
+        show(activation);
     }
 }
 
 #[cfg(unix)]
 mod imp {
     use super::{
-        CONNECT_ATTEMPTS, CONNECT_RETRY, ShowCallback, handle_request, profile_key, read_request,
+        CONNECT_ATTEMPTS, CONNECT_RETRY, ShowCallback, handle_request, lock, profile_key,
+        read_request,
     };
     use std::{
         fs::File,
         io,
-        os::unix::{fs::MetadataExt, io::AsRawFd, net::UnixListener},
+        os::unix::{fs::MetadataExt, net::UnixListener},
         path::{Path, PathBuf},
         sync::Arc,
     };
@@ -238,20 +309,9 @@ mod imp {
     }
 
     pub(super) fn claim(data_dir: &Path) -> io::Result<Option<Endpoint>> {
-        let lock = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(data_dir.join("instance.lock"))?;
-        // SAFETY: `lock` is an open descriptor owned by this function.
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            let error = io::Error::last_os_error();
-            return match error.raw_os_error() {
-                Some(libc::EWOULDBLOCK) => Ok(None),
-                _ => Err(error),
-            };
-        }
+        let Some(lock) = lock(data_dir)? else {
+            return Ok(None);
+        };
 
         let mut endpoint = Endpoint {
             _lock: lock,
@@ -308,33 +368,47 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::{
-        CONNECT_ATTEMPTS, CONNECT_RETRY, ShowCallback, handle_request, profile_key, read_request,
+        CONNECT_ATTEMPTS, CONNECT_RETRY, ShowCallback, handle_request, hex, lock, profile_key,
+        read_request,
     };
-    use std::{io, path::Path, sync::Arc};
+    use crate::platform::windows_security::{CurrentUserOnly, Peer, pipe_server};
+    use std::{fs::File, io, path::Path, sync::Arc};
     use tokio::{
         io::AsyncWriteExt,
-        net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions},
+        net::windows::named_pipe::{
+            ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
+        },
         task::JoinHandle,
     };
     use windows_sys::Win32::{
-        Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY},
-        UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow},
+        Foundation::ERROR_PIPE_BUSY, Security::Cryptography::ProcessPrng,
+        UI::WindowsAndMessaging::AllowSetForegroundWindow,
     };
+
+    /// Where the owner keeps the name of the pipe it listens on.
+    const PIPE_FILE: &str = "instance.pipe";
+    /// The random part of a pipe's name.
+    const NONCE_BYTES: usize = 16;
 
     pub(super) struct Endpoint {
         name: String,
+        security: Arc<CurrentUserOnly>,
         server: Option<NamedPipeServer>,
+        /// Held for the life of the process; the kernel drops the lock when
+        /// the process exits.
+        _lock: File,
     }
 
     impl Endpoint {
         pub(super) fn serve(&mut self, show: ShowCallback) -> Option<JoinHandle<()>> {
             let mut server = self.server.take()?;
             let name = self.name.clone();
+            let security = Arc::clone(&self.security);
             Some(tokio::spawn(async move {
                 loop {
                     if server.connect().await.is_err() {
                         // The client went away before it was accepted.
-                        server = match pipe(&name, false) {
+                        server = match pipe(&name, &security, false) {
                             Ok(server) => server,
                             Err(_) => return,
                         };
@@ -342,7 +416,7 @@ mod imp {
                     }
                     // Create the next instance before handing this one off, so
                     // the pipe name never disappears while this process runs.
-                    let connected = match pipe(&name, false) {
+                    let connected = match pipe(&name, &security, false) {
                         Ok(next) => std::mem::replace(&mut server, next),
                         Err(_) => return,
                     };
@@ -355,44 +429,69 @@ mod imp {
         }
     }
 
-    fn pipe_name(data_dir: &Path) -> String {
-        format!(r"\\.\pipe\com.flectar.mail-{}", profile_key(data_dir))
+    /// Anyone may create a pipe under a name no one holds, so a name another
+    /// user knew in advance would let them take this user's launches. Each
+    /// owner listens under a new random name, kept in the data directory.
+    fn pipe_name(data_dir: &Path, nonce: &str) -> String {
+        format!(
+            r"\\.\pipe\com.flectar.mail-{}-{nonce}",
+            profile_key(data_dir)
+        )
     }
 
-    fn pipe(name: &str, first: bool) -> io::Result<NamedPipeServer> {
-        ServerOptions::new()
-            .first_pipe_instance(first)
-            .reject_remote_clients(true)
-            .access_outbound(false)
-            .create(name)
+    fn new_nonce() -> String {
+        let mut bytes = [0u8; NONCE_BYTES];
+        // SAFETY: `bytes` holds the `NONCE_BYTES` the call writes. It always
+        // succeeds.
+        unsafe { ProcessPrng(bytes.as_mut_ptr(), bytes.len()) };
+        hex(&bytes)
     }
 
-    pub(super) fn claim(data_dir: &Path) -> io::Result<Option<Endpoint>> {
-        let name = pipe_name(data_dir);
-        match pipe(&name, true) {
-            Ok(server) => Ok(Some(Endpoint {
-                name,
-                server: Some(server),
-            })),
-            // Another process already created the first instance.
-            Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => Ok(None),
-            Err(error) => Err(error),
+    /// Only this user can open the pipe. The default security descriptor
+    /// would let every user, and anonymous clients, open it for reading.
+    /// Clients open it both ways, like the agents' pipe, whose clients ask it
+    /// who serves it in the same way.
+    fn pipe(name: &str, security: &CurrentUserOnly, first: bool) -> io::Result<NamedPipeServer> {
+        let mut attributes = security.attributes();
+        // SAFETY: `attributes` points at a security descriptor that `security`
+        // keeps alive for this call.
+        unsafe {
+            ServerOptions::new()
+                .first_pipe_instance(first)
+                .reject_remote_clients(true)
+                .create_with_security_attributes_raw(name, (&raw mut attributes).cast())
         }
     }
 
+    pub(super) fn claim(data_dir: &Path) -> io::Result<Option<Endpoint>> {
+        let Some(lock) = lock(data_dir)? else {
+            return Ok(None);
+        };
+        let nonce = new_nonce();
+        let name = pipe_name(data_dir, &nonce);
+        let security = Arc::new(CurrentUserOnly::new()?);
+        let server = pipe(&name, &security, true)?;
+        // Only once the pipe exists, so the name leads to this process.
+        std::fs::write(data_dir.join(PIPE_FILE), &nonce)?;
+        Ok(Some(Endpoint {
+            name,
+            security,
+            server: Some(server),
+            _lock: lock,
+        }))
+    }
+
     pub(super) async fn forward(data_dir: &Path, request: &[u8]) -> io::Result<()> {
-        let name = pipe_name(data_dir);
         let mut attempt = 0;
-        let mut client = loop {
-            match ClientOptions::new().read(false).open(&name) {
-                Ok(client) => break client,
+        // The owner names its pipe just after taking the lock; give a
+        // starting owner a moment.
+        let (mut client, owner) = loop {
+            match connect(data_dir) {
+                Ok(connected) => break connected,
                 Err(error)
                     if attempt + 1 < CONNECT_ATTEMPTS
-                        && matches!(
-                            error.raw_os_error(),
-                            Some(code) if code == ERROR_PIPE_BUSY as i32
-                                || code == ERROR_FILE_NOT_FOUND as i32
-                        ) =>
+                        && (error.kind() == io::ErrorKind::NotFound
+                            || error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)) =>
                 {
                     attempt += 1;
                     tokio::time::sleep(CONNECT_RETRY).await;
@@ -401,11 +500,24 @@ mod imp {
             }
         };
         // This launch was started by the user and may bring a window to the
-        // foreground; pass that right on to the running instance.
+        // foreground; pass that right on to the running instance alone.
         // SAFETY: plain Win32 call without pointers.
-        unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+        unsafe { AllowSetForegroundWindow(owner) };
         client.write_all(request).await?;
         client.shutdown().await
+    }
+
+    /// The owner's pipe and the id of its process. A name an earlier run left
+    /// behind may lead to another user's pipe by now, so the request goes
+    /// only to a process of this user in this session.
+    fn connect(data_dir: &Path) -> io::Result<(NamedPipeClient, u32)> {
+        let nonce = std::fs::read_to_string(data_dir.join(PIPE_FILE))?;
+        if nonce.len() != NONCE_BYTES * 2 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let client = ClientOptions::new().open(pipe_name(data_dir, &nonce))?;
+        let owner = pipe_server(&client, Peer::SameSession)?;
+        Ok((client, owner))
     }
 }
 
@@ -413,7 +525,7 @@ mod imp {
 mod tests {
     use super::*;
 
-    fn runtime() -> Runtime {
+    fn runtime() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -421,10 +533,15 @@ mod tests {
             .unwrap()
     }
 
-    fn show(activation_token: Option<&str>) -> Request {
-        Request::Show {
+    fn activation(activation_token: Option<&str>, links: &[&str]) -> Activation {
+        Activation {
             activation_token: activation_token.map(str::to_owned),
+            links: links.iter().map(|link| (*link).to_owned()).collect(),
         }
+    }
+
+    fn show(activation_token: Option<&str>) -> Request {
+        Request::Show(activation(activation_token, &[]))
     }
 
     #[test]
@@ -432,24 +549,46 @@ mod tests {
         let runtime = runtime();
         let directory = tempfile::tempdir().unwrap();
         let Acquired::Primary(mut primary) =
-            acquire(&runtime, directory.path(), show(None)).unwrap()
+            acquire(runtime.handle(), directory.path(), show(None)).unwrap()
         else {
             panic!("the first launch must own the profile");
         };
         let (shown_tx, shown_rx) = std::sync::mpsc::channel();
-        primary.serve(&runtime, move |token| shown_tx.send(token).unwrap());
+        primary.serve(runtime.handle(), move |activation| {
+            shown_tx.send(activation).unwrap()
+        });
 
         assert!(matches!(
-            acquire(&runtime, directory.path(), show(Some("launcher-token_1"))).unwrap(),
+            acquire(
+                runtime.handle(),
+                directory.path(),
+                show(Some("launcher-token_1"))
+            )
+            .unwrap(),
             Acquired::Forwarded
         ));
         assert_eq!(
-            shown_rx.recv_timeout(Duration::from_secs(5)).unwrap().as_deref(),
-            Some("launcher-token_1")
+            shown_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            activation(Some("launcher-token_1"), &[])
+        );
+
+        // A mail link opened while the application runs reaches it whole.
+        let link = format!(
+            "mailto:a+b@example.com?subject=Hi&body={}%0D%0Aend",
+            "x".repeat(100_000)
+        );
+        let request = Request::Show(activation(None, &[&link, "mailto:"]));
+        assert!(matches!(
+            acquire(runtime.handle(), directory.path(), request).unwrap(),
+            Acquired::Forwarded
+        ));
+        assert_eq!(
+            shown_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            activation(None, &[&link, "mailto:"])
         );
 
         assert!(matches!(
-            acquire(&runtime, directory.path(), Request::Nothing).unwrap(),
+            acquire(runtime.handle(), directory.path(), Request::Nothing).unwrap(),
             Acquired::Forwarded
         ));
         assert!(
@@ -459,7 +598,7 @@ mod tests {
 
         drop(primary);
         assert!(matches!(
-            acquire(&runtime, directory.path(), show(None)).unwrap(),
+            acquire(runtime.handle(), directory.path(), show(None)).unwrap(),
             Acquired::Primary(_)
         ));
     }
@@ -470,26 +609,93 @@ mod tests {
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
         assert_ne!(profile_key(first.path()), profile_key(second.path()));
-        let Acquired::Primary(_first) = acquire(&runtime, first.path(), show(None)).unwrap()
+        let Acquired::Primary(_first) =
+            acquire(runtime.handle(), first.path(), show(None)).unwrap()
         else {
             panic!("first profile");
         };
         assert!(matches!(
-            acquire(&runtime, second.path(), show(None)).unwrap(),
+            acquire(runtime.handle(), second.path(), show(None)).unwrap(),
             Acquired::Primary(_)
         ));
     }
 
+    /// The lock in the data directory, which only this user's processes can
+    /// take, decides who owns the profile, not what listens on the endpoint.
+    #[test]
+    fn the_process_holding_the_lock_owns_the_profile() {
+        let runtime = runtime();
+        let directory = tempfile::tempdir().unwrap();
+        let held = lock(directory.path()).unwrap().unwrap();
+        assert!(matches!(
+            acquire(runtime.handle(), directory.path(), Request::Nothing).unwrap(),
+            Acquired::Forwarded
+        ));
+        drop(held);
+        assert!(matches!(
+            acquire(runtime.handle(), directory.path(), Request::Nothing).unwrap(),
+            Acquired::Primary(_)
+        ));
+    }
+
+    /// Another user could create a pipe under a name known in advance and
+    /// take this user's launches, so no two owners use the same one.
+    #[cfg(windows)]
+    #[test]
+    fn each_owner_listens_under_a_new_pipe_name() {
+        let runtime = runtime();
+        let directory = tempfile::tempdir().unwrap();
+        let named = || std::fs::read_to_string(directory.path().join("instance.pipe")).unwrap();
+        let Acquired::Primary(first) =
+            acquire(runtime.handle(), directory.path(), show(None)).unwrap()
+        else {
+            panic!("the first launch must own the profile");
+        };
+        let first_name = named();
+        drop(first);
+        let Acquired::Primary(_second) =
+            acquire(runtime.handle(), directory.path(), show(None)).unwrap()
+        else {
+            panic!("the next launch must own the profile");
+        };
+        assert_ne!(named(), first_name);
+    }
+
     #[test]
     fn only_well_formed_show_requests_are_accepted() {
-        assert_eq!(parse_show(&encode_show(None)), Some(None));
+        let round_trip = |activation: Activation| parse_show(&encode_show(&activation));
         assert_eq!(
-            parse_show(&encode_show(Some("abc:123"))),
-            Some(Some("abc:123".to_owned()))
+            round_trip(activation(None, &[])),
+            Some(activation(None, &[]))
+        );
+        assert_eq!(
+            round_trip(activation(Some("abc:123"), &["mailto:a@example.com"])),
+            Some(activation(Some("abc:123"), &["mailto:a@example.com"]))
         );
         // Invalid tokens are dropped by the sender rather than the request.
-        assert_eq!(parse_show(&encode_show(Some("has space"))), Some(None));
-        assert_eq!(parse_show(&encode_show(Some(&"x".repeat(MAX_TOKEN + 1)))), Some(None));
+        assert_eq!(
+            round_trip(activation(Some("has space"), &[])),
+            Some(activation(None, &[]))
+        );
+        assert_eq!(
+            round_trip(activation(Some(&"x".repeat(MAX_TOKEN + 1)), &[])),
+            Some(activation(None, &[]))
+        );
+        // So are links the owner would refuse, and raw line breaks are
+        // encoded the way the link means them.
+        let too_long = format!("mailto:?body={}", "x".repeat(mailto::MAX_URI_BYTES));
+        assert_eq!(
+            round_trip(activation(
+                None,
+                &["https://example.com", &too_long, "mailto:?body=a\r\nb"]
+            )),
+            Some(activation(None, &["mailto:?body=a%0D%0Ab"]))
+        );
+        let many = vec!["mailto:a@example.com"; MAX_LAUNCH_LINKS + 3];
+        assert_eq!(
+            round_trip(activation(None, &many)).unwrap().links.len(),
+            MAX_LAUNCH_LINKS
+        );
 
         for request in [
             &b"quit\n"[..],
@@ -499,9 +705,22 @@ mod tests {
             b"show a b\n",
             b"shows\n",
             b"show \xff\n",
+            b"show\nhttps://example.com\n",
+            b"show\nmailto:a@example.com",
+            b"show\nmailto:a@example.com\n\n",
+            b"mailto:a@example.com\n",
         ] {
             assert_eq!(parse_show(request), None, "{request:?}");
         }
-        assert!(MAX_REQUEST as usize >= encode_show(Some(&"x".repeat(MAX_TOKEN))).len());
+        let largest = activation(
+            Some(&"x".repeat(MAX_TOKEN)),
+            &vec![
+                &*format!("mailto:?body={}", "x".repeat(mailto::MAX_URI_BYTES - 13));
+                MAX_LAUNCH_LINKS
+            ],
+        );
+        assert_eq!(largest.links[0].len(), mailto::MAX_URI_BYTES);
+        assert!(MAX_REQUEST as usize >= encode_show(&largest).len());
+        assert_eq!(round_trip(largest.clone()), Some(largest));
     }
 }

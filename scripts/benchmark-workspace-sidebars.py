@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check bounded contacts/calendar sidebar construction with slint-viewer 1.18+.
+"""Check bounded contacts/calendar sidebar construction with slint-viewer 1.19+.
 
 Screenshots are written to /tmp/workspace-sidebars. This measures UI delegate
 construction, not compiled application timing or hardware performance.
@@ -20,18 +20,19 @@ def fixture(workspace, count):
         return [dict(
             id=i, account_id=i // 5, group_start=i % 5 == 0,
             name=f"Calendar {i}", account_name=f"Account {i // 5}",
-            email=f"account{i // 5}@example.com", provider="local", color="",
+            email=f"account{i // 5}@example.com", initials="AC", has_avatar=False, avatar_tone=0,
+            provider="local", color="",
             color_index=i % 4, read_only=False, enabled=True,
             is_default=i % 5 == 0, last_synced="",
         ) for i in range(count)]
 
-    empty = dict(id=-1, name="", email="", initials="", has_avatar=False,
+    empty = dict(id=-1, name="", email="", initials="", avatar_tone=0, has_avatar=False,
                  count="", selected=False)
 
     def row(kind, key, account=None):
         return dict(kind=kind, key=key, account=account or empty, open=True)
 
-    rows = [row("unified-heading", "heading"), row("unified-section", "unified"),
+    rows = [row("unified-heading", "heading"),
             row("all", "all"), row("favorites", "favorites"),
             row("accounts-heading", "accounts")]
     for i in range(count):
@@ -39,7 +40,6 @@ def fixture(workspace, count):
                        email=f"account{i}@example.com", initials="AC", count="12")
         rows.extend([row("account", f"account:{i}", account),
                      row("contacts", f"contacts:account:{i}", account)])
-    rows.append(row("hint", "hint"))
     return rows
 
 
@@ -102,7 +102,7 @@ def main():
                     (directory / "data.json").write_text(json.dumps(data))
                     screenshot = OUTPUT / f"{workspace}-{count}-{state}.png"
                     result = subprocess.run([
-                        "slint-viewer", "--style", "fluent", "--load-data", str(directory / "data.json"),
+                        "slint-viewer", "--edition", "1.19", "--style", "fluent", "--load-data", str(directory / "data.json"),
                         "--screenshot", str(screenshot), str(directory / "main.slint"),
                     ], capture_output=True, text=True, check=True)
                     delegates = (result.stdout + result.stderr).count(MARKER)

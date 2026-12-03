@@ -1,8 +1,8 @@
 use blitz_traits::node_id::NodeId;
-use parley::{AlignmentOptions, BreakReason, IndentOptions};
+use parley::{AlignmentOptions, BreakReason, IndentOptions, InlineBoxKind};
 use style::values::specified::box_::{DisplayInside, DisplayOutside};
 use style::values::{
-    computed::{CSSPixelLength, Contain},
+    computed::{BaselineSource, CSSPixelLength, Contain},
     generics::text::GenericTextIndent,
 };
 use taffy::{
@@ -328,22 +328,6 @@ impl LayoutPassState<'_> {
         let suppresses_baseline = style.contain().suppresses_baseline();
         drop(style);
 
-        // Short circuit if inline context contains no text or inline boxes
-        if !has_styles_preventing_being_collapsed_through
-            && inline_layout.text.is_empty()
-            && inline_layout.layout.inline_boxes().len() == 0
-        {
-            // Put layout back
-            self.nodes[node_id]
-                .data
-                .downcast_element_mut()
-                .unwrap()
-                .inline_layout_data = Some(inline_layout);
-            return LayoutOutput::from_outer_size(
-                Size::ZERO.maybe_max(container_pb.sum_axes().map(Some)),
-            );
-        }
-
         // Compute available space
         let available_space = Size {
             width: known_dimensions
@@ -404,9 +388,11 @@ impl LayoutPassState<'_> {
         // Update inline boxes
         for ibox in inline_layout.layout.inline_boxes_mut() {
             let style = self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
+            // Margin and padding percentages resolve against the containing block's
+            // width on every side (CSS 2.1 §8.3, §8.4).
             let margin = style
                 .margin()
-                .resolve_or_zero(child_inputs.parent_size, resolve_calc_value);
+                .resolve_or_zero(child_inputs.parent_size.width, resolve_calc_value);
 
             #[cfg(feature = "floats")]
             let is_floated = style.float().is_floated();
@@ -414,12 +400,11 @@ impl LayoutPassState<'_> {
             let is_floated = false;
 
             let is_out_of_flow = style.position().is_out_of_flow();
-            // The baseline of an inline-block is the baseline of its last in-flow line box,
-            // unless it has no line boxes or it is a block-axis scroll container (except buttons), in which
-            // case it is the bottom margin edge (CSS 2 §10.8.1, css-align-3 §9.1
-            // `baseline-source: auto`; `overflow: clip` is not a scroll container). Other
-            // atomic inlines (flex, grid, table) export a baseline regardless of `overflow`,
-            // clamped to their border box if they are scroll containers (css-align-3 §9.1).
+            // `baseline-source: auto` selects the last baseline for inline-blocks and the first
+            // for other atomic inlines. A block-axis scroll-container inline-block (except buttons)
+            // instead uses its bottom margin edge, but only with `auto` (css-align-3 §9.1).
+            // `overflow: clip` is not a scroll container. Exported scroll-container baselines
+            // are clamped to the border box.
             // A layout-contained box is treated as having no baseline (css-contain-1 §3.3).
             let overflow = style.overflow();
             let box_style = style.style.get_box();
@@ -427,6 +412,12 @@ impl LayoutPassState<'_> {
                 style.effective_display().inside(),
                 DisplayInside::Flow | DisplayInside::FlowRoot
             );
+            let baseline_source = box_style.clone_baseline_source();
+            let uses_last_baseline = match baseline_source {
+                BaselineSource::Auto => is_flow,
+                BaselineSource::First => false,
+                BaselineSource::Last => true,
+            };
             let is_scroll_container = !matches!(overflow.y, Overflow::Visible | Overflow::Clip);
             let is_block_axis_scroll_container = is_flow
                 && is_scroll_container
@@ -434,30 +425,76 @@ impl LayoutPassState<'_> {
                     .flags
                     .intersects(StyleFlags::IS_BUTTON | StyleFlags::IS_BUTTON_INPUT);
             let contain_layout = box_style.clone_contain().contains(Contain::LAYOUT);
-            let exports_baseline = !is_block_axis_scroll_container && !contain_layout;
+            let exports_baseline = !(baseline_source == BaselineSource::Auto
+                && is_block_axis_scroll_container)
+                && !contain_layout;
             let box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
             drop(style);
 
-            if is_out_of_flow || is_floated {
+            // A float, an absolutely positioned box or the empty box after a
+            // `<br>` that clears floats.
+            if is_out_of_flow || is_floated || ibox.kind == InlineBoxKind::CustomOutOfFlow {
                 ibox.width = 0.0;
                 ibox.height = 0.0;
                 ibox.baseline = None;
             } else {
-                let output = self.compute_child_layout(taffy::NodeId::from(ibox.id), box_inputs);
+                let mut output =
+                    self.compute_child_layout(taffy::NodeId::from(ibox.id), box_inputs);
+                // Measured, a box whose styles fix its size returns that size
+                // without laying out its content, so without the baseline its
+                // line sits on, and a table row measured that way came out
+                // taller than it is laid out. As Taffy's flexbox does for
+                // baseline alignment, lay the box out to find its baseline. A
+                // block container finds its last baseline only when laid out,
+                // so one sitting on it is laid out too.
+                let on_baseline = ibox.vertical_align.alignment
+                    == parley::AlignmentBaseline::Baseline
+                    && !matches!(
+                        ibox.vertical_align.shift,
+                        parley::BaselineShift::Top | parley::BaselineShift::Bottom
+                    );
+                if exports_baseline
+                    && box_inputs.run_mode == RunMode::ComputeSize
+                    && box_inputs.axis != RequestedAxis::Horizontal
+                    && output.baselines.last.is_none()
+                    && (output.baselines.first.is_none() || (uses_last_baseline && on_baseline))
+                {
+                    output = self.compute_child_layout(
+                        taffy::NodeId::from(ibox.id),
+                        LayoutInput {
+                            run_mode: RunMode::PerformLayout,
+                            axis: RequestedAxis::Both,
+                            ..box_inputs
+                        },
+                    );
+                }
                 ibox.width = (margin.left + margin.right + output.size.width) * scale;
+                // A block container's last baseline, which only its latest
+                // layout records, for a box sitting on it.
+                let recorded_last = (uses_last_baseline && on_baseline)
+                    .then(|| {
+                        let node = &self.nodes[NodeId::from_u64(ibox.id)];
+                        node.element_data()?.layout_data().last_baseline
+                    })
+                    .flatten();
                 ibox.baseline = if exports_baseline {
-                    output
-                        .baselines
-                        .last
-                        .or(output.baselines.first)
-                        .map(|baseline| {
-                            let baseline = if is_scroll_container {
-                                baseline.clamp(0.0, output.size.height)
-                            } else {
-                                baseline
-                            };
-                            (margin.top + baseline) * scale
-                        })
+                    let baseline = if uses_last_baseline {
+                        output
+                            .baselines
+                            .last
+                            .or(recorded_last)
+                            .or(output.baselines.first)
+                    } else {
+                        output.baselines.first.or(output.baselines.last)
+                    };
+                    baseline.map(|baseline| {
+                        let baseline = if is_scroll_container {
+                            baseline.clamp(0.0, output.size.height)
+                        } else {
+                            baseline
+                        };
+                        (margin.top + baseline) * scale
+                    })
                 } else {
                     None
                 };
@@ -474,6 +511,13 @@ impl LayoutPassState<'_> {
                 } else {
                     (margin_box_height.max(0.0) * scale).min(f32::MAX)
                 };
+                // An image, inline block or inline table is in-flow content even
+                // without height, so its line keeps its strut (CSS 2.1 section
+                // 9.4.2), as in browsers. Parley counts a box without height as
+                // nothing, so the box reserves a sliver of height.
+                if ibox.kind == InlineBoxKind::InFlow && ibox.height == 0.0 {
+                    ibox.height = f32::EPSILON;
+                }
             }
         }
 
@@ -507,7 +551,6 @@ impl LayoutPassState<'_> {
 
                 #[cfg(feature = "floats")]
                 let float_width = match available_space.width {
-                    AvailableSpace::Definite(_) => 0.0,
                     AvailableSpace::MinContent => {
                         let mut width: f32 = 0.0;
                         for ibox in inline_layout.layout.inline_boxes_mut() {
@@ -516,9 +559,10 @@ impl LayoutPassState<'_> {
                                     self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
                                 (
                                     style.float().is_floated(),
-                                    style
-                                        .margin()
-                                        .resolve_or_zero(child_inputs.parent_size, resolve_calc_value),
+                                    style.margin().resolve_or_zero(
+                                        child_inputs.parent_size.width,
+                                        resolve_calc_value,
+                                    ),
                                 )
                             };
 
@@ -533,7 +577,10 @@ impl LayoutPassState<'_> {
 
                         width * scale
                     }
-                    AvailableSpace::MaxContent => {
+                    // A definite available width only occurs here when shrink-to-fit sizing,
+                    // which needs the max-content contribution of the floats (backported from
+                    // DioxusLabs/blitz#980).
+                    AvailableSpace::MaxContent | AvailableSpace::Definite(_) => {
                         // When computing a max-content size the available width is effectively
                         // infinite, so floats never wrap onto a new "band" due to a lack of
                         // horizontal space. They only move below preceding floats when the `clear`
@@ -552,9 +599,10 @@ impl LayoutPassState<'_> {
                                 (
                                     style.float(),
                                     style.clear(),
-                                    style
-                                        .margin()
-                                        .resolve_or_zero(child_inputs.parent_size, resolve_calc_value),
+                                    style.margin().resolve_or_zero(
+                                        child_inputs.parent_size.width,
+                                        resolve_calc_value,
+                                    ),
                                 )
                             };
 
@@ -594,8 +642,7 @@ impl LayoutPassState<'_> {
                     AvailableSpace::Definite(limit) => (limit * scale)
                         .min(max_content_width + float_width)
                         .max(min_content_width),
-                }
-                .ceil();
+                };
 
                 let style_width = node_size.width.map(|w| w * scale);
                 let min_width = node_min_size.width.map(|w| w * scale);
@@ -638,7 +685,7 @@ impl LayoutPassState<'_> {
                 .inline_layout_data = Some(inline_layout);
 
             let measured_size = inputs.known_dimensions.unwrap_or(taffy::Size {
-                width: width.ceil() / scale,
+                width: width / scale,
                 // Height is ignored if RequestedAxis if Horizontal
                 height: 0.0,
             });
@@ -661,14 +708,40 @@ impl LayoutPassState<'_> {
             .layout
             .set_text_indent(resolved_text_indent * scale, indent_options);
 
+        // Content sized to fit exactly (e.g. shrink-to-fit) can end up a few ulps wider than
+        // `width`: the width goes through round trips in CSS px, and the line breaker sums
+        // advances in a different order to `calculate_content_widths`. Give the line breaker a
+        // few ulps of slack in that case so that the content doesn't wrap.
+        let max_advance = {
+            let max_content_width = inline_layout.layout.calculate_content_widths().max;
+            let fit_width = width.max(max_content_width);
+            let rounding_error = (fit_width + pbw).abs() * 8.0 * f32::EPSILON;
+            if (max_content_width - width).abs() <= rounding_error {
+                fit_width + rounding_error
+            } else {
+                width
+            }
+        };
+        #[cfg(feature = "floats")]
+        let slack = max_advance - width;
+
         #[cfg(not(feature = "floats"))]
         {
-            inline_layout.layout.break_all_lines(Some(width));
+            inline_layout.layout.break_all_lines(Some(max_advance));
         }
 
         // Out-of-flow candidates bubbled up from this container and its in-flow subtree.
         // These are laid out by the out-of-flow positioning pass (`compute_oof_layout`).
         let mut oof_candidates = OofCandidates::new();
+        // Floats placed in this formatting context, and out-of-flow candidates bubbled
+        // up from them. They move with the content when `align-content` shifts it.
+        #[cfg(feature = "floats")]
+        let mut placed_floats = Vec::new();
+        // Whether a `<br>` that clears floats moved a line below them.
+        #[cfg(feature = "floats")]
+        let mut cleared_floats = false;
+        #[cfg(feature = "floats")]
+        let mut float_oof_candidates = OofCandidates::new();
 
         // Perform inline layout
         #[cfg(feature = "floats")]
@@ -677,8 +750,15 @@ impl LayoutPassState<'_> {
             let initial_slot = block_ctx.find_content_slot(0.0, Clear::None, None);
             let mut has_active_floats = initial_slot.segment_id.is_some();
             let state = breaker.state_mut();
-            state.set_layout_max_advance(width);
-            state.set_line_max_advance(initial_slot.width * scale);
+            state.set_layout_max_advance(max_advance);
+            // Lines have no height limit. An infinite one, unlike Parley's `f32::MAX`
+            // default, can never be exceeded, even by an infinitely tall box.
+            state.set_line_max_height(f32::INFINITY);
+            // With huge insets, f32 rounding can make a float slot slightly wider than
+            // the layout, which Parley's line breaker rejects (DioxusLabs/blitz#1443).
+            let layout_max_advance = state.layout_max_advance();
+            state
+                .set_line_max_advance((initial_slot.width * scale + slack).min(layout_max_advance));
             state.set_line_x(initial_slot.x * scale);
             state.set_line_y((initial_slot.y * scale) as f64);
 
@@ -703,28 +783,54 @@ impl LayoutPassState<'_> {
                                 block_ctx.find_content_slot(min_y as f32, Clear::None, None);
                             has_active_floats = next_slot.segment_id.is_some();
 
-                            state.set_line_max_advance(next_slot.width * scale);
+                            state.set_line_max_advance(
+                                (next_slot.width * scale + slack).min(layout_max_advance),
+                            );
                             state.set_line_x(next_slot.x * scale);
                             state.set_line_y((next_slot.y * scale) as f64);
                         } else {
                             state.set_line_x(0.0);
-                            state.set_line_max_advance(width);
+                            state.set_line_max_advance(max_advance);
                         }
 
                         continue;
                     }
                     YieldData::MaxHeightExceeded(_) => {
-                        // We never constrain line height, so this means the
-                        // measured content is unrepresentable. Retrying without
-                        // changing breaker state would loop forever. Let the
-                        // embedding application recover from the layout failure.
-                        panic!("Inline content exceeded the line breaker's height limit");
+                        // Unreachable with an infinite height limit. Should it happen,
+                        // breaking the line again without a limit still makes progress.
+                        debug_assert!(false, "line breaker yielded MaxHeightExceeded");
+                        breaker.state_mut().set_line_max_height(f32::INFINITY);
+                        continue;
                     }
                     YieldData::InlineBoxBreak(box_break_data) => {
                         let state = breaker.state_mut();
                         let node_id = NodeId::from_u64(box_break_data.inline_box_id);
 
-                        let (direction, clear, margin) = {
+                        // The box after a `<br>` that clears floats: the line
+                        // it starts goes below them.
+                        let br_clear = {
+                            let style = self.child_layout_style(&self.nodes[node_id]);
+                            (!style.float().is_floated()).then(|| style.clear())
+                        };
+                        if let Some(clear) = br_clear {
+                            let min_y = state.line_y() / scale as f64;
+                            let slot = block_ctx.find_content_slot(min_y as f32, clear, None);
+                            cleared_floats |= f64::from(slot.y) > min_y;
+                            has_active_floats = slot.segment_id.is_some();
+                            state.set_line_max_advance(
+                                (slot.width * scale + slack).min(layout_max_advance),
+                            );
+                            state.set_line_x(slot.x * scale);
+                            state.set_line_y((slot.y * scale) as f64);
+                            state.append_inline_box_to_line(
+                                box_break_data.advance,
+                                f32::NEG_INFINITY,
+                                f32::NEG_INFINITY,
+                            );
+                            continue;
+                        }
+
+                        let (direction, clear, margin, width) = {
                             let style = self.child_layout_style(&self.nodes[node_id]);
                             // We can assume that the box is a float because we only set `break_on_box: true` for floats
                             let direction = match style.float() {
@@ -735,17 +841,21 @@ impl LayoutPassState<'_> {
                             (
                                 direction,
                                 style.clear(),
-                                style
-                                    .margin()
-                                    .resolve_or_zero(child_inputs.parent_size, resolve_calc_value),
+                                style.margin().resolve_or_zero(
+                                    child_inputs.parent_size.width,
+                                    resolve_calc_value,
+                                ),
+                                style.size().width,
                             )
                         };
 
                         let margin_sum = margin.sum_axes();
 
+                        // The float's margin box shrinks to the available width, so its
+                        // border box gets that width less its margins (CSS 2.1 §10.3.5).
                         let mut output = self.compute_child_layout(
                             crate::taffy_node_id(node_id),
-                            float_child_inputs,
+                            inline_box_inputs(width, margin, float_child_inputs),
                         );
                         let min_y = state.line_y() as f32 / scale;
 
@@ -763,7 +873,9 @@ impl LayoutPassState<'_> {
                             block_ctx.find_content_slot(min_y as f32, Clear::None, None);
                         has_active_floats = next_slot.segment_id.is_some();
 
-                        state.set_line_max_advance(next_slot.width * scale);
+                        state.set_line_max_advance(
+                            (next_slot.width * scale + slack).min(layout_max_advance),
+                        );
                         state.set_line_x(next_slot.x * scale);
                         state.set_line_y((next_slot.y * scale) as f64);
 
@@ -778,9 +890,10 @@ impl LayoutPassState<'_> {
 
                         // Translate anchors from item-relative to container-relative
                         // coordinates and collect candidates bubbled from the float's subtree
+                        placed_floats.push(node_id);
                         if !output.oof_candidates.is_empty() {
                             output.oof_candidates.translate(location);
-                            oof_candidates.append(&mut output.oof_candidates);
+                            float_oof_candidates.append(&mut output.oof_candidates);
                         }
 
                         // dbg!(&layout.size);
@@ -835,9 +948,10 @@ impl LayoutPassState<'_> {
 
         // Parley lays out empty text as a single strut-height line (text-editor semantics),
         // but a line box containing no text, inline boxes or other in-flow content is a
-        // zero-height line box in CSS (CSS2 §9.4.2).
-        let has_inline_content =
-            !inline_layout.text.is_empty() || inline_layout.layout.inline_boxes().len() > 0;
+        // zero-height line box in CSS (CSS2 §9.4.2), and so is one with only white space
+        // that collapses away, such as the space around an empty `<a name>`.
+        let has_inline_content = inline_layout.layout.inline_boxes().len() > 0
+            || (!inline_layout.text.is_empty() && !inline_layout.only_collapsible_space);
 
         let mut height = if has_inline_content {
             inline_layout.layout.height()
@@ -862,6 +976,36 @@ impl LayoutPassState<'_> {
         {
             height -= last_line.metrics().line_height;
             trailing_empty_line = Some(line_count - 1);
+        }
+
+        // Parley's height sums the lines' heights, which misses the gap a
+        // `<br>` that clears floats leaves above the line after it, so the
+        // content ends at its last line instead. A last line with nothing
+        // but that `<br>`'s empty box adds only the gap.
+        #[cfg(feature = "floats")]
+        if cleared_floats {
+            let counted = trailing_empty_line.unwrap_or(line_count);
+            height = inline_layout
+                .layout
+                .lines()
+                .take(counted)
+                .map(|line| {
+                    let metrics = line.metrics();
+                    let only_boxes = line.text_range().is_empty()
+                        && line.items().all(|item| {
+                            matches!(
+                                item,
+                                parley::layout::PositionedLayoutItem::InlineBox(ibox)
+                                    if ibox.kind == InlineBoxKind::CustomOutOfFlow
+                            )
+                        });
+                    if only_boxes {
+                        metrics.block_min_coord
+                    } else {
+                        metrics.block_max_coord
+                    }
+                })
+                .fold(0.0, f32::max);
         }
 
         #[cfg(feature = "floats")]
@@ -903,9 +1047,10 @@ impl LayoutPassState<'_> {
 
         let container_direction = self.nodes[node_id].layout_style().direction();
 
-        // `align-content` aligns the line boxes (as a single unit) within the content box in
-        // the block axis. Floats are positioned relative to the formatting context and are not
-        // moved. The offset is stored on the text layout for painting and hit-testing.
+        // `align-content` aligns the entire contents (as a single unit) within the content box
+        // in the block axis (https://drafts.csswg.org/css-align-3/#distribution-block). This
+        // includes table cells' `vertical-align`. The offset is stored on the text layout for
+        // painting and hit-testing.
         let align_content = BlockContainerStyle::align_content(&self.nodes[node_id].layout_style());
         let block_offset = if align_content.keyword() == taffy::AlignContentKeyword::Normal {
             0.0
@@ -917,12 +1062,38 @@ impl LayoutPassState<'_> {
         inline_layout.block_offset = block_offset;
         let line_box_top = container_pb.top + block_offset;
 
+        // Floats belong to the contents when this box roots their formatting context.
+        #[cfg(feature = "floats")]
+        {
+            if is_bfc_root && block_offset != 0.0 {
+                for &float_id in &placed_floats {
+                    self.nodes[float_id].unrounded_layout_mut().location.y += block_offset;
+                }
+                float_oof_candidates.translate(taffy::Point {
+                    x: 0.0,
+                    y: block_offset,
+                });
+            }
+            oof_candidates.append(&mut float_oof_candidates);
+        }
+
         // Store sizes and positions of inline boxes
         let mut ibox_order: u32 = 0;
         let mut span_cb_flags = StyleFlags::empty();
         for line in inline_layout.layout.lines() {
             for item in line.items() {
                 if let parley::layout::PositionedLayoutItem::InlineBox(ibox) = item {
+                    // The empty box after a `<br>` that clears floats is no box
+                    // of the `<br>`'s.
+                    #[cfg(feature = "floats")]
+                    if ibox.kind == InlineBoxKind::CustomOutOfFlow
+                        && !self
+                            .child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)])
+                            .float()
+                            .is_floated()
+                    {
+                        continue;
+                    }
                     let order = ibox_order;
                     ibox_order += 1;
                     if inputs.run_mode == RunMode::PerformLayout {
@@ -933,13 +1104,13 @@ impl LayoutPassState<'_> {
                     let style = self.child_layout_style(node);
                     let padding = style
                         .padding()
-                        .resolve_or_zero(child_inputs.parent_size, resolve_calc_value);
+                        .resolve_or_zero(child_inputs.parent_size.width, resolve_calc_value);
                     let border = style
                         .border()
-                        .resolve_or_zero(child_inputs.parent_size, resolve_calc_value);
+                        .resolve_or_zero(child_inputs.parent_size.width, resolve_calc_value);
                     let margin = style
                         .margin()
-                        .resolve_or_zero(child_inputs.parent_size, resolve_calc_value);
+                        .resolve_or_zero(child_inputs.parent_size.width, resolve_calc_value);
 
                     #[cfg(feature = "floats")]
                     let is_floated = style.float() != Float::None;

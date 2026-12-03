@@ -1,5 +1,7 @@
 //! Visible sidebar projection and batched, retained Slint model updates.
 use super::*;
+use crate::mail_scope::category_role;
+use flectar_mail_core::autolabel::Category;
 
 pub(super) type SidebarModel = crate::retained_model::RetainedModel<SidebarRow>;
 const MAX_ANIMATED_SIDEBAR_ROWS: usize = 256;
@@ -143,6 +145,8 @@ fn collapse_new_account_label_sections(
     for account_id in account_ids {
         if initialized.insert(account_id) {
             collapsed.insert(format!("account-labels:{account_id}"));
+            // A Gmail account's labels under More, as in Gmail (#253).
+            collapsed.insert(format!("account-labels-more:{account_id}"));
         }
     }
 }
@@ -169,11 +173,12 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         depth,
         has_children,
         expanded,
-        is_standard,
+        role,
         is_selectable,
         can_create_children,
         can_rename,
         can_delete,
+        can_hide,
         label_has_emoji,
         label,
         scope,
@@ -182,10 +187,12 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         avatar,
         avatar_image,
         has_avatar,
+        avatar_tone,
         is_account,
         count,
         color,
         has_custom_color,
+        status,
     } = &a.mailbox;
     let other = &b.mailbox;
     a.key == b.key
@@ -200,11 +207,12 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         && *depth == other.depth
         && *has_children == other.has_children
         && *expanded == other.expanded
-        && *is_standard == other.is_standard
+        && *role == other.role
         && *is_selectable == other.is_selectable
         && *can_create_children == other.can_create_children
         && *can_rename == other.can_rename
         && *can_delete == other.can_delete
+        && *can_hide == other.can_hide
         && *label_has_emoji == other.label_has_emoji
         && *label == other.label
         && *scope == other.scope
@@ -212,11 +220,61 @@ fn same_row(a: &SidebarRow, b: &SidebarRow) -> bool {
         && *detail == other.detail
         && *avatar == other.avatar
         && *has_avatar == other.has_avatar
+        && *avatar_tone == other.avatar_tone
         && *is_account == other.is_account
         && *count == other.count
         && *color == other.color
         && *has_custom_color == other.has_custom_color
+        && *status == other.status
         && (!has_avatar || *avatar_image == other.avatar_image)
+}
+
+/// The names the window gives the standard mailboxes and the automatic
+/// categories in its language, lowercased, which the sidebar filter and the
+/// label picker's search match as well as the names they are stored under.
+#[derive(Debug, Default)]
+pub(super) struct MailboxNames(Vec<(MailboxRole, String)>);
+
+impl MailboxNames {
+    fn matches(&self, role: MailboxRole, query: &str) -> bool {
+        self.0
+            .iter()
+            .any(|(named, name)| *named == role && name.contains(query))
+    }
+}
+
+thread_local! {
+    // The UI thread filters the sidebar, so each thread keeps its own names
+    // and tests running in parallel threads stay independent.
+    static MAILBOX_NAMES: RefCell<MailboxNames> = RefCell::default();
+}
+
+/// Whether the window's name for `role` has `query`, which is lowercased.
+pub(super) fn mailbox_name_matches(role: MailboxRole, query: &str) -> bool {
+    MAILBOX_NAMES.with_borrow(|names| names.matches(role, query))
+}
+
+/// Gives this thread names in place of the window's, for tests.
+#[cfg(test)]
+pub(super) fn set_mailbox_names_for_test(names: &[(MailboxRole, &str)]) {
+    MAILBOX_NAMES.set(MailboxNames(
+        names
+            .iter()
+            .map(|(role, name)| (*role, name.to_lowercase()))
+            .collect(),
+    ));
+}
+
+/// Loads the names after the window's language changed.
+pub(super) fn reload_mailbox_names(app: &AppWindow) {
+    let words = app.global::<MailboxWords>();
+    let names = StandardMailbox::ALL
+        .into_iter()
+        .map(StandardMailbox::role)
+        .chain(Category::ALL.into_iter().map(category_role))
+        .map(|role| (role, words.invoke_name(role).to_lowercase()))
+        .collect();
+    MAILBOX_NAMES.set(MailboxNames(names));
 }
 
 pub(super) fn refresh_sidebar(state: &Rc<RefCell<InboxState>>) {
@@ -257,7 +315,7 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
     let query = state.folder_filter.trim();
     let filtering = !query.is_empty();
     let no_collapsed_folders = HashSet::new();
-    let mailboxes = make_mailbox_rows(
+    let mut mailboxes = make_mailbox_rows(
         &state.mailboxes,
         &state.profile_avatar_images,
         &state.labels,
@@ -267,11 +325,23 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
             &state.collapsed_folder_ids
         },
     );
+    let statuses = crate::account_status::statuses(&state);
+    for mailbox in mailboxes.iter_mut().filter(|mailbox| mailbox.is_account) {
+        if let Some(status) = statuses.get(&mailbox.account_id) {
+            mailbox.status = status.clone();
+        }
+    }
     let account_names = mailboxes
         .iter()
         .filter(|mailbox| mailbox.is_account)
         .map(|mailbox| (mailbox.account_id, mailbox.label.clone()))
         .collect::<HashMap<_, _>>();
+    let gmail_account_ids = state
+        .connected_accounts
+        .iter()
+        .filter(|account| account.mail_protocol == MailProtocol::Gmail)
+        .filter_map(|account| i32::try_from(account.id).ok())
+        .collect::<HashSet<_>>();
     let mut labels = make_label_rows(&state.labels, None, "");
     for label in &mut labels {
         if let Some(name) = account_names.get(&label.account_id) {
@@ -279,15 +349,12 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
         } else if label.is_global {
             label.account_name = "All accounts".into();
         }
+        label.gmail = gmail_account_ids.contains(&label.account_id);
     }
-    let gmail_account_ids = state
-        .connected_accounts
-        .iter()
-        .filter(|account| account.mail_protocol == MailProtocol::Gmail)
-        .filter_map(|account| i32::try_from(account.id).ok())
-        .collect::<HashSet<_>>();
-    let rows = if filtering {
-        make_filtered_sidebar_rows(mailboxes, labels, query, &gmail_account_ids)
+    let mut rows = if filtering {
+        MAILBOX_NAMES.with_borrow(|names| {
+            make_filtered_sidebar_rows(mailboxes, labels, query, &gmail_account_ids, names)
+        })
     } else {
         make_sidebar_rows(
             SidebarLayout::for_account_count(state.mail_accounts().len()),
@@ -306,6 +373,17 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
                 .and_then(|local| i32::try_from(local.account_id).ok()),
         )
     };
+    if !filtering {
+        crate::saved_searches::place(
+            &mut rows,
+            &state.saved_searches,
+            &state.collapsed_sidebar_sections,
+            state
+                .local_mail
+                .and_then(|local| i32::try_from(local.account_id).ok()),
+        );
+    }
+    set_label_badges(&mut rows, &state.labels, &state.sidebar_badges);
     // Model notifications can synchronously inspect application state.
     let model = Rc::clone(&state.sidebar_rows);
     let animation = Rc::clone(&state.sidebar_animation);
@@ -313,21 +391,74 @@ pub(super) fn refresh_sidebar_with_motion(state: &Rc<RefCell<InboxState>>, anima
     animation.reconcile(&model, rows, animate);
 }
 
+/// Puts the badges of label, category, Important and Other rows on them. A
+/// collapsed nested label adds the labels it hides, as folders do.
+fn set_label_badges(
+    rows: &mut [SidebarRow],
+    labels: &[flectar_mail_core::models::Label],
+    badges: &SidebarBadges,
+) {
+    let own = |id: i64| badges.labels.get(&id).copied().unwrap_or(0);
+    // Nested labels are named by path within their account, as
+    // `account_label_rows` nests them: "Travel/2026" sits under "Travel".
+    let ids = labels
+        .iter()
+        .map(|label| ((label.owner_account_id, label.name.as_str()), label.id))
+        .collect::<HashMap<_, _>>();
+    let mut hidden = HashMap::<i64, u32>::new();
+    for label in labels.iter().filter(|label| own(label.id) > 0) {
+        let mut name = label.name.as_str();
+        while let Some((parent, _)) = name.rsplit_once('/') {
+            let Some(parent_id) = ids.get(&(label.owner_account_id, parent)) else {
+                break;
+            };
+            let total = hidden.entry(*parent_id).or_default();
+            *total = total.saturating_add(own(label.id));
+            name = parent;
+        }
+    }
+    for row in rows {
+        let count = match row.kind {
+            SidebarRowKind::Important => {
+                row.mailbox.count = sidebar_badge_text(badges.important as usize).into();
+                continue;
+            }
+            SidebarRowKind::Other => {
+                row.mailbox.count = sidebar_badge_text(badges.other as usize).into();
+                continue;
+            }
+            SidebarRowKind::Category | SidebarRowKind::GlobalLabel => own(row.label.id.into()),
+            SidebarRowKind::AccountLabel if row.label.has_children && !row.label.expanded => {
+                let id = i64::from(row.label.id);
+                own(id).saturating_add(hidden.get(&id).copied().unwrap_or(0))
+            }
+            SidebarRowKind::AccountLabel => own(row.label.id.into()),
+            _ => continue,
+        };
+        row.label.count = sidebar_badge_text(count as usize).into();
+    }
+}
+
 fn make_filtered_sidebar_rows(
     mailboxes: Vec<MailboxRow>,
     labels: Vec<MailLabelRow>,
     query: &str,
     gmail_account_ids: &HashSet<i32>,
+    mailbox_names: &MailboxNames,
 ) -> Vec<SidebarRow> {
     use SidebarRowKind as Kind;
 
     let query = query.to_lowercase();
     let mut accounts = Vec::new();
     let mut folders: HashMap<i32, Vec<MailboxRow>> = HashMap::new();
-    for mailbox in mailboxes {
+    for mut mailbox in mailboxes {
         if mailbox.is_account {
+            // Search results show accounts open, with their folders' badges.
+            mailbox.count = Default::default();
             accounts.push(mailbox);
-        } else if mailbox.label.to_lowercase().contains(&query) {
+        } else if mailbox.label.to_lowercase().contains(&query)
+            || mailbox_names.matches(mailbox.role, &query)
+        {
             folders.entry(mailbox.account_id).or_default().push(mailbox);
         }
     }
@@ -335,10 +466,9 @@ fn make_filtered_sidebar_rows(
     let mut account_labels: HashMap<i32, Vec<MailLabelRow>> = HashMap::new();
     let mut global_labels = Vec::new();
     let mut categories = Vec::new();
-    for mut label in labels
-        .into_iter()
-        .filter(|label| label.name.to_lowercase().contains(&query))
-    {
+    for mut label in labels.into_iter().filter(|label| {
+        label.name.to_lowercase().contains(&query) || mailbox_names.matches(label.role, &query)
+    }) {
         label.display_name = label.name.clone();
         label.depth = 0;
         label.has_children = false;
@@ -469,6 +599,75 @@ fn account_label_rows(
             .collect();
     }
 
+    // As Gmail's label list shows them (#253): the labels it hides, and those
+    // it shows only while they have unread mail when they have none, wait
+    // under More with the labels in them.
+    let more = labels_under_more(&account_labels);
+    let (under_more, listed): (Vec<_>, Vec<_>) = account_labels
+        .into_iter()
+        .partition(|label| more.contains(&label.id));
+    let mut rows = label_tree_rows(listed, account_id, collapsed);
+    if !under_more.is_empty() {
+        // Shut at first, and below the labels it shows, as in Gmail.
+        let key = format!("account-labels-more:{account_id}");
+        let open = !collapsed.contains(&key);
+        if open {
+            rows.extend(label_tree_rows(under_more, account_id, collapsed));
+        }
+        rows.push(SidebarRow {
+            open,
+            mailbox: MailboxRow {
+                account_id,
+                ..Default::default()
+            },
+            ..row(Kind::AccountLabelsMore, &key)
+        });
+    }
+    rows
+}
+
+/// The labels of one Gmail account that Gmail's label list doesn't show
+/// now, with the labels in them (#253).
+fn labels_under_more(labels: &[MailLabelRow]) -> HashSet<i32> {
+    let has_unread = |label: &MailLabelRow| !label.count.is_empty() && label.count != "0";
+    let not_shown = labels
+        .iter()
+        .filter(|label| {
+            label.gmail
+                && match label.listing {
+                    LabelListing::Shown => false,
+                    LabelListing::ShownIfUnread => !has_unread(label),
+                    LabelListing::Hidden => true,
+                }
+        })
+        .map(|label| label.name.as_str())
+        .collect::<HashSet<_>>();
+    labels
+        .iter()
+        .filter(|label| {
+            let mut name = label.name.as_str();
+            loop {
+                if not_shown.contains(name) {
+                    return true;
+                }
+                match name.rsplit_once('/') {
+                    Some((parent, _)) => name = parent,
+                    None => return false,
+                }
+            }
+        })
+        .map(|label| label.id)
+        .collect()
+}
+
+/// One account's labels as a tree, a label in the one its name is in.
+fn label_tree_rows(
+    account_labels: Vec<MailLabelRow>,
+    account_id: i32,
+    collapsed: &HashSet<String>,
+) -> Vec<SidebarRow> {
+    use SidebarRowKind as Kind;
+
     let ids_by_name = account_labels
         .iter()
         .map(|label| (label.name.to_string(), label.id))
@@ -571,6 +770,32 @@ fn make_sidebar_rows(
             let (local, mut rows): (Vec<_>, Vec<_>) = accounts
                 .into_iter()
                 .partition(|row| Some(row.mailbox.account_id) == local_mail);
+            // Snoozed follows the account's Starred and Scheduled its Sent,
+            // as in the unified list.
+            let after = |rows: &[SidebarRow], suffix: &str| {
+                rows.iter()
+                    .position(|row| row.mailbox.scope.ends_with(suffix))
+                    .map(|found| found + 1)
+            };
+            // Without a Starred row, they lead the account's own rows,
+            // under its header.
+            let header = rows
+                .iter()
+                .position(|row| row.mailbox.is_account)
+                .map_or(0, |found| found + 1);
+            // They are the account's rows: a collapsed account hides them.
+            let open = rows
+                .iter()
+                .find(|row| row.mailbox.is_account)
+                .is_none_or(|account| {
+                    !collapsed.contains(&format!("account:{}", account.mailbox.account_id))
+                });
+            if open {
+                let snoozed = after(&rows, ":Starred").unwrap_or(header);
+                rows.insert(snoozed, row(SidebarRowKind::Snoozed, "snoozed"));
+                let scheduled = after(&rows, ":Sent").unwrap_or(snoozed + 1);
+                rows.insert(scheduled, row(SidebarRowKind::Scheduled, "scheduled"));
+            }
             rows.extend(shared);
             rows.extend(local);
             rows
@@ -584,11 +809,21 @@ fn unified_rows(unified: Vec<MailboxRow>) -> Vec<SidebarRow> {
         row(Kind::UnifiedHeading, "unified-heading"),
         row(Kind::UnifiedInbox, "unified-inbox"),
     ];
-    rows.extend(unified.into_iter().map(|mailbox| SidebarRow {
-        key: format!("unified:{}", mailbox.scope).into(),
-        mailbox,
-        ..row(Kind::UnifiedMailbox, "")
-    }));
+    for mailbox in unified {
+        let follower = match mailbox.scope.as_str() {
+            // Snoozed mail of every account after Starred, and mail waiting
+            // to be sent after Sent, as in Gmail.
+            "Unified Starred" => Some(row(Kind::Snoozed, "snoozed")),
+            "Unified Sent" => Some(row(Kind::Scheduled, "scheduled")),
+            _ => None,
+        };
+        rows.push(SidebarRow {
+            key: format!("unified:{}", mailbox.scope).into(),
+            mailbox,
+            ..row(Kind::UnifiedMailbox, "")
+        });
+        rows.extend(follower);
+    }
     rows
 }
 
@@ -649,12 +884,16 @@ fn account_rows(
             folders.entry(mailbox.account_id).or_default().push(mailbox);
         }
     }
-    for account in accounts {
+    for mut account in accounts {
         let account_id = account.account_id;
         let account_name = account.label.clone();
         let can_create_top_level_mailbox = account.can_create_children;
         let key = format!("account:{account_id}");
         let open = !collapsed.contains(&key);
+        // An open account shows each folder's badge instead of their total.
+        if open {
+            account.count = Default::default();
+        }
         rows.push(SidebarRow {
             mailbox: account,
             ..section(Kind::Account, &key, collapsed)
@@ -760,6 +999,126 @@ mod tests {
 
     fn defaults() -> HashSet<String> {
         HashSet::from(["categories".into(), "global-labels".into()])
+    }
+
+    #[test]
+    fn label_rows_show_their_unread_mail_and_collapsed_ones_what_they_hide() {
+        use flectar_mail_core::models::Label;
+        let label = |id, name: &str, owner_account_id| Label {
+            id,
+            name: name.into(),
+            color: "#6b7280".into(),
+            keyword: name.into(),
+            position: 0,
+            owner_account_id,
+            is_auto: false,
+            list_visibility: Default::default(),
+        };
+        let labels = vec![
+            Label {
+                is_auto: true,
+                ..label(1, "News", None)
+            },
+            label(20, "Work", None),
+            label(30, "Travel", Some(2)),
+            label(31, "Travel/2026", Some(2)),
+            label(32, "Travel/2026/Spring", Some(2)),
+            // Another account's label with the same path is not nested here.
+            label(40, "Travel/2026", Some(3)),
+        ];
+        let badges = SidebarBadges {
+            labels: HashMap::from([(1, 4), (20, 2), (30, 1), (31, 3), (32, 5), (40, 8)]),
+            important: 7,
+            other: 9,
+        };
+        let label_row = |kind, id, has_children, expanded| SidebarRow {
+            label: MailLabelRow {
+                id,
+                has_children,
+                expanded,
+                ..Default::default()
+            },
+            ..row(kind, format!("label:{id}"))
+        };
+        let mut rows = vec![
+            row(Kind::Important, "important"),
+            row(Kind::Other, "other"),
+            label_row(Kind::Category, 1, false, true),
+            label_row(Kind::GlobalLabel, 20, false, true),
+            label_row(Kind::AccountLabel, 30, true, false),
+            label_row(Kind::AccountLabel, 31, true, true),
+        ];
+
+        set_label_badges(&mut rows, &labels, &badges);
+
+        let counts = rows
+            .iter()
+            .map(|row| match row.kind {
+                Kind::Important | Kind::Other => row.mailbox.count.to_string(),
+                _ => row.label.count.to_string(),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(counts, ["7", "9", "4", "2", "9", "3"]);
+    }
+
+    #[test]
+    fn an_account_shows_its_total_only_while_collapsed() {
+        let mut mailboxes = accounts(1, 2);
+        mailboxes[0].count = "5".into();
+        let account_count = |collapsed: &HashSet<String>| {
+            make_sidebar_rows(
+                SidebarLayout::SingleAccount,
+                mailboxes.clone(),
+                Vec::new(),
+                Vec::new(),
+                &HashSet::new(),
+                collapsed,
+                None,
+            )
+            .into_iter()
+            .find(|row| row.kind == Kind::Account)
+            .unwrap()
+            .mailbox
+            .count
+        };
+        assert_eq!(account_count(&HashSet::new()), "");
+        assert_eq!(account_count(&HashSet::from(["account:1".into()])), "5");
+        // Search results show accounts open.
+        let filtered = make_filtered_sidebar_rows(
+            mailboxes.clone(),
+            Vec::new(),
+            "folder",
+            &HashSet::new(),
+            &MailboxNames::default(),
+        );
+        assert_eq!(filtered[0].kind, Kind::Account);
+        assert_eq!(filtered[0].mailbox.count, "");
+    }
+
+    #[test]
+    fn a_collapsed_single_account_hides_its_snoozed_and_scheduled_too() {
+        let mailboxes = accounts(1, 7);
+        let account = mailboxes
+            .iter()
+            .find(|mailbox| mailbox.is_account)
+            .unwrap()
+            .account_id;
+        let shown = |collapsed: HashSet<String>| {
+            make_sidebar_rows(
+                SidebarLayout::SingleAccount,
+                accounts(1, 7),
+                vec![],
+                vec![],
+                &HashSet::new(),
+                &collapsed,
+                None,
+            )
+            .iter()
+            .filter(|row| matches!(row.kind, Kind::Snoozed | Kind::Scheduled))
+            .count()
+        };
+        assert_eq!(shown(HashSet::new()), 2);
+        assert_eq!(shown(HashSet::from([format!("account:{account}")])), 0);
     }
 
     #[test]
@@ -1171,6 +1530,92 @@ mod tests {
     }
 
     #[test]
+    fn gmail_labels_its_label_list_hides_wait_under_more() {
+        let label = |id, name: &str, listing, count: &str| MailLabelRow {
+            id,
+            account_id: 1,
+            name: name.into(),
+            display_name: name.into(),
+            gmail: true,
+            listing,
+            count: count.into(),
+            ..Default::default()
+        };
+        let labels = vec![
+            label(1, "Work", LabelListing::Shown, ""),
+            label(2, "Old", LabelListing::Hidden, ""),
+            label(3, "Old/2019", LabelListing::Shown, "3"),
+            label(4, "Receipts", LabelListing::ShownIfUnread, ""),
+            label(5, "Travel", LabelListing::ShownIfUnread, "2"),
+        ];
+        let rows = |collapsed: &HashSet<String>| {
+            make_sidebar_rows(
+                SidebarLayout::SingleAccount,
+                accounts(1, 0),
+                vec![],
+                labels.clone(),
+                &HashSet::from([1]),
+                collapsed,
+                None,
+            )
+            .into_iter()
+            .filter(|row| matches!(row.kind, Kind::AccountLabel | Kind::AccountLabelsMore))
+            .map(|row| match row.kind {
+                Kind::AccountLabel => row.label.display_name.to_string(),
+                _ => format!("{} open={}", row.key, row.open),
+            })
+            .collect::<Vec<_>>()
+        };
+        // Shut, More follows the labels Gmail shows: one with unread mail
+        // that shows only then, and not the labels in a hidden one.
+        assert_eq!(
+            rows(&HashSet::from(["account-labels-more:1".to_owned()])),
+            ["Work", "Travel", "account-labels-more:1 open=false"]
+        );
+        // Open, the rest show above it, as a tree of their own.
+        assert_eq!(
+            rows(&HashSet::new()),
+            [
+                "Work",
+                "Travel",
+                "Old",
+                "2019",
+                "Receipts",
+                "account-labels-more:1 open=true"
+            ]
+        );
+        // Other accounts' labels show whatever their listing.
+        let other = vec![MailLabelRow {
+            gmail: false,
+            listing: LabelListing::Hidden,
+            ..label(6, "Kept", LabelListing::Hidden, "")
+        }];
+        let kept = make_sidebar_rows(
+            SidebarLayout::SingleAccount,
+            accounts(1, 0),
+            vec![],
+            other,
+            &HashSet::new(),
+            &HashSet::new(),
+            None,
+        );
+        assert!(kept.iter().any(|row| row.label.id == 6));
+        assert!(!kept.iter().any(|row| row.kind == Kind::AccountLabelsMore));
+    }
+
+    #[test]
+    fn a_new_accounts_more_starts_shut() {
+        let mut initialized = HashSet::new();
+        let mut collapsed = HashSet::new();
+        collapse_new_account_label_sections([1], &mut initialized, &mut collapsed);
+        assert!(collapsed.contains("account-labels-more:1"));
+        // Opened later, it stays open.
+        collapsed.remove("account-labels-more:1");
+        collapse_new_account_label_sections([1], &mut initialized, &mut collapsed);
+        assert!(!collapsed.contains("account-labels-more:1"));
+    }
+
+    #[test]
     fn sidebar_filter_finds_account_and_global_labels() {
         let labels = vec![
             MailLabelRow {
@@ -1186,7 +1631,13 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let rows = make_filtered_sidebar_rows(accounts(2, 0), labels, "travel", &HashSet::new());
+        let rows = make_filtered_sidebar_rows(
+            accounts(2, 0),
+            labels,
+            "travel",
+            &HashSet::new(),
+            &MailboxNames::default(),
+        );
         assert!(
             rows.iter()
                 .any(|row| row.kind == Kind::AccountLabel && row.label.id == 11)
@@ -1195,6 +1646,99 @@ mod tests {
             rows.iter()
                 .any(|row| row.kind == Kind::GlobalLabel && row.label.id == 22)
         );
+    }
+
+    fn category_rows() -> Vec<MailLabelRow> {
+        vec![
+            MailLabelRow {
+                id: 1,
+                name: "Marketing".into(),
+                is_auto: true,
+                role: MailboxRole::Marketing,
+                ..Default::default()
+            },
+            // A category with a name of its own has no role to be named by.
+            MailLabelRow {
+                id: 2,
+                name: "Offers".into(),
+                is_auto: true,
+                ..Default::default()
+            },
+            MailLabelRow {
+                id: 3,
+                name: "Social".into(),
+                is_auto: true,
+                role: MailboxRole::Social,
+                ..Default::default()
+            },
+            MailLabelRow {
+                id: 4,
+                name: "Marketing plans".into(),
+                is_global: true,
+                ..Default::default()
+            },
+        ]
+    }
+
+    #[test]
+    fn category_rows_keep_their_roles_and_stored_names() {
+        let rows = shared_navigation_rows(&category_rows(), &HashSet::new());
+        let categories = rows
+            .iter()
+            .filter(|row| row.kind == Kind::Category)
+            .map(|row| (row.label.id, row.label.role, row.label.name.to_string()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            categories,
+            [
+                (1, MailboxRole::Marketing, "Marketing".into()),
+                (2, MailboxRole::None, "Offers".into()),
+                (3, MailboxRole::Social, "Social".into()),
+            ]
+        );
+
+        let filtered = make_filtered_sidebar_rows(
+            accounts(1, 0),
+            category_rows(),
+            "marketing",
+            &HashSet::new(),
+            &MailboxNames::default(),
+        );
+        let roles = filtered
+            .iter()
+            .filter(|row| row.kind == Kind::Category)
+            .map(|row| (row.label.id, row.label.role))
+            .collect::<Vec<_>>();
+        assert_eq!(roles, [(1, MailboxRole::Marketing)]);
+    }
+
+    #[test]
+    fn category_filter_matches_the_names_the_window_shows() {
+        // The window's names stand for the roles, not for the names stored.
+        let names = MailboxNames(vec![
+            (MailboxRole::Marketing, "营销".into()),
+            (MailboxRole::Social, "社交".into()),
+        ]);
+        let found = |query| {
+            make_filtered_sidebar_rows(
+                accounts(1, 0),
+                category_rows(),
+                query,
+                &HashSet::new(),
+                &names,
+            )
+            .into_iter()
+            .filter(|row| matches!(row.kind, Kind::Category | Kind::GlobalLabel))
+            .map(|row| row.label.id)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(found("营销"), [1]);
+        assert_eq!(found("社交"), [3]);
+        // The stored English names still find them, as folders' do, and a
+        // renamed category is found by its own name only.
+        assert_eq!(found("marketing"), [1, 4]);
+        assert_eq!(found("offers"), [2]);
+        assert!(found("推销").is_empty());
     }
 
     #[test]
@@ -1273,12 +1817,38 @@ mod tests {
     }
 
     #[test]
+    fn folder_filter_matches_standard_mailboxes_by_their_shown_names() {
+        // The account's Archive mailbox, and a folder of its own that is
+        // also called Archive.
+        let mut data = accounts(1, 2);
+        data[1].label = "Archive".into();
+        data[1].role = MailboxRole::Archive;
+        data[2].label = "Archive".into();
+        let names = MailboxNames(vec![(MailboxRole::Archive, "归档".into())]);
+        let filter = |query| {
+            make_filtered_sidebar_rows(data.clone(), vec![], query, &HashSet::new(), &names)
+                .into_iter()
+                .filter(|row| row.kind == Kind::Folder)
+                .map(|row| row.mailbox.folder_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(filter("归档"), [data[1].folder_id]);
+        assert_eq!(filter("archive"), [data[1].folder_id, data[2].folder_id]);
+    }
+
+    #[test]
     fn folder_filter_is_case_insensitive_and_keeps_account_context() {
         let mut data = accounts(2, 3);
         data[2].label = "Receipts".into();
         data[5].label = "RECEIPTS 2025".into();
 
-        let rows = make_filtered_sidebar_rows(data, vec![], "receipts", &HashSet::new());
+        let rows = make_filtered_sidebar_rows(
+            data,
+            vec![],
+            "receipts",
+            &HashSet::new(),
+            &MailboxNames::default(),
+        );
         assert_eq!(
             rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
             vec![Kind::Account, Kind::Folder, Kind::Account, Kind::Folder]
@@ -1540,6 +2110,41 @@ mod interaction_tests {
         }
     }
 
+    /// The centre of the shown control labelled `label`, so the clicks follow
+    /// the sidebars' layout rather than fixed coordinates.
+    fn control_centre(app: &AppWindow, label: &str) -> (f32, f32) {
+        use i_slint_core::accessibility::AccessibleStringProperty;
+        use i_slint_core::item_tree::ItemRc;
+        use i_slint_core::items::AccessibleRole;
+        use i_slint_core::window::WindowInner;
+        use std::ops::ControlFlow;
+        let inner = WindowInner::from_pub(app.window());
+        let item = ItemRc::new_root(inner.component())
+            .visit_descendants(|item| {
+                if item.is_visible()
+                    && matches!(
+                        item.accessible_role(),
+                        AccessibleRole::Button | AccessibleRole::Checkbox
+                    )
+                    && item
+                        .accessible_string_property(AccessibleStringProperty::Label)
+                        .as_deref()
+                        == Some(label)
+                {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap_or_else(|| panic!("no control labelled {label:?}"));
+        let geometry = item.geometry();
+        let origin = item.map_to_window(geometry.origin);
+        (
+            origin.x + geometry.width() / 2.,
+            origin.y + geometry.height() / 2.,
+        )
+    }
+
     #[test]
     fn workspace_sidebars_survive_scrolling_and_layout_recreation() {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -1611,7 +2216,7 @@ mod interaction_tests {
             }
             let animate = motion_for_click
                 .upgrade()
-                .is_some_and(|app| app.global::<MotionSettings>().get_enabled());
+                .is_some_and(|app| app.global::<MotionSettings>().get_movement());
             animation_for_click.reconcile(
                 &model_for_click,
                 make_sidebar_rows(
@@ -1674,14 +2279,8 @@ mod interaction_tests {
         };
         let closed_frame = draw_after(Duration::from_secs(1));
         assert!(model.row_count() > 1_000);
-        // Desktop workspaces sit below the 44px top bar; the compact drawer
-        // starts at the top of the window.
-        const TOP_BAR_HEIGHT: f32 = 44.;
-        const COMPACT_CATEGORY_HEADER_CENTER_Y: f32 = 169.;
-        const COMPACT_ACCOUNT_HEADER_CENTER_Y: f32 = 232.;
-        const CATEGORY_HEADER_CENTER_Y: f32 = COMPACT_CATEGORY_HEADER_CENTER_Y + TOP_BAR_HEIGHT;
-        const ACCOUNT_HEADER_CENTER_Y: f32 = COMPACT_ACCOUNT_HEADER_CENTER_Y + TOP_BAR_HEIGHT;
-        dispatch_click(140., CATEGORY_HEADER_CENTER_Y);
+        let categories = control_centre(&app, "Categories");
+        dispatch_click(categories.0, categories.1);
         assert!(!collapsed.borrow().contains("categories"));
         assert!(
             model
@@ -1707,7 +2306,7 @@ mod interaction_tests {
             sidebar_region(&opening_frame),
             sidebar_region(&opened_frame)
         );
-        dispatch_click(140., CATEGORY_HEADER_CENTER_Y);
+        dispatch_click(categories.0, categories.1);
         assert!(collapsed.borrow().contains("categories"));
         assert!(
             model
@@ -1725,15 +2324,16 @@ mod interaction_tests {
         );
         draw();
         app.global::<MotionSettings>().set_enabled(false);
-        dispatch_click(140., CATEGORY_HEADER_CENTER_Y);
+        dispatch_click(categories.0, categories.1);
         assert!(!collapsed.borrow().contains("categories"));
         assert!(model.iter().all(|row| !row.reveal_row));
-        dispatch_click(140., CATEGORY_HEADER_CENTER_Y);
+        dispatch_click(categories.0, categories.1);
         assert!(collapsed.borrow().contains("categories"));
         assert!(model.iter().all(|row| row.show_row));
         app.global::<MotionSettings>().set_enabled(true);
         draw();
-        click(140., ACCOUNT_HEADER_CENTER_Y);
+        let account = control_centre(&app, "Large account");
+        click(account.0, account.1);
         assert!(collapsed.borrow().contains("account:1"));
         assert!(model.row_count() < 10);
         // Hiding/showing the whole sidebar and switching desktop layouts
@@ -1746,7 +2346,8 @@ mod interaction_tests {
         app.set_workspace_layout("default".into());
         draw();
         assert!(collapsed.borrow().contains("account:1"));
-        click(140., ACCOUNT_HEADER_CENTER_Y);
+        let account = control_centre(&app, "Large account");
+        click(account.0, account.1);
         assert!(!collapsed.borrow().contains("account:1"));
         assert!(model.row_count() > 1_000);
         // Virtualized rows are recreated after scrolling in both directions.
@@ -1760,16 +2361,19 @@ mod interaction_tests {
             });
             draw();
         }
-        click(140., CATEGORY_HEADER_CENTER_Y);
+        let categories = control_centre(&app, "Categories");
+        click(categories.0, categories.1);
         assert!(!collapsed.borrow().contains("categories"));
         app.window().set_size(slint::PhysicalSize::new(390, 844));
         draw();
         click(31., 29.); // Open the compact folder drawer.
-        click(140., COMPACT_CATEGORY_HEADER_CENTER_Y);
+        let categories = control_centre(&app, "Categories");
+        click(categories.0, categories.1);
         assert!(collapsed.borrow().contains("categories"));
         click(340., 200.); // Close the drawer through its backdrop.
         click(31., 29.);
-        click(140., COMPACT_ACCOUNT_HEADER_CENTER_Y);
+        let account = control_centre(&app, "Large account");
+        click(account.0, account.1);
         assert!(collapsed.borrow().contains("account:1"));
         // Contacts uses the same retained update machinery and shared row controls.
         app.window().set_size(slint::PhysicalSize::new(1320, 800));
@@ -1812,14 +2416,11 @@ mod interaction_tests {
             *selected_for_click.borrow_mut() = scope.to_string()
         });
         draw();
-        const CONTACT_FAVORITES_CENTER_Y: f32 = 182. + TOP_BAR_HEIGHT;
-        // The account disclosure follows the unified heading/section, three
-        // unified scopes, and the accounts heading. Keep the click centered
-        // in the 45 px Account 1 row rather than on the heading above it.
-        const CONTACT_ACCOUNT_SECTION_CENTER_Y: f32 = 303. + TOP_BAR_HEIGHT;
-        click(140., CONTACT_FAVORITES_CENTER_Y);
+        let favorites = control_centre(&app, "Favorites");
+        click(favorites.0, favorites.1);
         assert_eq!(*selected_scope.borrow(), "Favorites");
-        click(140., CONTACT_ACCOUNT_SECTION_CENTER_Y);
+        let account = control_centre(&app, "Account 1");
+        click(account.0, account.1);
         assert!(contacts.borrow().collapsed_sections.contains("account:1"));
         for delta_y in [-10_000., 1_000_000.] {
             app.window().dispatch_event(WindowEvent::PointerScrolled {
@@ -1834,7 +2435,8 @@ mod interaction_tests {
         app.set_contacts_sidebar_collapsed(false);
         draw();
         assert!(contacts.borrow().collapsed_sections.contains("account:1"));
-        click(140., CONTACT_ACCOUNT_SECTION_CENTER_Y);
+        let account = control_centre(&app, "Account 1");
+        click(account.0, account.1);
         assert!(!contacts.borrow().collapsed_sections.contains("account:1"));
 
         // Calendar source toggles survive recycling and unrelated date changes.
@@ -1870,7 +2472,8 @@ mod interaction_tests {
             calendar::apply_calendar(&weak.unwrap(), &state, today);
         });
         draw();
-        click(82., 372. + TOP_BAR_HEIGHT); // The first calendar's visibility toggle.
+        let toggle = control_centre(&app, "Hide Calendar 1");
+        click(toggle.0, toggle.1);
         assert!(!calendar.borrow().sources[0].enabled);
         for delta_y in [-10_000., 1_000_000.] {
             app.window().dispatch_event(WindowEvent::PointerScrolled {
@@ -1891,7 +2494,8 @@ mod interaction_tests {
         app.set_active_view("calendar".into());
         draw();
         assert!(!calendar.borrow().source_rows.row_data(0).unwrap().enabled);
-        click(82., 372. + TOP_BAR_HEIGHT); // The first calendar's visibility toggle.
+        let toggle = control_centre(&app, "Show Calendar 1");
+        click(toggle.0, toggle.1);
         assert!(calendar.borrow().sources[0].enabled);
         app.hide().unwrap();
     }

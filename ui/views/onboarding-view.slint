@@ -1,16 +1,17 @@
 import { FormField } from "../components/settings-components.slint";
 import { AppIcon } from "../app-icon.slint";
-import { MailPorts, MailSecurityFields } from "../components/mail-security-fields.slint";
+import { MailAdvancedFields, MailPorts, MailSecurityFields } from "../components/mail-security-fields.slint";
 import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
 import { HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
 import { Button } from "../components/button.slint";
 import { CopyableDiagnostic } from "../components/copyable-diagnostic.slint";
-import { LineEdit } from "../components/controls.slint";
-import { OnScreenSurface } from "../components/on-screen-surface.slint";
+import { AccountDiscovery, AccountDiscoveryNotice } from "../account-discovery.slint";
+import { LineEdit, TextLink } from "../components/controls.slint";
 import { ProviderButton } from "../components/provider-button.slint";
 import { OAuthSetupDialog } from "../dialogs/oauth-setup-dialog.slint";
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { SyncUi } from "../device-sync.slint";
 
 export component OnboardingView inherits Rectangle {
     in property <bool> google-available: false;
@@ -36,6 +37,13 @@ export component OnboardingView inherits Rectangle {
     in-out property <string> incoming-security: "tls";
     in-out property <string> smtp-security: "tls";
     in-out property <string> trusted-certificate-pem;
+    // The account form's advanced settings (#252).
+    in-out property <bool> account-sends-mail: true;
+    in-out property <string> incoming-login: "automatic";
+    in-out property <string> smtp-login: "automatic";
+    in-out property <string> smtp-username;
+    in-out property <string> smtp-password;
+    private property <bool> advanced-open: false;
     in-out property <string> account-username;
     in property <string> status: "";
     in property <color> page-bg;
@@ -60,17 +68,24 @@ export component OnboardingView inherits Rectangle {
     callback start-oauth(string);
     callback cancel-oauth();
     callback import-accounts();
+    // Join Flectar Mail Sync with a code from another device or the recovery
+    // code: "code" or "recovery".
+    callback join-sync(string);
+    in property <string> privacy-policy-url;
+    callback open-link(string);
 
     private property <bool> account-form-valid: root.account-email != ""
         && root.account-password != ""
+        && AccountDiscovery.ready
         && (root.account-protocol == "jmap" || (
             root.incoming-host != ""
             && root.incoming-port != ""
-            && root.smtp-host != ""
-            && root.smtp-port != ""));
+            && (!root.account-sends-mail || (root.smtp-host != "" && root.smtp-port != ""))));
 
     function open-new-mail-account() {
         root.account-email = "";
+        AccountDiscovery.state = "";
+        AccountDiscovery.confirmed = false;
         root.account-username = "";
         root.account-password = "";
         root.account-protocol = "imap";
@@ -82,6 +97,12 @@ export component OnboardingView inherits Rectangle {
         root.incoming-port = "993";
         root.smtp-host = "";
         root.smtp-port = "465";
+        root.account-sends-mail = true;
+        root.incoming-login = "automatic";
+        root.smtp-login = "automatic";
+        root.smtp-username = "";
+        root.smtp-password = "";
+        root.advanced-open = false;
         root.show-account-status = false;
         root.account-form-open = true;
     }
@@ -91,6 +112,8 @@ export component OnboardingView inherits Rectangle {
             root.incoming-port = MailPorts.incoming(protocol, root.incoming-security);
         }
         root.account-protocol = protocol;
+        // Settings found for the address may list this protocol's server.
+        root.suggest-account-settings(root.account-email);
     }
 
     background: root.page-bg;
@@ -192,6 +215,13 @@ export component OnboardingView inherits Rectangle {
                     button-border: root.ui-border;
                     clicked => { root.open-new-mail-account(); }
                 }
+                if !root.google-available : Text {
+                    text: @tr("For Gmail with an app password, use Connect another provider.");
+                    color: root.muted-text;
+                    font-size: TypeScale.caption;
+                    horizontal-alignment: center;
+                    wrap: word-wrap; height: self.preferred-height;
+                }
                 if !root.google-available || !root.microsoft-available : Text {
                     text: !root.google-available && !root.microsoft-available
                         ? @tr("Add your own app keys to enable Gmail and Outlook.")
@@ -209,6 +239,51 @@ export component OnboardingView inherits Rectangle {
                     has-icon: true;
                     enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving;
                     clicked => { root.oauth-setup-open = true; }
+                }
+                // A new device can get its accounts from Flectar Mail Sync
+                // instead of setting them up again.
+                Rectangle { height: 8px; }
+                Text {
+                    text: @tr("Already syncing on another device? Add this one to it.");
+                    color: root.muted-text;
+                    font-size: TypeScale.caption;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                // Stacked like the buttons above: translations of these labels
+                // run long. A phone scans the code its other device shows,
+                // and a computer shows one for a phone to scan.
+                if SyncUi.can-scan : Button {
+                    height: 40px;
+                    text: @tr("Scan QR code");
+                    icon: @image-url("../icons/lucide/outline/scan-qr.svg");
+                    has-icon: true;
+                    enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving && !SyncUi.busy;
+                    clicked => { root.join-sync("scan"); }
+                }
+                Button {
+                    height: 40px;
+                    text: @tr("Enter code");
+                    icon: @image-url("../icons/lucide/outline/link.svg");
+                    has-icon: true;
+                    enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving && !SyncUi.busy;
+                    clicked => { root.join-sync("code"); }
+                }
+                if SyncUi.qr-pairing && !SyncUi.can-scan : Button {
+                    height: 40px;
+                    text: @tr("Show QR code");
+                    icon: @image-url("../icons/lucide/outline/qr-code.svg");
+                    has-icon: true;
+                    enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving && !SyncUi.busy;
+                    clicked => { root.join-sync("qr"); }
+                }
+                Button {
+                    height: 40px;
+                    text: @tr("Recovery code");
+                    icon: @image-url("../icons/lucide/outline/key.svg");
+                    has-icon: true;
+                    enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving && !SyncUi.busy;
+                    clicked => { root.join-sync("recovery"); }
                 }
                 Rectangle { height: 8px; }
                 Text {
@@ -278,6 +353,7 @@ export component OnboardingView inherits Rectangle {
                     value <=> root.account-username;
                     placeholder: @tr("Username (defaults to email)");
                 }
+                if AccountDiscovery.state != "" : AccountDiscoveryNotice { enabled: !root.account-setup-in-progress; text-color: root.muted-text; }
                 FormField {
                     enabled: !root.account-setup-in-progress;
                     height: 60px;
@@ -349,7 +425,7 @@ export component OnboardingView inherits Rectangle {
                         placeholder: MailPorts.incoming(root.account-protocol, root.incoming-security);
                     }
                 }
-                if root.account-protocol != "jmap" : HorizontalBox {
+                if root.account-protocol != "jmap" && root.account-sends-mail : HorizontalBox {
                     height: 60px;
                     padding: 0px;
                     spacing: 8px;
@@ -382,14 +458,25 @@ export component OnboardingView inherits Rectangle {
                     incoming-port <=> root.incoming-port;
                     smtp-port <=> root.smtp-port;
                     enabled: !root.account-setup-in-progress;
+                    sends-mail: root.account-sends-mail;
                     certificate-pem <=> root.trusted-certificate-pem;
                     import-certificate => { root.import-mail-certificate(); }
                 }
+                if root.account-protocol != "jmap" : MailAdvancedFields {
+                    incoming-protocol: root.account-protocol;
+                    expanded <=> root.advanced-open;
+                    sends-mail <=> root.account-sends-mail;
+                    incoming-login <=> root.incoming-login;
+                    smtp-login <=> root.smtp-login;
+                    smtp-username <=> root.smtp-username;
+                    smtp-password <=> root.smtp-password;
+                    enabled: !root.account-setup-in-progress;
+                }
                 Rectangle { height: 2px; }
-                if root.show-account-status && root.status != "" : OnScreenSurface {
+                if root.show-account-status && root.status != "" : Rectangle {
                     height: max(36px, setup-status.preferred-height + 16px);
                     background: root.account-setup-in-progress ? root.hover-surface : AppTheme.destructive.transparentize(0.9);
-                    border-radius: 8px;
+                    border-radius: LayoutMetrics.corner-radius;
                     border-width: 1px;
                     border-color: root.account-setup-in-progress ? root.ui-border : AppTheme.destructive.transparentize(0.45);
 
@@ -441,6 +528,17 @@ export component OnboardingView inherits Rectangle {
                 vertical-alignment: center;
                 wrap: word-wrap; height: self.preferred-height;
             }
+            }
+
+            // Settings, which links the policy too, opens only once an account
+            // exists.
+            if root.startup-ready : HorizontalLayout {
+                alignment: center;
+                padding-top: 12px;
+                TextLink {
+                    text: @tr("Privacy policy");
+                    clicked => { root.open-link(root.privacy-policy-url); }
+                }
             }
         }
     }

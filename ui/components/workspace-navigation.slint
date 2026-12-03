@@ -1,12 +1,21 @@
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { TypeScale } from "../typography.slint";
-import { LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { ActionTooltip, ActionTooltipSource } from "tooltip-bubble.slint";
+import { AppTheme, LayoutMetrics, MotionSettings } from "../design-system.slint";
+import { IconButton } from "controls.slint";
 import { WindowChrome, WindowDragArea } from "../window-chrome.slint";
 import { MailProfileRow } from "../models.slint";
 import { ProfileSwitcher } from "profile-switcher.slint";
 import { PaneDivider } from "workspace-layout.slint";
+import { TabRow, TabsUi, WorkspaceIcon } from "tabs-ui.slint";
+import { MailboxWords } from "../mailbox-words.slint";
+import { PopupMenu } from "popup-menu.slint";
+
+export { TabRow, TabsUi }
 
 
+// A destination in the desktop strip: the shared icon button, chosen with
+// the soft accent and its filled icon. The strip draws the help beside it.
 component ProductRailItem inherits Rectangle {
     in property <string> label;
     in property <image> outline-icon;
@@ -15,51 +24,35 @@ component ProductRailItem inherits Rectangle {
     in property <color> accent-color;
     in property <color> accent-background;
     in property <color> muted-color;
-    out property <bool> hovered: item-hit.has-hover;
+    out property <bool> hovered: button.hovered || button.focus-visible;
     callback clicked;
 
     // Desktop navigation is icon-only. The target and selected surface remain
     // square so each destination has an even, predictable hit area.
     height: 48px;
-    background: transparent;
 
-    Rectangle {
+    button := IconButton {
         x: (parent.width - self.width) / 2;
         y: 4px;
-        width: 40px;
-        height: 40px;
-        border-radius: 10px;
-        background: root.active || item-hit.has-hover ? root.accent-background : transparent;
-        animate background { duration: 140ms; easing: ease-out; }
-        Image {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            width: root.active ? LayoutMetrics.icon-size + 2px : LayoutMetrics.icon-size;
-            height: root.active ? LayoutMetrics.icon-size + 2px : LayoutMetrics.icon-size;
-            source: root.active ? root.filled-icon : root.outline-icon;
-            colorize: root.active ? root.accent-color : root.muted-color;
-            animate colorize { duration: 140ms; easing: ease-out; }
-            animate width, height { duration: 180ms; easing: spring(0.12); }
-            image-fit: contain;
-            accessible-role: none;
-        }
-        item-hit := TouchArea {
-            accessible-role: button;
-            accessible-label: root.label;
-            accessible-checked: root.active;
-            accessible-action-default => { root.clicked(); }
-            clicked => { root.clicked(); }
-            mouse-cursor: pointer;
-        }
+        width: LayoutMetrics.desktop-icon-button-size;
+        height: LayoutMetrics.desktop-icon-button-size;
+        ghost: true;
+        icon: root.active ? root.filled-icon : root.outline-icon;
+        icon-size: root.active ? LayoutMetrics.icon-size + 2px : LayoutMetrics.icon-size;
+        icon-color: root.active ? root.accent-color : root.muted-color;
+        hover-background: AppTheme.fill-hover;
+        active: root.active;
+        active-background: root.accent-background;
+        accessible-label: root.label;
+        accessible-checked: root.active;
+        clicked => { root.clicked(); }
     }
-
 }
 
 // The product rail is deliberately narrow: it switches workspaces without
 // competing with the context-specific sidebar immediately to its right.
 export component ProductRail inherits Rectangle {
     in-out property <string> active-view: "mail";
-    in property <bool> settings-active: false;
     in property <color> background-color;
     in property <color> divider-color;
     in property <color> accent-color;
@@ -106,7 +99,7 @@ export component ProductRail inherits Rectangle {
             label: @tr("Mail");
             outline-icon: @image-url("../icons/lucide/outline/mail.svg");
             filled-icon: @image-url("../icons/lucide/filled/mail.svg");
-            active: !root.settings-active && root.active-view == "mail";
+            active: root.active-view == "mail";
             accent-color: root.accent-color;
             accent-background: root.accent-background;
             muted-color: root.muted-color;
@@ -117,7 +110,7 @@ export component ProductRail inherits Rectangle {
             label: @tr("Calendar");
             outline-icon: @image-url("../icons/lucide/outline/calendar.svg");
             filled-icon: @image-url("../icons/lucide/filled/calendar.svg");
-            active: !root.settings-active && root.active-view == "calendar";
+            active: root.active-view == "calendar";
             accent-color: root.accent-color;
             accent-background: root.accent-background;
             muted-color: root.muted-color;
@@ -128,7 +121,7 @@ export component ProductRail inherits Rectangle {
             label: @tr("Files");
             outline-icon: @image-url("../icons/lucide/outline/files.svg");
             filled-icon: @image-url("../icons/lucide/filled/files.svg");
-            active: !root.settings-active && root.active-view == "files";
+            active: root.active-view == "files";
             accent-color: root.accent-color;
             accent-background: root.accent-background;
             muted-color: root.muted-color;
@@ -139,7 +132,7 @@ export component ProductRail inherits Rectangle {
             label: @tr("Contacts");
             outline-icon: @image-url("../icons/lucide/outline/contacts.svg");
             filled-icon: @image-url("../icons/lucide/filled/contacts.svg");
-            active: !root.settings-active && root.active-view == "contacts";
+            active: root.active-view == "contacts";
             accent-color: root.accent-color;
             accent-background: root.accent-background;
             muted-color: root.muted-color;
@@ -153,7 +146,7 @@ export component ProductRail inherits Rectangle {
             label: @tr("Settings");
             outline-icon: @image-url("../icons/lucide/outline/gear.svg");
             filled-icon: @image-url("../icons/lucide/filled/gear.svg");
-            active: root.settings-active;
+            active: root.active-view == "settings";
             accent-color: root.accent-color;
             accent-background: root.accent-background;
             muted-color: root.muted-color;
@@ -188,7 +181,7 @@ component CompactProductNavItem inherits Rectangle {
         y: 6px;
         width: 56px;
         height: 32px;
-        border-radius: 16px;
+        border-radius: LayoutMetrics.corner-base * 1.6;
         background: root.active || nav-hit.has-hover ? root.active-background : transparent;
         animate background { duration: 140ms; easing: ease-out; }
 
@@ -200,7 +193,7 @@ component CompactProductNavItem inherits Rectangle {
             source: root.active ? root.filled-icon : root.outline-icon;
             colorize: root.active ? root.accent-color : root.muted-color;
             animate colorize { duration: 140ms; easing: ease-out; }
-            animate width, height { duration: 180ms; easing: spring(0.12); }
+            animate width, height { duration: 180ms; easing: spring(0.12); enabled: MotionSettings.movement; }
             image-fit: contain;
             accessible-role: none;
         }
@@ -238,14 +231,12 @@ component CompactProductNavItem inherits Rectangle {
 
 export component CompactProductNav inherits Rectangle {
     in-out property <string> active-view: "mail";
-    in property <bool> settings-active: false;
     in property <color> background-color;
     in property <color> divider-color;
     in property <color> accent-color;
     in property <color> accent-background;
     in property <color> muted-color;
     in property <bool> interactive: true;
-    callback open-settings;
     callback select-view(string);
 
     height: LayoutMetrics.compact-navigation-height;
@@ -275,7 +266,7 @@ export component CompactProductNav inherits Rectangle {
             label: @tr("Mail");
             outline-icon: @image-url("../icons/lucide/outline/mail.svg");
             filled-icon: @image-url("../icons/lucide/filled/mail.svg");
-            active: !root.settings-active && root.active-view == "mail";
+            active: root.active-view == "mail";
             accent-color: root.accent-color;
             active-background: root.accent-background;
             muted-color: root.muted-color;
@@ -287,7 +278,7 @@ export component CompactProductNav inherits Rectangle {
             label: @tr("Calendar");
             outline-icon: @image-url("../icons/lucide/outline/calendar.svg");
             filled-icon: @image-url("../icons/lucide/filled/calendar.svg");
-            active: !root.settings-active && root.active-view == "calendar";
+            active: root.active-view == "calendar";
             accent-color: root.accent-color;
             active-background: root.accent-background;
             muted-color: root.muted-color;
@@ -299,7 +290,7 @@ export component CompactProductNav inherits Rectangle {
             label: @tr("Files");
             outline-icon: @image-url("../icons/lucide/outline/files.svg");
             filled-icon: @image-url("../icons/lucide/filled/files.svg");
-            active: !root.settings-active && root.active-view == "files";
+            active: root.active-view == "files";
             accent-color: root.accent-color;
             active-background: root.accent-background;
             muted-color: root.muted-color;
@@ -311,103 +302,21 @@ export component CompactProductNav inherits Rectangle {
             label: @tr("Contacts");
             outline-icon: @image-url("../icons/lucide/outline/contacts.svg");
             filled-icon: @image-url("../icons/lucide/filled/contacts.svg");
-            active: !root.settings-active && root.active-view == "contacts";
+            active: root.active-view == "contacts";
             accent-color: root.accent-color;
             active-background: root.accent-background;
             muted-color: root.muted-color;
             interactive: root.interactive;
             clicked => { root.select-view("contacts"); }
         }
-        CompactProductNavItem {
-            horizontal-stretch: 1;
-            label: @tr("Settings");
-            outline-icon: @image-url("../icons/lucide/outline/gear.svg");
-            filled-icon: @image-url("../icons/lucide/filled/gear.svg");
-            active: root.settings-active;
-            accent-color: root.accent-color;
-            active-background: root.accent-background;
-            muted-color: root.muted-color;
-            interactive: root.interactive;
-            clicked => { root.open-settings(); }
-        }
     }
-}
-
-export struct TabRow {
-    id: int,
-    // "mail" | "calendar" | "contacts" | "files" | "settings"
-    workspace: string,
-    // Saved title for inactive tabs; empty uses the workspace name.
-    title: string,
-    active: bool,
-}
-
-// Browser-style tabs. Rust owns the tab list; each tab is a saved location
-// that is restored through the app's normal navigation when activated.
-export global TabsUi {
-    in property <[TabRow]> rows;
-    // True while the desktop top bar shows the tabs.
-    in property <bool> enabled;
-    // A closed tab can be reopened.
-    in property <bool> can-reopen;
-    callback select(int);
-    callback close(int);
-    // Close every tab except this one, or the tabs to its right.
-    callback close-others(int);
-    callback close-to-right(int);
-    callback create();
-    // Reopen the most recently closed tab.
-    callback reopen();
-    // Move the tab with this id to a new index.
-    callback move(int, int);
-    // Open a conversation from the current list in a new tab; the flag
-    // activates the tab, otherwise it opens in the background.
-    callback open-conversation(int, bool);
-    // Keyboard commands: "new", "close", "reopen", "next", "previous",
-    // "last", or a zero-based index.
-    callback command(string);
-    // The active tab's place changed through ordinary navigation.
-    callback navigated();
-    // The mail list's scroll offset from the top, kept current by the mail
-    // view, and the offset a shown tab scrolls back to. Each request makes
-    // the list scroll to `list-restore` once its rows are laid out; a
-    // negative value means nothing is pending. `list-restore-view` names the
-    // mailbox, search and filter it belongs to, one per line.
-    in-out property <length> list-offset;
-    in-out property <length> list-restore: -1px;
-    in-out property <string> list-restore-view;
-    in-out property <int> list-restore-request;
-    // Re-apply the active tab once local mail storage is ready.
-    callback restore-active();
-    // Forget every tab and its saved state, leaving one Inbox tab.
-    callback reset();
-    // An account was removed: tabs forget its mailboxes and conversations.
-    callback account-removed(string);
-    // Save every tab now, before the application exits.
-    callback flush();
-}
-
-component WorkspaceIcon inherits Image {
-    in property <string> workspace;
-    in property <bool> filled;
-    source: root.workspace == "calendar"
-            ? (root.filled ? @image-url("../icons/lucide/filled/calendar.svg") : @image-url("../icons/lucide/outline/calendar.svg"))
-        : root.workspace == "files"
-            ? (root.filled ? @image-url("../icons/lucide/filled/files.svg") : @image-url("../icons/lucide/outline/files.svg"))
-        : root.workspace == "contacts"
-            ? (root.filled ? @image-url("../icons/lucide/filled/contacts.svg") : @image-url("../icons/lucide/outline/contacts.svg"))
-        : root.workspace == "settings"
-            ? (root.filled ? @image-url("../icons/lucide/filled/gear.svg") : @image-url("../icons/lucide/outline/gear.svg"))
-        : (root.filled ? @image-url("../icons/lucide/filled/mail.svg") : @image-url("../icons/lucide/outline/mail.svg"));
-    image-fit: contain;
-    accessible-role: none;
 }
 
 // Tabs share the strip's height below a small top margin.
 global TabMetrics {
     out property <length> top: 6px;
     // The active tab's top corner radius.
-    out property <length> radius: 8px;
+    out property <length> radius: LayoutMetrics.corner-radius;
     // How far the active tab's foot curves out on each side to meet the
     // content below.
     out property <length> foot: 12px;
@@ -514,9 +423,10 @@ component TabItem inherits Rectangle {
         : root.workspace == "contacts" ? @tr("Contacts")
         : root.workspace == "settings" ? @tr("Settings")
         : @tr("Mail");
+    private property <string> saved-title: MailboxWords.title(root.entry.mailbox, root.entry.title);
     private property <string> title: root.entry.active
         ? (root.live-title != "" ? root.live-title : root.workspace-name)
-        : (root.entry.title != "" ? root.entry.title : root.workspace-name);
+        : (root.saved-title != "" ? root.saved-title : root.workspace-name);
     // Narrow tabs keep only their icon, as in a browser.
     private property <bool> labelled: root.width >= 72px;
     private property <bool> truncated: !root.labelled || label.preferred-width > label.width;
@@ -526,6 +436,7 @@ component TabItem inherits Rectangle {
     private property <length> offset: hit.dragging ? hit.travel : root.shift;
 
     function close() {
+        tooltip.hide();
         root.closing();
         TabsUi.close(root.entry.id);
     }
@@ -559,7 +470,7 @@ component TabItem inherits Rectangle {
         width: parent.width;
         height: parent.height;
         animate x {
-            duration: MotionSettings.enabled && root.reordering && !hit.dragging ? 160ms : 0ms;
+            duration: MotionSettings.movement && root.reordering && !hit.dragging ? 160ms : 0ms;
             easing: ease-out;
         }
 
@@ -612,7 +523,7 @@ component TabItem inherits Rectangle {
         }
     }
 
-    menu-area := ContextMenuArea {
+    Rectangle {
         width: parent.width;
         height: parent.height;
 
@@ -634,6 +545,9 @@ component TabItem inherits Rectangle {
             accessible-item-index: root.index;
             accessible-action-default => { TabsUi.select(root.entry.id); }
             pointer-event(event) => {
+                if event.kind == PointerEventKind.move {
+                    ActionTooltip.keyboard = false;
+                }
                 if event.kind == PointerEventKind.cancel {
                     self.pressed-id = -1;
                     self.middle-pressed = false;
@@ -664,7 +578,7 @@ component TabItem inherits Rectangle {
                     }
                     self.middle-pressed = false;
                 } else if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
-                    menu-area.show({ x: self.mouse-x, y: self.mouse-y });
+                    menu-area.open-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, false);
                 }
             }
             // The wheel leaves the tab and the strip hovered.
@@ -688,15 +602,15 @@ component TabItem inherits Rectangle {
                 y: TabMetrics.middle(parent.height) - self.height / 2;
                 width: 20px;
                 height: 20px;
-                border-radius: 4px;
+                border-radius: LayoutMetrics.corner-base * 0.4;
                 background: close-hit.pressed ? root.title-color.with-alpha(0.18)
                     : close-hit.has-hover ? root.title-color.with-alpha(0.10) : transparent;
 
                 Image {
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
-                    width: 12px;
-                    height: 12px;
+                    width: 16px;
+                    height: 16px;
                     source: @image-url("../icons/lucide/outline/x.svg");
                     colorize: close-hit.has-hover ? root.title-color : root.text-color;
                     accessible-role: none;
@@ -715,37 +629,34 @@ component TabItem inherits Rectangle {
                             && self.mouse-y >= 0px && self.mouse-y < self.height {
                             root.close();
                         } else if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
-                            menu-area.show({ x: parent.x + self.mouse-x, y: parent.y + self.mouse-y });
+                            menu-area.open-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, false);
                         }
                     }
                 }
             }
         }
 
-        Menu {
-            MenuItem {
-                title: @tr("New tab");
-                activated => { TabsUi.create(); }
-            }
-            MenuItem {
-                title: @tr("Reopen closed tab");
-                enabled: TabsUi.can-reopen;
-                activated => { TabsUi.reopen(); }
-            }
-            MenuSeparator {}
-            MenuItem {
-                title: @tr("Close tab");
-                activated => { TabsUi.close(root.entry.id); }
-            }
-            MenuItem {
-                title: @tr("Close other tabs");
-                enabled: root.count > 1;
-                activated => { TabsUi.close-others(root.entry.id); }
-            }
-            MenuItem {
-                title: @tr("Close tabs to the right");
-                enabled: root.index < root.count - 1;
-                activated => { TabsUi.close-to-right(root.entry.id); }
+        menu-area := PopupMenu {
+            label: root.title;
+            entries: [
+                { id: "new", title: @tr("New tab") },
+                { id: "reopen", title: @tr("Reopen closed tab"), disabled: !TabsUi.can-reopen },
+                { id: "close", title: @tr("Close tab"), group: 1 },
+                { id: "close-others", title: @tr("Close other tabs"), group: 1, disabled: root.count <= 1 },
+                { id: "close-right", title: @tr("Close tabs to the right"), group: 1, disabled: root.index >= root.count - 1 },
+            ];
+            activated(id, index) => {
+                if id == "new" {
+                    TabsUi.create();
+                } else if id == "reopen" {
+                    TabsUi.reopen();
+                } else if id == "close" {
+                    TabsUi.close(root.entry.id);
+                } else if id == "close-others" {
+                    TabsUi.close-others(root.entry.id);
+                } else if id == "close-right" {
+                    TabsUi.close-to-right(root.entry.id);
+                }
             }
         }
     }
@@ -756,25 +667,16 @@ component TabItem inherits Rectangle {
         running: root.hovered && root.truncated && !root.tooltip-due && !root.tooltip-dismissed;
         triggered => { root.tooltip-due = true; }
     }
-    if root.tooltip-due && root.hovered && root.truncated && !root.tooltip-dismissed : Rectangle {
-        // Below the tab, kept inside the window.
-        x: max(8px - root.absolute-position.x,
-            min(8px, WindowChrome.window-width - root.absolute-position.x - self.width - 8px));
-        y: parent.height + 4px;
-        width: min(tooltip-label.preferred-width + 16px, 480px);
-        height: 28px;
-        border-radius: 5px;
-        background: #292929;
-
-        tooltip-label := Text {
-            x: 8px;
-            width: parent.width - 16px;
-            text: root.title;
-            color: white;
-            font-size: TypeScale.secondary;
-            vertical-alignment: center;
-            overflow: elide;
-        }
+    // Below the tab, drawn by the window, with the caret near the tab's
+    // leading edge.
+    tooltip := ActionTooltipSource {
+        x: 8px;
+        width: 32px;
+        height: parent.height;
+        shown: root.tooltip-due && root.hovered && root.truncated && !root.tooltip-dismissed
+            && !ActionTooltip.keyboard;
+        text: root.title;
+        align-left: true;
     }
 }
 
@@ -804,26 +706,24 @@ component NewTabButton inherits Rectangle {
         accessible-role: button;
         accessible-label: @tr("New tab");
         accessible-action-default => { TabsUi.create(); }
-        clicked => { TabsUi.create(); }
-    }
-    if hit.has-hover : Rectangle {
-        // Centred below the button, kept inside the window.
-        x: max(8px - root.absolute-position.x,
-            min((root.width - self.width) / 2,
-                WindowChrome.window-width - root.absolute-position.x - self.width - 8px));
-        y: parent.height + 6px;
-        width: tooltip-label.preferred-width + 16px;
-        height: 28px;
-        border-radius: 5px;
-        background: #292929;
-
-        tooltip-label := Text {
-            text: @tr("New tab");
-            color: white;
-            font-size: TypeScale.secondary;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+        clicked => {
+            // The strip moves the button once the tab is added; the help
+            // stays away until the pointer has left and come back.
+            tooltip.hide();
+            TabsUi.create();
         }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.move {
+                ActionTooltip.keyboard = false;
+            }
+        }
+    }
+    // Centred below the button, drawn by the window.
+    tooltip := ActionTooltipSource {
+        width: parent.width;
+        height: parent.height;
+        shown: hit.has-hover && !ActionTooltip.keyboard;
+        text: @tr("New tab");
     }
 }
 
@@ -918,7 +818,10 @@ export component WindowTopBar inherits Rectangle {
         manage-profiles => { root.manage-profiles(); }
     }
 
+    // With tabs turned off the bar keeps the profile pill and, in the
+    // integrated frame, the window controls.
     strip := TouchArea {
+        visible: TabsUi.enabled;
         x: root.tabs-x;
         width: max(root.count * root.slot-width, min(root.held-strip-width, root.tabs-room));
         height: parent.height;
@@ -979,6 +882,7 @@ export component WindowTopBar inherits Rectangle {
     }
 
     new-tab := NewTabButton {
+        visible: TabsUi.enabled;
         x: root.tabs-x + strip.width + TabMetrics.foot;
         y: TabMetrics.middle(parent.height) - self.height / 2;
         hover-background: root.hover-background;

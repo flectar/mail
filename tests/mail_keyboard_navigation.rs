@@ -10,6 +10,7 @@ use std::{
 };
 
 slint::slint! {
+    #[edition = "1.19"]
     import { Palette } from "std-widgets.slint";
     import { EmailRow, MailListEntry } from "../ui/models.slint";
     export { MailListNavigation, MailNavigationTarget, EmailReader, ReaderItem } from "../ui/models.slint";
@@ -17,6 +18,7 @@ slint::slint! {
     import { AppTheme } from "../ui/design-system.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MailView } from "../ui/views/mail-view.slint";
+    import { ReaderUi } from "../ui/reader-ui.slint";
 
     export component MailKeyboardHarness inherits Window {
         preferred-width: 500px;
@@ -76,9 +78,8 @@ slint::slint! {
         in-out property <string> layout-mode: "default";
         in-out property <bool> compact: false;
         in property <bool> dark: false;
-        in-out property <bool> text-mode: false;
-        in-out property <bool> source-mode: false;
-        in-out property <bool> settings-open: false;
+        in-out property <bool> text-mode <=> ReaderUi.text_mode;
+        in-out property <bool> source-mode <=> ReaderUi.source_mode;
         in-out property <int> checked-count: 0;
         in-out property <bool> trash: false;
         in-out property <bool> draft: false;
@@ -92,8 +93,17 @@ slint::slint! {
         callback acted-on-checked(string);
         callback composed();
         callback searched(string);
-        init => { Palette.color-scheme = ColorScheme.light; }
+        callback checked-mail();
+        callback checked-all-mail();
+        init => {
+            Palette.color-scheme = ColorScheme.light;
+            ReaderUi.selected_sender = "Navigation sender";
+            ReaderUi.selected_subject = "Keyboard navigation test";
+            ReaderUi.selected_plain_text = "A fictional message for keyboard testing.";
+            ReaderUi.selected_is_draft = root.draft;
+        }
         changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+        changed draft => { ReaderUi.selected_is_draft = root.draft; }
         public function focus-list() { view.focus-list(true); }
         view := MailView {
             width: parent.width;
@@ -103,17 +113,10 @@ slint::slint! {
             list_entries: root.entries;
             layout-mode: root.layout-mode;
             compact: root.compact;
-            text_mode: root.text-mode;
-            source_mode: root.source-mode;
-            settings_open <=> root.settings-open;
             search_query <=> root.query;
             selection-count: root.checked-count;
             trash_view: root.trash;
-            selected_is_draft: root.draft;
             has_selected: true;
-            selected_sender: "Navigation sender";
-            selected_subject: "Keyboard navigation test";
-            selected_plain_text: "A fictional message for keyboard testing.";
             surface: AppTheme.surface;
             surface-raised: AppTheme.surface-raised;
             sidebar-bg: AppTheme.sidebar-bg;
@@ -135,6 +138,8 @@ slint::slint! {
             bulk_message_action(action) => { root.acted-on-checked(action); }
             open_compose => { root.composed(); }
             search_changed(query) => { root.searched(query); }
+            check_mail_in_view => { root.checked-mail(); }
+            sync_mail => { root.checked-all-mail(); }
         }
     }
 }
@@ -493,13 +498,7 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
     assert_eq!(selected.get(), 1, "Escape restores usable list focus");
 
     key(workspace.window(), Key::Escape);
-    workspace.set_settings_open(true);
     workspace.set_layout_mode("default".into());
-    workspace.set_settings_open(false);
-    render(&window, 1200, 600, "workspace-settings-return");
-    selected.set(-1);
-    key(workspace.window(), Key::DownArrow);
-    assert_eq!(selected.get(), 2, "closing Settings restores list focus");
 
     for (text_mode, source_mode) in [(true, false), (false, true)] {
         workspace.set_text_mode(text_mode);
@@ -588,7 +587,11 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
     }
 }
 
-fn chord(window: &slint::Window, modifier: slint::platform::Key, text: &str) {
+fn chord(
+    window: &slint::Window,
+    modifier: slint::platform::Key,
+    text: impl Into<slint::SharedString>,
+) {
     window.dispatch_event(WindowEvent::KeyPressed {
         text: modifier.into(),
     });
@@ -630,9 +633,23 @@ fn mail_shortcuts_act_on_what_has_focus() {
     let searched = Rc::new(std::cell::RefCell::new(String::new()));
     let query = searched.clone();
     ui.on_searched(move |text| *query.borrow_mut() = text.into());
+    let checks = Rc::new(RefCell::new(Vec::<&str>::new()));
+    let log = checks.clone();
+    ui.on_checked_mail(move || log.borrow_mut().push("in view"));
+    let log = checks.clone();
+    ui.on_checked_all_mail(move || log.borrow_mut().push("every account"));
+    let checked = || std::mem::take(&mut *checks.borrow_mut());
     let take = || std::mem::take(&mut *acted.borrow_mut());
     ui.show().unwrap();
     ui.invoke_focus_list();
+
+    // F5 checks the accounts in view for new mail and Shift+F5 every account,
+    // as in Thunderbird. Neither acts on the list.
+    key(ui.window(), Key::F5);
+    chord(ui.window(), Key::Shift, Key::F5);
+    assert_eq!(checked(), ["in view", "every account"]);
+    assert!(take().is_empty());
+    assert_eq!(selected.get(), -1);
 
     // The list acts on the cursor row and moves on, as after a toolbar action.
     key(ui.window(), "a");
@@ -684,6 +701,10 @@ fn mail_shortcuts_act_on_what_has_focus() {
     assert!(take().is_empty(), "Delete edits the query");
     chord(ui.window(), Key::Control, "n");
     assert_eq!(composed.get(), 1);
+    // A function key types nothing, so it works from the search field too.
+    key(ui.window(), Key::F5);
+    assert_eq!(checked(), ["in view"]);
+    assert_eq!(searched.borrow().as_str(), "b");
 
     ui.set_layout_mode("minimal".into());
     slint::platform::update_timers_and_animations();

@@ -29,6 +29,7 @@ def module(name):
 
 stage = module("stage-pdfium")
 native = module("verify-android-native")
+linux_elf = module("linux-elf")
 framework = module("write-pdfium-framework-plist")
 
 
@@ -52,7 +53,72 @@ def elf(alignment=16384):
     return bytes(data)
 
 
+def linux_elf_file(machine, *loads):
+    """A little-endian ELF64 header with one program header per (offset, address, alignment)."""
+    data = bytearray(64 + 56 * len(loads))
+    data[:6] = b"\x7fELF\x02\x01"
+    struct.pack_into("<H", data, 18, machine)
+    struct.pack_into("<Q", data, 32, 64)
+    struct.pack_into("<HH", data, 54, 56, len(loads))
+    for index, (offset, address, alignment) in enumerate(loads):
+        entry = 64 + 56 * index
+        struct.pack_into("<I", data, entry, 1)
+        struct.pack_into("<QQ", data, entry + 8, offset, address)
+        struct.pack_into("<Q", data, entry + 48, alignment)
+    return bytes(data)
+
+
 class PackagingTests(unittest.TestCase):
+    def test_linux_packages_name_and_align_their_elf_files(self):
+        x86 = linux_elf_file(62, (0, 0, 4096), (0x1234, 0x2234, 4096))
+        arm = linux_elf_file(183, (0, 0, 65536), (0x1234, 0x11234, 65536))
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            package = root / "package"
+            (package / "usr/lib").mkdir(parents=True)
+            (package / "usr/bin").mkdir()
+            (package / "usr/bin/flectar-mail").write_bytes(arm)
+            (package / "usr/lib/libpdfium.so").write_bytes(arm)
+            (package / "usr/lib/libpdfium.so.0").symlink_to("libpdfium.so")
+            (package / "usr/lib/missing.so").symlink_to("nowhere.so")
+            (package / "AppRun").write_text("#!/bin/sh\n")
+            self.assertEqual(linux_elf.architecture(package / "usr/bin/flectar-mail"), ("aarch64", "arm64", "linux-arm64"))
+            self.assertEqual(linux_elf.verify([package]), (linux_elf.MACHINES[183], 2))
+            x86_file = root / "x86"
+            x86_file.write_bytes(x86)
+            self.assertEqual(linux_elf.architecture(x86_file), ("x86_64", "amd64", "linux-x64"))
+            self.assertEqual(linux_elf.verify([x86_file]), (linux_elf.MACHINES[62], 1))
+
+            # A Raspberry Pi 5 or 64 KiB kernel cannot map 4 KiB-aligned segments.
+            for loads in (((0, 0, 4096),), ((0, 0, 65536), (0x1234, 0x2234, 65536))):
+                with self.subTest(loads=loads):
+                    (package / "usr/lib/libpdfium.so").write_bytes(linux_elf_file(183, *loads))
+                    with self.assertRaisesRegex(ValueError, "libpdfium.so: .*64 KiB pages"):
+                        linux_elf.verify([package])
+            (package / "usr/lib/libpdfium.so").write_bytes(x86)
+            with self.assertRaisesRegex(ValueError, "built for"):
+                linux_elf.verify([package])
+            (package / "usr/lib/libpdfium.so").write_bytes(linux_elf_file(183))
+            with self.assertRaisesRegex(ValueError, "missing ELF load segments"):
+                linux_elf.verify([package])
+
+            for data, message in (
+                (b"#!/bin/sh\n", "is not an ELF file"),
+                (linux_elf_file(243, (0, 0, 65536)), "unsupported ELF machine 243"),
+                (b"\x7fELF\x01\x01" + bytes(58), "64-bit"),
+                (x86[:64] + x86[64:100], "truncated"),
+            ):
+                with self.subTest(message=message):
+                    x86_file.write_bytes(data)
+                    with self.assertRaisesRegex(ValueError, message):
+                        linux_elf.architecture(x86_file)
+                    with self.assertRaisesRegex(ValueError, message):
+                        linux_elf.verify([x86_file])
+            empty = root / "empty"
+            empty.mkdir()
+            with self.assertRaisesRegex(ValueError, "no ELF files"):
+                linux_elf.verify([empty])
+
     def test_cached_archive_is_verified_before_writing(self):
         data = archive({"lib/libpdfium.so": b"library", "LICENSE": b"license", "licenses/notice": b"notice"})
         checksum = hashlib.sha256(data).hexdigest()
@@ -110,6 +176,7 @@ class PackagingTests(unittest.TestCase):
                 "scripts/package-macos.sh",
                 "platform/macos/Info.plist.in",
                 "platform/macos/com.flectar.mail.login.plist",
+                "platform/macos/flectar-mail.entitlements",
                 "LICENSE",
                 "THIRD_PARTY_NOTICES.md",
                 "resources/fonts/google-sans-flex/OFL.txt",
@@ -121,8 +188,7 @@ class PackagingTests(unittest.TestCase):
                 output.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(SCRIPTS.parent / name, output)
             shutil.copytree(SCRIPTS.parent / "LICENSES", root / "LICENSES")
-            (root / "resources/app-icon").mkdir(parents=True)
-            (root / "resources/app-icon/flectar-mail-masked.png").write_bytes(b"png")
+            (root / "resources/app-icon/flectar-mail.iconset").mkdir(parents=True)
             (root / "Cargo.toml").write_text('[package]\nversion = "0.1.0-alpha.5"\n')
             (root / "target/release").mkdir(parents=True)
             shutil.copyfile("/bin/true", root / "target/release/flectar-mail")
@@ -153,13 +219,18 @@ class PackagingTests(unittest.TestCase):
                 path.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + contents)
                 path.chmod(0o755)
 
-            executable("sips", 'output="${@: -1}"\nmkdir -p "$(dirname "$output")"\n: > "$output"\n')
-            executable("iconutil", 'output="${@: -1}"\n: > "$output"\n')
+            executable(
+                "iconutil",
+                'test "$1 $2" = "-c icns"\ntest -d "$3"\noutput="${@: -1}"\n: > "$output"\n',
+            )
             executable("plutil", 'test "$1" = -lint\ntest -f "$2"\n')
             executable(
                 "codesign",
                 'target="${@: -1}"\nprintf "%s\\n" "$*" >> "$CODESIGN_LOG"\n'
-                'if [[ "$target" == *.dylib ]]; then : > "$target.signed"; '
+                'if [[ "$1" == "--display" ]]; then '
+                'printf "Executable=%s\\nCodeDirectory v=20500 size=1 flags=%s hashes=1+0\\n" '
+                '"$target" "${CODESIGN_FLAGS:-0x10002(adhoc,runtime)}" >&2; '
+                'elif [[ "$target" == *.dylib ]]; then : > "$target.signed"; '
                 'elif [[ "$*" == *"--sign"* ]]; then test -f "$target/Contents/Frameworks/libpdfium.dylib.signed"; fi\n',
             )
             executable(
@@ -196,6 +267,7 @@ class PackagingTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     app = output_dir / "Flectar Mail.app/Contents"
                     self.assertTrue((app / "Frameworks/libpdfium.dylib").is_file())
+                    self.assertTrue((app / "Resources/FlectarMail.icns").is_file())
                     self.assertTrue((app / "Resources/Licenses/PDFium/build.json").is_file())
                     self.assertFalse((app / "MacOS/libpdfium.dylib").exists())
                     self.assertTrue(
@@ -206,7 +278,33 @@ class PackagingTests(unittest.TestCase):
                     signatures = codesign_log.read_text().splitlines()
                     self.assertIn("Contents/Frameworks/libpdfium.dylib", signatures[0])
                     self.assertTrue(signatures[1].endswith("Flectar Mail.app"))
-                    self.assertIn("--verify --deep --strict", signatures[2])
+                    self.assertIn("--options runtime", signatures[1])
+                    self.assertIn("--entitlements", signatures[1])
+                    self.assertTrue(signatures[2].startswith("--display"))
+                    self.assertIn("--verify --deep --strict", signatures[3])
+
+            # An app signed without the hardened runtime stops the packaging.
+            result = subprocess.run(
+                [
+                    "bash",
+                    str(root / "scripts/package-macos.sh"),
+                    str(root / "target/release/flectar-mail"),
+                    str(root / "target/macos-unhardened"),
+                    "arm64",
+                ],
+                cwd=root,
+                env={
+                    **os.environ,
+                    "PATH": f"{tools}:{os.environ['PATH']}",
+                    "CODESIGN_LOG": str(root / "codesign-unhardened.log"),
+                    "CODESIGN_FLAGS": "0x2(adhoc)",
+                    "EXPECTED_PDFIUM_TARGET": "mac-arm64",
+                },
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("not signed with the hardened runtime", result.stderr)
 
     def test_apk_requires_pdfium_notices_and_aligned_native_libraries(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -243,6 +341,15 @@ class PackagingTests(unittest.TestCase):
                 self.assertEqual(info["CFBundlePackageType"], "FMWK")
                 self.assertEqual(info["MinimumOSVersion"], "17.0")
                 self.assertEqual(info["CFBundleSupportedPlatforms"], ["iPhoneSimulator" if simulator else "iPhoneOS"])
+
+    def test_ios_framework_version_is_the_staged_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "Info.plist"
+            framework.write(path, False)
+            info = plistlib.loads(path.read_bytes())
+            build = stage.RELEASE.removeprefix("chromium/")
+            self.assertEqual(info["CFBundleVersion"], build)
+            self.assertEqual(info["CFBundleShortVersionString"], f"{build}.0.0")
 
 
 if __name__ == "__main__":

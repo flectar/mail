@@ -2,7 +2,13 @@
 //! JNI services live in that shell; this module only holds what the shared
 //! application needs at runtime.
 use flectar_mail_core::models::AppIcon;
-use std::{path::PathBuf, sync::OnceLock};
+use std::{
+    path::PathBuf,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 static PDFIUM_LIBRARY: OnceLock<PathBuf> = OnceLock::new();
 /// Hands the chosen icon's name to the activity.
@@ -11,6 +17,14 @@ static LAUNCHER_ICON: OnceLock<LauncherIconSwitch> = OnceLock::new();
 
 /// Names this platform to the settings that describe it.
 pub(crate) const NAME: &str = "android";
+
+/// The spell checker is the one the user chose in Android's settings, which the host brings
+/// as `PlatformContext::spelling`.
+pub(crate) const CHECKS_SPELLING: bool = false;
+
+pub(crate) fn spell_checker() -> Option<std::sync::Arc<dyn crate::spelling::Checker>> {
+    None
+}
 
 /// Supply ApplicationInfo.nativeLibraryDir, never a document-controlled path.
 /// The APK uses extracted native libraries so this is a private installed file.
@@ -29,6 +43,43 @@ pub fn configure_pdfium(directory: PathBuf) -> Result<(), String> {
     PDFIUM_LIBRARY
         .set(path)
         .map_err(|_| "PDF library already configured.".into())
+}
+
+/// `onTrimMemory` from the activity, with the device's API level.
+pub fn trim_memory(level: i32, sdk: i32) {
+    if let Some(pressure) = super::memory_levels::android_trim_level(level, sdk) {
+        crate::memory::memory_pressure(pressure);
+    }
+}
+
+/// The activity forwards trim levels as they arrive; there is nothing to
+/// subscribe to.
+pub(crate) fn watch_memory_pressure() {}
+
+/// Bionic returns free pages through mallopt. M_PURGE_FAST (API 37) is bounded
+/// for frequent use, M_PURGE (API 28) returns every free page, and M_PURGE_ALL
+/// (API 34) also drains every thread cache and takes longer. Options a device
+/// lacks return 0, which is harmless, and fall back to M_PURGE.
+pub(crate) fn purge_allocator(purge: crate::memory::Purge) {
+    use crate::memory::Purge;
+    use std::ffi::c_int;
+    const M_PURGE: c_int = -101;
+    const M_PURGE_ALL: c_int = -104;
+    const M_PURGE_FAST: c_int = -105;
+    unsafe extern "C" {
+        fn mallopt(param: c_int, value: c_int) -> c_int;
+    }
+    let preferred = match purge {
+        Purge::Fast => Some(M_PURGE_FAST),
+        Purge::Normal => None,
+        Purge::All => Some(M_PURGE_ALL),
+    };
+    // SAFETY: these options only return free pages; no pointers change.
+    unsafe {
+        if preferred.is_none_or(|option| mallopt(option, 0) != 1) {
+            mallopt(M_PURGE, 0);
+        }
+    }
 }
 
 pub(crate) fn pdfium_library() -> Result<PathBuf, String> {
@@ -71,6 +122,142 @@ pub(crate) fn show_app_icon(icon: AppIcon) {
 }
 
 /// Android and iOS reach system fonts through the fontique system backend.
-pub(crate) fn email_font_dir() -> Option<&'static std::path::Path> {
+pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     None
+}
+
+static SELLS_SYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether this copy may send people to the web checkout for Flectar Mail
+/// Sync. The APKs on GitHub may. One Google Play installed must not: Play
+/// requires its own billing for in-app purchases.
+pub(crate) fn sells_sync() -> bool {
+    SELLS_SYNC.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Say whether Google Play installed this copy, before the app starts.
+pub fn installed_by_play(play: bool) {
+    SELLS_SYNC.store(!play, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How this device appears in Flectar Mail Sync's device list: by its model,
+/// such as "Pixel 8", as Chrome names Android devices. Android has no host
+/// name for it, and the name the user gave the phone needs the Java APIs.
+pub(crate) fn device_description() -> flectar_mail_core::device_sync::DeviceDescription {
+    flectar_mail_core::device_sync::DeviceDescription {
+        name: system_property(c"ro.product.model").unwrap_or_default(),
+        platform: "android".to_owned(),
+    }
+}
+
+/// A read-only system property, if set.
+fn system_property(name: &std::ffi::CStr) -> Option<String> {
+    let mut value = [0 as std::ffi::c_char; libc::PROP_VALUE_MAX as usize];
+    // SAFETY: `value` holds PROP_VALUE_MAX bytes, the most the call writes,
+    // and it ends them with a NUL.
+    let length = unsafe { libc::__system_property_get(name.as_ptr(), value.as_mut_ptr()) };
+    if length <= 0 {
+        return None;
+    }
+    // SAFETY: the call wrote a NUL-terminated string into `value`.
+    let value = unsafe { std::ffi::CStr::from_ptr(value.as_ptr()) };
+    Some(value.to_string_lossy().trim().to_owned()).filter(|value| !value.is_empty())
+}
+
+/// Whether the activity is in front of the user, as its host reports it.
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// The activity was resumed (`true`) or paused. Coming to the front, the
+/// user sees what came while the app wasn't running, and with an account set
+/// up it is the moment to ask for permission to notify.
+pub fn set_app_active(active: bool) {
+    ACTIVE.store(active, Ordering::Relaxed);
+    if active {
+        crate::motion::system_changed();
+        crate::notifications::app_became_active();
+        let _ = slint::invoke_from_event_loop(crate::notifications::ui::came_to_front);
+    }
+}
+
+/// Whether the activity is in front of the user.
+pub(crate) fn app_is_active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+/// How the host reads Android's proxy settings; see [`configure_system_proxy`].
+pub use flectar_mail_core::net::proxy::SystemProxies;
+
+/// Supply the reader of Android's proxy settings, before the first
+/// connection of the window or of a check in the background. The first
+/// reader counts.
+pub fn configure_system_proxy(reader: impl SystemProxies + 'static) {
+    static CONFIGURED: std::sync::Once = std::sync::Once::new();
+    CONFIGURED.call_once(|| flectar_mail_core::net::proxy::set_system_source(reader));
+}
+
+type MeteredRead = Box<dyn Fn() -> bool + Send + Sync>;
+
+static METERED: OnceLock<MeteredRead> = OnceLock::new();
+
+/// Supply the reader of whether the network in use is metered (#253),
+/// `ConnectivityManager.isActiveNetworkMetered`, once.
+pub fn configure_metered(read: impl Fn() -> bool + Send + Sync + 'static) {
+    let _ = METERED.set(Box::new(read));
+}
+
+/// Whether the network in use is metered, once the host told how to ask.
+pub(crate) fn connection_metered() -> Option<bool> {
+    METERED.get().map(|read| read())
+}
+
+type ReduceMotion = Box<dyn Fn() -> bool + Send + Sync>;
+
+static REDUCE_MOTION: OnceLock<ReduceMotion> = OnceLock::new();
+
+/// Supply the bridge to FlectarActivity.animationsRemoved, once.
+pub fn configure_reduce_motion(read: impl Fn() -> bool + Send + Sync + 'static) {
+    let _ = REDUCE_MOTION.set(Box::new(read));
+}
+
+/// Remove animations, in the accessibility settings, asks apps to reduce
+/// motion.
+pub(crate) fn reduce_motion() -> bool {
+    REDUCE_MOTION.get().is_some_and(|read| read())
+}
+
+/// Android announces no change of the setting, so the app reads it again
+/// whenever it comes back to the front (`set_app_active`).
+pub(crate) fn watch_reduce_motion() {}
+
+/// What the host reports and opens about the app's work in the background.
+pub struct BackgroundBridge {
+    /// Whether Android lets the app check for mail in the background now.
+    pub state: Box<dyn Fn() -> super::BackgroundRefresh + Send + Sync>,
+    /// The app's page in Settings, where its background use is allowed.
+    pub open_settings: Box<dyn Fn() + Send + Sync>,
+}
+
+static BACKGROUND: OnceLock<BackgroundBridge> = OnceLock::new();
+
+/// Supply the bridge to the host's background state, once.
+pub fn configure_background(bridge: BackgroundBridge) {
+    let _ = BACKGROUND.set(bridge);
+}
+
+pub(crate) fn background_refresh() -> super::BackgroundRefresh {
+    BACKGROUND
+        .get()
+        .map_or(super::BackgroundRefresh::On, |bridge| (bridge.state)())
+}
+
+pub(crate) fn open_app_settings() {
+    if let Some(bridge) = BACKGROUND.get() {
+        (bridge.open_settings)();
+    }
+}
+
+/// Keeps a mail store opened for a background errand open while the guard
+/// lives, such as while a button's action goes to the server.
+pub(crate) fn stay_awake() -> crate::notifications::engine::Hold {
+    crate::notifications::engine::hold()
 }

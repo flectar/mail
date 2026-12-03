@@ -111,9 +111,18 @@ fn app_cache_dir(app: &slint::android::AndroidApp) -> Result<std::path::PathBuf,
 #[unsafe(no_mangle)]
 fn android_main(app: slint::android::AndroidApp) {
     observability::install();
-    // SAFETY: AndroidApp owns these live VM and Activity references.
-    unsafe { tls::initialize(app.vm_as_ptr().cast(), app.activity_as_ptr().cast()) }
-        .expect("failed to initialize Android TLS certificate verification");
+    // A copy Google Play installed sells nothing through the website. Not
+    // knowing, it does, as the APKs on GitHub do.
+    match store::installed_by_play(&app) {
+        Ok(play) => flectar_mail::platform::installed_by_play(play),
+        Err(error) => tracing::warn!(%error, "could not tell which store installed the app"),
+    }
+    trust::install_for_window(&app).expect("failed to set up Android's certificate checks");
+    // SAFETY: AndroidApp owns the live process VM.
+    match unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) } {
+        Ok(vm) => proxy::install(vm),
+        Err(error) => tracing::warn!(%error, "the system's proxy settings are unavailable"),
+    }
     let internal = app
         .internal_data_path()
         .expect("Android did not provide an app-private data directory");
@@ -125,30 +134,58 @@ fn android_main(app: slint::android::AndroidApp) {
     if oauth::route_callback_activity(&app, &oauth_redirects) {
         return;
     }
+    // A store opened for a background check closes before the window opens
+    // its own: two would sync the same accounts.
+    flectar_mail::window_starting();
+    let notifications =
+        notifications::window_host(&app).expect("failed to initialize Android notifications");
     let credential_store = credentials::AndroidCredentialStore::new(&app, &internal)
         .expect("failed to initialize Android Keystore credential storage");
     pdf::configure(&app).expect("failed to configure bundled PDF preview");
     if let Err(error) = launcher_icon::install(&app) {
         tracing::warn!(%error, "launcher icon choice unavailable");
     }
+    if let Err(error) = motion::install(&app) {
+        tracing::warn!(%error, "the system's reduce motion setting is unavailable");
+    }
+    if let Err(error) = metered::install(&app) {
+        tracing::warn!(%error, "whether the network is metered is unavailable");
+    }
     let documents =
         documents::AndroidDocuments::new(&app).expect("failed to initialize document access");
-    let platform = flectar_mail::PlatformContext::app_private(
+    let mut platform = flectar_mail::PlatformContext::app_private(
         internal.clone(),
         cache_dir,
         documents,
         std::sync::Arc::new(credential_store),
         oauth_redirects,
     );
+    let host: std::sync::Arc<dyn flectar_mail::NotificationHost> = notifications.clone();
+    platform.notifications = Some(host);
+    match spelling::AndroidSpelling::new(&app) {
+        Ok(spelling) => platform.spelling = Some(std::sync::Arc::new(spelling)),
+        Err(error) => tracing::warn!(%error, "spell checking unavailable"),
+    }
+    platform.qr_scanner = Some(std::sync::Arc::new(qr_scanner::AndroidQrScanner::new(&app)));
     slint::android::init(app).expect("failed to initialize Slint's Android backend");
     flectar_mail::run(platform).expect("Flectar Mail terminated with an error");
+    // Work that outlives the activity, such as a check for new mail, asks
+    // for tokens through the Application from now on, and can't ask for
+    // permission.
+    oauth::AndroidOAuthBroker::activity_ended();
+    notifications.set_activity(None);
+    flectar_mail::window_ended();
 }
 #[cfg(target_os = "android")]
 mod credentials;
 #[cfg(target_os = "android")]
+mod java;
+#[cfg(target_os = "android")]
+mod notifications;
+#[cfg(target_os = "android")]
 mod oauth;
 #[cfg(target_os = "android")]
-mod tls;
+mod trust;
 
 #[cfg(target_os = "android")]
 mod documents;
@@ -156,4 +193,17 @@ mod documents;
 #[cfg(target_os = "android")]
 mod launcher_icon;
 #[cfg(target_os = "android")]
+mod memory;
+#[cfg(target_os = "android")]
+mod metered;
+#[cfg(target_os = "android")]
+mod motion;
+#[cfg(target_os = "android")]
 mod pdf;
+#[cfg(target_os = "android")]
+mod proxy;
+mod qr_scanner;
+#[cfg(target_os = "android")]
+mod spelling;
+#[cfg(target_os = "android")]
+mod store;

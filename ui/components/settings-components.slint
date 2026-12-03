@@ -1,12 +1,15 @@
-import { ComboBox, HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { LayoutMetrics } from "../design-system.slint";
+import { Select } from "select.slint";
 import { LineEdit, Switch } from "controls.slint";
+import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { TypeScale } from "../typography.slint";
-import { SidebarStyle } from "sidebar-row.slint";
+import { SidebarRowSurface, SidebarStyle } from "sidebar-row.slint";
 import { KbdShortcut, KeyboardKeys } from "kbd.slint";
 
-// Settings navigation is intentionally separate from MailSidebar: the latter
-// owns mailbox models, compose actions, and tree expansion state.
-export component SettingsNavItem inherits Rectangle {
+// A Settings page in the Settings sidebar: a sidebar row with SidebarItem's
+// measures, colors and states, without a mail folder's menu and drop target.
+export component SettingsNavItem inherits SidebarRowSurface {
     in property <string> text;
     in property <image> icon;
     in property <bool> selected: false;
@@ -15,14 +18,17 @@ export component SettingsNavItem inherits Rectangle {
     in property <color> body-text;
     in property <color> muted-text;
     in property <color> icon-color: root.selected ? root.accent : root.muted-text;
+    // A phone's drawer gets rows a finger can hit.
+    in property <bool> touch: false;
     callback clicked;
 
-    height: 36px;
-    border-radius: 7px;
-    background: root.selected ? root.accent-soft : nav-hit.has-hover ? root.accent-soft : transparent;
+    height: root.touch ? LayoutMetrics.touch-target : SidebarStyle.row-height;
+    active-background: root.accent-soft;
+    hovered: nav-hit.has-hover;
+    active: root.selected;
 
     Image {
-        x: 10px;
+        x: SidebarStyle.icon-left;
         y: (parent.height - self.height) / 2;
         width: SidebarStyle.icon-size;
         height: SidebarStyle.icon-size;
@@ -32,8 +38,8 @@ export component SettingsNavItem inherits Rectangle {
         accessible-role: none;
     }
     Text {
-        x: 37px;
-        width: parent.width - 47px;
+        x: SidebarStyle.icon-left + SidebarStyle.label-offset;
+        width: max(0px, parent.width - self.x - 6px);
         height: parent.height;
         text: root.text;
         color: root.body-text;
@@ -64,7 +70,7 @@ export component SettingsCard inherits Rectangle {
     out property <length> content-y: description-text.y + description-text.height;
 
     background: root.surface;
-    border-radius: 10px;
+    border-radius: LayoutMetrics.container-radius;
     border-width: 1px;
     border-color: root.card-border-color;
 
@@ -104,10 +110,15 @@ export component SettingsSwitchRow inherits Rectangle {
     in property <length> desktop-height: 48px;
     in property <string> title;
     in property <string> description;
-    in property <bool> checked: false;
+    // Bound with `<=>`, the switch keeps showing the value when it changes elsewhere, such as
+    // when another account's settings load.
+    in-out property <bool> checked: false;
     in property <bool> enabled: true;
     in property <color> title-color;
     in property <color> description-color;
+    // Lowers the switch, as onto the title's line where select rows put
+    // their selects.
+    in property <length> control-shift: 0px;
     callback toggled(bool);
 
     // Both texts grow past their designed heights with larger platform fonts.
@@ -139,25 +150,27 @@ export component SettingsSwitchRow inherits Rectangle {
                 wrap: word-wrap;
             }
         }
-        Switch {
-            checked: root.checked;
-            enabled: root.enabled;
-            control-label: root.title;
-            toggled => { root.toggled(self.checked); }
+        VerticalLayout {
+            padding-top: root.control-shift;
+            alignment: start;
+            Switch {
+                checked <=> root.checked;
+                enabled: root.enabled;
+                control-label: root.title;
+                toggled => { root.toggled(self.checked); }
+            }
         }
     }
 }
 
-// A small app-level wrapper keeps select geometry consistent while retaining
-// the platform widget's keyboard navigation, popup behavior, and accessibility.
-export component SettingsSelect inherits ComboBox {
+// The settings rows' select, with their choices and the chosen one's index.
+export component SettingsSelect inherits Select {
     in property <[string]> choices;
     in-out property <int> selected-index: 0;
     callback selection-changed(int, string);
 
     model: root.choices;
     current-index <=> root.selected-index;
-    height: 36px;
     min-width: 180px;
 
     selected(value) => {
@@ -187,7 +200,11 @@ export component SettingsSelectRow inherits Rectangle {
     HorizontalBox {
         visible: !root.compact;
         spacing: 20px;
+        // A description longer than the room beside the selector wraps, as
+        // switch rows' do, rather than losing its end; translations run long.
         VerticalBox {
+            horizontal-stretch: 1;
+            min-width: 0px;
             spacing: 2px;
             desktop-title := Text {
                 height: max(18px, self.preferred-height);
@@ -202,10 +219,9 @@ export component SettingsSelectRow inherits Rectangle {
                 text: root.description;
                 color: root.description-color;
                 font-size: TypeScale.caption;
-                overflow: elide;
+                wrap: word-wrap;
             }
         }
-        Rectangle { horizontal-stretch: 1; }
         SettingsSelect {
             width: 210px;
             choices: root.choices;
@@ -251,10 +267,14 @@ export component SettingsLinkRow inherits Rectangle {
     in property <color> body-text;
     in property <color> muted-text;
     in property <color> hover-background;
+    out property <bool> focus-visible: keyboard.focus-visible;
     callback clicked;
 
     height: 18px + link-title.height + link-description.height;
-    border-radius: 7px;
+    border-radius: LayoutMetrics.corner-radius;
+    forward-focus: keyboard;
+    border-width: keyboard.focus-visible ? 2px : 0px;
+    border-color: root.accent;
     background: link-hit.has-hover ? root.hover-background : transparent;
     accessible-role: button;
     accessible-label: root.text;
@@ -280,18 +300,25 @@ export component SettingsLinkRow inherits Rectangle {
         link-title := Text { height: max(18px, self.preferred-height); text: root.text; color: root.body-text; font-size: TypeScale.body; font-weight: 600; overflow: elide; }
         link-description := Text { height: max(16px, self.preferred-height); text: root.description; color: root.muted-text; font-size: TypeScale.caption; overflow: elide; }
     }
-    Text {
-        x: parent.width - 28px;
-        width: 18px;
-        height: parent.height;
-        text: "↗";
-        color: root.accent;
-        font-size: TypeScale.body;
-        horizontal-alignment: center;
-        vertical-alignment: center;
+    Image {
+        x: parent.width - 27px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        source: @image-url("../icons/lucide/outline/external-link.svg");
+        colorize: root.accent;
+        image-fit: contain;
+        accessible-role: none;
+    }
+    keyboard := FocusVisibleScope {
+        accessible-role: none;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space { root.clicked(); return accept; }
+            reject
+        }
     }
     link-hit := TouchArea {
-        clicked => { root.clicked(); }
+        clicked => { keyboard.focus(); keyboard.pointer-activated(); root.clicked(); }
         mouse-cursor: pointer;
     }
 }
@@ -304,7 +331,7 @@ export component ShortcutSection inherits Rectangle {
     in property <color> heading;
 
     background: root.surface;
-    border-radius: 8px;
+    border-radius: LayoutMetrics.corner-radius;
     border-width: 1px;
     border-color: root.card-border-color;
     VerticalBox {
@@ -365,6 +392,113 @@ export component ShortcutRow inherits Rectangle {
                     accessible-role: none;
                 }
                 KbdShortcut { keys: binding; }
+            }
+        }
+    }
+}
+
+// A setting typed as one line of text, laid out like SettingsSelectRow so the
+// two line up in a card. What is typed is committed with Enter or when the
+// field loses focus, and only when it changed.
+export component SettingsTextRow inherits Rectangle {
+    in property <bool> compact: false;
+    in property <length> compact-description-height: 34px;
+    in property <string> title;
+    in property <string> description;
+    // The saved text. The field follows it while it isn't being edited.
+    in property <string> value;
+    in property <string> placeholder;
+    in property <bool> enabled: true;
+    in property <color> title-color;
+    in property <color> description-color;
+    callback committed(string);
+
+    function commit(text: string) {
+        if text != root.value {
+            root.committed(text);
+        }
+    }
+
+    changed value => {
+        if !desktop-field.has-focus && !compact-field.has-focus {
+            desktop-field.text = root.value;
+            compact-field.text = root.value;
+        }
+    }
+
+    height: root.compact
+        ? 66px + compact-title.height + compact-description.height
+        : 23px + desktop-title.height + desktop-description.height;
+    vertical-stretch: 0;
+
+    HorizontalBox {
+        visible: !root.compact;
+        spacing: 20px;
+        VerticalBox {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: 2px;
+            desktop-title := Text {
+                height: max(18px, self.preferred-height);
+                text: root.title;
+                color: root.title-color;
+                font-size: TypeScale.body;
+                font-weight: 600;
+                overflow: elide;
+            }
+            desktop-description := Text {
+                height: max(17px, self.preferred-height);
+                text: root.description;
+                color: root.description-color;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+        }
+        desktop-field := LineEdit {
+            width: 210px;
+            enabled: root.enabled;
+            text: root.value;
+            placeholder-text: root.placeholder;
+            input-label: root.title;
+            accepted(text) => { root.commit(text); }
+            changed has-focus => {
+                if !self.has-focus {
+                    root.commit(self.text);
+                }
+            }
+        }
+    }
+
+    VerticalBox {
+        visible: root.compact;
+        padding: 8px;
+        spacing: 7px;
+        compact-title := Text {
+            height: max(20px, self.preferred-height);
+            text: root.title;
+            color: root.title-color;
+            font-size: TypeScale.body;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        compact-description := Text {
+            height: max(root.compact-description-height, self.preferred-height);
+            text: root.description;
+            color: root.description-color;
+            font-size: TypeScale.caption;
+            wrap: word-wrap;
+        }
+        compact-field := LineEdit {
+            horizontal-stretch: 1;
+            enabled: root.enabled;
+            text: root.value;
+            placeholder-text: root.placeholder;
+            input-label: root.title;
+            accepted(text) => { root.commit(text); }
+            changed has-focus => {
+                if !self.has-focus {
+                    root.commit(self.text);
+                }
             }
         }
     }

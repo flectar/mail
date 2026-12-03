@@ -29,6 +29,55 @@ export global MailDragApi {
     callback drop-on-mailbox(data-transfer, string, int, int) -> bool;
 }
 
+// What stops an account's mail checks.
+export enum AccountProblem {
+    none,
+    // The server turned the sign-in down; signing in again fixes it.
+    sign-in,
+    // A check failed, and the app keeps trying again on its own.
+    failed,
+    // The server asked the app to wait before it checks again, such as
+    // after too many connections or requests.
+    waiting,
+}
+
+// How an account's mail checks are going, as its sidebar heading shows it.
+export struct AccountStatus {
+    // A check has been running for a moment.
+    checking: bool,
+    problem: AccountProblem,
+    // The heading shows the problem: at once after a check someone asked
+    // for, otherwise once it has lasted, so a dropped connection that comes
+    // straight back marks nothing.
+    marked: bool,
+    // The server's or the network's own account of the failure.
+    reason: string,
+    // When a check last brought the Inbox up to date, for
+    // AccountStatusText.last-checked.
+    checked_day: int,
+    checked_at: string,
+    // When an account that waits for its server checks again, for
+    // AccountStatusText.checks-again.
+    resume_day: int,
+    resume_at: string,
+}
+
+// The mailboxes Flectar Mail names itself, in the interface's language: the
+// standard ones every account has, the two halves of a split inbox, snoozed
+// and scheduled mail, and the automatic categories (marketing to pitch).
+// Folders and labels have no role and keep the names their accounts give
+// them.
+export enum MailboxRole { none, inbox, starred, sent, archive, spam, trash, drafts, important, other, snoozed, scheduled, marketing, news, social, pitch }
+
+// What the list or tab of a standard mailbox is called: the mailbox, after
+// the name of its account unless it shows every account's at once.
+export struct MailboxTitle {
+    role: MailboxRole,
+    // Empty for unified mailboxes and for mail kept on this device.
+    account: string,
+    unified: bool,
+}
+
 export struct MailboxRow {
     account_id: int,
     folder_id: int,
@@ -36,11 +85,14 @@ export struct MailboxRow {
     depth: int,
     has_children: bool,
     expanded: bool,
-    is_standard: bool,
+    // The standard mailbox this row is, or none for a folder.
+    role: MailboxRole,
     is_selectable: bool,
     can_create_children: bool,
     can_rename: bool,
     can_delete: bool,
+    // A folder the user can hide from the sidebar (#253).
+    can_hide: bool,
     label_has_emoji: bool,
     label: string,
     scope: string,
@@ -49,11 +101,20 @@ export struct MailboxRow {
     avatar: string,
     avatar_image: image,
     has_avatar: bool,
+    // The color of the avatar without a picture: Avatar's color-tone,
+    // from the address (src/avatar_tone.rs).
+    avatar_tone: int,
     is_account: bool,
     count: string,
     color: color,
     has_custom_color: bool,
+    // Account rows only.
+    status: AccountStatus,
 }
+
+// How Gmail's label list shows a Gmail label, Gmail's "Show in label list"
+// (#253). The sidebar lists it under More when it doesn't show.
+export enum LabelListing { shown, shown-if-unread, hidden }
 
 // Provider labels and local auto-categories share one presentation model.
 // `applied` is projected for the currently selected thread so menus and chips
@@ -73,14 +134,27 @@ export struct MailLabelRow {
     applied: bool,
     is_auto: bool,
     is_global: bool,
+    // The automatic category this label still is, which the window names in
+    // its language; none for every other label, and for a category that has
+    // been given a name of its own.
+    role: MailboxRole,
+    // Unread mail the label's list shows, as the sidebar badge shows it.
+    count: string,
+    // A Gmail label, which shows or hides as Gmail's label list does.
+    gmail: bool,
+    listing: LabelListing,
 }
 
 // One visible navigation entry per list row; stable keys also identify sections.
 export enum SidebarRowKind {
     unified-heading, unified-section, unified-inbox, unified-mailbox,
-    categories-section, important, other, category,
+    categories-section, important, other, category, snoozed, scheduled,
     global-labels-section, global-label,
+    saved-searches-section, saved-search,
     accounts-heading, account, folder, account-labels-section, account-label,
+    // Shows a Gmail account's labels that its label list hides, or hides
+    // them again.
+    account-labels-more,
     new-folder, new-label,
 }
 
@@ -116,6 +190,9 @@ export struct EmailRow {
     sender: string,
     address: string,
     initials: string,
+    // The color of the avatar without a picture: Avatar's color-tone,
+    // from the address (src/avatar_tone.rs).
+    avatar_tone: int,
     favicon: image,
     favicon_small: image,
     has_favicon: bool,
@@ -126,8 +203,15 @@ export struct EmailRow {
     starred: bool,
     has_attachments: bool,
     has_replied: bool,
+    // Nobody replied in time to mail the user asked to be reminded about.
+    reply_due: bool,
+    // Sent with high importance (#236), for a marker in the list.
+    high_importance: bool,
     message_count: int,
+    // The names of the labels other than automatic categories, and the
+    // categories the labels include, which the window names in its language.
     label_summary: string,
+    label_categories: [MailboxRole],
     labels: [MailLabelRow],
     // Gmail labels are tags; other accounts file labels like folders.
     account_uses_labels: bool,
@@ -184,6 +268,9 @@ export struct ProfileMemberRow {
     name: string,
     email: string,
     initials: string,
+    // The color of the avatar without a picture: Avatar's color-tone,
+    // from the address (src/avatar_tone.rs).
+    avatar_tone: int,
     avatar: image,
     has_avatar: bool,
     // The other profile the account is in now; empty when none.
@@ -194,11 +281,31 @@ export struct ProfileMemberRow {
 // Messages remain separate inside a conversation. The native side keeps the
 // bodies and renderer state; this lightweight model is safe to virtualize even
 // for long threads.
+// Who a message is from and to, and when, as the reader's details list them.
+export struct MessageDetails {
+    from: string,
+    to: [string],
+    cc: [string],
+    date: string,
+}
+
+// Email HTML is rasterized into bounded vertical tiles. Coordinates are
+// normalized against the reading-pane width so HiDPI scaling stays in Slint
+// and no single full-message bitmap has to move on every scroll frame.
+export struct EmailTile {
+    image: image,
+    y: float,
+    height: float,
+}
+
 export struct ThreadMessageRow {
     index: int,
     sender: string,
     address: string,
     initials: string,
+    // The color of the avatar without a picture: Avatar's color-tone,
+    // from the address (src/avatar_tone.rs).
+    avatar_tone: int,
     favicon: image,
     favicon_small: image,
     has_favicon: bool,
@@ -209,6 +316,27 @@ export struct ThreadMessageRow {
     outgoing: bool,
     body_pending: bool,
     selected: bool,
+    // Shown open while another message is the one the reader acts on (#435),
+    // with its body's height per width of the reader, its height that doesn't
+    // scale, and the same summed over the messages open above it.
+    open: bool,
+    body_aspect: float,
+    body_extra: length,
+    aspect_above: float,
+    extra_above: length,
+    // The body as painted, positioned like the open message's tiles.
+    width_ratio: float,
+    tiles: [EmailTile],
+}
+
+// The messages of the open conversation that are open together (#435).
+export global OpenMessages {
+    // How many are open, the one the reader acts on included.
+    in property <int> count: 1;
+    callback collapse(int);
+    // The part of a message kept open whose body is in view, from the top
+    // of its body. An empty part means it's out of view.
+    callback region(int, length, length);
 }
 
 // A calendar server an account syncs; mirrors
@@ -231,13 +359,30 @@ export struct CalendarConnectionRow {
 export struct AccountRow {
     id: int,
     drag_key: string,
+    // What lists of accounts call it: `custom_name`, else `default_name`.
     name: string,
+    // The name the user gave the account, or empty.
+    custom_name: string,
+    // What it's called without a name of its own: its owner's name from
+    // the provider, else its address.
+    default_name: string,
     email: string,
     provider: string,
     mail_protocol: string,
     status: string,
     sync_error: string,
+    // When a check last brought the Inbox up to date, for
+    // AccountStatusText.last-checked.
+    checked_day: int,
+    checked_at: string,
+    // When an account that waits for its server checks again, for
+    // AccountStatusText.checks-again.
+    resume_day: int,
+    resume_at: string,
     initials: string,
+    // The color of the avatar without a picture: Avatar's color-tone,
+    // from the address (src/avatar_tone.rs).
+    avatar_tone: int,
     avatar: image,
     avatar_small: image,
     has_avatar: bool,
@@ -255,9 +400,31 @@ export struct AccountRow {
     incoming_port: string,
     smtp_host: string,
     smtp_port: string,
+    // An IMAP or POP3 account with no SMTP server, which only receives mail.
+    receive_only: bool,
+    // How the incoming and SMTP servers are signed in to, as "automatic",
+    // "plain" or "login", and for SMTP also "none".
+    incoming_login: string,
+    smtp_login: string,
+    // The SMTP server's own username, or empty for the account's.
+    smtp_username: string,
     mail_history: string,
     sent_copy_policy: string,
     keep_on_server: string,
+    // IMAP: the account lists only the folders the user subscribed to.
+    subscribed_folders_only: bool,
+    // How often the account checks for new mail: "app" as Settings has
+    // every account check, "1", "5", "15", "30" or "60" minutes, or
+    // "manual" only when asked.
+    check_interval: string,
+    // IMAP and JMAP: the server tells of new mail as it arrives.
+    push: bool,
+    // IMAP, POP3 and JMAP: how long to wait for the account's servers, in
+    // seconds, as "30", "60", "120" or "300".
+    server_timeout: string,
+    // IMAP: what downloads ahead of time, "headers", "messages" or
+    // "everything" (#253).
+    download: string,
     // Days a POP3 server keeps downloaded mail on its own; -1 when it
     // keeps it or hasn't said.
     server_keeps_mail_days: int,
@@ -268,6 +435,9 @@ export struct AccountRow {
     // Why connecting the provider's calendar last failed.
     provider_calendar_error: string,
     carddav_connected: bool,
+    // The connection is the Gmail account's Google Contacts, signed in with
+    // its Google sign-in rather than a CardDAV app password.
+    carddav_google: bool,
     carddav_enabled: bool,
     carddav_status: string,
     carddav_url: string,
@@ -283,15 +453,6 @@ export struct EmailLink {
     name: string
 }
 
-// Email HTML is rasterized into bounded vertical tiles. Coordinates are
-// normalized against the reading-pane width so HiDPI scaling stays in Slint
-// and no single full-message bitmap has to move on every scroll frame.
-export struct EmailTile {
-    image: image,
-    y: float,
-    height: float,
-}
-
 // The composer uses the same bounded-tile strategy as the message renderer,
 // but these coordinates are logical pixels because cosmic-text owns the
 // editor's exact wrapping and caret geometry.
@@ -301,30 +462,13 @@ export struct ComposeEditorTile {
     height: float,
 }
 
+// A language spelling can be checked in, as the editor menu lists it.
 export struct EmailTemplateRow {
     id: int,
     name: string,
     shortcut: string,
     subject: string,
     body_text: string,
-}
-
-export struct CalendarDay {
-    day: string,
-    iso_date: string,
-    date_label: string,
-    outside_month: bool,
-    is_today: bool,
-    is_selected: bool,
-    has_events: bool,
-}
-
-export struct CalendarWeekDay {
-    weekday: string,
-    day: string,
-    iso_date: string,
-    date_label: string,
-    is_today: bool,
 }
 
 export struct CalendarEventRow {
@@ -334,10 +478,6 @@ export struct CalendarEventRow {
     detail: string,
     iso_date: string,
     date_label: string,
-    day_index: int,
-    month_index: int,
-    start_minutes: int,
-    duration_minutes: int,
     color_index: int,
     all_day: bool,
     provider: string,
@@ -352,6 +492,73 @@ export struct CalendarEventRow {
     recurrence: string,
     status: string,
     source: string,
+    // An invitation the user can answer: they are among its guests, don't
+    // organize it, and it isn't cancelled.
+    answerable: bool,
+    // A cancelled event from someone else, which the user can take out of
+    // their calendar.
+    removable: bool,
+    // For one occurrence of a repeating event, its RECURRENCE-ID (ms since
+    // the epoch, as text), else empty.
+    recurrence_id: string,
+}
+
+// A day in the month grid, the mini calendar and the phone's month strip.
+export struct CalendarDay {
+    day: string,
+    iso_date: string,
+    date_label: string,
+    outside_month: bool,
+    is_today: bool,
+    is_selected: bool,
+    // Some event runs on this day.
+    has_events: bool,
+    // more_from[k] counts the day's bars in lane k and below it, which a
+    // grid with room for k lanes leaves to "+N more".
+    more_from: [int],
+    // The day's events in agenda order, for its "+N more" list.
+    events: [CalendarEventRow],
+}
+
+// A day column of the week view, with its all-day strip.
+export struct CalendarWeekDay {
+    weekday: string,
+    day: string,
+    iso_date: string,
+    date_label: string,
+    is_today: bool,
+    more_from: [int],
+    events: [CalendarEventRow],
+}
+
+// An event's bar in a row of days: a week of the month grid, or the week
+// view's all-day strip. An event running into later weeks has one bar in
+// each, cut where the row ends.
+export struct CalendarBar {
+    event: CalendarEventRow,
+    row: int,
+    column: int,
+    span: int,
+    lane: int,
+    continues_before: bool,
+    continues_after: bool,
+    // The start time, on the bar where a timed event starts.
+    time_label: string,
+}
+
+// A timed event's box in a day column of the week view's hours. Events
+// crossing midnight have one box each day. Overlapping events split the
+// column into lanes.
+export struct CalendarTimedBlock {
+    event: CalendarEventRow,
+    column: int,
+    start_minutes: int,
+    end_minutes: int,
+    lane: int,
+    lanes: int,
+    lane_span: int,
+    continues_before: bool,
+    continues_after: bool,
 }
 
 // A flat model lets ListView virtualize individual events, including busy days.
@@ -388,6 +595,13 @@ export struct CalendarSourceRow {
     name: string,
     account_name: string,
     email: string,
+    // The account's initials and picture, as the other sidebars show them.
+    initials: string,
+    avatar: image,
+    has_avatar: bool,
+    // The color of the avatar without a picture: Avatar's color-tone,
+    // from the address (src/avatar_tone.rs).
+    avatar_tone: int,
     provider: string,
     color: string,
     color_index: int,
@@ -405,12 +619,22 @@ export struct ComposeAttachment {
     detail: string,
 }
 
+// A file the message sends by link: its name, and how its upload went.
+export struct ComposeLink {
+    name: string,
+    detail: string,
+    failed: bool,
+}
+
 // A deliberately small contact shape for compose autocomplete. The core
 // keeps affinity/account scoping private and only exposes what the menu needs.
 export struct ComposeContact {
     name: string,
     email: string,
     initials: string,
+    // The color of the avatar without a picture: Avatar's color-tone,
+    // from the address (src/avatar_tone.rs).
+    avatar_tone: int,
 }
 
 // Mirrors flectar_mail_core::models::ContactSync.
@@ -447,13 +671,16 @@ export struct ContactAccountRow {
     name: string,
     email: string,
     initials: string,
+    // The color of the avatar without a picture: Avatar's color-tone,
+    // from the address (src/avatar_tone.rs).
+    avatar_tone: int,
     avatar: image,
     has_avatar: bool,
     count: string,
     selected: bool,
 }
 
-export enum ContactSidebarRowKind { unified-heading, unified-section, all, favorites, suggestions, accounts-heading, account, contacts, hint }
+export enum ContactSidebarRowKind { unified-heading, all, favorites, suggestions, accounts-heading, account, contacts }
 export struct ContactSidebarRow {
     key: string,
     kind: ContactSidebarRowKind,
@@ -462,7 +689,10 @@ export struct ContactSidebarRow {
 }
 
 // Email document controls are shared directly with the native renderer.
-export struct ReaderItem { name: string, url: string, kind: string, y: float }
+// A row of the reader view. A "section" row is the summary of a collapsible
+// section of the message: `section` counts the message's sections in document
+// order, and `open` tells whether it shows its content.
+export struct ReaderItem { name: string, url: string, kind: string, y: float, section: int, open: bool }
 export struct ReaderImage { x: float, y: float, width: float, height: float, alt: string, state: string }
 export struct ReaderCaret { x: float, y: float, height: float, valid: bool }
 export global EmailReader {
@@ -477,8 +707,15 @@ export global EmailReader {
     callback retry-images();
     in-out property <int> failed-images;
     pure callback link-at(float, float) -> string;
+    // A name and address as one mailbox, quoted as a header would quote it.
+    pure callback mailbox-text(string, string) -> string;
     callback command(string);
     callback find(string, int);
+    // Find is over, however the find bar closed: its matches stop being
+    // highlighted.
+    callback find-closed();
+    // Opens or closes the section that a "section" row of `items` stands for.
+    callback toggle-section(int);
     in-out property <bool> auto-fit: true;
     in-out property <float> zoom: 1;
     in-out property <int> zoom-revision: 0;
@@ -489,11 +726,20 @@ export global EmailReader {
     in-out property <string> find-status;
     in-out property <string> notice;
     in-out property <bool> find-open: false;
+    changed find-open => {
+        if !self.find-open {
+            self.find-closed();
+        }
+    }
     in-out property <bool> reader-mode: false;
     in-out property <bool> caret-mode: false;
     in-out property <[ReaderItem]> items;
     in-out property <string> authored-text;
-    in-out property <bool> use-authored-text: false;
+    // The message shows as plain text, and it has HTML to switch to (#544).
+    in-out property <bool> plain-text: false;
+    in-out property <bool> html-part: false;
+    // The message opened the way messages show, as set in Settings.
+    in-out property <bool> default-view-applied: false;
 }
 
 export struct MailAttachment {
@@ -502,7 +748,7 @@ export struct MailAttachment {
     detail: string,
     previewable: bool,
     // pdf, document, spreadsheet, presentation, image, video, audio,
-    // archive, code, calendar or file.
+    // archive, code, calendar, message or file.
     kind: string,
     thumbnail: image,
     has_thumbnail: bool,
@@ -510,6 +756,8 @@ export struct MailAttachment {
 export global MailAttachments {
     callback deliver();
     in-out property <[MailAttachment]> rows;
+    // The rows' names, for the reader's attachments menu.
+    in-out property <[string]> names;
     in-out property <bool> open: false;
     in-out property <bool> busy: false;
     in-out property <string> name;

@@ -31,11 +31,30 @@ mod linux;
 mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
+/// The unread count over the taskbar button of a copy without package
+/// identity, which draws its own.
+#[cfg(target_os = "windows")]
+mod taskbar_badge;
 
+/// Show the unread count on the main window's taskbar button, as a copy
+/// without package identity must: Windows' own badges need one.
+#[cfg(target_os = "windows")]
+pub(crate) fn set_taskbar_badge(badge: Option<(u32, String)>) {
+    windows::set_taskbar_badge(badge);
+}
+
+/// The main window, while it exists.
+#[cfg(target_os = "windows")]
+pub(crate) fn main_window() -> Option<windows_sys::Win32::Foundation::HWND> {
+    windows::main_window()
+}
+
+/// The integrated frame is the default; unknown saved values fall back to the
+/// system frame so a window can never start without any controls.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum WindowFrame {
-    #[default]
     System,
+    #[default]
     Integrated,
 }
 
@@ -82,22 +101,45 @@ pub(crate) const PLATFORM: &str = if cfg!(target_os = "windows") {
 
 thread_local! {
     static STARTUP_FRAME: Cell<WindowFrame> = const { Cell::new(WindowFrame::System) };
+    /// Set while a composer's or a conversation's window is being created.
+    #[cfg(desktop)]
+    static CREATING_COMPOSER: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Native window attributes for the main window, applied by the backend
-/// selector before the window is created.
+/// selector before the window is created. Composer and conversation windows
+/// keep the platform's own frame.
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 #[cfg_attr(target_os = "windows", allow(unused_variables))]
 pub(crate) fn window_attributes(
     startup: WindowFrame,
 ) -> impl Fn(winit::window::WindowAttributes) -> winit::window::WindowAttributes + 'static {
     move |attributes| {
+        if CREATING_COMPOSER.get() {
+            #[cfg(target_os = "windows")]
+            let attributes = windows::composer_window_attributes(attributes);
+            return attributes;
+        }
         #[cfg(target_os = "windows")]
         let attributes = windows::window_attributes(attributes);
         #[cfg(target_os = "macos")]
         let attributes = macos::window_attributes(attributes, startup);
         attributes
     }
+}
+
+/// Create a window other than the main one: a composer's or a
+/// conversation's. The winit backend applies the attributes hook while the
+/// component creates its window, so the hook can tell them apart: only the
+/// main window gets the integrated frame.
+#[cfg(desktop)]
+pub(crate) fn secondary_window<T>(
+    create: impl FnOnce() -> Result<T, slint::PlatformError>,
+) -> Result<T, slint::PlatformError> {
+    CREATING_COMPOSER.set(true);
+    let window = create();
+    CREATING_COMPOSER.set(false);
+    window
 }
 
 /// Prepare platform hooks that must observe native window creation. Call
@@ -108,7 +150,7 @@ pub(crate) fn prepare(startup: WindowFrame) {
     windows::prepare(startup);
 }
 
-pub(crate) fn register(app: &AppWindow, runtime: &tokio::runtime::Runtime) {
+pub(crate) fn register(app: &AppWindow, runtime: &tokio::runtime::Handle) {
     let chrome = app.global::<WindowChrome>();
     chrome.set_platform(PLATFORM.into());
 
@@ -145,6 +187,37 @@ pub(crate) fn register(app: &AppWindow, runtime: &tokio::runtime::Runtime) {
     register_desktop_events(app);
 }
 
+/// Control+Q alone, the key `Shortcuts.quit` lists.
+#[cfg(linux_desktop)]
+pub(crate) fn is_quit(
+    key: &winit::keyboard::Key,
+    modifiers: winit::keyboard::ModifiersState,
+) -> bool {
+    matches!(key, winit::keyboard::Key::Character(text) if text.eq_ignore_ascii_case("q"))
+        && modifiers == winit::keyboard::ModifiersState::CONTROL
+}
+
+/// Quit for Control+Q pressed in any of the app's windows, as GNOME and KDE
+/// have it. Messages being written go to Drafts as the app ends; only the
+/// calendar editor's unsaved changes keep it from quitting. Control+Q is the
+/// only way out of a Flatpak running in the background where the desktop
+/// lists no background apps. Returns whether it quit.
+#[cfg(linux_desktop)]
+pub(crate) fn quit_key(
+    app: &AppWindow,
+    event: &winit::event::KeyEvent,
+    modifiers: winit::keyboard::ModifiersState,
+) -> bool {
+    let quits = event.state.is_pressed()
+        && !event.repeat
+        && is_quit(&event.logical_key, modifiers)
+        && !app.get_calendar_editor_open();
+    if quits {
+        crate::window_controller::quit(app);
+    }
+    quits
+}
+
 #[cfg(desktop)]
 fn register_desktop_events(app: &AppWindow) {
     let chrome = app.global::<WindowChrome>();
@@ -165,15 +238,45 @@ fn register_desktop_events(app: &AppWindow) {
         let Some(app) = weak.upgrade() else {
             return EventResult::Propagate;
         };
+        // Input, resizing and focus changes leave freed memory behind; return
+        // it once the window goes still. Repaints don't count: a blinking text
+        // cursor would keep the countdown from ever ending.
+        if !matches!(event, winit::event::WindowEvent::RedrawRequested) {
+            crate::memory::release_free_heap_when_idle();
+        }
+        // A key pressed anywhere hands help to the keyboard, so the help of a
+        // control under a resting pointer does not stay over what the key
+        // opened.
+        if let winit::event::WindowEvent::KeyboardInput { event, .. } = event
+            && event.state.is_pressed()
+        {
+            app.global::<crate::ActionTooltip>().set_keyboard(true);
+        }
+        #[cfg(linux_desktop)]
+        if let winit::event::WindowEvent::KeyboardInput { event, .. } = event
+            && quit_key(&app, event, modifiers.get())
+        {
+            return EventResult::PreventDefault;
+        }
         match event {
             winit::event::WindowEvent::ModifiersChanged(state) => modifiers.set(state.state()),
+            // Files dragged from elsewhere go into an open message.
+            winit::event::WindowEvent::HoveredFile(_) => crate::composer::files_hovered(true),
+            winit::event::WindowEvent::HoveredFileCancelled => {
+                crate::composer::files_hovered(false)
+            }
+            winit::event::WindowEvent::DroppedFile(path) => {
+                crate::composer::file_dropped(path.clone())
+            }
             // Tab shortcuts work wherever focus is, as in a browser, except in
             // the composer and the calendar editor, which keep their keys.
+            // Like the dimmed tabs, they wait while a dialog is open.
             winit::event::WindowEvent::KeyboardInput { event, .. }
                 if event.state.is_pressed()
                     && app.global::<crate::TabsUi>().get_enabled()
-                    && !app.get_compose_open()
-                    && !app.get_calendar_editor_open() =>
+                    && !app.global::<crate::ComposerUi>().get_open()
+                    && !app.get_calendar_editor_shown()
+                    && !app.get_dialog_open() =>
             {
                 if let Some(command) = crate::tabs::shortcut(&event.logical_key, modifiers.get()) {
                     app.global::<crate::TabsUi>()
@@ -181,9 +284,33 @@ fn register_desktop_events(app: &AppWindow) {
                     return EventResult::PreventDefault;
                 }
             }
+            // A mouse's back button steps back through the app's screens, and
+            // forward opens again the message back closed, as in a browser.
+            winit::event::WindowEvent::MouseInput {
+                state: winit::event::ElementState::Pressed,
+                button: winit::event::MouseButton::Back,
+                ..
+            } => {
+                if app.invoke_navigate_back() {
+                    return EventResult::PreventDefault;
+                }
+            }
+            winit::event::WindowEvent::MouseInput {
+                state: winit::event::ElementState::Pressed,
+                button: winit::event::MouseButton::Forward,
+                ..
+            } => {
+                if app.invoke_navigate_forward() {
+                    return EventResult::PreventDefault;
+                }
+            }
             winit::event::WindowEvent::Focused(focused) => {
                 let chrome = app.global::<WindowChrome>();
                 chrome.set_active(*focused);
+                if *focused {
+                    crate::default_email_app::window_focused(&app);
+                    crate::notifications::ui::refresh_availability();
+                }
                 #[cfg(linux_desktop)]
                 if *focused && chrome.get_integrated() {
                     linux::refresh(&app);
@@ -192,7 +319,11 @@ fn register_desktop_events(app: &AppWindow) {
                 macos::refresh(&app);
                 report_minimized(&app);
             }
+            winit::event::WindowEvent::Moved(_) => {
+                crate::window_places::changed(crate::window_places::Kind::Main, &app);
+            }
             winit::event::WindowEvent::Resized(size) => {
+                crate::window_places::changed(crate::window_places::Kind::Main, &app);
                 // AppKit lays the title bar out again on resize and full-screen
                 // transitions, which moves the traffic lights back.
                 #[cfg(target_os = "macos")]
@@ -297,12 +428,36 @@ fn toggle_maximized(window: &slint::Window) {
     window.set_maximized(!window.is_maximized());
 }
 
-/// The activation token this process was launched with, to forward to an
-/// already running instance.
+/// Keep the launcher's activation token and clear it from the environment.
+///
+/// # Safety
+///
+/// Changes the environment: no other thread may be running.
+#[cfg(desktop)]
+pub(crate) unsafe fn take_launch_activation_token() {
+    // SAFETY: forwarded from the caller.
+    #[cfg(linux_desktop)]
+    unsafe {
+        activation::take_launch_token()
+    };
+}
+
+/// The activation token this process was launched with, for its first window
+/// or to forward to an already running instance.
 #[cfg(desktop)]
 pub(crate) fn launch_activation_token() -> Option<String> {
     #[cfg(linux_desktop)]
     return activation::launch_token();
+    #[cfg(not(linux_desktop))]
+    None
+}
+
+/// The launch token as the environment variable it arrived in, so a process
+/// that replaces this one can still use it.
+#[cfg(desktop)]
+pub(crate) fn launch_activation_variable() -> Option<(&'static str, String)> {
+    #[cfg(linux_desktop)]
+    return activation::launch_token_variable();
     #[cfg(not(linux_desktop))]
     None
 }
@@ -344,4 +499,23 @@ pub(crate) fn before_show() {
 /// back-navigation policies apply unchanged.
 fn close(window: &slint::Window) {
     window.dispatch_event(slint::platform::WindowEvent::CloseRequested);
+}
+
+#[cfg(all(test, linux_desktop))]
+mod tests {
+    use super::is_quit;
+    use super::winit::keyboard::{Key, ModifiersState, NamedKey};
+
+    #[test]
+    fn only_control_q_quits() {
+        let control = ModifiersState::CONTROL;
+        let q = Key::Character("q".into());
+        assert!(is_quit(&q, control));
+        assert!(is_quit(&Key::Character("Q".into()), control));
+        assert!(!is_quit(&q, ModifiersState::empty()));
+        assert!(!is_quit(&q, control | ModifiersState::SHIFT));
+        assert!(!is_quit(&q, control | ModifiersState::ALT));
+        assert!(!is_quit(&Key::Character("w".into()), control));
+        assert!(!is_quit(&Key::Named(NamedKey::Escape), control));
+    }
 }

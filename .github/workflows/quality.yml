@@ -28,13 +28,41 @@ jobs:
     if: github.event_name != 'schedule'
     name: Format, lint, and test
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # The Flectar Mail Sync server image, for the end-to-end sync tests.
+      packages: read
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Free runner disk space
+        # This job peaks at about 33 GiB of disk. Linux runners only promise
+        # 14 GB, and some now have a 72 GB disk instead of 145 GB, which leaves
+        # too little (actions/runner-images#15238). On those, delete
+        # preinstalled SDKs, browsers and Docker images the job never uses.
+        shell: bash
+        run: |
+          df -h /
+          if (( $(df -k --output=avail / | tail -1) < 50 * 1024 * 1024 )); then
+            sudo rm -rf \
+              /usr/local/lib/android \
+              /usr/share/dotnet \
+              /usr/local/.ghcup \
+              /usr/share/swift \
+              "${RUNNER_TOOL_CACHE:?}/CodeQL" \
+              /usr/local/share/powershell \
+              /opt/microsoft \
+              /usr/local/julia* \
+              /usr/local/share/chromium
+            sudo docker image prune --all --force > /dev/null ||
+              echo "::warning::Could not remove the preinstalled Docker images."
+            df -h /
+          fi
       - name: Install native build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
+            dbus-daemon \
             gettext \
             gnupg \
             libdbus-1-dev \
@@ -53,10 +81,36 @@ jobs:
           toolchain: stable
           components: clippy,rustfmt
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        # Release tags run this workflow as their quality gate, and they build
+        # without caches (native-platforms.yml).
+        if: github.ref_type != 'tag'
         with:
           key: quality-default
+          # Every pull request can restore caches saved on main. Caches saved by
+          # pull requests or tags only serve those, and they push main's out of
+          # the 10 GB cache limit.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check formatting
         run: cargo fmt --all -- --check
+      - name: Leave translation catalogs to Weblate
+        # Weblate's msgmerge add-on owns lang/*/LC_MESSAGES; edits from other
+        # branches conflict with its pending commits and lock the component.
+        if: >-
+          github.event_name == 'pull_request' &&
+          !(github.head_ref == 'weblate-flectar-mail-mail' &&
+            github.event.pull_request.head.repo.full_name == github.repository)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The checkout is the pull request's merge commit; its first parent
+          # is the base branch.
+          git fetch --quiet --deepen=1 origin "$GITHUB_SHA"
+          changed=$(git diff --name-only HEAD^1 HEAD -- 'lang/*/LC_MESSAGES/*.po')
+          if [[ -n $changed ]]; then
+            printf '%s\n' "$changed"
+            echo "::error::Only Weblate edits lang/*/LC_MESSAGES. Commit lang/flectar-mail.pot alone (scripts/update-translation-template.sh) and translate on https://translate.flectar.com/."
+            exit 1
+          fi
       - name: Validate repository support files
         shell: bash
         run: |
@@ -82,14 +136,32 @@ jobs:
           python3 resources/app-icon/generate.py --check
       - name: Keep operating-system names in the platform layer
         run: python3 scripts/check-platform-gates.py
+      - name: Keep corners on the design system's values
+        run: python3 scripts/check-design-corners.py
       - name: Verify the Blitz patch queue
         run: bash scripts/blitz-patches.sh verify
-      - name: Verify and test the Parley backport
-        run: |
-          python3 scripts/verify-parley.py
-          cargo test --manifest-path crates/parley/Cargo.toml --lib --locked --target-dir target/parley-tests
-      - name: Verify the Slint winit clipboard backport
+      - name: Verify the Slint winit file drop patch
         run: python3 scripts/verify-slint-winit.py
+      - name: Verify the Slint Android backend patches
+        run: python3 scripts/verify-slint-android-activity.py
+      - name: Verify the Slint software renderer clip fix
+        run: python3 scripts/verify-slint-renderer-software.py
+      - name: Verify the Slint core fling fix
+        run: python3 scripts/verify-slint-core.py
+      - name: Verify the fontique slant fix
+        run: python3 scripts/verify-fontique.py
+      - name: Verify the Vello bitmap strike fix
+        run: python3 scripts/verify-vello.py
+      - name: Verify the jmap-client patches
+        run: python3 scripts/verify-jmap-client.py
+      - name: Verify and test the smithay-clipboard file drop patch
+        run: |
+          python3 scripts/verify-smithay-clipboard.py
+          cargo test --manifest-path crates/smithay-clipboard/Cargo.toml --lib --locked --target-dir target/smithay-clipboard-tests
+      - name: Verify and test the vendored spellbook
+        run: |
+          python3 scripts/verify-spellbook.py
+          cargo test --manifest-path crates/spellbook/Cargo.toml --locked --target-dir target/spellbook-tests
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
@@ -101,8 +173,15 @@ jobs:
           python3 scripts/test-android-jni.py
           python3 scripts/test-android-oauth.py
           python3 scripts/test-android-signing.py
+          python3 scripts/test-store-listing.py
+          python3 scripts/test-google-play.py
+          python3 scripts/check-store-listing.py
       - name: Validate Android workspace lockfile
         run: cargo metadata --manifest-path platform/android/Cargo.toml --locked --format-version 1 > /dev/null
+      # The Flatpak builds offline from these sources, so a git dependency
+      # pinned elsewhere than they say would only fail there.
+      - name: Check the Flatpak cargo sources
+        run: python3 scripts/update-flatpak-cargo-sources.py --check
       - name: Reject unused direct dependencies
         run: |
           cargo install cargo-machete --locked --version 0.9.2
@@ -120,16 +199,38 @@ jobs:
       - name: Validate translations
         shell: bash
         run: |
-          cargo install slint-tr-extractor --version 1.18.1 --locked
+          cargo install slint-tr-extractor --version 1.19.0 --locked
           bash scripts/check-translations.sh
-          for language in es ru; do
-            catalog="lang/$language/LC_MESSAGES/flectar-mail.po"
-            msgfmt --check --check-header --check-format \
-              -o "/tmp/flectar-mail-$language.mo" "$catalog"
-            test -z "$(msgattrib --untranslated --no-obsolete "$catalog")"
-            test -z "$(msgattrib --only-fuzzy --no-obsolete "$catalog")"
-            test -z "$(msgattrib --only-obsolete "$catalog")"
-          done
+      - name: Fetch the Flectar Mail Sync server for the end-to-end sync tests
+        # The server is private: its image grants this repository read
+        # access. A pull request from a fork can't pull it, so there the
+        # end-to-end sync tests skip. Anywhere else a failed pull fails the
+        # job, so the tests never skip unnoticed.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORK_PULL_REQUEST: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          # Pinned by digest, and the tag names the server commit it was built
+          # from. Update both together when the tests need a newer server.
+          SYNC_SERVER_IMAGE: ghcr.io/flectar/mail-sync-server:sha-11097b0@sha256:73141b5afdc57f5511512875c72d5d569d495aaaf5c082f2a992cfa3a40684e1
+        run: |
+          pulled=false
+          if echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin \
+            && docker create --name sync-server "$SYNC_SERVER_IMAGE" > /dev/null; then
+            docker cp sync-server:/usr/local/bin/flectar-mail-sync-server "$RUNNER_TEMP/"
+            docker rm sync-server > /dev/null
+            echo "FLECTAR_MAIL_SYNC_SERVER=$RUNNER_TEMP/flectar-mail-sync-server" >> "$GITHUB_ENV"
+            pulled=true
+          fi
+          docker logout ghcr.io > /dev/null || true
+          if [ "$pulled" = false ]; then
+            if [ "$FORK_PULL_REQUEST" = true ]; then
+              echo "::warning::A fork can't pull the Flectar Mail Sync server image; the end-to-end sync tests skip."
+            else
+              echo "::error::The Flectar Mail Sync server image can't be pulled, so the end-to-end sync tests can't run."
+              exit 1
+            fi
+          fi
       - name: Run the default test suite
         run: cargo test --workspace --all-targets --locked
       - name: Test the vendored Blitz patches
@@ -160,7 +261,9 @@ jobs:
           - name: iOS
             runner: macos-15
             target: aarch64-apple-ios
+            # The app's deployment target (platform/ios/project.yml).
             command: >-
+              IPHONEOS_DEPLOYMENT_TARGET=17.0
               cargo clippy --locked --target aarch64-apple-ios --bin flectar-mail
               --no-default-features --features remote-content,ios -- -D warnings
           - name: Android
@@ -181,8 +284,10 @@ jobs:
           components: clippy
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: github.ref_type != 'tag'
         with:
           key: quality-${{ matrix.name }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Slint's Android backend compiles its Java helper during the build.
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         if: matrix.name == 'Android'
@@ -192,9 +297,14 @@ jobs:
       - name: Configure Android NDK compiler
         if: matrix.name == 'Android'
         run: |
-          toolchain="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          # Slint's prebuilt Skia binaries need the C++ library of NDK r30 or
+          # newer, and the runner's default NDK is older.
+          ndk="$ANDROID_NDK_LATEST_HOME"
+          toolchain="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
           test -x "$toolchain/aarch64-linux-android26-clang"
           {
+            echo "ANDROID_NDK_ROOT=$ndk"
+            echo "ANDROID_NDK_HOME=$ndk"
             echo "CC_aarch64_linux_android=$toolchain/aarch64-linux-android26-clang"
             echo "CXX_aarch64_linux_android=$toolchain/aarch64-linux-android26-clang++"
             echo "AR_aarch64_linux_android=$toolchain/llvm-ar"
@@ -203,6 +313,28 @@ jobs:
       - name: Lint without warnings
         shell: bash
         run: ${{ matrix.command }}
+      # rustc links without compiler-rt, so an Objective-C `@available` check
+      # above the deployment target would only fail when the release build
+      # links the app.
+      - name: Keep the Objective-C bridges linkable
+        if: matrix.name == 'iOS'
+        run: |
+          shopt -s nullglob
+          archive=""
+          # Cargo 1.100 keeps a build script's output in build/<package>/<hash>,
+          # earlier versions in build/<package>-<hash>.
+          for candidate in target/aarch64-apple-ios/debug/build/flectar-mail{-*,/*}/out/libflectar_documents.a; do
+            if [[ -z "$archive" || "$candidate" -nt "$archive" ]]; then archive="$candidate"; fi
+          done
+          if [[ -z "$archive" ]]; then
+            echo "::error::The iOS lint left no libflectar_documents.a to check."
+            exit 1
+          fi
+          undefined="$(nm -u "$archive")"
+          if grep -E '___is(Platform|OS)VersionAtLeast' <<<"$undefined"; then
+            echo "::error::Use a runtime check instead of @available in platform/ios; rustc doesn't link compiler-rt."
+            exit 1
+          fi
 
   optional-embeddings:
     if: github.event_name != 'schedule'
@@ -219,16 +351,54 @@ jobs:
           toolchain: stable
           components: clippy
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: github.ref_type != 'tag'
         with:
           key: quality-embeddings
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Lint the opt-in model runtime
         run: cargo clippy -p flectar-mail-core --all-targets --locked --features local-embeddings -- -D warnings
-      - name: Verify the Candle ZIP compatibility patch
-        run: python3 scripts/verify-candle.py
-      - name: Test embedding archive compatibility
-        run: cargo test -p flectar-mail-core --locked --features local-embeddings --test embedding_archives
       - name: Test the opt-in model runtime
         run: cargo test -p flectar-mail-core --lib --locked --features local-embeddings
+
+  flatpak-secrets:
+    if: github.event_name != 'schedule'
+    # The Flatpak keeps credentials in a file sealed with a key from the
+    # Secret portal (src/flatpak_secrets.rs). Only a real portal backend shows
+    # that this works without keyring access, as on Flathub, and that older
+    # keyring credentials move into the file.
+    name: Flatpak credentials through the Secret portal
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Install Flatpak, the portal and GNOME Keyring
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder xdg-desktop-portal xdg-desktop-portal-gtk \
+            gnome-keyring dbus-daemon libdbus-1-dev pkg-config
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive -y flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: github.ref_type != 'tag'
+        with:
+          key: quality-flatpak-secrets
+          workspaces: packaging/flatpak/secret-portal-test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build the test program
+        working-directory: packaging/flatpak/secret-portal-test
+        env:
+          # The repository's Cargo config builds into the top-level target/.
+          CARGO_TARGET_DIR: target
+        run: |
+          cp ../../../Cargo.lock .
+          cargo build --release
+      - name: Install it under the app's id
+        working-directory: packaging/flatpak/secret-portal-test
+        run: flatpak-builder --user --install --force-clean --disable-rofiles-fuse build com.flectar.mail.yml
+      - name: Store, reload and move credentials through the portal
+        run: dbus-run-session -- bash packaging/flatpak/secret-portal-test/run.sh
 
   rustsec:
     name: RustSec advisory scan
@@ -239,17 +409,23 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: github.ref_type != 'tag'
         with:
           cache-targets: false
           key: quality-rustsec
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install pinned cargo-audit
         run: cargo install cargo-audit --locked --version 0.22.2
       - name: Audit the locked dependency graph
         # The first four exceptions are unmaintained notices in optional/build
-        # or Slint/Blitz typography dependencies. The last three cover crates
+        # or Slint/Blitz typography dependencies. The next three cover crates
         # folded into zbus 6: remove them when Slint, ashpd, and ksni migrate
-        # from zbus 5. These are maintenance notices, not vulnerability waivers.
-        # Deny every other warning and all known vulnerabilities.
+        # from zbus 5. Then pin-utils, which async-imap and Slint's spin_on
+        # still use: remove it when both drop it. The last two are chrono,
+        # which the app uses for dates throughout, and humantime, which the
+        # optional model download pulls in. Remove them when both move to a
+        # maintained crate. These are maintenance notices, not vulnerability
+        # waivers. Deny every other warning and all known vulnerabilities.
         run: |
           lockfiles="Cargo.lock platform/android/Cargo.lock"
           # Tier 3 ports are audited daily and when their own workflow runs,
@@ -265,5 +441,8 @@ jobs:
               --ignore RUSTSEC-2026-0192 \
               --ignore RUSTSEC-2026-0370 \
               --ignore RUSTSEC-2026-0371 \
-              --ignore RUSTSEC-2026-0372
+              --ignore RUSTSEC-2026-0372 \
+              --ignore RUSTSEC-2026-0441 \
+              --ignore RUSTSEC-2026-0543 \
+              --ignore RUSTSEC-2026-0542
           done

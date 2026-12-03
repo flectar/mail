@@ -4,18 +4,31 @@
 //! keeps its own rules for recognizing a message it already has.
 
 use super::engine::SyncCtx;
-use crate::calendar::IcsEvent;
-use crate::db::repo::{self, messages::NewMessage, sender_identities::OwnAddresses};
+use crate::db::repo::{
+    self, calendar::NewEvents, messages::NewMessage, sender_identities::OwnAddresses,
+};
 use crate::error::Result;
 use crate::events::CoreEvent;
 use crate::mime::{ParsedBody, ParsedHeaders};
-use crate::models::{Settings, now_ms, roles};
-use rusqlite::Connection;
+use crate::models::{AddInvitations, Settings, now_ms, roles};
+use rusqlite::{Connection, OptionalExtension};
 
-/// A message older than this never triggers the new-mail chime or a
-/// notification, even if it lands unread, so old mail that a server replays
-/// as new stays silent.
-const CHIME_RECENT_MS: i64 = 24 * 60 * 60 * 1000;
+/// A message older than this never triggers a new-mail notification, even if
+/// it lands unread, so old mail that a server replays as new stays silent.
+pub(crate) const CHIME_RECENT_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// How long before an account's sync started mail may have reached the
+/// server and still count as arriving live, allowing for a server clock that
+/// runs behind this device's.
+const LIVE_SKEW_MS: i64 = 60_000;
+
+/// The server receipt time from which an account's new mail counts as
+/// arriving live, for a sync that started at `started_at`. Earlier mail came
+/// in while Flectar Mail wasn't following the account; catching up with it
+/// stays silent.
+pub(crate) fn live_since(started_at: i64) -> i64 {
+    started_at.saturating_sub(LIVE_SKEW_MS)
+}
 
 /// How a protocol delivered a message.
 pub(crate) struct Delivery<'a> {
@@ -29,6 +42,9 @@ pub(crate) struct Delivery<'a> {
     pub draft: bool,
     pub has_attachments: bool,
     pub size: Option<i64>,
+    /// The server says a read receipt was already sent or declined
+    /// ($MDNSent), or the mail is imported and was answered long ago.
+    pub receipt_handled: bool,
 }
 
 /// A message row created by [`Importer::insert`].
@@ -52,10 +68,9 @@ pub(crate) struct Importer {
     incoming_learning_since: i64,
     own_addresses: OwnAddresses,
     thread_ids: Vec<i64>,
-    /// Threads already queued for a desktop notification, so a thread that
-    /// gains several messages at once notifies once.
+    /// Threads already queued for a notification, so a thread that gains
+    /// several messages at once notifies once.
     notified_threads: Vec<i64>,
-    fresh_thread_ids: Vec<i64>,
 }
 
 impl Importer {
@@ -82,7 +97,6 @@ impl Importer {
             own_addresses,
             thread_ids: Vec::new(),
             notified_threads: Vec::new(),
-            fresh_thread_ids: Vec::new(),
         })
     }
 
@@ -106,6 +120,17 @@ impl Importer {
             .unwrap_or_default();
         let is_outgoing =
             self.own_addresses.contains(&from_email) || delivery.folder_role == Some(roles::SENT);
+        // Mail the account received tells whether its server stamps what it
+        // receives, and so whether the sender's verification can be trusted.
+        if !is_outgoing {
+            repo::messages::note_authentication_results(
+                conn,
+                self.account_id,
+                headers.authentication_results,
+            )?;
+        }
+        let sender_verification =
+            repo::messages::vouched(conn, self.account_id, headers.sender_verification)?;
         let thread_id = super::threading::resolve_thread(conn, self.account_id, headers, date_ms)?;
         let message = NewMessage {
             account_id: self.account_id,
@@ -132,8 +157,13 @@ impl Importer {
             references: headers.references.clone(),
             list_unsubscribe: headers.list_unsubscribe.clone(),
             list_unsubscribe_post: headers.list_unsubscribe_post.clone(),
+            list_id: headers.list_id.clone(),
             sender_addr: headers.via.clone(),
-            sender_verification: headers.sender_verification,
+            sender_verification,
+            receipt_to: headers.receipt_to.clone(),
+            receipt_confirm: headers.receipt_confirm,
+            receipt_handled: delivery.receipt_handled,
+            importance: headers.importance,
         };
         let message_id = repo::messages::insert(conn, &message, thread_id)?;
         if !self.thread_ids.contains(&thread_id) {
@@ -161,10 +191,16 @@ impl Importer {
         imported: &Imported,
     ) -> Result<()> {
         let when = imported.arrival_ms;
-        if imported.is_outgoing
-            && self.settings.collect_outgoing_contacts
-            && when >= self.outgoing_learning_since
-        {
+        if imported.is_outgoing {
+            // Only mail in Sent says whom the user wrote to. A From with the
+            // user's own address is easy to forge, and its recipients would
+            // rise in suggestions and count as people the user knows.
+            if imported.folder_role.as_deref() != Some(roles::SENT)
+                || !self.settings.collect_outgoing_contacts
+                || when < self.outgoing_learning_since
+            {
+                return Ok(());
+            }
             let mut harvested = std::collections::HashSet::new();
             for address in headers
                 .to
@@ -190,6 +226,22 @@ impl Importer {
             repo::contacts::harvest(conn, self.account_id, from, false, when)?;
         }
         Ok(())
+    }
+
+    /// Hold back the notification [`Self::announce`] would queue while a
+    /// rule waits for the message's body (see `crate::rules::hold`).
+    pub(crate) fn hold(&self, conn: &Connection, imported: &Imported, live: bool) -> Result<()> {
+        if !arrival_eligible(
+            live,
+            imported.is_read,
+            imported.is_outgoing,
+            imported.arrival_ms,
+            now_ms(),
+        ) {
+            return Ok(());
+        }
+        let audible = chime_worthy(imported.is_automated, &imported.from_email);
+        crate::rules::hold(conn, imported.message_id, audible)
     }
 
     /// Queue the notification for a live arrival: mail that reached the
@@ -218,19 +270,14 @@ impl Importer {
         // keeps delivery independent of any later UI or hydration step.
         if !self.notified_threads.contains(&thread_id) {
             self.notified_threads.push(thread_id);
-            repo::notifications::enqueue(conn, imported.message_id)?;
-        }
-        // The audible chime stays human-only regardless of scope.
-        if chime_worthy(imported.is_automated, &imported.from_email)
-            && !self.fresh_thread_ids.contains(&thread_id)
-        {
+            let audible = chime_worthy(imported.is_automated, &imported.from_email);
+            repo::notifications::enqueue(conn, imported.message_id, audible)?;
             tracing::info!(
                 account_id = self.account_id,
                 thread_id,
-                from = %imported.from_email,
-                "receive: chime-worthy new mail",
+                audible,
+                "receive: queued a new-mail notification",
             );
-            self.fresh_thread_ids.push(thread_id);
         }
         Ok(())
     }
@@ -243,29 +290,26 @@ impl Importer {
 
     /// Resolve each touched thread to a tab now that all of its messages are
     /// in place (see crate::route). Returns every touched thread and the
-    /// threads that gained chime-worthy mail.
+    /// threads that queued a notification.
     pub(crate) fn finish(self, conn: &Connection) -> Result<(Vec<i64>, Vec<i64>)> {
         if self.settings.auto_labels_enabled {
-            let splits = repo::splits::list(conn)?;
             for &thread_id in &self.thread_ids {
                 crate::route::route_thread_deterministic(
                     conn,
-                    &splits,
                     self.settings.ai_categorize,
                     thread_id,
                 )?;
             }
         }
-        Ok((self.thread_ids, self.fresh_thread_ids))
+        Ok((self.thread_ids, self.notified_threads))
     }
 }
 
 /// Whether an arrival may surface as new mail: live, unread, incoming, and
-/// genuinely recent. The desktop-notification scope (Important, all, or
-/// specific tabs) is applied later by the host dispatcher, which can see the
-/// thread's resolved tab; bulk and robot filtering lives in
-/// [`chime_worthy`].
-fn arrival_eligible(
+/// genuinely recent. The notification scope (Important, all, or specific
+/// tabs) is applied later by the dispatcher, which can see the thread's
+/// resolved tab; whether it may play a sound is [`chime_worthy`].
+pub(crate) fn arrival_eligible(
     live: bool,
     is_read: bool,
     is_outgoing: bool,
@@ -275,10 +319,10 @@ fn arrival_eligible(
     live && !is_read && !is_outgoing && now - arrival_ms < CHIME_RECENT_MS
 }
 
-/// Whether a fresh arrival should ring the audible new-mail chime. The chime
-/// stays human-only regardless of the desktop-notification scope, so a
-/// newsletter or monitoring flood never rings the bell every minute.
-fn chime_worthy(is_automated: bool, from_email: &str) -> bool {
+/// Whether a fresh arrival's notification may play the new-mail sound. Sound
+/// stays human-only regardless of the notification scope, so a newsletter or
+/// monitoring flood never rings the bell every minute.
+pub(crate) fn chime_worthy(is_automated: bool, from_email: &str) -> bool {
     !is_automated && !crate::mime::robot_sender(from_email)
 }
 
@@ -297,13 +341,19 @@ pub(crate) fn parse_or_text(raw: &[u8]) -> ParsedBody {
 }
 
 /// Store a parsed full message: its text and sanitized HTML, the raw file,
-/// attachments, sender verification, and the search index.
+/// attachments, sender verification, list fields, the search index, and what
+/// a read receipt reports. Returns the threads holding the message such a
+/// receipt is about, which now show it.
 pub(crate) fn store_body(
     conn: &Connection,
     message_id: i64,
     raw_path: &str,
     parsed: &ParsedBody,
-) -> Result<()> {
+) -> Result<Vec<i64>> {
+    // First, as a code in the body is offered only from a confirmed sender.
+    let verification =
+        repo::messages::vouched_for_message(conn, message_id, parsed.headers.sender_verification)?;
+    repo::messages::set_sender_verification(conn, message_id, verification)?;
     repo::messages::store_body(
         conn,
         message_id,
@@ -319,7 +369,13 @@ pub(crate) fn store_body(
             .any(|attachment| !attachment.is_inline),
         Some(&parsed.snippet),
     )?;
-    repo::messages::set_sender_verification(conn, message_id, parsed.headers.sender_verification)?;
+    repo::messages::fill_list_headers(
+        conn,
+        message_id,
+        parsed.headers.list_unsubscribe.as_deref(),
+        parsed.headers.list_unsubscribe_post.as_deref(),
+        parsed.headers.list_id.as_deref(),
+    )?;
     let attachments: Vec<_> = parsed
         .attachments
         .iter()
@@ -334,33 +390,141 @@ pub(crate) fn store_body(
         })
         .collect();
     repo::messages::replace_attachments(conn, message_id, &attachments)?;
-    repo::search::index_message(conn, message_id)
+    repo::search::index_message(conn, message_id)?;
+    match &parsed.disposition_report {
+        Some(report) => record_returned_receipt(conn, message_id, report),
+        None => Ok(Vec::new()),
+    }
 }
 
-/// The meeting invitations a message carries.
-pub(crate) fn calendar_events(parsed: &ParsedBody) -> Vec<IcsEvent> {
-    parsed
-        .calendar_parts
-        .iter()
-        .flat_map(|ics| crate::calendar::parse_ics(ics))
-        .collect()
+/// Keep what a read receipt that came back reports, and return the threads
+/// that show it. A receipt the account sent itself, such as the copy Gmail
+/// files in Sent, reports on someone else's message.
+pub(crate) fn record_returned_receipt(
+    conn: &Connection,
+    message_id: i64,
+    report: &crate::mime::DispositionReport,
+) -> Result<Vec<i64>> {
+    let receipt = conn
+        .query_row(
+            "SELECT account_id, date FROM messages WHERE id = ?1 AND is_outgoing = 0",
+            [message_id],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .optional()?;
+    match receipt {
+        Some((account_id, date)) => repo::returned_receipts::record(conn, account_id, report, date),
+        None => Ok(Vec::new()),
+    }
 }
 
-/// Record a stored message's invitations in the calendar.
+/// The calendars a message carries: its text/calendar parts, such as a
+/// meeting invitation or an answer to one.
+pub(crate) fn calendar_parts(parsed: &ParsedBody) -> Vec<String> {
+    parsed.calendar_parts.clone()
+}
+
+/// How the messages came to the account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Arrival {
+    /// They arrived, or the user moved them back from Spam.
+    Received,
+    /// They were imported from saved mail: an archive's invitations join the
+    /// calendar only once answered.
+    Imported,
+}
+
+/// Apply the calendars of stored messages to the account's calendar, by the
+/// rules of [`repo::calendar::apply_invitation`]. Mail in Spam or Trash and
+/// mail from a blocked sender never changes the calendar: RFC 9671 §5 has
+/// calendar data in spam left alone, and invitations are how calendar spam
+/// arrives. Which new invitations join the calendar before an answer
+/// follows the user's setting ([`AddInvitations`]).
 pub(crate) async fn store_calendar_events(
     ctx: &SyncCtx,
     account_id: i64,
-    message_id: i64,
-    events: Vec<IcsEvent>,
+    messages: Vec<(i64, Vec<String>)>,
+    arrival: Arrival,
 ) -> Result<()> {
-    if events.is_empty() {
+    let mut messages: Vec<(i64, Vec<String>)> = messages
+        .into_iter()
+        .filter(|(_, calendars)| !calendars.is_empty())
+        .collect();
+    if messages.is_empty() {
         return Ok(());
     }
+    // Every message keeps its calendar for the card above it, also those
+    // whose calendar stays out of the user's.
+    let kept: Vec<(i64, String)> = messages
+        .iter()
+        .filter_map(|(id, calendars)| {
+            calendars
+                .iter()
+                .find(|calendar| !crate::calendar::parse_ics(calendar).is_empty())
+                .map(|calendar| (*id, calendar.clone()))
+        })
+        .collect();
+    if !kept.is_empty() {
+        ctx.calendar_db
+            .write(move |conn| {
+                for (message_id, calendar) in &kept {
+                    repo::calendar::keep_message_calendar(conn, account_id, *message_id, calendar)?;
+                }
+                Ok(())
+            })
+            .await?;
+    }
+    let ids: Vec<i64> = messages.iter().map(|(id, _)| *id).collect();
+    let (own, kept_out, adding, known, senders) = ctx
+        .db
+        .read(move |conn| {
+            let adding = repo::settings::get(conn)?.add_invitations;
+            let known = match adding {
+                AddInvitations::Known => repo::messages::from_known_senders(conn, &ids)?,
+                _ => Default::default(),
+            };
+            Ok((
+                repo::sender_identities::own_addresses(conn, account_id)?,
+                repo::messages::kept_from_calendar(conn, &ids)?,
+                adding,
+                known,
+                repo::messages::senders(conn, &ids)?,
+            ))
+        })
+        .await?;
+    messages.retain(|(id, _)| !kept_out.contains(id));
+    if messages.is_empty() {
+        return Ok(());
+    }
+    let new_events = move |message_id: i64| match (arrival, adding) {
+        (Arrival::Imported, _) | (_, AddInvitations::Answered) => NewEvents::Hold,
+        (_, AddInvitations::Everyone) => NewEvents::Invited,
+        (_, AddInvitations::Known) if known.contains(&message_id) => NewEvents::Invited,
+        (_, AddInvitations::Known) => NewEvents::Hold,
+    };
     ctx.calendar_db
         .write(move |conn| {
             let tx = conn.transaction()?;
-            for event in &events {
-                repo::calendar::upsert(&tx, account_id, message_id, event)?;
+            for (message_id, calendars) in &messages {
+                // Changes to an event the calendar has come only from its
+                // organizer, as the receiving server confirmed.
+                let (from, verified) = senders
+                    .get(message_id)
+                    .map_or(("", false), |(from, verified)| (from.as_str(), *verified));
+                for calendar in calendars {
+                    repo::calendar::apply_invitation(
+                        &tx,
+                        account_id,
+                        *message_id,
+                        calendar,
+                        &own,
+                        new_events(*message_id),
+                        repo::calendar::Originator {
+                            email: from,
+                            trusted: verified,
+                        },
+                    )?;
+                }
             }
             tx.commit()?;
             Ok(())
@@ -397,5 +561,119 @@ mod tests {
         assert!(chime_worthy(false, "alice@example.com"));
         assert!(!chime_worthy(true, "digest@example.com"));
         assert!(!chime_worthy(false, "notifications@example.com"));
+    }
+
+    #[test]
+    fn only_sent_mail_teaches_whom_the_user_wrote_to() {
+        use crate::db::testutil;
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO folders (id, account_id, path, role) VALUES (2, 1, 'Sent', 'sent')",
+            [],
+        )
+        .unwrap();
+        let mut own = crate::db::repo::sender_identities::OwnAddresses::default();
+        own.insert("me@test.dev".to_owned());
+        let mut importer = super::Importer::with_own_addresses(&conn, 1, own).unwrap();
+        // The first is a forgery of the user's own address that reached the
+        // inbox, the second a message the user sent.
+        for (folder_id, role, to) in [
+            (1, "inbox", "jane.boss@lookalike.example"),
+            (2, "sent", "jane@example.com"),
+        ] {
+            let raw = format!(
+                "From: Me <me@test.dev>\r\n\
+                 To: Jane <{to}>\r\n\
+                 Subject: Hi\r\n\
+                 Message-ID: <m{folder_id}@test.dev>\r\n\
+                 Date: Tue, 01 Sep 2026 12:00:00 +0000\r\n\
+                 \r\n\
+                 body\r\n"
+            );
+            let parsed = crate::mime::parse_message(raw.as_bytes()).unwrap();
+            let imported = importer
+                .insert(
+                    &conn,
+                    &parsed.headers,
+                    &super::Delivery {
+                        folder_id,
+                        folder_role: Some(role),
+                        uid: None,
+                        received_ms: Some(1_800_000_000_000),
+                        seen: false,
+                        flagged: false,
+                        draft: false,
+                        has_attachments: false,
+                        size: None,
+                        receipt_handled: true,
+                    },
+                )
+                .unwrap();
+            assert!(imported.is_outgoing);
+            importer
+                .learn_contacts(&conn, &parsed.headers, &imported)
+                .unwrap();
+        }
+        let learned: Vec<(String, i64)> = conn
+            .prepare("SELECT email, send_count FROM contacts ORDER BY email")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(learned, vec![("jane@example.com".to_owned(), 1)]);
+    }
+
+    #[test]
+    fn a_stored_receipt_is_kept_unless_the_account_sent_it() {
+        use crate::db::testutil;
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let (_, received) = testutil::seed_message(&conn, "ana@example.com", "Read: Plan", true);
+        let (_, sent) = testutil::seed_message(&conn, "me@test.dev", "Read: Plan", true);
+        conn.execute("UPDATE messages SET is_outgoing = 1 WHERE id = ?1", [sent])
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO threads (id, account_id, subject_norm, unread_count, last_message_at)
+                 VALUES (50, 1, 'plan', 0, 1000);
+             INSERT INTO messages (thread_id, account_id, folder_id, message_id, subject, date,
+                 is_outgoing)
+                 VALUES (50, 1, 1, 'plan@example.org', 'Plan', 1000, 1);",
+        )
+        .unwrap();
+        let receipt = crate::mime::parse_message(
+            b"From: Ana <ana@example.com>\r\n\
+              Date: Tue, 01 Sep 2026 12:30:00 +0000\r\n\
+              Content-Type: multipart/report; report-type=disposition-notification; boundary=b\r\n\
+              \r\n\
+              --b\r\n\
+              Content-Type: message/disposition-notification\r\n\
+              \r\n\
+              Final-Recipient: rfc822; ana@example.com\r\n\
+              Original-Message-ID: <plan@example.org>\r\n\
+              Disposition: manual-action/MDN-sent-manually; displayed\r\n\
+              --b--\r\n",
+        )
+        .unwrap();
+        assert!(receipt.disposition_report.is_some());
+        // One the account sent reports on someone else's message.
+        assert!(
+            super::store_body(&conn, sent, "/sent.eml", &receipt)
+                .unwrap()
+                .is_empty()
+        );
+        let count = |conn: &rusqlite::Connection| -> i64 {
+            conn.query_row("SELECT count(*) FROM returned_receipts", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(count(&conn), 0);
+        assert_eq!(
+            super::store_body(&conn, received, "/received.eml", &receipt).unwrap(),
+            vec![50]
+        );
+        assert_eq!(count(&conn), 1);
     }
 }

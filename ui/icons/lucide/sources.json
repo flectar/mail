@@ -1,7 +1,22 @@
 {
   "outlines": {
+    "alarm-clock.svg": {
+      "source": "alarm-clock"
+    },
     "alert.svg": {
       "source": "triangle-alert"
+    },
+    "alert-circle.svg": {
+      "source": "circle-alert"
+    },
+    "align-center.svg": {
+      "source": "text-align-center"
+    },
+    "align-left.svg": {
+      "source": "text-align-start"
+    },
+    "align-right.svg": {
+      "source": "text-align-end"
     },
     "archive.svg": {
       "source": "archive"
@@ -9,11 +24,20 @@
     "arrow-left.svg": {
       "source": "arrow-left"
     },
+    "ban.svg": {
+      "source": "ban"
+    },
+    "bell.svg": {
+      "source": "bell"
+    },
     "bold.svg": {
       "source": "bold"
     },
     "book.svg": {
       "source": "book-open-text"
+    },
+    "bot.svg": {
+      "source": "bot"
     },
     "browser.svg": {
       "source": "app-window"
@@ -39,6 +63,9 @@
     "chevron-up.svg": {
       "source": "chevron-up"
     },
+    "clock.svg": {
+      "source": "clock"
+    },
     "code.svg": {
       "source": "code-xml"
     },
@@ -54,6 +81,9 @@
     "copy.svg": {
       "source": "copy"
     },
+    "credit-card.svg": {
+      "source": "credit-card"
+    },
     "dash.svg": {
       "source": "minus"
     },
@@ -62,6 +92,15 @@
     },
     "download.svg": {
       "source": "download"
+    },
+    "external-link.svg": {
+      "source": "external-link"
+    },
+    "eye.svg": {
+      "source": "eye"
+    },
+    "eye-off.svg": {
+      "source": "eye-off"
     },
     "file.svg": {
       "source": "file"
@@ -81,11 +120,26 @@
     "folder-add.svg": {
       "source": "folder-plus"
     },
+    "folder-move.svg": {
+      "source": "folder-input"
+    },
+    "font.svg": {
+      "source": "type"
+    },
     "forward.svg": {
       "source": "forward"
     },
     "gear.svg": {
       "source": "settings"
+    },
+    "globe.svg": {
+      "source": "globe"
+    },
+    "grip-vertical.svg": {
+      "source": "grip-vertical"
+    },
+    "highlight.svg": {
+      "source": "highlighter"
     },
     "history.svg": {
       "source": "history"
@@ -93,11 +147,20 @@
     "info.svg": {
       "source": "info"
     },
+    "insert-image.svg": {
+      "source": "image-plus"
+    },
     "italic.svg": {
       "source": "italic"
     },
     "kebab-horizontal.svg": {
       "source": "ellipsis"
+    },
+    "key.svg": {
+      "source": "key-round"
+    },
+    "languages.svg": {
+      "source": "languages"
     },
     "link.svg": {
       "source": "link-2"
@@ -117,11 +180,17 @@
     "lock.svg": {
       "source": "lock-keyhole"
     },
+    "mail-check.svg": {
+      "source": "mail-check"
+    },
     "mail-open.svg": {
       "source": "mail-open"
     },
     "mail.svg": {
       "source": "mail"
+    },
+    "mail-x.svg": {
+      "source": "mail-x"
     },
     "paper-airplane.svg": {
       "source": "send"
@@ -141,17 +210,26 @@
     "printer.svg": {
       "source": "printer"
     },
+    "qr-code.svg": {
+      "source": "qr-code"
+    },
     "quote.svg": {
       "source": "quote"
     },
     "redo.svg": {
       "source": "redo-2"
     },
+    "remove-formatting.svg": {
+      "source": "remove-formatting"
+    },
     "reply.svg": {
       "source": "reply"
     },
     "reply-all.svg": {
       "source": "reply-all"
+    },
+    "scan-qr.svg": {
+      "source": "scan-qr-code"
     },
     "screen-full.svg": {
       "source": "maximize"
@@ -162,11 +240,20 @@
     "share.svg": {
       "source": "share-2"
     },
+    "shield.svg": {
+      "source": "shield"
+    },
     "sidebar-collapse.svg": {
       "source": "panel-left-close"
     },
     "sidebar-expand.svg": {
       "source": "panel-left-open"
+    },
+    "sign-in.svg": {
+      "source": "log-in"
+    },
+    "sparkles.svg": {
+      "source": "sparkles"
     },
     "star.svg": {
       "source": "star"
@@ -176,6 +263,12 @@
     },
     "sync.svg": {
       "source": "refresh-cw"
+    },
+    "text-color.svg": {
+      "source": "baseline"
+    },
+    "text-size.svg": {
+      "source": "a-large-small"
     },
     "trash.svg": {
       "source": "trash-2"
@@ -200,6 +293,14 @@
     }
   },
   "sources": {
+    "a-large-small": {
+      "path": "sources/a-large-small.svg",
+      "sha256": "4a043659b619eb1912da6dc070f2d1e33f1873e015c6177535e6e81cb0d90162"
+    },
+    "alarm-clock": {
+      "path": "sources/alarm-clock.svg",
+      "sha256": "901741da7decdfddfd35e3bb55939b7dde33407a90b3df6ad87584476c0cbbc1"
+    },
     "app-window": {
       "path": "sources/app-window.svg",
       "sha256": "54dd72c452605d058e4ea053f5ca479e03c97a101aca0c7257dbd737ca8e0ae0"
@@ -212,6 +313,14 @@
       "path": "sources/arrow-left.svg",
       "sha256": "bef90f9aa435042faf0b71d95e7f9da0f2dff2bb026cafaca2f506aee4c45c03"
     },
+    "ban": {
+      "path": "sources/ban.svg",
+      "sha256": "7cdacf6d52ee1b4da0406b62bb738c9ff2c2acc98f097ff2916534887fcf280c"
+    },
+    "baseline": {
+      "path": "sources/baseline.svg",
+      "sha256": "7b26d9724b0e7f2c98049e2a6fadec5c9c8048d86791ed1cac4e1e1097e1da16"
+    },
     "bell": {
       "path": "sources/bell.svg",
       "sha256": "5a53e47f042acc608da90edca964a918e656814dab4927c19051542c84df3fd0"
@@ -223,6 +332,10 @@
     "book-open-text": {
       "path": "sources/book-open-text.svg",
       "sha256": "745b3391ab4b93f641fafaf1f4f96c760f9c1dbff94316243b41287b218d6f43"
+    },
+    "bot": {
+      "path": "sources/bot.svg",
+      "sha256": "7e72f487e479e73c9203555408efcef64544cd0b8b8f18f07560517fe6326b2f"
     },
     "building-2": {
       "path": "sources/building-2.svg",
@@ -256,6 +369,10 @@
       "path": "sources/chevron-up.svg",
       "sha256": "4d22ff60442a449baab10caeacbe2613400a34ac14f9df805fedec2472c987a5"
     },
+    "circle-alert": {
+      "path": "sources/circle-alert.svg",
+      "sha256": "3bbf2a6d6353e20d052a368f7a7101987747a419e6fb21020d9f59c92a693a17"
+    },
     "circle-check": {
       "path": "sources/circle-check.svg",
       "sha256": "f15c5a05d624bf3fd09a1732e1d95760d67d784bda6ef953d190f8deaa58d6c9"
@@ -263,6 +380,10 @@
     "circle-user-round": {
       "path": "sources/circle-user-round.svg",
       "sha256": "820f25212c6bdad7af60a9a05f4d0c1f926bc70ee5819b1495897b2ba3db65bd"
+    },
+    "clock": {
+      "path": "sources/clock.svg",
+      "sha256": "35d53f97cd90c61d03dc44dc3066e18459b40452710252005e0680d8e7743c17"
     },
     "cloud": {
       "path": "sources/cloud.svg",
@@ -288,6 +409,10 @@
       "path": "sources/copy.svg",
       "sha256": "268d1ef461571f0df4e32b0068e6d3d0d73d016d2166d3bb9d0849edc48e736c"
     },
+    "credit-card": {
+      "path": "sources/credit-card.svg",
+      "sha256": "7b3268db7b3d52be668cf02b5a30a76b99caf7338a552298250f43163c5240f4"
+    },
     "database": {
       "path": "sources/database.svg",
       "sha256": "cb6e163564b1afdbd40ef45753cffd9c3b1cc3f3d879f67bca3985b76ff015e8"
@@ -299,6 +424,18 @@
     "ellipsis": {
       "path": "sources/ellipsis.svg",
       "sha256": "98a57ae67ca5f122d5cd517332f52b78ce7e685801b954c9d8c02f1a7ab8d939"
+    },
+    "external-link": {
+      "path": "sources/external-link.svg",
+      "sha256": "d53efae83941d0b82bd9a0763f8e703767f45fc880625aa06614cf71bf89045d"
+    },
+    "eye": {
+      "path": "sources/eye.svg",
+      "sha256": "a8ae746151078f5029e740f940609d6d0fb9a2c0dce152002e3d31760d7b0e52"
+    },
+    "eye-off": {
+      "path": "sources/eye-off.svg",
+      "sha256": "03cbcab7ef08b7cd64c339f4e91bc4d76eae5e6b8a97616f7932331bbe608472"
     },
     "file": {
       "path": "sources/file.svg",
@@ -352,6 +489,10 @@
       "path": "sources/folder.svg",
       "sha256": "6b4194d406c14d50d81f3024b5ad715e81aea3a12a81d4ee80b98ec4c9a71205"
     },
+    "folder-input": {
+      "path": "sources/folder-input.svg",
+      "sha256": "565c518d7a199b9a7da9a0b3af742db7e6e6538c5811d3d0b8844cee496d5193"
+    },
     "folder-open": {
       "path": "sources/folder-open.svg",
       "sha256": "722f4cae5330e10010ba191769b454cf5b96cf518854d4f6e00f13f757ca6d11"
@@ -368,9 +509,25 @@
       "path": "sources/forward.svg",
       "sha256": "ea4c6a34e7af10eed97a004a490a347436680a0c41e339c60f6b9baa1bb5a431"
     },
+    "globe": {
+      "path": "sources/globe.svg",
+      "sha256": "73213c861a1fa5edc0619b20c4cc379ab026f7bdbe05583fdb5dcdfd5af61bdb"
+    },
+    "grip-vertical": {
+      "path": "sources/grip-vertical.svg",
+      "sha256": "4d677b409de9b5bb06084bfabb8da6ab04d8e1799f0eb5bac033588de6a66cdc"
+    },
+    "highlighter": {
+      "path": "sources/highlighter.svg",
+      "sha256": "d71e283dc6768893a152fdf2a457cc01494c48e56865cb3efe61550261d2fc0d"
+    },
     "history": {
       "path": "sources/history.svg",
       "sha256": "fa003df2e3e870987f85934a1428e2db2aaa0ebfa9eea22955595b6795d25c4c"
+    },
+    "image-plus": {
+      "path": "sources/image-plus.svg",
+      "sha256": "b8a7081285364f81220606430707969e47b983a544d39225bc7ade6155fdc9c0"
     },
     "inbox": {
       "path": "sources/inbox.svg",
@@ -391,6 +548,10 @@
     "keyboard": {
       "path": "sources/keyboard.svg",
       "sha256": "63884c1187505b19d2ca05c814df18c893395f118c9280e6fdba65216c36f3a7"
+    },
+    "languages": {
+      "path": "sources/languages.svg",
+      "sha256": "1c0d6aa266b7ddf63fbd19b2ea15d8a065c8e16e98d678069ad37df82921d873"
     },
     "layers-3": {
       "path": "sources/layers-3.svg",
@@ -420,13 +581,25 @@
       "path": "sources/lock-keyhole.svg",
       "sha256": "8b44d8c3d29e92764bb93c20a1ae170f03ce3c35f8fbc4f6c15564fbcf5ed197"
     },
+    "log-in": {
+      "path": "sources/log-in.svg",
+      "sha256": "2c5d911ec76556f29f870707d0cd4bcd541659eb575e074d4d34d61f09620c20"
+    },
     "mail": {
       "path": "sources/mail.svg",
       "sha256": "9d775f2e0be8e53777adb4ee6526c405c09ea657b1c000363ca70d1c149a4720"
     },
+    "mail-check": {
+      "path": "sources/mail-check.svg",
+      "sha256": "44b12a7533daf66252e0d6af2ceeb4f02ff61032d5923e458f969492a5164eb6"
+    },
     "mail-open": {
       "path": "sources/mail-open.svg",
       "sha256": "956ac99f10de1ea60b444ed7f4e7834a6604a2e57e4c71b349106def64ea5d9b"
+    },
+    "mail-x": {
+      "path": "sources/mail-x.svg",
+      "sha256": "60f0553127a77adbefafd92cdfc692988444e8a4df0abba4494295cbc4f1fe38"
     },
     "maximize": {
       "path": "sources/maximize.svg",
@@ -460,6 +633,10 @@
       "path": "sources/printer.svg",
       "sha256": "48fa647af0f143683bcbfd227c35c716aa48bc5ff158d6ac46823871180ffb87"
     },
+    "qr-code": {
+      "path": "sources/qr-code.svg",
+      "sha256": "baa1f82760d71e382f2308b4c65feeb4b07696251cb90b5ff8668289fca5f70e"
+    },
     "quote": {
       "path": "sources/quote.svg",
       "sha256": "fdf724a054ec2036787dc5477a980eb38c0071baef86398fe0ac371fa8cd5eaf"
@@ -472,6 +649,10 @@
       "path": "sources/refresh-cw.svg",
       "sha256": "86f4638bc1f35bfd73300159f6cf32d6c503d35499835cb2e25b46846c300fe3"
     },
+    "remove-formatting": {
+      "path": "sources/remove-formatting.svg",
+      "sha256": "622d1df5490792fb699b27c0c98c66bb38eb22757d027bf1b0dbaa7c68b70f56"
+    },
     "reply": {
       "path": "sources/reply.svg",
       "sha256": "6740b073a61ef0194e502f85052cfd2425c58df712e889d0d5e0bca80369f900"
@@ -479,6 +660,10 @@
     "reply-all": {
       "path": "sources/reply-all.svg",
       "sha256": "94cbd373d28b15966ae4ac74b2c08afd58c45b3c7de7fab5631cce6dcab87054"
+    },
+    "scan-qr-code": {
+      "path": "sources/scan-qr-code.svg",
+      "sha256": "201fb5027eeba8078d712d0768023c7a1a8f308448069a9d5113cbee37b5db9d"
     },
     "search": {
       "path": "sources/search.svg",
@@ -496,9 +681,17 @@
       "path": "sources/share-2.svg",
       "sha256": "79044911436f7f4ce4741ad86a207cdd8407ad4763a5e41df170edc2a73ae4ae"
     },
+    "shield": {
+      "path": "sources/shield.svg",
+      "sha256": "f2fd5ad159c52fe8e17b28b535ae1e74b4ef4a637c4fe12112235dc64528460f"
+    },
     "sliders-horizontal": {
       "path": "sources/sliders-horizontal.svg",
       "sha256": "3acbaa175400c6abc1ef34f59333d13b7f7c96ef584362ff9f30f7944d45df70"
+    },
+    "sparkles": {
+      "path": "sources/sparkles.svg",
+      "sha256": "61946c30025875e471afc11f3b209e556992551819ed8dc72edd1d5cf8663886"
     },
     "square-pen": {
       "path": "sources/square-pen.svg",
@@ -516,6 +709,18 @@
       "path": "sources/tag.svg",
       "sha256": "62459c373affdfd4032289c27951fc516fc1d35d2bdc0e105588712e536915ee"
     },
+    "text-align-center": {
+      "path": "sources/text-align-center.svg",
+      "sha256": "627aeab560d05d95d76ec9232749292d16f309f5846f75c06029052e2b1cf526"
+    },
+    "text-align-end": {
+      "path": "sources/text-align-end.svg",
+      "sha256": "f33915725f1eb7ee1297a22952b8530bf7b0f8592c8527de01d2f122f2b39ad6"
+    },
+    "text-align-start": {
+      "path": "sources/text-align-start.svg",
+      "sha256": "158fdc7d0591bdf159614be6b9a512e0c405b49e2d3ee5752f30b0aa9b9384c2"
+    },
     "trash-2": {
       "path": "sources/trash-2.svg",
       "sha256": "23e1d407ef0a510e9d0fbc6547fea17f30a6dfab5c283e34c7c04bede4ac5af9"
@@ -523,6 +728,10 @@
     "triangle-alert": {
       "path": "sources/triangle-alert.svg",
       "sha256": "a97cf1230a9f3b9f57c7805ce75f3d518204467664b42444571f0651ec09bebc"
+    },
+    "type": {
+      "path": "sources/type.svg",
+      "sha256": "66f93e7ae1ea8dce78cfc8b86c58d43cff886c998367eb82391dfbadd431ff03"
     },
     "underline": {
       "path": "sources/underline.svg",

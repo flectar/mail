@@ -3,6 +3,7 @@
 
 use crate::error::{CoreError, Result};
 use crate::http_body;
+use crate::net::proxy::Owner;
 
 const MAX_DAV_RESPONSE_BODY_BYTES: usize = 32 * 1024 * 1024;
 const MAX_DAV_URL_BYTES: usize = 16 * 1024;
@@ -62,6 +63,9 @@ pub struct DavResponse {
     pub status: u16,
     pub etag: Option<String>,
     pub body: String,
+    /// The DAV header: the WebDAV and CalDAV features the server supports,
+    /// such as calendar-auto-schedule (RFC 6638 §2).
+    pub dav: Option<String>,
 }
 
 impl DavResponse {
@@ -93,11 +97,12 @@ pub struct HttpTransport {
 impl HttpTransport {
     /// Bind credentials to one origin. Server-provided hrefs, persisted
     /// calendar URLs, and redirects can never forward them elsewhere.
-    pub fn new(auth: DavAuth, base_url: &str) -> Result<Self> {
+    /// Requests go through the proxy of `owner`.
+    pub fn new(owner: Owner, auth: DavAuth, base_url: &str) -> Result<Self> {
         let base_url = validated_dav_url(base_url)?;
         let origin = base_url.origin();
         let redirect_origin = origin.clone();
-        let client = reqwest::Client::builder()
+        let client = crate::net::proxy::http_builder(owner)
             .user_agent("flectar-mail-caldav/0.1")
             .timeout(std::time::Duration::from_secs(45))
             .redirect(reqwest::redirect::Policy::custom(move |attempt| {
@@ -169,9 +174,21 @@ impl Transport for HttpTransport {
             .get("etag")
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
+        let dav = resp
+            .headers()
+            .get_all("dav")
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect::<Vec<_>>();
+        let dav = (!dav.is_empty()).then(|| dav.join(", "));
         let body =
             http_body::text(resp, MAX_DAV_RESPONSE_BODY_BYTES, "CalDAV response body").await?;
-        Ok(DavResponse { status, etag, body })
+        Ok(DavResponse {
+            status,
+            etag,
+            body,
+            dav,
+        })
     }
 }
 

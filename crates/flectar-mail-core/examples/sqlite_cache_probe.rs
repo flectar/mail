@@ -392,9 +392,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 folder_id: None,
                 cursor: None,
                 limit: 50,
+                order: flectar_mail_core::models::ListOrder::NewestFirst,
             };
             Ok(json!({
-                "inbox_badge": repo::counts::inbox_badge_query_plan(conn)?,
+                "badges": repo::counts::badge_query_plan(
+                    conn,
+                    flectar_mail_core::models::MailGrouping::Conversations,
+                )?,
                 "inbox_list": repo::threads::list_query_plan(conn, &args)?,
             }))
         })
@@ -409,10 +413,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             folder_id: None,
             cursor: None,
             limit: 50,
+            order: flectar_mail_core::models::ListOrder::NewestFirst,
         };
         let started = Instant::now();
         let badges = db
-            .read(|conn| repo::counts::mailbox_badge_counts(conn))
+            .read(|conn| {
+                repo::counts::mailbox_badge_counts(
+                    conn,
+                    flectar_mail_core::models::MailGrouping::Conversations,
+                )
+            })
             .await?;
         let badge_elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
         let process_after_badge = process_memory()?;

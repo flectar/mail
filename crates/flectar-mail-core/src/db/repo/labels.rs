@@ -1,12 +1,33 @@
+use crate::autolabel::Category;
 use crate::error::{CoreError, Result};
-use crate::models::Label;
+use crate::models::{Label, LabelListVisibility};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 const DEFAULT_AUTO_LABELS: [(&str, &str, &str, i64); 4] = [
-    ("Marketing", "#e0708a", "FlectarMailAutoMarketing", 1000),
-    ("News", "#5b9dd9", "FlectarMailAutoNews", 1001),
-    ("Social", "#7bc47f", "FlectarMailAutoSocial", 1002),
-    ("Pitch", "#c9a04e", "FlectarMailAutoPitch", 1003),
+    (
+        Category::Marketing.default_name(),
+        "#e0708a",
+        Category::Marketing.keyword(),
+        1000,
+    ),
+    (
+        Category::News.default_name(),
+        "#5b9dd9",
+        Category::News.keyword(),
+        1001,
+    ),
+    (
+        Category::Social.default_name(),
+        "#7bc47f",
+        Category::Social.keyword(),
+        1002,
+    ),
+    (
+        Category::Pitch.default_name(),
+        "#c9a04e",
+        Category::Pitch.keyword(),
+        1003,
+    ),
 ];
 
 fn from_row(row: &Row) -> rusqlite::Result<Label> {
@@ -18,7 +39,24 @@ fn from_row(row: &Row) -> rusqlite::Result<Label> {
         position: row.get("position")?,
         owner_account_id: row.get("owner_account_id")?,
         is_auto: row.get::<_, i64>("is_auto")? != 0,
+        list_visibility: LabelListVisibility::from_gmail(
+            row.get::<_, Option<String>>("list_visibility")?.as_deref(),
+        ),
     })
+}
+
+/// Selects what [`from_row`] reads of `labels`, with how Gmail's label list
+/// shows a Gmail label (#253).
+macro_rules! label_select {
+    ($rest:literal) => {
+        concat!(
+            "SELECT id, name, color, keyword, position, owner_account_id, is_auto,
+               (SELECT g.list_visibility FROM gmail_labels g
+                 WHERE g.local_label_id = labels.id LIMIT 1) AS list_visibility
+             FROM labels ",
+            $rest
+        )
+    };
 }
 
 /// Derive a valid IMAP keyword atom from a label name. IMAP flag-keywords are
@@ -49,12 +87,10 @@ pub fn keyword_for(name: &str) -> String {
 }
 
 pub fn list(conn: &Connection) -> Result<Vec<Label>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, name, color, keyword, position, owner_account_id, is_auto
-         FROM labels
-         ORDER BY CASE scope WHEN 'automatic' THEN 0 WHEN 'global' THEN 1 ELSE 2 END,
-                  owner_account_id, position, name",
-    )?;
+    let mut stmt = conn.prepare(label_select!(
+        "ORDER BY CASE scope WHEN 'automatic' THEN 0 WHEN 'global' THEN 1 ELSE 2 END,
+                  owner_account_id, position, name"
+    ))?;
     let rows = stmt
         .query_map([], from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -62,10 +98,7 @@ pub fn list(conn: &Connection) -> Result<Vec<Label>> {
 }
 
 pub fn get(conn: &Connection, id: i64) -> Result<Option<Label>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, name, color, keyword, position, owner_account_id, is_auto
-         FROM labels WHERE id = ?1",
-    )?;
+    let mut stmt = conn.prepare(label_select!("WHERE id = ?1"))?;
     Ok(stmt.query_row(params![id], from_row).optional()?)
 }
 
@@ -142,10 +175,7 @@ pub fn save(
             conn.last_insert_rowid()
         }
     };
-    let mut stmt = conn.prepare(
-        "SELECT id, name, color, keyword, position, owner_account_id, is_auto
-         FROM labels WHERE id = ?1",
-    )?;
+    let mut stmt = conn.prepare(label_select!("WHERE id = ?1"))?;
     Ok(stmt.query_row(params![id], from_row)?)
 }
 
@@ -258,11 +288,9 @@ pub fn delete(conn: &Connection, id: i64) -> Result<()> {
         "UPDATE threads SET routed_tab = NULL WHERE routed_tab = ?1",
         params![key],
     )?;
-    // A rule that routed matches into this category would dangle (and fail the
-    // message_labels foreign key on the next route); revert those rules to their
-    // own tab.
+    // Threads a rule or the user put there are free to go elsewhere.
     conn.execute(
-        "UPDATE split_rules SET target = NULL WHERE target = ?1",
+        "UPDATE threads SET pinned_tab = NULL WHERE pinned_tab = ?1",
         params![key],
     )?;
     conn.execute("DELETE FROM labels WHERE id = ?1", params![id])?;
@@ -531,9 +559,10 @@ mod tests {
     }
 
     #[test]
-    fn delete_reverts_rules_that_targeted_the_category() {
-        use crate::db::repo::splits;
+    fn delete_frees_conversations_put_in_the_category() {
         let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (thread, _) = testutil::seed_message(&c, "a@shop.example", "Sale", true);
         let auto_id = c
             .query_row(
                 "SELECT id FROM labels WHERE keyword = 'FlectarMailAutoMarketing'",
@@ -541,25 +570,20 @@ mod tests {
                 |r| r.get::<_, i64>(0),
             )
             .unwrap();
-        // A rule that routes matches into that category.
-        let rule = splits::save(
-            &c,
-            None,
-            "promos",
-            0,
-            &crate::models::SplitRuleQuery {
-                senders: Some(vec!["shop.example".into()]),
-                ..Default::default()
-            },
-            Some(&format!("label:{auto_id}")),
-        )
-        .unwrap();
+        // A rule put the conversation there.
+        crate::route::pin_tab(&c, thread, Some(&format!("label:{auto_id}"))).unwrap();
 
         delete(&c, auto_id).unwrap();
 
-        // The rule survives but reverts to its own tab (no dangling target).
-        let got = splits::get(&c, rule.id).unwrap().unwrap();
-        assert_eq!(got.target, None);
+        // Routing may put it anywhere again.
+        let pinned: Option<String> = c
+            .query_row(
+                "SELECT pinned_tab FROM threads WHERE id = ?1",
+                [thread],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(pinned, None);
     }
 
     /// Regression: server reconcile must never strip local-only auto labels.

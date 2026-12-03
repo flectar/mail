@@ -487,6 +487,8 @@ impl DocumentMutator<'_> {
         if *attr == local_name!("style") {
             element.flush_style_attribute(&self.doc.guard, &self.doc.url.url_extra_data());
             node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
+        } else if (tag, attr) == tag_and_attr!("input", "checked") {
+            element.set_checkbox_input_checked(false);
         } else if (tag, attr) == tag_and_attr!("canvas", "src") {
             self.recompute_is_animating = true;
         } else if (tag, attr) == tag_and_attr!("link", "href") {
@@ -1104,7 +1106,9 @@ impl<'doc> DocumentMutator<'doc> {
             return;
         }
 
-        let url = self.doc.resolve_url(href);
+        let Some(url) = self.doc.url.resolve_relative(href) else {
+            return;
+        };
         let handler = ResourceHandler::new(
             self.doc.tx.clone(),
             self.doc.id(),
@@ -1152,52 +1156,58 @@ impl<'doc> DocumentMutator<'doc> {
 
     fn load_image(&mut self, target_id: NodeId) {
         let node = &self.doc.nodes[target_id];
-        if let Some(raw_src) = node.attr(local_name!("src")) {
-            if !raw_src.is_empty() {
-                let src = self.doc.resolve_url(raw_src);
-                let src_string = src.as_str();
+        let src = node
+            .attr(local_name!("src"))
+            .filter(|raw_src| !raw_src.is_empty())
+            .and_then(|raw_src| self.doc.resolve_url(raw_src));
+        let Some(src) = src else {
+            // Without a source it can load, because `src` is missing, empty or
+            // doesn't resolve, the image is broken, as the HTML standard's
+            // "update the image data" has it, and lays out with its alt text.
+            self.doc
+                .mark_images_unavailable(&[(target_id, ImageType::Image)]);
+            return;
+        };
+        let src_string = src.as_str();
 
-                // Check cache first
-                if let Some(cached_image) = self.doc.image_cache.get(src_string) {
-                    #[cfg(feature = "tracing")]
-                    tracing::info!("Loading image {src_string} from cache");
-                    let node = &mut self.doc.nodes[target_id];
-                    node.element_data_mut().unwrap().special_data =
-                        SpecialElementData::Image(Box::new(cached_image.clone()));
-                    node.clear_layout_cache();
-                    node.insert_damage(ALL_DAMAGE);
-                    return;
-                }
-
-                // Check if there's already a pending request for this URL
-                if let Some(waiting_list) = self.doc.pending_images.get_mut(src_string) {
-                    #[cfg(feature = "tracing")]
-                    tracing::info!("Image {src_string} already pending, queueing node {target_id}");
-                    waiting_list.push((target_id, ImageType::Image));
-                    return;
-                }
-
-                // Start fetch and track as pending
-                #[cfg(feature = "tracing")]
-                tracing::info!("Fetching image {src_string}");
-                self.doc
-                    .pending_images
-                    .insert(src_string.to_string(), vec![(target_id, ImageType::Image)]);
-
-                self.doc.net_provider.fetch(
-                    self.doc.id(),
-                    self.doc.build_request(src),
-                    ResourceHandler::boxed(
-                        self.doc.tx.clone(),
-                        self.doc.id(),
-                        None, // Don't pass node_id, we'll handle it via pending_images
-                        self.doc.shell_provider.clone(),
-                        ImageHandler::new(ImageType::Image)
-                            .with_limits(self.doc.image_decode_limits),
-                    ),
-                );
-            }
+        // Check cache first
+        if let Some(cached_image) = self.doc.image_cache.get(src_string) {
+            #[cfg(feature = "tracing")]
+            tracing::info!("Loading image {src_string} from cache");
+            let node = &mut self.doc.nodes[target_id];
+            node.element_data_mut().unwrap().special_data =
+                SpecialElementData::Image(Box::new(cached_image.clone()));
+            node.clear_layout_cache();
+            node.insert_damage(ALL_DAMAGE);
+            return;
         }
+
+        // Check if there's already a pending request for this URL
+        if let Some(waiting_list) = self.doc.pending_images.get_mut(src_string) {
+            #[cfg(feature = "tracing")]
+            tracing::info!("Image {src_string} already pending, queueing node {target_id}");
+            waiting_list.push((target_id, ImageType::Image));
+            return;
+        }
+
+        // Start fetch and track as pending
+        #[cfg(feature = "tracing")]
+        tracing::info!("Fetching image {src_string}");
+        self.doc
+            .pending_images
+            .insert(src_string.to_string(), vec![(target_id, ImageType::Image)]);
+
+        self.doc.net_provider.fetch(
+            self.doc.id(),
+            self.doc.build_request(src),
+            ResourceHandler::boxed(
+                self.doc.tx.clone(),
+                self.doc.id(),
+                None, // Don't pass node_id, we'll handle it via pending_images
+                self.doc.shell_provider.clone(),
+                ImageHandler::new(ImageType::Image).with_limits(self.doc.image_decode_limits),
+            ),
+        );
     }
 
     fn load_iframe(&mut self, target_id: NodeId) {
@@ -1365,6 +1375,55 @@ mod test {
     use blitz_traits::shell::{ColorScheme, ShellProvider, Viewport};
 
     use crate::{Attribute, BaseDocument, DocumentConfig, ElementData, NodeData, qual_name};
+
+    #[test]
+    fn unresolvable_relative_urls_are_skipped() {
+        // Without a base url, relative urls cannot be resolved against the default
+        // `data:` document url. Loading such resources should be skipped, not panic.
+        let mut document = BaseDocument::new(DocumentConfig::default());
+        let root_id = document.root_node().id;
+        let attr = |name, value: &str| Attribute {
+            name,
+            value: value.to_string(),
+        };
+
+        let mut mutator = document.mutate();
+        let html = mutator.create_element(qual_name!("html"), vec![]);
+        let img = mutator.create_element(
+            qual_name!("img"),
+            vec![attr(qual_name!("src"), "image.png")],
+        );
+        let link = mutator.create_element(
+            qual_name!("link"),
+            vec![
+                attr(qual_name!("rel"), "stylesheet"),
+                attr(qual_name!("href"), "style.css"),
+            ],
+        );
+        mutator.append_children(html, &[img, link]);
+        mutator.append_children(root_id, &[html]);
+        mutator.set_attribute(img, qual_name!("src"), "other.png");
+        drop(mutator);
+
+        document.resolve(0.0);
+    }
+
+    #[test]
+    fn unresolvable_import_urls_are_skipped() {
+        let mut document = BaseDocument::new(DocumentConfig::default());
+        let root_id = document.root_node().id;
+
+        let mut mutator = document.mutate();
+        let html = mutator.create_element(qual_name!("html"), vec![]);
+        let style = mutator.create_element(qual_name!("style"), vec![]);
+        let css = mutator.create_text_node("@import url(fonts.css); html { color: red }");
+        mutator.append_children(style, &[css]);
+        mutator.append_children(html, &[style]);
+        mutator.append_children(root_id, &[html]);
+        drop(mutator);
+
+        document.resolve(0.0);
+    }
 
     #[test]
     fn media_type_defaults_to_screen() {

@@ -10,19 +10,20 @@
 //! was.
 
 use super::engine::{
-    PriorityFetchCmd, RestoreRequest, SyncCmd, SyncCtx, configured_sync_interval, set_state,
-    set_state_error,
+    PriorityFetchCmd, RestoreRequest, SyncCmd, SyncCtx, caught_up, check_interval, set_state,
+    set_state_error, set_throttled, wait_for_turn,
 };
 use super::ingest::{self, Delivery, Importer};
+use super::pacing::{self, Pause};
 use crate::accounts::credentials::{self, Slot};
 use crate::db::repo::{
     self,
     pop3::{KnownUidl, UidlState},
 };
-use crate::error::{CoreError, Result};
+use crate::error::{CoreError, LimitKind, Result};
 use crate::events::CoreEvent;
 use crate::models::{
-    AccountConfig, AccountSettings, ConnectionSecurity, KeepOnServer, now_ms, roles,
+    AccountConfig, AccountSettings, ConnectionSecurity, KeepOnServer, LoginMethod, now_ms, roles,
 };
 use crate::pop3::{self, SignInRefusal};
 use std::collections::{HashMap, HashSet};
@@ -46,7 +47,6 @@ const MAX_HEADER_BYTES: usize = 256 * 1024;
 /// A sign-in refused without a reason is tried once more this much later
 /// before the password is in doubt.
 const UNEXPLAINED_RETRY: Duration = Duration::from_secs(60);
-const MAX_BACKOFF: Duration = Duration::from_secs(300);
 /// A message the server refused to send is tried again after this, doubling
 /// with each refusal up to a day.
 const REFUSED_RETRY_MS: i64 = 15 * 60 * 1000;
@@ -64,37 +64,51 @@ pub(crate) struct Inputs {
 pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inputs) {
     let account_id = config.id;
     let mut waiters: Vec<oneshot::Sender<std::result::Result<(), String>>> = Vec::new();
-    // None while the server refuses the password; only a manual check or a
-    // password change tries again.
+    // None while the server refuses the password, when only a manual check
+    // or a password change tries again, and for an account that checks only
+    // when asked.
     let mut next_sync = Some(Instant::now());
-    let mut backoff = Duration::from_secs(1);
+    let mut refused = false;
+    // Waits after failures, and while the server can't be used for now.
+    let mut backoff = pacing::Backoff::default();
     let mut unexplained_refusal = false;
+    let mut catch_up = None;
+    // Accounts that start together take turns.
+    if !wait_for_turn(&ctx, account_id, &mut inputs.commands, &mut waiters).await {
+        return;
+    }
     loop {
         if let Err(error) = super::complete_device_actions(&ctx, account_id).await {
             tracing::warn!(account_id, %error, "completing local POP3 actions failed");
         }
         if next_sync.is_some_and(|at| at <= Instant::now()) {
-            next_sync = match sync(&ctx, &config).await {
+            let started = now_ms();
+            // The next check as the account's settings say, varied a little
+            // so accounts don't check together.
+            let interval = check_interval(&ctx.db, &config.settings).await;
+            let next_check = || interval.map(|interval| Instant::now() + pacing::varied(interval));
+            next_sync = match sync(&ctx, &config, &mut catch_up).await {
                 Ok(synced) => {
-                    backoff = Duration::from_secs(1);
+                    backoff.reset();
+                    refused = false;
                     unexplained_refusal = false;
                     set_state(&ctx, account_id, "idle").await;
                     ctx.bus.emit(CoreEvent::NetworkState { online: true });
-                    let next = match synced {
+                    match synced {
                         Synced::Complete => {
+                            caught_up(&ctx, account_id, started).await;
                             finish(&mut waiters, Ok(()));
-                            Instant::now() + configured_sync_interval(&ctx.db).await
+                            next_check()
                         }
                         Synced::Partial => {
                             finish(&mut waiters, Ok(()));
-                            Instant::now() + CONTINUE_AFTER
+                            Some(Instant::now() + CONTINUE_AFTER)
                         }
                         Synced::NotBefore(at) => {
                             finish(&mut waiters, Err(wait_message(at)));
-                            instant_at(at)
+                            Some(instant_at(at))
                         }
-                    };
-                    Some(next)
+                    }
                 }
                 Err(Failure::Unexplained(message)) if !unexplained_refusal => {
                     unexplained_refusal = true;
@@ -104,14 +118,25 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
                 }
                 Err(Failure::Credentials(message) | Failure::Unexplained(message)) => {
                     tracing::warn!(account_id, %message, "POP3 sign-in refused");
+                    refused = true;
                     set_state(&ctx, account_id, "needs_reauth").await;
                     finish(&mut waiters, Err(message));
                     None
                 }
-                Err(Failure::Busy(message)) => {
-                    set_state_error(&ctx, account_id, "offline", &message).await;
+                Err(Failure::Busy(message, kind)) => {
+                    // The server can't be used for now. The wait grows while
+                    // that lasts, and a check someone asks for still goes at
+                    // once.
+                    let limit = CoreError::RateLimited {
+                        service: config.incoming_host.clone(),
+                        kind,
+                        retry_after: None,
+                        detail: message.clone(),
+                    };
+                    let pause = Pause::after(backoff.after(&limit), message.clone());
+                    set_throttled(&ctx, account_id, &pause).await;
                     finish(&mut waiters, Err(message));
-                    Some(Instant::now() + configured_sync_interval(&ctx.db).await)
+                    Some(pause.until)
                 }
                 Err(Failure::Other(error)) => {
                     tracing::warn!(account_id, %error, "POP3 sync failed");
@@ -119,9 +144,9 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
                     set_state_error(&ctx, account_id, "offline", &message).await;
                     ctx.bus.emit(CoreEvent::NetworkState { online: false });
                     finish(&mut waiters, Err(message));
-                    let retry = Instant::now() + backoff;
-                    backoff = (backoff * 2).min(MAX_BACKOFF);
-                    Some(retry)
+                    // Never later than the next check would be.
+                    let retry = Instant::now() + backoff.after(&error).duration;
+                    Some(next_check().map_or(retry, |check| check.min(retry)))
                 }
             };
             next_sync = respect_login_delay(&ctx, account_id, next_sync).await;
@@ -151,6 +176,10 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
                         "attachments of POP3 mail are read from the stored message".into(),
                     ));
                 }
+                // POP3 has no search: the core doesn't ask.
+                Some(PriorityFetchCmd::Search { complete, .. }) => {
+                    let _ = complete.send(Err("POP3 servers can't search".into()));
+                }
             },
             request = inputs.restores.recv() => match request {
                 None => return,
@@ -166,7 +195,7 @@ pub(crate) async fn run(ctx: SyncCtx, mut config: AccountConfig, mut inputs: Inp
                     return;
                 }
                 config.settings = inputs.settings.borrow_and_update().clone();
-                if next_sync.is_some() {
+                if !refused {
                     next_sync = Some(Instant::now());
                 }
             },
@@ -225,7 +254,7 @@ enum Failure {
     /// The server refused without saying why, which may be the password.
     Unexplained(String),
     /// The server works but can't be used right now.
-    Busy(String),
+    Busy(String, LimitKind),
     Other(CoreError),
 }
 
@@ -241,7 +270,7 @@ impl Failure {
     fn into_error(self) -> CoreError {
         match self {
             Self::Credentials(message) | Self::Unexplained(message) => CoreError::Auth(message),
-            Self::Busy(message) => CoreError::Pop3(message),
+            Self::Busy(message, _) => CoreError::Pop3(message),
             Self::Other(error) => error,
         }
     }
@@ -251,17 +280,27 @@ fn failure(config: &AccountConfig, error: pop3::Error) -> Failure {
     let host = &config.incoming_host;
     let port = config.incoming_port;
     match error {
-        pop3::Error::SignIn { refusal, .. } => {
-            let message = format!("POP3 sign-in to {host}: {error}");
+        pop3::Error::SignIn { refusal, ref text } => {
+            let message = format!("POP3 sign-in to {host} as {}: {error}", config.username);
+            // Too many connections or requests, such as Dovecot's "Maximum
+            // number of connections from user+IP exceeded", isn't the
+            // password, whatever code comes with it.
+            if let Some(kind) = LimitKind::in_text(text)
+                && !matches!(refusal, SignInRefusal::Credentials)
+            {
+                return Failure::Busy(format!("{message}; checking again later"), kind);
+            }
             match refusal {
                 SignInRefusal::Credentials => Failure::Credentials(message),
                 SignInRefusal::Unspecified => Failure::Unexplained(message),
-                SignInRefusal::InUse => Failure::Busy(format!(
-                    "another app is using the mailbox on {host}; checking again later"
-                )),
-                SignInRefusal::LoginDelay => Failure::Busy(format!(
-                    "{host} limits how often mail can be checked; checking again later"
-                )),
+                SignInRefusal::InUse => Failure::Busy(
+                    format!("another app is using the mailbox on {host}; checking again later"),
+                    LimitKind::Busy,
+                ),
+                SignInRefusal::LoginDelay => Failure::Busy(
+                    format!("{host} limits how often mail can be checked; checking again later"),
+                    LimitKind::LoginDelay,
+                ),
                 SignInRefusal::Temporary => Failure::Other(CoreError::Pop3(message)),
                 SignInRefusal::Permanent => Failure::Other(CoreError::Pop3(format!(
                     "{message}. Contact your mail provider."
@@ -279,9 +318,16 @@ fn failure(config: &AccountConfig, error: pop3::Error) -> Failure {
                 }
             },
         )),
-        pop3::Error::Tls(message) => Failure::Other(CoreError::Tls(format!(
-            "POP3 {host}:{port}: {message}. Check SSL/TLS versus STARTTLS and use the hostname on the server certificate."
+        pop3::Error::MethodNotOffered => Failure::Other(CoreError::Pop3(format!(
+            "{host} doesn't offer {} sign-in without encryption. Choose STARTTLS or SSL/TLS, or another sign-in method.",
+            match config.settings.connection.incoming_login {
+                LoginMethod::Plain => "PLAIN",
+                _ => "USER and PASS",
+            }
         ))),
+        pop3::Error::Tls(message) => {
+            Failure::Other(CoreError::Tls(format!("POP3 {host}:{port}: {message}")))
+        }
         pop3::Error::Refused {
             command: "STLS", ..
         } => Failure::Other(CoreError::Tls(format!(
@@ -317,10 +363,13 @@ async fn connect(
 ) -> std::result::Result<pop3::Session, Failure> {
     let connection = &config.settings.connection;
     let server = pop3::Server {
+        owner: config.proxy_owner(),
         host: &config.incoming_host,
         port: config.incoming_port,
         security: connection.incoming_security,
         trusted_certificate_pem: &connection.trusted_certificate_pem,
+        login: connection.incoming_login,
+        timeout: connection.server_timeout(),
     };
     pop3::Session::connect(&server, &config.username, password)
         .await
@@ -375,7 +424,15 @@ enum Synced {
     NotBefore(i64),
 }
 
-async fn sync(ctx: &SyncCtx, config: &AccountConfig) -> std::result::Result<Synced, Failure> {
+/// `catch_up` holds the UIDLs the server listed when this worker first
+/// reached it: mail that came in while Flectar Mail wasn't following the
+/// account. Catching up with it stays silent, as IMAP's Inbox baseline and the
+/// Gmail and JMAP live cutoffs keep it.
+async fn sync(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    catch_up: &mut Option<HashSet<String>>,
+) -> std::result::Result<Synced, Failure> {
     let account_id = config.id;
     let state = ctx
         .db
@@ -404,12 +461,20 @@ async fn sync(ctx: &SyncCtx, config: &AccountConfig) -> std::result::Result<Sync
         .await?;
 
     let listing = list(&mut session, config).await?;
+    let catch_up = catch_up
+        .get_or_insert_with(|| listing.iter().map(|message| message.uidl.clone()).collect());
     let known = ctx
         .db
         .read(move |conn| repo::pop3::known_uidls(conn, account_id))
         .await?;
     let cutoff = config.settings.mail_history.cutoff_ms_at(signed_in_at);
-    let planned = plan(&listing, &known, cutoff, signed_in_at);
+    let mut planned = plan(&listing, &known, cutoff, signed_in_at);
+    // Mail found by the first complete download is history, not news.
+    let first_synced = state.first_synced_at.is_some();
+    for candidate in &mut planned {
+        candidate.live = first_synced && !catch_up.contains(&candidate.uidl);
+        candidate.arrival = first_synced;
+    }
     let listed: HashSet<String> = listing.iter().map(|message| message.uidl.clone()).collect();
     ctx.db
         .write(move |conn| {
@@ -418,9 +483,7 @@ async fn sync(ctx: &SyncCtx, config: &AccountConfig) -> std::result::Result<Sync
         })
         .await?;
 
-    // Mail found by the first complete download is history, not news.
-    let live = state.first_synced_at.is_some();
-    let downloaded = download(ctx, config, &mut session, planned, cutoff, live).await?;
+    let downloaded = download(ctx, config, &mut session, planned, cutoff).await?;
     if downloaded == Downloaded::All {
         ctx.db
             .write(move |conn| repo::pop3::record_first_sync(conn, account_id, now_ms()))
@@ -488,6 +551,12 @@ struct Candidate {
     /// The message's date, when already known.
     sent_at: Option<i64>,
     attempts: i64,
+    /// Whether it arrived while Flectar Mail followed the account, so that
+    /// it may notify. The session settles it.
+    live: bool,
+    /// Whether it is new mail that rules sort (#238): anything after the
+    /// first complete download. The session settles it.
+    arrival: bool,
 }
 
 /// The listed messages to download, newest first. A server numbers its
@@ -534,6 +603,8 @@ fn plan(
             size: message.size,
             sent_at,
             attempts,
+            live: false,
+            arrival: false,
         });
     }
     candidates
@@ -557,7 +628,6 @@ async fn download(
     session: &mut pop3::Session,
     candidates: Vec<Candidate>,
     cutoff: Option<i64>,
-    live: bool,
 ) -> std::result::Result<Downloaded, Failure> {
     let account_id = config.id;
     let deadline = Instant::now() + SESSION_BUDGET;
@@ -588,7 +658,7 @@ async fn download(
                     .await?;
                 continue;
             }
-            match retrieve(ctx, config, session, candidate, live).await? {
+            match retrieve(ctx, config, session, candidate).await? {
                 Retrieved::Stored => downloaded += 1,
                 Retrieved::Deferred => {}
                 Retrieved::SessionEnded => return Ok(Downloaded::Ended),
@@ -649,7 +719,6 @@ async fn retrieve(
     config: &AccountConfig,
     session: &mut pop3::Session,
     candidate: &Candidate,
-    live: bool,
 ) -> std::result::Result<Retrieved, Failure> {
     let limit = crate::MAX_CACHED_MESSAGE_BYTES;
     let too_large = format!(
@@ -683,7 +752,7 @@ async fn retrieve(
         }
         Err(error) => return Err(failure(config, error)),
     };
-    store(ctx, config.id, candidate, raw, live)
+    store(ctx, config.id, candidate, raw)
         .await
         .map_err(|error| {
             Failure::Other(CoreError::Other(format!(
@@ -788,23 +857,21 @@ fn new_original_path(ctx: &SyncCtx, account_id: i64) -> std::path::PathBuf {
 
 /// Keep a retrieved message: its original on stable storage first, then one
 /// durable transaction that makes it part of the account.
-async fn store(
-    ctx: &SyncCtx,
-    account_id: i64,
-    candidate: &Candidate,
-    raw: Vec<u8>,
-    live: bool,
-) -> Result<()> {
+async fn store(ctx: &SyncCtx, account_id: i64, candidate: &Candidate, raw: Vec<u8>) -> Result<()> {
     let (parsed, raw) = tokio::task::spawn_blocking(move || (ingest::parse_or_text(&raw), raw))
         .await
         .map_err(|error| CoreError::Other(error.to_string()))?;
     let path = new_original_path(ctx, account_id);
     crate::file_io::write_durable(&path, &raw, "POP3 message").await?;
+    // Rules on any header read them from the original (#238).
+    let header_fields = candidate.arrival.then(|| crate::mime::header_fields(&raw));
     drop(raw);
-    let calendar_events = ingest::calendar_events(&parsed);
+    let calendar_events = ingest::calendar_parts(&parsed);
     let path_string = path.to_string_lossy().into_owned();
     let uidl = candidate.uidl.clone();
     let size = candidate.size;
+    let live = candidate.live;
+    let arrival = candidate.arrival;
     let committed = ctx
         .db
         .write_durable(move |tx| {
@@ -837,14 +904,43 @@ async fn store(
                         .iter()
                         .any(|attachment| !attachment.is_inline),
                     size: i64::try_from(size).ok(),
+                    // POP3 keeps no flags; this device records the answer.
+                    receipt_handled: false,
                 },
             )?;
-            ingest::store_body(tx, imported.message_id, &path_string, &parsed)?;
+            let receipt_threads =
+                ingest::store_body(tx, imported.message_id, &path_string, &parsed)?;
             repo::threads::recompute(tx, imported.thread_id)?;
-            importer.learn_contacts(tx, &parsed.headers, &imported)?;
-            importer.announce(tx, &imported, live)?;
+            // Mail from a blocked sender goes to Spam as it arrives. Then
+            // rules sort new mail, and what they file away or mark read
+            // stays silent.
+            if !crate::turn_away(tx, imported.message_id)? {
+                let sorted = if arrival {
+                    // The whole message is here: nothing waits.
+                    crate::rules::Sorter::load(tx, account_id)?.arrived(
+                        tx,
+                        imported.message_id,
+                        crate::rules::Arrival {
+                            headers: header_fields,
+                            text: parsed.text.clone(),
+                            attachments_known: true,
+                        },
+                    )?
+                } else {
+                    Default::default()
+                };
+                if !sorted.unwanted {
+                    importer.learn_contacts(tx, &parsed.headers, &imported)?;
+                }
+                importer.announce(tx, &imported, live && !sorted.silent())?;
+            }
             let message_id = imported.message_id;
-            let (thread_ids, fresh) = importer.finish(tx)?;
+            let (mut thread_ids, fresh) = importer.finish(tx)?;
+            for thread_id in receipt_threads {
+                if !thread_ids.contains(&thread_id) {
+                    thread_ids.push(thread_id);
+                }
+            }
             repo::pop3::record_stored(tx, account_id, &uidl, size, sent_at, message_id, now)?;
             Ok(Some((message_id, thread_ids, fresh)))
         })
@@ -860,8 +956,13 @@ async fn store(
             return Err(error);
         }
     };
-    if let Err(error) =
-        ingest::store_calendar_events(ctx, account_id, message_id, calendar_events).await
+    if let Err(error) = ingest::store_calendar_events(
+        ctx,
+        account_id,
+        vec![(message_id, calendar_events)],
+        ingest::Arrival::Received,
+    )
+    .await
     {
         tracing::warn!(account_id, message_id, %error, "could not record a POP3 message's invitations");
     }

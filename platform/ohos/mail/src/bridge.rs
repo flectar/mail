@@ -14,7 +14,7 @@
 use core::ffi::c_void;
 use std::collections::HashMap;
 use std::ffi::CString;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -27,10 +27,18 @@ static OPEN_URL: AtomicUsize = AtomicUsize::new(0);
 static PICK_OPEN: AtomicUsize = AtomicUsize::new(0);
 static PICK_OPEN_MANY: AtomicUsize = AtomicUsize::new(0);
 static PICK_SAVE: AtomicUsize = AtomicUsize::new(0);
+static SCAN_QR: AtomicUsize = AtomicUsize::new(0);
 static SHOW_IME: AtomicUsize = AtomicUsize::new(0);
 static HIDE_IME: AtomicUsize = AtomicUsize::new(0);
 static IME_UPDATE_CURSOR: AtomicUsize = AtomicUsize::new(0);
 static REQUEST_PASTEBOARD: AtomicUsize = AtomicUsize::new(0);
+static NOTIFY: AtomicUsize = AtomicUsize::new(0);
+static WITHDRAW_PRIVACY: AtomicUsize = AtomicUsize::new(0);
+static REQUEST_NOTIFICATION_PERMISSION: AtomicUsize = AtomicUsize::new(0);
+/// 0 = not asked/unknown, 1 = allowed, 2 = denied, as the page reports it.
+static NOTIFICATION_AVAILABILITY: AtomicI32 = AtomicI32::new(0);
+static SET_APP_LANGUAGE: AtomicUsize = AtomicUsize::new(0);
+static APP_LANGUAGE: OnceLock<flectar_mail::AppLanguage> = OnceLock::new();
 
 /// Request ids for the callback-based picker flows.
 static NEXT_REQUEST: AtomicI64 = AtomicI64::new(1);
@@ -38,11 +46,27 @@ static NEXT_REQUEST: AtomicI64 = AtomicI64::new(1);
 /// A picker's reported path and picked name, or why it failed.
 type PickerReply = Result<(String, String), String>;
 
+/// How long one picked or saved document may take, picker included.
+const PICKER_TIMEOUT: Duration = Duration::from_secs(600);
+/// Several documents can be gigabytes of mail to copy.
+const SEVERAL_TIMEOUT: Duration = Duration::from_secs(3600);
+
+/// Arguments of one `notify` call: the notification's title and text, already
+/// translated, and the ids the page derives the notification id from. This
+/// bridge only marshals them to ArkTS.
+struct NotifyRequest {
+    sender: String,
+    subject: String,
+    thread_id: i64,
+    message_id: i64,
+}
+
 /// One open picker: where its result goes, and the hold that keeps the Slint
-/// thread from presenting while the picker covers the window.
+/// thread from presenting while the picker window covers the app. The page
+/// releases the hold when that window closes, before it copies the files.
 struct Pending {
     sender: oneshot::Sender<PickerReply>,
-    _hold: PresentationHold,
+    hold: Option<PresentationHold>,
 }
 
 fn pending() -> &'static Mutex<HashMap<i64, Pending>> {
@@ -96,6 +120,7 @@ pub(super) unsafe extern "C" fn set_bridge(
             call_pick_open_many,
         );
         install_property(env, argv[0], b"pickSave\0", &PICK_SAVE, call_pick_save);
+        install_property(env, argv[0], b"scanQr\0", &SCAN_QR, call_scan_qr);
         install_property(env, argv[0], b"showIme\0", &SHOW_IME, call_bool_arg);
         install_property(env, argv[0], b"hideIme\0", &HIDE_IME, call_zero_arg);
         install_property(
@@ -112,6 +137,68 @@ pub(super) unsafe extern "C" fn set_bridge(
             &REQUEST_PASTEBOARD,
             call_zero_arg,
         );
+        install_property(env, argv[0], b"notify\0", &NOTIFY, call_notify);
+        install_property(
+            env,
+            argv[0],
+            b"withdrawPrivacyConsent\0",
+            &WITHDRAW_PRIVACY,
+            call_withdraw_privacy,
+        );
+        install_property(
+            env,
+            argv[0],
+            b"requestNotificationPermission\0",
+            &REQUEST_NOTIFICATION_PERMISSION,
+            call_notification_permission,
+        );
+        install_property(
+            env,
+            argv[0],
+            b"setAppPreferredLanguage\0",
+            &SET_APP_LANGUAGE,
+            call_app_language,
+        );
+        // The shared app may apply the saved language before ArkTS installs
+        // its callback. Flush the host hook's last value now.
+        if let Some(language) = APP_LANGUAGE.get() {
+            language.replay();
+        }
+        undefined(env)
+    }
+}
+
+/// `pickerClosed(requestId)` implementation: the picker window has closed, so
+/// the app may present again while the page copies the picked files.
+pub(super) unsafe extern "C" fn picker_closed(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info` from the NAPI runtime; `argv` holds the one
+    // expected argument.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut(); 1];
+        let rc = ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        if rc != ffi::NAPI_OK || argc < 1 {
+            slint_ohos_backend::ohos_error!("mail: pickerClosed: bad arguments (rc={rc})");
+            return undefined(env);
+        }
+        let id = read_int64(env, argv[0]).unwrap_or(0);
+        // Released outside the registry lock, since the last hold wakes the
+        // Slint thread.
+        let hold = pending()
+            .lock()
+            .ok()
+            .and_then(|mut map| map.get_mut(&id).and_then(|request| request.hold.take()));
+        drop(hold);
         undefined(env)
     }
 }
@@ -201,7 +288,7 @@ fn register_picker() -> Result<(i64, oneshot::Receiver<PickerReply>), String> {
     let (sender, receiver) = oneshot::channel();
     let request = Pending {
         sender,
-        _hold: PresentationHold::acquire(),
+        hold: Some(PresentationHold::acquire()),
     };
     pending()
         .lock()
@@ -221,7 +308,7 @@ pub(super) async fn pick_open() -> Result<Option<PickedFile>, String> {
     let (id, receiver) = register_picker()?;
     let guard = PendingGuard(id);
     call_closure(&PICK_OPEN, "pickOpen", id)?;
-    let (path, name) = await_result(receiver).await?;
+    let (path, name) = await_result(receiver, PICKER_TIMEOUT).await?;
     drop(guard);
     Ok((!path.is_empty()).then_some(PickedFile { path, name }))
 }
@@ -243,10 +330,10 @@ pub(super) async fn pick_open_many(limit: usize) -> Result<Vec<PickedFile>, Stri
         "pickOpenMany",
         OpenManyRequest {
             id,
-            limit: limit.clamp(1, 64) as i64,
+            limit: i64::try_from(limit.max(1)).unwrap_or(i64::MAX),
         },
     )?;
-    let (json, _name) = await_result(receiver).await?;
+    let (json, _name) = await_result(receiver, SEVERAL_TIMEOUT).await?;
     drop(guard);
     if json.is_empty() {
         return Ok(Vec::new());
@@ -274,6 +361,17 @@ pub(super) async fn pick_open_many(limit: usize) -> Result<Vec<PickedFile>, Stri
     Ok(files)
 }
 
+/// Scan a QR code with Scan Kit's scanner, which needs no camera permission.
+/// `Ok(None)` = the person closed it.
+pub(super) async fn scan_qr() -> Result<Option<String>, String> {
+    let (id, receiver) = register_picker()?;
+    let guard = PendingGuard(id);
+    call_closure(&SCAN_QR, "scanQr", id)?;
+    let (text, _name) = await_result(receiver, PICKER_TIMEOUT).await?;
+    drop(guard);
+    Ok((!text.is_empty()).then_some(text))
+}
+
 /// Ask the system file picker for a destination and copy `source_path` there.
 /// `Ok(None)` = user cancelled.
 pub(super) async fn pick_save(
@@ -288,9 +386,102 @@ pub(super) async fn pick_save(
         name: suggested_name,
     };
     call_closure(&PICK_SAVE, "pickSave", request)?;
-    let (path, _name) = await_result(receiver).await?;
+    let (path, _name) = await_result(receiver, PICKER_TIMEOUT).await?;
     drop(guard);
     Ok((!path.is_empty()).then_some(path))
+}
+
+/// Above any thread id: the page numbers an account's summary from here, so
+/// summaries replace each other per account and never a conversation's.
+const SUMMARY_IDS: i64 = 1 << 30;
+
+/// Publish a new-mail notification through the ArkTS NotificationKit hook.
+/// Fails while the page hasn't installed the hook, so core tries again later.
+/// The page keys a notification by its conversation, else by its message id.
+pub(super) fn notify(alert: &flectar_mail::Alert) -> Result<(), String> {
+    let (thread_id, message_id) = match alert.id {
+        flectar_mail::AlertId::Message { message_id, .. } => {
+            (alert.open.thread_id.unwrap_or(0), message_id)
+        }
+        flectar_mail::AlertId::Summary { account_id } => (0, SUMMARY_IDS + account_id),
+    };
+    call_closure(
+        &NOTIFY,
+        "notify",
+        NotifyRequest {
+            sender: alert.title.clone(),
+            subject: alert.body.clone(),
+            thread_id,
+            message_id,
+        },
+    )
+}
+
+/// Ask the ArkTS page to clear the stored consent and stop the app.
+pub(super) fn withdraw_privacy_consent() -> Result<(), String> {
+    call_closure(&WITHDRAW_PRIVACY, "withdrawPrivacyConsent", ())
+}
+
+/// Ask the ArkTS page to show the system notification prompt.
+pub(super) fn request_notification_permission() -> Result<(), String> {
+    call_closure(
+        &REQUEST_NOTIFICATION_PERMISSION,
+        "requestNotificationPermission",
+        (),
+    )
+}
+
+/// The notification state last reported by the page: 0 unknown, 1 allowed,
+/// 2 denied.
+pub(super) fn notification_availability() -> i32 {
+    NOTIFICATION_AVAILABILITY.load(Ordering::Relaxed)
+}
+
+/// `setNotificationAvailability(state)` from the ArkTS page.
+pub(super) unsafe extern "C" fn set_notification_availability(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info` from the NAPI runtime.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        let rc = ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        if rc == ffi::NAPI_OK
+            && argc >= 1
+            && let Some(state) = read_int64(env, argv[0])
+        {
+            NOTIFICATION_AVAILABILITY.store(state.clamp(0, 2) as i32, Ordering::Relaxed);
+        }
+        undefined(env)
+    }
+}
+
+/// Give the host hook the shared app's language selection.
+pub(super) fn install_app_language(language: flectar_mail::AppLanguage) {
+    let _ = APP_LANGUAGE.set(language);
+}
+
+/// Set the HarmonyOS app-preferred language so ArkTS resources load in the
+/// same language as the Slint UI. The system applies a chosen language at
+/// once, and "default", which follows the system, from the next cold start.
+pub(super) fn set_app_language(mode: &str, selected: &str) -> Result<(), String> {
+    let language = if mode == "system" {
+        "default"
+    } else if selected == "zh_Hans" {
+        "zh-Hans"
+    } else {
+        selected
+    };
+    let language = CString::new(language).map_err(|_| "app language is malformed".to_owned())?;
+    call_closure(&SET_APP_LANGUAGE, "setAppPreferredLanguage", language)
 }
 
 /// Arguments of one `imeUpdateCursor` call.
@@ -308,8 +499,8 @@ struct SaveRequest {
     name: String,
 }
 
-async fn await_result(receiver: oneshot::Receiver<PickerReply>) -> PickerReply {
-    match tokio::time::timeout(Duration::from_secs(600), receiver).await {
+async fn await_result(receiver: oneshot::Receiver<PickerReply>, timeout: Duration) -> PickerReply {
+    match tokio::time::timeout(timeout, receiver).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err("the file picker was closed".to_owned()),
         Err(_) => Err("the file picker timed out".to_owned()),
@@ -456,6 +647,35 @@ pub(super) unsafe extern "C" fn set_color_scheme(
     }
 }
 
+/// `reduceMotion(reduced)`: report the accessibility setting that asks apps
+/// for less animation.
+pub(super) unsafe extern "C" fn reduce_motion(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live NAPI env/info; argv holds one boolean.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        if ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        ) == ffi::NAPI_OK
+            && argc >= 1
+        {
+            let mut reduced = false;
+            if ffi::napi_get_value_bool(env, argv[0], &mut reduced) == ffi::NAPI_OK {
+                flectar_mail::platform::set_reduce_motion(reduced);
+            }
+        }
+        undefined(env)
+    }
+}
+
 /// `suspendPreview()`: the app is leaving the foreground; release any preview
 /// resource the core keeps alive.
 pub(super) unsafe extern "C" fn suspend_preview(
@@ -464,6 +684,33 @@ pub(super) unsafe extern "C" fn suspend_preview(
 ) -> napi_value {
     flectar_mail::suspend_file_preview();
     undefined(env)
+}
+
+/// `memoryLevel(level)`: the ability reported an `onMemoryLevel` level.
+pub(super) unsafe extern "C" fn memory_level(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live NAPI env/info; argv holds one number.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        if ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        ) == ffi::NAPI_OK
+            && argc >= 1
+            && let Some(level) = read_int64(env, argv[0])
+            && let Ok(level) = i32::try_from(level)
+        {
+            flectar_mail::platform::memory_level(level);
+        }
+        undefined(env)
+    }
 }
 
 /// `imeFunction(key)`: the action key of the soft keyboard was pressed.
@@ -594,6 +841,25 @@ unsafe extern "C" fn call_open_url(
     }
 }
 
+/// JS-thread half of [`set_app_language`].
+unsafe extern "C" fn call_app_language(
+    env: napi_env,
+    js_callback: napi_value,
+    _context: *mut c_void,
+    data: *mut c_void,
+) {
+    // SAFETY: `data` is the `CString` boxed in `set_app_language`; this
+    // callback owns it.
+    let language = unsafe { Box::from_raw(data.cast::<CString>()) };
+    // SAFETY: NAPI calls are made on the JS thread with live handles.
+    unsafe {
+        let Some(argument) = string_value(env, language.as_bytes()) else {
+            return;
+        };
+        call_with_args(env, js_callback, &[argument], "setAppPreferredLanguage");
+    }
+}
+
 /// JS-thread half of [`pick_open`].
 unsafe extern "C" fn call_pick_open(
     env: napi_env,
@@ -609,6 +875,24 @@ unsafe extern "C" fn call_pick_open(
             return;
         };
         call_with_args(env, js_callback, &[argument], "pickOpen");
+    }
+}
+
+/// JS-thread half of [`scan_qr`] (request id).
+unsafe extern "C" fn call_scan_qr(
+    env: napi_env,
+    js_callback: napi_value,
+    _context: *mut c_void,
+    data: *mut c_void,
+) {
+    // SAFETY: `data` is the `i64` boxed in `scan_qr`; this callback owns it.
+    let id = unsafe { Box::from_raw(data.cast::<i64>()) };
+    // SAFETY: NAPI calls are made on the JS thread with live handles.
+    unsafe {
+        let Some(argument) = int_value(env, *id) else {
+            return;
+        };
+        call_with_args(env, js_callback, &[argument], "scanQr");
     }
 }
 
@@ -703,6 +987,33 @@ unsafe extern "C" fn call_cursor_update(
     unsafe { call_with_args(env, js_callback, &args, "imeUpdateCursor") };
 }
 
+/// JS-thread half of [`notify`] (sender, subject, thread id, message id).
+unsafe extern "C" fn call_notify(
+    env: napi_env,
+    js_callback: napi_value,
+    _context: *mut c_void,
+    data: *mut c_void,
+) {
+    // SAFETY: `data` is the `NotifyRequest` boxed by `call_closure`.
+    let request = unsafe { Box::from_raw(data.cast::<NotifyRequest>()) };
+    unsafe {
+        let (Some(sender), Some(subject), Some(thread), Some(message)) = (
+            string_value(env, request.sender.as_bytes()),
+            string_value(env, request.subject.as_bytes()),
+            int_value(env, request.thread_id),
+            int_value(env, request.message_id),
+        ) else {
+            return;
+        };
+        call_with_args(
+            env,
+            js_callback,
+            &[sender, subject, thread, message],
+            "notify",
+        );
+    }
+}
+
 /// JS-thread half of [`hide_ime`] and [`request_pasteboard`] (zero arguments).
 unsafe extern "C" fn call_zero_arg(
     env: napi_env,
@@ -715,6 +1026,34 @@ unsafe extern "C" fn call_zero_arg(
     let _payload = unsafe { Box::from_raw(data.cast::<()>()) };
     // SAFETY: NAPI call on the JS thread.
     unsafe { call_with_args(env, js_callback, &[], "notice") };
+}
+
+/// JS-thread half of [`withdraw_privacy_consent`].
+unsafe extern "C" fn call_withdraw_privacy(
+    env: napi_env,
+    js_callback: napi_value,
+    _context: *mut c_void,
+    data: *mut c_void,
+) {
+    // SAFETY: `data` is the `()` payload boxed by `call_closure`; this callback
+    // owns it.
+    let _payload = unsafe { Box::from_raw(data.cast::<()>()) };
+    // SAFETY: NAPI call on the JS thread.
+    unsafe { call_with_args(env, js_callback, &[], "withdrawPrivacyConsent") };
+}
+
+/// JS-thread half of [`request_notification_permission`].
+unsafe extern "C" fn call_notification_permission(
+    env: napi_env,
+    js_callback: napi_value,
+    _context: *mut c_void,
+    data: *mut c_void,
+) {
+    // SAFETY: `data` is the `()` payload boxed by `call_closure`; this callback
+    // owns it.
+    let _payload = unsafe { Box::from_raw(data.cast::<()>()) };
+    // SAFETY: NAPI call on the JS thread.
+    unsafe { call_with_args(env, js_callback, &[], "requestNotificationPermission") };
 }
 
 unsafe fn string_value(env: napi_env, bytes: &[u8]) -> Option<napi_value> {

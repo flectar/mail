@@ -10,8 +10,8 @@
 //!
 //! Attribute values are untrusted. Each value is parsed into a number, color
 //! or keyword before it is written to the declaration list; raw attribute text
-//! is never copied into CSS, except font family names, which are serialized as
-//! escaped CSS strings.
+//! is never copied into CSS, except font family names and `background` URLs,
+//! which are serialized as escaped CSS strings.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -32,20 +32,46 @@ use crate::node::{ElementData, Node, NodeData};
 
 type HintBlock = ServoArc<Locked<PropertyDeclarationBlock>>;
 
-/// Hint blocks for one document, keyed by their canonical CSS text.
+/// Hint blocks for one document, keyed by their canonical CSS text, and the
+/// URL their `background` URLs resolve against.
 #[derive(Default)]
-pub struct PresentationalHintCache(Mutex<HashMap<Box<str>, HintBlock>>);
+pub struct PresentationalHintCache(Mutex<HintCache>);
+
+#[derive(Default)]
+struct HintCache {
+    blocks: HashMap<Box<str>, HintBlock>,
+    url: Option<UrlExtraData>,
+}
+
+impl PresentationalHintCache {
+    /// Resolve the document's hints against `url` from now on. Blocks
+    /// resolved against another URL are dropped.
+    pub(crate) fn set_url(&self, url: UrlExtraData) {
+        let mut cache = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.url.as_ref() != Some(&url) {
+            cache.blocks.clear();
+            cache.url = Some(url);
+        }
+    }
+}
 
 impl std::fmt::Debug for PresentationalHintCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let len = self.0.lock().map(|map| map.len()).unwrap_or_default();
+        let len = self
+            .0
+            .lock()
+            .map(|cache| cache.blocks.len())
+            .unwrap_or_default();
         f.debug_struct("PresentationalHintCache")
             .field("len", &len)
             .finish()
     }
 }
 
-// Hints never contain URLs, so they resolve against an inert base.
+// The base of hints outside a document, which have no document URL.
 static HINT_URL_DATA: LazyLock<UrlExtraData> = LazyLock::new(|| {
     UrlExtraData(ServoArc::new(
         url::Url::parse("about:blank").expect("static URL is valid"),
@@ -73,10 +99,15 @@ where
     if let Some(lang) = lang {
         use style::properties::{Importance, PropertyDeclaration};
         use style::values::specified::XLang;
-        let block = ServoArc::new(node.guard().wrap(PropertyDeclarationBlock::with_one(
-            PropertyDeclaration::XLang(XLang(style::Atom::from(lang))),
-            Importance::Normal,
-        )));
+        // Word and Outlook put `lang` on most paragraphs and spans; a shared
+        // block keeps those elements sharing styles. The key cannot collide
+        // with a declaration list, which never contains NUL.
+        let block = cached_block(node, format!("\0{lang}"), |_| {
+            PropertyDeclarationBlock::with_one(
+                PropertyDeclaration::XLang(XLang(style::Atom::from(lang))),
+                Importance::Normal,
+            )
+        });
         hints.push(ApplicableDeclarationBlock::from_declarations(
             block,
             CascadeLevel::new(CascadeOrigin::PresHints),
@@ -95,7 +126,9 @@ where
         return;
     }
 
-    let block = cached_block(node, css);
+    let block = cached_block(node, css.clone(), |url| {
+        parse_style_attribute(&css, url, None, QuirksMode::NoQuirks, CssRuleType::Style)
+    });
     hints.push(ApplicableDeclarationBlock::from_declarations(
         block,
         CascadeLevel::new(CascadeOrigin::PresHints),
@@ -103,16 +136,14 @@ where
     ));
 }
 
-fn cached_block(node: &Node, css: String) -> HintBlock {
-    let parse = |css: &str| {
-        ServoArc::new(node.guard().wrap(parse_style_attribute(
-            css,
-            &HINT_URL_DATA,
-            None,
-            QuirksMode::NoQuirks,
-            CssRuleType::Style,
-        )))
-    };
+/// The document's shared block for `key`, built on first use against the
+/// document's URL.
+fn cached_block(
+    node: &Node,
+    key: String,
+    build: impl FnOnce(&UrlExtraData) -> PropertyDeclarationBlock,
+) -> HintBlock {
+    let wrap = |block| ServoArc::new(node.guard().wrap(block));
 
     let mut doc = node;
     while let Some(parent) = doc.parent {
@@ -120,7 +151,7 @@ fn cached_block(node: &Node, css: String) -> HintBlock {
     }
     let NodeData::Document(data) = &doc.data else {
         // Detached subtrees are styled rarely; they just skip the cache.
-        return parse(&css);
+        return wrap(build(&HINT_URL_DATA));
     };
 
     let mut cache = data
@@ -128,11 +159,11 @@ fn cached_block(node: &Node, css: String) -> HintBlock {
         .0
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(block) = cache.get(css.as_str()) {
+    if let Some(block) = cache.blocks.get(key.as_str()) {
         return block.clone();
     }
-    let block = parse(&css);
-    cache.insert(css.into_boxed_str(), block.clone());
+    let block = wrap(build(cache.url.as_ref().unwrap_or(&HINT_URL_DATA)));
+    cache.blocks.insert(key.into_boxed_str(), block.clone());
     block
 }
 
@@ -187,11 +218,34 @@ fn collect(node: &Node, elem: &ElementData, css: &mut String) {
             if let Some(padding) = attr(table, "cellpadding").and_then(parse_non_negative_integer) {
                 let _ = write!(css, "padding:{padding}px;");
             }
-            if table_border_width(table).is_some_and(|width| width > 0)
-                && attr(table, "rules").is_none()
-                && attr(table, "frame").is_none()
-            {
-                css.push_str("border:1px inset gray;");
+            // Blink's cell borders: `rules` picks the sides, otherwise a
+            // nonzero `border` draws all four, solid when `bordercolor` is set
+            // and inset when not. `frame` only changes the table's own border.
+            // Cells take the table's border colour through their rows, as in
+            // Blink (its `TableCellBorderColorInherit`).
+            let borders = match table_rules(table) {
+                Some(Rules::All) => Some("border-width:1px;border-style:solid;"),
+                Some(Rules::Cols) => Some(
+                    "border-left-width:1px;border-right-width:1px;\
+                     border-left-style:solid;border-right-style:solid;",
+                ),
+                Some(Rules::Rows) => Some(
+                    "border-top-width:1px;border-bottom-width:1px;\
+                     border-top-style:solid;border-bottom-style:solid;",
+                ),
+                Some(Rules::None | Rules::Groups) => None,
+                None if table_border_width(table).is_some_and(|width| width > 0) => {
+                    Some(if has_border_color(table) {
+                        "border-width:1px;border-style:solid;"
+                    } else {
+                        "border-width:1px;border-style:inset;"
+                    })
+                }
+                None => None,
+            };
+            if let Some(borders) = borders {
+                css.push_str(borders);
+                css.push_str("border-color:inherit;");
             }
         }
     }
@@ -201,9 +255,19 @@ fn collect(node: &Node, elem: &ElementData, css: &mut String) {
         let value = attr.value.as_str();
 
         match name {
-            "align" => align_hint(tag, is_embedded, value, css),
+            "align" => align_hint(
+                tag,
+                is_embedded && *tag != local_name!("video") && *tag != local_name!("marquee"),
+                value,
+                css,
+            ),
+            // Blink maps a table part's `valign` and also a table's, which
+            // places an inline table in its line, to `vertical-align`, other
+            // values than its four keywords as CSS, of which only keywords
+            // are taken here.
             "valign"
                 if is_cell
+                    || *tag == local_name!("table")
                     || *tag == local_name!("tr")
                     || *tag == local_name!("tbody")
                     || *tag == local_name!("thead")
@@ -213,9 +277,13 @@ fn collect(node: &Node, elem: &ElementData, css: &mut String) {
             {
                 let keyword = match value.trim().to_ascii_lowercase().as_str() {
                     "top" => "top",
-                    "middle" | "center" => "middle",
+                    "middle" => "middle",
                     "bottom" => "bottom",
                     "baseline" => "baseline",
+                    "sub" => "sub",
+                    "super" => "super",
+                    "text-top" => "text-top",
+                    "text-bottom" => "text-bottom",
                     _ => continue,
                 };
                 let _ = write!(css, "vertical-align:{keyword};");
@@ -226,7 +294,6 @@ fn collect(node: &Node, elem: &ElementData, css: &mut String) {
                 let maps_to_dimension = is_embedded
                     || is_cell
                     || *tag == local_name!("table")
-                    || *tag == local_name!("tr")
                     || if is_width {
                         *tag == local_name!("col")
                             || *tag == local_name!("colgroup")
@@ -235,6 +302,7 @@ fn collect(node: &Node, elem: &ElementData, css: &mut String) {
                         *tag == local_name!("thead")
                             || *tag == local_name!("tbody")
                             || *tag == local_name!("tfoot")
+                            || *tag == local_name!("tr")
                     };
                 if maps_to_dimension {
                     // `table width` and `td`/`th` in both axes use the
@@ -266,20 +334,20 @@ fn collect(node: &Node, elem: &ElementData, css: &mut String) {
             }
             "border" => {
                 if *tag == local_name!("table") {
+                    // The style comes with `frame`, `rules` and `bordercolor`
+                    // after the loop.
                     if let Some(width) = table_border_width(elem) {
                         let _ = write!(css, "border-width:{width}px;");
-                        if width > 0 {
-                            css.push_str("border-style:outset;border-color:gray;");
-                        }
                     }
                 } else if *tag == local_name!("img")
                     || *tag == local_name!("object")
                     || is_image_input
                 {
                     // Width alone would compute back to zero against the
-                    // default border-style of `none`.
+                    // default border-style of `none`. Like Blink and Gecko,
+                    // zero is mapped too; the colour is left alone.
                     if let Some(width) = parse_non_negative_integer(value) {
-                        let _ = write!(css, "border:{width}px solid;");
+                        let _ = write!(css, "border-width:{width}px;border-style:solid;");
                     }
                 }
             }
@@ -294,7 +362,16 @@ fn collect(node: &Node, elem: &ElementData, css: &mut String) {
                 }
             }
             "nowrap" if is_cell => css.push_str("white-space:nowrap;"),
-            "bgcolor" => {
+            "bgcolor"
+                if *tag == local_name!("body")
+                    || *tag == local_name!("table")
+                    || *tag == local_name!("thead")
+                    || *tag == local_name!("tbody")
+                    || *tag == local_name!("tfoot")
+                    || *tag == local_name!("tr")
+                    || is_cell
+                    || *tag == local_name!("marquee") =>
+            {
                 if let Some(color) = parse_legacy_color(value) {
                     let _ = write!(css, "background-color:{color};");
                 }
@@ -319,27 +396,133 @@ fn collect(node: &Node, elem: &ElementData, css: &mut String) {
                     let _ = write!(css, "font-size:{size};");
                 }
             }
-            "hidden" => css.push_str("display:none;"),
-            // `body` margin attributes, as pixel lengths. There is
-            // deliberately no `rightmargin` or `bottommargin`.
-            "marginwidth" | "marginheight" | "leftmargin" | "topmargin"
-                if *tag == local_name!("body") =>
-            {
-                if let Some(px) = parse_non_negative_integer(value) {
-                    let sides: &[&str] = match name {
-                        "marginwidth" => &["left", "right"],
-                        "marginheight" => &["top", "bottom"],
-                        "leftmargin" => &["left"],
-                        _ => &["top"],
-                    };
-                    for side in sides {
-                        let _ = write!(css, "margin-{side}:{px}px;");
+            // `<hr>` as Blink maps it: `color` and `noshade` make a solid
+            // rule filled with the colour, or for `noshade` with Blink's dark
+            // gray (#808080, darker than CSS `darkgray`), and `size` sets the
+            // height, or drops the bottom border at 1 or less.
+            "color" if *tag == local_name!("hr") => {
+                css.push_str("border-style:solid;");
+                if let Some(color) = parse_legacy_color(value) {
+                    let _ = write!(css, "border-color:{color};background-color:{color};");
+                }
+            }
+            "noshade" if *tag == local_name!("hr") && self::attr(elem, "color").is_none() => {
+                css.push_str("border-style:solid;border-color:#808080;background-color:#808080;");
+            }
+            "size" if *tag == local_name!("hr") => {
+                match parse_non_negative_integer(value).unwrap_or(0) {
+                    0 | 1 => css.push_str("border-bottom-width:0;"),
+                    size => {
+                        let _ = write!(css, "height:{}px;", size - 2);
                     }
                 }
             }
+            // As in Blink, `all` clears both sides, and `clear`'s own keywords
+            // apply as they are.
+            "clear" if *tag == local_name!("br") => {
+                let value = value.trim_matches(|c: char| c.is_ascii_whitespace());
+                let clear = if value.eq_ignore_ascii_case("all") {
+                    Some("both")
+                } else {
+                    [
+                        "left",
+                        "right",
+                        "both",
+                        "none",
+                        "inline-start",
+                        "inline-end",
+                    ]
+                    .into_iter()
+                    .find(|keyword| value.eq_ignore_ascii_case(keyword))
+                };
+                if let Some(clear) = clear {
+                    let _ = write!(css, "clear:{clear};");
+                }
+            }
+            // List types as Blink maps them: an `<ol>` takes its letters
+            // case-sensitively, a `<ul>` its names in any case, and an `<li>`
+            // either.
+            "type" if *tag == local_name!("ol") => {
+                if let Some(style) = ordered_list_type(value) {
+                    let _ = write!(css, "list-style-type:{style};");
+                }
+            }
+            "type" if *tag == local_name!("ul") => {
+                if let Some(style) = unordered_list_type(value) {
+                    let _ = write!(css, "list-style-type:{style};");
+                }
+            }
+            "type" if *tag == local_name!("li") => {
+                if let Some(style) = ordered_list_type(value).or_else(|| unordered_list_type(value))
+                {
+                    let _ = write!(css, "list-style-type:{style};");
+                }
+            }
+            // A URL, resolved against the document like Blink's
+            // `CompleteURL`, as a CSS string the attribute can't escape.
+            "background"
+                if *tag == local_name!("body")
+                    || *tag == local_name!("table")
+                    || *tag == local_name!("thead")
+                    || *tag == local_name!("tbody")
+                    || *tag == local_name!("tfoot")
+                    || *tag == local_name!("tr")
+                    || is_cell =>
+            {
+                let url = value.trim_matches(|c: char| c.is_ascii_whitespace());
+                if !url.is_empty() {
+                    css.push_str("background-image:url(");
+                    let _ = cssparser::serialize_string(url, css);
+                    css.push_str(");");
+                }
+            }
+            "hidden" => css.push_str("display:none;"),
             _ => {}
         }
     }
+
+    if *tag == local_name!("table") {
+        table_border_style(elem, css);
+    }
+
+    // `body` margins: per axis, the first of these attributes that exists
+    // sets both sides; if it does not parse, the default margin stays. There
+    // is no `rightmargin` or `bottommargin`.
+    if *tag == local_name!("body") {
+        for (attrs, sides) in [
+            (["marginheight", "topmargin"], ["top", "bottom"]),
+            (["marginwidth", "leftmargin"], ["left", "right"]),
+        ] {
+            if let Some(px) = attrs
+                .iter()
+                .find_map(|name| attr(elem, name))
+                .and_then(parse_non_negative_integer)
+            {
+                for side in sides {
+                    let _ = write!(css, "margin-{side}:{px}px;");
+                }
+            }
+        }
+    }
+}
+
+/// The `list-style-type` of an `<ol type>`: `1`, `a`, `A`, `i` or `I`.
+fn ordered_list_type(value: &str) -> Option<&'static str> {
+    Some(match value {
+        "1" => "decimal",
+        "a" => "lower-alpha",
+        "A" => "upper-alpha",
+        "i" => "lower-roman",
+        "I" => "upper-roman",
+        _ => return None,
+    })
+}
+
+/// The `list-style-type` of a `<ul type>`, in any case.
+fn unordered_list_type(value: &str) -> Option<&'static str> {
+    ["disc", "circle", "square", "none"]
+        .into_iter()
+        .find(|style| value.eq_ignore_ascii_case(style))
 }
 
 fn align_hint(tag: &markup5ever::LocalName, is_embedded: bool, value: &str, css: &mut String) {
@@ -349,7 +532,7 @@ fn align_hint(tag: &markup5ever::LocalName, is_embedded: bool, value: &str, css:
         css.push_str(match value.as_str() {
             "left" => "float:left;",
             "right" => "float:right;",
-            "center" | "middle" => "margin-left:auto;margin-right:auto;",
+            "center" => "margin-left:auto;margin-right:auto;",
             _ => "",
         });
     } else if is_embedded {
@@ -357,7 +540,9 @@ fn align_hint(tag: &markup5ever::LocalName, is_embedded: bool, value: &str, css:
             "left" => "float:left;",
             "right" => "float:right;",
             "top" => "vertical-align:top;",
-            "middle" | "absmiddle" | "abscenter" => "vertical-align:middle;",
+            // The spec wants the element's middle on the parent's baseline, which
+            // Stylo cannot express outside Gecko; `middle` is the closest value.
+            "middle" | "center" | "absmiddle" | "abscenter" => "vertical-align:middle;",
             "bottom" | "baseline" => "vertical-align:baseline;",
             "texttop" => "vertical-align:text-top;",
             "absbottom" => "vertical-align:bottom;",
@@ -370,8 +555,12 @@ fn align_hint(tag: &markup5ever::LocalName, is_embedded: bool, value: &str, css:
             "center" => "margin-left:auto;margin-right:auto;",
             _ => "",
         });
+    } else if *tag == local_name!("caption") {
+        // Only `bottom` maps; other values leave the caption's text alone.
+        if value == "bottom" {
+            css.push_str("caption-side:bottom;");
+        }
     } else if *tag == local_name!("div")
-        || *tag == local_name!("caption")
         || *tag == local_name!("thead")
         || *tag == local_name!("tbody")
         || *tag == local_name!("tfoot")
@@ -386,6 +575,7 @@ fn align_hint(tag: &markup5ever::LocalName, is_embedded: bool, value: &str, css:
             "right" => "text-align:-moz-right;",
             "center" | "middle" => "text-align:-moz-center;",
             "justify" => "text-align:justify;",
+            "absmiddle" if *tag != local_name!("div") => "text-align:center;",
             _ => "",
         });
     } else if *tag == local_name!("p")
@@ -395,7 +585,6 @@ fn align_hint(tag: &markup5ever::LocalName, is_embedded: bool, value: &str, css:
         || *tag == local_name!("h4")
         || *tag == local_name!("h5")
         || *tag == local_name!("h6")
-        || *tag == local_name!("legend")
     {
         css.push_str(match value.as_str() {
             "left" => "text-align:left;",
@@ -407,6 +596,84 @@ fn align_hint(tag: &markup5ever::LocalName, is_embedded: bool, value: &str, css:
     }
 }
 
+/// A table's own border style, as Blink sets it. The sides `frame` names are
+/// solid and the others hidden, 1px wide unless `border` gives a width.
+/// Without `frame`, a nonzero `border` is outset, or solid with
+/// `bordercolor`, and `rules` alone hides the border, which then wins over
+/// the cells' borders along the table's edge. `rules` also collapses borders.
+fn table_border_style(table: &ElementData, css: &mut String) {
+    let border = table_border_width(table);
+    if let Some(sides) = frame_sides(table) {
+        if border.is_none() {
+            css.push_str("border-width:1px;");
+        }
+        let [top, right, bottom, left] = sides.map(|side| if side { "solid" } else { "hidden" });
+        let _ = write!(css, "border-style:{top} {right} {bottom} {left};");
+    } else if border.is_some_and(|width| width > 0) {
+        css.push_str(if has_border_color(table) {
+            "border-style:solid;"
+        } else {
+            "border-style:outset;"
+        });
+    } else if table_rules(table).is_some() {
+        css.push_str("border-style:hidden;");
+    }
+    if table_rules(table).is_some() {
+        css.push_str("border-collapse:collapse;");
+    }
+}
+
+/// The sides of a table that its `frame` attribute borders, as top, right,
+/// bottom and left, or `None` without a known value.
+fn frame_sides(table: &ElementData) -> Option<[bool; 4]> {
+    let value = attr(table, "frame")?;
+    let sides = [
+        ("void", [false, false, false, false]),
+        ("above", [true, false, false, false]),
+        ("below", [false, false, true, false]),
+        ("hsides", [true, false, true, false]),
+        ("vsides", [false, true, false, true]),
+        ("lhs", [false, false, false, true]),
+        ("rhs", [false, true, false, false]),
+        ("box", [true, true, true, true]),
+        ("border", [true, true, true, true]),
+    ];
+    sides
+        .into_iter()
+        .find(|(name, _)| value.eq_ignore_ascii_case(name))
+        .map(|(_, sides)| sides)
+}
+
+/// Which borders between cells a table's `rules` attribute draws.
+#[derive(Clone, Copy)]
+enum Rules {
+    None,
+    Groups,
+    Rows,
+    Cols,
+    All,
+}
+
+fn table_rules(table: &ElementData) -> Option<Rules> {
+    let value = attr(table, "rules")?;
+    [
+        ("none", Rules::None),
+        ("groups", Rules::Groups),
+        ("rows", Rules::Rows),
+        ("cols", Rules::Cols),
+        ("all", Rules::All),
+    ]
+    .into_iter()
+    .find(|(name, _)| value.eq_ignore_ascii_case(name))
+    .map(|(_, rules)| rules)
+}
+
+/// Whether a table has a `bordercolor`, which makes Blink draw its borders
+/// solid even when the colour doesn't parse.
+fn has_border_color(table: &ElementData) -> bool {
+    attr(table, "bordercolor").is_some_and(|value| !value.is_empty())
+}
+
 /// The table `border` attribute: a missing value or a parse error means 1px.
 fn table_border_width(table: &ElementData) -> Option<u32> {
     attr(table, "border").map(|value| parse_non_negative_integer(value).unwrap_or(1))
@@ -414,14 +681,10 @@ fn table_border_width(table: &ElementData) -> Option<u32> {
 
 /// https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-non-negative-integers
 fn parse_non_negative_integer(value: &str) -> Option<u32> {
-    let value = value.trim_start_matches(|c: char| c.is_ascii_whitespace());
-    let value = value.strip_prefix('+').unwrap_or(value);
-    let digits = value.len() - value.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    if digits == 0 {
-        return None;
-    }
-    // Saturate absurd values instead of rejecting them, as browsers clamp.
-    Some(value[..digits].parse().unwrap_or(u32::MAX).min(100_000))
+    // Clamp absurd values, which only hostile markup uses.
+    style::servo::attr::parse_unsigned_integer(value.chars())
+        .ok()
+        .map(|value| value.min(100_000))
 }
 
 /// https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-dimension-values
@@ -460,14 +723,16 @@ fn parse_svg_size(value: &str) -> Option<String> {
     if unit.is_empty() {
         return Some(format!("{number}px"));
     }
-    const UNITS: &[&str] = &[
-        "px", "em", "ex", "ch", "rem", "vw", "vh", "vmin", "vmax", "cm", "mm", "q", "in", "pt",
-        "pc",
-    ];
-    let unit = unit.to_ascii_lowercase();
-    UNITS
-        .contains(&unit.as_str())
-        .then(|| format!("{number}{unit}"))
+    // Any unit Stylo knows, serialized back from the parsed length.
+    use style_traits::{ParsingMode, ToCss as _};
+    style::values::specified::NoCalcLength::parse_dimension_with_flags(
+        ParsingMode::DEFAULT,
+        false,
+        number,
+        unit,
+    )
+    .ok()
+    .map(|length| length.to_css_string())
 }
 
 /// https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-a-legacy-colour-value
@@ -507,7 +772,7 @@ fn parse_legacy_color(value: &str) -> Option<String> {
     if value.starts_with('#') {
         digits.remove(0);
     }
-    while digits.is_empty() || digits.len() % 3 != 0 {
+    while digits.is_empty() || !digits.len().is_multiple_of(3) {
         digits.push(b'0');
     }
     let mut length = digits.len() / 3;
@@ -536,41 +801,38 @@ fn parse_legacy_color(value: &str) -> Option<String> {
     ))
 }
 
-/// The `<font face>` list as CSS. Generic families stay keywords; every other
-/// name is serialized as an escaped string.
+/// The `<font face>` value parsed as a CSS `font-family` value, as browsers
+/// parse it, and serialized back. A value that is not a valid family list
+/// maps to nothing, so the element keeps its inherited family.
 fn font_family_list(value: &str) -> Option<String> {
-    const GENERICS: &[&str] = &[
-        "serif",
-        "sans-serif",
-        "monospace",
-        "cursive",
-        "fantasy",
-        "system-ui",
-    ];
-    let mut out = String::new();
-    for family in value.split(',') {
-        let family = family.trim().trim_matches(|c| c == '"' || c == '\'').trim();
-        if family.is_empty() || family.chars().any(char::is_control) {
-            continue;
-        }
-        if !out.is_empty() {
-            out.push(',');
-        }
-        let lower = family.to_ascii_lowercase();
-        if GENERICS.contains(&lower.as_str()) {
-            out.push_str(&lower);
-        } else {
-            out.push('"');
-            for c in family.chars() {
-                if c == '"' || c == '\\' {
-                    out.push('\\');
-                }
-                out.push(c);
-            }
-            out.push('"');
-        }
-    }
-    (!out.is_empty()).then_some(out)
+    use style::properties::{
+        PropertyDeclaration, PropertyId, SourcePropertyDeclaration, parse_one_declaration_into,
+    };
+    use style::stylesheets::Origin;
+    use style_traits::ParsingMode;
+
+    let property = PropertyId::parse_enabled_for_all_content("font-family").ok()?;
+    let mut declarations = SourcePropertyDeclaration::default();
+    parse_one_declaration_into(
+        &mut declarations,
+        property,
+        value,
+        Origin::Author,
+        &HINT_URL_DATA,
+        None,
+        ParsingMode::DEFAULT,
+        QuirksMode::NoQuirks,
+        CssRuleType::Style,
+    )
+    .ok()?;
+    let declaration = declarations.drain().declarations.next()?;
+    // Only a list of families: no CSS-wide keywords or variables.
+    let PropertyDeclaration::FontFamily(_) = declaration else {
+        return None;
+    };
+    let mut css = String::new();
+    declaration.to_css(&mut css).ok()?;
+    Some(css)
 }
 
 /// https://html.spec.whatwg.org/multipage/rendering.html#rules-for-parsing-a-legacy-font-size
@@ -634,15 +896,33 @@ mod tests {
     }
 
     #[test]
-    fn font_faces_cannot_escape_the_declaration() {
+    fn font_faces_parse_as_css_family_lists() {
         assert_eq!(
             font_family_list(r#"Georgia, "Times New Roman", serif"#).as_deref(),
-            Some(r#""Georgia","Times New Roman",serif"#)
+            Some(r#"Georgia, "Times New Roman", serif"#)
         );
         assert_eq!(
-            font_family_list(r#"a"\;}x{color:red"#).as_deref(),
-            Some(r#""a\"\\;}x{color:red""#)
+            font_family_list("Segoe UI,Tahoma").as_deref(),
+            Some("Segoe UI, Tahoma")
         );
+        // Not a family list: browsers keep the inherited family.
+        assert_eq!(font_family_list("Calibri (Body)"), None);
+        assert_eq!(font_family_list("inherit"), None);
+        assert_eq!(font_family_list(r#"a"\;}x{color:red"#), None);
+        assert_eq!(
+            font_family_list(r#""a;}x{color:red"#).as_deref(),
+            Some(r#""a;}x{color:red""#)
+        );
+    }
+
+    #[test]
+    fn svg_sizes_take_any_css_length() {
+        assert_eq!(parse_svg_size("10").as_deref(), Some("10px"));
+        assert_eq!(parse_svg_size("2lh").as_deref(), Some("2lh"));
+        assert_eq!(parse_svg_size("1.5EM").as_deref(), Some("1.5em"));
+        assert_eq!(parse_svg_size("50%").as_deref(), Some("50%"));
+        assert_eq!(parse_svg_size("3furlongs"), None);
+        assert_eq!(parse_svg_size("-1px"), None);
     }
 
     #[test]
@@ -650,5 +930,9 @@ mod tests {
         assert_eq!(parse_non_negative_integer(" 10px"), Some(10));
         assert_eq!(parse_non_negative_integer("0"), Some(0));
         assert_eq!(parse_non_negative_integer("-1"), None);
+        // The integer rules accept one sign, so "-0" is zero.
+        assert_eq!(parse_non_negative_integer("-0foo"), Some(0));
+        assert_eq!(parse_non_negative_integer("+0%"), Some(0));
+        assert_eq!(parse_non_negative_integer("+-1"), None);
     }
 }

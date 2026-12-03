@@ -1,6 +1,7 @@
 import { ComposeContact } from "../models.slint";
 import { Avatar } from "avatar.slint";
 import { TypeScale } from "../typography.slint";
+import { LayoutMetrics } from "../design-system.slint";
 
 export component ComposerContactMenu inherits Rectangle {
     in property <[ComposeContact]> contacts: [];
@@ -16,7 +17,7 @@ export component ComposerContactMenu inherits Rectangle {
     callback selected(int);
 
     height: root.contacts.length * root.row-pitch + 8px;
-    border-radius: 8px;
+    border-radius: LayoutMetrics.corner-radius;
     border-width: 1px;
     border-color: root.frame-border-color;
     background: root.background-color;
@@ -30,7 +31,7 @@ export component ComposerContactMenu inherits Rectangle {
         y: 4px + index * root.row-pitch;
         width: parent.width - 8px;
         height: root.row-pitch - 4px;
-        border-radius: 6px;
+        border-radius: LayoutMetrics.small-radius;
         background: index == root.highlighted-contact || contact-hit.has-hover
             ? root.hover-color : transparent;
 
@@ -39,6 +40,7 @@ export component ComposerContactMenu inherits Rectangle {
             y: (parent.height - self.height) / 2;
             size: 26px;
             fallback: contact.initials;
+            color-tone: contact.avatar_tone;
             background-color: root.accent-background;
             foreground-color: root.accent-color;
         }

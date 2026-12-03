@@ -1,5 +1,5 @@
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
-import { AppTheme, ThemeUtilities } from "../design-system.slint";
+import { AppTheme, ThemeUtilities, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { LineEdit, RadioButton } from "controls.slint";
@@ -31,7 +31,7 @@ component ThemePresetCard inherits FocusVisibleScope {
     }
 
     Rectangle {
-        border-radius: 8px;
+        border-radius: LayoutMetrics.corner-radius;
         border-width: root.selected || root.focus-visible ? 2px : 1px;
         border-color: root.selected || root.focus-visible ? AppTheme.accent : AppTheme.border;
         background: preset-hit.has-hover ? AppTheme.control-bg : AppTheme.surface;
@@ -41,7 +41,7 @@ component ThemePresetCard inherits FocusVisibleScope {
             y: 9px;
             width: parent.width - 18px;
             height: 30px;
-            border-radius: 5px;
+            border-radius: LayoutMetrics.corner-base * 0.5;
             background: root.preview-page;
             border-width: 1px;
             border-color: root.preview-text.with-alpha(0.16);
@@ -51,7 +51,7 @@ component ThemePresetCard inherits FocusVisibleScope {
                 y: 5px;
                 width: parent.width - 25px;
                 height: 20px;
-                border-radius: 4px;
+                border-radius: LayoutMetrics.corner-base * 0.4;
                 background: root.preview-surface;
             }
             Rectangle {
@@ -59,7 +59,7 @@ component ThemePresetCard inherits FocusVisibleScope {
                 y: 9px;
                 width: 9px;
                 height: 9px;
-                border-radius: 5px;
+                border-radius: self.height / 2;
                 background: root.preview-primary;
             }
         }
@@ -102,21 +102,21 @@ component ThemeModeCard inherits FocusVisibleScope {
     }
 
     Rectangle {
-        border-radius: 8px;
+        border-radius: LayoutMetrics.corner-radius;
         border-width: root.selected || root.focus-visible ? 2px : 1px;
         border-color: root.selected || root.focus-visible ? AppTheme.accent : AppTheme.border;
         background: mode-hit.has-hover ? AppTheme.control-bg : AppTheme.surface;
         Rectangle {
             x: 9px; y: 8px; width: parent.width - 18px; height: 32px;
-            border-radius: 5px; border-width: 1px; border-color: AppTheme.border; clip: true;
+            border-radius: LayoutMetrics.corner-base * 0.5; border-width: 1px; border-color: AppTheme.border; clip: true;
             background: root.mode == "dark" ? #18191a : #f2f2f0;
             if root.mode == "system" : Rectangle { x: parent.width / 2; width: parent.width / 2; height: parent.height; background: #18191a; }
             Rectangle {
                 x: 6px; y: 6px; width: parent.width - 12px; height: 20px;
-                border-radius: 3px;
+                border-radius: LayoutMetrics.corner-base * 0.3;
                 background: root.mode == "dark" ? #242526 : root.mode == "light" ? #ffffff : @linear-gradient(90deg, #ffffff 0%, #ffffff 50%, #242526 50%, #242526 100%);
             }
-            Rectangle { x: 10px; y: 11px; width: 28%; height: 3px; border-radius: 2px; background: #3b82f6; }
+            Rectangle { x: 10px; y: 11px; width: 28%; height: 3px; border-radius: self.height / 2; background: #3b82f6; }
         }
         mode-name := Text {
             x: 8px; y: 44px; width: parent.width - 16px; height: max(17px, self.preferred-height);
@@ -150,7 +150,7 @@ component ThemeColorChip inherits FocusVisibleScope {
     }
 
     Rectangle {
-        border-radius: 7px;
+        border-radius: LayoutMetrics.corner-base * 0.7;
         border-width: root.selected || root.focus-visible ? 2px : 1px;
         border-color: root.selected || root.focus-visible ? AppTheme.accent : AppTheme.border-subtle;
         background: chip-hit.has-hover ? AppTheme.control-bg : AppTheme.surface-raised;
@@ -161,7 +161,7 @@ component ThemeColorChip inherits FocusVisibleScope {
             Rectangle {
                 width: 24px;
                 height: 24px;
-                border-radius: 6px;
+                border-radius: LayoutMetrics.small-radius;
                 border-width: 1px;
                 border-color: AppTheme.border;
                 background: root.value;
@@ -193,7 +193,7 @@ export component RuntimeColorPicker inherits Rectangle {
     private property <bool> hex-valid: ThemeUtilities.valid-color(root.hex-value);
 
     height: 222px;
-    border-radius: 9px;
+    border-radius: LayoutMetrics.corner-base * 0.9;
     border-width: 1px;
     border-color: AppTheme.border-subtle;
     background: AppTheme.surface-raised;
@@ -248,7 +248,7 @@ export component RuntimeColorPicker inherits Rectangle {
             }
 
             Rectangle {
-                border-radius: 6px;
+                border-radius: LayoutMetrics.small-radius;
                 background: hsv(root.hue, 1, 1);
                 clip: true;
                 Rectangle { background: @linear-gradient(90deg, white 0%, #ffffff00 100%); }
@@ -268,7 +268,7 @@ export component RuntimeColorPicker inherits Rectangle {
                     y: ((1 - root.brightness) * parent.height - self.height / 2).clamp(-self.height / 2, parent.height - self.height / 2);
                     width: 14px;
                     height: 14px;
-                    border-radius: 7px;
+                    border-radius: self.height / 2;
                     border-width: 2px;
                     border-color: white;
                     background: transparent;
@@ -276,7 +276,7 @@ export component RuntimeColorPicker inherits Rectangle {
                     drop-shadow-color: #00000099;
                 }
                 Rectangle {
-                    border-radius: 6px;
+                    border-radius: LayoutMetrics.small-radius;
                     border-width: sv-map.focus-visible ? 2px : 1px;
                     border-color: sv-map.focus-visible ? AppTheme.accent : #ffffff44;
                     background: transparent;
@@ -302,7 +302,7 @@ export component RuntimeColorPicker inherits Rectangle {
                 return accept;
             }
             Rectangle {
-                border-radius: 6px;
+                border-radius: LayoutMetrics.small-radius;
                 background: @linear-gradient(90deg,
                     #ff0000 0%, #ffff00 16.67%, #00ff00 33.33%,
                     #00ffff 50%, #0000ff 66.67%, #ff00ff 83.33%, #ff0000 100%);
@@ -321,7 +321,7 @@ export component RuntimeColorPicker inherits Rectangle {
                     y: -2px;
                     width: 8px;
                     height: parent.height + 4px;
-                    border-radius: 4px;
+                    border-radius: self.width / 2;
                     border-width: 2px;
                     border-color: white;
                     background: transparent;
@@ -329,7 +329,7 @@ export component RuntimeColorPicker inherits Rectangle {
                     drop-shadow-color: #00000099;
                 }
                 Rectangle {
-                    border-radius: 6px;
+                    border-radius: LayoutMetrics.small-radius;
                     border-width: hue-strip.focus-visible ? 2px : 1px;
                     border-color: hue-strip.focus-visible ? AppTheme.accent : #ffffff44;
                     background: transparent;
@@ -343,7 +343,7 @@ export component RuntimeColorPicker inherits Rectangle {
             Rectangle {
                 width: 32px;
                 height: 32px;
-                border-radius: 7px;
+                border-radius: LayoutMetrics.corner-base * 0.7;
                 border-width: 1px;
                 border-color: AppTheme.border;
                 background: root.value;
@@ -502,7 +502,7 @@ export component ThemeEditor inherits Rectangle {
             ? (root.compact ? 970px : 690px)
             : (root.compact ? 420px : 272px),
         editor-content.preferred-height);
-    border-radius: 8px;
+    border-radius: LayoutMetrics.corner-radius;
     border-width: 1px;
     border-color: AppTheme.border-subtle;
     background: AppTheme.surface;
@@ -743,7 +743,7 @@ export component ThemeEditor inherits Rectangle {
 
         if AppTheme.preset == "custom" : contrast-status := Rectangle {
             height: max(root.compact ? 54px : 34px, warning-layout.preferred-height);
-            border-radius: 6px;
+            border-radius: LayoutMetrics.small-radius;
             private property <color> fill-color: root.contrast-valid ? AppTheme.accent-soft : AppTheme.destructive.mix(AppTheme.surface, 0.12);
             private property <color> foreground: ThemeUtilities.contrasting-foreground(self.fill-color);
             background: self.fill-color;

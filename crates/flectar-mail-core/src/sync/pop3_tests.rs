@@ -230,6 +230,8 @@ struct Fixture {
     ctx: SyncCtx,
     config: AccountConfig,
     server: Shared,
+    /// What the account's worker keeps between sessions.
+    catch_up: Mutex<Option<HashSet<String>>>,
 }
 
 async fn fixture(maildrop: Vec<Stored>) -> Fixture {
@@ -249,6 +251,8 @@ async fn fixture(maildrop: Vec<Stored>) -> Fixture {
             Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
         ),
         credentials,
+        pace: Default::default(),
+        metered: Default::default(),
     };
     let mut settings = AccountSettings::new(MailConnectionSettings::new(
         ConnectionSecurity::None,
@@ -294,12 +298,35 @@ async fn fixture(maildrop: Vec<Stored>) -> Fixture {
         ctx,
         config,
         server,
+        catch_up: Mutex::new(None),
     }
 }
 
 impl Fixture {
     async fn sync(&self) -> std::result::Result<Synced, Failure> {
-        sync(&self.ctx, &self.config).await
+        let mut catch_up = self.catch_up.lock().unwrap().take();
+        let synced = sync(&self.ctx, &self.config, &mut catch_up).await;
+        *self.catch_up.lock().unwrap() = catch_up;
+        synced
+    }
+
+    /// Start the account's worker again, as a new launch of the app does.
+    fn restart(&self) {
+        *self.catch_up.lock().unwrap() = None;
+    }
+
+    async fn queued_notifications(&self) -> i64 {
+        self.ctx
+            .db
+            .read(|conn| {
+                Ok(
+                    conn.query_row("SELECT COUNT(*) FROM notification_outbox", [], |row| {
+                        row.get::<_, i64>(0)
+                    })?,
+                )
+            })
+            .await
+            .unwrap()
     }
 
     fn last_session(&self) -> Vec<String> {
@@ -593,7 +620,7 @@ async fn a_busy_mailbox_and_a_login_delay_are_retried_quietly() {
     for reply in ["-ERR [IN-USE] locked\r\n", "-ERR [LOGIN-DELAY] wait\r\n"] {
         fixture.server.lock().unwrap().pass_reply = Some(reply);
         assert!(
-            matches!(fixture.sync().await, Err(Failure::Busy(_))),
+            matches!(fixture.sync().await, Err(Failure::Busy(..))),
             "{reply}"
         );
     }
@@ -601,6 +628,32 @@ async fn a_busy_mailbox_and_a_login_delay_are_retried_quietly() {
     assert!(matches!(fixture.sync().await, Err(Failure::Credentials(_))));
     fixture.server.lock().unwrap().pass_reply = Some("-ERR no\r\n");
     assert!(matches!(fixture.sync().await, Err(Failure::Unexplained(_))));
+}
+
+#[tokio::test]
+async fn too_many_connections_waits_and_is_never_the_password() {
+    let fixture = fixture(vec![recent("a", "A")]).await;
+    for (reply, kind) in [
+        // Dovecot 2.3, and a server that gives no code at all.
+        (
+            "-ERR [SYS/TEMP] Maximum number of connections from user+IP exceeded (mail_max_userip_connections=10)\r\n",
+            LimitKind::Connections,
+        ),
+        (
+            "-ERR Too many connections, try again later\r\n",
+            LimitKind::Connections,
+        ),
+        ("-ERR Rate limit hit\r\n", LimitKind::Requests),
+    ] {
+        fixture.server.lock().unwrap().pass_reply = Some(reply);
+        match fixture.sync().await {
+            Err(Failure::Busy(_, found)) => assert_eq!(found, kind, "{reply}"),
+            other => panic!("{reply}: {other:?}"),
+        }
+    }
+    // A refused password stays one, whatever else it says.
+    fixture.server.lock().unwrap().pass_reply = Some("-ERR [AUTH] Too many connections\r\n");
+    assert!(matches!(fixture.sync().await, Err(Failure::Credentials(_))));
 }
 
 #[tokio::test]
@@ -652,21 +705,7 @@ async fn only_mail_after_the_first_download_notifies() {
     let fixture = fixture(vec![recent("a", "Backlog")]).await;
     let mut events = fixture.ctx.bus.subscribe();
     fixture.sync().await.unwrap();
-    let outbox = |fixture: &Fixture| {
-        let db = fixture.ctx.db.clone();
-        async move {
-            db.read(|conn| {
-                Ok(
-                    conn.query_row("SELECT COUNT(*) FROM notification_outbox", [], |row| {
-                        row.get::<_, i64>(0)
-                    })?,
-                )
-            })
-            .await
-            .unwrap()
-        }
-    };
-    assert_eq!(outbox(&fixture).await, 0);
+    assert_eq!(fixture.queued_notifications().await, 0);
 
     fixture
         .server
@@ -675,12 +714,239 @@ async fn only_mail_after_the_first_download_notifies() {
         .maildrop
         .push(recent("b", "Fresh"));
     fixture.sync().await.unwrap();
-    assert_eq!(outbox(&fixture).await, 1);
+    assert_eq!(fixture.queued_notifications().await, 1);
     let mut new_mail = false;
     while let Ok(event) = events.try_recv() {
         new_mail |= matches!(event, CoreEvent::MailNew { .. });
     }
     assert!(new_mail);
+}
+
+#[tokio::test]
+async fn mail_that_came_while_the_app_was_closed_stays_silent() {
+    let fixture = fixture(vec![recent("a", "Backlog")]).await;
+    fixture.sync().await.unwrap();
+
+    fixture.restart();
+    fixture
+        .server
+        .lock()
+        .unwrap()
+        .maildrop
+        .push(recent("b", "While closed"));
+    fixture.sync().await.unwrap();
+    assert_eq!(fixture.inbox().await.len(), 2);
+    assert_eq!(fixture.queued_notifications().await, 0);
+
+    fixture
+        .server
+        .lock()
+        .unwrap()
+        .maildrop
+        .push(recent("c", "Fresh"));
+    fixture.sync().await.unwrap();
+    assert_eq!(fixture.queued_notifications().await, 1);
+}
+
+#[tokio::test]
+async fn a_blocked_senders_mail_goes_to_junk_unannounced() {
+    let fixture = fixture(vec![recent("a", "Backlog")]).await;
+    fixture.sync().await.unwrap();
+    fixture
+        .ctx
+        .db
+        .write(|conn| repo::blocked::block(conn, "alice@example.com", 0))
+        .await
+        .unwrap();
+    let junk = || async {
+        fixture
+            .ctx
+            .db
+            .read(|conn| {
+                let mut statement = conn.prepare(
+                    "SELECT m.subject FROM messages m JOIN folders f ON f.id = m.folder_id
+                     WHERE f.role = 'spam' ORDER BY m.id",
+                )?;
+                Ok(statement
+                    .query_map([], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()?)
+            })
+            .await
+            .unwrap()
+    };
+
+    fixture
+        .server
+        .lock()
+        .unwrap()
+        .maildrop
+        .push(recent("b", "Fresh"));
+    fixture.sync().await.unwrap();
+    assert_eq!(fixture.inbox().await, ["Backlog"]);
+    assert_eq!(junk().await, ["Fresh"]);
+    assert_eq!(fixture.queued_notifications().await, 0);
+
+    // Also what came while the app was closed, which arrives silently.
+    fixture.restart();
+    fixture
+        .server
+        .lock()
+        .unwrap()
+        .maildrop
+        .push(recent("c", "While closed"));
+    fixture.sync().await.unwrap();
+    assert_eq!(fixture.inbox().await, ["Backlog"]);
+    assert_eq!(junk().await, ["Fresh", "While closed"]);
+}
+
+#[tokio::test]
+async fn rules_sort_mail_after_the_first_download() {
+    use crate::models::{MailRule, RuleAction, RuleCondition, RuleField, RuleOp};
+    let fixture = fixture(vec![recent("a", "Report: backlog")]).await;
+    fixture
+        .ctx
+        .db
+        .write(|conn| {
+            repo::rules::save(
+                conn,
+                &MailRule {
+                    id: 0,
+                    account_id: None,
+                    name: "Reports".into(),
+                    enabled: true,
+                    match_all: true,
+                    conditions: vec![RuleCondition {
+                        field: RuleField::Subject,
+                        header: String::new(),
+                        op: RuleOp::StartsWith,
+                        value: "report:".into(),
+                        negate: false,
+                    }],
+                    actions: vec![RuleAction::Archive],
+                    stop: false,
+                },
+                0,
+            )
+        })
+        .await
+        .unwrap();
+    let archived = || async {
+        fixture
+            .ctx
+            .db
+            .read(|conn| {
+                let mut statement = conn.prepare(
+                    "SELECT m.subject FROM messages m JOIN folders f ON f.id = m.folder_id
+                     WHERE f.role = 'archive' ORDER BY m.id",
+                )?;
+                Ok(statement
+                    .query_map([], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()?)
+            })
+            .await
+            .unwrap()
+    };
+    // The first download is history.
+    fixture.sync().await.unwrap();
+    assert_eq!(fixture.inbox().await, ["Report: backlog"]);
+
+    fixture
+        .server
+        .lock()
+        .unwrap()
+        .maildrop
+        .push(recent("b", "Report: fresh"));
+    fixture.sync().await.unwrap();
+    assert_eq!(fixture.inbox().await, ["Report: backlog"]);
+    assert_eq!(archived().await, ["Report: fresh"]);
+    assert_eq!(fixture.queued_notifications().await, 0);
+
+    // Mail that came while the app was closed is new mail too.
+    fixture.restart();
+    fixture
+        .server
+        .lock()
+        .unwrap()
+        .maildrop
+        .push(recent("c", "Report: while closed"));
+    fixture.sync().await.unwrap();
+    assert_eq!(archived().await, ["Report: fresh", "Report: while closed"]);
+}
+
+#[tokio::test]
+async fn rules_on_any_header_and_the_body_sort_pop3_mail_at_once() {
+    use crate::models::{MailRule, RuleAction, RuleCondition, RuleField, RuleOp};
+    let fixture = fixture(vec![recent("a", "Backlog")]).await;
+    fixture.sync().await.unwrap();
+    fixture
+        .ctx
+        .db
+        .write(|conn| {
+            repo::rules::save(
+                conn,
+                &MailRule {
+                    id: 0,
+                    account_id: None,
+                    name: "Bulk".into(),
+                    enabled: true,
+                    match_all: true,
+                    conditions: vec![
+                        RuleCondition {
+                            field: RuleField::Header,
+                            header: "X-Mailer".into(),
+                            op: RuleOp::Contains,
+                            value: "bulk".into(),
+                            negate: false,
+                        },
+                        RuleCondition {
+                            field: RuleField::Body,
+                            header: String::new(),
+                            op: RuleOp::Contains,
+                            value: "sale".into(),
+                            negate: false,
+                        },
+                    ],
+                    actions: vec![RuleAction::Archive],
+                    stop: false,
+                },
+                0,
+            )
+        })
+        .await
+        .unwrap();
+    let bulk = |id: &str, mailer: &str| Stored {
+        uidl: format!("uidl-{id}"),
+        raw: format!(
+            "Message-ID: <{id}@example.com>\r\nFrom: Shop <shop@example.com>\r\n\
+             To: Me <me@example.com>\r\nSubject: Offers\r\nDate: {}\r\n\
+             X-Mailer: {mailer}\r\nContent-Type: text/plain\r\n\r\nA sale today.\r\n",
+            chrono::Utc::now().to_rfc2822()
+        )
+        .into_bytes(),
+    };
+    {
+        let mut server = fixture.server.lock().unwrap();
+        server.maildrop.push(bulk("b", "BulkMailer 2"));
+        server.maildrop.push(bulk("c", "Desk"));
+    }
+    fixture.sync().await.unwrap();
+    let archived = fixture
+        .ctx
+        .db
+        .read(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT m.message_id FROM messages m JOIN folders f ON f.id = m.folder_id
+                 WHERE f.role = 'archive'",
+            )?;
+            Ok(statement
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(archived, ["b@example.com"]);
+    // Nothing waits: the whole message came.
+    assert_eq!(fixture.queued_notifications().await, 1);
 }
 
 #[tokio::test]

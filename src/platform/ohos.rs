@@ -3,12 +3,57 @@
 //! what the shared application needs at runtime.
 
 use flectar_mail_core::models::AppIcon;
-use std::{path::PathBuf, sync::OnceLock};
+use std::{
+    path::PathBuf,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 static PDFIUM_LIBRARY: OnceLock<PathBuf> = OnceLock::new();
 
 /// Names this platform to the settings that describe it.
 pub(crate) const NAME: &str = "ohos";
+
+/// How the host reads the system's proxy settings; see
+/// [`configure_system_proxy`].
+pub use flectar_mail_core::net::proxy::SystemProxies;
+
+/// Supply the reader of the system's proxy settings, before the first
+/// connection. The first reader counts.
+pub fn configure_system_proxy(reader: impl SystemProxies + 'static) {
+    static CONFIGURED: std::sync::Once = std::sync::Once::new();
+    CONFIGURED.call_once(|| flectar_mail_core::net::proxy::set_system_source(reader));
+}
+
+type MeteredRead = Box<dyn Fn() -> bool + Send + Sync>;
+
+static METERED: OnceLock<MeteredRead> = OnceLock::new();
+
+/// Supply the reader of whether the default network is metered (#253),
+/// Network Kit's `OH_NetConn_IsDefaultNetMetered`, once.
+pub fn configure_metered(read: impl Fn() -> bool + Send + Sync + 'static) {
+    let _ = METERED.set(Box::new(read));
+}
+
+/// Whether the default network is metered, once the host told how to ask.
+pub(crate) fn connection_metered() -> Option<bool> {
+    METERED.get().map(|read| read())
+}
+
+/// The native window is the app while the page is showing; account changes
+/// that request notification permission come from that foreground session.
+pub(crate) fn app_is_active() -> bool {
+    true
+}
+
+/// OpenHarmony has no spell checker for apps.
+pub(crate) const CHECKS_SPELLING: bool = false;
+
+pub(crate) fn spell_checker() -> Option<std::sync::Arc<dyn crate::spelling::Checker>> {
+    None
+}
 
 /// Supply the application's native library directory (the hap's `libs/<abi>`,
 /// which the host derives from its own loaded module path). Never a
@@ -29,6 +74,21 @@ pub fn configure_pdfium(directory: PathBuf) -> Result<(), String> {
         .set(path)
         .map_err(|_| "PDF library already configured.".into())
 }
+
+/// `onMemoryLevel` from the ability, forwarded by the page.
+pub fn memory_level(level: i32) {
+    if let Some(pressure) = super::memory_levels::ohos_memory_level(level) {
+        crate::memory::memory_pressure(pressure);
+    }
+}
+
+/// The ability forwards memory levels as they arrive; there is nothing to
+/// subscribe to.
+pub(crate) fn watch_memory_pressure() {}
+
+/// OpenHarmony's C library stubs `mallopt` and has no `malloc_trim`, so only
+/// the app's own caches can be released.
+pub(crate) fn purge_allocator(_purge: crate::memory::Purge) {}
 
 pub(crate) fn pdfium_library() -> Result<PathBuf, String> {
     PDFIUM_LIBRARY
@@ -61,9 +121,64 @@ pub(crate) const SWITCHES_APP_ICON: bool = false;
 /// Only the default icon reaches here; see [`SWITCHES_APP_ICON`].
 pub(crate) fn show_app_icon(_icon: AppIcon) {}
 
-/// Directory the email (Blitz/Parley) renderer loads fonts from. OpenHarmony
-/// ships no Fontconfig, so the fontique system backend is disabled and the
-/// platform fonts must be scanned explicitly.
-pub(crate) fn email_font_dir() -> Option<&'static std::path::Path> {
-    Some(std::path::Path::new("/system/fonts"))
+static EMAIL_FONTS: OnceLock<super::EmailFonts> = OnceLock::new();
+
+/// Supply the platform fonts and the fallback policy the backend applies to
+/// the Slint UI, before the application starts. OpenHarmony ships no
+/// Fontconfig, so the email renderer and the composer load them explicitly.
+pub fn configure_email_fonts(fonts: super::EmailFonts) {
+    let _ = EMAIL_FONTS.set(fonts);
 }
+
+pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
+    EMAIL_FONTS.get()
+}
+
+/// Whether this build may send people to the web checkout for Flectar Mail Sync.
+/// HarmonyOS apps ship only through AppGallery, which requires Huawei's
+/// in-app purchases, so this build only shows what the group pays.
+pub(crate) fn sells_sync() -> bool {
+    false
+}
+
+/// The device's market name, which the host reads before the app starts.
+static DEVICE_NAME: OnceLock<String> = OnceLock::new();
+
+/// Supply the device's market name, such as "HUAWEI MateBook Pro", before the
+/// application starts. A blank name leaves the shared default.
+pub fn configure_device_name(name: &str) {
+    let name = name.trim();
+    if !name.is_empty() {
+        let _ = DEVICE_NAME.set(name.to_owned());
+    }
+}
+
+/// How this device appears in Flectar Mail Sync's device list: by its market
+/// name, as Android uses its model name, or else by the shared default.
+pub(crate) fn device_description() -> flectar_mail_core::device_sync::DeviceDescription {
+    let name = match DEVICE_NAME.get() {
+        Some(name) => name.clone(),
+        None => flectar_mail_core::device_sync::DeviceDescription::default().name,
+    };
+    flectar_mail_core::device_sync::DeviceDescription {
+        name,
+        platform: "harmonyos".to_owned(),
+    }
+}
+
+/// The animation reduction setting, as the page last reported it.
+static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
+
+/// The page reports animation reduction, from the accessibility settings of
+/// API 23 and later, when it shows and whenever the setting changes.
+pub fn set_reduce_motion(reduced: bool) {
+    REDUCE_MOTION.store(reduced, Ordering::Relaxed);
+    crate::motion::system_changed();
+}
+
+pub(crate) fn reduce_motion() -> bool {
+    REDUCE_MOTION.load(Ordering::Relaxed)
+}
+
+/// Changes arrive through `set_reduce_motion`.
+pub(crate) fn watch_reduce_motion() {}

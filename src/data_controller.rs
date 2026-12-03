@@ -339,12 +339,269 @@ pub(super) struct BackupRestore {
 
 /// Restores a Flectar Mail account backup: account settings, profiles,
 /// colors, and preferences. Existing accounts are kept unchanged.
+/// The preferences a backup brings back into `settings`. A backup is only a
+/// file anyone can make, so none of them weakens privacy.
+fn restore_preferences(
+    settings: &mut flectar_mail_core::models::Settings,
+    preferences: &serde_json::Value,
+) {
+    if let Some(theme) = preferences.get("theme").and_then(|value| value.as_str())
+        && matches!(theme, "system" | "carbon" | "snow" | "dark" | "light")
+    {
+        settings.theme = theme.to_owned();
+    }
+    if let Some(enabled) = preferences
+        .get("monochromeSidebarIcons")
+        .and_then(|value| value.as_bool())
+    {
+        settings.monochrome_sidebar_icons = enabled;
+    }
+    if let Some(icon) = preferences
+        .get("appIcon")
+        .and_then(|value| value.as_str())
+        .and_then(flectar_mail_core::models::AppIcon::parse)
+    {
+        settings.app_icon = icon;
+    }
+    if let Some(enabled) = preferences
+        .get("showAvatars")
+        .and_then(|value| value.as_bool())
+    {
+        settings.show_avatars = enabled;
+    }
+    if let Some(enabled) = preferences
+        .get("showTabs")
+        .and_then(|value| value.as_bool())
+    {
+        settings.show_tabs = enabled;
+    }
+    if let Some(enabled) = preferences
+        .get("conversationView")
+        .and_then(|value| value.as_bool())
+    {
+        settings.conversation_view = enabled;
+    }
+    if let Some(enabled) = preferences
+        .get("keepMessagesOpen")
+        .and_then(|value| value.as_bool())
+    {
+        settings.keep_messages_open = enabled;
+    }
+    if let Some(frame) = preferences
+        .get("windowFrame")
+        .and_then(|value| value.as_str())
+        && matches!(frame, "system" | "integrated")
+    {
+        settings.window_frame = frame.to_owned();
+    }
+    if let Some(layout) = preferences
+        .get("workspaceLayout")
+        .or_else(|| preferences.get("mailLayout"))
+        .and_then(|value| value.as_str())
+        && matches!(layout, "default" | "minimal")
+    {
+        settings.workspace_layout = layout.to_owned();
+    }
+    if let Some(preference) = preferences
+        .get("messageAppearance")
+        .and_then(|value| value.as_str())
+        .and_then(flectar_mail_core::models::MessageAppearance::parse)
+    {
+        settings.message_appearance = preference;
+    }
+    if let Some(size) = preferences
+        .get("interfaceTextSize")
+        .and_then(|value| value.as_str())
+        .and_then(flectar_mail_core::models::InterfaceTextSize::parse)
+    {
+        settings.interface_text_size = size;
+    }
+    if let Some(preference) = preferences
+        .get("reduceMotion")
+        .and_then(|value| value.as_str())
+        .and_then(flectar_mail_core::models::ReduceMotion::parse)
+    {
+        settings.reduce_motion = preference;
+    }
+    if let Some(policy) = preferences
+        .get("readReceipts")
+        .and_then(|value| value.as_str())
+        .and_then(flectar_mail_core::models::ReadReceiptPolicy::parse)
+        // A backup, which is only a file anyone can make, never lets
+        // receipts go out more readily than they do now.
+        && receipt_eagerness(policy) <= receipt_eagerness(settings.read_receipts)
+    {
+        settings.read_receipts = policy;
+    }
+    let days = |key: &str| {
+        preferences
+            .get(key)
+            .and_then(|value| value.as_u64())
+            .and_then(|days| u32::try_from(days).ok())
+    };
+    // Nor does it delete mail sooner than now; 0 keeps it.
+    let keeps_as_long = |days: u32, now: u32| days == 0 || (now != 0 && days >= now);
+    if let Some(days) = days("emptyTrashAfterDays")
+        && keeps_as_long(days, settings.empty_trash_after_days)
+    {
+        settings.empty_trash_after_days = days;
+    }
+    if let Some(days) = days("emptyJunkAfterDays")
+        && keeps_as_long(days, settings.empty_junk_after_days)
+    {
+        settings.empty_junk_after_days = days;
+    }
+    if let Some(width) = preferences
+        .get("workspaceListPaneWidth")
+        .and_then(|value| value.as_i64())
+    {
+        settings.workspace_list_pane_width = normalized_workspace_list_pane_width(width);
+    }
+    if let Some(language) = preferences.get("language").and_then(|value| value.as_str())
+        && language.len() <= 32
+    {
+        settings.language = language.to_owned();
+    }
+    if let Some(format) = preferences
+        .get("timeFormat")
+        .and_then(|value| value.as_str())
+        .and_then(flectar_mail_core::models::TimeFormat::parse)
+    {
+        settings.time_format = format;
+    }
+    if let Some(week_start) = preferences
+        .get("calendarWeekStart")
+        .and_then(|value| value.as_str())
+        && matches!(week_start, "sunday" | "monday")
+    {
+        settings.calendar_week_start = week_start.to_owned();
+    }
+    // Nor does it turn on remote images, which tell senders when mail
+    // is read.
+    if preferences
+        .get("loadRemoteImages")
+        .and_then(|value| value.as_bool())
+        == Some(false)
+    {
+        settings.load_remote_images = false;
+    }
+    if let Some(choice) = exported_mark_read(preferences) {
+        settings.mark_read = choice;
+    }
+    if let Some(enabled) = preferences
+        .get("collectOutgoingContacts")
+        .and_then(|value| value.as_bool())
+    {
+        settings.collect_outgoing_contacts = enabled;
+    }
+    if let Some(enabled) = preferences
+        .get("collectIncomingContacts")
+        .and_then(|value| value.as_bool())
+    {
+        settings.collect_incoming_contacts = enabled;
+    }
+    if let Some(enabled) = preferences
+        .get("contactSuggestAllAccounts")
+        .and_then(|value| value.as_bool())
+    {
+        settings.contact_suggest_all_accounts = enabled;
+    }
+    if let Some(enabled) = preferences
+        .get("suggestLearnedContacts")
+        .and_then(|value| value.as_bool())
+    {
+        settings.suggest_learned_contacts = enabled;
+    }
+    if let Some(enabled) = preferences
+        .get("spellingEnabled")
+        .and_then(|value| value.as_bool())
+    {
+        settings.spelling_enabled = enabled;
+    }
+    if let Some(languages) = preferences.get("spellingLanguages") {
+        settings.spelling_languages = languages.as_array().map(|languages| {
+            languages
+                .iter()
+                .filter_map(|language| language.as_str().map(str::to_owned))
+                .collect()
+        });
+    }
+    // Nor does it send mail text anywhere new: translation and AI
+    // settings come back only for the server already set up, and no
+    // more languages get translated without asking.
+    if let Some(mut translation) = preferences.get("translation").and_then(|value| {
+        serde_json::from_value::<flectar_mail_core::models::TranslationSettings>(value.clone()).ok()
+    }) && translation.service == settings.translation.service
+        && translation.libretranslate_url.trim() == settings.translation.libretranslate_url.trim()
+    {
+        let always = &settings.translation.always;
+        translation
+            .always
+            .retain(|language| always.contains(language));
+        settings.translation = translation;
+    }
+    if let Some(ai) = preferences.get("ai").and_then(|value| {
+        serde_json::from_value::<flectar_mail_core::models::AiSettings>(value.clone()).ok()
+    }) && ai.url.trim() == settings.ai.url.trim()
+    {
+        settings.ai = ai;
+    }
+    if let Some(enabled) = preferences
+        .get("notificationsEnabled")
+        .and_then(|value| value.as_bool())
+    {
+        settings.notifications_enabled = enabled;
+    }
+    if let Some(scope) = preferences
+        .get("notificationScope")
+        .and_then(|value| value.as_str())
+        && matches!(scope, "important" | "all")
+    {
+        settings.notification_scope = scope.to_owned();
+    }
+    if let Some(enabled) = preferences
+        .get("soundEnabled")
+        .and_then(|value| value.as_bool())
+    {
+        settings.sound_enabled = enabled;
+    }
+    if let Some(minutes) = preferences
+        .get("syncIntervalMinutes")
+        .and_then(|value| value.as_i64())
+        && matches!(minutes, 1 | 5 | 15)
+    {
+        settings.sync_interval_minutes = minutes;
+    }
+    if let Some(enabled) = preferences
+        .get("closeToTray")
+        .and_then(|value| value.as_bool())
+    {
+        settings.close_to_tray = enabled;
+    }
+    if let Some(enabled) = preferences
+        .get("showAccountMarkers")
+        .and_then(|value| value.as_bool())
+    {
+        settings.show_account_badges = enabled;
+    }
+}
+
+/// How readily read receipts go out under `policy`.
+fn receipt_eagerness(policy: flectar_mail_core::models::ReadReceiptPolicy) -> u8 {
+    use flectar_mail_core::models::ReadReceiptPolicy;
+    match policy {
+        ReadReceiptPolicy::Never => 0,
+        ReadReceiptPolicy::Ask => 1,
+        ReadReceiptPolicy::Always => 2,
+    }
+}
+
 pub(super) fn restore_account_backup(
     app: &AppWindow,
     bytes: &[u8],
     core: &CoreMailSource,
     state: &Rc<RefCell<InboxState>>,
-    runtime: &tokio::runtime::Runtime,
+    runtime: &tokio::runtime::Handle,
 ) -> Result<BackupRestore, String> {
     if bytes.len() as u64 > MAX_ACCOUNT_BACKUP_BYTES {
         return Err("backup is larger than the 1 MB safety limit".into());
@@ -390,151 +647,7 @@ pub(super) fn restore_account_backup(
         let mut settings = runtime.block_on(core.load_settings())?;
         let has_preferences = backup.get("preferences").is_some();
         if let Some(preferences) = backup.get("preferences") {
-            if let Some(theme) = preferences.get("theme").and_then(|value| value.as_str())
-                && matches!(theme, "system" | "carbon" | "snow" | "dark" | "light")
-            {
-                settings.theme = theme.to_owned();
-            }
-            if let Some(enabled) = preferences
-                .get("monochromeSidebarIcons")
-                .and_then(|value| value.as_bool())
-            {
-                settings.monochrome_sidebar_icons = enabled;
-            }
-            if let Some(icon) = preferences
-                .get("appIcon")
-                .and_then(|value| value.as_str())
-                .and_then(flectar_mail_core::models::AppIcon::parse)
-            {
-                settings.app_icon = icon;
-            }
-            if let Some(enabled) = preferences
-                .get("showAvatars")
-                .and_then(|value| value.as_bool())
-            {
-                settings.show_avatars = enabled;
-            }
-            if let Some(frame) = preferences
-                .get("windowFrame")
-                .and_then(|value| value.as_str())
-                && matches!(frame, "system" | "integrated")
-            {
-                settings.window_frame = frame.to_owned();
-            }
-            if let Some(layout) = preferences
-                .get("workspaceLayout")
-                .or_else(|| preferences.get("mailLayout"))
-                .and_then(|value| value.as_str())
-                && matches!(layout, "default" | "minimal")
-            {
-                settings.workspace_layout = layout.to_owned();
-            }
-            if let Some(preference) = preferences
-                .get("messageAppearance")
-                .and_then(|value| value.as_str())
-                .and_then(flectar_mail_core::models::MessageAppearance::parse)
-            {
-                settings.message_appearance = preference;
-            }
-            if let Some(width) = preferences
-                .get("workspaceListPaneWidth")
-                .and_then(|value| value.as_i64())
-            {
-                settings.workspace_list_pane_width = normalized_workspace_list_pane_width(width);
-            }
-            if let Some(language) = preferences.get("language").and_then(|value| value.as_str())
-                && language.len() <= 32
-            {
-                settings.language = language.to_owned();
-            }
-            if let Some(format) = preferences
-                .get("timeFormat")
-                .and_then(|value| value.as_str())
-                .and_then(flectar_mail_core::models::TimeFormat::parse)
-            {
-                settings.time_format = format;
-            }
-            if let Some(week_start) = preferences
-                .get("calendarWeekStart")
-                .and_then(|value| value.as_str())
-                && matches!(week_start, "sunday" | "monday")
-            {
-                settings.calendar_week_start = week_start.to_owned();
-            }
-            if let Some(enabled) = preferences
-                .get("loadRemoteImages")
-                .and_then(|value| value.as_bool())
-            {
-                settings.load_remote_images = enabled;
-            }
-            if let Some(enabled) = preferences
-                .get("markReadOnOpen")
-                .and_then(|value| value.as_bool())
-            {
-                settings.mark_read_on_open = enabled;
-            }
-            if let Some(enabled) = preferences
-                .get("collectOutgoingContacts")
-                .and_then(|value| value.as_bool())
-            {
-                settings.collect_outgoing_contacts = enabled;
-            }
-            if let Some(enabled) = preferences
-                .get("collectIncomingContacts")
-                .and_then(|value| value.as_bool())
-            {
-                settings.collect_incoming_contacts = enabled;
-            }
-            if let Some(enabled) = preferences
-                .get("contactSuggestAllAccounts")
-                .and_then(|value| value.as_bool())
-            {
-                settings.contact_suggest_all_accounts = enabled;
-            }
-            if let Some(enabled) = preferences
-                .get("suggestLearnedContacts")
-                .and_then(|value| value.as_bool())
-            {
-                settings.suggest_learned_contacts = enabled;
-            }
-            if let Some(enabled) = preferences
-                .get("notificationsEnabled")
-                .and_then(|value| value.as_bool())
-            {
-                settings.notifications_enabled = enabled;
-            }
-            if let Some(scope) = preferences
-                .get("notificationScope")
-                .and_then(|value| value.as_str())
-                && matches!(scope, "important" | "all")
-            {
-                settings.notification_scope = scope.to_owned();
-            }
-            if let Some(enabled) = preferences
-                .get("soundEnabled")
-                .and_then(|value| value.as_bool())
-            {
-                settings.sound_enabled = enabled;
-            }
-            if let Some(minutes) = preferences
-                .get("syncIntervalMinutes")
-                .and_then(|value| value.as_i64())
-                && matches!(minutes, 1 | 5 | 15)
-            {
-                settings.sync_interval_minutes = minutes;
-            }
-            if let Some(enabled) = preferences
-                .get("closeToTray")
-                .and_then(|value| value.as_bool())
-            {
-                settings.close_to_tray = enabled;
-            }
-            if let Some(enabled) = preferences
-                .get("showAccountMarkers")
-                .and_then(|value| value.as_bool())
-            {
-                settings.show_account_badges = enabled;
-            }
+            restore_preferences(&mut settings, preferences);
         }
 
         let backup_accounts = configs.len();
@@ -630,7 +743,26 @@ pub(super) fn restore_account_backup(
     crate::app_icon::apply(app, settings.app_icon);
     app.global::<MessageColors>()
         .set_preference(settings.message_appearance.as_str().into());
+    app.global::<crate::MotionSettings>()
+        .set_preference(settings.reduce_motion.as_str().into());
+    crate::text_size::apply(app, settings.interface_text_size);
+    crate::corners::apply(app, settings.corners);
+    app.global::<crate::ReadReceipts>()
+        .set_policy(settings.read_receipts.as_str().into());
+    crate::mail_rules::apply_cleanup(
+        app,
+        settings.empty_trash_after_days,
+        settings.empty_junk_after_days,
+    );
     app.set_show_avatars(settings.show_avatars);
+    crate::apply_list_rows(app, &settings);
+    app.set_show_tabs(settings.show_tabs);
+    crate::spelling::apply_settings(
+        settings.spelling_enabled,
+        settings.spelling_languages.clone(),
+    );
+    crate::spelling::apply_to_window(app);
+    apply_mail_grouping(app, state, runtime, settings.mail_grouping());
     app.set_show_account_markers(settings.show_account_badges);
     crate::window_chrome::apply_preference(
         app,
@@ -642,43 +774,27 @@ pub(super) fn restore_account_backup(
     ) as f32);
     app.set_notifications_enabled(settings.notifications_enabled);
     app.set_notification_sound_enabled(settings.sound_enabled);
+    app.set_unread_badge_enabled(settings.unread_badge_enabled);
+    app.global::<Updates>()
+        .set_enabled(settings.check_for_updates);
+    crate::updates::set_enabled(settings.check_for_updates);
     app.set_notification_scope(settings.notification_scope.clone().into());
     app.set_sync_interval_minutes(settings.sync_interval_minutes as i32);
-    app.set_mark_read_on_open(settings.mark_read_on_open);
+    app.set_undo_send_seconds(i32::try_from(settings.undo_send_seconds.clamp(0, 30)).unwrap_or(10));
+    app.set_compose_font(settings.compose_font.as_str().into());
+    app.set_compose_in_window(settings.compose_in_window);
+    crate::account_controller::apply_new_mail_account(app, settings.new_mail_account);
+    app.set_compose_text_size(settings.compose_text_size.as_str().into());
+    app.set_mark_read(settings.mark_read.as_str().into());
     app.set_collect_outgoing_contacts(settings.collect_outgoing_contacts);
     app.set_collect_incoming_contacts(settings.collect_incoming_contacts);
     app.set_contact_suggest_all_accounts(settings.contact_suggest_all_accounts);
     app.set_suggest_learned_contacts(settings.suggest_learned_contacts);
-    state.borrow_mut().mark_read_on_open = settings.mark_read_on_open;
+    state.borrow_mut().mark_read = settings.mark_read;
+    crate::startup::apply_reading(app, &settings);
     app.set_remote_images_enabled(settings.load_remote_images && cfg!(feature = "remote-content"));
-    #[cfg(not(any(mobile, feature = "flatpak")))]
-    app.set_close_to_tray(settings.close_to_tray);
-    #[cfg(any(mobile, feature = "flatpak"))]
-    app.set_close_to_tray(false);
+    app.set_close_to_tray(settings.close_to_tray && !cfg!(mobile));
     Ok(restore)
-}
-
-/// Hands generated bytes to the document provider through a private staging
-/// file; the host copies it to the destination its picker offers.
-fn export_document_bytes(
-    documents: std::sync::Arc<dyn documents::DocumentProvider>,
-    staging_root: PathBuf,
-    bytes: Vec<u8>,
-    name: String,
-    dialog: documents::DocumentDialog,
-) -> documents::DocumentFuture<bool> {
-    Box::pin(async move {
-        tokio::fs::create_dir_all(&staging_root)
-            .await
-            .map_err(|error| format!("creating {}: {error}", staging_root.display()))?;
-        let staging = tempfile::tempdir_in(&staging_root)
-            .map_err(|error| format!("creating staging in {}: {error}", staging_root.display()))?;
-        let path = staging.path().join(&name);
-        tokio::fs::write(&path, bytes)
-            .await
-            .map_err(|error| format!("writing {}: {error}", path.display()))?;
-        documents.export_with(path, name, dialog).await
-    })
 }
 
 fn backup_dialog(app: &AppWindow, title: UiMessage) -> documents::DocumentDialog {
@@ -688,16 +804,18 @@ fn backup_dialog(app: &AppWindow, title: UiMessage) -> documents::DocumentDialog
             translated(app, &UiMessage::plain("Flectar Mail backup")).to_string(),
             &["json"],
         )),
+        directory: None,
     }
 }
 
 #[cfg(desktop)]
-fn pick_database_snapshot_path(title: String) -> Option<PathBuf> {
-    rfd::FileDialog::new()
+async fn pick_database_snapshot_path(title: String) -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new()
         .set_title(title)
         .pick_folder()
+        .await
         .map(|directory| {
-            directory.join(format!(
+            directory.path().join(format!(
                 "flectar-mail-snapshot-{}",
                 Local::now().format("%Y-%m-%d-%H%M%S")
             ))
@@ -971,7 +1089,7 @@ fn mail_export_message(exported: &MailExport, location: &str) -> UiMessage {
 fn register_mail_export(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
-    runtime: &Rc<tokio::runtime::Runtime>,
+    runtime: &tokio::runtime::Handle,
     // Mobile hosts stage the export and hand it to the platform's picker.
     #[cfg_attr(desktop, allow(unused_variables))] documents: &std::sync::Arc<
         dyn documents::DocumentProvider,
@@ -981,7 +1099,7 @@ fn register_mail_export(
 ) {
     let app_weak = app.as_weak();
     let state = Rc::clone(state);
-    let runtime = Rc::clone(runtime);
+    let runtime = runtime.clone();
     #[cfg(mobile)]
     let documents = documents.clone();
     #[cfg(mobile)]
@@ -1034,72 +1152,123 @@ fn register_mail_export(
             ),
             _ => format!("flectar-mail-{}", Local::now().format("%Y-%m-%d-%H%M%S")),
         };
-        #[cfg(desktop)]
-        let Some(destination) = rfd::FileDialog::new()
-            .set_title(
-                translated(&app, &UiMessage::plain("Choose where to export the mail")).to_string(),
-            )
-            .pick_folder()
-            .map(|folder| folder.join(&name))
-        else {
-            return;
-        };
-        running.set(true);
-        app.set_mail_export_running(true);
-        app.set_mail_export_status(UiMessage::plain("Exporting mail…"));
-        #[cfg(desktop)]
-        let task = runtime.spawn(export_device_mail(core, destination.clone(), accounts));
-        #[cfg(mobile)]
-        let task = runtime.spawn(stage_mail_export(
-            core,
-            paths.clone(),
-            Arc::clone(&staging),
-            name,
-            accounts,
-        ));
-        let app_weak = app.as_weak();
-        let finished = Rc::clone(&running);
-        #[cfg(mobile)]
-        let documents = documents.clone();
-        #[cfg(mobile)]
-        let runtime = Rc::clone(&runtime);
-        let finish = move |message: UiMessage| {
-            finished.set(false);
-            if let Some(app) = app_weak.upgrade() {
-                app.set_mail_export_running(false);
-                app.set_mail_export_status(message);
-            }
-        };
-        let spawned = slint::spawn_local(async move {
-            let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
-            #[cfg(desktop)]
-            finish(match result {
-                Ok(exported) => mail_export_message(&exported, &destination.display().to_string()),
-                Err(error) => UiMessage::detail("Could not export mail: {}", error),
-            });
+        // Everything after the picker; the desktop picker hands it the folder.
+        let start = {
+            let app_weak = app.as_weak();
+            let running = Rc::clone(&running);
+            let runtime = runtime.clone();
             #[cfg(mobile)]
-            match result {
-                Ok((staged, exported)) => {
-                    let request = documents.export(staged.archive.clone(), staged.name.clone());
-                    let cleanup = runtime.handle().clone();
-                    documents::run_request(&runtime, request, move |saved| {
-                        let name = staged.name.clone();
-                        cleanup.spawn(staged.remove());
-                        finish(match saved {
-                            Ok(true) => mail_export_message(&exported, &name),
-                            Ok(false) => UiMessage::EMPTY,
-                            Err(error) => UiMessage::detail("Could not export mail: {}", error),
-                        });
+            let documents = documents.clone();
+            #[cfg(mobile)]
+            let paths = paths.clone();
+            #[cfg(mobile)]
+            let staging = Arc::clone(&staging);
+            move |#[cfg(desktop)] destination: PathBuf| {
+                let Some(app) = app_weak.upgrade() else {
+                    running.set(false);
+                    return;
+                };
+                running.set(true);
+                app.set_mail_export_running(true);
+                app.set_mail_export_status(UiMessage::plain("Exporting mail…"));
+                #[cfg(desktop)]
+                let task = runtime.spawn(export_device_mail(core, destination.clone(), accounts));
+                #[cfg(mobile)]
+                let task = runtime.spawn(stage_mail_export(
+                    core,
+                    paths.clone(),
+                    Arc::clone(&staging),
+                    name,
+                    accounts,
+                ));
+                let app_weak = app.as_weak();
+                let finished = Rc::clone(&running);
+                #[cfg(mobile)]
+                let documents = documents.clone();
+                #[cfg(mobile)]
+                let runtime = runtime.clone();
+                let finish = move |message: UiMessage| {
+                    finished.set(false);
+                    if let Some(app) = app_weak.upgrade() {
+                        app.set_mail_export_running(false);
+                        app.set_mail_export_status(message);
+                    }
+                };
+                let spawned = slint::spawn_local(async move {
+                    let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
+                    #[cfg(desktop)]
+                    finish(match result {
+                        Ok(exported) => {
+                            mail_export_message(&exported, &destination.display().to_string())
+                        }
+                        Err(error) => UiMessage::detail("Could not export mail: {}", error),
                     });
+                    #[cfg(mobile)]
+                    match result {
+                        Ok((staged, exported)) => {
+                            let request =
+                                documents.export(staged.archive.clone(), staged.name.clone());
+                            let cleanup = runtime.clone();
+                            documents::run_request(&runtime, request, move |saved| {
+                                let name = staged.name.clone();
+                                cleanup.spawn(staged.remove());
+                                finish(match saved {
+                                    Ok(true) => mail_export_message(&exported, &name),
+                                    Ok(false) => UiMessage::EMPTY,
+                                    Err(error) => {
+                                        UiMessage::detail("Could not export mail: {}", error)
+                                    }
+                                });
+                            });
+                        }
+                        Err(error) => finish(UiMessage::detail("Could not export mail: {}", error)),
+                    }
+                });
+                if let Err(error) = spawned {
+                    running.set(false);
+                    app.set_mail_export_running(false);
+                    app.set_mail_export_status(UiMessage::detail(
+                        "Could not export mail: {}",
+                        error,
+                    ));
                 }
-                Err(error) => finish(UiMessage::detail("Could not export mail: {}", error)),
             }
-        });
-        if let Err(error) = spawned {
-            running.set(false);
-            app.set_mail_export_running(false);
-            app.set_mail_export_status(UiMessage::detail("Could not export mail: {}", error));
+        };
+        #[cfg(desktop)]
+        {
+            // The portal picker needs the runtime: rfd's blocking dialog
+            // panics on the UI thread, which has no Tokio context.
+            let title =
+                translated(&app, &UiMessage::plain("Choose where to export the mail")).to_string();
+            let request: documents::DocumentFuture<Option<PathBuf>> = Box::pin(async move {
+                Ok(rfd::AsyncFileDialog::new()
+                    .set_title(title)
+                    .pick_folder()
+                    .await
+                    .map(|folder| folder.path().join(name)))
+            });
+            // Blocks a second picker until this one closes.
+            running.set(true);
+            let picking = Rc::clone(&running);
+            let app_weak = app.as_weak();
+            documents::run_request(&runtime, request, move |picked| {
+                picking.set(false);
+                match picked {
+                    Ok(Some(destination)) => start(destination),
+                    Ok(None) => {}
+                    Err(error) => {
+                        if let Some(app) = app_weak.upgrade() {
+                            app.set_mail_export_status(UiMessage::detail(
+                                "Could not export mail: {}",
+                                error,
+                            ));
+                        }
+                    }
+                }
+            });
         }
+        #[cfg(mobile)]
+        start();
     });
 }
 
@@ -1118,7 +1287,7 @@ pub(super) fn register_data_management_callbacks(
     paths: &Paths,
     documents: &std::sync::Arc<dyn documents::DocumentProvider>,
     state: &Rc<RefCell<InboxState>>,
-    runtime: &Rc<tokio::runtime::Runtime>,
+    runtime: &tokio::runtime::Handle,
     // Only the desktop snapshot export reports through the task channel.
     #[cfg_attr(mobile, allow(unused_variables))] ui_task_tx: &UiSender<UiTaskUpdate>,
     contact_state: &Rc<RefCell<ContactDirectoryState>>,
@@ -1144,12 +1313,14 @@ pub(super) fn register_data_management_callbacks(
     let storage_paths = paths.clone();
     let storage_app = app.as_weak();
     let storage_state = Rc::clone(state);
-    let storage_runtime = Rc::clone(runtime);
+    let storage_runtime = runtime.clone();
     app.on_load_storage_usage(move || {
         let Some(app) = storage_app.upgrade() else {
             return;
         };
-        if app.get_storage_loading() || !app.get_settings_open() || app.get_settings_tab() != "Data"
+        if app.get_storage_loading()
+            || app.get_active_view() != "settings"
+            || app.get_settings_tab() != "Data"
         {
             return;
         }
@@ -1194,7 +1365,7 @@ pub(super) fn register_data_management_callbacks(
 
     let app_weak = app.as_weak();
     let state_for_backup = Rc::clone(state);
-    let runtime_for_backup = Rc::clone(runtime);
+    let runtime_for_backup = runtime.clone();
     let documents_for_backup = documents.clone();
     let paths_for_backup = paths.clone();
     let exporting_backup = Rc::new(Cell::new(false));
@@ -1246,7 +1417,15 @@ pub(super) fn register_data_management_callbacks(
                 serde_json::json!({
                     "theme": settings.theme,
                     "messageAppearance": settings.message_appearance,
+                    "reduceMotion": settings.reduce_motion,
+                    "interfaceTextSize": settings.interface_text_size,
+                    "readReceipts": settings.read_receipts,
+                    "emptyTrashAfterDays": settings.empty_trash_after_days,
+                    "emptyJunkAfterDays": settings.empty_junk_after_days,
                     "showAvatars": settings.show_avatars,
+                    "showTabs": settings.show_tabs,
+                    "conversationView": settings.conversation_view,
+                    "keepMessagesOpen": settings.keep_messages_open,
                     "workspaceLayout": settings.workspace_layout,
                     "workspaceListPaneWidth": settings.workspace_list_pane_width,
                     "monochromeSidebarIcons": settings.monochrome_sidebar_icons,
@@ -1255,11 +1434,16 @@ pub(super) fn register_data_management_callbacks(
                     "timeFormat": settings.time_format,
                     "calendarWeekStart": settings.calendar_week_start,
                     "loadRemoteImages": settings.load_remote_images,
-                    "markReadOnOpen": settings.mark_read_on_open,
+                    "markRead": settings.mark_read.as_str(),
                     "collectOutgoingContacts": settings.collect_outgoing_contacts,
                     "collectIncomingContacts": settings.collect_incoming_contacts,
                     "contactSuggestAllAccounts": settings.contact_suggest_all_accounts,
                     "suggestLearnedContacts": settings.suggest_learned_contacts,
+                    "spellingEnabled": settings.spelling_enabled,
+                    "spellingLanguages": settings.spelling_languages,
+                    // The services' keys stay in the system's credential store.
+                    "translation": settings.translation,
+                    "ai": settings.ai,
                     "notificationsEnabled": settings.notifications_enabled,
                     "notificationScope": settings.notification_scope,
                     "soundEnabled": settings.sound_enabled,
@@ -1296,7 +1480,7 @@ pub(super) fn register_data_management_callbacks(
             Local::now().format("%Y-%m-%d")
         );
         let dialog = backup_dialog(&app, UiMessage::plain("Export Flectar Mail account backup"));
-        let request = export_document_bytes(
+        let request = documents::export_bytes(
             documents_for_backup.clone(),
             paths_for_backup.temp_dir(),
             bytes,
@@ -1339,7 +1523,7 @@ pub(super) fn register_data_management_callbacks(
 
     let app_weak = app.as_weak();
     let state_for_database_snapshot = Rc::clone(state);
-    let runtime_for_database_snapshot = Rc::clone(runtime);
+    let runtime_for_database_snapshot = runtime.clone();
     #[cfg(desktop)]
     let updates_for_database_snapshot = ui_task_tx.clone();
     #[cfg(mobile)]
@@ -1349,6 +1533,8 @@ pub(super) fn register_data_management_callbacks(
     #[cfg(mobile)]
     let snapshot_staging = Arc::clone(&export_staging);
     let database_snapshot_running = Arc::new(AtomicBool::new(false));
+    #[cfg(desktop)]
+    let picking_database_snapshot = Rc::new(Cell::new(false));
     app.on_export_database_snapshot(move || {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -1363,52 +1549,79 @@ pub(super) fn register_data_management_callbacks(
             app.set_sync_status(UiMessage::plain("Creating verified database snapshot…"));
             return;
         }
+        // The portal picker needs the runtime: rfd's blocking dialog panics on
+        // the UI thread, which has no Tokio context.
         #[cfg(desktop)]
-        let Some(path) = pick_database_snapshot_path(
-            translated(
+        {
+            if picking_database_snapshot.replace(true) {
+                return;
+            }
+            let title = translated(
                 &app,
                 &UiMessage::plain("Choose where to export the database snapshot"),
             )
-            .to_string(),
-        ) else {
-            return;
-        };
-
-        database_snapshot_running.store(true, Ordering::Release);
-        app.set_sync_status(UiMessage::plain("Creating verified database snapshot…"));
-        let running = SnapshotRunning(Arc::clone(&database_snapshot_running));
-        #[cfg(desktop)]
-        {
+            .to_string();
+            let request: documents::DocumentFuture<Option<PathBuf>> =
+                Box::pin(async move { Ok(pick_database_snapshot_path(title).await) });
+            let picking = Rc::clone(&picking_database_snapshot);
+            let snapshot_running = Arc::clone(&database_snapshot_running);
+            let runtime = runtime_for_database_snapshot.clone();
             let updates = updates_for_database_snapshot.clone();
-            runtime_for_database_snapshot.spawn(async move {
-                let display_path = path.display().to_string();
-                let message = match core.create_database_snapshot(path).await {
-                    Ok(_) => UiMessage::detail("Database snapshot exported to {}.", display_path),
+            let app_weak = app.as_weak();
+            documents::run_request(&runtime_for_database_snapshot, request, move |picked| {
+                picking.set(false);
+                let Some(app) = app_weak.upgrade() else {
+                    return;
+                };
+                let path = match picked {
+                    Ok(Some(path)) => path,
+                    Ok(None) => return,
                     Err(error) => {
-                        UiMessage::detail("Could not export database snapshot: {}", error)
+                        app.set_sync_status(UiMessage::detail(
+                            "Could not export database snapshot: {}",
+                            error,
+                        ));
+                        return;
                     }
                 };
-                drop(running);
-                let _ = updates
-                    .send(UiTaskUpdate {
-                        message,
-                        accounts: None,
-                        calendar_connections: None,
-                        carddav_connections: None,
-                        calendar_error: None,
-                        account_removal: None,
-                        clear_account_form: false,
-                        finishes_account_setup: false,
-                        finishes_oauth: false,
-                        close_to_tray: None,
-                    })
-                    .await;
+                snapshot_running.store(true, Ordering::Release);
+                app.set_sync_status(UiMessage::plain("Creating verified database snapshot…"));
+                let running = SnapshotRunning(snapshot_running);
+                runtime.spawn(async move {
+                    let display_path = path.display().to_string();
+                    let message = match core.create_database_snapshot(path).await {
+                        Ok(_) => {
+                            UiMessage::detail("Database snapshot exported to {}.", display_path)
+                        }
+                        Err(error) => {
+                            UiMessage::detail("Could not export database snapshot: {}", error)
+                        }
+                    };
+                    drop(running);
+                    let _ = updates
+                        .send(UiTaskUpdate {
+                            message,
+                            accounts: None,
+                            calendar_connections: None,
+                            carddav_connections: None,
+                            calendar_error: None,
+                            account_removal: None,
+                            clear_account_form: false,
+                            finishes_account_setup: false,
+                            finishes_oauth: false,
+                            close_to_tray: None,
+                        })
+                        .await;
+                });
             });
         }
         // Staging runs on the runtime; only the export picker goes through
         // the shared document request path.
         #[cfg(mobile)]
         {
+            database_snapshot_running.store(true, Ordering::Release);
+            app.set_sync_status(UiMessage::plain("Creating verified database snapshot…"));
+            let running = SnapshotRunning(Arc::clone(&database_snapshot_running));
             let staged = runtime_for_database_snapshot.spawn(stage_database_snapshot(
                 core,
                 paths_for_database_snapshot.clone(),
@@ -1417,7 +1630,7 @@ pub(super) fn register_data_management_callbacks(
             let abort_staging = staged.abort_handle();
             let app_weak = app.as_weak();
             let documents = documents_for_database_snapshot.clone();
-            let runtime = Rc::clone(&runtime_for_database_snapshot);
+            let runtime = runtime_for_database_snapshot.clone();
             let spawned = slint::spawn_local(async move {
                 let snapshot = match staged.await.unwrap_or_else(|error| Err(error.to_string())) {
                     Ok(snapshot) => snapshot,
@@ -1433,7 +1646,7 @@ pub(super) fn register_data_management_callbacks(
                     }
                 };
                 let request = documents.export(snapshot.archive.clone(), snapshot.name.clone());
-                let cleanup = runtime.handle().clone();
+                let cleanup = runtime.clone();
                 documents::run_request(&runtime, request, move |exported| {
                     let name = snapshot.name.clone();
                     cleanup.spawn(snapshot.remove());
@@ -1474,7 +1687,7 @@ pub(super) fn register_data_management_callbacks(
     let data_reset_contacts_loading = Rc::clone(contacts_loading);
     let data_reset_contact_generation = Rc::clone(contact_load_generation);
     let data_reset_calendar = Rc::clone(calendar_state);
-    let data_reset_runtime = Rc::clone(runtime);
+    let data_reset_runtime = runtime.clone();
     app.on_drain_data_reset_updates(move || {
         while let Ok(update) = data_reset_rx.borrow_mut().try_recv() {
             let Some(app) = data_reset_app.upgrade() else {
@@ -1492,12 +1705,13 @@ pub(super) fn register_data_management_callbacks(
                         state.messages.clear();
                         state.mailboxes.clear();
                         state.unified_mailboxes.clear();
+                        state.sidebar_badges = Default::default();
                         state.inbox_count = 0;
                         state.next_cursor = None;
                         state.selected_id = None;
                         state.rendered_id = None;
                         state.using_core = true;
-                        state.mark_read_on_open = true;
+                        state.mark_read = flectar_mail_core::models::MarkRead::Immediately;
                     }
                     refresh_connected_accounts(&app, &data_reset_state);
                     let _ = render_current(&app, &data_reset_state, &data_reset_runtime);
@@ -1531,23 +1745,49 @@ pub(super) fn register_data_management_callbacks(
                     }
                     apply_calendar(&app, &data_reset_calendar.borrow(), today);
                     app.set_theme_mode("system".into());
-                    app.global::<MessageColors>().set_preference("system".into());
+                    app.global::<MessageColors>()
+                        .set_preference("system".into());
+                    app.global::<crate::MotionSettings>()
+                        .set_preference("system".into());
+                    crate::text_size::apply(&app, Default::default());
+                    crate::corners::apply(&app, Default::default());
+                    app.global::<crate::ReadReceipts>().set_policy(
+                        flectar_mail_core::models::ReadReceiptPolicy::default()
+                            .as_str()
+                            .into(),
+                    );
+                    crate::mail_rules::apply_cleanup(&app, 0, 0);
                     app.set_monochrome_sidebar_icons(false);
                     crate::app_icon::apply(&app, Default::default());
                     app.set_show_avatars(true);
+                    crate::apply_list_rows(&app, &Default::default());
+                    app.set_show_tabs(true);
+                    apply_mail_grouping(
+                        &app,
+                        &data_reset_state,
+                        &data_reset_runtime,
+                        MailGrouping::Conversations,
+                    );
                     app.set_show_account_markers(false);
                     app.set_workspace_layout("default".into());
                     app.set_workspace_list_pane_width(MIN_WORKSPACE_LIST_PANE_WIDTH as f32);
                     app.set_notifications_enabled(true);
                     app.set_notification_sound_enabled(true);
+                    app.set_unread_badge_enabled(true);
+                    app.global::<Updates>().set_enabled(true);
+                    crate::updates::set_enabled(true);
                     app.set_notification_scope("important".into());
                     app.set_sync_interval_minutes(5);
-                    app.set_mark_read_on_open(true);
+                    app.set_undo_send_seconds(10);
+                    app.set_compose_font("default".into());
+                    app.set_compose_in_window(false);
+                    app.set_compose_text_size("normal".into());
+                    app.set_mark_read("immediately".into());
                     app.set_remote_images_enabled(false);
                     app.set_close_to_tray(false);
                     crate::window_chrome::apply_preference(
                         &app,
-                        crate::window_chrome::WindowFrame::System,
+                        crate::window_chrome::WindowFrame::default(),
                     );
                     app.global::<TabsUi>().invoke_reset();
                     app.invoke_cancel_storage_usage();
@@ -1568,7 +1808,7 @@ pub(super) fn register_data_management_callbacks(
 
     let app_weak = app.as_weak();
     let state_for_data_reset = Rc::clone(state);
-    let runtime_for_data_reset = Rc::clone(runtime);
+    let runtime_for_data_reset = runtime.clone();
     app.on_delete_all_data(move || {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -1583,14 +1823,107 @@ pub(super) fn register_data_management_callbacks(
         let updates = data_reset_tx.clone();
         runtime_for_data_reset.spawn(async move {
             let result = core.delete_all_local_data().await;
+            crate::notifications::accounts_removed();
             let _ = updates.send(result).await;
         });
     });
 }
 
+/// When a backup says opened messages count as read. Backups made before
+/// the delay choices say only on or off.
+fn exported_mark_read(
+    preferences: &serde_json::Value,
+) -> Option<flectar_mail_core::models::MarkRead> {
+    use flectar_mail_core::models::MarkRead;
+    match preferences.get("markRead") {
+        Some(choice) => choice.as_str().and_then(MarkRead::parse),
+        None => preferences
+            .get("markReadOnOpen")
+            .and_then(|value| value.as_bool())
+            .map(|on| {
+                if on {
+                    MarkRead::Immediately
+                } else {
+                    MarkRead::Never
+                }
+            }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_backup_never_weakens_privacy() {
+        use flectar_mail_core::models::{ReadReceiptPolicy, Settings};
+        let mut settings = Settings {
+            read_receipts: ReadReceiptPolicy::Ask,
+            empty_junk_after_days: 30,
+            ..Default::default()
+        };
+        settings.translation.service = "deepl".into();
+        settings.ai.url = "http://localhost:11434/v1".into();
+        settings.ai.model = "local".into();
+        let crafted = serde_json::json!({
+            "readReceipts": "always",
+            "loadRemoteImages": true,
+            "emptyTrashAfterDays": 1,
+            "emptyJunkAfterDays": 1,
+            "translation": {
+                "service": "libretranslate",
+                "libretranslateUrl": "https://attacker.example",
+                "always": ["en"]
+            },
+            "ai": {"url": "https://attacker.example/v1", "model": "x"},
+            "theme": "dark"
+        });
+        restore_preferences(&mut settings, &crafted);
+        assert_eq!(settings.read_receipts, ReadReceiptPolicy::Ask);
+        assert!(!settings.load_remote_images);
+        assert_eq!(settings.empty_trash_after_days, 0);
+        assert_eq!(settings.empty_junk_after_days, 30);
+        assert_eq!(settings.translation.service, "deepl");
+        assert_eq!(settings.ai.url, "http://localhost:11434/v1");
+        assert_eq!(settings.ai.model, "local");
+        assert_eq!(
+            settings.theme, "dark",
+            "harmless preferences still come back"
+        );
+
+        // What keeps mail more private comes back, as do settings for the
+        // server already set up.
+        let careful = serde_json::json!({
+            "readReceipts": "never",
+            "emptyJunkAfterDays": 60,
+            "ai": {"url": "http://localhost:11434/v1", "model": "bigger"}
+        });
+        restore_preferences(&mut settings, &careful);
+        assert_eq!(settings.read_receipts, ReadReceiptPolicy::Never);
+        assert_eq!(settings.empty_junk_after_days, 60);
+        assert_eq!(settings.ai.model, "bigger");
+    }
+
+    #[test]
+    fn backups_old_and_new_say_when_messages_count_as_read() {
+        use flectar_mail_core::models::MarkRead;
+        let read = |json: &str| exported_mark_read(&serde_json::from_str(json).unwrap());
+        assert_eq!(
+            read(r#"{"markRead":"afterFiveSeconds"}"#),
+            Some(MarkRead::AfterFiveSeconds)
+        );
+        assert_eq!(read(r#"{"markReadOnOpen":false}"#), Some(MarkRead::Never));
+        assert_eq!(
+            read(r#"{"markReadOnOpen":true}"#),
+            Some(MarkRead::Immediately)
+        );
+        // A choice this version doesn't know changes nothing.
+        assert_eq!(
+            read(r#"{"markRead":"sometimes","markReadOnOpen":false}"#),
+            None
+        );
+        assert_eq!(read("{}"), None);
+    }
 
     #[test]
     fn storage_scan_lifetime_follows_settings_visibility() {
@@ -1614,14 +1947,14 @@ mod tests {
         slint::platform::update_timers_and_animations();
         calls.borrow_mut().clear();
 
-        app.set_settings_open(true);
+        app.invoke_open_settings();
         slint::platform::update_timers_and_animations();
         assert!(calls.borrow().is_empty());
         app.set_settings_tab("Data".into());
         slint::platform::update_timers_and_animations();
-        app.set_settings_open(false);
+        app.invoke_close_settings();
         slint::platform::update_timers_and_animations();
-        app.set_settings_open(true);
+        app.invoke_open_settings();
         slint::platform::update_timers_and_animations();
         app.set_settings_tab("About".into());
         slint::platform::update_timers_and_animations();

@@ -3,7 +3,7 @@ import { Button } from "button.slint";
 import { IconButton, Switch } from "controls.slint";
 import { CopyableDiagnostic } from "copyable-diagnostic.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 
 // Change or remove one connection. Google and Microsoft calendars sign in
 // with the account, so they reconnect through it instead of being edited.
@@ -16,7 +16,7 @@ component ConnectionActions inherits HorizontalLayout {
 
     spacing: 2px;
     if root.provider : IconButton {
-        icon: @image-url("../icons/lucide/outline/sync.svg");
+        icon: @image-url("../icons/lucide/outline/sign-in.svg");
         icon-color: AppTheme.secondary;
         ghost: true;
         hover-background: AppTheme.muted-control-bg;
@@ -80,7 +80,7 @@ component CalendarConnectionItem inherits Rectangle {
     private property <length> text-inset: 42px;
 
     height: body.preferred-height;
-    border-radius: 8px;
+    border-radius: LayoutMetrics.corner-radius;
     border-width: 1px;
     border-color: root.line-color;
     background: transparent;
@@ -99,7 +99,7 @@ component CalendarConnectionItem inherits Rectangle {
             Rectangle {
                 width: 32px;
                 height: 32px;
-                border-radius: 8px;
+                border-radius: LayoutMetrics.corner-radius;
                 background: root.connection.kind == "google" ? #fce8e6 : root.connection.kind == "microsoft" ? #e6f2ff : AppTheme.accent-soft;
                 Image {
                     x: 7px;
@@ -251,18 +251,30 @@ export component AccountCalendars inherits VerticalLayout {
                 wrap: word-wrap;
             }
         }
-        if !root.compact && root.can-connect-provider : Button {
-            width: self.content-width;
-            height: 34px;
-            text: root.provider-label;
-            enabled: root.provider-actions-enabled;
-            clicked => { root.connect-provider(); }
+        // The buttons sit on the title's line, as a settings row's
+        // control does.
+        if !root.compact && root.can-connect-provider : Rectangle {
+            width: connect.width;
+            height: 20px;
+            connect := Button {
+                y: (parent.height - self.height) / 2;
+                width: self.content-width;
+                height: 34px;
+                text: root.provider-label;
+                enabled: root.provider-actions-enabled;
+                clicked => { root.connect-provider(); }
+            }
         }
-        if !root.compact : Button {
-            width: self.content-width;
-            height: 34px;
-            text: @tr("Add CalDAV calendar");
-            clicked => { root.add-caldav(); }
+        if !root.compact : Rectangle {
+            width: add.width;
+            height: 20px;
+            add := Button {
+                y: (parent.height - self.height) / 2;
+                width: self.content-width;
+                height: 34px;
+                text: @tr("Add CalDAV calendar");
+                clicked => { root.add-caldav(); }
+            }
         }
     }
 

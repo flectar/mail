@@ -3,6 +3,17 @@
 Thank you for helping improve Flectar Mail. Keep changes focused, reviewable,
 and safe for a mail client that handles private user data.
 
+## Flectar Mail Sync, free for contributors
+
+Anyone with a non-trivial contribution in the past 12 months gets a year of
+Flectar Mail Sync for free: a merged pull request, a meaningful translation
+on Weblate, or a valid security report. The maintainers decide what counts
+as non-trivial. Email [hello@flectar.com](mailto:hello@flectar.com) with a
+link to your contribution, and you'll get a code to enter in Flectar Mail
+under Settings → Sync → Redeem a code. The year covers all your devices and
+starts after any trial or paid time you have left. Contribute again for
+another year.
+
 ## Before starting
 
 - Search existing issues and pull requests before opening a duplicate.
@@ -14,6 +25,15 @@ and safe for a mail client that handles private user data.
 ## Translations
 
 Translate the application through [Weblate](https://translate.flectar.com/).
+Weblate owns the catalogs in `lang/*/LC_MESSAGES/` and sends them back as pull
+requests, so other pull requests must not edit them. When a change adds, edits
+or moves translatable strings in `.slint` files, run
+`scripts/update-translation-template.sh` (it needs `slint-tr-extractor` 1.19.0)
+and commit only `lang/flectar-mail.pot`. Weblate merges the template into every
+language after the change reaches `main`. Releases require complete Spanish and
+Russian translations, which `scripts/check-translation-completeness.sh es ru`
+checks.
+
 README translations are maintained directly in this repository:
 
 - Use [README.md](README.md) as the source and add
@@ -64,6 +84,8 @@ contributing.
 - Preserve third-party copyright and license notices.
 - Do not add dependencies or copied assets without documenting their source,
   version, license, and required notices.
+- After a dependency change, run `scripts/update-flatpak-cargo-sources.py`:
+  the Flatpak builds offline from the crates that file lists.
 
 ## Local validation
 
@@ -74,7 +96,7 @@ cargo fmt --all -- --check
 python3 scripts/check-platform-gates.py
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-slint-viewer --check ui/app.slint
+slint-viewer --edition 1.19 --check ui/app.slint
 ```
 
 UI changes must be rendered and inspected in light and dark themes. Responsive

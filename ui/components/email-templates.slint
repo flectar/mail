@@ -3,7 +3,9 @@ import { EmailTemplateRow } from "../models.slint";
 import { Button } from "button.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { IconButton, LineEdit, TextEdit } from "controls.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { PopupMenu } from "popup-menu.slint";
 
 export component EmailTemplates inherits Rectangle {
     in-out property <bool> open: false;
@@ -25,6 +27,8 @@ export component EmailTemplates inherits Rectangle {
     callback use-template(int) -> bool;
     callback save-template(int, string, string, string, string) -> bool;
     callback delete-template(int) -> bool;
+    // `text` with the last string in place of the bytes between the two offsets.
+    pure callback splice-text(string, int, int, string) -> string;
 
     private property <bool> editing: false;
     private property <int> edit-id: -1;
@@ -76,7 +80,7 @@ export component EmailTemplates inherits Rectangle {
     }
 
     visible: root.open;
-    background: #00000066;
+    background: AppTheme.scrim;
     z: 7000;
     accessible-role: groupbox;
     accessible-label: @tr("Email templates");
@@ -88,7 +92,7 @@ export component EmailTemplates inherits Rectangle {
         y: root.compact ? 0px : (parent.height - self.height) / 2;
         width: root.compact ? parent.width : min(620px, parent.width - 32px);
         height: root.compact ? parent.height : min(560px, parent.height - 32px);
-        border-radius: root.compact ? 0px : 12px;
+        border-radius: root.compact ? 0px : LayoutMetrics.corner-base * 1.2;
         border-width: root.compact ? 0px : 1px;
         border-color: root.ui-border-color;
         background: root.surface-color;
@@ -198,7 +202,7 @@ export component EmailTemplates inherits Rectangle {
                     for template[index] in root.templates : Rectangle {
                         width: max(0px, templates-list.visible-width - 12px);
                         height: template-detail.y + template-detail.height + 12px;
-                        border-radius: 7px;
+                        border-radius: LayoutMetrics.corner-base * 0.7;
                         background: template-hit.has-hover ? root.hover-color : transparent;
 
                         template-name := Text {
@@ -305,7 +309,53 @@ export component EmailTemplates inherits Rectangle {
                     input-label: @tr("Subject (optional)");
                     placeholder-text: @tr("Subject (optional)");
                 }
-                TextEdit {
+
+                // Puts a placeholder in the message at the caret, which the template fills in
+                // as it goes into a message.
+                function add-placeholder(placeholder: string) {
+                    let start = min(body-edit.anchor-offset, body-edit.cursor-offset);
+                    let end = max(body-edit.anchor-offset, body-edit.cursor-offset);
+                    root.edit-body = root.splice-text(root.edit-body, start, end, placeholder);
+                    body-edit.set-selection(
+                        start + placeholder.character-count,
+                        start + placeholder.character-count,
+                    );
+                    body-edit.focus();
+                }
+
+                HorizontalLayout {
+                    height: 32px;
+
+                    Rectangle {
+                        width: placeholder-button.width;
+
+                        placeholder-button := Button {
+                            width: self.content-width;
+                            text: @tr("Insert placeholder");
+                            clicked => { placeholder-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
+                        }
+
+                        placeholder-menu := PopupMenu {
+                            label: @tr("Insert placeholder");
+                            entries: [
+                                { id: "{{recipient.first_name}}", title: @tr("Recipient's first name") },
+                                { id: "{{recipient.last_name}}", title: @tr("Recipient's last name") },
+                                { id: "{{recipient.name}}", title: @tr("Recipient's full name") },
+                                { id: "{{recipient.email}}", title: @tr("Recipient's email address") },
+                                { id: "{{sender.first_name}}", title: @tr("Your first name"), group: 1 },
+                                { id: "{{sender.last_name}}", title: @tr("Your last name"), group: 1 },
+                                { id: "{{sender.name}}", title: @tr("Your full name"), group: 1 },
+                                { id: "{{sender.email}}", title: @tr("Your email address"), group: 1 },
+                                { id: "{{date}}", title: @tr("Today's date"), group: 2 },
+                            ];
+                            activated(id, index) => { add-placeholder(id); }
+                        }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                body-edit := TextEdit {
                     vertical-stretch: 1;
                     min-height: 70px;
                     text <=> root.edit-body;

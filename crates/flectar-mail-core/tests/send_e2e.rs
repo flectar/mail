@@ -89,6 +89,7 @@ async fn reply_send_reaches_smtp_and_sent_folder() {
     let tmp = tempfile::tempdir().unwrap();
     let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
     core.add_account_password(AddPasswordAccountArgs {
+        smtp_password: None,
         connection: flectar_mail_core::models::MailConnectionSettings::new(
             flectar_mail_core::models::ConnectionSecurity::Tls,
             flectar_mail_core::models::ConnectionSecurity::Starttls,
@@ -136,7 +137,10 @@ async fn reply_send_reaches_smtp_and_sent_folder() {
             body_html: Some("Reviewed - the revenue section looks <b>solid</b>. Ship it.".into()),
             mode: "reply".into(),
             in_reply_to_message_id: Some(parent.id),
+            in_reply_to_header: None,
             attachments: vec![],
+            request_read_receipt: false,
+            importance: Default::default(),
         })
         .await
         .expect("save draft");
@@ -144,6 +148,7 @@ async fn reply_send_reaches_smtp_and_sent_folder() {
         .queue_send(QueueSendArgs {
             draft_id,
             send_at: Some(now_ms()),
+            remind_at: None,
         })
         .await
         .expect("queue send");

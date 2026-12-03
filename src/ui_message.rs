@@ -5,7 +5,7 @@
 //! language changes. This also prevents background workers from formatting
 //! user-facing English before an update reaches the UI thread.
 
-use crate::{AppWindow, I18n, LocalizedMessage};
+use crate::{AppWindow, ComposerUi, I18n, LocalizedMessage, Notice};
 use slint::{ComponentHandle, SharedString};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -23,6 +23,11 @@ impl UiMessage {
         second_argument: String::new(),
         third_argument: String::new(),
     };
+
+    /// Says nothing: the status line keeps what it shows.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.key.is_empty()
+    }
 
     pub(crate) fn plain(key: &'static str) -> Self {
         Self { key, ..Self::EMPTY }
@@ -48,6 +53,11 @@ impl UiMessage {
             second_argument: second_argument.to_string(),
             third_argument: String::new(),
         }
+    }
+
+    /// The source text, before any arguments go in.
+    pub(crate) fn key(&self) -> &'static str {
+        self.key
     }
 
     /// The source text with its arguments, as shown without a translation.
@@ -89,8 +99,22 @@ pub(crate) trait AppWindowMessages {
     fn set_contact_save_status(&self, message: UiMessage);
     fn set_render_status(&self, message: UiMessage);
     fn set_sync_status(&self, message: UiMessage);
-    fn set_compose_notice(&self, message: UiMessage);
     fn set_mail_export_status(&self, message: UiMessage);
+}
+
+impl ComposerUi<'_> {
+    /// The line under a composer's fields; an error shows as one.
+    pub(crate) fn set_notice(&self, message: UiMessage, error: bool) {
+        self.set_message(message.as_slint());
+        self.set_notice_is_error(error);
+    }
+}
+
+impl Notice<'_> {
+    /// What the notice at the foot of the main window says.
+    pub(crate) fn set_text(&self, message: UiMessage) {
+        self.set_message(message.as_slint());
+    }
 }
 
 impl AppWindowMessages for AppWindow {
@@ -108,10 +132,6 @@ impl AppWindowMessages for AppWindow {
 
     fn set_sync_status(&self, message: UiMessage) {
         self.set_sync_message(message.as_slint());
-    }
-
-    fn set_compose_notice(&self, message: UiMessage) {
-        self.set_compose_message(message.as_slint());
     }
 
     fn set_mail_export_status(&self, message: UiMessage) {

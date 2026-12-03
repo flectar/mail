@@ -1,7 +1,16 @@
 use crate::error::Result;
-use crate::models::{FolderInfo, MailProtocol, now_ms};
-use rusqlite::{Connection, OptionalExtension, Row, params};
-use std::collections::{HashMap, HashSet};
+use crate::models::{FolderInfo, MailProtocol, now_ms, roles};
+use rusqlite::{Connection, OptionalExtension, Row, named_params, params};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// The roles an IMAP account's folders can be chosen for by hand (#252).
+pub const CHOOSABLE_ROLES: [&str; 5] = [
+    roles::SENT,
+    roles::DRAFTS,
+    roles::TRASH,
+    roles::SPAM,
+    roles::ARCHIVE,
+];
 
 /// Separates the levels of folders that exist only on this device: those
 /// of POP3 accounts and of mail kept on this device.
@@ -93,11 +102,12 @@ pub fn upsert_discovered(
     permissions: FolderPermissions,
 ) -> Result<i64> {
     conn.execute(
-        "INSERT INTO folders (account_id, path, delimiter, role, selectable,
+        "INSERT INTO folders (account_id, path, delimiter, role, detected_role, selectable,
                               can_create_children, can_rename, can_delete)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+         VALUES (?1,?2,?3,?4,?4,?5,?6,?7,?8)
          ON CONFLICT(account_id, path)
          DO UPDATE SET delimiter = excluded.delimiter, role = excluded.role,
+                       detected_role = excluded.detected_role,
                        selectable = excluded.selectable,
                        can_create_children = excluded.can_create_children,
                        can_rename = excluded.can_rename,
@@ -223,7 +233,172 @@ pub fn rename_tree(
             params![id, format!("{new_prefix}{suffix}")],
         )?;
     }
-    Ok(())
+    // A role chosen for a folder of the tree follows it (#252), and so does
+    // hiding one (#253).
+    update_chosen_roles(conn, account_id, |chosen| {
+        for path in chosen.values_mut() {
+            if let Some(renamed) = renamed_path(path, old_prefix, new_prefix, delimiter) {
+                *path = renamed;
+            }
+        }
+    })?;
+    update_folder_choices(conn, account_id, |paths| {
+        *paths = std::mem::take(paths)
+            .into_iter()
+            .map(|path| renamed_path(&path, old_prefix, new_prefix, delimiter).unwrap_or(path))
+            .collect();
+    })
+}
+
+/// `path` with the folder tree at `old_prefix` renamed to `new_prefix`, if
+/// it's in that tree.
+fn renamed_path(path: &str, old_prefix: &str, new_prefix: &str, delimiter: &str) -> Option<String> {
+    if path == old_prefix {
+        return Some(new_prefix.to_owned());
+    }
+    if delimiter.is_empty() {
+        return None;
+    }
+    path.strip_prefix(old_prefix)
+        .and_then(|rest| rest.strip_prefix(delimiter))
+        .map(|rest| format!("{new_prefix}{delimiter}{rest}"))
+}
+
+/// Whether `path` is the folder at `prefix` or in it.
+fn in_tree(path: &str, prefix: &str, delimiter: &str) -> bool {
+    path == prefix
+        || (!delimiter.is_empty()
+            && path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with(delimiter)))
+}
+
+/// Change the paths of the account's hidden folders, and of those it
+/// doesn't sync, as `change` says (#253).
+fn update_folder_choices(
+    conn: &Connection,
+    account_id: i64,
+    change: impl Fn(&mut BTreeSet<String>),
+) -> Result<()> {
+    let Some(mut config) = super::accounts::get_config(conn, account_id)? else {
+        return Ok(());
+    };
+    let before = config.settings.clone();
+    change(&mut config.settings.hidden_folders);
+    change(&mut config.settings.unsynced_folders);
+    if config.settings.hidden_folders == before.hidden_folders
+        && config.settings.unsynced_folders == before.unsynced_folders
+    {
+        return Ok(());
+    }
+    super::accounts::set_settings(conn, account_id, &config.settings)
+}
+
+/// Whether a folder of an IMAP or JMAP account always syncs: the Inbox, and
+/// Sent and Drafts, which Flectar Mail files its own mail in (#253).
+pub fn always_synced(path: &str, role: Option<&str>) -> bool {
+    path.eq_ignore_ascii_case("INBOX")
+        || matches!(role, Some(roles::INBOX | roles::SENT | roles::DRAFTS))
+}
+
+/// Whether this device syncs a folder in the background, which `unsynced`,
+/// by their paths, leaves out (#253).
+pub fn syncs(folder: &Folder, unsynced: &BTreeSet<String>) -> bool {
+    always_synced(&folder.path, folder.role.as_deref()) || !unsynced.contains(&folder.path)
+}
+
+/// The folders of `account_id` this device leaves out of its sync, which
+/// `unsynced` names by their paths (#253).
+pub fn left_out(
+    conn: &Connection,
+    account_id: i64,
+    unsynced: &BTreeSet<String>,
+) -> Result<Vec<Folder>> {
+    if unsynced.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(list(conn, Some(account_id))?
+        .into_iter()
+        .filter(|folder| !syncs(folder, unsynced))
+        .collect())
+}
+
+/// Whether a folder always shows: the Inbox and the folders with a role.
+pub fn always_shown(path: &str, role: Option<&str>) -> bool {
+    role.is_some() || path.eq_ignore_ascii_case("INBOX")
+}
+
+/// The folders of `account_id`, or of every account, that the sidebar and
+/// the Move to list leave out (#253): those the account hides, by their
+/// paths, and the folders in them. The Inbox and folders with a role always
+/// show, and a hidden path of theirs hides none of the folders in them.
+pub fn hidden_ids(conn: &Connection, account_id: Option<i64>) -> Result<HashSet<i64>> {
+    let folders = list(conn, account_id)?;
+    let mut hidden = HashSet::new();
+    let mut accounts = folders
+        .iter()
+        .map(|folder| folder.account_id)
+        .collect::<Vec<_>>();
+    accounts.sort_unstable();
+    accounts.dedup();
+    for account in accounts {
+        let Some(config) = super::accounts::get_config(conn, account)? else {
+            continue;
+        };
+        if config.settings.hidden_folders.is_empty() {
+            continue;
+        }
+        let mine = folders
+            .iter()
+            .filter(|folder| folder.account_id == account)
+            .collect::<Vec<_>>();
+        let shown = mine
+            .iter()
+            .filter(|folder| always_shown(&folder.path, folder.role.as_deref()))
+            .map(|folder| folder.path.as_str())
+            .collect::<HashSet<_>>();
+        let roots = config
+            .settings
+            .hidden_folders
+            .iter()
+            .filter(|path| !shown.contains(path.as_str()))
+            .collect::<Vec<_>>();
+        for folder in mine {
+            if always_shown(&folder.path, folder.role.as_deref()) {
+                continue;
+            }
+            let delimiter = folder.delimiter.as_deref().unwrap_or_default();
+            if roots
+                .iter()
+                .any(|root| in_tree(&folder.path, root, delimiter))
+            {
+                hidden.insert(folder.id);
+            }
+        }
+    }
+    Ok(hidden)
+}
+
+/// Change the account's folders chosen by hand for roles (#252) as
+/// `change` says, and give its folders their roles anew if they changed.
+fn update_chosen_roles(
+    conn: &Connection,
+    account_id: i64,
+    change: impl FnOnce(&mut BTreeMap<String, String>),
+) -> Result<()> {
+    // Only IMAP accounts choose them. The others keep their provider's.
+    let Some(mut config) = super::accounts::get_config(conn, account_id)?
+        .filter(|config| config.mail_protocol == MailProtocol::Imap)
+    else {
+        return Ok(());
+    };
+    let before = config.settings.folder_roles.clone();
+    change(&mut config.settings.folder_roles);
+    if config.settings.folder_roles == before {
+        return Ok(());
+    }
+    super::accounts::set_settings(conn, account_id, &config.settings)?;
+    apply_chosen_roles(conn, account_id, &config.settings.folder_roles)
 }
 
 /// A message in a folder tree.
@@ -257,6 +432,75 @@ pub fn messages_in_tree(
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+/// Every message in one folder.
+pub fn messages_in(conn: &Connection, folder_id: i64) -> Result<Vec<TreeMessage>> {
+    let mut stmt =
+        conn.prepare("SELECT id, thread_id, raw_path FROM messages WHERE folder_id = ?1")?;
+    Ok(stmt
+        .query_map(params![folder_id], |row| {
+            Ok(TreeMessage {
+                id: row.get(0)?,
+                thread_id: row.get(1)?,
+                raw_path: row.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Whether queued work not yet done involves the folder: a change to mail
+/// in it, or mail moved or copied into or out of it.
+pub fn has_queued_work(conn: &Connection, account_id: i64, folder_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(
+           SELECT 1 FROM pending_actions p
+           WHERE p.account_id = ?1 AND p.state IN ('pending', 'inflight')
+             AND (p.message_id IN (SELECT id FROM messages WHERE folder_id = ?2)
+               OR json_extract(p.payload, '$.folderId') = ?2
+               OR json_extract(p.payload, '$.srcFolderId') = ?2
+               OR json_extract(p.payload, '$.targetFolderId') = ?2))",
+        params![account_id, folder_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// The account's IMAP folders that are still on the server (`on_server`)
+/// but no longer listed: one outside `listed` goes with its mail (true), and
+/// one listed only as the container of listed folders, not among `synced`,
+/// keeps its place and loses its mail (false).
+pub fn unlisted(
+    conn: &Connection,
+    account_id: i64,
+    on_server: &HashSet<String>,
+    listed: &HashSet<String>,
+    synced: &HashSet<String>,
+) -> Result<Vec<(i64, bool)>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, path, EXISTS(SELECT 1 FROM messages m WHERE m.folder_id = folders.id)
+         FROM folders
+         WHERE account_id = ?1 AND jmap_id IS NULL AND missing_on_server = 0",
+    )?;
+    let folders = stmt
+        .query_map(params![account_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, bool>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(folders
+        .into_iter()
+        .filter(|(_, path, _)| on_server.contains(path) && !synced.contains(path))
+        .filter_map(|(id, path, has_mail)| {
+            if !listed.contains(&path) {
+                Some((id, true))
+            } else {
+                has_mail.then_some((id, false))
+            }
+        })
+        .collect())
+}
+
 /// Delete a folder and its subfolders. Their messages go first, with their
 /// search entries and files (see `crate::sync::delete_folder_tree`).
 pub fn delete_tree(
@@ -271,7 +515,14 @@ pub fn delete_tree(
          WHERE account_id = ?1 AND (path = ?2 OR path LIKE ?3 ESCAPE '\\')",
         params![account_id, prefix, pattern],
     )?;
-    Ok(())
+    // A role chosen for a deleted folder goes back to the server's
+    // suggestion (#252), and a hidden one is forgotten (#253).
+    update_chosen_roles(conn, account_id, |chosen| {
+        chosen.retain(|_, path| !in_tree(path, prefix, delimiter));
+    })?;
+    update_folder_choices(conn, account_id, |paths| {
+        paths.retain(|path| !in_tree(path, prefix, delimiter));
+    })
 }
 
 pub fn path_exists(conn: &Connection, account_id: i64, path: &str) -> Result<bool> {
@@ -290,6 +541,62 @@ pub fn get(conn: &Connection, id: i64) -> Result<Option<Folder>> {
          FROM folders WHERE id = ?1",
     )?;
     Ok(stmt.query_row(params![id], from_row).optional()?)
+}
+
+/// Give an account's folders the roles its server suggests, and then the
+/// ones `chosen` by hand, as paths by role (#252). A chosen folder takes its
+/// role from the folder that had it. One that isn't there leaves the role to
+/// the suggested folder.
+pub fn apply_chosen_roles(
+    conn: &Connection,
+    account_id: i64,
+    chosen: &BTreeMap<String, String>,
+) -> Result<()> {
+    // Only roles that can be chosen: the Inbox and the like keep theirs.
+    for role in CHOOSABLE_ROLES {
+        conn.execute(
+            "UPDATE folders SET role = detected_role
+             WHERE account_id = ?1 AND (role = ?2 OR detected_role = ?2)
+               AND role IS NOT detected_role",
+            params![account_id, role],
+        )?;
+    }
+    for (role, path) in chosen {
+        if !CHOOSABLE_ROLES.contains(&role.as_str()) {
+            continue;
+        }
+        // The Inbox keeps its own role.
+        let present: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM folders WHERE account_id = ?1 AND path = ?2
+                              AND selectable = 1 AND missing_on_server = 0
+                              AND upper(path) <> 'INBOX')",
+            params![account_id, path],
+            |row| row.get(0),
+        )?;
+        if !present {
+            continue;
+        }
+        conn.execute(
+            "UPDATE folders SET role = NULL WHERE account_id = ?1 AND role = ?2 AND path <> ?3",
+            params![account_id, role, path],
+        )?;
+        conn.execute(
+            "UPDATE folders SET role = ?2 WHERE account_id = ?1 AND path = ?3",
+            params![account_id, role, path],
+        )?;
+    }
+    Ok(())
+}
+
+/// The role the server suggests for each of an account's folders, by id.
+pub fn detected_roles(conn: &Connection, account_id: i64) -> Result<HashMap<i64, String>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, detected_role FROM folders
+         WHERE account_id = ?1 AND detected_role IS NOT NULL",
+    )?;
+    Ok(stmt
+        .query_map([account_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<HashMap<_, _>>>()?)
 }
 
 /// The account's folder for a purpose, among those `list` shows.
@@ -529,7 +836,7 @@ pub fn mark_missing_on_server(
         conn.execute(
             "UPDATE folders SET missing_on_server = 1, uidvalidity = NULL, uidnext = NULL,
                     highestmodseq = NULL, last_seen_uid = 0, backfill_cursor = NULL,
-                    backfill_done = 0
+                    backfill_done = 0, server_only_unseen = NULL
              WHERE id = ?1",
             params![folder_id],
         )?;
@@ -556,12 +863,22 @@ pub fn lower_last_seen_uid(conn: &Connection, id: i64, uid: i64) -> Result<()> {
     Ok(())
 }
 
-pub fn set_backfill(conn: &Connection, id: i64, cursor: Option<i64>, done: bool) -> Result<()> {
-    conn.execute(
-        "UPDATE folders SET backfill_cursor = ?2, backfill_done = ?3 WHERE id = ?1",
-        params![id, cursor, done as i64],
-    )?;
-    Ok(())
+/// Records how far the folder's history has downloaded. Once all of it has,
+/// the server's last unread count tells what is only on the server; returns
+/// whether that changed.
+pub fn set_backfill(conn: &Connection, id: i64, cursor: Option<i64>, done: bool) -> Result<bool> {
+    changes_server_only(conn, id, || {
+        conn.execute(
+            &format!(
+                "UPDATE folders SET backfill_cursor = :cursor, backfill_done = :done,
+                   server_only_unseen = CASE WHEN backfill_done AND :done THEN server_only_unseen
+                     ELSE {} END
+                 WHERE id = :id",
+                server_only_unseen_sql("server_unseen", ":done")
+            ),
+            named_params! { ":id": id, ":cursor": cursor, ":done": done },
+        )
+    })
 }
 
 /// Re-open historical work after an account's download window changes. Keep
@@ -572,6 +889,16 @@ pub fn reopen_backfill_for_account(conn: &Connection, account_id: i64) -> Result
         params![account_id],
     )?;
     Ok(())
+}
+
+/// Forgets what an account's folders had only on the server, as a new mail
+/// history makes it count other mail; returns whether any had a count.
+pub fn forget_server_only_unseen(conn: &Connection, account_id: i64) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE folders SET server_only_unseen = NULL
+         WHERE account_id = ?1 AND server_only_unseen IS NOT NULL",
+        params![account_id],
+    )? > 0)
 }
 
 /// UIDVALIDITY changed: drop all UID mappings for the folder. Its mail waits
@@ -590,11 +917,169 @@ pub fn reset_uid_mappings(conn: &Connection, id: i64) -> Result<()> {
     )?;
     conn.execute(
         "UPDATE folders SET last_seen_uid = 0, uidnext = NULL, highestmodseq = NULL,
-                            backfill_cursor = NULL, backfill_done = 0
+                            backfill_cursor = NULL, backfill_done = 0,
+                            server_messages = NULL, server_unseen = NULL,
+                            server_only_unseen = NULL
          WHERE id = ?1",
         params![id],
     )?;
     Ok(())
+}
+
+/// What an IMAP server last reported for a folder, as STATUS reports it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ServerStatus {
+    pub uidvalidity: Option<i64>,
+    pub uidnext: Option<i64>,
+    pub messages: Option<i64>,
+    pub unseen: Option<i64>,
+}
+
+/// The last reported status of each of an account's folders, by folder id.
+pub fn server_statuses(conn: &Connection, account_id: i64) -> Result<HashMap<i64, ServerStatus>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, uidvalidity, uidnext, server_messages, server_unseen
+         FROM folders WHERE account_id = ?1",
+    )?;
+    let rows = stmt.query_map(params![account_id], |row| {
+        Ok((
+            row.get(0)?,
+            ServerStatus {
+                uidvalidity: row.get(1)?,
+                uidnext: row.get(2)?,
+                messages: row.get(3)?,
+                unseen: row.get(4)?,
+            },
+        ))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Records the counts the server reported for a folder once a sync has
+/// caught up with them, and how many of its unread messages are kept only
+/// there; returns whether that changed. UIDNEXT and UIDVALIDITY come from
+/// the folder's SELECT, which `set_uid_state` records.
+pub fn set_server_counts(
+    conn: &Connection,
+    id: i64,
+    messages: Option<i64>,
+    unseen: Option<i64>,
+) -> Result<bool> {
+    changes_server_only(conn, id, || {
+        conn.execute(
+            &format!(
+                "UPDATE folders SET server_messages = :messages, server_unseen = :unseen,
+                   server_only_unseen = {}
+                 WHERE id = :id",
+                server_only_unseen_sql(":unseen", "backfill_done")
+            ),
+            named_params! { ":id": id, ":messages": messages, ":unseen": unseen },
+        )
+    })
+}
+
+/// Records how many unread messages a JMAP mailbox or the Gmail Inbox holds
+/// on the server, read once the account's sync has caught up with all of
+/// its mail history; returns whether what is only there changed.
+pub fn set_server_unseen(conn: &Connection, id: i64, unseen: i64) -> Result<bool> {
+    changes_server_only(conn, id, || {
+        conn.execute(
+            &format!(
+                "UPDATE folders SET server_unseen = :unseen, server_only_unseen = {}
+                 WHERE id = :id",
+                server_only_unseen_sql(":unseen", "1")
+            ),
+            named_params! { ":id": id, ":unseen": unseen },
+        )
+    })
+}
+
+/// Runs `update` on folder `id` and tells whether it changed how many of
+/// the folder's unread messages are only on the server.
+fn changes_server_only(
+    conn: &Connection,
+    id: i64,
+    update: impl FnOnce() -> rusqlite::Result<usize>,
+) -> Result<bool> {
+    let read = || {
+        conn.query_row(
+            "SELECT server_only_unseen FROM folders WHERE id = ?1",
+            params![id],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .optional()
+        .map(Option::flatten)
+    };
+    let before = read()?;
+    update()?;
+    Ok(read()? != before)
+}
+
+/// The folder's unread messages that are only on the server: the server's
+/// unread count `unseen` less those kept here, the folder's own and those
+/// also filed in it. Unknown until `history_complete`, as mail on its way
+/// here would count. While an action that changes counts is on its way to
+/// the server, the two sides disagree about it, so the last value stays:
+/// mail read here and there alike leaves the difference as it was.
+fn server_only_unseen_sql(unseen: &str, history_complete: &str) -> String {
+    // Two counts, each on an index of the folder's own mail: one over every
+    // unread message of the account would be read again for each folder.
+    format!(
+        "CASE WHEN NOT ({history_complete}) THEN NULL
+              WHEN {} THEN server_only_unseen
+              ELSE MAX(0, {unseen}
+                - (SELECT COUNT(*) FROM messages m
+                   WHERE m.account_id = folders.account_id AND m.folder_id = folders.id
+                     AND m.is_read = 0 AND m.is_draft = 0)
+                - (SELECT COUNT(*) FROM message_folders mf
+                   JOIN messages m ON m.id = mf.message_id
+                   WHERE mf.folder_id = folders.id AND m.folder_id <> folders.id
+                     AND m.is_read = 0 AND m.is_draft = 0)) END",
+        super::actions::counts_settling_sql("folders.account_id")
+    )
+}
+
+/// Unread messages of these folders that are only on the server, as the
+/// last sync that caught up with each found them; `None` where no sync
+/// could tell.
+pub fn server_only_unseen(conn: &Connection, ids: &[i64]) -> Result<Option<i64>> {
+    let mut stmt = conn.prepare_cached("SELECT server_only_unseen FROM folders WHERE id = ?1")?;
+    let mut total = None;
+    for id in ids {
+        if let Some(count) = stmt
+            .query_row(params![id], |row| row.get::<_, Option<i64>>(0))
+            .optional()?
+            .flatten()
+        {
+            total = Some(total.unwrap_or(0) + count);
+        }
+    }
+    Ok(total)
+}
+
+/// Records that the user moved mail into a folder at `at` (ms).
+pub fn mark_moved_to(conn: &Connection, id: i64, at: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE folders SET moved_to_at = ?2 WHERE id = ?1",
+        params![id, at],
+    )?;
+    Ok(())
+}
+
+/// The folders the user moved or copied mail into most recently, of every
+/// account, newest first.
+pub fn recently_moved_to(conn: &Connection, limit: usize) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id FROM folders
+         WHERE moved_to_at IS NOT NULL
+         ORDER BY moved_to_at DESC, id DESC LIMIT ?1",
+    )?;
+    let ids = stmt
+        .query_map(params![i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
+            row.get(0)
+        })?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    Ok(ids)
 }
 
 #[cfg(test)]
@@ -631,6 +1116,119 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![2]
         );
+    }
+
+    #[test]
+    fn unread_mail_only_on_the_server_is_what_this_device_does_not_keep() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO folders (id, account_id, path, backfill_done) VALUES (2, 1, 'Projects', 1)",
+            [],
+        )
+        .unwrap();
+        set_backfill(&conn, 1, Some(1), true).unwrap();
+        // Two unread messages kept in the Inbox, one read, and one unread
+        // filed in Projects as well (a JMAP or Gmail message in two).
+        let unread: Vec<i64> = (0..3)
+            .map(|index| testutil::seed_message(&conn, "a@test.dev", &format!("m{index}"), false).1)
+            .collect();
+        conn.execute("UPDATE messages SET is_read = 1 WHERE id = ?1", [unread[2]])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO message_folders (message_id, folder_id) VALUES (?1, 2)",
+            [unread[0]],
+        )
+        .unwrap();
+
+        set_server_counts(&conn, 1, Some(40), Some(5)).unwrap();
+        set_server_counts(&conn, 2, Some(9), Some(3)).unwrap();
+        assert_eq!(server_only_unseen(&conn, &[1]).unwrap(), Some(3));
+        assert_eq!(server_only_unseen(&conn, &[2]).unwrap(), Some(2));
+        assert_eq!(server_only_unseen(&conn, &[1, 2]).unwrap(), Some(5));
+
+        // Mail read here first counts as kept, not missing.
+        set_server_counts(&conn, 1, Some(40), Some(1)).unwrap();
+        assert_eq!(server_only_unseen(&conn, &[1]).unwrap(), Some(0));
+        // A server that gave no count tells nothing.
+        set_server_counts(&conn, 2, Some(9), None).unwrap();
+        assert_eq!(server_only_unseen(&conn, &[2]).unwrap(), None);
+        assert_eq!(server_only_unseen(&conn, &[1, 2]).unwrap(), Some(0));
+    }
+
+    #[test]
+    fn unread_mail_only_on_the_server_waits_for_the_history_and_for_actions() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let (_, kept) = testutil::seed_message(&conn, "a@test.dev", "Kept", false);
+        let pending = |kind: &str| {
+            conn.execute(
+                "INSERT INTO pending_actions (account_id, kind, message_id, created_at)
+                 VALUES (1, ?1, ?2, 0)",
+                params![kind, kept],
+            )
+            .unwrap();
+        };
+
+        // While the history downloads, its unread mail is on its way here.
+        set_backfill(&conn, 1, Some(40), false).unwrap();
+        set_server_counts(&conn, 1, Some(40), Some(5)).unwrap();
+        assert_eq!(server_only_unseen(&conn, &[1]).unwrap(), None);
+        // Once it is here, the server's last count tells.
+        set_backfill(&conn, 1, Some(1), true).unwrap();
+        assert_eq!(server_only_unseen(&conn, &[1]).unwrap(), Some(4));
+        set_backfill(&conn, 1, Some(1), true).unwrap();
+        assert_eq!(server_only_unseen(&conn, &[1]).unwrap(), Some(4));
+
+        // Read here, with the server not told yet: it still counts it.
+        conn.execute("UPDATE messages SET is_read = 1", []).unwrap();
+        pending("mark_read");
+        set_server_counts(&conn, 1, Some(40), Some(5)).unwrap();
+        assert_eq!(server_only_unseen(&conn, &[1]).unwrap(), Some(4));
+        // Told.
+        conn.execute("UPDATE pending_actions SET state = 'done'", [])
+            .unwrap();
+        set_server_counts(&conn, 1, Some(40), Some(4)).unwrap();
+        assert_eq!(server_only_unseen(&conn, &[1]).unwrap(), Some(4));
+        // Sending changes no folder's unread mail.
+        pending("send");
+        set_server_counts(&conn, 1, Some(40), Some(3)).unwrap();
+        assert_eq!(server_only_unseen(&conn, &[1]).unwrap(), Some(3));
+
+        // Another mail history counts other mail.
+        forget_server_only_unseen(&conn, 1).unwrap();
+        assert_eq!(server_only_unseen(&conn, &[1]).unwrap(), None);
+        // Downloading it again forgets it too.
+        set_server_counts(&conn, 1, Some(40), Some(3)).unwrap();
+        set_backfill(&conn, 1, Some(40), false).unwrap();
+        assert_eq!(server_only_unseen(&conn, &[1]).unwrap(), None);
+    }
+
+    #[test]
+    fn recent_move_targets_are_newest_first() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO accounts (id, email, provider, auth_kind, username,
+             incoming_host, incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json)
+             VALUES (2,'other@test.dev','generic','password','other','h',993,'h',587,0,'imap','{\"connection\":{\"incomingSecurity\":\"tls\",\"smtpSecurity\":\"tls\"}}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO folders (id, account_id, path) VALUES
+               (2, 1, 'Receipts'), (3, 1, 'Travel'), (4, 1, 'Never'), (5, 2, 'Other')",
+            [],
+        )
+        .unwrap();
+        for (folder, at) in [(2, 10), (3, 30), (5, 40)] {
+            mark_moved_to(&conn, folder, at).unwrap();
+        }
+
+        assert_eq!(recently_moved_to(&conn, 5).unwrap(), [5, 3, 2]);
+        assert_eq!(recently_moved_to(&conn, 1).unwrap(), [5]);
+        mark_moved_to(&conn, 2, 50).unwrap();
+        assert_eq!(recently_moved_to(&conn, 5).unwrap(), [2, 5, 3]);
     }
 
     #[test]
@@ -919,6 +1517,285 @@ mod tests {
                 .jmap_id
                 .as_deref(),
             Some("sent-mailbox")
+        );
+    }
+
+    fn chosen(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(role, path)| ((*role).to_owned(), (*path).to_owned()))
+            .collect()
+    }
+
+    fn role_of(conn: &Connection, id: i64) -> Option<String> {
+        get(conn, id).unwrap().unwrap().role
+    }
+
+    /// A folder chosen for a role takes it from the one the server suggests,
+    /// and keeps it each time the folder list is read again (#252).
+    #[test]
+    fn a_folder_chosen_for_a_role_takes_it_from_the_suggested_one() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let sent = upsert(&conn, 1, "Sent", Some("/"), Some(roles::SENT)).unwrap();
+        let sent_items = upsert(&conn, 1, "Sent Items", Some("/"), None).unwrap();
+        let trash = upsert(&conn, 1, "Trash", Some("/"), Some(roles::TRASH)).unwrap();
+        let choice = chosen(&[(roles::SENT, "Sent Items")]);
+
+        apply_chosen_roles(&conn, 1, &choice).unwrap();
+        assert_eq!(
+            by_role(&conn, 1, roles::SENT).unwrap().unwrap().id,
+            sent_items
+        );
+        assert_eq!(role_of(&conn, sent), None);
+        assert_eq!(by_role(&conn, 1, roles::TRASH).unwrap().unwrap().id, trash);
+        assert_eq!(by_role(&conn, 1, roles::INBOX).unwrap().unwrap().id, 1);
+        assert_eq!(
+            detected_roles(&conn, 1)
+                .unwrap()
+                .get(&sent)
+                .map(String::as_str),
+            Some(roles::SENT)
+        );
+
+        // Reading the folder list gives the server's roles back, and the
+        // choice wins again.
+        upsert_discovered(
+            &conn,
+            1,
+            "Sent",
+            Some("/"),
+            Some(roles::SENT),
+            true,
+            FolderPermissions::FULL,
+        )
+        .unwrap();
+        apply_chosen_roles(&conn, 1, &choice).unwrap();
+        assert_eq!(
+            by_role(&conn, 1, roles::SENT).unwrap().unwrap().id,
+            sent_items
+        );
+        assert_eq!(role_of(&conn, sent), None);
+
+        // Without the choice the suggested folder has the role again.
+        apply_chosen_roles(&conn, 1, &BTreeMap::new()).unwrap();
+        assert_eq!(by_role(&conn, 1, roles::SENT).unwrap().unwrap().id, sent);
+        assert_eq!(role_of(&conn, sent_items), None);
+    }
+
+    /// A folder holds one role: chosen for another, it leaves the role the
+    /// server suggested it for without a folder until one is chosen.
+    #[test]
+    fn a_folder_chosen_for_another_role_leaves_its_own_role() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let trash = upsert(&conn, 1, "Trash", Some("/"), Some(roles::TRASH)).unwrap();
+        let bin = upsert(&conn, 1, "Bin", Some("/"), None).unwrap();
+
+        apply_chosen_roles(&conn, 1, &chosen(&[(roles::ARCHIVE, "Trash")])).unwrap();
+        assert_eq!(
+            by_role(&conn, 1, roles::ARCHIVE).unwrap().unwrap().id,
+            trash
+        );
+        assert!(by_role(&conn, 1, roles::TRASH).unwrap().is_none());
+
+        apply_chosen_roles(
+            &conn,
+            1,
+            &chosen(&[(roles::ARCHIVE, "Trash"), (roles::TRASH, "Bin")]),
+        )
+        .unwrap();
+        assert_eq!(
+            by_role(&conn, 1, roles::ARCHIVE).unwrap().unwrap().id,
+            trash
+        );
+        assert_eq!(by_role(&conn, 1, roles::TRASH).unwrap().unwrap().id, bin);
+    }
+
+    /// A choice of a folder that isn't there, can't hold mail, or is the
+    /// Inbox leaves the role where the server suggests, as does a role that
+    /// can't be chosen.
+    #[test]
+    fn choices_that_cannot_apply_leave_the_suggested_roles() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let sent = upsert(&conn, 1, "Sent", Some("/"), Some(roles::SENT)).unwrap();
+        let gone = upsert(&conn, 1, "Gone", Some("/"), None).unwrap();
+        conn.execute(
+            "UPDATE folders SET missing_on_server = 1 WHERE id = ?1",
+            params![gone],
+        )
+        .unwrap();
+        upsert_discovered(
+            &conn,
+            1,
+            "Shared",
+            Some("/"),
+            None,
+            false,
+            FolderPermissions::FULL,
+        )
+        .unwrap();
+
+        for choice in [
+            chosen(&[(roles::SENT, "Gone")]),
+            chosen(&[(roles::SENT, "Shared")]),
+            chosen(&[(roles::SENT, "Nowhere")]),
+            chosen(&[(roles::SENT, "INBOX")]),
+            chosen(&[(roles::INBOX, "Sent")]),
+        ] {
+            apply_chosen_roles(&conn, 1, &choice).unwrap();
+            assert_eq!(by_role(&conn, 1, roles::SENT).unwrap().unwrap().id, sent);
+            assert_eq!(by_role(&conn, 1, roles::INBOX).unwrap().unwrap().id, 1);
+        }
+    }
+
+    /// A chosen folder renamed here keeps its role under its new name, and
+    /// one deleted here gives the role back to the suggested folder.
+    #[test]
+    fn renaming_or_deleting_a_chosen_folder_keeps_the_choice_in_step() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let sent = upsert(&conn, 1, "Sent", Some("/"), Some(roles::SENT)).unwrap();
+        upsert(&conn, 1, "Old", Some("/"), None).unwrap();
+        let old_sent = upsert(&conn, 1, "Old/Sent", Some("/"), None).unwrap();
+        let older = upsert(&conn, 1, "Older", Some("/"), None).unwrap();
+        let mut config = super::super::accounts::get_config(&conn, 1)
+            .unwrap()
+            .unwrap();
+        config.settings.folder_roles =
+            chosen(&[(roles::SENT, "Old/Sent"), (roles::ARCHIVE, "Older")]);
+        super::super::accounts::set_settings(&conn, 1, &config.settings).unwrap();
+        apply_chosen_roles(&conn, 1, &config.settings.folder_roles).unwrap();
+        let choices = |conn: &Connection| {
+            super::super::accounts::get_config(conn, 1)
+                .unwrap()
+                .unwrap()
+                .settings
+                .folder_roles
+        };
+
+        rename_tree(&conn, 1, "Old", "Earlier", "/").unwrap();
+        assert_eq!(
+            choices(&conn),
+            chosen(&[(roles::SENT, "Earlier/Sent"), (roles::ARCHIVE, "Older")])
+        );
+        assert_eq!(
+            by_role(&conn, 1, roles::SENT).unwrap().unwrap().id,
+            old_sent
+        );
+        assert_eq!(
+            by_role(&conn, 1, roles::ARCHIVE).unwrap().unwrap().id,
+            older
+        );
+
+        delete_tree(&conn, 1, "Earlier", "/").unwrap();
+        assert_eq!(choices(&conn), chosen(&[(roles::ARCHIVE, "Older")]));
+        assert_eq!(by_role(&conn, 1, roles::SENT).unwrap().unwrap().id, sent);
+        assert_eq!(
+            by_role(&conn, 1, roles::ARCHIVE).unwrap().unwrap().id,
+            older
+        );
+    }
+
+    /// A hidden folder leaves out the folders in it, but not the Inbox or a
+    /// folder with a role, nor a folder whose name only starts the same.
+    /// Renamed here it stays hidden, and deleted here it's forgotten (#253).
+    #[test]
+    fn hidden_folders_hide_their_trees_and_follow_renames() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let archive = upsert(&conn, 1, "Archive", Some("/"), Some(roles::ARCHIVE)).unwrap();
+        let archived = upsert(&conn, 1, "Archive/2025", Some("/"), None).unwrap();
+        let notes = upsert(&conn, 1, "Notes", Some("/"), None).unwrap();
+        let ideas = upsert(&conn, 1, "Notes/Ideas", Some("/"), None).unwrap();
+        let notebook = upsert(&conn, 1, "Notebook", Some("/"), None).unwrap();
+        let hide = |paths: &[&str]| {
+            let mut config = super::super::accounts::get_config(&conn, 1)
+                .unwrap()
+                .unwrap();
+            config.settings.hidden_folders = paths.iter().map(|path| (*path).to_owned()).collect();
+            super::super::accounts::set_settings(&conn, 1, &config.settings).unwrap();
+        };
+        let hidden_paths = |conn: &Connection| {
+            super::super::accounts::get_config(conn, 1)
+                .unwrap()
+                .unwrap()
+                .settings
+                .hidden_folders
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        assert!(hidden_ids(&conn, Some(1)).unwrap().is_empty());
+
+        hide(&["Notes", "INBOX", "Archive"]);
+        assert_eq!(
+            hidden_ids(&conn, None).unwrap(),
+            HashSet::from([notes, ideas])
+        );
+        for shown in [1, archive, archived, notebook] {
+            assert!(!hidden_ids(&conn, Some(1)).unwrap().contains(&shown));
+        }
+        hide(&["Archive/2025"]);
+        assert_eq!(
+            hidden_ids(&conn, Some(1)).unwrap(),
+            HashSet::from([archived])
+        );
+
+        hide(&["Notes/Ideas", "Notebook"]);
+        rename_tree(&conn, 1, "Notes", "Jottings", "/").unwrap();
+        assert_eq!(hidden_paths(&conn), ["Jottings/Ideas", "Notebook"]);
+        assert_eq!(
+            hidden_ids(&conn, Some(1)).unwrap(),
+            HashSet::from([ideas, notebook])
+        );
+        delete_tree(&conn, 1, "Jottings", "/").unwrap();
+        assert_eq!(hidden_paths(&conn), ["Notebook"]);
+    }
+
+    /// A folder left out of sync stays out under a new name and is forgotten
+    /// when deleted, and the Inbox, Sent and Drafts sync anyway (#253).
+    #[test]
+    fn unsynced_folders_follow_renames_and_the_inbox_always_syncs() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        upsert(&conn, 1, "Sent", Some("/"), Some(roles::SENT)).unwrap();
+        upsert(&conn, 1, "Lists", Some("/"), None).unwrap();
+        upsert(&conn, 1, "Lists/Rust", Some("/"), None).unwrap();
+        let mut config = super::super::accounts::get_config(&conn, 1)
+            .unwrap()
+            .unwrap();
+        config.settings.unsynced_folders = ["INBOX", "Sent", "Lists/Rust"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        super::super::accounts::set_settings(&conn, 1, &config.settings).unwrap();
+        let unsynced = |conn: &Connection| {
+            super::super::accounts::get_config(conn, 1)
+                .unwrap()
+                .unwrap()
+                .settings
+                .unsynced_folders
+        };
+        let synced = |conn: &Connection| {
+            let unsynced = unsynced(conn);
+            list(conn, Some(1))
+                .unwrap()
+                .into_iter()
+                .filter(|folder| syncs(folder, &unsynced))
+                .map(|folder| folder.path)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(synced(&conn), ["INBOX", "Sent", "Lists"]);
+
+        rename_tree(&conn, 1, "Lists", "Groups", "/").unwrap();
+        assert!(unsynced(&conn).contains("Groups/Rust"));
+        assert_eq!(synced(&conn), ["INBOX", "Sent", "Groups"]);
+        delete_tree(&conn, 1, "Groups", "/").unwrap();
+        assert!(
+            !unsynced(&conn)
+                .iter()
+                .any(|path| path.starts_with("Groups"))
         );
     }
 

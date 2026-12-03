@@ -4,7 +4,6 @@
 //! that exists only on this device, the queued change is already the result,
 //! and only deletions have work left to finish.
 
-use crate::accounts::credentials::{self, Slot};
 use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
@@ -18,6 +17,33 @@ const MAX_ATTEMPTS: i64 = 8;
 const MAX_ACTIONS_PER_SLICE: i64 = 20;
 const MAX_SLICE_DURATION: Duration = Duration::from_secs(2);
 const OFFLINE_SEND_RETRY_DELAY: Duration = Duration::from_secs(30);
+/// How long an action waits when the server asked to slow down without
+/// saying for how long. The account's own backoff decides when it asks again.
+const RATE_LIMITED_ACTION_DELAY: Duration = Duration::from_secs(60);
+
+/// The server asked to wait before action `action_id` could run, with
+/// `error`. The action keeps its attempts and runs once the wait is over.
+pub(crate) async fn defer_limited(ctx: &SyncCtx, action_id: i64, error: &CoreError) -> Result<()> {
+    let wait = match error {
+        CoreError::RateLimited {
+            retry_after: Some(wait),
+            ..
+        } => (*wait).min(crate::sync::pacing::NAMED_MOST),
+        _ => RATE_LIMITED_ACTION_DELAY,
+    };
+    let retry_at = now_ms().saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX));
+    let message = error.to_string();
+    let saved = message.clone();
+    ctx.db
+        .write(move |conn| repo::actions::defer_offline(conn, action_id, retry_at, &saved))
+        .await?;
+    ctx.bus.emit(CoreEvent::ActionState {
+        action_id,
+        state: "retrying".into(),
+        error: Some(message),
+    });
+    Ok(())
+}
 
 /// Outcome of one fair pending-action execution slice.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -161,6 +187,26 @@ async fn execute_actions(
                     .await?;
                 return Err(CoreError::NeedsReauth);
             }
+            Err(e @ CoreError::RateLimited { .. }) => {
+                // This slice stops so the account backs off as a whole.
+                defer_limited(ctx, action_id, &e).await?;
+                return Err(e);
+            }
+            Err(e @ CoreError::SendUncertain(_)) => {
+                // The server may have the message: a retry could deliver it
+                // twice, so the user checks Sent and decides.
+                let message = e.to_string();
+                tracing::warn!(account_id, action_id, error = %message, "send outcome unknown");
+                let saved = message.clone();
+                ctx.db
+                    .write(move |conn| repo::actions::fail_uncertain(conn, action_id, &saved))
+                    .await?;
+                ctx.bus.emit(CoreEvent::ActionState {
+                    action_id,
+                    state: "uncertain".into(),
+                    error: Some(message),
+                });
+            }
             Err(e) => {
                 let msg = e.to_string();
                 if action.kind == "send" && is_connection_failure(&msg) {
@@ -224,20 +270,12 @@ async fn execute_actions(
 fn is_permanent(error: &CoreError) -> bool {
     match error {
         CoreError::NotFound(_) => true,
-        // Tagged NO/BAD responses reject the command itself. Async IMAP has
-        // used both `NO ...` and `no: ...` display forms across versions.
-        CoreError::Imap(message) => {
-            let message = message.trim().to_ascii_lowercase();
-            if message.starts_with("this imap server does not support safe permanent deletion") {
-                return true;
-            }
-            ["no", "bad"].iter().any(|status| {
-                message == *status
-                    || message
-                        .strip_prefix(status)
-                        .is_some_and(|tail| matches!(tail.chars().next(), Some(' ' | ':' | '[')))
-            })
-        }
+        // A tagged NO or BAD turns down the command itself.
+        CoreError::ImapRefused(_) => true,
+        CoreError::Imap(message) => message
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("this imap server does not support safe permanent deletion"),
         // All SMTP 5xx replies are permanent failures of the current request.
         CoreError::Smtp(message) => has_permanent_smtp_reply(message),
         _ => false,
@@ -247,7 +285,7 @@ fn is_permanent(error: &CoreError) -> bool {
 /// Whether an SMTP error carries a 5xx reply code. A code stands alone, as in
 /// lettre's `permanent error (550)` or a raw `550 5.7.1 ...` reply, which
 /// keeps the `host:587:` prefix of every SMTP error from reading as one.
-fn has_permanent_smtp_reply(message: &str) -> bool {
+pub(crate) fn has_permanent_smtp_reply(message: &str) -> bool {
     let bytes = message.as_bytes();
     bytes.windows(3).enumerate().any(|(start, code)| {
         let before = start.checked_sub(1).map(|index| bytes[index]);
@@ -303,6 +341,15 @@ async fn fail_action(
     Ok(())
 }
 
+#[cfg(test)]
+pub(crate) fn rollback_failed_for_tests(
+    conn: &mut rusqlite::Connection,
+    failed: &repo::actions::PendingAction,
+    message: &str,
+) {
+    mark_failed_and_rollback(conn, failed, message).unwrap();
+}
+
 fn mark_failed_and_rollback(
     conn: &mut rusqlite::Connection,
     failed: &repo::actions::PendingAction,
@@ -310,6 +357,28 @@ fn mark_failed_and_rollback(
 ) -> Result<Option<i64>> {
     let tx = conn.transaction()?;
     repo::actions::set_state(&tx, failed.id, "failed", Some(message))?;
+    // A copy that failed leaves the mail where it was.
+    if failed.kind == "copy" {
+        let (Some(message_id), Some(target_folder)) =
+            (failed.message_id, failed.payload["targetFolderId"].as_i64())
+        else {
+            tx.commit()?;
+            return Ok(None);
+        };
+        let moved_there = repo::messages::get_row(&tx, message_id)?
+            .is_some_and(|row| row.folder_id == Some(target_folder));
+        if !moved_there {
+            tx.execute(
+                "DELETE FROM message_folders WHERE message_id=?1 AND folder_id=?2",
+                rusqlite::params![message_id, target_folder],
+            )?;
+        }
+        if let Some(thread_id) = failed.thread_id {
+            repo::threads::recompute(&tx, thread_id)?;
+        }
+        tx.commit()?;
+        return Ok(failed.thread_id);
+    }
     if !is_move_kind(&failed.kind) {
         tx.commit()?;
         return Ok(None);
@@ -397,9 +466,21 @@ async fn complete_on_device(ctx: &SyncCtx, action: &repo::actions::PendingAction
             crate::sync::finish_empty_trash(ctx, action.account_id, snapshot_ids).await
         }
         "delete_permanently" => crate::sync::finish_permanent_delete(ctx, action.message_id).await,
+        // POP3 keeps no mark on the server; the answer is recorded here.
+        "read_receipt" => {
+            let account_id = action.account_id;
+            match ctx
+                .db
+                .read(move |conn| repo::accounts::get_config(conn, account_id))
+                .await?
+            {
+                Some(config) => send_read_receipt(ctx, &config, action).await,
+                None => Ok(()),
+            }
+        }
         "archive" | "unarchive" | "trash" | "spam" | "not_spam" | "move" | "mark_read"
-        | "mark_unread" | "star" | "unstar" | "add_label" | "remove_label" | "snooze"
-        | "unsnooze" => Ok(()),
+        | "mark_unread" | "mark_folder_read" | "star" | "unstar" | "add_label" | "remove_label"
+        | "snooze" | "unsnooze" | "show_in" => Ok(()),
         other => {
             tracing::warn!("action kind {other} has nothing to do on this device");
             Ok(())
@@ -482,6 +563,7 @@ async fn execute_on_imap(
             crate::sync::finish_permanent_delete(ctx, action.message_id).await
         }
         "mark_read" => flag_action(ctx, session, action, "\\Seen", true).await,
+        "mark_folder_read" => mark_folder_read_on_imap(ctx, config, session, action).await,
         "mark_unread" => flag_action(ctx, session, action, "\\Seen", false).await,
         "star" => flag_action(ctx, session, action, "\\Flagged", true).await,
         "unstar" => flag_action(ctx, session, action, "\\Flagged", false).await,
@@ -490,9 +572,12 @@ async fn execute_on_imap(
         }
         "add_label" => keyword_action(ctx, session, action, true).await,
         "remove_label" => keyword_action(ctx, session, action, false).await,
+        "read_receipt" => read_receipt_on_imap(ctx, config, session, action).await,
         "append_sent" => append_sent_action(ctx, config, session, action).await,
+        "remove_transferred" => remove_transferred(ctx, config, session, action).await,
         // Local-only kinds recorded for undo history.
-        "snooze" | "unsnooze" => Ok(()),
+        // Tabs are this device's alone.
+        "snooze" | "unsnooze" | "show_in" => Ok(()),
         other => {
             tracing::warn!("unknown action kind {other}");
             Ok(())
@@ -500,21 +585,32 @@ async fn execute_on_imap(
     }
 }
 
-/// Resolve the message's current remote (folder_name, uid); selects the folder.
-async fn resolve_remote(
+/// Resolve where the server has the message now, for `action` on it, and
+/// select that folder. Actions run in order, so a move queued after this one
+/// hasn't run yet: the server still has the message where that move takes it
+/// from, though the local row already shows it moved.
+async fn resolve_remote_selected(
     ctx: &SyncCtx,
     session: &mut Session,
+    action: &repo::actions::PendingAction,
     message_id: i64,
-) -> Result<Option<(repo::folders::Folder, u32)>> {
-    let row = ctx
+) -> Result<Option<(repo::folders::Folder, u32, imap::SelectedFolder)>> {
+    let after = action.id;
+    let (row, waiting_move) = ctx
         .db
-        .read(move |conn| repo::messages::get_row(conn, message_id))
+        .read(move |conn| {
+            Ok((
+                repo::messages::get_row(conn, message_id)?,
+                repo::actions::next_move_source(conn, message_id, after)?,
+            ))
+        })
         .await?;
     let Some(row) = row else { return Ok(None) };
-
-    // The payload's remote location: where the message lived when the action
-    // was enqueued (optimistic mutation may have already moved it locally).
-    let Some(folder_id) = row.folder_id else {
+    let (folder_id, known_uid) = match waiting_move {
+        Some((folder_id, uid)) => (Some(folder_id), uid),
+        None => (row.folder_id, row.uid),
+    };
+    let Some(folder_id) = folder_id else {
         return Ok(None);
     };
     let folder = ctx
@@ -524,12 +620,24 @@ async fn resolve_remote(
     let Some(folder) = folder else {
         return Ok(None);
     };
-    imap::select(session, &folder.path).await?;
-    let uid = match valid_uid(row.uid) {
+    let selected = imap::select(session, &folder.path).await?;
+    let uid = match valid_uid(known_uid) {
         Some(uid) => Some(uid),
         None => uid_by_message_id(session, row.message_id.as_deref()).await?,
     };
-    Ok(uid.map(|uid| (folder, uid)))
+    Ok(uid.map(|uid| (folder, uid, selected)))
+}
+
+/// As [`resolve_remote_selected`], without what the SELECT reported.
+async fn resolve_remote(
+    ctx: &SyncCtx,
+    session: &mut Session,
+    action: &repo::actions::PendingAction,
+    message_id: i64,
+) -> Result<Option<(repo::folders::Folder, u32)>> {
+    Ok(resolve_remote_selected(ctx, session, action, message_id)
+        .await?
+        .map(|(folder, uid, _)| (folder, uid)))
 }
 
 /// For moves the local row already points at the *target* folder; the remote
@@ -607,6 +715,43 @@ pub(crate) async fn uid_by_message_id(
     Ok(newest)
 }
 
+/// Mark a whole folder read on the server through the newest message the
+/// check before the request knew of (#234). Its messages here were marked
+/// when it was queued.
+async fn mark_folder_read_on_imap(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    action: &repo::actions::PendingAction,
+) -> Result<()> {
+    let Some(folder_id) = action.payload["folderId"].as_i64() else {
+        return Ok(());
+    };
+    let Some(through) = action.payload["throughUid"]
+        .as_i64()
+        .and_then(|uid| u32::try_from(uid).ok())
+        .filter(|uid| *uid > 0)
+    else {
+        return Ok(());
+    };
+    let folder = ctx
+        .db
+        .read(move |conn| repo::folders::get(conn, folder_id))
+        .await?;
+    // The folder went away since: nothing of it is left to mark.
+    let Some(folder) = folder.filter(|folder| folder.account_id == config.id) else {
+        return Ok(());
+    };
+    let selected = imap::select(session, &folder.path).await?;
+    // A new UIDVALIDITY means the UIDs now name other mail.
+    if let Some(validity) = action.payload["uidValidity"].as_i64()
+        && selected.uid_validity != Some(validity)
+    {
+        return Ok(());
+    }
+    imap::mark_seen_through(session, through).await
+}
+
 async fn flag_action(
     ctx: &SyncCtx,
     session: &mut Session,
@@ -617,13 +762,62 @@ async fn flag_action(
     let Some(message_id) = action.message_id else {
         return Ok(());
     };
-    match resolve_remote(ctx, session, message_id).await? {
+    match resolve_remote(ctx, session, action, message_id).await? {
         Some((_folder, uid)) => imap::store_flag(session, uid, flag, add).await,
         None => Ok(()), // deleted remotely; flag intent is moot
     }
 }
 
 /// Push a label as a custom IMAP keyword on the message's current remote copy.
+/// Record a read receipt's answer where the mailbox keeps $MDNSent, then
+/// send the receipt if one was agreed. RFC 3503: no receipt goes when the
+/// server refused the mark, so another device can't send a second one.
+async fn read_receipt_on_imap(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    action: &repo::actions::PendingAction,
+) -> Result<()> {
+    let Some(message_id) = action.message_id else {
+        return Ok(());
+    };
+    if let Some((_folder, uid, selected)) =
+        resolve_remote_selected(ctx, session, action, message_id).await?
+        && selected.keeps_keyword(imap::MDN_SENT)
+    {
+        imap::store_flag(session, uid, imap::MDN_SENT, true).await?;
+    }
+    send_read_receipt(ctx, config, action).await
+}
+
+/// Send the read receipt `action` agreed to, by SMTP.
+async fn send_read_receipt(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    action: &repo::actions::PendingAction,
+) -> Result<()> {
+    if !action.payload["send"].as_bool().unwrap_or(false) {
+        return Ok(());
+    }
+    let Some(message_id) = action.message_id else {
+        return Ok(());
+    };
+    // An account that stopped sending after the answer sends no receipt.
+    if !config.sends_mail() {
+        tracing::info!(
+            account_id = config.id,
+            message_id,
+            "read receipt not sent: the account only receives mail"
+        );
+        return Ok(());
+    }
+    let user_agreed = action.payload["userAgreed"].as_bool().unwrap_or(false);
+    match crate::read_receipts::prepare(ctx, config.id, message_id, user_agreed).await? {
+        Some(receipt) => crate::read_receipts::send_by_smtp(ctx, config, &receipt).await,
+        None => Ok(()),
+    }
+}
+
 async fn keyword_action(
     ctx: &SyncCtx,
     session: &mut Session,
@@ -636,7 +830,7 @@ async fn keyword_action(
     let Some(keyword) = action.payload["keyword"].as_str() else {
         return Ok(());
     };
-    match resolve_remote(ctx, session, message_id).await? {
+    match resolve_remote(ctx, session, action, message_id).await? {
         Some((_folder, uid)) => imap::store_flag(session, uid, keyword, add).await,
         None => Ok(()), // deleted remotely; label intent is moot
     }
@@ -677,6 +871,73 @@ async fn move_action(
     Ok(())
 }
 
+/// Removes the original of a message moved to another account, whose copy
+/// is in place there: flagged deleted and expunged, as Thunderbird and
+/// Evolution remove it. A server that can't expunge one message (no
+/// UIDPLUS) gets it moved to Trash instead, so no other deleted mail goes.
+async fn remove_transferred(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    action: &repo::actions::PendingAction,
+) -> Result<()> {
+    let Some(message_id) = action.message_id else {
+        return Ok(());
+    };
+    let row = ctx
+        .db
+        .read(move |conn| repo::messages::get_row(conn, message_id))
+        .await?;
+    let Some(folder_id) = row.as_ref().and_then(|row| row.folder_id) else {
+        // Gone already.
+        return Ok(());
+    };
+    let folder = ctx
+        .db
+        .read(move |conn| repo::folders::get(conn, folder_id))
+        .await?
+        .ok_or_else(|| CoreError::NotFound("the message's folder".into()))?;
+    if folder.account_id != config.id {
+        return Err(CoreError::Other(
+            "the moved message belongs to another account".into(),
+        ));
+    }
+    let selected = imap::select(session, &folder.path).await?;
+    // A UID stands for the message only while the folder's UIDVALIDITY is
+    // the one it was learned under.
+    let known = row
+        .as_ref()
+        .and_then(|row| row.uid)
+        .filter(|_| folder.uidvalidity.is_some() && folder.uidvalidity == selected.uid_validity);
+    let uid = match valid_uid(known) {
+        Some(uid) => Some(uid),
+        None => uid_by_message_id(session, row.and_then(|row| row.message_id).as_deref()).await?,
+    };
+    if let Some(uid) = uid {
+        let uidplus = session
+            .capabilities()
+            .await
+            .map_err(imap::command_error)?
+            .has_str("UIDPLUS");
+        let trash = ctx
+            .db
+            .read({
+                let account_id = config.id;
+                move |conn| repo::folders::by_role(conn, account_id, roles::TRASH)
+            })
+            .await?
+            .filter(|trash| trash.id != folder_id);
+        match (uidplus, trash) {
+            (true, _) => imap::uid_delete_permanently(session, uid).await?,
+            (false, Some(trash)) => imap::uid_move(session, uid, &trash.path).await?,
+            // Flagged deleted, as Thunderbird leaves it until a client
+            // expunges the folder.
+            (false, None) => imap::store_flag(session, uid, "\\Deleted", true).await?,
+        }
+    }
+    crate::sync::finish_permanent_delete(ctx, Some(message_id)).await
+}
+
 async fn append_sent_action(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -686,11 +947,15 @@ async fn append_sent_action(
     let message_id = action
         .message_id
         .ok_or_else(|| CoreError::NotFound("message for Sent filing".into()))?;
-    let row = ctx
+    let (row, asks_receipt) = ctx
         .db
         .read(move |conn| {
-            repo::messages::get_row(conn, message_id)?
-                .ok_or_else(|| CoreError::NotFound(format!("message {message_id}")))
+            let row = repo::messages::get_row(conn, message_id)?
+                .ok_or_else(|| CoreError::NotFound(format!("message {message_id}")))?;
+            Ok((
+                row,
+                !repo::messages::receipt_to(conn, message_id)?.is_empty(),
+            ))
         })
         .await?;
     if row.account_id != config.id || action.account_id != config.id {
@@ -762,7 +1027,14 @@ async fn append_sent_action(
             Ok(())
         })
         .await?;
-    let receipt = imap::append_with_receipt(session, &sent.path, &raw, true).await?;
+    // A saved copy of a message that asks for a read receipt is marked as
+    // answered, so no client sends one for it (RFC 3503 section 3.3).
+    let options = imap::AppendOptions {
+        seen: true,
+        mdn_sent: asks_receipt && selected.keeps_keyword(imap::MDN_SENT),
+        ..Default::default()
+    };
+    let receipt = imap::append_message(session, &sent.path, &raw, options).await?;
     // Tagged OK is enough to complete filing even without UIDPLUS. Header sync
     // will attach the UID later; no fallible post-APPEND SELECT/search is needed.
     let (validity, uid) = receipt
@@ -772,6 +1044,18 @@ async fn append_sent_action(
 }
 
 async fn find_sent_uid(session: &mut Session, message_id: &str) -> Result<Option<u32>> {
+    let found = sent_uids(session, message_id).await?;
+    if found.len() > 1 {
+        return Err(CoreError::Other(
+            "multiple Sent copies match this submission; automatic append suppressed".into(),
+        ));
+    }
+    Ok(found.first().copied())
+}
+
+/// The copies of a submission in the selected mailbox, by its Message-ID or
+/// by the submission id that stays when a provider replaces the Message-ID.
+async fn sent_uids(session: &mut Session, message_id: &str) -> Result<Vec<u32>> {
     let bare = message_id.trim_matches(['<', '>']);
     if bare.is_empty() {
         return Err(CoreError::NotFound("outgoing Message-ID".into()));
@@ -782,7 +1066,7 @@ async fn find_sent_uid(session: &mut Session, message_id: &str) -> Result<Option
         .extend(imap::uid_search_header(session, crate::mime::SUBMISSION_ID_HEADER, bare).await?);
     candidates.sort_unstable();
     candidates.dedup();
-    let mut found = None;
+    let mut found = Vec::new();
     // SEARCH HEADER is a substring search: verify complete header identities
     // before assigning a UID. Chunk to keep the FETCH command bounded.
     for chunk in candidates.chunks(100) {
@@ -796,17 +1080,55 @@ async fn find_sent_uid(session: &mut Session, message_id: &str) -> Result<Option
             if parsed.message_id.as_deref() == Some(bare)
                 || parsed.submission_id.as_deref() == Some(bare)
             {
-                if found.is_some() {
-                    return Err(CoreError::Other(
-                        "multiple Sent copies match this submission; automatic append suppressed"
-                            .into(),
-                    ));
-                }
-                found = Some(header.uid);
+                found.push(header.uid);
             }
         }
     }
     Ok(found)
+}
+
+/// Whether the account's mail server shows a message went out, or `None`
+/// where it can't tell. A copy in Sent says it did. Only a server that files
+/// every message sent through it in Sent can say one didn't (Gmail and
+/// Microsoft 365 document that they do); elsewhere a missing copy proves
+/// nothing, and POP3 keeps no Sent on the server.
+async fn went_out(ctx: &SyncCtx, config: &AccountConfig, message_id: &str) -> Result<Option<bool>> {
+    if config.mail_protocol != MailProtocol::Imap {
+        return Ok(None);
+    }
+    let account_id = config.id;
+    let Some(sent) = ctx
+        .db
+        .read(move |conn| repo::folders::by_role(conn, account_id, roles::SENT))
+        .await?
+    else {
+        return Ok(None);
+    };
+    let mut session = crate::sync::engine::connect(ctx, config).await?;
+    imap::select(&mut session, &sent.path).await?;
+    let copies = sent_uids(&mut session, message_id).await;
+    let _ = session.logout().await;
+    let files_sent_mail = !config
+        .settings
+        .sent_copy_policy
+        .should_append(config.provider);
+    Ok(match copies?.is_empty() {
+        false => Some(true),
+        true if files_sent_mail => Some(false),
+        true => None,
+    })
+}
+
+/// When a shared send must have gone out by: the end of this device's claim
+/// on it. Past it another device may take the send over.
+async fn send_deadline(ctx: &SyncCtx, action_id: i64) -> Result<Option<i64>> {
+    ctx.db
+        .read(move |conn| {
+            Ok(repo::synced_sends::by_action(conn, action_id)?
+                .and_then(|send| send.may_send_until)
+                .filter(|until| *until != repo::actions::HELD))
+        })
+        .await
 }
 
 async fn finish_sent_filing(
@@ -850,50 +1172,35 @@ fn finish_sent_filing_in_db(
     Ok(())
 }
 
-async fn send_action(
-    ctx: &SyncCtx,
-    config: &AccountConfig,
-    action: &repo::actions::PendingAction,
-) -> Result<()> {
-    let Some(draft_id) = action.payload["draftId"].as_i64() else {
-        return Err(CoreError::Other("send action without draftId".into()));
-    };
-    tracing::info!(account_id = config.id, draft_id, "smtp send: starting");
+/// A draft's message as it goes out: its Message-ID, the message with its
+/// Bcc header, which delivery strips, and its envelope.
+pub(crate) struct Outgoing {
+    /// With angle brackets.
+    pub message_id: String,
+    pub raw: Vec<u8>,
+    pub from: String,
+    pub recipients: Vec<String>,
+    /// Whom mail security encrypts for.
+    pub security_recipients: Vec<Address>,
+    attachment_count: usize,
+}
 
-    let (detail, references) = ctx
-        .db
+/// Build a draft's message as it goes out, before its mail security.
+pub(crate) async fn build_outgoing(
+    db: &crate::db::Db,
+    paths: &crate::config::Paths,
+    account_id: i64,
+    draft_id: i64,
+) -> Result<Outgoing> {
+    let (detail, references) = db
         .read(move |conn| {
             let detail = repo::messages::detail(conn, draft_id)?;
-            let irt: Option<i64> = conn
-                .query_row(
-                    "SELECT in_reply_to_message_id FROM drafts_meta WHERE message_id = ?1",
-                    rusqlite::params![draft_id],
-                    |r| r.get(0),
-                )
-                .unwrap_or(None);
-            let mut refs: Vec<String> = Vec::new();
-            let mut in_reply_to: Option<String> = None;
-            if let Some(parent_id) = irt {
-                let mut stmt =
-                    conn.prepare("SELECT ref_message_id FROM message_refs WHERE message_id = ?1")?;
-                refs = stmt
-                    .query_map(rusqlite::params![parent_id], |r| r.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                if let Some(parent) = repo::messages::get_row(conn, parent_id)?
-                    && let Some(pmid) = parent.message_id
-                {
-                    refs.push(pmid.clone());
-                    in_reply_to = Some(pmid);
-                }
-            }
-            Ok((detail, (refs, in_reply_to)))
+            Ok((detail, repo::messages::draft_reply_headers(conn, draft_id)?))
         })
         .await?;
 
     let (refs, in_reply_to) = references;
-    let account_id = config.id;
-    let identity = ctx
-        .db
+    let identity = db
         .read({
             let requested = detail.from.email.clone();
             move |conn| {
@@ -915,8 +1222,7 @@ async fn send_action(
         .unwrap_or("localhost")
         .to_string();
 
-    let (bcc, stored_message_id) = ctx
-        .db
+    let (bcc, stored_message_id) = db
         .read(move |conn| {
             let (json, message_id): (String, Option<String>) = conn.query_row(
                 "SELECT bcc_json, message_id FROM messages WHERE id = ?1",
@@ -927,14 +1233,14 @@ async fn send_action(
         })
         .await?;
 
-    let att_rows: Vec<(String, String)> = ctx
-        .db
+    let att_rows: Vec<(String, String, Option<String>)> = db
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare("SELECT file_path, filename FROM draft_attachments WHERE draft_id = ?1")?;
+            let mut stmt = conn.prepare(
+                "SELECT file_path, filename, mime_type FROM draft_attachments WHERE draft_id = ?1",
+            )?;
             let rows = stmt
                 .query_map(rusqlite::params![draft_id], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(rows)
@@ -943,12 +1249,12 @@ async fn send_action(
     // Defense in depth: only ever read files inside our own staging root, so a
     // stale/crafted `draft_attachments` row can't turn dispatch into an
     // arbitrary local-file read. `save_draft` copies picked files in here.
-    let staging_root = tokio::fs::canonicalize(ctx.paths.draft_attachments_dir())
+    let staging_root = tokio::fs::canonicalize(paths.draft_attachments_dir())
         .await
         .ok();
     let mut attachments = Vec::new();
     let mut attachment_bytes = 0usize;
-    for (path, filename) in att_rows {
+    for (path, filename, mime_type) in att_rows {
         let canon = tokio::fs::canonicalize(&path)
             .await
             .map_err(|e| CoreError::Other(format!("attachment {filename}: {e}")))?;
@@ -963,7 +1269,7 @@ async fn send_action(
         let remaining = crate::MAX_DRAFT_ATTACHMENT_BYTES.saturating_sub(attachment_bytes);
         let bytes = crate::file_io::read(&canon, remaining, "draft attachment").await?;
         attachment_bytes += bytes.len();
-        let mime_type = mime_guess_from_name(&filename);
+        let mime_type = mime_type.unwrap_or_else(|| mime_guess_from_name(&filename));
         attachments.push(crate::mime::OutgoingAttachment {
             filename,
             mime_type,
@@ -971,6 +1277,14 @@ async fn send_action(
         });
     }
 
+    let (receipt_to, importance) = db
+        .read(move |conn| {
+            Ok((
+                repo::messages::receipt_to(conn, draft_id)?,
+                repo::messages::importance(conn, draft_id)?,
+            ))
+        })
+        .await?;
     let out = crate::mime::OutgoingMessage {
         from: from.clone(),
         reply_to: identity.reply_to(),
@@ -985,6 +1299,8 @@ async fn send_action(
         message_id: stored_message_id.as_deref(),
         message_id_domain: &domain,
         attachments,
+        receipt_to: &receipt_to,
+        importance,
     };
     let attachment_count = out.attachments.len();
     let security_recipients = out
@@ -994,10 +1310,120 @@ async fn send_action(
         .chain(out.bcc)
         .cloned()
         .collect();
-    let (msg_id, raw) = crate::mime::build_message_owned(out)?;
-    let raw =
-        crate::mail_security::protect_draft(&ctx.db, config.id, draft_id, raw, security_recipients)
+    let (message_id, raw) = crate::mime::build_message_owned(out)?;
+    let recipients = detail
+        .to
+        .iter()
+        .chain(detail.cc.iter())
+        .chain(bcc.iter())
+        .map(|address| address.email.clone())
+        .collect();
+    Ok(Outgoing {
+        message_id,
+        raw,
+        from: from.email,
+        recipients,
+        security_recipients,
+        attachment_count,
+    })
+}
+
+/// Another device's IMAP or POP3 message, as its shared record carries it,
+/// dated now: it goes out from this device as it would have from that one.
+async fn shared_outgoing(db: &crate::db::Db, account_id: i64, sync_id: &str) -> Result<Outgoing> {
+    let sync_id = sync_id.to_owned();
+    let mime = db
+        .read(move |conn| repo::synced_sends::mime(conn, &sync_id))
+        .await?
+        .ok_or_else(|| CoreError::NotFound("the scheduled message from another device".into()))?;
+    let raw = crate::mime::with_date(&mime, &chrono::Local::now().to_rfc2822());
+    let parsed = crate::mime::parse_message(&raw)?;
+    let headers = parsed.headers;
+    let from = headers
+        .from
+        .map(|address| address.email)
+        .ok_or_else(|| CoreError::Other("the scheduled message has no sender".into()))?;
+    let requested = from.clone();
+    db.read(move |conn| {
+        repo::sender_identities::get_verified(conn, account_id, &requested)?.ok_or_else(|| {
+            CoreError::Other(format!(
+                "{requested} is not an authorized sender identity for this account"
+            ))
+        })
+    })
+    .await?;
+    let message_id = headers
+        .message_id
+        .map(|id| format!("<{id}>"))
+        .ok_or_else(|| CoreError::Other("the scheduled message has no Message-ID".into()))?;
+    let attachment_count = parsed
+        .attachments
+        .iter()
+        .filter(|file| !file.is_inline)
+        .count();
+    let recipients = headers
+        .to
+        .iter()
+        .chain(headers.cc.iter())
+        .chain(headers.bcc.iter())
+        .map(|address| address.email.clone())
+        .collect();
+    Ok(Outgoing {
+        message_id,
+        raw,
+        from,
+        recipients,
+        security_recipients: Vec::new(),
+        attachment_count,
+    })
+}
+
+async fn send_action(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    action: &repo::actions::PendingAction,
+) -> Result<()> {
+    let Some(draft_id) = action.payload["draftId"].as_i64() else {
+        return Err(CoreError::Other("send action without draftId".into()));
+    };
+    // An earlier try reached the end of its message and still didn't send
+    // it, as the server refused it there: this one starts afresh.
+    if action.payload["smtpEndOfData"].as_bool() == Some(true) {
+        let action_id = action.id;
+        ctx.db
+            .write(move |conn| repo::actions::forget_end_of_data(conn, action_id))
             .await?;
+    }
+    // A send queued before the account stopped sending fails for good.
+    if !config.sends_mail() {
+        return Err(CoreError::NotFound(format!(
+            "an SMTP server for {}",
+            config.email
+        )));
+    }
+    tracing::info!(account_id = config.id, draft_id, "smtp send: starting");
+    let account_id = config.id;
+    // Another device's message, kept here as a draft: it goes out as that
+    // device built it, protected there if at all.
+    let shared = action.payload["asIs"].as_bool() == Some(true);
+    let outgoing = match action.payload["syncedSend"].as_str().filter(|_| shared) {
+        Some(sync_id) => shared_outgoing(&ctx.db, account_id, sync_id).await?,
+        None => build_outgoing(&ctx.db, &ctx.paths, account_id, draft_id).await?,
+    };
+    let Outgoing {
+        message_id: msg_id,
+        raw,
+        from,
+        recipients,
+        security_recipients,
+        attachment_count,
+    } = outgoing;
+    let raw = if shared {
+        raw
+    } else {
+        crate::mail_security::protect_draft(&ctx.db, config.id, draft_id, raw, security_recipients)
+            .await?
+    };
     // Persist the exact protected MIME before SMTP. It gives retries a stable
     // Message-ID and lets Sent filing run independently after delivery without
     // retaining composer attachments or rebuilding encrypted content.
@@ -1023,55 +1449,91 @@ async fn send_action(
         message_id = %msg_id,
         bytes = raw.len(),
         attachments = attachment_count,
-        to = detail.to.len(),
-        cc = detail.cc.len(),
-        bcc = bcc.len(),
+        recipients = recipients.len(),
         "smtp send: message built",
     );
 
-    let auth = match config.auth_kind {
-        AuthKind::Password => smtp::SmtpAuth::Password(
-            credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password).await?,
-        ),
-        AuthKind::Oauth2 => {
-            smtp::SmtpAuth::XOAuth2(ctx.tokens.access_token(config.id, config.provider).await?)
-        }
-    };
+    let auth = smtp::account_auth(ctx, config).await?;
 
-    let recipients: Vec<String> = detail
-        .to
-        .iter()
-        .chain(detail.cc.iter())
-        .chain(bcc.iter())
-        .map(|a| a.email.clone())
-        .collect();
     if recipients.is_empty() {
         return Err(CoreError::Smtp("no recipients".into()));
     }
 
+    // Another of the user's devices may have handed this message over
+    // already: it goes out only if the mail server shows it didn't.
+    let already_sent = if action.payload["checkFirst"].as_bool() == Some(true) {
+        match went_out(ctx, config, &msg_id).await? {
+            Some(sent) => sent,
+            None => {
+                return Err(CoreError::SendUncertain(
+                    "another of your devices may have sent this message already, and its mail server can't show whether it did".into(),
+                ));
+            }
+        }
+    } else {
+        false
+    };
+    let deadline = send_deadline(ctx, action.id).await?;
+    // From the end of its message on, the server may take it: a note of
+    // that is saved first, to stable storage, so a send that stops before
+    // the server's reply comes, as when the app stops, is never sent again
+    // by itself (see `repo::actions::recover_inflight`).
+    let end_of_data = || -> smtp::BeforeEnd {
+        let db = ctx.db.clone();
+        let action_id = action.id;
+        Box::pin(async move {
+            db.write_durable(move |tx| repo::actions::note_end_of_data(tx, action_id))
+                .await
+        })
+    };
     tracing::info!(
         account_id = config.id,
         host = %config.smtp_host,
         port = config.smtp_port,
         recipients = recipients.len(),
+        already_sent,
         "smtp send: dispatching",
     );
-    let submitted = match smtp::send_raw(config, &auth, &from.email, &recipients, &raw).await {
-        Err(CoreError::Auth(_)) if config.auth_kind == AuthKind::Oauth2 => {
-            // AUTH rejection happens before MAIL FROM/DATA, so it is safe to
-            // invalidate an unexpectedly stale provider token and retry the
-            // connection once without risking a duplicate delivery.
-            tracing::info!(
-                account_id = config.id,
-                provider = ?config.provider,
-                "SMTP rejected cached OAuth token; refreshing once"
-            );
-            ctx.tokens.invalidate(config.id).await;
-            let retry_auth =
-                smtp::SmtpAuth::XOAuth2(ctx.tokens.access_token(config.id, config.provider).await?);
-            smtp::send_raw(config, &retry_auth, &from.email, &recipients, &raw).await
+    let submitted = if already_sent {
+        Ok(())
+    } else {
+        match smtp::send_raw_before(
+            config,
+            &auth,
+            &from,
+            &recipients,
+            &raw,
+            deadline,
+            end_of_data(),
+        )
+        .await
+        {
+            Err(CoreError::Auth(_)) if config.auth_kind == AuthKind::Oauth2 => {
+                // AUTH rejection happens before MAIL FROM/DATA, so it is safe
+                // to invalidate an unexpectedly stale provider token and retry
+                // the connection once without risking a duplicate delivery.
+                tracing::info!(
+                    account_id = config.id,
+                    provider = ?config.provider,
+                    "SMTP rejected cached OAuth token; refreshing once"
+                );
+                ctx.tokens.invalidate(config.id).await;
+                let retry_auth = smtp::SmtpAuth::XOAuth2(
+                    ctx.tokens.access_token(config.id, config.provider).await?,
+                );
+                smtp::send_raw_before(
+                    config,
+                    &retry_auth,
+                    &from,
+                    &recipients,
+                    &raw,
+                    deadline,
+                    end_of_data(),
+                )
+                .await
+            }
+            result => result,
         }
-        result => result,
     };
     // Plain SMTP cannot list permitted From addresses, so the submission
     // outcome is the evidence shown next to the identity in settings.
@@ -1085,13 +1547,13 @@ async fn send_action(
         {
             let error = CoreError::Smtp(format!(
                 "the server refused to send as {}; ask your provider to allow this address or choose another sender ({message})",
-                from.email
+                from
             ));
             (SenderDeliveryStatus::Rejected, Some((message, error)))
         }
         Err(error) => return Err(error),
     };
-    let sender_email = from.email.clone();
+    let sender_email = from.clone();
     let server_reply = error.as_ref().map(|(message, _)| message.clone());
     // Best effort: after an accepted submission, failing here must not make
     // the durable action retry and deliver the message twice.
@@ -1257,12 +1719,14 @@ mod tests {
 
     #[test]
     fn command_rejections_are_permanent_but_transport_errors_retry() {
-        assert!(is_permanent(&CoreError::Imap(
+        assert!(is_permanent(&CoreError::ImapRefused(
             "NO [NOPERM] permission denied".into()
         )));
-        assert!(is_permanent(&CoreError::Imap(
-            "bad: invalid command".into()
+        assert!(is_permanent(&CoreError::ImapRefused(
+            "BAD invalid command".into()
         )));
+        // Only the server's own NO or BAD says so, not words of ours.
+        assert!(!is_permanent(&CoreError::Imap("no IMAP session".into())));
         assert!(is_permanent(&CoreError::Smtp(
             "554 transaction failed".into()
         )));
@@ -1424,3 +1888,8 @@ pub(crate) mod sent_tests;
 
 #[cfg(test)]
 mod move_tests;
+
+#[cfg(test)]
+mod mark_folder_read_tests;
+#[cfg(test)]
+mod read_receipt_tests;

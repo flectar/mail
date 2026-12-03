@@ -42,10 +42,22 @@ pub struct NewEventInfo {
     pub all_day: bool,
 }
 
+/// What became of a run of mail transfers to other accounts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TransferReport {
+    pub copied: u32,
+    pub moved: u32,
+    /// Messages whose target account had them already.
+    pub present: u32,
+    pub failed: u32,
+    /// Why the first transfer that failed did.
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
     SyncProgress(SyncProgress),
-    SyncStatus(SyncStatus),
+    SyncStatus(Box<SyncStatus>),
     MailNew {
         account_id: i64,
         thread_ids: Vec<i64>,
@@ -58,6 +70,13 @@ pub enum CoreEvent {
         state: String,
         error: Option<String>,
     },
+    /// Mail transfers to other accounts ended, done or failed.
+    TransfersFinished(TransferReport),
+    /// A sync found another number of an account's older unread messages
+    /// that are only on the server.
+    ServerOnlyUnreadChanged {
+        account_id: i64,
+    },
     ThreadWoke {
         thread_id: i64,
     },
@@ -68,6 +87,24 @@ pub enum CoreEvent {
         account_id: i64,
         sync_state: String,
         sync_error: Option<String>,
+        /// When sync asks the server again, while it waits because the
+        /// server asked it to (#251).
+        sync_retry_at: Option<i64>,
+    },
+    /// What the app knows of an account's automatic replies changed, read
+    /// from its server or saved to it.
+    AutoReplyChanged {
+        account_id: i64,
+    },
+    /// Where an account's rules run changed: on its server or in the app.
+    ServerRulesChanged {
+        account_id: i64,
+    },
+    /// A check stored all the mail the account's Inbox had when it started
+    /// at `at` (milliseconds since the epoch), as `Account::caught_up_at`.
+    AccountCaughtUp {
+        account_id: i64,
+        at: i64,
     },
     /// RAG "ask" retrieved its source messages (emitted before the answer
     /// streams, so the UI can show sources immediately).
@@ -118,7 +155,32 @@ pub enum CoreEvent {
     ContactsUpdated {
         account_id: i64,
     },
+    /// Settings changed outside the settings screens, such as by another
+    /// device through Flectar Mail Sync.
+    SettingsChanged,
+    /// Accounts were added or changed outside the account screens, such as
+    /// by another device through Flectar Mail Sync. Sync never removes one.
+    AccountsChanged,
+    /// Another device blocked a sender, or stopped blocking one, through
+    /// Flectar Mail Sync.
+    BlockedSendersChanged,
+    /// Where Flectar Mail Sync stands on this device.
+    DeviceSync(Box<crate::device_sync::DeviceSyncStatus>),
+    /// Progress of adding a device to Flectar Mail Sync, in the pairing the call
+    /// that started it returned.
+    DeviceSyncPairing {
+        pairing: u64,
+        event: crate::device_sync::PairingEvent,
+    },
 }
+
+/// Events the bus keeps for subscribers that fall behind. The channel
+/// allocates a slot for each of them up front, so large payloads go in a `Box`.
+const EVENT_BUS_CAPACITY: usize = 1024;
+const _: () = assert!(
+    std::mem::size_of::<CoreEvent>() <= 80,
+    "box the large CoreEvent payload"
+);
 
 #[derive(Clone)]
 pub struct EventBus {
@@ -127,7 +189,7 @@ pub struct EventBus {
 
 impl EventBus {
     pub fn new() -> Self {
-        let (tx, _) = broadcast::channel(1024);
+        let (tx, _) = broadcast::channel(EVENT_BUS_CAPACITY);
         EventBus { tx }
     }
 

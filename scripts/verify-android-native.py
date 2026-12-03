@@ -10,16 +10,32 @@ import tempfile
 import zipfile
 
 
-REQUIRED_EXPORTS = {
-    "ANativeActivity_onCreate",
-    *("Java_com_flectar_mail_FlectarActivity_" + method for method in (
+# The native methods each of the app's Java classes declares. ART looks them up
+# by name only when they are first called, so a missing one fails at run time.
+NATIVE_METHODS = {
+    "FlectarActivity": (
         "nativeGoogleAuthorizationResult",
         "nativeMicrosoftRedirect",
         "nativeDocumentResult",
         "nativeDocumentsResult",
         "nativeDocumentRequestActive",
         "nativeSuspendPdfPreview",
-    )),
+        "nativeTrimMemory",
+        "nativeResumed",
+        "nativePaused",
+        "nativeNotificationOpened",
+        "nativeNotificationPermissionAnswered",
+    ),
+    "GoogleAuthorization": ("nativeResult",),
+    "MailCheckJob": ("nativeCheck", "nativeStop"),
+    "NotificationActionReceiver": ("nativeRespond",),
+    "QrScanner": ("nativeResult",),
+}
+
+REQUIRED_EXPORTS = {
+    "ANativeActivity_onCreate",
+    *(f"Java_com_flectar_mail_{class_name}_{method}"
+      for class_name, methods in NATIVE_METHODS.items() for method in methods),
 }
 
 

@@ -1,31 +1,152 @@
-# Wayland clipboard backport
+# Slint winit backend patches
 
-Slint 1.18 replaced copypasta with arboard
-([Slint #12373](https://github.com/slint-ui/slint/pull/12373)). On Wayland,
-arboard needs the data-control protocol on a connection of its own. GNOME and
-COSMIC do not offer it by default, and compositors hide it from sandboxed
-clients. arboard then falls back to X11, which a Flatpak with
-`--socket=fallback-x11` does not have on Wayland. Slint silently uses a no-op
-clipboard, so copy and paste do nothing (Mail #108).
+## Wayland file drops
+
+Slint 1.19 still runs on winit 0.30, which doesn't report files dragged onto a
+window on Wayland. Files dragged from a file manager onto Flectar Mail did
+nothing there, in the Flatpak too. The clipboard's own data device takes those
+drags instead (see `patches/smithay-clipboard/README.md`), and this patch hands
+them to the window as the `HoveredFile`, `HoveredFileCancelled` and
+`DroppedFile` events winit gives on other platforms. Slint's own winit 0.31
+branch reports them natively.
+
+## Smooth and tear-free frames on Windows
+
+In CPU mode on Windows, scrolling tore (Mail #343). In about a quarter of the
+frames of a recording, the top of the window showed the new frame and the
+bottom the previous one, with the line slowly moving. Animations didn't run
+smoothly either. Two causes add up.
+
+Softbuffer blits each frame into the window with GDI. Since Windows 7, GDI
+draws straight into the surface that DWM composes from, and nothing marks the
+end of a frame, so a composition during the blit shows half of each. A swap
+chain hands DWM complete frames, which is why GPU mode never tore. Chromium's
+software output and Firefox's software WebRender present CPU-rendered frames
+through a DXGI swap chain for this reason, and GTK can too.
+
+The frame throttle also started a frame every whole number of milliseconds
+from the monitor's refresh rate, every 16 ms at 60 Hz instead of every 16.67
+ms. Frames slipped against the display by about 0.67 ms each, so every 25th one
+was shown twice or not at all, and the blits kept passing through DWM's
+compositions.
+
+## Windows that fit the screen
+
+winit creates a window at the default position with the default size and only
+then gives it the size Slint asks for. Windows cascades that position off the
+top left of a monitor for a window of the default size, so a window sized for a
+larger screen opened partly below the screen edge or behind the taskbar
+(Mail #433). The main window asks for 1320 by 800 logical pixels. That is
+taller than a 1366 by 768 screen, and at 125% scale on a 1920 by 1080 screen it
+leaves no room for the offset Windows places it at. Its client area also came
+out taller than asked by the caption, because winit adds a standard frame to
+the size and Flectar Mail's window draws its own title bar. The bottom of the
+window, with the last rows of the mail list, stayed out of reach until the
+window was moved. In alpha.7 that part also stayed white once the window was
+moved onto the screen, which Slint 1.19 and the DXGI presenter fixed.
+Microsoft's guidance for window placement is to move such a window until all
+of it is visible on its monitor, and to shrink a resizable window that is
+larger than the monitor until it fits. Chromium sizes its first window to the
+work area in the same way.
+
+## Windows that come back from the tray
+
+Flectar Mail destroys its window when it goes to the tray (`src/desktop.rs`),
+and Slint creates it again on show at its preferred size. The size the user
+gave the window was lost, and so was the size a maximized window goes back to
+when restored. On Windows Server 2025, a window closed from the taskbar while
+minimized came back at -32000, -32000, the position Windows parks minimized
+windows at, off every screen, until patch 0005 moved it. Slint's main branch
+does the same, creating every window at its preferred size. Microsoft's
+guidance for redisplayed windows is to show them with the size, location and
+state they had, and to move or resize them only when the monitor configuration
+no longer allows that.
+
+## Windows that open at the size they had
+
+Flectar Mail gives its main window the size it had when it was last closed
+(Mail #254), as Slint's `set_size` before the window is shown. That size is the
+client area's, and winit makes a frame for it with a caption. Flectar Mail's
+window draws its own title bar, so on Windows its client area came out taller
+than the saved size by the caption and the top border, the same as for the
+preferred size before patch 0005, and it grew by that much at every start.
 
 ## Sources and adaptation
 
-`crates/i-slint-backend-winit` is the published 1.18.1 archive, revision
-`372cf0ee5577c3dfec309a45e7b778ba4e81b734`, plus two patches.
-`0001-wayland-clipboard.patch` is
-[Slint #14248](https://github.com/slint-ui/slint/pull/14248) at
-`cb91c1927cd8c17649ba445d28d3a0c2a0041238`, adapted to 1.18.1's `cfg_if`
-block and normalized manifest. On Wayland, smithay-clipboard uses the event
-loop's own `wl_display` with the core `wl_data_device` and primary-selection
-protocols, which every compositor offers to sandboxed clients too. arboard
-stays for X11. The upstream changelog and lockfile hunks are omitted.
-`0002-dependency-scanner.patch` lists five dependencies that the release
-declares but does not import, so `cargo machete` can scan the crate.
-`Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
-omitted; both application lockfiles resolve the patched manifest.
+`crates/i-slint-backend-winit` is the published 1.19.0 archive, revision
+`e436f546f71481d786cbc2a74316b1be1ef678c1`, plus seven patches.
+`0001-dependency-scanner.patch` lists five dependencies that the release
+declares but does not import, so `cargo machete` can scan the crate. The other
+six are ours.
 
-smithay-clipboard is pinned to 0.7.2, which uses SCTK 0.19 like winit 0.30.
-Version 0.7.3 moved to SCTK 0.20 and would build a second copy.
+`0002-wayland-file-drops.patch` gives the clipboard a drop handler that sends
+each drag to the event loop, which finds the window by its Wayland surface and
+dispatches the winit events. For a drop with a document portal key, the handler
+asks the FileTransfer portal for files a sandboxed app can read.
+
+`0003-frame-pacing-on-the-compositor-clock.patch` computes the throttle's
+period in nanoseconds on every platform. On Windows it also starts each frame
+at DWM's next vblank, which `DwmGetCompositionTimingInfo` gives, as Chromium
+paces its software frames and winit #2412 proposes. When DWM has no timing, or
+follows a monitor with another refresh rate than the window's, the plain
+period is used.
+
+`0004-windows-software-present-through-dxgi.patch` presents the software
+renderer's frames through a two-buffer flip model swap chain, as Chromium's
+software output does. Slint draws into a CPU-readable staging texture of a WARP
+device, which needs no graphics driver. The damage is copied into the back
+buffer, and `Present1` hands DWM the whole frame with its dirty rectangles. All
+windows share one device. Where Direct3D 11 or DXGI isn't available, when the
+first present fails, and when `SLINT_SOFTWARE_GDI` is set, softbuffer draws
+with GDI as before. GDI no longer draws into a window once a flip model swap
+chain presented to it, even after the swap chain is gone, so a present that
+fails later gets a new swap chain instead. The swap chain's two buffers add two
+window-sized surfaces, and the staging texture takes the place of softbuffer's
+bitmap. The Windows packaging job runs `scripts/test-clean-exit.py` with both
+presenters and prints the app's memory for each.
+
+`0005-windows-fit-new-windows-into-the-work-area.patch` checks a window on
+Windows before its first frame, after Slint gave it its preferred size. When
+the window doesn't fit in the work area of the monitor that Windows put it on,
+it moves inside and shrinks as far as needed. The patch sets the outer frame
+itself, from the borders the window actually has, so the client area gets the
+size Slint asked for. Flectar Mail's window keeps only the side and bottom
+borders of the standard frame. A minimized window is left alone. Slint shows a
+hidden window again where the user left it, unless it is on no monitor at all,
+for example after the monitor it was on was disconnected. The Windows packaging
+job's `scripts/test-clean-exit.py` fails when a window of the app doesn't fit
+the work area of its monitor. The runners' screen is 1024 by 768 pixels.
+
+`0006-keep-a-window-s-size-and-place-across-hiding.patch` records where a
+window is before hiding destroys it. On Windows that is the window's placement,
+with the rectangle it has when restored, which stays the one the user gave it
+while the window is minimized or maximized, and the work area of its monitor.
+The window created again on show gets that placement back before its first
+frame instead of its preferred size. Patch 0005 then moves it only when that
+work area changed while it was hidden, as after a resolution change, or when it
+is on no monitor at all. Elsewhere the window is created at the size it had,
+which `suspend()` saved, unless it was maximized or full screen, since that
+size isn't the one it is restored to. A size or position the application sets
+while the window is hidden wins. Flectar Mail maximizes the window again itself
+(`src/window_controller.rs`).
+
+`0007-windows-frame-a-size-set-before-showing.patch` keeps a size the
+application sets while a window has no native window, and on Windows passes it
+to patch 0005's check when the window is shown, as the preferred size is. The
+frame is then set from the borders the window actually has, so the client area
+gets that size. A window created maximized would be shown at once and remember
+the frame winit made, so Flectar Mail maximizes its window only after showing
+it (`src/window_places.rs`).
+
+`Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
+omitted, and the application lockfiles resolve the patched manifest.
+
+Slint 1.19 reaches the Wayland clipboard through smithay-clipboard on the event
+loop's own connection
+([Slint #14248](https://github.com/slint-ui/slint/pull/14248)), which Flectar
+Mail carried as a backport for Slint 1.18 (Mail #108). smithay-clipboard is
+pinned to 0.7.2, which uses SCTK 0.19 like winit 0.30. Version 0.7.3 moved to
+SCTK 0.20 and would build a second copy.
 
 The reader's rich-text copy and primary selection still go through arboard
 (`src/reader_clipboard.rs`). Where arboard has no backend, rich copy falls back
@@ -38,11 +159,14 @@ python3 scripts/verify-slint-winit.py
 ```
 
 The verifier downloads the checksum-pinned archive, checks its revision,
-applies the patch, and compares every file with the vendored crate. It also
-checks the desktop/Android patch wiring, that both lockfiles resolve the local
-crate for Slint 1.18.1, and the smithay-clipboard pin.
+applies the patches, and compares every file with the vendored crate. It also
+checks that the root, Android and OpenHarmony workspaces patch the crate, that
+their lockfiles resolve it locally for Slint 1.19.0, and the smithay-clipboard
+pin.
 
-When a Slint release includes #14248, remove the vendored crate, this
-directory, both manifest patches, the `.gitignore` and `.gitattributes`
-entries, the verifier, and its CI step. Then update both lockfiles and
-`packaging/flatpak/cargo-sources.json`.
+When Flectar Mail moves to a Slint release on winit 0.31, the file drop patch
+goes together with smithay-clipboard, as `patches/smithay-clipboard/README.md`
+lists. The frame patches stay until a Slint release paces and presents software
+frames the same way, and the window patches until it places windows in the work
+area, keeps their size and place across hiding and gives a size set before
+showing to the client area. Remove the vendored crate when none is left.

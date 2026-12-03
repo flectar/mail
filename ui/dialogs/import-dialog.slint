@@ -1,5 +1,6 @@
-import { ComboBox, ScrollView } from "std-widgets.slint";
-import { AppTheme } from "../design-system.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Select } from "../components/select.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { Button } from "../components/button.slint";
 import { SelectionCheckBox } from "../components/controls.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
@@ -130,7 +131,7 @@ global ImportText {
         if code == "missing-email" { return @tr("No valid email address was found."); }
         if code == "missing-incoming-server" { return @tr("No incoming mail server is configured."); }
         if code == "incoming-protocol-unsupported" { return @tr("The incoming server {} uses a protocol Flectar Mail does not support.", detail); }
-        if code == "missing-outgoing-server" { return @tr("No outgoing mail server is configured."); }
+        if code == "missing-outgoing-server" { return @tr("No outgoing mail server is configured, so the account only receives mail."); }
         if code == "outgoing-protocol-unsupported" { return @tr("The outgoing server {} uses a protocol Flectar Mail does not support.", detail); }
         if code == "unencrypted-incoming" { return @tr("The incoming server {} is not encrypted, so your password and mail cross the network unprotected.", detail); }
         if code == "unencrypted-outgoing" { return @tr("The outgoing server {} is not encrypted, so your password and mail cross the network unprotected.", detail); }
@@ -139,10 +140,9 @@ global ImportText {
         if code == "incoming-sign-in-unsupported" && detail == "none" { return @tr("The incoming server connects without signing in, which Flectar Mail does not support."); }
         if code == "incoming-sign-in-unsupported" && detail == "client certificate" { return @tr("The incoming server signs in with a client certificate, which Flectar Mail does not support."); }
         if code == "incoming-sign-in-unsupported" { return @tr("The incoming server signs in with {}, which Flectar Mail does not support.", detail); }
-        if code == "outgoing-sign-in-unsupported" && detail == "none" { return @tr("The outgoing server sends mail without signing in, which Flectar Mail does not support."); }
         if code == "outgoing-sign-in-unsupported" && detail == "client certificate" { return @tr("The outgoing server signs in with a client certificate, which Flectar Mail does not support."); }
         if code == "outgoing-sign-in-unsupported" { return @tr("The outgoing server signs in with {}, which Flectar Mail does not support.", detail); }
-        if code == "separate-outgoing-login" { return @tr("The outgoing server signs in as {}. Flectar Mail uses one sign-in for both servers.", detail); }
+        if code == "separate-outgoing-login" { return @tr("The outgoing server signs in as {}. If its password differs from the account's, enter it in Advanced settings when you sign in.", detail); }
         if code == "missing-username" { return @tr("The incoming server has no user name."); }
         if code == "invalid-server" { return @tr("The server settings for {} are not valid.", detail); }
         if code == "duplicate-in-source" { return @tr("This address appears earlier in the file."); }
@@ -291,7 +291,7 @@ component MailRow inherits Rectangle {
             padding-top: 4px;
             padding-bottom: 4px;
             // Long addresses must not widen the list past the dialog.
-            ComboBox {
+            Select {
                 horizontal-stretch: 1;
                 min-width: 120px;
                 max-width: root.compact ? 100000px : 280px;
@@ -402,7 +402,7 @@ export component ImportDialog inherits Rectangle {
     callback open-accounts();
     callback show-mail();
 
-    background: #00000066;
+    background: AppTheme.scrim;
     accessible-role: groupbox;
     accessible-label: @tr("Import accounts and mail");
 
@@ -457,7 +457,7 @@ export component ImportDialog inherits Rectangle {
             height: root.compact ? parent.height : min(640px, parent.height - 48px);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            border-radius: root.compact ? 0px : 12px;
+            border-radius: root.compact ? 0px : LayoutMetrics.corner-base * 1.2;
             border-width: root.compact ? 0px : 1px;
             border-color: AppTheme.border;
             background: AppTheme.surface;
@@ -519,7 +519,7 @@ export component ImportDialog inherits Rectangle {
                                     reject
                                 }
                                 Rectangle {
-                                    border-radius: 8px;
+                                    border-radius: LayoutMetrics.corner-radius;
                                     border-width: profile-key.focus-visible ? 2px : 1px;
                                     border-color: profile-hit.has-hover || profile-key.focus-visible ? AppTheme.accent : AppTheme.border-subtle;
                                     background: profile-hit.has-hover ? AppTheme.accent-pale : AppTheme.surface-raised;
@@ -604,7 +604,7 @@ export component ImportDialog inherits Rectangle {
                     }
                     if AccountImport.stage == "importing" && AccountImport.mail-progress >= 0 : Rectangle {
                         height: 6px;
-                        border-radius: 3px;
+                        border-radius: self.height / 2;
                         background: AppTheme.border-subtle;
                         accessible-role: progress-indicator;
                         accessible-label: @tr("Importing mail…");
@@ -658,7 +658,7 @@ export component ImportDialog inherits Rectangle {
                         VerticalLayout {
                             spacing: 8px;
                             for account[index] in AccountImport.accounts : Rectangle {
-                                border-radius: 8px;
+                                border-radius: LayoutMetrics.corner-radius;
                                 border-width: 1px;
                                 border-color: account.selected ? AppTheme.accent : AppTheme.border-subtle;
                                 background: account.status == "ready" ? AppTheme.surface-raised : AppTheme.surface;
@@ -924,7 +924,7 @@ export component ImportActivity inherits Rectangle {
             }
             if root.running && AccountImport.mail-progress >= 0 : Rectangle {
                 height: 3px;
-                border-radius: 1.5px;
+                border-radius: self.height / 2;
                 background: AppTheme.border-subtle;
                 Rectangle {
                     x: 0;

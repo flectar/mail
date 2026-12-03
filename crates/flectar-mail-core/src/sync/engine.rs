@@ -10,6 +10,13 @@
 //! therefore finish in seconds and the actor is back in IDLE almost
 //! immediately, so new mail keeps arriving fast even during a huge backfill.
 //!
+//! Each cycle first asks the server for every folder's STATUS, in one
+//! LIST-STATUS command where offered, and opens only the folders whose counts
+//! changed since they were last synced; every fifth cycle still opens them
+//! all, since STATUS does not report stars or labels. A folder the server
+//! refuses to open is skipped on the same connection, and the folder list is
+//! read again, so one renamed or deleted on the server goes away.
+//!
 //! On servers that support it the actor waits in IMAP IDLE between cycles, so
 //! new inbox mail wakes it within seconds; the user-selected periodic cycle is
 //! still a correctness backstop. Servers without IDLE use that same cadence. Either
@@ -27,8 +34,11 @@ use crate::models::*;
 use crate::oauth::tokens::TokenProvider;
 use crate::queue;
 use rusqlite::OptionalExtension;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, watch};
+
+use super::pacing::{self, Pause};
 
 const HEADER_CHUNK: usize = 200;
 /// Priority reads stay small so opening one thread never monopolizes the
@@ -71,11 +81,20 @@ const MAX_MICROSOFT_BATCH_BYTES: u64 = 4 * 1024 * 1024;
 const BODY_POOL_CONNS: usize = 2;
 const HISTORY_CHUNK: u32 = 500;
 const CYCLE_SECS: u64 = 60;
+/// How long the folder list stays current before LIST reads it again, as in
+/// K-9 Mail (Geary: 15 minutes). A folder the server refuses to open has it
+/// read at once.
+const FOLDER_LIST_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 /// Short retry used only while a new account does not have an Inbox row yet.
 const IDLE_FALLBACK_SECS: u64 = 20;
+/// A connection that waited this long between checks is tried with NOOP
+/// before a check uses it.
+const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+/// Checks further apart than this close the connection between them.
+const KEEP_OPEN_MOST: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 /// Re-issue IDLE at least this often (RFC 2177 recommends < 29 min) to keep the
 /// connection alive through NAT/firewall idle timeouts.
-const IDLE_MAX_SECS: u64 = 25 * 60;
+const IDLE_MAX: std::time::Duration = std::time::Duration::from_secs(25 * 60);
 const FLAG_WINDOW: i64 = 1000; // most recent N UIDs get flag reconciliation
 const SYNC_COMMAND_QUEUE_CAPACITY: usize = 64;
 const PRIORITY_FETCH_QUEUE_CAPACITY: usize = 128;
@@ -88,10 +107,52 @@ struct InboxBaseline {
     first_live_uid: u32,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct CycleMode {
+    /// Cycles completed so far; every fifth checks every folder in full.
+    cycle: u64,
     foreground_only: bool,
     immediate_follow_up: bool,
+    /// Whether one LIST reports every folder's STATUS on this connection.
+    list_status: bool,
+    /// What the server pushed for the Inbox during IDLE since the last cycle.
+    inbox_pushed: PushedChanges,
+    folders: FolderSync,
+}
+
+/// Which folders a cycle syncs besides the Inbox (#253).
+#[derive(Debug, Clone, Default)]
+struct FolderSync {
+    /// The folders this device leaves out of its background sync, by path.
+    unsynced: std::collections::BTreeSet<String>,
+    /// Folders opened since the last cycle, which it checks in full though
+    /// they're left out.
+    checks: HashSet<i64>,
+}
+
+impl FolderSync {
+    /// Whether the cycle syncs `folder`.
+    fn includes(&self, folder: &Folder) -> bool {
+        repo::folders::syncs(folder, &self.unsynced) || self.checks.contains(&folder.id)
+    }
+}
+
+/// Changes the server reported for the selected Inbox during IDLE. The next
+/// cycle checks for them at once instead of at its next full pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PushedChanges {
+    flags: bool,
+    removals: bool,
+}
+
+impl PushedChanges {
+    fn add(&mut self, change: imap::MailboxChange) {
+        match change {
+            imap::MailboxChange::Flags => self.flags = true,
+            imap::MailboxChange::Removal => self.removals = true,
+            imap::MailboxChange::Arrival => {}
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -121,8 +182,16 @@ pub struct AccountHandle {
     restore_tx: Option<mpsc::Sender<RestoreRequest>>,
     /// Unset for local mail, which has no settings.
     settings_tx: Option<watch::Sender<crate::models::AccountSettings>>,
+    /// The account's server timeout, which its tasks wait by (#252).
+    server_timeout: std::time::Duration,
+    /// IMAP and JMAP accounts: folders opened that the account's sync leaves
+    /// out, which its next pass checks (#253).
+    folder_checks: Option<FolderChecks>,
     tasks: Vec<tokio::task::AbortHandle>,
 }
+
+/// Folders an IMAP or JMAP account's worker checks in its next pass (#253).
+pub(crate) type FolderChecks = Arc<std::sync::Mutex<HashSet<i64>>>;
 
 /// A request to download a stored message's original file again after it
 /// went missing from this device. Answered with the file's new path.
@@ -141,7 +210,31 @@ pub(crate) enum PriorityFetchCmd {
         attachment_id: i64,
         complete: oneshot::Sender<std::result::Result<Vec<u8>, String>>,
     },
+    /// Search the account's server past the mail kept here.
+    Search {
+        tree: crate::search::Expr,
+        cursor: ServerSearchCursor,
+        limit: usize,
+        complete: oneshot::Sender<std::result::Result<ServerHits, String>>,
+    },
 }
+
+/// What a server search of one account found: its messages, kept here as
+/// their headers, newest first, and where the search goes on from unless it
+/// found all there is.
+#[derive(Debug)]
+pub(crate) struct ServerHits {
+    pub message_ids: Vec<i64>,
+    pub next: Option<ServerSearchCursor>,
+}
+
+/// How long a server search may take, a slow server's whole folder list
+/// included.
+const SERVER_SEARCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// How many pages of a server's results one page of a server search goes
+/// through for mail not kept here, when the newest are kept here already.
+pub(crate) const SERVER_SEARCH_PAGES: usize = 20;
 
 impl AccountHandle {
     pub fn send(&self, cmd: SyncCmd) -> bool {
@@ -196,6 +289,19 @@ impl AccountHandle {
         }
     }
 
+    /// Check a folder this device leaves out of its sync, once, as it's
+    /// opened (#253). Whether the account's worker was told.
+    pub fn check_folder(&self, folder_id: i64) -> bool {
+        let Some(checks) = &self.folder_checks else {
+            return false;
+        };
+        checks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(folder_id);
+        self.send(SyncCmd::SyncNow { complete: None })
+    }
+
     pub fn sync_now(&self) -> oneshot::Receiver<std::result::Result<(), String>> {
         let (tx, rx) = oneshot::channel();
         self.send(SyncCmd::SyncNow { complete: Some(tx) });
@@ -229,6 +335,34 @@ impl AccountHandle {
             .map_err(CoreError::Other)
     }
 
+    /// Searches the account's server for `tree` from `cursor`: the newest
+    /// `limit` messages it finds, kept here as their headers.
+    pub(crate) async fn search_server(
+        &self,
+        tree: crate::search::Expr,
+        cursor: ServerSearchCursor,
+        limit: usize,
+    ) -> Result<ServerHits> {
+        let (tx, rx) = oneshot::channel();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            self.body_tx.send(PriorityFetchCmd::Search {
+                tree,
+                cursor,
+                limit,
+                complete: tx,
+            }),
+        )
+        .await
+        .map_err(|_| CoreError::Other("the mail reader is busy".into()))?
+        .map_err(|_| CoreError::Other("the mail reader stopped".into()))?;
+        tokio::time::timeout(SERVER_SEARCH_TIMEOUT, rx)
+            .await
+            .map_err(|_| CoreError::Network("the server took too long to search".into()))?
+            .map_err(|_| CoreError::Other("the mail reader stopped".into()))?
+            .map_err(CoreError::Other)
+    }
+
     pub async fn fetch_attachment(&self, attachment_id: i64) -> Result<Vec<u8>> {
         let (tx, rx) = oneshot::channel();
         tokio::time::timeout(
@@ -242,13 +376,33 @@ impl AccountHandle {
         .map_err(|_| CoreError::Other("attachment reader queue is busy".into()))?
         .map_err(|_| CoreError::Other("attachment reader stopped".into()))?;
         tokio::time::timeout(
-            imap::ATTACHMENT_TIMEOUT + std::time::Duration::from_secs(10),
+            crate::net::timeouts::stretch(imap::ATTACHMENT_TIMEOUT, self.server_timeout)
+                + std::time::Duration::from_secs(10),
             rx,
         )
         .await
         .map_err(|_| CoreError::Imap("attachment request timed out".into()))?
         .map_err(|_| CoreError::Other("attachment reader stopped".into()))?
         .map_err(CoreError::Other)
+    }
+}
+
+#[cfg(test)]
+impl AccountHandle {
+    /// A handle whose commands go to `tx`, with no worker behind it.
+    pub(crate) fn for_test(account_id: i64, tx: mpsc::Sender<SyncCmd>) -> Self {
+        let (body_tx, _) = mpsc::channel(1);
+        Self {
+            account_id,
+            tx,
+            body_tx,
+            send_tx: None,
+            restore_tx: None,
+            settings_tx: None,
+            server_timeout: crate::net::timeouts::STANDARD,
+            folder_checks: None,
+            tasks: Vec::new(),
+        }
     }
 }
 
@@ -269,6 +423,8 @@ mod account_handle_tests {
             send_tx: Some(send_tx),
             restore_tx: None,
             settings_tx: Some(settings_tx),
+            server_timeout: crate::net::timeouts::STANDARD,
+            folder_checks: None,
             tasks: Vec::new(),
         };
 
@@ -286,95 +442,143 @@ pub struct SyncCtx {
     pub paths: Arc<Paths>,
     pub tokens: TokenProvider,
     pub credentials: CredentialStoreHandle,
+    /// When each account's server asked to be left alone until, and how
+    /// many connections it takes (#251).
+    pub pace: Arc<super::pacing::Pace>,
+    /// Whether downloading ahead of time waits on a metered connection
+    /// (#253).
+    pub metered: Arc<crate::net::metered::Metered>,
 }
 
 pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     let account_id = config.id;
+    if config.mail_protocol != MailProtocol::Local {
+        ctx.pace.starting(account_id);
+    }
     let (tx, rx) = mpsc::channel(SYNC_COMMAND_QUEUE_CAPACITY);
     let (body_tx, body_rx) = mpsc::channel(PRIORITY_FETCH_QUEUE_CAPACITY);
     let (settings_tx, settings_rx) = watch::channel(config.settings.clone());
+    // Every task of the account waits for its servers as long as its server
+    // timeout says (#252).
+    let server_timeout = config.settings.connection.server_timeout();
+    let folder_checks = matches!(
+        config.mail_protocol,
+        MailProtocol::Imap | MailProtocol::Jmap
+    )
+    .then(FolderChecks::default);
     // API protocols own their submission queues. SMTP-based protocols get a
     // dedicated submission worker that never waits behind mailbox sync.
-    let (joins, send_tx, restore_tx) = match config.mail_protocol {
-        MailProtocol::Gmail => (
-            crate::sync::gmail::spawn(ctx, config, rx, body_rx, settings_rx),
-            None,
-            None,
-        ),
-        MailProtocol::Jmap => (
-            crate::jmap::sync::spawn(ctx, config, rx, body_rx, settings_rx),
-            None,
-            None,
-        ),
-        MailProtocol::Imap => {
-            let (send_tx, send_rx) = mpsc::channel(1);
-            // These carry idempotent wakeups rather than work. A single
-            // pending item represents every newer nudge and prevents bursts
-            // from retaining memory.
-            let (pool_tx, pool_rx) = mpsc::channel(1);
-            let (hist_tx, hist_rx) = mpsc::channel(1);
-            let joins = vec![
-                tokio::spawn(run_send_dispatcher(
+    let (joins, send_tx, restore_tx) =
+        crate::net::timeouts::sync_scope(server_timeout, || match config.mail_protocol {
+            MailProtocol::Gmail => {
+                // Rules can run there as Gmail filters.
+                let rules = crate::net::timeouts::spawn(crate::server_rules::watch(
                     ctx.clone(),
                     config.clone(),
-                    send_rx,
-                    tx.clone(),
-                )),
-                tokio::spawn(run_actor(
-                    ctx.clone(),
-                    config.clone(),
+                ));
+                let mut joins = crate::sync::gmail::spawn(ctx, config, rx, body_rx, settings_rx);
+                joins.push(rules);
+                (joins, None, None)
+            }
+            MailProtocol::Jmap => (
+                crate::jmap::sync::spawn(
+                    ctx,
+                    config,
                     rx,
-                    pool_tx.clone(),
-                    hist_tx,
-                )),
-                tokio::spawn(run_body_fetcher(ctx.clone(), config.clone(), body_rx)),
-                tokio::spawn(run_backfill_pool(
-                    ctx.clone(),
-                    config.clone(),
-                    pool_rx,
-                    settings_rx.clone(),
-                )),
-                tokio::spawn(run_history_backfill(
-                    ctx,
-                    config,
-                    hist_rx,
-                    pool_tx,
+                    body_rx,
                     settings_rx,
-                )),
-            ];
-            (joins, Some(send_tx), None)
-        }
-        MailProtocol::Pop3 => {
-            let (send_tx, send_rx) = mpsc::channel(1);
-            let (restore_tx, restore_rx) = mpsc::channel(PRIORITY_FETCH_QUEUE_CAPACITY);
-            let joins = vec![
-                tokio::spawn(run_send_dispatcher(
-                    ctx.clone(),
-                    config.clone(),
-                    send_rx,
-                    tx.clone(),
-                )),
-                tokio::spawn(crate::sync::pop3::run(
-                    ctx,
-                    config,
-                    crate::sync::pop3::Inputs {
-                        commands: rx,
-                        reads: body_rx,
-                        restores: restore_rx,
-                        settings: settings_rx,
-                    },
-                )),
-            ];
-            (joins, Some(send_tx), Some(restore_tx))
-        }
-        MailProtocol::Local => (
-            vec![tokio::spawn(crate::sync::local::run(
-                ctx, account_id, rx, body_rx,
-            ))],
-            None,
-            None,
-        ),
-    };
+                    folder_checks.clone().unwrap_or_default(),
+                ),
+                None,
+                None,
+            ),
+            MailProtocol::Imap => {
+                let (send_tx, send_rx) = mpsc::channel(1);
+                // These carry idempotent wakeups rather than work. A single
+                // pending item represents every newer nudge and prevents bursts
+                // from retaining memory.
+                let (pool_tx, pool_rx) = mpsc::channel(1);
+                let (hist_tx, hist_rx) = mpsc::channel(1);
+                let mut joins = vec![
+                    crate::net::timeouts::spawn(run_send_dispatcher(
+                        ctx.clone(),
+                        config.clone(),
+                        send_rx,
+                        tx.clone(),
+                    )),
+                    crate::net::timeouts::spawn(run_actor(
+                        ctx.clone(),
+                        config.clone(),
+                        rx,
+                        pool_tx.clone(),
+                        hist_tx,
+                        settings_rx.clone(),
+                        folder_checks.clone().unwrap_or_default(),
+                    )),
+                    crate::net::timeouts::spawn(run_body_fetcher(
+                        ctx.clone(),
+                        config.clone(),
+                        body_rx,
+                    )),
+                    crate::net::timeouts::spawn(run_backfill_pool(
+                        ctx.clone(),
+                        config.clone(),
+                        pool_rx,
+                        settings_rx.clone(),
+                    )),
+                    crate::net::timeouts::spawn(run_history_backfill(
+                        ctx.clone(),
+                        config.clone(),
+                        hist_rx,
+                        pool_tx,
+                        settings_rx,
+                    )),
+                ];
+                // Other IMAP servers may keep automatic replies and rules in
+                // a Sieve script. Microsoft keeps replies in the mailbox
+                // settings, and rules as inbox rules.
+                if config.provider == Provider::Generic {
+                    joins.push(crate::net::timeouts::spawn(crate::sieve::watch(
+                        ctx, config,
+                    )));
+                } else if config.provider == Provider::Microsoft {
+                    joins.push(crate::net::timeouts::spawn(crate::server_rules::watch(
+                        ctx, config,
+                    )));
+                }
+                (joins, Some(send_tx), None)
+            }
+            MailProtocol::Pop3 => {
+                let (send_tx, send_rx) = mpsc::channel(1);
+                let (restore_tx, restore_rx) = mpsc::channel(PRIORITY_FETCH_QUEUE_CAPACITY);
+                let joins = vec![
+                    crate::net::timeouts::spawn(run_send_dispatcher(
+                        ctx.clone(),
+                        config.clone(),
+                        send_rx,
+                        tx.clone(),
+                    )),
+                    crate::net::timeouts::spawn(crate::sync::pop3::run(
+                        ctx,
+                        config,
+                        crate::sync::pop3::Inputs {
+                            commands: rx,
+                            reads: body_rx,
+                            restores: restore_rx,
+                            settings: settings_rx,
+                        },
+                    )),
+                ];
+                (joins, Some(send_tx), Some(restore_tx))
+            }
+            MailProtocol::Local => (
+                vec![tokio::spawn(crate::sync::local::run(
+                    ctx, account_id, rx, body_rx,
+                ))],
+                None,
+                None,
+            ),
+        });
     AccountHandle {
         account_id,
         tx,
@@ -382,6 +586,8 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
         send_tx,
         restore_tx,
         settings_tx: Some(settings_tx),
+        server_timeout,
+        folder_checks,
         tasks: joins
             .iter()
             .map(tokio::task::JoinHandle::abort_handle)
@@ -401,6 +607,8 @@ pub fn spawn_local(ctx: SyncCtx, account_id: i64) -> AccountHandle {
         send_tx: None,
         restore_tx: None,
         settings_tx: None,
+        server_timeout: crate::net::timeouts::STANDARD,
+        folder_checks: None,
         tasks: vec![join.abort_handle()],
     }
 }
@@ -522,6 +730,7 @@ async fn run_body_fetcher(
                         match connect(&ctx, &config).await {
                             Ok(value) => session = Some(value),
                             Err(error) => {
+                                note_limit(&ctx, account_id, &error);
                                 result = Err(error);
                                 break;
                             }
@@ -536,6 +745,49 @@ async fn run_body_fetcher(
                     match fetch_attachment_bytes(&ctx, active_session, attachment_id).await {
                         Ok(bytes) => {
                             result = Ok(bytes);
+                            break;
+                        }
+                        Err(error) => {
+                            result = Err(error);
+                            if let Some(value) = session.take() {
+                                imap::logout(value).await;
+                            }
+                        }
+                    }
+                }
+                let _ = complete.send(result.map_err(|error| error.to_string()));
+                continue;
+            }
+            PriorityFetchCmd::Search {
+                tree,
+                cursor,
+                limit,
+                complete,
+            } => {
+                let mut result = Err(CoreError::Other("the server search did not run".into()));
+                for _ in 0..2 {
+                    if session.is_none() {
+                        match connect(&ctx, &config).await {
+                            Ok(value) => session = Some(value),
+                            Err(error) => {
+                                note_limit(&ctx, account_id, &error);
+                                result = Err(error);
+                                break;
+                            }
+                        }
+                    }
+                    let Some(active_session) = session.as_mut() else {
+                        break;
+                    };
+                    match search_server(&ctx, &config, active_session, &tree, &cursor, limit).await
+                    {
+                        Ok(hits) => {
+                            result = Ok(hits);
+                            break;
+                        }
+                        // The server refused the search itself: asking again won't help.
+                        Err(error @ CoreError::ImapRefused(_)) => {
+                            result = Err(error);
                             break;
                         }
                         Err(error) => {
@@ -578,6 +830,7 @@ async fn run_body_fetcher(
                     Ok(s) => session = Some(s),
                     Err(e) => {
                         tracing::warn!(account_id, error = %e, "body fetcher: connect failed");
+                        note_limit(&ctx, account_id, &e);
                         break;
                     }
                 }
@@ -585,6 +838,13 @@ async fn run_body_fetcher(
             match fetch_bodies_batch(&ctx, &config, &mut session, &ids).await {
                 Ok(()) => {
                     fetched = true;
+                    break;
+                }
+                // Asking again at once would only count against the account.
+                Err(e @ CoreError::RateLimited { .. }) => {
+                    tracing::warn!(account_id, error = %e, "body fetcher: the server asked to wait");
+                    note_limit(&ctx, account_id, &e);
+                    drop(session.take());
                     break;
                 }
                 Err(e) => {
@@ -846,43 +1106,69 @@ async fn run_actor(
     mut rx: mpsc::Receiver<SyncCmd>,
     pool_tx: mpsc::Sender<()>,
     hist_tx: mpsc::Sender<()>,
+    settings_rx: watch::Receiver<AccountSettings>,
+    folder_checks: FolderChecks,
 ) {
     let account_id = config.id;
     crate::events::sync_diagnostic("imap_worker", Some(account_id), "started");
     tracing::debug!(account_id, "sync actor started");
     let mut session: Option<Session> = None;
-    // Whether the current connection supports IMAP IDLE (push). Re-probed on
+    // What the current connection offers, IDLE (push) among it. Re-probed on
     // every reconnect; `None` until the first successful connect.
-    let mut supports_idle: Option<bool> = None;
-    let mut backoff_secs: u64 = 1;
+    let mut capabilities: Option<imap::ServerCapabilities> = None;
+    let mut inbox_pushed = PushedChanges::default();
+    // Waits after failures other than the server asking to wait. Those the
+    // account's pace keeps, for every connection of the account.
+    let mut backoff = pacing::Backoff::default();
     let mut cycle: u64 = 0;
     let mut immediate_follow_up = false;
     let mut inbox_baseline: Option<InboxBaseline> = None;
+    let mut listing = FolderListing::default();
     let mut sync_waiters: Vec<oneshot::Sender<std::result::Result<(), String>>> = Vec::new();
-    // When the next cycle is due; only read by the waits below (any wake-up
-    // from a wait runs a cycle immediately).
-    let mut cycle_due;
+    // When the next cycle is due, or `None` when the account checks only
+    // when asked; only read by the waits below (any wake-up from a wait runs
+    // a cycle immediately).
+    let mut cycle_due: Option<tokio::time::Instant>;
+
+    // Accounts that start together take turns.
+    if !wait_for_turn(&ctx, account_id, &mut rx, &mut sync_waiters).await {
+        return;
+    }
 
     loop {
+        // 0. Keep a wait the server asked for, here or on another of the
+        // account's connections.
+        if ctx.pace.account(account_id).paused().is_some() {
+            if let Some(s) = session.take() {
+                imap::logout(s).await;
+            }
+            capabilities = None;
+            if wait_out_pause(&ctx, account_id, &mut rx, &mut sync_waiters).await
+                == PauseEnd::Shutdown
+            {
+                return;
+            }
+        }
         // 1. Ensure a connection.
         if session.is_none() {
             match connect(&ctx, &config).await {
                 Ok(mut s) => {
-                    // Probe IDLE support once per connection; on error assume
-                    // no push and fall back to polling.
-                    supports_idle = Some(imap::supports_idle(&mut s).await.unwrap_or(false));
+                    // Probe the capabilities once per connection; on error
+                    // assume neither push nor LIST-STATUS.
+                    let offered = imap::capabilities(&mut s).await.unwrap_or_default();
+                    capabilities = Some(offered);
                     tracing::info!(
                         account_id,
-                        idle = supports_idle == Some(true),
+                        idle = offered.idle,
+                        list_status = offered.list_status,
                         "receive: connected; IDLE push {}",
-                        if supports_idle == Some(true) {
+                        if offered.idle {
                             "enabled"
                         } else {
                             "unavailable, polling"
                         },
                     );
                     session = Some(s);
-                    backoff_secs = 1;
                     ctx.bus.emit(CoreEvent::NetworkState { online: true });
                     set_state(&ctx, account_id, "syncing").await;
                 }
@@ -895,6 +1181,11 @@ async fn run_actor(
                         "imap connect rejected at auth; marking needs_reauth"
                     );
                     set_state(&ctx, account_id, "needs_reauth").await;
+                    // Checks waiting on this account learn at once that it
+                    // needs a sign-in, rather than when they give up.
+                    for waiter in sync_waiters.drain(..) {
+                        let _ = waiter.send(Err("authentication required".into()));
+                    }
                     // Wait for an external nudge before retrying auth.
                     match rx.recv().await {
                         None | Some(SyncCmd::Shutdown) => return,
@@ -907,15 +1198,24 @@ async fn run_actor(
                         Some(_) => continue,
                     }
                 }
+                Err(e @ CoreError::RateLimited { .. }) => {
+                    crate::events::sync_diagnostic("imap_connect", Some(account_id), e.code());
+                    tracing::warn!(account_id, error = %e, "receive: the server asked to wait");
+                    note_limit(&ctx, account_id, &e);
+                    continue;
+                }
                 Err(e) => {
                     crate::events::sync_diagnostic("imap_connect", Some(account_id), e.code());
                     tracing::warn!(account_id, "imap connect failed: {e}");
                     ctx.bus.emit(CoreEvent::NetworkState { online: false });
                     let message = e.to_string();
                     set_state_error(&ctx, account_id, "offline", &message).await;
+                    // As do checks of an account that can't be reached.
+                    for waiter in sync_waiters.drain(..) {
+                        let _ = waiter.send(Err(message.clone()));
+                    }
                     // Backoff, but wake early on commands.
-                    let wait = std::time::Duration::from_secs(backoff_secs);
-                    backoff_secs = (backoff_secs * 2).min(300);
+                    let wait = backoff.after(&e).duration;
                     match tokio::time::timeout(wait, rx.recv()).await {
                         Ok(None) | Ok(Some(SyncCmd::Shutdown)) => return,
                         Ok(Some(SyncCmd::SyncNow { complete })) => {
@@ -964,34 +1264,67 @@ async fn run_actor(
         // cycle is only folder/header/flag/action work and stays short.
         tracing::debug!(account_id, cycle, "sync cycle start");
         set_state(&ctx, account_id, "syncing").await;
+        let settings = settings_rx.borrow().clone();
+        listing.subscribed_only(settings.subscribed_folders_only);
         let foreground_only = !sync_waiters.is_empty();
+        // Folders opened since the last cycle; a foreground pass leaves them
+        // to the full one right after it.
+        let checks = if foreground_only {
+            HashSet::new()
+        } else {
+            std::mem::take(
+                &mut *folder_checks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            )
+        };
         let cycle_result = run_cycle(
             &ctx,
             &config,
             &mut s,
-            cycle,
             &hist_tx,
             &mut inbox_baseline,
+            &mut listing,
             CycleMode {
+                cycle,
                 foreground_only,
                 immediate_follow_up,
+                list_status: capabilities.is_some_and(|offered| offered.list_status),
+                inbox_pushed,
+                folders: FolderSync {
+                    unsynced: settings.unsynced_folders.clone(),
+                    checks: checks.clone(),
+                },
             },
         )
         .await;
+        // A cycle that failed checks them in the next one.
+        if cycle_result.is_err() {
+            folder_checks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend(checks);
+        }
         tracing::debug!(
             account_id,
             cycle,
             ok = cycle_result.is_ok(),
             "sync cycle end"
         );
-        // Pacing for the next cycle; also applies after errors so a flaky
-        // server isn't hammered.
-        cycle_due = tokio::time::Instant::now() + configured_sync_interval(&ctx.db).await;
+        // When the next check is due, varied a little so accounts on one
+        // server don't check together.
+        let interval = check_interval(&ctx.db, &settings).await;
+        let next_check =
+            || interval.map(|interval| tokio::time::Instant::now() + pacing::varied(interval));
         let mut rerun_immediately = false;
         match cycle_result {
             Ok(work_remaining) => {
+                backoff.reset();
+                ctx.pace.account(account_id).reached();
+                cycle_due = next_check();
                 session = Some(s);
                 cycle += 1;
+                inbox_pushed = PushedChanges::default();
                 immediate_follow_up = work_remaining;
                 // Historical content is explicitly background work. It may
                 // continue for hours without keeping the foreground account
@@ -1027,11 +1360,19 @@ async fn run_actor(
                 }
             }
             Err(CoreError::NeedsReauth) | Err(CoreError::Auth(_)) => {
+                cycle_due = next_check();
                 imap::logout(s).await;
                 set_state(&ctx, account_id, "needs_reauth").await;
                 for waiter in sync_waiters.drain(..) {
                     let _ = waiter.send(Err("authentication required".into()));
                 }
+            }
+            Err(e @ CoreError::RateLimited { .. }) => {
+                // Step 0 waits, and answers the checks that waited for this one.
+                tracing::warn!(account_id, error = %e, "receive: the server asked to wait");
+                imap::logout(s).await;
+                note_limit(&ctx, account_id, &e);
+                continue;
             }
             Err(e) => {
                 tracing::warn!(account_id, "sync cycle error: {e}");
@@ -1042,6 +1383,11 @@ async fn run_actor(
                 for waiter in sync_waiters.drain(..) {
                     let _ = waiter.send(Err(message.clone()));
                 }
+                // Try again soon, sooner the first times, as a dropped
+                // connection is usually the network; never later than the
+                // next check would be.
+                let retry = tokio::time::Instant::now() + backoff.after(&e).duration;
+                cycle_due = Some(next_check().map_or(retry, |check| check.min(retry)));
             }
         }
 
@@ -1052,7 +1398,10 @@ async fn run_actor(
         // 3. Wait for new mail (IDLE), the next cycle, or an immediate command.
         // The backfill pool drains bodies on its own connections, so the actor
         // is free to IDLE even while thousands of bodies are still downloading.
-        let use_idle = supports_idle == Some(true) && session.is_some();
+        // An account set not to use push checks at its interval instead.
+        let use_idle = pacing::push(&settings)
+            && capabilities.is_some_and(|offered| offered.idle)
+            && session.is_some();
 
         if use_idle {
             // After a cycle the selected mailbox may be sent/drafts/etc, and
@@ -1065,7 +1414,7 @@ async fn run_actor(
             match inbox {
                 Ok(Some(inbox)) => {
                     let Some(mut s) = session.take() else {
-                        supports_idle = None;
+                        capabilities = None;
                         continue;
                     };
                     match imap::select(&mut s, &inbox.path).await {
@@ -1074,27 +1423,45 @@ async fn run_actor(
                             // correctness backstop is preserved (a message that
                             // slipped in just before IDLE started is still
                             // caught by the timed-out cycle), clamped to
-                            // IDLE_MAX_SECS as an upper safety bound.
-                            let max = cycle_due
-                                .saturating_duration_since(tokio::time::Instant::now())
-                                .min(std::time::Duration::from_secs(IDLE_MAX_SECS))
-                                .max(std::time::Duration::from_secs(1));
-                            tracing::info!(
-                                account_id,
-                                max_secs = max.as_secs(),
-                                "receive: waiting in IDLE for new mail",
-                            );
-                            match imap::idle_wait(s, &mut rx, max).await {
+                            // IDLE_MAX as an upper safety bound. Checks
+                            // further apart than that IDLE again until due.
+                            let waited = loop {
+                                let max = cycle_due
+                                    .map_or(IDLE_MAX, |due| {
+                                        due.saturating_duration_since(tokio::time::Instant::now())
+                                    })
+                                    .min(IDLE_MAX)
+                                    .max(std::time::Duration::from_secs(1));
+                                tracing::info!(
+                                    account_id,
+                                    max_secs = max.as_secs(),
+                                    "receive: waiting in IDLE for new mail",
+                                );
+                                match imap::idle_wait(s, &mut rx, max).await {
+                                    Ok((again, imap::IdleOutcome::Timeout))
+                                        if cycle_due.is_none_or(|due| {
+                                            due > tokio::time::Instant::now()
+                                                + std::time::Duration::from_secs(1)
+                                        }) =>
+                                    {
+                                        s = again;
+                                    }
+                                    waited => break waited,
+                                }
+                            };
+                            match waited {
                                 Ok((s, outcome)) => {
                                     session = Some(s);
                                     match outcome {
-                                        // New mail pushed by the server: fall
+                                        // A change pushed by the server: fall
                                         // through, next iteration syncs now.
-                                        imap::IdleOutcome::Activity => {
+                                        imap::IdleOutcome::Activity(change) => {
                                             tracing::info!(
                                                 account_id,
+                                                ?change,
                                                 "receive: IDLE signaled activity, syncing now",
                                             );
+                                            inbox_pushed.add(change);
                                         }
                                         // Backstop timeout or a sync/action
                                         // nudge: next iteration runs a cycle.
@@ -1134,7 +1501,7 @@ async fn run_actor(
                                     // Session was consumed by idle_wait; drop
                                     // IDLE state and reconnect next iteration.
                                     tracing::warn!(account_id, "idle failed: {e}");
-                                    supports_idle = None;
+                                    capabilities = None;
                                     ctx.bus.emit(CoreEvent::NetworkState { online: false });
                                 }
                             }
@@ -1142,7 +1509,7 @@ async fn run_actor(
                         Err(e) => {
                             tracing::warn!(account_id, "select inbox for idle failed: {e}");
                             imap::logout(s).await;
-                            supports_idle = None;
+                            capabilities = None;
                         }
                     }
                 }
@@ -1166,11 +1533,28 @@ async fn run_actor(
                 }
             }
         } else {
-            // Poll path: servers without IDLE use the same user-selected
-            // cadence as every other periodic provider refresh.
+            // Poll path: servers without IDLE, and accounts set not to use
+            // push, check at the account's interval. A connection that would
+            // wait long is closed: servers drop idle ones, after 30 minutes
+            // or sooner, and an open one takes one of the account's
+            // connections.
+            if cycle_due.is_none_or(|due| {
+                due.saturating_duration_since(tokio::time::Instant::now()) > KEEP_OPEN_MOST
+            }) && let Some(s) = session.take()
+            {
+                imap::logout(s).await;
+                capabilities = None;
+            }
+            let waiting_since = tokio::time::Instant::now();
             let mut deadline = cycle_due;
             loop {
-                match tokio::time::timeout_at(deadline, rx.recv()).await {
+                let next = async {
+                    match deadline {
+                        Some(deadline) => tokio::time::timeout_at(deadline, rx.recv()).await,
+                        None => Ok(rx.recv().await),
+                    }
+                };
+                match next.await {
                     Err(_) => {
                         // Timer fired: next iteration runs a full cycle.
                         break;
@@ -1197,7 +1581,7 @@ async fn run_actor(
                                 fetch_one_body(&ctx, &config, &mut session, message_id).await
                             {
                                 tracing::warn!("priority body fetch failed: {e}");
-                                deadline = tokio::time::Instant::now();
+                                deadline = Some(tokio::time::Instant::now());
                             }
                         } else {
                             break;
@@ -1205,26 +1589,212 @@ async fn run_actor(
                     }
                 }
             }
+            // The server may have dropped a connection that waited a while.
+            // Finding out now replaces it quietly instead of failing the
+            // check.
+            if waiting_since.elapsed() >= STALE_AFTER
+                && let Some(s) = session.as_mut()
+                && let Err(error) = imap::noop(s).await
+            {
+                tracing::info!(account_id, %error, "receive: the connection closed while waiting");
+                session = None;
+                capabilities = None;
+            }
         }
     }
 }
 
 pub(crate) async fn set_state(ctx: &SyncCtx, account_id: i64, state: &str) {
-    set_state_inner(ctx, account_id, state, None).await;
+    set_state_inner(ctx, account_id, state, None, None).await;
 }
 
 pub(crate) async fn set_state_error(ctx: &SyncCtx, account_id: i64, state: &str, error: &str) {
-    set_state_inner(ctx, account_id, state, Some(error)).await;
+    set_state_inner(ctx, account_id, state, Some(error), None).await;
 }
 
-async fn set_state_inner(ctx: &SyncCtx, account_id: i64, state: &str, error: Option<&str>) {
+/// The account waits because its server asked to: the state says why and
+/// until when.
+pub(crate) async fn set_throttled(ctx: &SyncCtx, account_id: i64, pause: &Pause) {
+    set_state_inner(
+        ctx,
+        account_id,
+        "throttled",
+        Some(&pause.reason),
+        Some(pause.until_ms),
+    )
+    .await;
+}
+
+/// How long the account waits between checks for new mail, as its settings
+/// say, or `None` when it checks only when asked.
+pub(crate) async fn check_interval(
+    db: &Db,
+    settings: &crate::models::AccountSettings,
+) -> Option<std::time::Duration> {
+    super::pacing::check_interval(settings, configured_sync_interval(db).await)
+}
+
+/// How a wait the server asked for ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PauseEnd {
+    /// The wait is over.
+    Over,
+    /// Someone asked for a check, and sync had chosen the wait itself.
+    Asked,
+    Shutdown,
+}
+
+/// Waits out the wait the account's server asked for, which the account's
+/// state shows meanwhile. A check someone asks for ends a wait sync chose
+/// itself. During one the server named, it's answered at once with why the
+/// account waits, as are the checks that waited for this sync.
+pub(crate) async fn wait_out_pause(
+    ctx: &SyncCtx,
+    account_id: i64,
+    rx: &mut mpsc::Receiver<SyncCmd>,
+    waiters: &mut Vec<oneshot::Sender<std::result::Result<(), String>>>,
+) -> PauseEnd {
+    let pace = ctx.pace.account(account_id);
+    loop {
+        let Some(pause) = pace.paused() else {
+            return PauseEnd::Over;
+        };
+        set_throttled(ctx, account_id, &pause).await;
+        for waiter in waiters.drain(..) {
+            let _ = waiter.send(Err(pause.reason.clone()));
+        }
+        match tokio::time::timeout_at(pause.until, rx.recv()).await {
+            // Another connection may have made the wait longer.
+            Err(_) => {}
+            Ok(None | Some(SyncCmd::Shutdown)) => return PauseEnd::Shutdown,
+            Ok(Some(SyncCmd::SyncNow { complete })) => match pace.asked() {
+                None => {
+                    waiters.extend(complete);
+                    return PauseEnd::Asked;
+                }
+                Some(pause) => {
+                    if let Some(complete) = complete {
+                        let _ = complete.send(Err(pause.reason));
+                    }
+                }
+            },
+            // Queued actions keep until the wait is over.
+            Ok(Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. })) => {}
+        }
+    }
+}
+
+/// Waits for the account's turn to connect when many accounts start
+/// together. Anything asked of the account goes at once. Returns false when
+/// the account shuts down.
+pub(crate) async fn wait_for_turn(
+    ctx: &SyncCtx,
+    account_id: i64,
+    rx: &mut mpsc::Receiver<SyncCmd>,
+    waiters: &mut Vec<oneshot::Sender<std::result::Result<(), String>>>,
+) -> bool {
+    let Some(start) = ctx.pace.account(account_id).take_start() else {
+        return true;
+    };
+    match tokio::time::timeout_at(start, rx.recv()).await {
+        Err(_) | Ok(Some(SyncCmd::RunActions | SyncCmd::FetchBody { .. })) => true,
+        Ok(None | Some(SyncCmd::Shutdown)) => false,
+        Ok(Some(SyncCmd::SyncNow { complete })) => {
+            waiters.extend(complete);
+            true
+        }
+    }
+}
+
+/// Notes a server's request to wait, which every connection of the account
+/// then keeps, and returns the wait. Other errors return `None`.
+pub(crate) fn note_limit(ctx: &SyncCtx, account_id: i64, error: &CoreError) -> Option<Pause> {
+    matches!(error, CoreError::RateLimited { .. })
+        .then(|| ctx.pace.account(account_id).limited(error))
+}
+
+/// Note that a sync of the account that started at `started` stored all the
+/// mail its Inbox had by then. A check in the background tells of what
+/// arrives after it while the app isn't running (see
+/// `Core::announce_missed`), and the app shows it as the account's last
+/// check.
+/// Settle the rules that waited too long for a body (#238), such as one the
+/// server wouldn't send: what can't be told doesn't match, and the held
+/// notifications show.
+pub(crate) async fn settle_waiting_rules(ctx: &SyncCtx, account_id: i64) {
+    let settled = ctx
+        .db
+        .write(move |conn| {
+            let ids =
+                crate::rules::overdue(conn, account_id, now_ms() - crate::rules::WAIT_LIMIT_MS)?;
+            let tx = conn.transaction()?;
+            let (mut touched, mut fresh) = (Vec::new(), Vec::new());
+            for id in ids {
+                if let Some(resumed) = crate::rules::give_up(&tx, id)? {
+                    touched.push(resumed.thread_id);
+                    if resumed.announced {
+                        fresh.push(resumed.thread_id);
+                    }
+                }
+            }
+            tx.commit()?;
+            Ok((touched, fresh))
+        })
+        .await;
+    match settled {
+        Ok((touched, fresh)) => {
+            if !touched.is_empty() {
+                ctx.bus.emit(CoreEvent::MailUpdated {
+                    thread_ids: touched,
+                });
+            }
+            if !fresh.is_empty() {
+                ctx.bus.emit(CoreEvent::MailNew {
+                    account_id,
+                    thread_ids: fresh,
+                });
+            }
+        }
+        Err(error) => tracing::warn!(account_id, %error, "receive: settling rules failed"),
+    }
+}
+
+pub(crate) async fn caught_up(ctx: &SyncCtx, account_id: i64, started: i64) {
+    let noted = ctx
+        .db
+        .write(move |conn| repo::accounts::set_caught_up(conn, account_id, started))
+        .await;
+    match noted {
+        Ok(()) => ctx.bus.emit(CoreEvent::AccountCaughtUp {
+            account_id,
+            at: started,
+        }),
+        Err(error) => {
+            tracing::warn!(account_id, %error, "could not note how far a sync caught up");
+        }
+    }
+}
+
+async fn set_state_inner(
+    ctx: &SyncCtx,
+    account_id: i64,
+    state: &str,
+    error: Option<&str>,
+    retry_at: Option<i64>,
+) {
     let st = state.to_string();
     let error = error.map(str::to_owned);
     let event_error = error.clone();
     let changed = ctx
         .db
         .write(move |conn| {
-            repo::accounts::update_sync_state_with_error(conn, account_id, &st, error.as_deref())
+            repo::accounts::update_sync_state_with_error(
+                conn,
+                account_id,
+                &st,
+                error.as_deref(),
+                retry_at,
+            )
         })
         .await
         .unwrap_or(false);
@@ -1235,6 +1805,7 @@ async fn set_state_inner(ctx: &SyncCtx, account_id: i64, state: &str, error: Opt
         account_id,
         sync_state: state.to_string(),
         sync_error: event_error,
+        sync_retry_at: retry_at,
     });
     emit_sync_status(ctx, account_id).await;
 }
@@ -1343,15 +1914,38 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
 
 pub(super) async fn emit_sync_status(ctx: &SyncCtx, account_id: i64) {
     if let Ok(status) = status_for_account(&ctx.db, account_id).await {
-        ctx.bus.emit(CoreEvent::SyncStatus(status));
+        ctx.bus.emit(CoreEvent::SyncStatus(Box::new(status)));
     }
 }
 
 pub(crate) async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
+    let session = sign_in(ctx, config).await;
+    // How signing in went decides when work in the background signs in again.
+    let pace = ctx.pace.account(config.id);
+    match &session {
+        Ok(_) => pace.signed_in(),
+        Err(CoreError::NeedsReauth | CoreError::Auth(_)) => pace.sign_in_refused(),
+        Err(_) => {}
+    }
+    session
+}
+
+/// [`connect`] for work in the background. After the server refused the
+/// account's sign-in, only one connection signs in again, once the wait is
+/// over; the rest give up for now as if refused too.
+async fn connect_in_background(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
+    if !ctx.pace.account(config.id).may_sign_in() {
+        return Err(CoreError::NeedsReauth);
+    }
+    connect(ctx, config).await
+}
+
+async fn sign_in(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
     crate::events::sync_diagnostic("imap_credentials", Some(config.id), "loading");
     let creds = imap_credentials(ctx, config).await?;
     crate::events::sync_diagnostic("imap_connect", Some(config.id), "connecting");
-    match imap::connect_with_settings(
+    match imap::connect_as(
+        config.proxy_owner(),
         &config.incoming_host,
         config.incoming_port,
         creds,
@@ -1374,7 +1968,8 @@ pub(crate) async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<Ses
             );
             ctx.tokens.invalidate(config.id).await;
             let creds = imap_credentials(ctx, config).await?;
-            imap::connect_with_settings(
+            imap::connect_as(
+                config.proxy_owner(),
                 &config.incoming_host,
                 config.incoming_port,
                 creds,
@@ -1393,20 +1988,34 @@ async fn run_cycle(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
-    cycle: u64,
     hist_tx: &mpsc::Sender<()>,
     inbox_baseline: &mut Option<InboxBaseline>,
+    listing: &mut FolderListing,
     mode: CycleMode,
 ) -> Result<bool> {
     let CycleMode {
+        cycle,
         foreground_only,
         immediate_follow_up,
+        list_status,
+        inbox_pushed,
+        folders: folder_sync,
     } = mode;
     let account_id = config.id;
+    let started = now_ms();
 
-    // Folder discovery: first cycle and then every ~30 cycles.
-    if !immediate_follow_up && cycle.is_multiple_of(30) {
-        discover_folders(ctx, config, session).await?;
+    // The folder list: first thing, then once it is FOLDER_LIST_INTERVAL old.
+    let listed_now = !immediate_follow_up && listing.due(tokio::time::Instant::now());
+    if listed_now {
+        discover_folders(ctx, config, session, listing.subscribed_only).await?;
+        listing.listed_at = Some(tokio::time::Instant::now());
+        // A Microsoft account's automatic replies live in its mailbox
+        // settings. Reading them never fails a sync.
+        if config.provider == Provider::Microsoft
+            && let Err(error) = crate::auto_replies::read_back_from_graph(ctx, account_id).await
+        {
+            tracing::warn!(account_id, %error, "Microsoft automatic replies failed");
+        }
     }
 
     let folders = {
@@ -1416,8 +2025,12 @@ async fn run_cycle(
             .await?
     };
 
-    // Sync order: inbox first, then sent/drafts, then the rest.
-    let mut ordered: Vec<&Folder> = folders.iter().filter(|folder| folder.selectable).collect();
+    // Sync order: inbox first, then sent/drafts, then the rest. Folders this
+    // device leaves out wait until they're opened (#253).
+    let mut ordered: Vec<&Folder> = folders
+        .iter()
+        .filter(|folder| folder.selectable && folder_sync.includes(folder))
+        .collect();
     ordered.sort_by_key(|f| match f.role.as_deref() {
         Some(roles::INBOX) => 0,
         Some(roles::SENT) => 1,
@@ -1429,26 +2042,70 @@ async fn run_cycle(
     // Give queued mutations one bounded turn before checking Inbox. This keeps
     // an Inbox catch-up from starving moves while the following Inbox pass
     // ensures a large mutation queue cannot starve newly arrived mail.
-    let action_slice = queue::execute_due(ctx, config, session).await?;
+    let mut action_slice = queue::execute_due(ctx, config, session).await?;
+
+    // Every fifth cycle re-checks read state and removals in every folder:
+    // STATUS does not report stars, labels, or a message read while another
+    // was marked unread. In between, a folder is opened only when the server
+    // reports a change, and re-checked for whatever of it new mail does not
+    // explain. A manual check opens the Inbox, so it needs no report.
+    let full_pass = !immediate_follow_up && cycle > 0 && cycle.is_multiple_of(5);
+    let (reported, known) = if foreground_only {
+        (HashMap::new(), HashMap::new())
+    } else {
+        let reported =
+            report_folders(session, &ordered, list_status, listing.subscribed_only).await;
+        let known = ctx
+            .db
+            .read(move |conn| repo::folders::server_statuses(conn, account_id))
+            .await?;
+        (reported, known)
+    };
+    let check = |folder: &Folder, full: bool| FolderCheck {
+        flags: full,
+        removals: full,
+        reported: reported.get(&folder.path).copied(),
+        known: known.get(&folder.id).copied(),
+    };
 
     let mut inbox_forward_remaining = false;
-    if let Some(inbox) = ordered
+    let inbox = ordered
         .iter()
         .copied()
-        .find(|f| f.role.as_deref() == Some(roles::INBOX))
-    {
+        .find(|f| f.role.as_deref() == Some(roles::INBOX));
+    if let Some(inbox) = inbox {
+        // Reload must also reconcile existing Inbox messages, even when the
+        // next full pass is several cycles away, and so must changes the
+        // server pushed during IDLE.
+        let full = foreground_only || full_pass;
+        let mut inbox_check = check(inbox, full);
+        inbox_check.flags |= inbox_pushed.flags;
+        inbox_check.removals |= inbox_pushed.removals;
         inbox_forward_remaining = sync_folder(
             ctx,
             config,
             session,
             inbox,
-            // Reload must also reconcile existing Inbox messages, even when
-            // the next scheduled flag/expunge pass is several cycles away.
-            foreground_only || (!immediate_follow_up && cycle > 0 && cycle.is_multiple_of(5)),
+            inbox_check,
             hist_tx,
             inbox_baseline,
         )
         .await?;
+        if !inbox_forward_remaining {
+            caught_up(ctx, account_id, started).await;
+        }
+    }
+
+    settle_waiting_rules(ctx, account_id).await;
+    // Rules and blocked senders file away mail that just arrived. Move it on
+    // the server in this pass, not after the next wait for new mail.
+    if !action_slice.due_remaining
+        && ctx
+            .db
+            .read(move |conn| repo::actions::has_due_except_send(conn, account_id, now_ms()))
+            .await?
+    {
+        action_slice = queue::execute_due(ctx, config, session).await?;
     }
 
     // A manual Sync Now resolves at the foreground Inbox boundary. Finish any
@@ -1457,6 +2114,8 @@ async fn run_cycle(
         return Ok(true);
     }
 
+    let mut left_inbox = false;
+    let mut refused = Vec::new();
     for folder in ordered {
         if folder.role.as_deref() == Some(roles::INBOX) {
             continue;
@@ -1465,15 +2124,75 @@ async fn run_cycle(
         if folder.role.as_deref() == Some(roles::ALL) {
             continue;
         }
-        // Non-inbox folders get new-mail checks every cycle but heavy
-        // reconciliation (flags/expunge) only every 5th cycle.
-        let heavy = !immediate_follow_up && cycle > 0 && cycle.is_multiple_of(5);
-        if let Err(e) =
-            sync_folder(ctx, config, session, folder, heavy, hist_tx, inbox_baseline).await
-        {
-            tracing::warn!(folder = %folder.path, "folder sync failed: {e}");
-            return Err(e); // connection likely broken; reconnect
+        // An opened folder left out of sync is brought up to date in full.
+        let opened = folder_sync.checks.contains(&folder.id);
+        let folder_check = check(folder, full_pass || opened);
+        if !full_pass && !opened && folder_check.unchanged() {
+            continue;
         }
+        match sync_folder(
+            ctx,
+            config,
+            session,
+            folder,
+            folder_check,
+            hist_tx,
+            inbox_baseline,
+        )
+        .await
+        {
+            Ok(_) => {
+                listing.refused_but_listed.remove(&folder.id);
+            }
+            // The server turned down this folder alone, such as one renamed
+            // or deleted since the folder list was read. The connection still
+            // serves the others (RFC 9051 7.1).
+            Err(CoreError::ImapRefused(reply)) => {
+                tracing::warn!(account_id, folder = %folder.path, "folder sync refused: {reply}");
+                refused.push(folder.id);
+            }
+            Err(e) => {
+                tracing::warn!(folder = %folder.path, "folder sync failed: {e}");
+                return Err(e); // connection likely broken; reconnect
+            }
+        }
+        left_inbox = true;
+    }
+    if !list_status
+        && left_inbox
+        && let Some(inbox) = inbox
+    {
+        count_inbox(ctx, session, inbox).await?;
+    }
+
+    // A refused folder may be gone: reading the folder list again hides the
+    // folders the server no longer has. One the list still had after its
+    // first refusal waits for the list's next due read.
+    let mut listed_new = false;
+    if listing.recheck(&refused) {
+        if !listed_now {
+            discover_folders(ctx, config, session, listing.subscribed_only).await?;
+            listing.listed_at = Some(tokio::time::Instant::now());
+        }
+        let known = folders
+            .iter()
+            .map(|folder| folder.id)
+            .collect::<HashSet<_>>();
+        let listed = ctx
+            .db
+            .read(move |conn| repo::folders::list(conn, Some(account_id)))
+            .await?;
+        // Folders new to the list, such as Gmail's under the names of its
+        // new language, sync in a follow-up cycle straight away.
+        listed_new = listed
+            .iter()
+            .any(|folder| folder.selectable && !known.contains(&folder.id));
+        listing.refused_but_listed.extend(
+            listed
+                .iter()
+                .map(|folder| folder.id)
+                .filter(|folder_id| refused.contains(folder_id)),
+        );
     }
 
     // GC old finished actions (keep 7 days).
@@ -1482,13 +2201,203 @@ async fn run_cycle(
         .write(move |conn| repo::actions::gc(conn, now_ms() - 7 * 24 * 3600 * 1000))
         .await;
 
-    Ok(false)
+    Ok(listed_new)
 }
 
+/// Without LIST-STATUS nothing reports the Inbox's counts: STATUS should not
+/// ask the selected mailbox (RFC 9051 6.3.11), which the Inbox is from IDLE
+/// until another folder is opened. Once one is, ask, and keep the answer if
+/// nothing arrived since the Inbox's sync, which recorded UIDNEXT. A server
+/// whose SELECT reports no UIDNEXT leaves no way to tell, so it is not asked.
+async fn count_inbox(ctx: &SyncCtx, session: &mut Session, inbox: &Folder) -> Result<()> {
+    let id = inbox.id;
+    let synced = ctx
+        .db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT uidvalidity, uidnext FROM folders WHERE id = ?1",
+                rusqlite::params![id],
+                |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?)),
+            )?)
+        })
+        .await?;
+    let (Some(uid_validity), Some(uid_next)) = synced else {
+        return Ok(());
+    };
+    let status = match imap::status(session, &inbox.path).await {
+        Ok(status) => status,
+        Err(error) => {
+            tracing::debug!(folder = %inbox.path, "Inbox STATUS failed: {error}");
+            return Ok(());
+        }
+    };
+    if status.uid_validity.map(i64::from) != Some(uid_validity)
+        || status.uid_next.map(i64::from) != Some(uid_next)
+    {
+        return Ok(());
+    }
+    let changed = ctx
+        .db
+        .write(move |conn| {
+            repo::folders::set_server_counts(
+                conn,
+                id,
+                Some(i64::from(status.messages)),
+                status.unseen.map(i64::from),
+            )
+        })
+        .await?;
+    if changed {
+        ctx.bus.emit(CoreEvent::ServerOnlyUnreadChanged {
+            account_id: inbox.account_id,
+        });
+    }
+    Ok(())
+}
+
+/// The STATUS the server reports for each folder, by path. LIST-STATUS
+/// answers for every folder in one command, or, when the account lists only
+/// subscribed folders, for just the folders it syncs, so the server doesn't
+/// count the mail of every folder it has. Without it, STATUS asks each
+/// folder but the Inbox: RFC 9051 asks clients not to use STATUS on the
+/// selected mailbox, which IDLE keeps the Inbox, and every cycle opens the
+/// Inbox anyway. A folder without a report is synced as before.
+async fn report_folders(
+    session: &mut Session,
+    folders: &[&Folder],
+    list_status: bool,
+    subscribed_only: bool,
+) -> HashMap<String, imap::MailboxStatus> {
+    if list_status {
+        let paths = subscribed_only.then(|| {
+            folders
+                .iter()
+                .map(|folder| folder.path.as_str())
+                .collect::<Vec<_>>()
+        });
+        match imap::list_status(session, paths.as_deref()).await {
+            Ok(reported) => return reported,
+            Err(error) => tracing::warn!("LIST-STATUS failed; asking each folder: {error}"),
+        }
+    }
+    let mut reported = HashMap::new();
+    for folder in folders {
+        if matches!(folder.role.as_deref(), Some(roles::INBOX | roles::ALL)) {
+            continue;
+        }
+        match imap::status(session, &folder.path).await {
+            Ok(status) => {
+                reported.insert(folder.path.clone(), status);
+            }
+            // The folder's own sync reports a broken connection.
+            Err(error) => tracing::debug!(folder = %folder.path, "STATUS failed: {error}"),
+        }
+    }
+    reported
+}
+
+/// What a folder sync re-checks besides new mail.
+#[derive(Clone, Copy, Debug, Default)]
+struct FolderCheck {
+    /// Read state and stars of the recent window.
+    flags: bool,
+    /// Messages removed from the folder.
+    removals: bool,
+    /// What the server reports for the folder now.
+    reported: Option<imap::MailboxStatus>,
+    /// What it reported when the folder was last synced.
+    known: Option<repo::folders::ServerStatus>,
+}
+
+impl FolderCheck {
+    /// Whether the server reports exactly what it did at the last sync:
+    /// nothing arrived, left, or was read or marked unread elsewhere.
+    fn unchanged(&self) -> bool {
+        let (Some(now), Some(known)) = (self.reported, self.known) else {
+            return false;
+        };
+        known.uidvalidity.is_some()
+            && known.uidvalidity == now.uid_validity.map(i64::from)
+            && known.uidnext.is_some()
+            && known.uidnext == now.uid_next.map(i64::from)
+            && known.messages == Some(i64::from(now.messages))
+            && known.unseen.is_some()
+            && known.unseen == now.unseen.map(i64::from)
+    }
+
+    /// Which of read state and removals to re-check once `arrivals` new
+    /// messages, `unseen_arrivals` of them unread, were fetched: those asked
+    /// for, and whatever part of a reported change the arrivals don't
+    /// explain. A folder still catching up is compared once it has.
+    fn reconcile(&self, arrivals: u32, unseen_arrivals: u32, caught_up: bool) -> (bool, bool) {
+        let baseline = self
+            .known
+            .and_then(|known| Some((known.messages?, known.unseen?)));
+        let (Some((messages, unseen)), Some(now), true) = (baseline, self.reported, caught_up)
+        else {
+            return (self.flags, self.removals);
+        };
+        let unseen_explained = now
+            .unseen
+            .is_some_and(|now| unseen + i64::from(unseen_arrivals) == i64::from(now));
+        let messages_explained = messages + i64::from(arrivals) == i64::from(now.messages);
+        (
+            self.flags || !unseen_explained,
+            self.removals || !messages_explained,
+        )
+    }
+}
+
+/// When the receive actor reads the server's folder list (LIST) again.
+#[derive(Debug, Default)]
+struct FolderListing {
+    /// When the folders were last listed.
+    listed_at: Option<tokio::time::Instant>,
+    /// Folders the server refused to open that a folder list read since
+    /// still had. Refusing them again doesn't call for another LIST.
+    refused_but_listed: HashSet<i64>,
+    /// Whether the account lists only subscribed folders
+    /// ([`AccountSettings::subscribed_folders_only`]).
+    subscribed_only: bool,
+}
+
+impl FolderListing {
+    /// Whether the folder list is due: first thing, then once it is
+    /// FOLDER_LIST_INTERVAL old. Time, not successful cycles, decides, so a
+    /// failing cycle can't put it off.
+    fn due(&self, now: tokio::time::Instant) -> bool {
+        self.listed_at.is_none_or(|listed_at| {
+            now.saturating_duration_since(listed_at) >= FOLDER_LIST_INTERVAL
+        })
+    }
+
+    /// Follow the account's choice to list only subscribed folders. Changing
+    /// it makes the folder list due at once.
+    fn subscribed_only(&mut self, subscribed_only: bool) {
+        if self.subscribed_only != subscribed_only {
+            self.subscribed_only = subscribed_only;
+            self.listed_at = None;
+        }
+    }
+
+    /// Whether the folders the server just refused call for reading the
+    /// folder list again: one it hasn't listed since may be gone.
+    fn recheck(&self, refused: &[i64]) -> bool {
+        refused
+            .iter()
+            .any(|folder_id| !self.refused_but_listed.contains(folder_id))
+    }
+}
+
+/// Read the server's folder list into the account's folders. With
+/// `subscribed_only` ([`AccountSettings::subscribed_folders_only`]), it lists
+/// the folders [`crate::sync::folder_map::subscribed_only`] keeps, and the
+/// others go from this device with their mail, which the server keeps.
 pub(crate) async fn discover_folders(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Session,
+    subscribed_only: bool,
 ) -> Result<()> {
     let account_id = config.id;
     ctx.bus.emit(CoreEvent::SyncProgress(SyncProgress {
@@ -1498,8 +2407,50 @@ pub(crate) async fn discover_folders(
         done: 0,
         total: 0,
     }));
-    let remote = imap::list_folders(session).await?;
-    ctx.db
+    let mut remote = imap::list_folders(session).await?;
+    // A LIST without folders can only be a server fault; keep them.
+    let listed_any = !remote.is_empty();
+    // Every folder the server has, those it doesn't list here among them.
+    let mut on_server = None;
+    let subscribed = if subscribed_only {
+        match imap::list_subscribed(session, "*").await {
+            Ok(subscribed) => Some(subscribed),
+            // A server that keeps no subscriptions has every folder listed.
+            Err(CoreError::ImapRefused(reply)) => {
+                tracing::warn!(account_id, "folder subscriptions unavailable: {reply}");
+                None
+            }
+            Err(error) => return Err(error),
+        }
+    } else {
+        None
+    };
+    if let Some(subscribed) = subscribed {
+        on_server = Some(
+            remote
+                .iter()
+                .map(|folder| folder.name.clone())
+                .collect::<HashSet<_>>(),
+        );
+        // The folders rules file into, and those chosen for roles such as
+        // Sent (#252).
+        let kept = ctx
+            .db
+            .read(move |conn| {
+                let mut paths = HashSet::new();
+                for folder_id in repo::rules::target_folders(conn, account_id)? {
+                    paths.extend(repo::folders::get(conn, folder_id)?.map(|folder| folder.path));
+                }
+                if let Some(config) = repo::accounts::get_config(conn, account_id)? {
+                    paths.extend(config.settings.folder_roles.into_values());
+                }
+                Ok(paths)
+            })
+            .await?;
+        remote = crate::sync::folder_map::subscribed_only(remote, &subscribed, &kept);
+    }
+    let unlisted = ctx
+        .db
         .write(move |conn| {
             let tx = conn.transaction()?;
             let mut discovered = Vec::with_capacity(remote.len());
@@ -1568,14 +2519,36 @@ pub(crate) async fn discover_folders(
                     .and_then(|(parent, _)| ids_by_name.get(parent).copied());
                 repo::folders::set_parent(&tx, id, parent_id)?;
             }
-            // A LIST without folders can only be a server fault; keep them.
-            if !remote.is_empty() {
+            let mut unlisted = Vec::new();
+            if let Some(mut on_server) = on_server {
+                let synced = remote
+                    .iter()
+                    .map(|folder| folder.name.clone())
+                    .collect::<HashSet<_>>();
+                unlisted =
+                    repo::folders::unlisted(&tx, account_id, &on_server, &known_names, &synced)?;
+                // The containers made up for listed folders aren't on the
+                // server, and stay too.
+                on_server.extend(known_names);
+                known_names = on_server;
+            }
+            if listed_any {
                 repo::folders::mark_missing_on_server(&tx, account_id, &known_names)?;
             }
+            // Folders chosen by hand for a role keep it over the server's
+            // suggestions (#252).
+            let chosen = repo::accounts::get_config(&tx, account_id)?
+                .map(|config| config.settings.folder_roles)
+                .unwrap_or_default();
+            repo::folders::apply_chosen_roles(&tx, account_id, &chosen)?;
             tx.commit()?;
-            Ok(())
+            Ok(unlisted)
         })
-        .await
+        .await?;
+    if !unlisted.is_empty() {
+        crate::sync::forget_unlisted_folders(ctx, account_id, unlisted).await?;
+    }
+    Ok(())
 }
 
 async fn sync_folder(
@@ -1583,13 +2556,21 @@ async fn sync_folder(
     config: &AccountConfig,
     session: &mut Session,
     folder: &Folder,
-    heavy: bool,
+    mut check: FolderCheck,
     hist_tx: &mpsc::Sender<()>,
     inbox_baseline: &mut Option<InboxBaseline>,
 ) -> Result<bool> {
     let account_id = config.id;
     let selected = imap::select(session, &folder.path).await?;
     let is_inbox = folder.role.as_deref() == Some(roles::INBOX);
+    // A report from before the server renumbered the folder describes other
+    // messages.
+    if check
+        .reported
+        .is_some_and(|now| now.uid_validity.map(i64::from) != selected.uid_validity)
+    {
+        check.reported = None;
+    }
 
     // UIDVALIDITY handling.
     if let (Some(stored), Some(remote)) = (folder.uidvalidity, selected.uid_validity)
@@ -1603,6 +2584,8 @@ async fn sync_folder(
         if is_inbox {
             *inbox_baseline = None;
         }
+        // The old counts described the old numbering.
+        check.known = None;
     }
 
     {
@@ -1638,6 +2621,7 @@ async fn sync_folder(
     }
 
     let mut forward_remaining = false;
+    let (mut arrivals, mut unseen_arrivals) = (0_u32, 0_u32);
     if initialize_history {
         // Snapshot the server high-water immediately. The dedicated history
         // worker then walks downward from that point, while this actor owns all
@@ -1677,11 +2661,22 @@ async fn sync_folder(
             .copied()
         {
             let set = imap::uid_set(&new_uids[..chunk_len]);
-            let headers = imap::fetch_headers(session, &set).await?;
+            // New Inbox mail brings the headers rules test (#238).
+            let rule_headers = if is_inbox {
+                ctx.db
+                    .read(move |conn| crate::rules::header_names(conn, account_id))
+                    .await?
+            } else {
+                Vec::new()
+            };
+            let headers = imap::fetch_headers_with(session, &set, &rule_headers).await?;
             let new: Vec<FetchedHeader> = headers
                 .into_iter()
                 .filter(|h| h.uid > last_seen && h.uid <= scanned_through)
                 .collect();
+            arrivals = u32::try_from(new.len()).unwrap_or(u32::MAX);
+            unseen_arrivals =
+                u32::try_from(new.iter().filter(|h| !h.flags.seen).count()).unwrap_or(u32::MAX);
             if !new.is_empty() {
                 tracing::info!(
                     account_id,
@@ -1707,18 +2702,21 @@ async fn sync_folder(
                 if !thread_ids.is_empty() {
                     ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
                 }
-                // MailNew drives the chime + desktop notification, so it only
-                // fires for genuinely fresh arrivals: unread, incoming, recent,
-                // and never during the launch catch-up cycle (notify=false).
-                // New-to-the-folder UIDs that are our own sends, already read
-                // on another device, or moved back into the inbox (unarchive /
-                // unsnooze) refresh the list via MailUpdated above but stay
-                // silent.
+                // MailNew wakes the notification dispatcher, so it only fires
+                // for threads that queued a notification: genuinely fresh
+                // arrivals that are unread, incoming, recent, and past the
+                // launch catch-up. New-to-the-folder UIDs that are our own
+                // sends, already read on another device, or moved back into the
+                // inbox (unarchive / unsnooze) refresh the list via MailUpdated
+                // above but stay silent.
                 if is_inbox && !fresh.is_empty() {
                     ctx.bus.emit(CoreEvent::MailNew {
                         account_id,
                         thread_ids: fresh,
                     });
+                }
+                if is_inbox {
+                    fetch_waiting_bodies(ctx, config, session, &fresh_folder).await?;
                 }
             }
             // The exact UID batch was scanned successfully. Advance even when
@@ -1742,14 +2740,37 @@ async fn sync_folder(
                 })
                 .await?;
         }
-        if heavy {
+        let (flags, removals) = check.reconcile(arrivals, unseen_arrivals, !forward_remaining);
+        if flags {
             reconcile_flags(ctx, session, &fresh_folder).await?;
+        }
+        if removals {
             reconcile_mailbox(ctx, config, session, &fresh_folder).await?;
         }
         // Historical backfill (extending the window downward) also runs on the
         // history connection; just make sure it's awake.
         if !fresh_folder.backfill_done {
             let _ = hist_tx.try_send(());
+        }
+    }
+    // The server's counts become the folder's baseline once the sync has
+    // caught up with them, so a later cycle can tell they have not changed.
+    if let Some(now) = check.reported.filter(|_| !forward_remaining) {
+        let fid = folder.id;
+        let changed = ctx
+            .db
+            .write(move |conn| {
+                repo::folders::set_server_counts(
+                    conn,
+                    fid,
+                    Some(i64::from(now.messages)),
+                    now.unseen.map(i64::from),
+                )
+            })
+            .await?;
+        if changed {
+            ctx.bus
+                .emit(CoreEvent::ServerOnlyUnreadChanged { account_id });
         }
     }
     Ok(forward_remaining)
@@ -1840,18 +2861,36 @@ async fn run_history_backfill(
             }
         }
 
+        // While the server asks to wait, or refused the account's sign-in,
+        // older mail waits too.
+        let pace = ctx.pace.account(account_id);
+        if pace.paused().is_some() || pace.waits_to_sign_in() {
+            continue;
+        }
+        // Accounts take turns downloading older mail, on one of the
+        // account's background connections.
+        let turn = pace.history().await;
+
         // Work passes: each pass advances every folder that still needs
         // headers by one step - a full (resumable) initial backfill, or one
         // HISTORY_CHUNK extension - until nothing is left or the connection
         // breaks. One step per pass keeps folders progressing evenly.
+        // Folders the server turns down wait for the next tick.
+        let mut refused = HashSet::new();
         'work: loop {
             if settings_rx.has_changed().unwrap_or(true) {
+                break 'work;
+            }
+            // Older mail waits for an unmetered connection, when the device
+            // chose so (#253).
+            if ctx.metered.downloads_wait() {
                 break 'work;
             }
             let mut progressed = match retry_one_header_failure(&ctx, &config, &mut session).await {
                 Ok(progressed) => progressed,
                 Err(e) => {
                     tracing::warn!(account_id, error = %e, "header retry failed; reconnecting");
+                    note_limit(&ctx, account_id, &e);
                     if let Some(s) = session.take() {
                         imap::logout(s).await;
                     }
@@ -1866,8 +2905,13 @@ async fn run_history_backfill(
                 Ok(f) => f,
                 Err(_) => break,
             };
-            let mut ordered: Vec<&Folder> =
-                folders.iter().filter(|folder| folder.selectable).collect();
+            // Folders this device leaves out of its sync stay as they are
+            // (#253).
+            let unsynced = settings_rx.borrow().unsynced_folders.clone();
+            let mut ordered: Vec<&Folder> = folders
+                .iter()
+                .filter(|folder| folder.selectable && repo::folders::syncs(folder, &unsynced))
+                .collect();
             ordered.sort_by_key(|f| match f.role.as_deref() {
                 Some(roles::INBOX) => 0,
                 Some(roles::SENT) => 1,
@@ -1877,17 +2921,18 @@ async fn run_history_backfill(
             });
 
             for folder in ordered {
-                if folder.role.as_deref() == Some(roles::ALL) {
+                if folder.role.as_deref() == Some(roles::ALL) || refused.contains(&folder.id) {
                     continue;
                 }
                 if folder.backfill_cursor.is_some() && folder.backfill_done {
                     continue;
                 }
                 if session.is_none() {
-                    match connect(&ctx, &config).await {
+                    match connect_in_background(&ctx, &config).await {
                         Ok(s) => session = Some(s),
                         Err(e) => {
                             tracing::warn!(account_id, error = %e, "history backfill: connect failed");
+                            note_limit(&ctx, account_id, &e);
                             break 'work; // retry on the next nudge/tick
                         }
                     }
@@ -1928,6 +2973,17 @@ async fn run_history_backfill(
                             let _ = pool_tx.try_send(());
                         }
                     }
+                    // This folder alone is turned down, such as one renamed
+                    // or deleted on the server; the main actor reads the
+                    // folder list again. The connection serves the rest.
+                    Err(CoreError::ImapRefused(reply)) => {
+                        tracing::warn!(
+                            account_id,
+                            folder = %folder.path,
+                            "history backfill: folder refused: {reply}",
+                        );
+                        refused.insert(folder.id);
+                    }
                     Err(e) => {
                         tracing::warn!(
                             account_id,
@@ -1935,6 +2991,7 @@ async fn run_history_backfill(
                             error = %e,
                             "history backfill: step failed; dropping session",
                         );
+                        note_limit(&ctx, account_id, &e);
                         if let Some(s) = session.take() {
                             imap::logout(s).await;
                         }
@@ -1948,15 +3005,19 @@ async fn run_history_backfill(
             if !progressed {
                 // Fully caught up. Don't hold an idle connection open between
                 // ticks - servers reap them and the next step would fail.
-                if let Err(e) = settle_unlinked_mail(&ctx, &config, &mut session).await {
+                let unsynced = settings_rx.borrow().unsynced_folders.clone();
+                if let Err(e) = settle_unlinked_mail(&ctx, &config, &mut session, &unsynced).await {
                     tracing::warn!(account_id, error = %e, "could not settle mail without a UID; retrying later");
-                }
-                if let Some(s) = session.take() {
-                    imap::logout(s).await;
+                    note_limit(&ctx, account_id, &e);
                 }
                 break;
             }
         }
+        // The connection goes with the turn, so other accounts get theirs.
+        if let Some(s) = session.take() {
+            imap::logout(s).await;
+        }
+        drop(turn);
     }
 }
 
@@ -1965,10 +3026,13 @@ async fn run_history_backfill(
 /// Each folder's mail since the oldest waiting message is matched by
 /// Message-ID first, so mail outside the history is found too, and whatever
 /// still waits is no longer on the server.
+/// `unsynced` names the folders this device leaves out of its sync (#253),
+/// whose history isn't waited for, though they're searched.
 async fn settle_unlinked_mail(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Option<Session>,
+    unsynced: &std::collections::BTreeSet<String>,
 ) -> Result<()> {
     let account_id = config.id;
     let Some(oldest) = ctx
@@ -1991,9 +3055,10 @@ async fn settle_unlinked_mail(
     if !synced
         .iter()
         .any(|folder| folder.role.as_deref() == Some(roles::INBOX))
-        || synced
-            .iter()
-            .any(|folder| folder.backfill_cursor.is_none() || !folder.backfill_done)
+        || synced.iter().any(|folder| {
+            repo::folders::syncs(folder, unsynced)
+                && (folder.backfill_cursor.is_none() || !folder.backfill_done)
+        })
     {
         return Ok(());
     }
@@ -2032,7 +3097,7 @@ async fn relink_waiting_mail(
     since: chrono::NaiveDate,
 ) -> Result<()> {
     if session.is_none() {
-        *session = Some(connect(ctx, config).await?);
+        *session = Some(connect_in_background(ctx, config).await?);
     }
     let Some(s) = session.as_mut() else {
         return Ok(());
@@ -2105,13 +3170,38 @@ async fn retry_one_header_failure(
         return Ok(true);
     }
     if session.is_none() {
-        *session = Some(connect(ctx, config).await?);
+        *session = Some(connect_in_background(ctx, config).await?);
     }
     let s = session
         .as_mut()
         .ok_or_else(|| CoreError::Other("header retry lost its IMAP session".into()))?;
-    imap::select(s, &folder.path).await?;
-    let headers = imap::fetch_headers(s, &uid.to_string()).await?;
+    let fetched = async {
+        imap::select(s, &folder.path).await?;
+        imap::fetch_headers(s, &uid.to_string()).await
+    }
+    .await;
+    let headers = match fetched {
+        Ok(headers) => headers,
+        // Turned down, such as a folder deleted on the server: try again
+        // later, by when the folder list may no longer have the folder.
+        Err(CoreError::ImapRefused(reply)) => {
+            let retry_at = now_ms() + 5 * 60_000;
+            ctx.db
+                .write(move |conn| {
+                    repo::sync_failures::record_header(
+                        conn,
+                        folder_id,
+                        uid,
+                        Some(retry_at),
+                        &reply,
+                    )?;
+                    Ok(())
+                })
+                .await?;
+            return Ok(true);
+        }
+        Err(error) => return Err(error),
+    };
     if headers.is_empty() {
         let error = "server no longer returns this UID";
         let retry_at = now_ms() + 5 * 60_000;
@@ -2199,9 +3289,14 @@ async fn bounded_history_backfill(
         .backfill_cursor
         .map_or(bounded_min_uid, |existing| existing.min(bounded_min_uid));
     let fid = folder.id;
-    ctx.db
+    let changed = ctx
+        .db
         .write(move |conn| repo::folders::set_backfill(conn, fid, Some(min_uid), complete))
         .await?;
+    if changed {
+        ctx.bus
+            .emit(CoreEvent::ServerOnlyUnreadChanged { account_id });
+    }
     let already_present = total.saturating_sub(missing.len() as u64);
     ctx.bus.emit(CoreEvent::SyncProgress(SyncProgress {
         account_id,
@@ -2225,9 +3320,15 @@ async fn extend_history(
     };
     if cursor <= 1 {
         let fid = folder.id;
-        ctx.db
+        let changed = ctx
+            .db
             .write(move |conn| repo::folders::set_backfill(conn, fid, Some(1), true))
             .await?;
+        if changed {
+            ctx.bus.emit(CoreEvent::ServerOnlyUnreadChanged {
+                account_id: config.id,
+            });
+        }
         return Ok(());
     }
     let hi = (cursor - 1).max(1) as u32;
@@ -2241,11 +3342,17 @@ async fn extend_history(
     }
     let fid = folder.id;
     let new_cursor = lo as i64;
-    ctx.db
+    let changed = ctx
+        .db
         .write(move |conn| {
             repo::folders::set_backfill(conn, fid, Some(new_cursor), new_cursor <= 1)
         })
         .await?;
+    if changed {
+        ctx.bus.emit(CoreEvent::ServerOnlyUnreadChanged {
+            account_id: config.id,
+        });
+    }
     ctx.bus.emit(CoreEvent::SyncProgress(SyncProgress {
         account_id: config.id,
         folder: folder.path.clone(),
@@ -2257,10 +3364,50 @@ async fn extend_history(
     Ok(())
 }
 
+/// Fetch on this connection, now, the bodies of `folder`'s new mail that
+/// rules wait for (#238), as Thunderbird downloads new mail's bodies when its
+/// filters need them. The background download walks the history and could
+/// reach new mail only much later. Storing a body goes on with its rules.
+async fn fetch_waiting_bodies(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    folder: &Folder,
+) -> Result<()> {
+    let folder_id = folder.id;
+    let items = ctx
+        .db
+        .read(move |conn| repo::messages::rules_waiting_in(conn, folder_id))
+        .await?;
+    if items.is_empty() {
+        return Ok(());
+    }
+    let chunk = BodyChunk {
+        folder_id,
+        folder_name: folder.path.clone(),
+        uid_validity: folder.uidvalidity,
+        items,
+    };
+    match fetch_body_chunk(ctx, config, session, &mut None, &chunk).await {
+        Ok(_) => Ok(()),
+        Err(BodyChunkError::Reconnect(error)) => Err(error),
+        // The rules settle without the body once they have waited long
+        // enough.
+        Err(BodyChunkError::Fatal(error)) => {
+            tracing::warn!(account_id = config.id, %error, "receive: bodies for rules failed");
+            Ok(())
+        }
+    }
+}
+
 /// What `store_headers` does with headers that match no local message.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NewHeaders {
     Insert,
+    /// Mail a server search found, kept like any other, with the folder's scan
+    /// position where the live sync left it: it may be past mail the sync
+    /// hasn't fetched yet.
+    Found,
     /// Mail fetched only to link waiting local messages with the same
     /// Message-ID. Nothing else about it is kept, and the folder's scan
     /// position stays where the live sync left it.
@@ -2269,8 +3416,13 @@ enum NewHeaders {
 
 /// Insert fetched headers. Returns `(all, fresh)` thread ids: `all` for list
 /// refreshes, of the newly inserted messages and of those that moved to the
-/// folder of their server copy, `fresh` only for threads that gained an
-/// unread, incoming, recent message (chime/notification-worthy).
+/// folder of their server copy, `fresh` only for threads that queued a
+/// notification for an unread, incoming, recent message.
+///
+/// `notify_min_uid` is set for the Inbox's forward scan, whose new mail is
+/// what rules sort (#238), as Thunderbird filters UIDs past the highest it
+/// has seen. Mail from that UID on arrived while the account was followed,
+/// and may notify.
 async fn store_headers(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -2290,6 +3442,9 @@ async fn store_headers(
         .write(move |conn| {
             let tx = conn.transaction()?;
             let mut importer = super::ingest::Importer::new(&tx, account_id)?;
+            let sorter = notify_min_uid
+                .map(|_| crate::rules::Sorter::load(&tx, account_id))
+                .transpose()?;
             let mut max_uid: i64 = 0;
             let mut inserted = 0u32;
             let mut moved_threads = Vec::new();
@@ -2412,6 +3567,7 @@ async fn store_headers(
                         draft: fh.flags.draft,
                         has_attachments: fh.has_attachments,
                         size: fh.size.map(|s| s as i64),
+                        receipt_handled: fh.flags.mdn_sent,
                     },
                 )?;
                 let msg_id = imported.message_id;
@@ -2424,11 +3580,36 @@ async fn store_headers(
                 repo::labels::reconcile_keywords(&tx, msg_id, &fh.flags.keywords)?;
                 repo::threads::recompute(&tx, imported.thread_id)?;
                 repo::search::index_message(&tx, msg_id)?;
-                importer.learn_contacts(&tx, &parsed, &imported)?;
+                // Mail from a blocked sender goes to Spam as it arrives.
+                if crate::turn_away(&tx, msg_id)? {
+                    continue;
+                }
+                // Then rules sort it. What they file away or mark read stays
+                // silent.
+                let sorted = match &sorter {
+                    Some(sorter) => sorter.arrived(
+                        &tx,
+                        msg_id,
+                        crate::rules::Arrival {
+                            headers: Some(crate::mime::header_fields(&fh.header_bytes)),
+                            text: None,
+                            // The attachments are known with the body.
+                            attachments_known: false,
+                        },
+                    )?,
+                    None => Default::default(),
+                };
+                if !sorted.unwanted {
+                    importer.learn_contacts(&tx, &parsed, &imported)?;
+                }
                 // Only mail past the inbox watermark arrived while this
                 // account was being followed.
                 let live = notify_min_uid.is_some_and(|min_uid| fh.uid >= min_uid);
-                importer.announce(&tx, &imported, live)?;
+                if sorted.waiting {
+                    importer.hold(&tx, &imported, live)?;
+                } else {
+                    importer.announce(&tx, &imported, live && !sorted.silent())?;
+                }
             }
 
             if max_uid > 0 && new_headers == NewHeaders::Insert {
@@ -2488,7 +3669,10 @@ async fn reconcile_flags(ctx: &SyncCtx, session: &mut Session, folder: &Folder) 
                     }
                     let labels_changed =
                         repo::labels::reconcile_keywords(&tx, row.id, &flags.keywords)?;
-                    if (flags_changed || labels_changed)
+                    // Another device sent or declined the read receipt.
+                    let receipt_answered =
+                        flags.mdn_sent && repo::messages::mark_receipt_handled(&tx, row.id)?;
+                    if (flags_changed || labels_changed || receipt_answered)
                         && let Some(tid) = row.thread_id
                     {
                         repo::threads::recompute(&tx, tid)?;
@@ -2588,6 +3772,205 @@ async fn reconcile_mailbox(
     Ok(())
 }
 
+/// One folder's matches for a page of a server search, below where the last
+/// page stopped in it.
+struct FolderMatches {
+    /// Those not kept here, newest UID first and a page of them at most, each
+    /// with when the server got it.
+    queue: std::collections::VecDeque<(u32, i64)>,
+    /// The server matched more of those than the queue holds.
+    truncated: bool,
+    /// Those kept here, as (UID, message id), newest first.
+    kept: Vec<(u32, i64)>,
+}
+
+/// Searches the account's folders on its IMAP server for `tree`, below where
+/// `cursor` left each folder: the newest `limit` matches not kept here, which
+/// are fetched as their headers and kept, and the matches kept here already
+/// that the page passes. Their bodies come when opened.
+async fn search_server(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    session: &mut Session,
+    tree: &crate::search::Expr,
+    cursor: &ServerSearchCursor,
+    limit: usize,
+) -> Result<ServerHits> {
+    use crate::search::server::{self, Folders, ImapSearch};
+    let criteria = match server::imap(tree, &chrono::Local) {
+        ImapSearch::Nothing => {
+            return Ok(ServerHits {
+                message_ids: Vec::new(),
+                next: None,
+            });
+        }
+        ImapSearch::Criteria { criteria, utf8 } if utf8 => format!("CHARSET UTF-8 {criteria}"),
+        ImapSearch::Criteria { criteria, .. } => criteria,
+    };
+    let scope = server::imap_folders(tree);
+    let account_id = config.id;
+    let folders = ctx
+        .db
+        .read(move |conn| repo::folders::list(conn, Some(account_id)))
+        .await?
+        .into_iter()
+        .filter(|folder| folder.selectable)
+        .filter(|folder| match &scope {
+            Folders::Roles(roles) => folder
+                .role
+                .as_deref()
+                .is_some_and(|role| roles.contains(&role)),
+            Folders::All => true,
+            Folders::Usual => !matches!(folder.role.as_deref(), Some("trash" | "spam")),
+        })
+        .collect::<Vec<_>>();
+
+    // One UID SEARCH covers one folder.
+    let mut matches = Vec::with_capacity(folders.len());
+    for folder in &folders {
+        let below = cursor
+            .below
+            .iter()
+            .find(|(id, _)| *id == folder.id)
+            .map(|(_, uid)| *uid);
+        match imap::select(session, &folder.path).await {
+            Ok(_) => {}
+            // A folder the server won't open has nothing to find.
+            Err(CoreError::ImapRefused(reply)) => {
+                tracing::debug!(account_id, folder = %folder.path, %reply, "search skips a folder");
+                matches.push(FolderMatches {
+                    queue: Default::default(),
+                    truncated: false,
+                    kept: Vec::new(),
+                });
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+        let mut uids = imap::uid_search_matching(session, &criteria).await?;
+        uids.retain(|uid| below.is_none_or(|below| *uid < below));
+        let folder_id = folder.id;
+        let wanted = uids.clone();
+        let kept_ids = ctx
+            .db
+            .read(move |conn| repo::messages::by_uids(conn, folder_id, &wanted))
+            .await?;
+        let kept = uids
+            .iter()
+            .filter_map(|uid| Some((*uid, *kept_ids.get(uid)?)))
+            .collect::<Vec<_>>();
+        let mut missing = uids
+            .into_iter()
+            .filter(|uid| !kept_ids.contains_key(uid))
+            .collect::<Vec<_>>();
+        let truncated = missing.len() > limit;
+        missing.truncate(limit);
+        let dates = if missing.is_empty() {
+            HashMap::new()
+        } else {
+            imap::fetch_internal_dates(session, &imap::normalized_uid_set(&missing)?)
+                .await?
+                .into_iter()
+                .collect::<HashMap<_, _>>()
+        };
+        // One expunged since the SEARCH has nothing to show.
+        let queue = missing
+            .into_iter()
+            .filter_map(|uid| Some((uid, dates.get(&uid)?.unwrap_or_default())))
+            .collect();
+        matches.push(FolderMatches {
+            queue,
+            truncated,
+            kept,
+        });
+    }
+
+    // The newest new mail of every folder's, one page of it. Each folder
+    // gives its own in UID order, so a page stops in a folder at one UID and
+    // the next page goes on below it without missing any.
+    let mut taken: Vec<Vec<u32>> = folders.iter().map(|_| Vec::new()).collect();
+    for _ in 0..limit {
+        let Some(newest) = matches
+            .iter()
+            .enumerate()
+            .filter_map(|(index, found)| {
+                found.queue.front().map(|(uid, date)| (index, *date, *uid))
+            })
+            .max_by(|a, b| a.1.cmp(&b.1).then(a.2.cmp(&b.2)))
+            .map(|(index, ..)| index)
+        else {
+            break;
+        };
+        if let Some((uid, _)) = matches[newest].queue.pop_front() {
+            taken[newest].push(uid);
+        }
+    }
+
+    // What the page passed in each folder: all of it once nothing new is
+    // left there, else down to the last new message it took. The matches
+    // kept here among that come with the page.
+    let mut message_ids = Vec::new();
+    let mut below = cursor.below.clone();
+    let mut more = false;
+    for ((folder, found), uids) in folders.iter().zip(&matches).zip(&taken) {
+        let exhausted = found.queue.is_empty() && !found.truncated;
+        more |= !exhausted;
+        let lowest = if exhausted {
+            found
+                .kept
+                .iter()
+                .map(|(uid, _)| *uid)
+                .chain(uids.iter().copied())
+                .min()
+        } else {
+            uids.last().copied()
+        };
+        let Some(lowest) = lowest else { continue };
+        message_ids.extend(
+            found
+                .kept
+                .iter()
+                .filter(|(uid, _)| *uid >= lowest)
+                .map(|(_, message_id)| *message_id),
+        );
+        match below.iter_mut().find(|(id, _)| *id == folder.id) {
+            Some((_, uid)) => *uid = (*uid).min(lowest),
+            None => below.push((folder.id, lowest)),
+        }
+    }
+
+    // The new mail comes as its headers.
+    for (folder, uids) in folders.iter().zip(taken) {
+        if uids.is_empty() {
+            continue;
+        }
+        match imap::select(session, &folder.path).await {
+            Ok(_) => {}
+            Err(CoreError::ImapRefused(_)) => continue,
+            Err(error) => return Err(error),
+        }
+        let headers = imap::fetch_headers(session, &imap::normalized_uid_set(&uids)?).await?;
+        let (thread_ids, _) =
+            store_headers(ctx, config, folder, headers, None, NewHeaders::Found).await?;
+        let folder_id = folder.id;
+        let stored = ctx
+            .db
+            .read(move |conn| repo::messages::by_uids(conn, folder_id, &uids))
+            .await?;
+        message_ids.extend(stored.into_values());
+        if !thread_ids.is_empty() {
+            ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
+        }
+    }
+    Ok(ServerHits {
+        message_ids,
+        next: more.then(|| ServerSearchCursor {
+            below,
+            ..ServerSearchCursor::default()
+        }),
+    })
+}
+
 /// One unit of backfill-pool work: a single folder's chunk of UIDs, pulled in
 /// one batched FETCH.
 struct BodyChunk {
@@ -2639,10 +4022,12 @@ enum BodyChunkError {
 fn classify_body_chunk_error(error: CoreError) -> BodyChunkError {
     match error {
         error @ (CoreError::Imap(_)
+        | CoreError::ImapRefused(_)
         | CoreError::ImapParse(_)
         | CoreError::Network(_)
         | CoreError::ResponseTooLarge { .. }
-        | CoreError::Offline) => BodyChunkError::Reconnect(error),
+        | CoreError::Offline
+        | CoreError::RateLimited { .. }) => BodyChunkError::Reconnect(error),
         error => BodyChunkError::Fatal(error),
     }
 }
@@ -2670,6 +4055,25 @@ enum SelectivePersistGuard {
     Priority { folder_id: i64 },
 }
 
+impl SelectivePersistGuard {
+    fn folder_id(self) -> i64 {
+        match self {
+            Self::Background { folder_id } | Self::Priority { folder_id } => folder_id,
+        }
+    }
+}
+
+/// A read receipt that came back (RFC 8098) is fetched whole when it's this
+/// small, as they nearly always are: its report part and the fields that
+/// stand in for what some reporters leave out then arrive together. A
+/// larger one returns the original message with its files, and is cached
+/// like any other message.
+pub(crate) const WHOLE_RECEIPT_LIMIT: u64 = 256 * 1024;
+
+fn fetch_receipt_whole(plan: &crate::mime::MimePlan) -> bool {
+    plan.carries_disposition_report() && plan.encoded_size() <= WHOLE_RECEIPT_LIMIT
+}
+
 fn can_persist_selective_content(
     row: &CurrentBodyRow,
     guard: SelectivePersistGuard,
@@ -2691,7 +4095,7 @@ const BACKGROUND_BODY_BUDGET_KIB: u32 = 16 * 1024;
 static BACKGROUND_BODY_BUDGET: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
     std::sync::OnceLock::new();
 
-async fn reserve_background_body_bytes(bytes: u64) -> tokio::sync::OwnedSemaphorePermit {
+pub(crate) async fn reserve_background_body_bytes(bytes: u64) -> tokio::sync::OwnedSemaphorePermit {
     let permits = bytes
         .div_ceil(1024)
         .clamp(1, u64::from(BACKGROUND_BODY_BUDGET_KIB)) as u32;
@@ -2746,6 +4150,72 @@ fn selective_fetch_batches(
 mod content_batch_tests {
     use super::*;
     use crate::db::testutil;
+
+    #[test]
+    fn issue_455_selective_content_shows_a_forwarded_message_below_the_body() {
+        use async_imap::imap_proto::{AttributeValue, Response};
+        let response = b"* 1 FETCH (UID 7 BODYSTRUCTURE ((\"text\" \"plain\" NIL NIL NIL \"7bit\" 12 1 NIL NIL NIL NIL)\
+            (\"message\" \"rfc822\" NIL NIL NIL \"7bit\" 300 (\"Tue, 17 Nov 2026 12:00:00 +0900\" \"Original message\" \
+            ((NIL NIL \"original\" \"example.com\")) NIL NIL NIL NIL NIL NIL NIL) \
+            ((\"text\" \"plain\" (\"charset\" \"utf-8\") NIL NIL \"quoted-printable\" 18 1 NIL NIL NIL NIL)\
+            (\"text\" \"html\" (\"charset\" \"utf-8\") NIL NIL \"7bit\" 30 1 NIL NIL NIL NIL) \"alternative\" (\"boundary\" \"alt\") NIL NIL NIL) \
+            6 NIL (\"inline\" NIL) NIL NIL) \"mixed\" (\"boundary\" \"b\") NIL NIL NIL))\r\n";
+        let (_, Response::Fetch(_, attributes)) = Response::parse(response).unwrap() else {
+            panic!("not a FETCH response");
+        };
+        let plan = attributes
+            .iter()
+            .find_map(|attribute| match attribute {
+                AttributeValue::BodyStructure(structure) => {
+                    Some(crate::mime::plan_bodystructure(structure))
+                }
+                _ => None,
+            })
+            .unwrap();
+        let section = |section: &str, header: &str, body: &str| imap::FetchedSection {
+            section: section.into(),
+            mime_header: format!("{header}\r\n\r\n").into_bytes(),
+            body: body.as_bytes().to_vec(),
+        };
+        let content = decode_selective_content(
+            PlannedBodyFetch {
+                message_id: 1,
+                uid: 7,
+                plan,
+            },
+            vec![
+                section("1", "Content-Type: text/plain", "Outer body."),
+                section(
+                    "2.1",
+                    "Content-Type: text/plain; charset=utf-8\r\n\
+                     Content-Transfer-Encoding: quoted-printable",
+                    "Forwarded=20body.",
+                ),
+                section(
+                    "2.2",
+                    "Content-Type: text/html; charset=utf-8",
+                    "<p>Forwarded <b>body</b>.</p>",
+                ),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            content.text_body.as_deref(),
+            Some(
+                "Outer body.\n\n---------- Forwarded message ----------\n\
+                 From: original@example.com\n\
+                 Date: Tue, 17 Nov 2026 12:00:00 +0900\n\
+                 Subject: Original message\n\n\
+                 Forwarded body."
+            )
+        );
+        let html = content.html_body.unwrap();
+        let outer = html.find("Outer body.").unwrap();
+        let block = html.find("flectar-embedded-message").unwrap();
+        let body = html.find("<p>Forwarded <b>body</b>.</p>").unwrap();
+        assert!(outer < block && block < body, "{html}");
+        assert!(content.snippet.starts_with("Outer body."));
+    }
 
     #[test]
     fn content_retries_escalate_at_exact_boundaries_and_reset_when_cleared() {
@@ -2930,8 +4400,10 @@ mod content_batch_tests {
                     charset: Some("utf-8".into()),
                     transfer_encoding: "8bit".into(),
                     size,
+                    message: None,
                 }],
                 attachments: Vec::new(),
+                messages: Vec::new(),
             },
         }
     }
@@ -3042,6 +4514,12 @@ async fn run_backfill_pool(
         }
         // Coalesce nudges that piled up while the previous drain ran.
         while rx.try_recv().is_ok() {}
+        // While the server asks to wait, or refused the account's sign-in,
+        // downloads wait too.
+        let pace = ctx.pace.account(account_id);
+        if pace.paused().is_some() || pace.waits_to_sign_in() {
+            continue;
+        }
         if let Err(e) = drain_missing_bodies(&ctx, &config, &mut settings_rx).await {
             tracing::warn!(account_id, error = %e, "body backfill: drain failed");
         }
@@ -3074,13 +4552,29 @@ async fn drain_missing_bodies(
         // queued IDs across accounts and always takes the planning permit
         // before any worker can take the body-byte permit.
         let plan_page = Arc::new(reserve_background_plan_page().await);
-        let mail_history = settings_rx.borrow_and_update().mail_history;
+        let (mail_history, download, unsynced) = {
+            let settings = settings_rx.borrow_and_update();
+            (
+                settings.mail_history,
+                settings.download,
+                settings.unsynced_folders.clone(),
+            )
+        };
+        // Only the headers are wanted, or the device waits for an unmetered
+        // connection: messages download when they're opened (#253).
+        if download == crate::models::DownloadPolicy::Headers || ctx.metered.downloads_wait() {
+            return Ok(());
+        }
         let cutoff_ms = mail_history.cutoff_ms_at(now_ms());
         let folders = ctx
             .db
             .read(move |conn| repo::folders::list(conn, Some(account_id)))
             .await?;
-        let mut ordered: Vec<&Folder> = folders.iter().filter(|folder| folder.selectable).collect();
+        // Nor do the folders this device leaves out of its sync (#253).
+        let mut ordered: Vec<&Folder> = folders
+            .iter()
+            .filter(|folder| folder.selectable && repo::folders::syncs(folder, &unsynced))
+            .collect();
         ordered.sort_by_key(|f| match f.role.as_deref() {
             Some(roles::INBOX) => 0,
             Some(roles::SENT) => 1,
@@ -3183,7 +4677,7 @@ async fn drain_missing_bodies(
             let worker_queue = queue.clone();
             let worker_persisted = persisted.clone();
             let worker_settings = settings_rx.clone();
-            handles.spawn(async move {
+            handles.spawn(crate::net::timeouts::inherit(async move {
                 let _plan_page = plan_page;
                 body_worker(
                     worker_ctx,
@@ -3193,7 +4687,7 @@ async fn drain_missing_bodies(
                     worker_settings,
                 )
                 .await
-            });
+            }));
         }
         let mut worker_error = None;
         while let Some(result) = handles.join_next().await {
@@ -3234,10 +4728,21 @@ async fn body_worker(
     settings_rx: watch::Receiver<crate::models::AccountSettings>,
 ) -> Result<()> {
     let account_id = config.id;
-    let mut session = match connect(&ctx, &config).await {
+    let pace = ctx.pace.account(account_id);
+    let _connection = pace.bulk().await;
+    if let Some(pause) = pace.paused() {
+        return Err(CoreError::RateLimited {
+            service: config.incoming_host.clone(),
+            kind: crate::error::LimitKind::Requests,
+            retry_after: None,
+            detail: pause.reason,
+        });
+    }
+    let mut session = match connect_in_background(&ctx, &config).await {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!(account_id, error = %e, "body worker: connect failed");
+            note_limit(&ctx, account_id, &e);
             return Err(e);
         }
     };
@@ -3281,6 +4786,14 @@ async fn body_worker(
                 }));
                 emit_sync_status(&ctx, account_id).await;
             }
+            Err(BodyChunkError::Reconnect(error @ CoreError::RateLimited { .. })) => {
+                // The chunk waits with the account; asking again now would
+                // only count against it.
+                tracing::warn!(account_id, error = %error, "body worker: the server asked to wait");
+                note_limit(&ctx, account_id, &error);
+                queue.lock().await.push_front(chunk);
+                return Err(error);
+            }
             Err(BodyChunkError::Reconnect(error)) => {
                 tracing::warn!(account_id, error = %error, "body worker: IMAP chunk failed");
                 let mut retry = chunk;
@@ -3302,7 +4815,7 @@ async fn body_worker(
                         pending.push_front(retry);
                     }
                     drop(session);
-                    match connect(&ctx, &config).await {
+                    match connect_in_background(&ctx, &config).await {
                         Ok(fresh) => {
                             session = fresh;
                             selected = None;
@@ -3325,7 +4838,7 @@ async fn body_worker(
                     if queue.lock().await.is_empty() {
                         return Ok(());
                     }
-                    session = connect(&ctx, &config).await?;
+                    session = connect_in_background(&ctx, &config).await?;
                     selected = None;
                     continue;
                 } else {
@@ -3384,9 +4897,25 @@ async fn fetch_body_chunk(
         name == &chunk.folder_name && *uid_validity == chunk.uid_validity
     });
     if !selected_matches {
-        let mailbox = imap::select(session, &chunk.folder_name)
-            .await
-            .map_err(BodyChunkError::Reconnect)?;
+        // Whatever was open is closed now: by this SELECT, or by its failure
+        // (RFC 9051 6.3.2). Until it opens the chunk's folder, no chunk may
+        // skip its own SELECT.
+        *selected = None;
+        let mailbox = match imap::select(session, &chunk.folder_name).await {
+            Ok(mailbox) => mailbox,
+            // Turned down, such as a folder renamed or deleted on the server:
+            // none of the chunk can be read, and splitting it won't change
+            // that. The main actor reads the folder list again.
+            Err(CoreError::ImapRefused(reply)) => {
+                tracing::warn!(
+                    folder_id = chunk.folder_id,
+                    folder = %chunk.folder_name,
+                    "body backfill: folder refused; skipping queued rows: {reply}"
+                );
+                return Ok(0);
+            }
+            Err(error) => return Err(BodyChunkError::Reconnect(error)),
+        };
         if mailbox.uid_validity != chunk.uid_validity {
             tracing::warn!(
                 folder_id = chunk.folder_id,
@@ -3405,7 +4934,12 @@ async fn fetch_body_chunk(
         .map_err(classify_body_chunk_error)?;
     let mut groups: std::collections::BTreeMap<Vec<String>, Vec<PlannedBodyFetch>> =
         std::collections::BTreeMap::new();
+    let mut receipts = Vec::new();
     for item in planned {
+        if fetch_receipt_whole(&item.plan) {
+            receipts.push(item);
+            continue;
+        }
         if item.plan.text_sections.is_empty() {
             failures.push((
                 item.message_id,
@@ -3424,6 +4958,23 @@ async fn fetch_body_chunk(
         .map_err(BodyChunkError::Fatal)?;
 
     let mut cached = 0u64;
+    for item in receipts {
+        let Some(raw) = imap::fetch_full(session, item.uid)
+            .await
+            .map_err(BodyChunkError::Reconnect)?
+        else {
+            // Expunged since it was planned.
+            continue;
+        };
+        let guard = SelectivePersistGuard::Background {
+            folder_id: chunk.folder_id,
+        };
+        match persist_body(ctx, config, item.message_id, guard, item.uid, &raw).await {
+            Ok(true) => cached += 1,
+            Ok(false) => {}
+            Err(error) => record_content_failure(ctx, item.message_id, &error).await,
+        }
+    }
     for (sections, items) in groups {
         let max_bytes = match config.provider {
             Provider::Microsoft => MAX_MICROSOFT_BATCH_BYTES,
@@ -3702,7 +5253,10 @@ async fn record_content_failure(ctx: &SyncCtx, message_id: i64, error: &CoreErro
     let _ = record_content_failure_details(ctx, vec![(message_id, error.to_string())]).await;
 }
 
-async fn record_content_failure_details(ctx: &SyncCtx, failures: Vec<(i64, String)>) -> Result<()> {
+pub(crate) async fn record_content_failure_details(
+    ctx: &SyncCtx,
+    failures: Vec<(i64, String)>,
+) -> Result<()> {
     if failures.is_empty() {
         return Ok(());
     }
@@ -3756,6 +5310,9 @@ fn decode_selective_content(
     let mut plain = Vec::new();
     let mut html = Vec::new();
     let mut calendar_parts = Vec::new();
+    // The text of each message the body shows (#455), as `plain` and `html`
+    // are the message's own.
+    let mut shown = vec![(Vec::new(), Vec::new()); item.plan.messages.len()];
     for planned in &item.plan.text_sections {
         let section = fetched_by_section.get(&planned.section).ok_or_else(|| {
             CoreError::Mime(format!(
@@ -3765,15 +5322,27 @@ fn decode_selective_content(
         })?;
         let decoded =
             crate::mime::decode_planned_text_section(planned, &section.mime_header, &section.body)?;
+        let (texts, htmls) = match planned
+            .message
+            .and_then(|index| shown.get_mut(usize::from(index)))
+        {
+            Some((texts, htmls)) => (texts, htmls),
+            None => (&mut plain, &mut html),
+        };
         match decoded.kind {
-            crate::mime::TextSectionKind::Plain => plain.push(decoded.content),
-            crate::mime::TextSectionKind::Html => html.push(decoded.content),
+            crate::mime::TextSectionKind::Plain => texts.push(decoded.content),
+            crate::mime::TextSectionKind::Html => htmls.push(decoded.content),
             crate::mime::TextSectionKind::Calendar => calendar_parts.push(decoded.content),
         }
     }
 
     let text_body = (!plain.is_empty()).then(|| plain.join("\n\n"));
     let html_body = (!html.is_empty()).then(|| html.join("\n"));
+    let (text_body, html_body) = crate::mime::with_messages(
+        text_body,
+        html_body,
+        &crate::mime::planned_messages(&item.plan.messages, shown),
+    );
     let snippet = crate::mime::make_body_snippet(text_body.as_deref(), html_body.as_deref());
     Ok(DecodedSelectiveContent {
         message_id: item.message_id,
@@ -3787,8 +5356,9 @@ fn decode_selective_content(
 }
 
 /// Fetch only the MIME sections required to make a message readable and
-/// searchable. Full raw MIME is a user-open fallback only; the background path
-/// never downloads attachment bytes implicitly.
+/// searchable. Full raw MIME is a user-open fallback, and the form a small
+/// read receipt arrives in; the background path never downloads attachment
+/// bytes implicitly.
 async fn fetch_selective_content(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -3882,6 +5452,17 @@ async fn fetch_selective_content(
             "server did not provide a usable BODYSTRUCTURE".into(),
         ));
     };
+    if fetch_receipt_whole(&plan) {
+        return fetch_full_open_fallback(
+            ctx,
+            config,
+            session.as_mut().ok_or(CoreError::Offline)?,
+            message_id,
+            folder_id,
+            uid,
+        )
+        .await;
+    }
 
     // Keep persistence errors distinct: only selective protocol/decode
     // failures are eligible for the user-open full-MIME fallback.
@@ -3978,7 +5559,16 @@ async fn fetch_full_open_fallback(
     let Some(raw) = imap::fetch_full(session, uid).await? else {
         return Err(CoreError::NotFound(format!("remote message UID {uid}")));
     };
-    persist_body(ctx, config, message_id, folder_id, uid, &raw).await
+    persist_body(
+        ctx,
+        config,
+        message_id,
+        SelectivePersistGuard::Priority { folder_id },
+        uid,
+        &raw,
+    )
+    .await
+    .map(|_| ())
 }
 
 async fn persist_selective_batch(
@@ -3991,22 +5581,18 @@ async fn persist_selective_batch(
     if contents.is_empty() {
         return Ok(0);
     }
-    let calendar_events: Vec<(i64, crate::calendar::IcsEvent)> = contents
+    let calendar_events: Vec<(i64, Vec<String>)> = contents
         .iter()
-        .flat_map(|content| {
-            content.calendar_parts.iter().flat_map(move |ics| {
-                crate::calendar::parse_ics(ics)
-                    .into_iter()
-                    .map(move |event| (content.message_id, event))
-            })
-        })
+        .filter(|content| !content.calendar_parts.is_empty())
+        .map(|content| (content.message_id, content.calendar_parts.clone()))
         .collect();
-    let (thread_ids, count) = ctx
+    let (thread_ids, count, fresh) = ctx
         .db
         .write(move |conn| {
             let _memory_permit = memory_permit;
             let tx = conn.transaction()?;
             let mut thread_ids = Vec::new();
+            let mut fresh = Vec::new();
             let mut count = 0u64;
             for content in contents {
                 let message_id = content.message_id;
@@ -4033,6 +5619,12 @@ async fn persist_selective_batch(
                 )?;
                 repo::search::index_message(&tx, message_id)?;
                 let _ = repo::sync_failures::clear_content(&tx, message_id);
+                // Rules that waited for this body go on (#238).
+                if let Some(resumed) = crate::rules::resume(&tx, message_id)?
+                    && resumed.announced
+                {
+                    fresh.push(resumed.thread_id);
+                }
                 if let Some(thread_id) =
                     repo::messages::get_row(&tx, message_id)?.and_then(|row| row.thread_id)
                     && !thread_ids.contains(&thread_id)
@@ -4045,40 +5637,42 @@ async fn persist_selective_batch(
                 repo::threads::recompute(&tx, thread_id)?;
             }
             tx.commit()?;
-            Ok((thread_ids, count))
+            Ok((thread_ids, count, fresh))
         })
         .await?;
-    if !calendar_events.is_empty() {
-        ctx.calendar_db
-            .write(move |conn| {
-                let tx = conn.transaction()?;
-                for (message_id, event) in &calendar_events {
-                    repo::calendar::upsert(&tx, account_id, *message_id, event)?;
-                }
-                tx.commit()?;
-                Ok(())
-            })
-            .await?;
-        ctx.bus.emit(CoreEvent::CalendarUpdated { account_id });
-    }
+    super::ingest::store_calendar_events(
+        ctx,
+        account_id,
+        calendar_events,
+        super::ingest::Arrival::Received,
+    )
+    .await?;
     if !thread_ids.is_empty() {
         ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
+    }
+    if !fresh.is_empty() {
+        ctx.bus.emit(CoreEvent::MailNew {
+            account_id,
+            thread_ids: fresh,
+        });
     }
     Ok(count)
 }
 
 /// Parse one already-fetched raw message, persist it to disk + DB, and notify
-/// the UI. Shared by the single-body path and the bulk backfill.
+/// the UI. `guard` names the fetch it came from: a reader opening it, or the
+/// background caching a read receipt whole.
 async fn persist_body(
     ctx: &SyncCtx,
     config: &AccountConfig,
     message_id: i64,
-    folder_id: i64,
+    guard: SelectivePersistGuard,
     uid: u32,
     raw: &[u8],
-) -> Result<()> {
+) -> Result<bool> {
+    let folder_id = guard.folder_id();
     if !remote_location_is_current(ctx, message_id, folder_id, i64::from(uid)).await? {
-        return Ok(());
+        return Ok(false);
     }
     let dir = ctx.paths.mail_dir(config.id);
     tokio::fs::create_dir_all(&dir).await?;
@@ -4089,44 +5683,57 @@ async fn persist_body(
     let path_str = path.to_string_lossy().to_string();
 
     let parsed = crate::mime::parse_message(raw)?;
-    let calendar_events = super::ingest::calendar_events(&parsed);
-    let (persisted, thread_id) = ctx
+    let calendar_events = super::ingest::calendar_parts(&parsed);
+    let (persisted, thread_ids, fresh) = ctx
         .db
         .write(move |conn| {
             let tx = conn.transaction()?;
             let Some(current) = current_body_row(&tx, message_id)? else {
-                return Ok((false, None));
+                return Ok((false, Vec::new(), None));
             };
-            if !can_persist_selective_content(
-                &current,
-                SelectivePersistGuard::Priority { folder_id },
-                uid,
-            ) {
-                return Ok((false, None));
+            if !can_persist_selective_content(&current, guard, uid) {
+                return Ok((false, Vec::new(), None));
             }
-            super::ingest::store_body(&tx, message_id, &path_str, &parsed)?;
+            let mut thread_ids = super::ingest::store_body(&tx, message_id, &path_str, &parsed)?;
             let _ = repo::sync_failures::clear_content(&tx, message_id);
+            // Rules that waited for this body go on (#238).
+            let fresh = crate::rules::resume(&tx, message_id)?
+                .filter(|resumed| resumed.announced)
+                .map(|resumed| resumed.thread_id);
             let tid: Option<i64> =
                 repo::messages::get_row(&tx, message_id)?.and_then(|r| r.thread_id);
             if let Some(tid) = tid {
                 repo::threads::recompute(&tx, tid)?;
+                if !thread_ids.contains(&tid) {
+                    thread_ids.push(tid);
+                }
             }
             tx.commit()?;
-            Ok((true, tid))
+            Ok((true, thread_ids, fresh))
         })
         .await?;
 
     if !persisted {
         let _ = tokio::fs::remove_file(&path).await;
-        return Ok(());
+        return Ok(false);
     }
-    super::ingest::store_calendar_events(ctx, config.id, message_id, calendar_events).await?;
-    if let Some(tid) = thread_id {
-        ctx.bus.emit(CoreEvent::MailUpdated {
-            thread_ids: vec![tid],
+    super::ingest::store_calendar_events(
+        ctx,
+        config.id,
+        vec![(message_id, calendar_events)],
+        super::ingest::Arrival::Received,
+    )
+    .await?;
+    if !thread_ids.is_empty() {
+        ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
+    }
+    if let Some(thread_id) = fresh {
+        ctx.bus.emit(CoreEvent::MailNew {
+            account_id: config.id,
+            thread_ids: vec![thread_id],
         });
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(all(test, desktop))]

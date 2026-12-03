@@ -8,10 +8,11 @@
 use super::*;
 use flectar_mail_core::models::CustomTheme;
 
-fn apply_account_presentation_settings(
+/// Account colors, short names, profiles and mail-list markers.
+pub(super) fn apply_account_presentation_settings(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
-    runtime: &tokio::runtime::Runtime,
+    runtime: &tokio::runtime::Handle,
     settings: &flectar_mail_core::models::Settings,
 ) {
     state.borrow_mut().account_presentation = AccountPresentationSettings::from_settings(settings);
@@ -21,14 +22,103 @@ fn apply_account_presentation_settings(
     app.invoke_mail_profile_changed();
 }
 
+/// Persists the download location and only then reflects it in the UI, so a
+/// failed write never leaves Settings showing a directory that was not saved.
+#[cfg(desktop)]
+fn save_download_directory(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    directory: String,
+) {
+    let Some(core) = state.borrow().core.clone() else {
+        app.set_sync_status(UiMessage::plain(
+            "Download location is saved once an account is set up.",
+        ));
+        return;
+    };
+    match runtime.block_on(core.set_download_directory(&directory)) {
+        Ok(()) => {
+            app.set_download_directory(
+                crate::documents::download_directory_label(&directory).into(),
+            );
+            app.set_sync_status(UiMessage::plain("Download location saved."));
+        }
+        Err(error) => app.set_sync_status(UiMessage::detail(
+            "Could not save the download location: {}",
+            error,
+        )),
+    }
+}
+
+/// Wires the Updates card and the sidebar notice to src/updates.rs, and
+/// starts checking in builds that offer it.
+pub(super) fn register_update_callbacks(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    cache_dir: &std::path::Path,
+) {
+    let updates = app.global::<Updates>();
+    updates.set_offered(crate::updates::offered());
+    let app_weak = app.as_weak();
+    let state_for_updates = Rc::clone(state);
+    let runtime_for_updates = runtime.clone();
+    updates.on_set_enabled(move |enabled| {
+        crate::updates::set_enabled(enabled);
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_updates.borrow().core.clone() else {
+            return;
+        };
+        match runtime_for_updates.block_on(core.set_check_for_updates(enabled)) {
+            Ok(()) => app.set_sync_status(UiMessage::plain("Update preference saved.")),
+            Err(error) => app.set_sync_status(UiMessage::detail(
+                "Could not save the update preference: {}",
+                error,
+            )),
+        }
+    });
+    updates.on_check_now(crate::updates::check_now);
+    updates.on_dismiss(crate::updates::dismiss);
+    let app_weak = app.as_weak();
+    updates.on_open_release(move || {
+        if let (Some(app), Some(page)) = (app_weak.upgrade(), crate::updates::release_page()) {
+            app.invoke_open_email_link(page.into());
+        }
+    });
+    let app_weak = app.as_weak();
+    crate::updates::start(runtime, cache_dir, move |view| {
+        let app_weak = app_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let updates = app.global::<Updates>();
+            updates.set_enabled(view.enabled);
+            updates.set_checking(view.checking);
+            updates.set_failed(view.failed);
+            updates.set_current(view.current);
+            updates.set_dismissed(view.dismissed);
+            let (version, summary) = view
+                .available
+                .map(|release| (release.version, release.summary))
+                .unwrap_or_default();
+            updates.set_version(version.into());
+            updates.set_summary(summary.into());
+        });
+    });
+}
+
 pub(super) fn register_settings_preference_callbacks(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
-    runtime: &Rc<tokio::runtime::Runtime>,
+    runtime: &tokio::runtime::Handle,
 ) {
     let app_weak = app.as_weak();
     let state_for_notifications = Rc::clone(state);
-    let runtime_for_notifications = Rc::clone(runtime);
+    let runtime_for_notifications = runtime.clone();
     app.on_save_notification_settings(move |enabled, sound, scope| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -44,7 +134,35 @@ pub(super) fn register_settings_preference_callbacks(
             sound,
             scope.as_str(),
         )) {
-            Ok(()) => app.set_sync_status(UiMessage::plain("Notification preferences saved.")),
+            Ok(()) => {
+                crate::notifications::preferences_changed();
+                crate::notifications::ui::refresh_availability();
+                app.set_sync_status(UiMessage::plain("Notification preferences saved."));
+            }
+            Err(error) => {
+                app.set_sync_status(UiMessage::detail("Could not save notifications: {}", error))
+            }
+        }
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_badge = Rc::clone(state);
+    let runtime_for_badge = runtime.clone();
+    app.on_save_unread_badge(move |enabled| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_badge.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain(
+                "Notification preferences are active for this session.",
+            ));
+            return;
+        };
+        match runtime_for_badge.block_on(core.set_unread_badge(enabled)) {
+            Ok(()) => {
+                crate::notifications::preferences_changed();
+                app.set_sync_status(UiMessage::plain("Notification preferences saved."));
+            }
             Err(error) => {
                 app.set_sync_status(UiMessage::detail("Could not save notifications: {}", error))
             }
@@ -53,7 +171,7 @@ pub(super) fn register_settings_preference_callbacks(
 
     let app_weak = app.as_weak();
     let state_for_sync_interval = Rc::clone(state);
-    let runtime_for_sync_interval = Rc::clone(runtime);
+    let runtime_for_sync_interval = runtime.clone();
     app.on_save_sync_interval(move |minutes| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -77,20 +195,119 @@ pub(super) fn register_settings_preference_callbacks(
     });
 
     let app_weak = app.as_weak();
-    let state_for_read_on_open = Rc::clone(state);
-    let runtime_for_read_on_open = Rc::clone(runtime);
-    app.on_save_mark_read_on_open(move |enabled| {
+    let state_for_undo_send = Rc::clone(state);
+    let runtime_for_undo_send = runtime.clone();
+    app.on_save_undo_send(move |seconds| {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        state_for_read_on_open.borrow_mut().mark_read_on_open = enabled;
-        let Some(core) = state_for_read_on_open.borrow().core.clone() else {
+        let Some(core) = state_for_undo_send.borrow().core.clone() else {
+            return;
+        };
+        match runtime_for_undo_send.block_on(core.set_undo_send_seconds(i64::from(seconds))) {
+            Ok(()) => app.set_sync_status(UiMessage::plain("Undo send preference saved.")),
+            Err(error) => app.set_sync_status(UiMessage::detail(
+                "Could not save the undo send preference: {}",
+                error,
+            )),
+        }
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_text_style = Rc::clone(state);
+    let runtime_for_text_style = runtime.clone();
+    app.on_save_compose_text_style(move |font, size| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_text_style.borrow().core.clone() else {
+            return;
+        };
+        match runtime_for_text_style.block_on(core.set_compose_text_style(font.into(), size.into()))
+        {
+            Ok(()) => app.set_sync_status(UiMessage::plain("Text style preference saved.")),
+            Err(error) => app.set_sync_status(UiMessage::detail(
+                "Could not save the text style preference: {}",
+                error,
+            )),
+        }
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_compose_window = Rc::clone(state);
+    let runtime_for_compose_window = runtime.clone();
+    app.on_save_compose_in_window(move |enabled| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_compose_window.borrow().core.clone() else {
+            return;
+        };
+        match runtime_for_compose_window.block_on(core.set_compose_in_window(enabled)) {
+            Ok(()) => app.set_sync_status(UiMessage::plain("Writing window preference saved.")),
+            Err(error) => app.set_sync_status(UiMessage::detail(
+                "Could not save the writing window preference: {}",
+                error,
+            )),
+        }
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_new_mail = Rc::clone(state);
+    let runtime_for_new_mail = runtime.clone();
+    app.on_save_new_mail_account(move |index| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_new_mail.borrow().core.clone() else {
+            return;
+        };
+        let account = account_controller::new_mail_account_at(&app, index);
+        match runtime_for_new_mail.block_on(core.set_new_mail_account(account)) {
+            Ok(()) => {
+                account_controller::apply_new_mail_account(&app, account);
+                account_controller::prefer_shown_compose_account(
+                    &app,
+                    &state_for_new_mail.borrow(),
+                );
+                app.set_sync_status(UiMessage::plain("New message preference saved."));
+            }
+            Err(error) => {
+                // Settings shows the choice that still holds.
+                account_controller::apply_new_mail_account(
+                    &app,
+                    u32::try_from(app.get_new_mail_account())
+                        .ok()
+                        .map(i64::from),
+                );
+                app.set_sync_status(UiMessage::detail(
+                    "Could not save the new message preference: {}",
+                    error,
+                ));
+            }
+        }
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_mark_read = Rc::clone(state);
+    let runtime_for_mark_read = runtime.clone();
+    app.on_save_mark_read(move |choice| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(choice) = flectar_mail_core::models::MarkRead::parse(&choice) else {
+            return;
+        };
+        state_for_mark_read.borrow_mut().mark_read = choice;
+        // A wait that started under the old choice ends with it.
+        crate::read_marking::cancel();
+        let Some(core) = state_for_mark_read.borrow().core.clone() else {
             app.set_sync_status(UiMessage::plain(
                 "Message-opening preference updated for this session.",
             ));
             return;
         };
-        match runtime_for_read_on_open.block_on(core.set_mark_read_on_open(enabled)) {
+        match runtime_for_mark_read.block_on(core.set_mark_read(choice)) {
             Ok(()) => app.set_sync_status(UiMessage::plain("Message-opening preference saved.")),
             Err(error) => app.set_sync_status(UiMessage::detail(
                 "Could not save message-opening preference: {}",
@@ -100,8 +317,56 @@ pub(super) fn register_settings_preference_callbacks(
     });
 
     let app_weak = app.as_weak();
+    let state_for_view = Rc::clone(state);
+    let runtime_for_view = runtime.clone();
+    app.on_save_message_view(move |choice| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(view) = flectar_mail_core::models::MessageView::parse(&choice) else {
+            return;
+        };
+        crate::plain_text_view::apply_settings(view, app.get_plain_text_fixed_width());
+        let Some(core) = state_for_view.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain(
+                "Message-opening preference updated for this session.",
+            ));
+            return;
+        };
+        match runtime_for_view.block_on(core.set_message_view(view)) {
+            Ok(()) => app.set_sync_status(UiMessage::plain("Message-opening preference saved.")),
+            Err(error) => app.set_sync_status(UiMessage::detail(
+                "Could not save message-opening preference: {}",
+                error,
+            )),
+        }
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_fixed_width = Rc::clone(state);
+    let runtime_for_fixed_width = runtime.clone();
+    app.on_save_plain_text_fixed_width(move |fixed_width| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let view = flectar_mail_core::models::MessageView::parse(&app.get_message_view())
+            .unwrap_or_default();
+        crate::plain_text_view::apply_settings(view, fixed_width);
+        let Some(core) = state_for_fixed_width.borrow().core.clone() else {
+            return;
+        };
+        match runtime_for_fixed_width.block_on(core.set_plain_text_fixed_width(fixed_width)) {
+            Ok(()) => app.set_sync_status(UiMessage::plain("Text style preference saved.")),
+            Err(error) => app.set_sync_status(UiMessage::detail(
+                "Could not save the text style preference: {}",
+                error,
+            )),
+        }
+    });
+
+    let app_weak = app.as_weak();
     let state_for_contacts = Rc::clone(state);
-    let runtime_for_contacts = Rc::clone(runtime);
+    let runtime_for_contacts = runtime.clone();
     app.on_save_contact_discovery_settings(move |outgoing, incoming, all_accounts, suggest| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -138,7 +403,7 @@ pub(super) fn register_settings_preference_callbacks(
 
     let app_weak = app.as_weak();
     let state_for_clear_contacts = Rc::clone(state);
-    let runtime_for_clear_contacts = Rc::clone(runtime);
+    let runtime_for_clear_contacts = runtime.clone();
     app.on_clear_contact_suggestions(move || {
         let Some(app) = app_weak.upgrade() else {
             return false;
@@ -167,7 +432,7 @@ pub(super) fn register_settings_preference_callbacks(
 
     let app_weak = app.as_weak();
     let state_for_theme = Rc::clone(state);
-    let runtime_for_theme = Rc::clone(runtime);
+    let runtime_for_theme = runtime.clone();
     app.on_save_theme(move |theme| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -183,8 +448,86 @@ pub(super) fn register_settings_preference_callbacks(
     });
 
     let app_weak = app.as_weak();
+    // Only desktop hosts pick a filesystem directory; mobile hosts export
+    // through their own document provider and hide the setting entirely.
+    #[cfg(desktop)]
+    {
+        let state_for_download = Rc::clone(state);
+        let runtime_for_download = runtime.clone();
+        let app_weak_for_download = app_weak.clone();
+        let picking_download = Rc::new(Cell::new(false));
+        app.on_choose_download_directory(move || {
+            let Some(app) = app_weak_for_download.upgrade() else {
+                return;
+            };
+            if picking_download.replace(true) {
+                return;
+            }
+            let title = translated(&app, &UiMessage::plain("Choose download location")).to_string();
+            let core = state_for_download.borrow().core.clone();
+            // The portal picker needs the runtime: rfd's blocking dialog
+            // panics on the UI thread, which has no Tokio context.
+            let request: crate::documents::DocumentFuture<Option<std::path::PathBuf>> =
+                Box::pin(async move {
+                    // Starts in the saved folder as stored, not as Settings
+                    // shows it: inside Flatpak the shown host path may be
+                    // outside the sandbox.
+                    let current = match core {
+                        Some(core) => core.load_settings().await.ok().and_then(|settings| {
+                            crate::documents::resolve_download_directory(
+                                &settings.download_directory,
+                            )
+                        }),
+                        None => None,
+                    };
+                    let dialog = rfd::AsyncFileDialog::new().set_title(title);
+                    let dialog = match current {
+                        Some(directory) => {
+                            dialog.set_directory(crate::documents::picker_directory(&directory))
+                        }
+                        None => dialog,
+                    };
+                    Ok(dialog
+                        .pick_folder()
+                        .await
+                        .map(|folder| folder.path().to_owned()))
+                });
+            let state = Rc::clone(&state_for_download);
+            let runtime = runtime_for_download.clone();
+            let picking = Rc::clone(&picking_download);
+            let app_weak = app.as_weak();
+            crate::documents::run_request(&runtime_for_download, request, move |picked| {
+                picking.set(false);
+                let Some(app) = app_weak.upgrade() else {
+                    return;
+                };
+                match picked {
+                    Ok(Some(directory)) => save_download_directory(
+                        &app,
+                        &state,
+                        &runtime,
+                        directory.to_string_lossy().into_owned(),
+                    ),
+                    Ok(None) => {}
+                    Err(error) => app.set_sync_status(UiMessage::detail(
+                        "Could not save the download location: {}",
+                        error,
+                    )),
+                }
+            });
+        });
+        let state_for_clear = Rc::clone(state);
+        let runtime_for_clear = runtime.clone();
+        let app_weak_for_clear = app_weak.clone();
+        app.on_clear_download_directory(move || {
+            let Some(app) = app_weak_for_clear.upgrade() else {
+                return;
+            };
+            save_download_directory(&app, &state_for_clear, &runtime_for_clear, String::new());
+        });
+    }
     let state_for_theme_preset = Rc::clone(state);
-    let runtime_for_theme_preset = Rc::clone(runtime);
+    let runtime_for_theme_preset = runtime.clone();
     app.on_save_theme_preset(move |preset| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -203,7 +546,7 @@ pub(super) fn register_settings_preference_callbacks(
 
     let app_weak = app.as_weak();
     let state_for_appearance = Rc::clone(state);
-    let runtime_for_appearance = Rc::clone(runtime);
+    let runtime_for_appearance = runtime.clone();
     app.global::<MessageColors>().on_choose(move |preference| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -233,8 +576,165 @@ pub(super) fn register_settings_preference_callbacks(
     });
 
     let app_weak = app.as_weak();
+    let state_for_motion = Rc::clone(state);
+    let runtime_for_motion = runtime.clone();
+    app.global::<crate::MotionSettings>()
+        .on_choose(move |preference| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            if flectar_mail_core::models::ReduceMotion::parse(&preference).is_none() {
+                return;
+            }
+            let motion = app.global::<crate::MotionSettings>();
+            let previous = motion.get_preference();
+            motion.set_preference(preference.clone());
+            let Some(core) = state_for_motion.borrow().core.clone() else {
+                app.set_sync_status(UiMessage::plain("Reduce motion updated for this session."));
+                return;
+            };
+            match runtime_for_motion.block_on(core.set_reduce_motion(&preference)) {
+                Ok(()) => app.set_sync_status(UiMessage::plain("Reduce motion preference saved.")),
+                Err(error) => {
+                    motion.set_preference(previous);
+                    app.set_sync_status(UiMessage::detail(
+                        "Could not save the reduce motion preference: {}",
+                        error,
+                    ));
+                }
+            }
+        });
+
+    let app_weak = app.as_weak();
+    let state_for_text_size = Rc::clone(state);
+    let runtime_for_text_size = runtime.clone();
+    app.global::<crate::InterfaceText>()
+        .on_choose(move |choice| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let Some(size) = flectar_mail_core::models::InterfaceTextSize::parse(&choice) else {
+                return;
+            };
+            let previous = flectar_mail_core::models::InterfaceTextSize::parse(
+                &app.global::<crate::InterfaceText>().get_size(),
+            )
+            .unwrap_or_default();
+            crate::text_size::apply(&app, size);
+            let Some(core) = state_for_text_size.borrow().core.clone() else {
+                app.set_sync_status(UiMessage::plain(
+                    "Interface text size updated for this session.",
+                ));
+                return;
+            };
+            match runtime_for_text_size.block_on(core.set_interface_text_size(&choice)) {
+                Ok(()) => app.set_sync_status(UiMessage::plain("Interface text size saved.")),
+                Err(error) => {
+                    crate::text_size::apply(&app, previous);
+                    app.set_sync_status(UiMessage::detail(
+                        "Could not save the interface text size: {}",
+                        error,
+                    ));
+                }
+            }
+        });
+
+    let app_weak = app.as_weak();
+    let state_for_corners = Rc::clone(state);
+    let runtime_for_corners = runtime.clone();
+    app.global::<crate::LayoutMetrics>()
+        .on_choose_corners(move |choice| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let Some(corners) = flectar_mail_core::models::Corners::parse(&choice) else {
+                return;
+            };
+            let previous = flectar_mail_core::models::Corners::parse(
+                &app.global::<crate::LayoutMetrics>().get_corners(),
+            )
+            .unwrap_or_default();
+            crate::corners::apply(&app, corners);
+            let Some(core) = state_for_corners.borrow().core.clone() else {
+                app.set_sync_status(UiMessage::plain("Corners updated for this session."));
+                return;
+            };
+            match runtime_for_corners.block_on(core.set_corners(&choice)) {
+                Ok(()) => app.set_sync_status(UiMessage::plain("Corners saved.")),
+                Err(error) => {
+                    crate::corners::apply(&app, previous);
+                    app.set_sync_status(UiMessage::detail(
+                        "Could not save the corners: {}",
+                        error,
+                    ));
+                }
+            }
+        });
+
+    let app_weak = app.as_weak();
+    let state_for_receipts = Rc::clone(state);
+    let runtime_for_receipts = runtime.clone();
+    app.global::<crate::ReadReceipts>()
+        .on_choose(move |choice| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            if flectar_mail_core::models::ReadReceiptPolicy::parse(&choice).is_none() {
+                return;
+            }
+            let receipts = app.global::<crate::ReadReceipts>();
+            let previous = receipts.get_policy();
+            receipts.set_policy(choice.clone());
+            let Some(core) = state_for_receipts.borrow().core.clone() else {
+                receipts.set_policy(previous);
+                return;
+            };
+            match runtime_for_receipts.block_on(core.set_read_receipts(&choice)) {
+                Ok(()) => app.set_sync_status(UiMessage::plain("Read receipt preference saved.")),
+                Err(error) => {
+                    receipts.set_policy(previous);
+                    app.set_sync_status(UiMessage::detail(
+                        "Could not save the read receipt preference: {}",
+                        error,
+                    ));
+                }
+            }
+        });
+
+    let app_weak = app.as_weak();
+    let state_for_invitations = Rc::clone(state);
+    let runtime_for_invitations = runtime.clone();
+    app.global::<InvitationSettings>().on_choose(move |choice| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        if flectar_mail_core::models::AddInvitations::parse(&choice).is_none() {
+            return;
+        }
+        let invitations = app.global::<InvitationSettings>();
+        let previous = invitations.get_add();
+        invitations.set_add(choice.clone());
+        let Some(core) = state_for_invitations.borrow().core.clone() else {
+            invitations.set_add(previous);
+            return;
+        };
+        match runtime_for_invitations.block_on(core.set_add_invitations(&choice)) {
+            Ok(()) => {
+                app.set_sync_status(UiMessage::plain("Calendar invitations preference saved."))
+            }
+            Err(error) => {
+                invitations.set_add(previous);
+                app.set_sync_status(UiMessage::detail(
+                    "Could not save the calendar invitations preference: {}",
+                    error,
+                ));
+            }
+        }
+    });
+
+    let app_weak = app.as_weak();
     let state_for_custom_theme = Rc::clone(state);
-    let runtime_for_custom_theme = Rc::clone(runtime);
+    let runtime_for_custom_theme = runtime.clone();
     app.on_save_custom_theme(
         move |light_primary,
               light_page,
@@ -283,7 +783,7 @@ pub(super) fn register_settings_preference_callbacks(
 
     let app_weak = app.as_weak();
     let state_for_language = Rc::clone(state);
-    let runtime_for_language = Rc::clone(runtime);
+    let runtime_for_language = runtime.clone();
     app.on_save_language(move |language| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -303,7 +803,7 @@ pub(super) fn register_settings_preference_callbacks(
 
     let app_weak = app.as_weak();
     let state_for_time_format = Rc::clone(state);
-    let runtime_for_time_format = Rc::clone(runtime);
+    let runtime_for_time_format = runtime.clone();
     app.on_save_time_format(move |value| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -326,7 +826,7 @@ pub(super) fn register_settings_preference_callbacks(
 
     let app_weak = app.as_weak();
     let state_for_app_icon = Rc::clone(state);
-    let runtime_for_app_icon = Rc::clone(runtime);
+    let runtime_for_app_icon = runtime.clone();
     app.global::<AppIcon>().on_choose(move |variant| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -349,7 +849,7 @@ pub(super) fn register_settings_preference_callbacks(
 
     let app_weak = app.as_weak();
     let state_for_sidebar_icons = Rc::clone(state);
-    let runtime_for_sidebar_icons = Rc::clone(runtime);
+    let runtime_for_sidebar_icons = runtime.clone();
     app.on_save_sidebar_icon_style(move |monochrome| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -371,7 +871,7 @@ pub(super) fn register_settings_preference_callbacks(
 
     let app_weak = app.as_weak();
     let state_for_avatars = Rc::clone(state);
-    let runtime_for_avatars = Rc::clone(runtime);
+    let runtime_for_avatars = runtime.clone();
     app.on_save_avatar_visibility(move |enabled| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -391,9 +891,151 @@ pub(super) fn register_settings_preference_callbacks(
         }
     });
 
+    // Density and preview lines shape the same rows, so they save together.
+    let app_weak = app.as_weak();
+    let state_for_rows = Rc::clone(state);
+    let runtime_for_rows = runtime.clone();
+    app.on_save_list_rows(move || {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let density = if app.get_mail_compact_rows() {
+            flectar_mail_core::models::ListDensity::Compact
+        } else {
+            flectar_mail_core::models::ListDensity::Comfortable
+        };
+        let preview_lines = u8::try_from(app.get_mail_preview_lines().clamp(0, 3)).unwrap_or(1);
+        let Some(core) = state_for_rows.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain(
+                "Message list preference updated for this session.",
+            ));
+            return;
+        };
+        match runtime_for_rows.block_on(core.set_list_rows(density, preview_lines)) {
+            Ok(()) => app.set_sync_status(UiMessage::plain("Message list preference saved.")),
+            Err(error) => app.set_sync_status(UiMessage::detail(
+                "Could not save message list preference: {}",
+                error,
+            )),
+        }
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_spelling = Rc::clone(state);
+    let runtime_for_spelling = runtime.clone();
+    app.on_save_spelling_enabled(move |enabled| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let languages = crate::spelling::service().and_then(|spelling| spelling.chosen_languages());
+        save_spelling(
+            &app,
+            &state_for_spelling,
+            &runtime_for_spelling,
+            enabled,
+            languages,
+        );
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_tabs = Rc::clone(state);
+    let runtime_for_tabs = runtime.clone();
+    app.on_save_show_tabs(move |enabled| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_tabs.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain(
+                "Tabs preference updated for this session.",
+            ));
+            return;
+        };
+        match runtime_for_tabs.block_on(core.set_show_tabs(enabled)) {
+            Ok(()) => app.set_sync_status(UiMessage::plain("Tabs preference saved.")),
+            Err(error) => app.set_sync_status(UiMessage::detail(
+                "Could not save tabs preference: {}",
+                error,
+            )),
+        }
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_grouping = Rc::clone(state);
+    let runtime_for_grouping = runtime.clone();
+    app.on_save_conversation_view(move |enabled| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let grouping = if enabled {
+            MailGrouping::Conversations
+        } else {
+            MailGrouping::Messages
+        };
+        apply_mail_grouping(&app, &state_for_grouping, &runtime_for_grouping, grouping);
+        let Some(core) = state_for_grouping.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain(
+                "Conversation view updated for this session.",
+            ));
+            return;
+        };
+        match runtime_for_grouping.block_on(core.set_conversation_view(enabled)) {
+            Ok(()) => {
+                // The app icon's count counts in the saved grouping.
+                crate::notifications::recount();
+                app.set_sync_status(UiMessage::plain("Conversation view preference saved."));
+            }
+            Err(error) => {
+                let previous = if enabled {
+                    MailGrouping::Messages
+                } else {
+                    MailGrouping::Conversations
+                };
+                apply_mail_grouping(&app, &state_for_grouping, &runtime_for_grouping, previous);
+                app.set_sync_status(UiMessage::detail(
+                    "Could not save conversation view preference: {}",
+                    error,
+                ));
+            }
+        }
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_open_messages = Rc::clone(state);
+    let runtime_for_open_messages = runtime.clone();
+    app.on_save_keep_messages_open(move |enabled| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let core = state_for_open_messages.borrow().core.clone();
+        match core
+            .map(|core| runtime_for_open_messages.block_on(core.set_keep_messages_open(enabled)))
+        {
+            None => app.set_sync_status(UiMessage::plain(
+                "Message-opening preference updated for this session.",
+            )),
+            Some(Ok(())) => {
+                app.set_sync_status(UiMessage::plain("Message-opening preference saved."))
+            }
+            Some(Err(error)) => {
+                app.set_keep_messages_open(!enabled);
+                app.set_sync_status(UiMessage::detail(
+                    "Could not save message-opening preference: {}",
+                    error,
+                ));
+            }
+        }
+        // Turned off, only the active message stays open.
+        if !app.get_keep_messages_open()
+            && let Err(error) =
+                render_current(&app, &state_for_open_messages, &runtime_for_open_messages)
+        {
+            app.set_render_status(UiMessage::detail("Message load failed: {}", error));
+        }
+    });
+
     let app_weak = app.as_weak();
     let state_for_date_groups = Rc::clone(state);
-    let runtime_for_date_groups = Rc::clone(runtime);
+    let runtime_for_date_groups = runtime.clone();
     app.on_save_group_mail_by_date(move |enabled| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -421,7 +1063,7 @@ pub(super) fn register_settings_preference_callbacks(
 
     let app_weak = app.as_weak();
     let state_for_profiles = Rc::clone(state);
-    let runtime_for_profiles = Rc::clone(runtime);
+    let runtime_for_profiles = runtime.clone();
     app.on_save_mail_profile(move |profile_id, name, color| {
         let Some(app) = app_weak.upgrade() else {
             return Default::default();
@@ -489,6 +1131,7 @@ pub(super) fn register_settings_preference_callbacks(
                     name: account.name,
                     email: account.email,
                     initials: account.initials,
+                    avatar_tone: account.avatar_tone,
                     avatar: account.avatar_small,
                     has_avatar: account.has_avatar,
                     other_profile: if member {
@@ -505,7 +1148,7 @@ pub(super) fn register_settings_preference_callbacks(
 
     let app_weak = app.as_weak();
     let state_for_profile_assignment = Rc::clone(state);
-    let runtime_for_profile_assignment = Rc::clone(runtime);
+    let runtime_for_profile_assignment = runtime.clone();
     app.on_assign_account_profile(move |account_id, profile_id| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -536,7 +1179,7 @@ pub(super) fn register_settings_preference_callbacks(
 
     let app_weak = app.as_weak();
     let state_for_account_color = Rc::clone(state);
-    let runtime_for_account_color = Rc::clone(runtime);
+    let runtime_for_account_color = runtime.clone();
     app.on_save_account_color(move |account_id, color, generated| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -569,7 +1212,7 @@ pub(super) fn register_settings_preference_callbacks(
 
     let app_weak = app.as_weak();
     let state_for_active_profile = Rc::clone(state);
-    let runtime_for_active_profile = Rc::clone(runtime);
+    let runtime_for_active_profile = runtime.clone();
     app.on_select_mail_profile(move |profile_id| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -594,7 +1237,7 @@ pub(super) fn register_settings_preference_callbacks(
 
     let app_weak = app.as_weak();
     let state_for_profile_delete = Rc::clone(state);
-    let runtime_for_profile_delete = Rc::clone(runtime);
+    let runtime_for_profile_delete = runtime.clone();
     app.on_delete_mail_profile(move |profile_id| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -622,7 +1265,7 @@ pub(super) fn register_settings_preference_callbacks(
 
     let app_weak = app.as_weak();
     let state_for_marker_visibility = Rc::clone(state);
-    let runtime_for_marker_visibility = Rc::clone(runtime);
+    let runtime_for_marker_visibility = runtime.clone();
     app.on_save_account_markers_visibility(move |enabled| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -661,7 +1304,7 @@ pub(super) fn register_settings_preference_callbacks(
 
     let app_weak = app.as_weak();
     let state_for_workspace_layout = Rc::clone(state);
-    let runtime_for_workspace_layout = Rc::clone(runtime);
+    let runtime_for_workspace_layout = runtime.clone();
     app.on_save_workspace_layout(move |layout| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -683,7 +1326,7 @@ pub(super) fn register_settings_preference_callbacks(
 
     let app_weak = app.as_weak();
     let state_for_list_pane_width = Rc::clone(state);
-    let runtime_for_list_pane_width = Rc::clone(runtime);
+    let runtime_for_list_pane_width = runtime.clone();
     app.on_save_workspace_list_pane_width(move |width| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -706,14 +1349,36 @@ pub(super) fn register_settings_preference_callbacks(
 }
 
 /// Both entry points share one asynchronous persistence path and busy state.
+/// Check spelling or not, in `languages` or the system's, from the settings or a message's
+/// menu. Open messages follow at once.
+pub(super) fn save_spelling(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    enabled: bool,
+    languages: Option<Vec<String>>,
+) {
+    crate::spelling::apply_settings(enabled, languages.clone());
+    crate::spelling::apply_to_window(app);
+    let Some(core) = state.borrow().core.clone() else {
+        return;
+    };
+    if let Err(error) = runtime.block_on(core.set_spelling(enabled, languages)) {
+        app.set_sync_status(UiMessage::detail(
+            "Could not save spelling preference: {}",
+            error,
+        ));
+    }
+}
+
 pub(super) fn register_oauth_settings_callbacks(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
-    runtime: &Rc<tokio::runtime::Runtime>,
+    runtime: &tokio::runtime::Handle,
 ) {
     let weak = app.as_weak();
     let single_state = Rc::clone(state);
-    let single_runtime = Rc::clone(runtime);
+    let single_runtime = runtime.clone();
     app.on_save_oauth_app(move |provider, client_id, client_secret| {
         let Some(app) = weak.upgrade() else { return };
         let (google, microsoft) = match provider.as_str() {
@@ -736,7 +1401,7 @@ pub(super) fn register_oauth_settings_callbacks(
 
     let weak = app.as_weak();
     let state = Rc::clone(state);
-    let runtime = Rc::clone(runtime);
+    let runtime = runtime.clone();
     app.on_save_oauth_apps(move |google_id, google_secret, microsoft_id| {
         let Some(app) = weak.upgrade() else { return };
         save_oauth_settings(
@@ -753,7 +1418,7 @@ pub(super) fn register_oauth_settings_callbacks(
 fn save_oauth_settings(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
-    runtime: &tokio::runtime::Runtime,
+    runtime: &tokio::runtime::Handle,
     google: Option<(String, String)>,
     microsoft: Option<String>,
     close_dialog: bool,
@@ -825,25 +1490,25 @@ mod tests {
         let theme = app.global::<AppTheme>();
         let draft = app.global::<ThemeDraft>();
         let saved = theme.get_custom_light_primary();
-        app.set_settings_open(true);
+        app.invoke_open_settings();
         slint::platform::update_timers_and_animations();
 
         // The editor previews a color before it is saved.
         draft.invoke_begin();
         theme.set_custom_light_primary(slint::Color::from_rgb_u8(0xff, 0, 0));
-        app.set_settings_open(false);
+        app.invoke_close_settings();
         slint::platform::update_timers_and_animations();
         assert_eq!(theme.get_custom_light_primary(), saved);
         assert!(!draft.get_dirty());
 
         // A saved palette stays.
-        app.set_settings_open(true);
+        app.invoke_open_settings();
         slint::platform::update_timers_and_animations();
         draft.invoke_begin();
         let chosen = slint::Color::from_rgb_u8(0, 0x80, 0);
         theme.set_custom_light_primary(chosen);
         draft.set_dirty(false);
-        app.set_settings_open(false);
+        app.invoke_close_settings();
         slint::platform::update_timers_and_animations();
         assert_eq!(theme.get_custom_light_primary(), chosen);
     }

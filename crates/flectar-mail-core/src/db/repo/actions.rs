@@ -4,6 +4,20 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::parse_json_column;
 
+/// `not_before` of a send held for Flectar Mail Sync: it never comes due on
+/// its own, and goes out only once this device's claim on it holds.
+pub const HELD: i64 = i64::MAX;
+
+/// How long before its claim ends a device stops starting a synced send, so
+/// the next device that claims it never sends at the same time.
+pub const CLAIM_MARGIN_MS: i64 = 60_000;
+
+/// SQL over `pending_actions`: the action is a send its mail server took,
+/// as a JMAP server that accepted its submission. The message went out, and
+/// what is left only files it, so no one takes it back or sends it again,
+/// and it never counts as not sent.
+pub const SEND_TAKEN: &str = "(json_extract(payload, '$.jmapSubmissionAccepted') IS 1)";
+
 #[derive(Debug, Clone)]
 pub struct PendingAction {
     pub id: i64,
@@ -183,25 +197,118 @@ pub fn due_calendar(
     Ok(rows)
 }
 
+/// How many of these actions are still to be tried, or being tried: waiting
+/// without an error from an earlier try, or in flight. One that is gone
+/// counts as tried.
+pub fn untried(conn: &Connection, ids: &[i64]) -> Result<usize> {
+    let mut statement = conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+                        WHERE id = ?1
+                          AND (state = 'inflight'
+                               OR (state = 'pending' AND last_error IS NULL)))",
+    )?;
+    let mut untried = 0;
+    for id in ids {
+        if statement.query_row(params![id], |row| row.get::<_, bool>(0))? {
+            untried += 1;
+        }
+    }
+    Ok(untried)
+}
+
 pub fn next_due_at(conn: &Connection) -> Result<Option<i64>> {
     Ok(conn
         .query_row(
             "SELECT MIN(not_before) FROM pending_actions
-             WHERE state = 'pending' AND not_before IS NOT NULL",
-            [],
+             WHERE state = 'pending' AND not_before IS NOT NULL AND not_before < ?1",
+            params![HELD],
             |r| r.get::<_, Option<i64>>(0),
         )
         .optional()?
         .flatten())
 }
 
+/// Drafts waiting to be sent at a time the user chose, soonest first.
+pub fn scheduled_sends(conn: &Connection) -> Result<Vec<crate::models::ScheduledSend>> {
+    let mut statement = conn.prepare(
+        "SELECT pa.id, pa.message_id, m.thread_id, pa.account_id,
+                COALESCE(json_extract(pa.payload, '$.sendAt'), pa.not_before) AS send_at,
+                CASE WHEN pa.state = 'failed' AND json_extract(pa.payload, '$.uncertain') = 1
+                     THEN 'uncertain' ELSE pa.state END,
+                pa.last_error
+         FROM pending_actions pa LEFT JOIN messages m ON m.id = pa.message_id
+         WHERE pa.kind = 'send' AND pa.message_id IS NOT NULL
+           AND pa.state IN ('pending', 'inflight', 'failed')
+           AND json_extract(pa.payload, '$.scheduled') = 1
+         ORDER BY send_at",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(crate::models::ScheduledSend {
+            action_id: row.get(0)?,
+            draft_id: row.get(1)?,
+            thread_id: row.get(2)?,
+            account_id: row.get(3)?,
+            send_at: row.get::<_, Option<i64>>(4)?.unwrap_or_default(),
+            state: row.get(5)?,
+            error: row.get(6)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Stop the draft's waiting or failed send. Returns the action it stopped.
+/// One its mail server took went out, and stays (see [`SEND_TAKEN`]).
+pub fn cancel_draft_send(conn: &Connection, draft_id: i64, now_ms: i64) -> Result<Option<i64>> {
+    let action: Option<i64> = conn
+        .query_row(
+            &format!(
+                "SELECT id FROM pending_actions
+                 WHERE message_id = ?1 AND kind = 'send' AND state IN ('pending', 'failed')
+                   AND NOT {SEND_TAKEN}
+                 ORDER BY id DESC LIMIT 1"
+            ),
+            params![draft_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(action) = action {
+        conn.execute(
+            "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2 WHERE id = ?1",
+            params![action, now_ms],
+        )?;
+    }
+    Ok(action)
+}
+
+/// Whether a timed mail action came due after `after`, up to `until`.
+pub fn mail_due_between(conn: &Connection, after: i64, until: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+           WHERE state = 'pending' AND not_before > ?1 AND not_before <= ?2
+             AND kind NOT LIKE 'cal!_%' ESCAPE '!')",
+        params![after, until],
+        |row| row.get(0),
+    )?)
+}
+
+/// Whether a timed action of the calendar store came due after `after`, up
+/// to `until`.
+pub fn due_between(conn: &Connection, after: i64, until: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+           WHERE state = 'pending' AND not_before > ?1 AND not_before <= ?2)",
+        params![after, until],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn next_mail_due_at(conn: &Connection) -> Result<Option<i64>> {
     Ok(conn
         .query_row(
             "SELECT MIN(not_before) FROM pending_actions
-             WHERE state = 'pending' AND not_before IS NOT NULL
+             WHERE state = 'pending' AND not_before IS NOT NULL AND not_before < ?1
                AND kind NOT LIKE 'cal!_%' ESCAPE '!'",
-            [],
+            params![HELD],
             |r| r.get::<_, Option<i64>>(0),
         )
         .optional()?
@@ -212,12 +319,46 @@ pub fn next_send_due_at(conn: &Connection, account_id: i64) -> Result<Option<i64
     Ok(conn
         .query_row(
             "SELECT MIN(COALESCE(not_before, created_at)) FROM pending_actions
-             WHERE account_id = ?1 AND state = 'pending' AND kind = 'send'",
-            params![account_id],
+             WHERE account_id = ?1 AND state = 'pending' AND kind = 'send'
+               AND COALESCE(not_before, 0) < ?2",
+            params![account_id, HELD],
             |r| r.get::<_, Option<i64>>(0),
         )
         .optional()?
         .flatten())
+}
+
+/// Cancel the answers still waiting to reach the server of event
+/// `event_id`, for the same occurrence of it (`occurrence`, a RECURRENCE-ID)
+/// or, with None, for the whole event. Returns how many there were.
+pub fn cancel_waiting_answers(
+    conn: &Connection,
+    event_id: i64,
+    occurrence: Option<i64>,
+) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE pending_actions SET state = 'cancelled'
+         WHERE kind = 'cal_answer' AND state = 'pending'
+           AND json_extract(payload, '$.eventId') = ?1
+           AND json_extract(payload, '$.occurrence') IS ?2",
+        params![event_id, occurrence],
+    )?)
+}
+
+/// The messages the actions `ids` act on, each once.
+pub fn message_ids(conn: &Connection, ids: &[i64]) -> Result<Vec<i64>> {
+    let mut statement = conn.prepare("SELECT message_id FROM pending_actions WHERE id = ?1")?;
+    let mut messages = Vec::new();
+    for &id in ids {
+        let message: Option<Option<i64>> =
+            statement.query_row([id], |row| row.get(0)).optional()?;
+        if let Some(Some(message)) = message
+            && !messages.contains(&message)
+        {
+            messages.push(message);
+        }
+    }
+    Ok(messages)
 }
 
 pub fn get(conn: &Connection, id: i64) -> Result<Option<PendingAction>> {
@@ -239,6 +380,19 @@ pub fn set_state(conn: &Connection, id: i64, state: &str, error: Option<&str>) -
     Ok(())
 }
 
+/// End a send whose message the mail server may have taken although no
+/// confirmation came (RFC 5321 section 4.5.3.2.6). It fails without being
+/// tried again, since a second try could deliver a second copy, and shows as
+/// possibly sent until the user checks.
+pub fn fail_uncertain(conn: &Connection, id: i64, error: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_set(payload, '$.uncertain', json('true'))
+         WHERE id = ?1",
+        params![id],
+    )?;
+    set_state(conn, id, "failed", Some(error))
+}
+
 pub fn set_payload(conn: &Connection, id: i64, payload: &serde_json::Value) -> Result<()> {
     conn.execute(
         "UPDATE pending_actions SET payload=?2 WHERE id=?1",
@@ -250,7 +404,32 @@ pub fn set_payload(conn: &Connection, id: i64, payload: &serde_json::Value) -> R
 /// Atomically claim a pending action for execution. Returns false if it was
 /// cancelled (or otherwise transitioned) since being read - the executor must
 /// skip it in that case.
+///
+/// A send shared through Flectar Mail Sync goes out only while this device
+/// may send it; otherwise it is held again until its claim holds. Sends
+/// live in the mail database only: the calendar store's own queue has no
+/// shared sends to check.
 pub fn try_claim(conn: &Connection, id: i64) -> Result<bool> {
+    let send: bool = conn
+        .query_row(
+            "SELECT kind = 'send' FROM pending_actions WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false);
+    if send
+        && conn.execute(
+            "UPDATE pending_actions SET not_before = ?2
+             WHERE id = ?1 AND state = 'pending' AND EXISTS (
+               SELECT 1 FROM synced_sends s
+               WHERE s.action_id = ?1
+                 AND NOT (s.state = 'scheduled' AND COALESCE(s.may_send_until, 0) > ?3))",
+            params![id, HELD, now_ms().saturating_add(CLAIM_MARGIN_MS)],
+        )? > 0
+    {
+        return Ok(false);
+    }
     let n = conn.execute(
         "UPDATE pending_actions SET state = 'inflight' WHERE id = ?1 AND state = 'pending'",
         params![id],
@@ -262,14 +441,54 @@ pub fn try_claim(conn: &Connection, id: i64) -> Result<bool> {
 /// executing) back to pending so they get retried. An `inflight` row can only be
 /// orphaned at startup because no actor is running yet; left as-is it would be
 /// invisible to `due()` and stick forever (e.g. a send stuck on "Sending…").
+///
+/// A send whose message reached its end (see [`note_end_of_data`]) may have
+/// gone out, though: the app stopped before the server's reply came, and
+/// until that reply the server may have taken the message or not (RFC 5321
+/// section 4.5.3.2.6). Sending it again could deliver it twice, so it ends
+/// as one that may have gone out, as when that reply is lost.
 /// Returns how many were recovered.
 pub fn recover_inflight(conn: &Connection) -> Result<usize> {
+    let now = now_ms();
+    let uncertain = conn.execute(
+        "UPDATE pending_actions
+         SET state = 'failed', last_error = ?2, finished_at = ?1,
+             payload = json_set(payload, '$.uncertain', json('true'))
+         WHERE state = 'inflight' AND kind = 'send'
+           AND json_extract(payload, '$.smtpEndOfData') = 1",
+        params![
+            now,
+            "the mail server may have accepted the message, but the app stopped before its reply came; check Sent before sending it again"
+        ],
+    )?;
     let n = conn.execute(
         "UPDATE pending_actions SET state = 'pending', not_before = ?1
          WHERE state = 'inflight'",
-        params![now_ms()],
+        params![now],
     )?;
-    Ok(n)
+    Ok(uncertain + n)
+}
+
+/// Note that the end of a send's message is about to go out: from there
+/// the mail server may take it, whatever happens to this device.
+pub fn note_end_of_data(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_set(payload, '$.smtpEndOfData', json('true'))
+         WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
+}
+
+/// Forget [`note_end_of_data`] of a try whose message didn't go out after
+/// all, as the server refused it at its end.
+pub fn forget_end_of_data(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions SET payload = json_remove(payload, '$.smtpEndOfData')
+         WHERE id = ?1",
+        params![id],
+    )?;
+    Ok(())
 }
 
 /// Make a still-pending action due immediately ("send now" / skip the undo
@@ -292,11 +511,178 @@ pub fn expedite(conn: &Connection, id: i64) -> Result<Option<i64>> {
         .optional()?)
 }
 
-/// Transition pending -> cancelled; returns false if it was no longer pending.
+/// A send the account's JMAP server holds to release at its time: the
+/// EmailSubmission it made, and the Email it sends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldSubmission {
+    pub action_id: i64,
+    pub draft_id: Option<i64>,
+    pub submission_id: String,
+    pub email_id: String,
+    pub send_at: i64,
+    /// The user asked to cancel it.
+    pub unsend: bool,
+}
+
+/// The server holds the send now: it waits, held, until the server
+/// releases it or it is cancelled.
+pub fn hold_on_server(
+    conn: &Connection,
+    id: i64,
+    submission_id: &str,
+    email_id: &str,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions
+         SET state = 'pending', not_before = ?4, attempts = 0, last_error = NULL,
+             payload = json_set(json_remove(payload, '$.serverHold', '$.unsend'),
+                                '$.jmapHeld',
+                                json_object('submissionId', ?2, 'emailId', ?3))
+         WHERE id = ?1",
+        params![id, submission_id, email_id, HELD],
+    )?;
+    Ok(())
+}
+
+/// The server cannot hold the send after all: this device sends it at its
+/// time.
+pub fn hold_on_device(conn: &Connection, id: i64, send_at: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE pending_actions
+         SET state = 'pending', not_before = ?2, payload = json_remove(payload, '$.serverHold')
+         WHERE id = ?1",
+        params![id, send_at],
+    )?;
+    Ok(())
+}
+
+/// The account's sends its JMAP server holds, as this device knows them.
+pub fn held_submissions(conn: &Connection, account_id: i64) -> Result<Vec<HeldSubmission>> {
+    let mut statement = conn.prepare(
+        "SELECT id, message_id, json_extract(payload, '$.jmapHeld.submissionId'),
+                json_extract(payload, '$.jmapHeld.emailId'),
+                COALESCE(json_extract(payload, '$.sendAt'), 0),
+                COALESCE(json_extract(payload, '$.unsend'), 0)
+         FROM pending_actions
+         WHERE account_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight')
+           AND json_extract(payload, '$.jmapHeld.submissionId') IS NOT NULL
+         ORDER BY id",
+    )?;
+    let held = statement
+        .query_map(params![account_id], |row| {
+            Ok(HeldSubmission {
+                action_id: row.get(0)?,
+                draft_id: row.get(1)?,
+                submission_id: row.get(2)?,
+                email_id: row.get(3)?,
+                send_at: row.get(4)?,
+                unsend: row.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(held)
+}
+
+/// The waiting send of a draft its account's JMAP server holds, if any.
+pub fn held_send_of(conn: &Connection, draft_id: i64) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM pending_actions
+             WHERE message_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight')
+               AND json_extract(payload, '$.jmapHeld.submissionId') IS NOT NULL
+             ORDER BY id DESC LIMIT 1",
+            params![draft_id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// Whether the action is a send its account's JMAP server holds.
+pub fn is_held_on_server(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT json_extract(payload, '$.jmapHeld.submissionId') IS NOT NULL
+             FROM pending_actions WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// A submission another device or app made: the message waits here as a
+/// send the server holds too. Returns the new send, unless one is here
+/// already.
+pub fn mirror_held(
+    conn: &Connection,
+    account_id: i64,
+    draft_id: i64,
+    thread_id: Option<i64>,
+    send_at: i64,
+    submission_id: &str,
+    email_id: &str,
+) -> Result<Option<i64>> {
+    let known: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+           WHERE account_id = ?1 AND kind = 'send'
+             AND (json_extract(payload, '$.jmapHeld.submissionId') = ?2
+                  OR (message_id = ?3 AND state IN ('pending', 'inflight'))))",
+        params![account_id, submission_id, draft_id],
+        |row| row.get(0),
+    )?;
+    if known {
+        return Ok(None);
+    }
+    let payload = serde_json::json!({
+        "draftId": draft_id,
+        "scheduled": true,
+        "sendAt": send_at,
+        "jmapHeld": {"submissionId": submission_id, "emailId": email_id},
+    });
+    Ok(Some(enqueue(
+        conn,
+        account_id,
+        "send",
+        Some(draft_id),
+        thread_id,
+        &payload,
+        Some(HELD),
+    )?))
+}
+
+/// Ask for a held send to be cancelled: it comes due at once for the
+/// account's JMAP actor, which cancels it on the server. Returns whether it
+/// was waiting.
+pub fn request_unsend(conn: &Connection, id: i64, now_ms: i64) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE pending_actions
+         SET payload = json_set(payload, '$.unsend', json('true')), not_before = ?2,
+             attempts = 0, last_error = NULL
+         WHERE id = ?1 AND state = 'pending'
+           AND json_extract(payload, '$.jmapHeld.submissionId') IS NOT NULL",
+        params![id, now_ms],
+    )? == 1)
+}
+
+/// The cancel did not reach the server: the send stays held. Returns whether
+/// it was still waiting to be cancelled.
+pub fn withdraw_unsend(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE pending_actions
+         SET payload = json_remove(payload, '$.unsend'), not_before = ?2
+         WHERE id = ?1 AND state = 'pending' AND json_extract(payload, '$.unsend') = 1",
+        params![id, HELD],
+    )? == 1)
+}
+
+/// Transition pending -> cancelled; returns false if it was no longer
+/// pending, or is a send its mail server took already (see [`SEND_TAKEN`]).
 pub fn try_cancel(conn: &Connection, id: i64) -> Result<bool> {
     let n = conn.execute(
-        "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2
-         WHERE id = ?1 AND state = 'pending'",
+        &format!(
+            "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2
+             WHERE id = ?1 AND state = 'pending' AND NOT {SEND_TAKEN}"
+        ),
         params![id, now_ms()],
     )?;
     Ok(n > 0)
@@ -347,6 +733,33 @@ pub fn has_active_move_from(conn: &Connection, message_id: i64, folder_id: i64) 
 }
 
 /// Most recent undoable action (pending or just done, within the window).
+/// Where the first move of `message_id` queued after action `after` takes it
+/// from: its folder, and its UID there when known. Until that move runs, the
+/// server still has the message there, though the local row shows it moved.
+pub fn next_move_source(
+    conn: &Connection,
+    message_id: i64,
+    after: i64,
+) -> Result<Option<(i64, Option<i64>)>> {
+    let payload: Option<String> = conn
+        .query_row(
+            "SELECT payload FROM pending_actions
+             WHERE message_id = ?1 AND id > ?2 AND state IN ('pending', 'inflight')
+               AND kind IN ('archive', 'unarchive', 'trash', 'spam', 'not_spam', 'move')
+             ORDER BY id LIMIT 1",
+            params![message_id, after],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(payload) = payload else {
+        return Ok(None);
+    };
+    let payload: serde_json::Value = parse_json_column(&payload, 0)?;
+    Ok(payload["srcFolderId"]
+        .as_i64()
+        .map(|folder_id| (folder_id, payload["srcUid"].as_i64())))
+}
+
 pub fn last_undoable(conn: &Connection, since_ms: i64) -> Result<Option<PendingAction>> {
     let mut stmt = conn.prepare(
         "SELECT id, account_id, kind, message_id, thread_id, payload, state,
@@ -359,15 +772,55 @@ pub fn last_undoable(conn: &Connection, since_ms: i64) -> Result<Option<PendingA
     Ok(stmt.query_row(params![since_ms], from_row).optional()?)
 }
 
+/// Whether an action that changes which mail a folder holds, or whether it
+/// is read, is still on its way to the server for `account` (an SQL
+/// expression): until it arrives, this device and the server count apart.
+pub(crate) fn counts_settling_sql(account: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM pending_actions a
+                 WHERE a.account_id = {account} AND a.state IN ('pending', 'inflight')
+                   AND a.kind IN ('mark_read', 'mark_unread', 'archive', 'unarchive', 'trash',
+                                  'delete_permanently', 'spam', 'not_spam', 'move', 'copy',
+                                  'empty_trash', 'remove_transferred', 'mark_folder_read'))"
+    )
+}
+
+/// See `counts_settling_sql`.
+pub fn counts_settling(conn: &Connection, account_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        &format!("SELECT {}", counts_settling_sql("?1")),
+        params![account_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// Is there any pending action referencing this message (local intent wins over remote flags)?
 pub fn has_pending_for_message(conn: &Connection, message_id: i64) -> Result<bool> {
-    let n: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM pending_actions
-         WHERE message_id = ?1 AND state IN ('pending','inflight')",
+    // Its own actions, or marking its whole folder read, still on the way.
+    Ok(conn.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM pending_actions
+             WHERE message_id = ?1 AND state IN ('pending','inflight'))
+         OR EXISTS (
+             SELECT 1 FROM pending_actions a JOIN messages m ON m.id = ?1
+             WHERE a.kind = 'mark_folder_read' AND a.state IN ('pending','inflight')
+               AND a.account_id = m.account_id
+               AND json_extract(a.payload, '$.folderId') = m.folder_id
+               AND m.uid <= json_extract(a.payload, '$.throughUid'))",
         params![message_id],
         |r| r.get(0),
-    )?;
-    Ok(n > 0)
+    )?)
+}
+
+/// Whether the draft's latest edit still waits to reach the mail server.
+pub fn draft_upload_waiting(conn: &Connection, draft_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+           WHERE kind = 'save_draft' AND state IN ('pending', 'inflight')
+             AND (message_id = ?1 OR json_extract(payload, '$.draftId') = ?1))",
+        params![draft_id],
+        |row| row.get(0),
+    )?)
 }
 
 /// Whether local intent may recreate or submit an Email that disappeared
@@ -415,6 +868,131 @@ pub fn gc(conn: &Connection, older_than_ms: i64) -> Result<()> {
 mod tests {
     use super::*;
     use crate::db::testutil;
+
+    #[test]
+    fn a_cancel_the_server_never_heard_of_leaves_the_send_held() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let send = enqueue(
+            &conn,
+            1,
+            "send",
+            None,
+            None,
+            &serde_json::json!({"draftId": 9, "scheduled": true, "sendAt": 5_000}),
+            Some(1_000),
+        )
+        .unwrap();
+        // Not held by the server yet: nothing to cancel there.
+        assert!(!request_unsend(&conn, send, 2_000).unwrap());
+        hold_on_server(&conn, send, "S1", "E1").unwrap();
+        assert!(is_held_on_server(&conn, send).unwrap());
+        assert_eq!(held_submissions(&conn, 1).unwrap()[0].send_at, 5_000);
+
+        assert!(request_unsend(&conn, send, 2_000).unwrap());
+        let held = &held_submissions(&conn, 1).unwrap()[0];
+        assert!(held.unsend);
+        assert_eq!(due(&conn, 1, 2_000, 10).unwrap().len(), 1, "due at once");
+
+        assert!(withdraw_unsend(&conn, send).unwrap());
+        assert!(!held_submissions(&conn, 1).unwrap()[0].unsend);
+        assert!(
+            due(&conn, 1, i64::MAX - 1, 10).unwrap().is_empty(),
+            "held again"
+        );
+        assert!(!withdraw_unsend(&conn, send).unwrap());
+    }
+
+    #[test]
+    fn the_calendar_store_claims_its_actions() {
+        // Its own queue, without the mail database's shared sends.
+        let conn = testutil::calendar_conn();
+        conn.execute(
+            "INSERT INTO pending_actions (id, account_id, kind, created_at)
+             VALUES (1, 1, 'cal_put', 0)",
+            [],
+        )
+        .unwrap();
+        assert!(try_claim(&conn, 1).unwrap());
+    }
+
+    #[test]
+    fn an_action_stuck_in_the_past_does_not_hide_later_ones() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let empty = serde_json::json!({});
+        // Due long ago, on an account that cannot run it.
+        enqueue(&conn, 1, "mark_read", None, None, &empty, Some(100)).unwrap();
+        enqueue(&conn, 1, "send", None, None, &empty, Some(5_000)).unwrap();
+        assert!(mail_due_between(&conn, 0, 200).unwrap());
+        // Nudged for it already: nothing new until the send comes due.
+        assert!(!mail_due_between(&conn, 200, 4_000).unwrap());
+        assert!(mail_due_between(&conn, 4_000, 6_000).unwrap());
+    }
+
+    #[test]
+    fn an_answer_gives_way_only_to_one_for_the_same_occurrence() {
+        let conn = testutil::calendar_conn();
+        let answer = |event: i64, occurrence: Option<i64>| {
+            let mut payload = serde_json::json!({ "eventId": event });
+            if let Some(occurrence) = occurrence {
+                payload["occurrence"] = occurrence.into();
+            }
+            enqueue(&conn, 1, "cal_answer", None, None, &payload, None).unwrap()
+        };
+        let (whole, first, second, other) = (
+            answer(7, None),
+            answer(7, Some(100)),
+            answer(7, Some(200)),
+            answer(8, None),
+        );
+        assert_eq!(cancel_waiting_answers(&conn, 7, Some(100)).unwrap(), 1);
+        assert_eq!(cancel_waiting_answers(&conn, 7, None).unwrap(), 1);
+        let state = |id: i64| -> String {
+            conn.query_row(
+                "SELECT state FROM pending_actions WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            [state(whole), state(first), state(second), state(other)],
+            ["cancelled", "cancelled", "pending", "pending"]
+        );
+    }
+
+    #[test]
+    fn an_action_counts_as_tried_once_it_ended_or_failed_once() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let action = || {
+            enqueue(
+                &conn,
+                1,
+                "archive",
+                None,
+                None,
+                &serde_json::json!({}),
+                None,
+            )
+            .unwrap()
+        };
+        let (waiting, inflight, done, failed, retrying) =
+            (action(), action(), action(), action(), action());
+        conn.execute_batch(&format!(
+            "UPDATE pending_actions SET state = 'inflight' WHERE id = {inflight};
+             UPDATE pending_actions SET state = 'done' WHERE id = {done};
+             UPDATE pending_actions SET state = 'failed', last_error = 'refused' WHERE id = {failed};
+             UPDATE pending_actions SET last_error = 'offline', not_before = 9 WHERE id = {retrying};"
+        ))
+        .unwrap();
+
+        assert_eq!(untried(&conn, &[waiting, inflight]).unwrap(), 2);
+        assert_eq!(untried(&conn, &[done, failed, retrying]).unwrap(), 0);
+        // One that is gone was tried, by whoever removed it.
+        assert_eq!(untried(&conn, &[999]).unwrap(), 0);
+    }
 
     #[test]
     fn due_is_stable_and_has_due_ignores_future_and_calendar_actions() {
@@ -588,5 +1166,58 @@ mod tests {
         )
         .unwrap();
         assert!(has_pending_remote_creation(&conn, message_id).unwrap());
+    }
+
+    #[test]
+    fn a_send_stopped_after_the_end_of_its_message_is_not_sent_again_by_itself() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let under_way = |kind: &str| {
+            let id = enqueue(
+                &conn,
+                1,
+                kind,
+                None,
+                None,
+                &serde_json::json!({"draftId": 9}),
+                Some(1_000),
+            )
+            .unwrap();
+            assert!(try_claim(&conn, id).unwrap());
+            id
+        };
+        // The app stopped while each was under way: one before the end of
+        // its message went out, one after, and one in a try after the
+        // server refused the message at its end.
+        let (before, after, retried) = (under_way("send"), under_way("send"), under_way("send"));
+        note_end_of_data(&conn, after).unwrap();
+        note_end_of_data(&conn, retried).unwrap();
+        forget_end_of_data(&conn, retried).unwrap();
+        let archive = under_way("archive");
+
+        assert_eq!(recover_inflight(&conn).unwrap(), 4);
+        // These never went out: they run again.
+        for id in [before, retried, archive] {
+            assert_eq!(get(&conn, id).unwrap().unwrap().state, "pending");
+        }
+        // The server may have taken this one: it ends as possibly sent,
+        // never to go out again by itself.
+        let ended = get(&conn, after).unwrap().unwrap();
+        assert_eq!(ended.state, "failed");
+        assert_eq!(ended.payload["uncertain"], true);
+        let error: String = conn
+            .query_row(
+                "SELECT last_error FROM pending_actions WHERE id = ?1",
+                [after],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(error.contains("check Sent"), "{error}");
+        assert!(
+            due(&conn, 1, i64::MAX - 1, 10)
+                .unwrap()
+                .iter()
+                .all(|action| action.id != after)
+        );
     }
 }

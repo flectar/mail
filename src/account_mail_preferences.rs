@@ -4,19 +4,26 @@ use flectar_mail_core::{
     Core,
     mail_security::{MailSecurity, OpenedMessage},
     models::{
-        AccountConfig, SenderIdentity, SenderIdentitySource, Settings, Signature,
-        SignatureDefaults,
+        AccountConfig, AccountSettings, AutomaticCopies, MessageFormat, SenderIdentity,
+        SenderIdentitySource, Settings, Signature, SignatureDefaults,
     },
     sender_identities::{ManualIdentityPolicy, manual_identity_policy},
 };
 use slint::SharedString;
 use std::{cell::Cell, future::Future};
 
+thread_local! {
+    /// The account's sender addresses as Settings last listed them, with its
+    /// settings, which a search lists again from (#252).
+    static IDENTITIES: RefCell<Option<(AccountSettings, Vec<SenderIdentity>)>> =
+        const { RefCell::new(None) };
+}
+
 /// Async work is owned by a profile/account generation. A removed account or
 /// replaced core must never receive a late settings or decrypted-content result.
 #[derive(Clone)]
 struct UiWork {
-    runtime: Rc<tokio::runtime::Runtime>,
+    runtime: tokio::runtime::Handle,
     generation: Rc<Cell<u64>>,
 }
 impl UiWork {
@@ -82,7 +89,23 @@ fn status(app: &AppWindow, result: Result<(), String>, success: &str) {
             Err(e) => e.into(),
         });
 }
-fn choices(settings: &Settings, account_id: i64) -> Vec<Signature> {
+/// A signature written in the composer was saved: Settings shows it, chosen, when it still
+/// shows that signature's account.
+pub(super) fn signature_saved(app: &AppWindow, saved: &Signature, settings: &Settings) {
+    let ui = app.global::<AccountMailPreferences>();
+    if i64::from(ui.get_account_id()) != saved.account_id {
+        return;
+    }
+    project(app, settings, saved.account_id);
+    let index = choices(settings, saved.account_id)
+        .iter()
+        .position(|signature| signature.id == saved.id)
+        .unwrap_or(0);
+    ui.invoke_edit_signature(index as i32);
+    ui.set_status("Signature saved.".into());
+}
+
+pub(super) fn choices(settings: &Settings, account_id: i64) -> Vec<Signature> {
     settings
         .signature_list
         .iter()
@@ -99,7 +122,7 @@ fn project(app: &AppWindow, settings: &Settings, account_id: i64) {
             .map(|s| SignatureChoice {
                 id: s.id.clone().into(),
                 name: s.name.clone().into(),
-                text: flectar_mail_core::signatures::plain_text(s).into(),
+                text: crate::rich_compose::signature_preview(&s.html).into(),
             })
             .collect::<Vec<_>>(),
     )));
@@ -127,7 +150,7 @@ fn project(app: &AppWindow, settings: &Settings, account_id: i64) {
     ui.set_reply_index(index(defaults.reply_id));
 }
 
-fn identity_label(identity: &SenderIdentity) -> String {
+pub(super) fn identity_label(identity: &SenderIdentity) -> String {
     match identity
         .display_name
         .as_deref()
@@ -151,10 +174,19 @@ fn verified_identities(identities: &[SenderIdentity]) -> Vec<SenderIdentity> {
         .collect()
 }
 
-fn identity_rows(identities: &[SenderIdentity]) -> Vec<SenderIdentityRow> {
+fn identity_rows(
+    identities: &[SenderIdentity],
+    settings: &AccountSettings,
+) -> Vec<SenderIdentityRow> {
     identities
         .iter()
-        .map(|identity| SenderIdentityRow {
+        .map(|identity| {
+            let own = settings
+                .identity_copies
+                .get(&identity.email.trim().to_lowercase());
+            (identity, own)
+        })
+        .map(|(identity, own)| SenderIdentityRow {
             email: identity.email.clone().into(),
             name: identity
                 .display_name
@@ -169,8 +201,65 @@ fn identity_rows(identities: &[SenderIdentity]) -> Vec<SenderIdentityRow> {
             wildcard: identity.is_wildcard(),
             delivery: identity.delivery_status.as_str().into(),
             error: identity.delivery_error.clone().unwrap_or_default().into(),
+            cc: own
+                .map(|own| automatic_copies::text(&own.cc))
+                .unwrap_or_default()
+                .into(),
+            bcc: own
+                .map(|own| automatic_copies::text(&own.bcc))
+                .unwrap_or_default()
+                .into(),
+            provider_bcc: automatic_copies::text(&identity.bcc).into(),
         })
         .collect()
+}
+
+/// List the account's sender addresses that Settings' search matches, so
+/// many at most (#252).
+fn list_identities(ui: &AccountMailPreferences<'_>) {
+    IDENTITIES.with_borrow(|listed| {
+        let Some((settings, identities)) = listed else {
+            return;
+        };
+        let labels = identities
+            .iter()
+            .map(|identity| (identity_label(identity), identity.email.clone()))
+            .collect::<Vec<_>>();
+        let pairs = labels
+            .iter()
+            .map(|(label, email)| (label.as_str(), email.as_str()))
+            .collect::<Vec<_>>();
+        let (shown, matches) = sender_picker::matching(
+            &pairs,
+            &ui.get_sender_identity_query(),
+            sender_picker::LISTED_AT_MOST,
+        );
+        let shown = shown
+            .into_iter()
+            .map(|index| identities[index].clone())
+            .collect::<Vec<_>>();
+        ui.set_sender_identity_rows(ModelRc::new(VecModel::from(identity_rows(
+            &shown, settings,
+        ))));
+        ui.set_sender_identity_count(i32::try_from(identities.len()).unwrap_or(i32::MAX));
+        ui.set_sender_identity_match_count(i32::try_from(matches).unwrap_or(i32::MAX));
+    });
+}
+
+/// The copies every message written from the account starts with, as
+/// Settings shows them (#252).
+fn project_copies(ui: &AccountMailPreferences<'_>, copies: &AutomaticCopies) {
+    ui.set_copies_cc(automatic_copies::text(&copies.cc).into());
+    ui.set_copies_bcc(automatic_copies::text(&copies.bcc).into());
+}
+
+/// What Settings' Cc and Bcc fields `cc` and `bcc` hold, or why they hold
+/// something else.
+fn typed_copies(cc: &str, bcc: &str) -> Result<AutomaticCopies, String> {
+    Ok(AutomaticCopies {
+        cc: automatic_copies::parse(cc)?,
+        bcc: automatic_copies::parse(bcc)?,
+    })
 }
 
 fn policy_name(config: &AccountConfig) -> &'static str {
@@ -185,7 +274,10 @@ fn clear_sender_form(ui: &AccountMailPreferences<'_>) {
     ui.set_sender_form_email("".into());
     ui.set_sender_form_name("".into());
     ui.set_sender_form_reply_to("".into());
+    ui.set_sender_form_cc("".into());
+    ui.set_sender_form_bcc("".into());
     ui.set_sender_form_editing(false);
+    ui.set_sender_form_provider(false);
 }
 
 fn project_identities(
@@ -210,7 +302,8 @@ fn project_identities(
             .collect::<Vec<_>>(),
     )));
     ui.set_sender_identities(ModelRc::new(VecModel::from(choices)));
-    ui.set_sender_identity_rows(ModelRc::new(VecModel::from(identity_rows(identities))));
+    IDENTITIES.set(Some((config.settings.clone(), identities.to_vec())));
+    list_identities(&ui);
     ui.set_sender_identity_policy(policy_name(config).into());
     let configured = config.settings.default_sender_email.as_deref();
     let index = configured
@@ -282,7 +375,7 @@ async fn refreshed_preferences(
 /// The composer reads saved identities so opening it never waits on the
 /// network. Account sync keeps them current and submission re-validates the
 /// chosen From address.
-async fn cached_preferences(
+pub(super) async fn cached_preferences(
     core: &Core,
     account_id: i64,
 ) -> Result<(Settings, Vec<AccountConfig>, Vec<SenderIdentity>), String> {
@@ -297,9 +390,7 @@ async fn cached_preferences(
 pub(super) fn register(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
-    runtime: &Rc<tokio::runtime::Runtime>,
-    document: &Rc<RefCell<RichComposeDocument>>,
-    editor: &Rc<RefCell<LazyComposeEditor>>,
+    runtime: &tokio::runtime::Handle,
 ) {
     let ui = app.global::<AccountMailPreferences>();
     ui.set_desktop_supported(!cfg!(mobile));
@@ -375,6 +466,7 @@ pub(super) fn register(
         if ui.get_busy() {
             return;
         }
+        let (replies_core, replies_runtime) = (Arc::clone(&core), work.runtime.clone());
         work.spawn(
             &app,
             true,
@@ -390,8 +482,22 @@ pub(super) fn register(
                             ui.set_key_inventory("".into());
                             project(&app, &settings, config.id);
                             clear_sender_form(&ui);
+                            ui.set_sender_identity_query("".into());
                             project_identities(&app, config, &identities, warning.as_deref());
+                            project_copies(&ui, &config.settings.copies);
                             ui.invoke_edit_signature(-1);
+                            ui.set_message_format_index(i32::from(
+                                config.settings.message_format == MessageFormat::PlainText,
+                            ));
+                            ui.set_plain_text_replies(config.settings.plain_text_replies);
+                            ui.set_request_read_receipts(config.settings.request_read_receipts);
+                            ui.set_reply_below_quote(config.settings.reply_below_quote);
+                            crate::auto_replies::load_tab(
+                                &app,
+                                &replies_runtime,
+                                replies_core,
+                                config,
+                            );
                             let p = &config.settings.security;
                             ui.set_fingerprint(p.signing_fingerprint.clone().into());
                             ui.set_sign(p.sign_by_default);
@@ -407,6 +513,101 @@ pub(super) fn register(
                         }
                     }
                     Err(e) => ui.set_status(e.into()),
+                }
+            },
+        );
+    });
+    let weak = app.as_weak();
+    let state_message_format = state.clone();
+    let work = tasks.clone();
+    ui.on_save_message_format(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let ui = app.global::<AccountMailPreferences>();
+        if ui.get_account_id() <= 0 {
+            return;
+        }
+        let Some(core) = core(&state_message_format) else {
+            return;
+        };
+        let account_id = i64::from(ui.get_account_id());
+        let format = if ui.get_message_format_index() == 1 {
+            MessageFormat::PlainText
+        } else {
+            MessageFormat::Formatted
+        };
+        let plain_text_replies = ui.get_plain_text_replies();
+        work.spawn(
+            &app,
+            false,
+            async move {
+                core.set_account_message_format(account_id, format, plain_text_replies)
+                    .await
+                    .map_err(|error| error.to_string())
+            },
+            |app, result| {
+                if let Err(error) = result {
+                    app.global::<AccountMailPreferences>()
+                        .set_status(error.into());
+                }
+            },
+        );
+    });
+    let weak = app.as_weak();
+    let state_read_receipts = state.clone();
+    let work = tasks.clone();
+    ui.on_save_read_receipt_requests(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let ui = app.global::<AccountMailPreferences>();
+        if ui.get_account_id() <= 0 {
+            return;
+        }
+        let Some(core) = core(&state_read_receipts) else {
+            return;
+        };
+        let account_id = i64::from(ui.get_account_id());
+        let request = ui.get_request_read_receipts();
+        work.spawn(
+            &app,
+            false,
+            async move {
+                core.set_account_read_receipt_requests(account_id, request)
+                    .await
+                    .map_err(|error| error.to_string())
+            },
+            |app, result| {
+                if let Err(error) = result {
+                    app.global::<AccountMailPreferences>()
+                        .set_status(error.into());
+                }
+            },
+        );
+    });
+    let weak = app.as_weak();
+    let state_reply_below = state.clone();
+    let work = tasks.clone();
+    ui.on_save_reply_below_quote(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let ui = app.global::<AccountMailPreferences>();
+        if ui.get_account_id() <= 0 {
+            return;
+        }
+        let Some(core) = core(&state_reply_below) else {
+            return;
+        };
+        let account_id = i64::from(ui.get_account_id());
+        let below = ui.get_reply_below_quote();
+        work.spawn(
+            &app,
+            false,
+            async move {
+                core.set_account_reply_below_quote(account_id, below)
+                    .await
+                    .map_err(|error| error.to_string())
+            },
+            |app, result| {
+                if let Err(error) = result {
+                    app.global::<AccountMailPreferences>()
+                        .set_status(error.into());
                 }
             },
         );
@@ -494,11 +695,31 @@ pub(super) fn register(
         let name = optional(ui.get_sender_form_name());
         let reply_to = optional(ui.get_sender_form_reply_to());
         let editing = ui.get_sender_form_editing();
+        // An address the provider gives keeps its name and reply-to address.
+        let provider = ui.get_sender_form_provider();
+        let copies = match typed_copies(&ui.get_sender_form_cc(), &ui.get_sender_form_bcc()) {
+            Ok(copies) => copies,
+            Err(error) => {
+                ui.set_status(translated(
+                    &app,
+                    &UiMessage::detail("Could not save the copies: {}", error),
+                ));
+                return;
+            }
+        };
         work.spawn(
             &app,
             true,
             async move {
-                core.save_sender_identity(account_id, email, name, reply_to)
+                let email = if provider {
+                    email
+                } else {
+                    core.save_sender_identity(account_id, email, name, reply_to)
+                        .await
+                        .map_err(|error| error.to_string())?
+                        .email
+                };
+                core.set_automatic_copies(account_id, Some(email), copies)
                     .await
                     .map_err(|error| error.to_string())?;
                 local_identities(&core, account_id).await
@@ -509,14 +730,18 @@ pub(super) fn register(
                     Ok((config, identities)) => {
                         clear_sender_form(&ui);
                         project_identities(&app, &config, &identities, None);
-                        ui.set_status(
-                            if editing {
-                                "Sender address saved."
-                            } else {
-                                "Sender address added. It can now be chosen in the composer."
-                            }
-                            .into(),
-                        );
+                        if provider {
+                            ui.set_status(translated(&app, &UiMessage::plain("Copies saved.")));
+                        } else {
+                            ui.set_status(
+                                if editing {
+                                    "Sender address saved."
+                                } else {
+                                    "Sender address added. It can now be chosen in the composer."
+                                }
+                                .into(),
+                            );
+                        }
                     }
                     Err(error) => ui.set_status(error.into()),
                 }
@@ -530,13 +755,16 @@ pub(super) fn register(
         let Some(row) = ui
             .get_sender_identity_rows()
             .iter()
-            .find(|row| row.manual && row.email == email)
+            .find(|row| !row.wildcard && row.email == email)
         else {
             return;
         };
+        ui.set_sender_form_provider(!row.manual);
         ui.set_sender_form_email(row.email);
         ui.set_sender_form_name(row.name);
         ui.set_sender_form_reply_to(row.reply_to);
+        ui.set_sender_form_cc(row.cc);
+        ui.set_sender_form_bcc(row.bcc);
         ui.set_sender_form_editing(true);
     });
     let weak = app.as_weak();
@@ -544,6 +772,71 @@ pub(super) fn register(
         if let Some(app) = weak.upgrade() {
             clear_sender_form(&app.global::<AccountMailPreferences>());
         }
+    });
+    let weak = app.as_weak();
+    ui.on_sender_identity_search(move |_| {
+        if let Some(app) = weak.upgrade() {
+            list_identities(&app.global::<AccountMailPreferences>());
+        }
+    });
+    let weak = app.as_weak();
+    ui.on_default_sender_search(move |query| {
+        let Some(app) = weak.upgrade() else { return };
+        let ui = app.global::<AccountMailPreferences>();
+        let choices = ui
+            .get_sender_identities()
+            .iter()
+            .map(|choice| (choice.label.to_string(), choice.email.to_string()))
+            .collect::<Vec<_>>();
+        let (rows, matches) = sender_picker::rows(&choices, &query);
+        ui.set_default_sender_matches(ModelRc::new(VecModel::from(rows)));
+        ui.set_default_sender_match_count(i32::try_from(matches).unwrap_or(i32::MAX));
+    });
+    let weak = app.as_weak();
+    let state_copies = state.clone();
+    let work = tasks.clone();
+    ui.on_save_copies(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let ui = app.global::<AccountMailPreferences>();
+        if ui.get_busy() || ui.get_account_id() <= 0 {
+            return;
+        }
+        let account_id = i64::from(ui.get_account_id());
+        let Some(core) = core(&state_copies) else {
+            return;
+        };
+        let copies = match typed_copies(&ui.get_copies_cc(), &ui.get_copies_bcc()) {
+            Ok(copies) => copies,
+            Err(error) => {
+                ui.set_status(translated(
+                    &app,
+                    &UiMessage::detail("Could not save the copies: {}", error),
+                ));
+                return;
+            }
+        };
+        work.spawn(
+            &app,
+            true,
+            async move {
+                core.set_automatic_copies(account_id, None, copies)
+                    .await
+                    .map_err(|error| error.to_string())
+            },
+            move |app, result| {
+                let ui = app.global::<AccountMailPreferences>();
+                match result {
+                    Ok(saved) => {
+                        project_copies(&ui, &saved);
+                        ui.set_status(translated(&app, &UiMessage::plain("Copies saved.")));
+                    }
+                    Err(error) => ui.set_status(translated(
+                        &app,
+                        &UiMessage::detail("Could not save the copies: {}", error),
+                    )),
+                }
+            },
+        );
     });
     let weak = app.as_weak();
     let state_remove_sender = state.clone();
@@ -592,57 +885,40 @@ pub(super) fn register(
             .and_then(|i| ui.get_signatures().row_data(i));
         ui.set_editing_index(index);
         ui.set_editing_id(signature.as_ref().map(|s| s.id.clone()).unwrap_or_default());
-        ui.set_signature_name(
-            signature
-                .as_ref()
-                .map(|s| s.name.clone())
-                .unwrap_or_default(),
-        );
         ui.set_signature_text(signature.map(|s| s.text).unwrap_or_default());
     });
     let weak = app.as_weak();
-    let state_save = state.clone();
+    let state_open = state.clone();
     let work = tasks.clone();
-    ui.on_save_signature(move || {
+    ui.on_open_signature(move |new| {
         let Some(app) = weak.upgrade() else { return };
-        let Some(core) = core(&state_save) else {
+        let Some(core) = core(&state_open) else {
             return;
         };
         let ui = app.global::<AccountMailPreferences>();
         if ui.get_busy() {
             return;
         }
-        let signature = Signature {
-            id: ui.get_editing_id().to_string(),
-            account_id: i64::from(ui.get_account_id()),
-            name: ui.get_signature_name().to_string(),
-            html: flectar_mail_core::signatures::text_html(ui.get_signature_text().as_str()),
-        };
+        let account_id = i64::from(ui.get_account_id());
+        if new {
+            crate::composer::edit_signature(&app, account_id, None);
+            return;
+        }
+        let id = ui.get_editing_id().to_string();
         work.spawn(
             &app,
             true,
-            async move {
-                let saved = core
-                    .save_signature(signature)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let settings = core.get_settings().await.map_err(|e| e.to_string())?;
-                Ok((saved, settings))
-            },
-            |app, result| {
-                let ui = app.global::<AccountMailPreferences>();
-                match result {
-                    Ok((saved, settings)) => {
-                        project(&app, &settings, saved.account_id);
-                        let index = choices(&settings, saved.account_id)
-                            .iter()
-                            .position(|s| s.id == saved.id)
-                            .unwrap_or(0);
-                        ui.invoke_edit_signature(index as i32);
-                        ui.set_status("Signature saved.".into());
+            async move { core.get_settings().await.map_err(|e| e.to_string()) },
+            move |app, result| match result {
+                Ok(settings) => {
+                    if let Some(signature) = choices(&settings, account_id)
+                        .into_iter()
+                        .find(|signature| signature.id == id)
+                    {
+                        crate::composer::edit_signature(&app, account_id, Some(signature));
                     }
-                    Err(e) => ui.set_status(e.into()),
                 }
+                Err(e) => app.global::<AccountMailPreferences>().set_status(e.into()),
             },
         );
     });
@@ -767,12 +1043,14 @@ pub(super) fn register(
         );
     });
     register_keys_and_reader(app, state, &tasks);
-    register_composer(app, state, &tasks, document, editor);
 }
 
-fn show_message(app: &AppWindow, message: OpenedMessage, memory: &Arc<std::sync::Mutex<Vec<u8>>>) {
+fn show_message(
+    ui: &AccountMailPreferences<'_>,
+    message: OpenedMessage,
+    memory: &Arc<std::sync::Mutex<Vec<u8>>>,
+) {
     *memory.lock().unwrap() = message.mime;
-    let ui = app.global::<AccountMailPreferences>();
     ui.set_reader_text(message.text.into());
     ui.set_reader_status(message.status.into());
     ui.set_reader_open(true);
@@ -802,7 +1080,7 @@ fn register_keys_and_reader(app: &AppWindow, state: &Rc<RefCell<InboxState>>, ta
                     ui.set_key_inventory(text.into());
                     ui.set_status("Keys loaded. Verify fingerprints before trusting recipient keys.".into());
                 }
-                Ok(KeyResult::Message(message)) if generation.get() == expected => show_message(&app, message, &opened),
+                Ok(KeyResult::Message(message)) if generation.get() == expected => show_message(&ui, message, &opened),
                 Ok(KeyResult::Message(_)) => {},
                 Ok(KeyResult::Done(text)) => ui.set_status(text.into()),
                 Err(e) => ui.set_status(e.into()),
@@ -817,12 +1095,12 @@ fn register_keys_and_reader(app: &AppWindow, state: &Rc<RefCell<InboxState>>, ta
     ui.on_read_message(move || {
         let Some(app) = weak.upgrade() else { return };
         let Some(core) = core(&state) else { return };
-        let Some((selected_id, thread_id)) = ({
+        let Some((selected_id, target)) = ({
             let state = state.borrow();
             state
                 .selected_id
                 .and_then(|id| state.messages.iter().find(|m| m.id == id))
-                .and_then(|m| m.thread_id.map(|thread| (m.id, thread)))
+                .and_then(|m| crate::mail::MailTarget::of(m).map(|target| (m.id, target)))
         }) else {
             return;
         };
@@ -842,11 +1120,18 @@ fn register_keys_and_reader(app: &AppWindow, state: &Rc<RefCell<InboxState>>, ta
             &app,
             true,
             async move {
-                let detail = core
-                    .get_latest_thread_body(thread_id)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                core.open_openpgp_message(detail.id)
+                // A conversation opens its newest message; a single message's
+                // row, that message.
+                let message_id = match target {
+                    crate::mail::MailTarget::Message { id, .. } => id,
+                    crate::mail::MailTarget::Thread(thread_id) => {
+                        core.get_latest_thread_body(thread_id)
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .id
+                    }
+                };
+                core.open_openpgp_message(message_id)
                     .await
                     .map_err(|e| e.to_string())
             },
@@ -855,7 +1140,9 @@ fn register_keys_and_reader(app: &AppWindow, state: &Rc<RefCell<InboxState>>, ta
                     return;
                 }
                 match result {
-                    Ok(message) => show_message(&app, message, &opened),
+                    Ok(message) => {
+                        show_message(&app.global::<AccountMailPreferences>(), message, &opened)
+                    }
                     Err(e) => app
                         .global::<AccountMailPreferences>()
                         .set_reader_status(e.into()),
@@ -1010,6 +1297,104 @@ async fn key_action(action: &str, fingerprint: &str, email: &str) -> Result<KeyR
 async fn key_action(_: &str, _: &str, _: &str) -> Result<KeyResult, String> {
     Err("OpenPGP requires desktop GnuPG.".into())
 }
+/// The OpenPGP message a conversation's window shows over its reader (#254),
+/// which the window decrypts and verifies on its own.
+#[cfg(desktop)]
+pub(super) fn attach_reader(
+    reader: &ReaderRef,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+) {
+    let memory = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let generation = Rc::new(Cell::new(0_u64));
+    let ui = reader.preferences();
+    {
+        let host = reader.host();
+        let (state, runtime) = (state.clone(), runtime.clone());
+        let (memory, generation) = (memory.clone(), generation.clone());
+        ui.on_read_message(move || {
+            let Some(reader) = host.upgrade() else { return };
+            let Some(core) = core(&state) else { return };
+            let Some(row) = crate::reader_host::row(&state, reader.key()) else {
+                return;
+            };
+            let Some(target) = crate::mail::MailTarget::of(&row) else {
+                return;
+            };
+            let ui = reader.preferences();
+            ui.set_reader_text("".into());
+            ui.set_reader_status("Opening OpenPGP message…".into());
+            ui.set_reader_open(true);
+            *memory.lock().unwrap() = Vec::new();
+            generation.set(generation.get().wrapping_add(1));
+            let expected = generation.get();
+            let task = runtime.spawn(async move {
+                // A conversation opens its newest message; a single
+                // message's row, that message.
+                let message_id = match target {
+                    crate::mail::MailTarget::Message { id, .. } => id,
+                    crate::mail::MailTarget::Thread(thread_id) => {
+                        core.get_latest_thread_body(thread_id)
+                            .await
+                            .map_err(|e| e.to_string())?
+                            .id
+                    }
+                };
+                core.open_openpgp_message(message_id)
+                    .await
+                    .map_err(|e| e.to_string())
+            });
+            let (host, memory, generation) = (host.clone(), memory.clone(), generation.clone());
+            let _ = slint::spawn_local(async move {
+                let result = task.await.unwrap_or_else(|e| Err(e.to_string()));
+                let Some(reader) = host.upgrade() else { return };
+                if generation.get() != expected {
+                    return;
+                }
+                let ui = reader.preferences();
+                match result {
+                    Ok(message) => show_message(&ui, message, &memory),
+                    Err(e) => ui.set_reader_status(e.into()),
+                }
+            });
+        });
+    }
+    {
+        let host = reader.host();
+        let (memory, generation) = (memory.clone(), generation.clone());
+        ui.on_close_reader(move || {
+            generation.set(generation.get().wrapping_add(1));
+            *memory.lock().unwrap() = Vec::new();
+            if let Some(reader) = host.upgrade() {
+                let ui = reader.preferences();
+                ui.set_reader_open(false);
+                ui.set_reader_text("".into());
+                ui.set_reader_status("".into());
+            }
+        });
+    }
+    let host = reader.host();
+    let runtime = runtime.clone();
+    ui.on_export_message(move || {
+        let data = memory.lock().unwrap().clone();
+        if data.is_empty() {
+            return;
+        }
+        let expected = generation.get();
+        let generation = generation.clone();
+        let host = host.clone();
+        let task = runtime.spawn(export_message(data));
+        let _ = slint::spawn_local(async move {
+            let result = task.await.unwrap_or_else(|e| Err(e.to_string()));
+            if let (Err(e), Some(reader)) = (result, host.upgrade())
+                && generation.get() == expected
+            {
+                reader.preferences().set_reader_status(e.into());
+            }
+        });
+    });
+}
+
 #[cfg(desktop)]
 async fn export_message(data: Vec<u8>) -> Result<(), String> {
     if let Some(file) = rfd::AsyncFileDialog::new()
@@ -1027,239 +1412,74 @@ async fn export_message(_: Vec<u8>) -> Result<(), String> {
     Err("Message export is unavailable on this platform.".into())
 }
 
-fn register_composer(
-    app: &AppWindow,
-    state: &Rc<RefCell<InboxState>>,
-    tasks: &UiWork,
-    document: &Rc<RefCell<RichComposeDocument>>,
-    editor: &Rc<RefCell<LazyComposeEditor>>,
-) {
-    // Only replace the exact unedited block we inserted. User edits are never
-    // discarded when switching identity or selecting a different signature.
-    let inserted = Rc::new(RefCell::new(None::<String>));
-    let available = Rc::new(RefCell::new(Vec::<Signature>::new()));
-    let ui = app.global::<AccountMailPreferences>();
-    let reset = inserted.clone();
-    let generation = Rc::new(Cell::new(0_u64));
-    let reset_generation = generation.clone();
-    let reset_list = available.clone();
-    let weak = app.as_weak();
-    ui.on_composer_reset(move || {
-        reset_generation.set(reset_generation.get().wrapping_add(1));
-        *reset.borrow_mut() = None;
-        reset_list.borrow_mut().clear();
-        if let Some(app) = weak.upgrade() {
-            let ui = app.global::<AccountMailPreferences>();
-            ui.set_composer_signature_names(ModelRc::default());
-            ui.set_composer_signature_index(0);
-            ui.set_composer_sender_identities(ModelRc::default());
-            ui.set_composer_sender_names(ModelRc::default());
-            ui.set_composer_sender_index(0);
-            ui.set_composer_sender_email("".into());
-            ui.set_composer_security("".into());
-            ui.set_composer_preferences_ready(false);
-        }
-    });
-    let weak = app.as_weak();
-    let state = state.clone();
-    let work = tasks.clone();
-    let list = available.clone();
-    let managed = inserted.clone();
-    ui.on_composer_account_changed(move |account_id| {
-        let Some(app) = weak.upgrade() else { return };
-        let ui = app.global::<AccountMailPreferences>();
-        ui.set_composer_preferences_ready(false);
-        ui.set_composer_signature_names(ModelRc::default());
-        ui.set_composer_sender_identities(ModelRc::default());
-        ui.set_composer_sender_names(ModelRc::default());
-        ui.set_composer_security("".into());
-        let Some(core) = core(&state) else { return };
-        generation.set(generation.get().wrapping_add(1));
-        let generation = generation.clone();
-        let expected = generation.get();
-        let list = list.clone();
-        let managed = managed.clone();
-        work.spawn(
-            &app,
-            false,
-            async move { cached_preferences(&core, i64::from(account_id)).await },
-            move |app, result| {
-                if generation.get() != expected || app.get_compose_account_id() != account_id {
-                    return;
-                }
-                let ui = app.global::<AccountMailPreferences>();
-                match result {
-                    Ok((settings, configs, identities)) => {
-                        let Some(config) = configs
-                            .iter()
-                            .find(|config| config.id == i64::from(account_id))
-                        else {
-                            return;
-                        };
-                        let requested = ui.get_composer_sender_email().to_string();
-                        let identities = {
-                            let all = identities;
-                            let mut selectable = verified_identities(&all);
-                            // A reply to an address under a server wildcard
-                            // (`*@domain`) answers from that exact address.
-                            if !requested.is_empty()
-                                && !selectable
-                                    .iter()
-                                    .any(|identity| identity.email.eq_ignore_ascii_case(&requested))
-                                && let Some(wildcard) = all.iter().find(|identity| {
-                                    identity.is_verified()
-                                        && identity.is_wildcard()
-                                        && identity.authorizes(&requested)
-                                })
-                            {
-                                selectable.push(SenderIdentity {
-                                    email: requested.clone(),
-                                    is_primary: false,
-                                    is_provider_default: false,
-                                    ..wildcard.clone()
-                                });
-                            }
-                            selectable
-                        };
-                        let sender_choices = identities
-                            .iter()
-                            .map(|identity| SenderIdentityChoice {
-                                email: identity.email.clone().into(),
-                                label: identity_label(identity).into(),
-                            })
-                            .collect::<Vec<_>>();
-                        ui.set_composer_sender_names(ModelRc::new(VecModel::from(
-                            sender_choices
-                                .iter()
-                                .map(|identity| identity.label.clone())
-                                .collect::<Vec<_>>(),
-                        )));
-                        ui.set_composer_sender_identities(ModelRc::new(VecModel::from(
-                            sender_choices,
-                        )));
-                        let default_email = config.settings.default_sender_email.as_deref();
-                        let sender_index = (!requested.is_empty())
-                            .then(|| {
-                                identities.iter().position(|identity| {
-                                    identity.email.eq_ignore_ascii_case(&requested)
-                                })
-                            })
-                            .flatten()
-                            .or_else(|| {
-                                default_email.and_then(|email| {
-                                    identities.iter().position(|identity| {
-                                        identity.email.eq_ignore_ascii_case(email)
-                                    })
-                                })
-                            })
-                            .or_else(|| {
-                                identities
-                                    .iter()
-                                    .position(|identity| identity.is_provider_default)
-                            })
-                            .or_else(|| identities.iter().position(|identity| identity.is_primary))
-                            .unwrap_or(0);
-                        ui.set_composer_preferences_ready(true);
-                        ui.invoke_composer_sender(i32::try_from(sender_index).unwrap_or(0));
-                        let signatures = choices(&settings, i64::from(account_id));
-                        let mut names = vec![SharedString::from("No signature")];
-                        names.extend(signatures.iter().map(|s| SharedString::from(&s.name)));
-                        ui.set_composer_signature_names(ModelRc::new(VecModel::from(names)));
-                        *list.borrow_mut() = signatures.clone();
-                        let p = &config.settings.security;
-                        ui.set_composer_security(
-                            if p.require_encryption {
-                                if p.sign_by_default {
-                                    "OpenPGP: encryption required · digitally signed"
-                                } else {
-                                    "OpenPGP: encryption required"
-                                }
-                            } else if p.sign_by_default {
-                                "OpenPGP: digitally signed · not encrypted"
-                            } else {
-                                "Message is not end-to-end encrypted"
-                            }
-                            .into(),
-                        );
-                        if app.get_compose_mode() == "draft" {
-                            *managed.borrow_mut() = None;
-                            ui.set_composer_signature_index(0);
-                            return;
-                        }
-                        // A cleared composer starts a fresh insertion lifecycle.
-                        if app.get_compose_body().is_empty() {
-                            *managed.borrow_mut() = None;
-                        }
-                        let defaults = settings
-                            .signature_defaults
-                            .get(&account_id.to_string())
-                            .cloned()
-                            .unwrap_or_default();
-                        let id = if app.get_compose_mode() == "new" {
-                            defaults.new_id
-                        } else {
-                            defaults.reply_id
-                        };
-                        let index = signatures
-                            .iter()
-                            .position(|s| Some(&s.id) == id.as_ref())
-                            .map_or(0, |i| i as i32 + 1);
-                        ui.invoke_composer_signature(index);
-                    }
-                    Err(e) => {
-                        app.set_compose_notice(UiMessage::detail(
-                            "Could not load account preferences: {}",
-                            e,
-                        ));
-                        app.set_compose_notice_is_error(true);
-                    }
-                }
-            },
-        );
-    });
-    let weak = app.as_weak();
-    ui.on_composer_sender(move |index| {
-        let Some(app) = weak.upgrade() else { return };
-        let ui = app.global::<AccountMailPreferences>();
-        let Some(identity) = usize::try_from(index)
-            .ok()
-            .and_then(|index| ui.get_composer_sender_identities().row_data(index))
-        else {
-            return;
-        };
-        ui.set_composer_sender_index(index);
-        ui.set_composer_sender_email(identity.email);
-    });
-    let weak = app.as_weak();
-    let document = document.clone();
-    let editor = editor.clone();
-    ui.on_composer_signature(move |index| {
-        let Some(app) = weak.upgrade() else { return }; let mut document = document.borrow_mut();
-        let current = document.text().to_owned();
-        let old = inserted.borrow().clone();
-        let body = match remove_managed_signature(&current, old.as_deref()) {
-            Ok(body) => body,
-            Err(()) if index == 0 => {
-                *inserted.borrow_mut() = None;
-                app.global::<AccountMailPreferences>().set_composer_signature_index(0);
-                return;
-            }
-            Err(()) => {
-                app.set_compose_notice(UiMessage::plain("Your edited signature was preserved. Choose No signature to keep it as message text before inserting another."));
-                app.set_compose_notice_is_error(true); return;
-            }
-        };
-        let signature = usize::try_from(index - 1).ok().and_then(|i| available.borrow().get(i).cloned());
-        let text = signature.as_ref().map(flectar_mail_core::signatures::plain_text).unwrap_or_default();
-        let new_body = flectar_mail_core::signatures::insert(&body, &text);
-        *inserted.borrow_mut() = if text.is_empty() { None } else { Some(format!("\n\n-- \n{}", text.trim())) };
-        let selection = document.synchronize(&new_body, 0, 0);
-        apply_rich_compose(&app, &document, selection, &mut editor.borrow_mut());
-        app.global::<AccountMailPreferences>().set_composer_signature_index(index);
-    });
+/// The verified identities a composer may send from. A reply to an address
+/// under a server wildcard (`*@domain`) answers from that exact address.
+pub(super) fn selectable_identities(
+    all: Vec<SenderIdentity>,
+    requested: &str,
+) -> Vec<SenderIdentity> {
+    let mut selectable = verified_identities(&all);
+    if !requested.is_empty()
+        && !selectable
+            .iter()
+            .any(|identity| identity.email.eq_ignore_ascii_case(requested))
+        && let Some(wildcard) = all.iter().find(|identity| {
+            identity.is_verified() && identity.is_wildcard() && identity.authorizes(requested)
+        })
+    {
+        selectable.push(SenderIdentity {
+            email: requested.to_owned(),
+            is_primary: false,
+            is_provider_default: false,
+            ..wildcard.clone()
+        });
+    }
+    selectable
 }
 
-fn remove_managed_signature(body: &str, managed: Option<&str>) -> Result<String, ()> {
+/// The sender a composer starts with: the address it was asked for, the
+/// account's default, the provider's default, then the primary address.
+pub(super) fn sender_index(
+    identities: &[SenderIdentity],
+    requested: &str,
+    default_email: Option<&str>,
+) -> usize {
+    (!requested.is_empty())
+        .then(|| {
+            identities
+                .iter()
+                .position(|identity| identity.email.eq_ignore_ascii_case(requested))
+        })
+        .flatten()
+        .or_else(|| {
+            default_email.and_then(|email| {
+                identities
+                    .iter()
+                    .position(|identity| identity.email.eq_ignore_ascii_case(email))
+            })
+        })
+        .or_else(|| {
+            identities
+                .iter()
+                .position(|identity| identity.is_provider_default)
+        })
+        .or_else(|| identities.iter().position(|identity| identity.is_primary))
+        .unwrap_or(0)
+}
+
+/// How the account protects its messages end to end, for the composer to
+/// show and word in the interface's language: "encrypted-signed",
+/// "encrypted", "signed", or "" when it does neither.
+pub(super) fn security_state(policy: &MailSecurity) -> &'static str {
+    match (policy.require_encryption, policy.sign_by_default) {
+        (true, true) => "encrypted-signed",
+        (true, false) => "encrypted",
+        (false, true) => "signed",
+        (false, false) => "",
+    }
+}
+
+pub(super) fn remove_managed_signature(body: &str, managed: Option<&str>) -> Result<String, ()> {
     match managed {
         None => Ok(body.to_owned()),
         Some(block) if body.matches(block).count() == 1 => Ok(body.replacen(block, "", 1)),
@@ -1310,14 +1530,13 @@ mod tests {
         let (events, receiver) = mpsc::channel();
         slint::platform::set_platform(Box::new(Headless(events))).unwrap();
         let app = AppWindow::new().unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
         let tasks = UiWork {
-            runtime: Rc::new(
-                tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(1)
-                    .enable_all()
-                    .build()
-                    .unwrap(),
-            ),
+            runtime: runtime.handle().clone(),
             generation: Rc::new(Cell::new(0)),
         };
         let (release, waiting) = tokio::sync::oneshot::channel();

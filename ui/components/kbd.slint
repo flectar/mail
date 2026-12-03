@@ -1,4 +1,4 @@
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 
 // A `keys` value taken apart, so caps can follow each platform's order and
@@ -33,6 +33,7 @@ export global KeyboardKeys {
         if key == Key.DownArrow { return "↓"; }
         if key == Key.LeftArrow { return "←"; }
         if key == Key.RightArrow { return "→"; }
+        if key == Key.F5 { return "F5"; }
         if key == Key.F6 { return "F6"; }
         if key == Key.F7 { return "F7"; }
         if key == "-" { return "−"; }
@@ -58,7 +59,7 @@ export component Kbd inherits Rectangle {
 
     width: max(self.height, label.preferred-width + 10px);
     height: max(20px, label.preferred-height + 4px);
-    border-radius: 4px;
+    border-radius: LayoutMetrics.corner-base * 0.4;
     background: AppTheme.control-bg;
     border-width: 1px;
     border-color: AppTheme.border-subtle;

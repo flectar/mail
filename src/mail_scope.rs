@@ -5,7 +5,9 @@
 //! works with [`Scope`], so a selection never depends on display names and
 //! every consumer handles every kind of mailbox exhaustively.
 
-use flectar_mail_core::models::Account;
+use crate::MailboxRole;
+use flectar_mail_core::autolabel::Category;
+use flectar_mail_core::models::{Account, Label};
 use std::{fmt, str::FromStr};
 
 /// Mailboxes every account presents, in sidebar order.
@@ -46,6 +48,19 @@ impl StandardMailbox {
     pub(crate) fn from_label(label: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|mailbox| mailbox.label() == label)
     }
+
+    /// The window names the mailbox by its role, in its own language.
+    pub(crate) const fn role(self) -> MailboxRole {
+        match self {
+            Self::Inbox => MailboxRole::Inbox,
+            Self::Starred => MailboxRole::Starred,
+            Self::Sent => MailboxRole::Sent,
+            Self::Archive => MailboxRole::Archive,
+            Self::Spam => MailboxRole::Spam,
+            Self::Trash => MailboxRole::Trash,
+            Self::Drafts => MailboxRole::Drafts,
+        }
+    }
 }
 
 /// Which sidebar section a label is listed in. The id alone selects the
@@ -81,6 +96,41 @@ impl LabelKind {
     }
 }
 
+/// The automatic category a label still is: one of the four the app seeds,
+/// found by the keyword it keeps, under the name the app gave it. The window
+/// names such a category in its own language; a label with a name of its own
+/// keeps that name.
+pub(crate) fn label_category(label: &Label) -> Option<Category> {
+    automatic_category(label.is_auto, &label.keyword, &label.name)
+}
+
+/// [`label_category`] for a label's own properties.
+pub(crate) fn automatic_category(is_auto: bool, keyword: &str, name: &str) -> Option<Category> {
+    Category::from_keyword(keyword).filter(|category| is_auto && name == category.default_name())
+}
+
+/// The automatic category with this built-in name, whichever label it is.
+pub(crate) fn category_named(name: &str) -> Option<Category> {
+    Category::ALL
+        .into_iter()
+        .find(|category| category.default_name() == name)
+}
+
+/// The window names an automatic category by its role, in its own language.
+pub(crate) const fn category_role(category: Category) -> MailboxRole {
+    match category {
+        Category::Marketing => MailboxRole::Marketing,
+        Category::News => MailboxRole::News,
+        Category::Social => MailboxRole::Social,
+        Category::Pitch => MailboxRole::Pitch,
+    }
+}
+
+/// The role the window names a label by: its automatic category's, or none.
+pub(crate) fn label_role(label: &Label) -> MailboxRole {
+    label_category(label).map_or(MailboxRole::None, category_role)
+}
+
 /// A selectable mail view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Scope {
@@ -90,6 +140,10 @@ pub(crate) enum Scope {
     Important,
     /// Gmail-style split inbox, remaining half.
     Other,
+    /// Snoozed conversations of every account, until they come back.
+    Snoozed,
+    /// Drafts of every account waiting to be sent at a time the user chose.
+    Scheduled,
     Label { kind: LabelKind, id: i64 },
     /// A provider folder outside the standard mailboxes.
     Folder(i64),
@@ -129,7 +183,46 @@ impl Scope {
                 kind: LabelKind::Account,
                 ..
             } => Self::UNIFIED_INBOX,
-            Self::Unified(_) | Self::Important | Self::Other | Self::Label { .. } => self,
+            Self::Unified(_)
+            | Self::Important
+            | Self::Other
+            | Self::Snoozed
+            | Self::Scheduled
+            | Self::Label { .. } => self,
+        }
+    }
+
+    /// Whether the mail this list shows is in `target` already: the list's
+    /// own mailbox, or the one a unified list or an inbox half shows it from.
+    /// Folders are told apart by scope, since several can have one name.
+    pub(crate) fn shows_mail_in(self, target: Self) -> bool {
+        self == target
+            || matches!(
+                (self, target),
+                (Self::Unified(shown), Self::Account { mailbox, .. }) if shown == mailbox
+            )
+            || matches!(
+                (self, target),
+                (
+                    Self::Important | Self::Other,
+                    Self::Account {
+                        mailbox: StandardMailbox::Inbox,
+                        ..
+                    }
+                )
+            )
+    }
+
+    /// The standard mailbox this scope shows, which the window names in its
+    /// language. Folders and labels have none: they keep their own names.
+    pub(crate) const fn mailbox_role(self) -> MailboxRole {
+        match self {
+            Self::Unified(mailbox) | Self::Account { mailbox, .. } => mailbox.role(),
+            Self::Important => MailboxRole::Important,
+            Self::Other => MailboxRole::Other,
+            Self::Snoozed => MailboxRole::Snoozed,
+            Self::Scheduled => MailboxRole::Scheduled,
+            Self::Label { .. } | Self::Folder(_) => MailboxRole::None,
         }
     }
 
@@ -159,6 +252,8 @@ impl fmt::Display for Scope {
             Self::Unified(mailbox) => write!(formatter, "{UNIFIED_PREFIX}{}", mailbox.label()),
             Self::Important => formatter.write_str("Important"),
             Self::Other => formatter.write_str("Other"),
+            Self::Snoozed => formatter.write_str("Snoozed"),
+            Self::Scheduled => formatter.write_str("Scheduled"),
             Self::Label { kind, id } => write!(formatter, "{}:{id}", kind.prefix()),
             Self::Folder(id) => write!(formatter, "{FOLDER_PREFIX}{id}"),
             Self::Account {
@@ -214,9 +309,33 @@ impl FromStr for Scope {
         match key {
             "Important" => Ok(Self::Important),
             "Other" => Ok(Self::Other),
+            "Snoozed" => Ok(Self::Snoozed),
+            "Scheduled" => Ok(Self::Scheduled),
             _ => Err(error()),
         }
     }
+}
+
+/// The accounts a manual check for new mail covers in a view owned by
+/// `owner`: that account, or for views that span accounts the `shown` ones.
+/// `None` stands for every account. An owner that is not a connected account,
+/// such as mail kept on this device, has no server to check, so its view
+/// counts as spanning accounts.
+pub(crate) fn accounts_to_check(
+    owner: Option<i64>,
+    connected: &[i64],
+    shown: Option<&[i64]>,
+) -> Option<Vec<i64>> {
+    if let Some(account_id) = owner.filter(|id| connected.contains(id)) {
+        return Some(vec![account_id]);
+    }
+    shown.map(|accounts| {
+        accounts
+            .iter()
+            .copied()
+            .filter(|id| connected.contains(id))
+            .collect()
+    })
 }
 
 impl From<Scope> for String {
@@ -255,6 +374,29 @@ impl<'de> serde::Deserialize<'de> for Scope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mail_shown_is_in_its_own_mailbox_not_in_one_of_the_same_name() {
+        let inbox = |account_id| Scope::Account {
+            account_id,
+            mailbox: StandardMailbox::Inbox,
+        };
+        let archive = Scope::Account {
+            account_id: 1,
+            mailbox: StandardMailbox::Archive,
+        };
+        assert!(Scope::Folder(5).shows_mail_in(Scope::Folder(5)));
+        assert!(!Scope::Folder(5).shows_mail_in(Scope::Folder(6)));
+        assert!(!Scope::Folder(5).shows_mail_in(archive));
+        assert!(!archive.shows_mail_in(Scope::Folder(5)));
+        assert!(Scope::Unified(StandardMailbox::Archive).shows_mail_in(archive));
+        assert!(!Scope::Unified(StandardMailbox::Inbox).shows_mail_in(archive));
+        assert!(Scope::UNIFIED_INBOX.shows_mail_in(inbox(2)));
+        assert!(Scope::Important.shows_mail_in(inbox(1)));
+        assert!(Scope::Other.shows_mail_in(inbox(1)));
+        assert!(!Scope::Important.shows_mail_in(archive));
+        assert!(!inbox(1).shows_mail_in(inbox(2)));
+    }
     use flectar_mail_core::models::{AuthKind, MailProtocol, Provider};
 
     fn account(id: i64) -> Account {
@@ -262,19 +404,28 @@ mod tests {
             id,
             email: format!("{id}@example.test"),
             display_name: Some("Work / Unified Folder:1".into()),
+            name: None,
             avatar_url: None,
             provider: Provider::Generic,
             auth_kind: AuthKind::Password,
             mail_protocol: MailProtocol::Imap,
             sync_state: "idle".into(),
             sync_error: None,
+            sync_retry_at: None,
             can_create_top_level_mailbox: true,
             server_keeps_mail_days: None,
+            caught_up_at: None,
         }
     }
 
     fn every_scope() -> Vec<Scope> {
-        let mut scopes = vec![Scope::Important, Scope::Other, Scope::Folder(-3)];
+        let mut scopes = vec![
+            Scope::Important,
+            Scope::Other,
+            Scope::Snoozed,
+            Scope::Scheduled,
+            Scope::Folder(-3),
+        ];
         for mailbox in StandardMailbox::ALL {
             scopes.push(Scope::Unified(mailbox));
             scopes.push(Scope::Account {
@@ -324,6 +475,73 @@ mod tests {
             }
             .to_string(),
             "AccountLabel:3"
+        );
+    }
+
+    #[test]
+    fn only_an_unrenamed_automatic_category_is_named_by_its_role() {
+        let label = |is_auto, keyword: &str, name: &str| Label {
+            id: 1,
+            name: name.into(),
+            color: String::new(),
+            keyword: keyword.into(),
+            position: 0,
+            owner_account_id: None,
+            is_auto,
+            list_visibility: Default::default(),
+        };
+        for (category, role) in [
+            (Category::Marketing, MailboxRole::Marketing),
+            (Category::News, MailboxRole::News),
+            (Category::Social, MailboxRole::Social),
+            (Category::Pitch, MailboxRole::Pitch),
+        ] {
+            let seeded = label(true, category.keyword(), category.default_name());
+            assert_eq!(label_category(&seeded), Some(category));
+            assert_eq!(label_role(&seeded), role);
+            assert_eq!(category_role(category), role);
+            assert_eq!(category_named(category.default_name()), Some(category));
+            assert_eq!(Category::from_keyword(category.keyword()), Some(category));
+            // The user's own name, a manual label, and a name with no
+            // keyword behind it keep what they have.
+            for other in [
+                label(true, category.keyword(), "Mine"),
+                label(
+                    true,
+                    category.keyword(),
+                    &category.default_name().to_lowercase(),
+                ),
+                label(false, category.keyword(), category.default_name()),
+                label(true, "", category.default_name()),
+                label(true, "FlectarMailAutoOther", category.default_name()),
+            ] {
+                assert_eq!(label_category(&other), None, "{other:?}");
+                assert_eq!(label_role(&other), MailboxRole::None);
+            }
+        }
+        // A category is not told by its name for another's keyword.
+        assert_eq!(
+            label_category(&label(true, Category::News.keyword(), "Social")),
+            None
+        );
+        assert_eq!(category_named("Inbox"), None);
+        // Every category is a standard role of its own.
+        let roles = Category::ALL.map(category_role);
+        assert!(roles.iter().all(|role| *role != MailboxRole::None));
+        assert!(
+            roles
+                .iter()
+                .enumerate()
+                .all(|(index, role)| !roles[..index].contains(role))
+        );
+        // Scopes name mailboxes, not labels, so a label scope has no role.
+        assert_eq!(
+            Scope::Label {
+                kind: LabelKind::Category,
+                id: 1
+            }
+            .mailbox_role(),
+            MailboxRole::None
         );
     }
 
@@ -380,5 +598,29 @@ mod tests {
             assert_eq!(scope.visible_for(&[account(9), account(10)]), scope);
             assert_eq!(expected.visible_for(&[account(9)]), expected);
         }
+    }
+
+    #[test]
+    fn a_manual_check_covers_the_account_in_view_or_the_shown_ones() {
+        let connected = [1, 2, 3];
+        // An account's own folder, label or mailbox checks that account.
+        assert_eq!(accounts_to_check(Some(2), &connected, None), Some(vec![2]));
+        assert_eq!(
+            accounts_to_check(Some(2), &connected, Some(&[1, 3])),
+            Some(vec![2])
+        );
+        // Unified views check every account, or the active profile's.
+        assert_eq!(accounts_to_check(None, &connected, None), None);
+        assert_eq!(
+            accounts_to_check(None, &connected, Some(&[1, 3])),
+            Some(vec![1, 3])
+        );
+        // Mail on this device has no server: its folders check what the
+        // unified views would, and a profile never names a removed account.
+        assert_eq!(accounts_to_check(Some(9), &connected, None), None);
+        assert_eq!(
+            accounts_to_check(Some(9), &connected, Some(&[3, 4])),
+            Some(vec![3])
+        );
     }
 }

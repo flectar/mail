@@ -14,10 +14,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 #[cfg(feature = "remote-content")]
-use std::{
-    net::{IpAddr, SocketAddr},
-    time::Duration,
-};
+use std::{net::SocketAddr, time::Duration};
 mod scheduler;
 pub type ResourcePriorities = Arc<Mutex<std::collections::HashSet<(usize, u64)>>>;
 pub fn reprioritize_images() {
@@ -37,7 +34,11 @@ const MAX_IMAGE_PIXELS: u64 = 8 * 1024 * 1024;
 // safe while PNG/GIF/WebP keep the stricter limits above.
 const MAX_JPEG_SOURCE_DIMENSION: u32 = 16_384;
 const MAX_JPEG_SOURCE_PIXELS: u64 = 64 * 1024 * 1024;
-const MAX_DECODED_DIMENSION: u32 = 2048;
+// Decoded images keep at most this many pixels, the memory of a 2048 x 2048
+// image, so tall and wide images keep their detail. Their longer side stays
+// within the GPU renderer's image atlas.
+const MAX_DECODED_DIMENSION: u32 = 4096;
+const MAX_DECODED_PIXELS: u64 = 2048 * 2048;
 const MAX_DOCUMENT_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_DOCUMENT_PIXELS: u64 = 16 * 1024 * 1024;
 const MAX_DOCUMENT_REQUESTS: u8 = 64;
@@ -51,6 +52,7 @@ pub(crate) fn image_decode_limits() -> blitz_dom::net::ImageDecodeLimits {
         max_jpeg_source_pixels: MAX_JPEG_SOURCE_PIXELS,
         max_alloc: MAX_IMAGE_PIXELS * 4,
         target_dimension: MAX_DECODED_DIMENSION,
+        target_pixels: MAX_DECODED_PIXELS,
     }
 }
 
@@ -239,8 +241,8 @@ impl NetProvider for LimitedImageProvider {
                 let url = request.url.to_string();
                 let ledger = ledger.clone();
                 let decode_waker = waker.clone();
-                // Decode and the bounded Blitz response queue may block. Keep
-                // both off Tokio's async executor and hold the work permit.
+                // Decoding may block. Keep it off Tokio's async executor and
+                // hold the work permit.
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
                     let _decode_permit = decode_permit;
@@ -354,6 +356,14 @@ async fn load_http_image(request: &Request) -> Option<Vec<u8>> {
     consume_http_image(response, request.signal.as_ref()).await
 }
 
+/// The picture at `url` on the web, loaded as remote images in mail are: from public addresses
+/// only, through the app's proxy, and within the same limits. For pictures a signature links,
+/// which it keeps (#549).
+#[cfg(feature = "remote-content")]
+pub(crate) async fn load_picture(url: url::Url) -> Option<Vec<u8>> {
+    load_http_image(&Request::get(url)).await
+}
+
 #[cfg(feature = "remote-content")]
 async fn consume_http_image(
     mut response: reqwest::Response,
@@ -404,10 +414,20 @@ async fn consume_http_image(
 /// Resolve and pin public addresses before opening the connection. This
 /// prevents a hostname or redirect from reaching loopback, LAN, link-local, or
 /// metadata services through DNS rebinding.
+///
+/// Through a proxy, the proxy looks the name up and connects, so the request
+/// leaves from the proxy's network, as a browser's would. Looking the name up
+/// here as well would send the lookup past the proxy, so only an address in
+/// the URL is checked.
 #[cfg(feature = "remote-content")]
 async fn pinned_public_client(url: &reqwest::Url) -> Option<reqwest::Client> {
     if !safe_remote_url_shape(url) {
         return None;
+    }
+    if let Some(proxy) =
+        flectar_mail_core::net::proxy::http_proxy(flectar_mail_core::net::proxy::Owner::App, url)
+    {
+        return proxied_client(proxy);
     }
     let port = url.port_or_known_default()?;
     let (mut addresses, resolve_host): (Vec<SocketAddr>, Option<String>) = match url.host()? {
@@ -421,7 +441,7 @@ async fn pinned_public_client(url: &reqwest::Url) -> Option<reqwest::Client> {
     if addresses.is_empty()
         || addresses
             .iter()
-            .any(|address| !safe_remote_ip(address.ip()))
+            .any(|address| !flectar_mail_core::net::public_ip(address.ip()))
     {
         return None;
     }
@@ -437,14 +457,7 @@ async fn pinned_public_client(url: &reqwest::Url) -> Option<reqwest::Client> {
     if let Some(client) = cache.lock().ok()?.get(&key) {
         return Some(client.clone());
     }
-    let mut builder = reqwest::Client::builder()
-        .no_proxy()
-        .user_agent("Flectar Mail bounded remote image loader/0.1")
-        .connect_timeout(Duration::from_secs(4))
-        .timeout(Duration::from_secs(12))
-        .pool_max_idle_per_host(2)
-        .pool_idle_timeout(Duration::from_secs(30))
-        .redirect(Policy::none());
+    let mut builder = image_client_builder().no_proxy();
     if let Some(host) = resolve_host {
         builder = builder.resolve_to_addrs(&host, &addresses);
     }
@@ -457,7 +470,40 @@ async fn pinned_public_client(url: &reqwest::Url) -> Option<reqwest::Client> {
     Some(client)
 }
 
-fn load_data_image(url: &str) -> Option<Vec<u8>> {
+#[cfg(feature = "remote-content")]
+fn image_client_builder() -> reqwest::ClientBuilder {
+    flectar_mail_core::net::tls::client_builder()
+        .user_agent("Flectar Mail bounded remote image loader/0.1")
+        .connect_timeout(Duration::from_secs(4))
+        .timeout(Duration::from_secs(12))
+        .pool_max_idle_per_host(2)
+        .pool_idle_timeout(Duration::from_secs(30))
+        .redirect(Policy::none())
+}
+
+/// The client for images through `proxy`, one per proxy until the proxy
+/// settings change.
+#[cfg(feature = "remote-content")]
+fn proxied_client(proxy: reqwest::Url) -> Option<reqwest::Client> {
+    static CLIENTS: std::sync::OnceLock<Mutex<HashMap<String, reqwest::Client>>> =
+        std::sync::OnceLock::new();
+    let cache = CLIENTS.get_or_init(Default::default);
+    let key = format!("{}|{proxy}", flectar_mail_core::net::proxy::generation());
+    let mut clients = cache.lock().ok()?;
+    if let Some(client) = clients.get(&key) {
+        return Some(client.clone());
+    }
+    let client = image_client_builder()
+        .proxy(reqwest::Proxy::all(proxy.as_str()).ok()?)
+        .build()
+        .ok()?;
+    // A client of other settings, or another proxy, is done with.
+    clients.clear();
+    clients.insert(key, client.clone());
+    Some(client)
+}
+
+pub(crate) fn load_data_image(url: &str) -> Option<Vec<u8>> {
     // Base64 overhead is 4/3; this pre-check bounds allocation even before
     // the streaming decoder sees the data.
     if url.len() > MAX_EMBEDDED_RESOURCE_BYTES.saturating_mul(2) {
@@ -500,11 +546,10 @@ fn validated_image_work(bytes: &[u8]) -> Option<ImageWorkEstimate> {
         && height <= max_dimension
         && pixels <= max_pixels)
         .then(|| {
-            // Charge a conservative upper bound on retained decoded pixels,
-            // rather than the source pixels discarded by downsampling.
-            let longest = width.max(height).max(MAX_DECODED_DIMENSION) as u64;
-            (u64::from(width) * u64::from(MAX_DECODED_DIMENSION)).div_ceil(longest)
-                * (u64::from(height) * u64::from(MAX_DECODED_DIMENSION)).div_ceil(longest)
+            // Charge the retained decoded pixels, rather than the source
+            // pixels discarded by downsampling.
+            let (width, height) = image_decode_limits().target_size(width, height);
+            u64::from(width) * u64::from(height)
         })
         .and_then(|retained_pixels| {
             // The decoder may hold its source buffer, a resize intermediate,
@@ -602,45 +647,14 @@ fn safe_remote_url_shape(url: &reqwest::Url) -> bool {
         }
     }
     match url.host() {
-        Some(url::Host::Ipv4(address)) => safe_remote_ip(address.into()),
-        Some(url::Host::Ipv6(address)) => safe_remote_ip(address.into()),
+        Some(url::Host::Ipv4(address)) => flectar_mail_core::net::public_ip(address.into()),
+        Some(url::Host::Ipv6(address)) => flectar_mail_core::net::public_ip(address.into()),
         Some(url::Host::Domain(_)) => true,
         None => false,
     }
 }
 
 #[cfg(feature = "remote-content")]
-fn safe_remote_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(ip) => {
-            let octets = ip.octets();
-            !(ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || ip.is_multicast()
-                || ip.is_unspecified()
-                || ip.is_broadcast()
-                || ip.is_documentation()
-                || octets[0] == 0
-                || (octets[0] == 100 && (64..=127).contains(&octets[1]))
-                || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
-                || (octets[0] == 198 && matches!(octets[1], 18 | 19))
-                || octets[0] >= 240)
-        }
-        IpAddr::V6(ip) => {
-            !(ip.is_loopback()
-                || ip.is_unique_local()
-                || ip.is_unicast_link_local()
-                || ip.is_multicast()
-                || ip.is_unspecified()
-                || ip.segments()[..2] == [0x2001, 0x0db8])
-                && ip
-                    .to_ipv4_mapped()
-                    .is_none_or(|mapped| safe_remote_ip(mapped.into()))
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -850,7 +864,9 @@ mod tests {
 
         assert!(decoded.pixel_width <= MAX_DECODED_DIMENSION);
         assert!(decoded.pixel_height <= MAX_DECODED_DIMENSION);
-        assert!(budget >= u64::from(decoded.pixel_width) * u64::from(decoded.pixel_height));
+        let retained = u64::from(decoded.pixel_width) * u64::from(decoded.pixel_height);
+        assert!(retained <= MAX_DECODED_PIXELS);
+        assert!(budget >= retained);
     }
 
     #[test]
@@ -939,7 +955,10 @@ mod tests {
             "fe80::1",
             "::ffff:127.0.0.1",
         ] {
-            assert!(!safe_remote_ip(value.parse().unwrap()), "{value}");
+            assert!(
+                !flectar_mail_core::net::public_ip(value.parse().unwrap()),
+                "{value}"
+            );
         }
         assert!(safe_remote_url_shape(
             &url::Url::parse("https://example.com/pixel.png").unwrap()
@@ -995,7 +1014,7 @@ mod tests {
                 stream.write_all(&body).unwrap();
             });
             let actual = rt.block_on(async {
-                let response = reqwest::Client::builder()
+                let response = flectar_mail_core::net::tls::client_builder()
                     .no_proxy()
                     .timeout(std::time::Duration::from_secs(2))
                     .build()

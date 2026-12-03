@@ -5,6 +5,10 @@ settings:
   base:
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     PRODUCT_BUNDLE_IDENTIFIER: com.flectar.mail
+    # scripts/package-ios.sh sets both from Cargo.toml; these values only
+    # apply to builds started from Xcode.
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     # Alternate icons chosen in Settings; resources/app-icon/generate.py
     # writes their icon sets and checks this list.
@@ -17,7 +21,15 @@ targets:
     info:
       path: Info.plist
       properties:
+        # Background checks for new mail (platform/ios/BackgroundChecks.m).
+        BGTaskSchedulerPermittedIdentifiers: [com.flectar.mail.check]
         CFBundleDisplayName: Flectar Mail
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # Scanning another device's QR code (platform/ios/QrScanner.m).
+        NSCameraUsageDescription: Flectar Mail uses the camera only to scan the QR code another of your devices shows, when you add a device to Flectar Mail Sync.
+        NSLocalNetworkUsageDescription: Flectar Mail connects to mail servers on your local network.
+        UIBackgroundModes: [fetch]
         UILaunchScreen: {}
         UIRequiresFullScreen: false
     sources:

@@ -1,10 +1,13 @@
 //! The application icon chosen in Settings.
 //!
 //! The window icon and the in-app logos bind to the `AppIcon` Slint global,
-//! which is all Windows and X11 window managers need. The other places that
-//! show the icon are outside Slint's reach:
+//! which is all X11 window managers need. The other places that show the
+//! icon are outside Slint's reach:
 //!
-//! - the tray is a separate Slint compilation unit and gets its image here;
+//! - the tray is a separate Slint compilation unit, whose picture
+//!   src/tray.rs draws from the chosen icon's;
+//! - the Windows taskbar draws buttons and pins from shortcuts, which name
+//!   the chosen icon among those the executable embeds (src/app_icon/taskbar.rs);
 //! - macOS draws the Dock and app switcher icon from the application, not the
 //!   window;
 //! - Linux launchers, and Wayland taskbars, look the icon up in the icon
@@ -13,14 +16,17 @@
 //! - mobile home screens switch to icons bundled with the app, through the
 //!   platform layer.
 //!
-//! Flatpak can neither show a tray nor write to the host's icon theme, and
-//! some mobile platforms reserve switching the home screen icon for system
-//! apps, so the choice is not offered there.
+//! Flatpak can neither show a tray nor write to the host's icon theme, the
+//! Microsoft Store package's manifest names its taskbar icon, and some mobile
+//! platforms reserve switching the home screen icon for system apps, so the
+//! choice is not offered there.
 
-use crate::{AppIconVariant, AppWindow, tray_ui::FlectarTray};
+use crate::{AppIconVariant, AppWindow};
 use flectar_mail_core::models;
 use slint::ComponentHandle;
-use std::cell::RefCell;
+
+#[cfg(any(target_os = "windows", test))]
+mod taskbar;
 
 #[cfg(desktop)]
 pub(crate) const AVAILABLE: bool = cfg!(not(feature = "flatpak"));
@@ -32,10 +38,6 @@ pub(crate) const AVAILABLE: bool = crate::platform::SWITCHES_APP_ICON;
 const PLATFORM: &str = crate::window_chrome::PLATFORM;
 #[cfg(mobile)]
 const PLATFORM: &str = crate::platform::NAME;
-
-thread_local! {
-    static TRAY: RefCell<Option<slint::Weak<FlectarTray>>> = const { RefCell::new(None) };
-}
 
 pub(crate) fn variant(icon: models::AppIcon) -> AppIconVariant {
     match icon {
@@ -59,41 +61,67 @@ pub(crate) fn choice(variant: AppIconVariant) -> models::AppIcon {
     }
 }
 
+#[cfg(target_os = "windows")]
+thread_local! {
+    /// The icon in use, which a main window created later takes.
+    static CHOSEN: std::cell::Cell<models::AppIcon> =
+        const { std::cell::Cell::new(models::AppIcon::Orange) };
+}
+
+/// Whether Settings offers the choice in this copy.
+fn available() -> bool {
+    #[cfg(target_os = "windows")]
+    let offered = taskbar::offered();
+    #[cfg(not(target_os = "windows"))]
+    let offered = true;
+    AVAILABLE && offered
+}
+
 /// Show `icon` everywhere the platform displays it. Call it before the window
 /// is first shown so the first frame already carries the chosen icon.
 pub(crate) fn apply(app: &AppWindow, icon: models::AppIcon) {
-    let icon = if AVAILABLE {
+    let available = available();
+    let icon = if available {
         icon
     } else {
         models::AppIcon::default()
     };
     let global = app.global::<crate::AppIcon>();
-    global.set_available(AVAILABLE);
+    global.set_available(available);
     global.set_platform(PLATFORM.into());
     global.set_variant(variant(icon));
-    TRAY.with(|tray| {
-        if let Some(tray) = tray.borrow().as_ref().and_then(slint::Weak::upgrade) {
-            tray.set_image(global.invoke_tray_image(variant(icon)));
-        }
-    });
+    crate::tray::set_icon(global.invoke_tray_image(variant(icon)));
     #[cfg(target_os = "macos")]
     dock::show(icon);
     #[cfg(all(linux_desktop, not(feature = "flatpak")))]
     launcher::request(icon);
     #[cfg(mobile)]
     crate::platform::show_app_icon(icon);
+    #[cfg(target_os = "windows")]
+    {
+        CHOSEN.set(icon);
+        taskbar::show(icon);
+        if let Some(window) = crate::window_chrome::main_window() {
+            taskbar::describe_window(window, icon);
+        }
+    }
 }
 
-/// Keep the tray's image in step with the chosen icon.
-pub(crate) fn attach_tray(app: &AppWindow, tray: &FlectarTray) {
-    let global = app.global::<crate::AppIcon>();
-    tray.set_image(global.invoke_tray_image(global.get_variant()));
-    TRAY.with(|slot| *slot.borrow_mut() = Some(tray.as_weak()));
+/// Tell the taskbar about the main window as it is created.
+#[cfg(target_os = "windows")]
+pub(crate) fn window_created(window: windows_sys::Win32::Foundation::HWND) {
+    taskbar::describe_window(window, CHOSEN.get());
 }
 
-/// The 512 px rendering of a non-default icon, for the Dock and the Linux
-/// icon theme. The default icon is the installed one.
-#[cfg(any(target_os = "macos", all(linux_desktop, not(feature = "flatpak"))))]
+/// Take that back as the main window is destroyed.
+#[cfg(target_os = "windows")]
+pub(crate) fn window_destroyed(window: windows_sys::Win32::Foundation::HWND) {
+    taskbar::forget_window(window);
+}
+
+/// The 512 px rendering of a non-default icon, for the Linux icon theme. The
+/// default icon is the installed one.
+#[cfg(all(linux_desktop, not(feature = "flatpak")))]
 fn png_512(icon: models::AppIcon) -> Option<&'static [u8]> {
     match icon {
         models::AppIcon::Orange => None,
@@ -128,6 +156,41 @@ mod dock {
         static SHOWN: Cell<AppIcon> = const { Cell::new(AppIcon::Orange) };
     }
 
+    /// The rendering of a non-default icon for the Dock, on the same grid as
+    /// the bundle's icon. macOS 26 draws app icons with rounder corners and a
+    /// softer shadow but shows an icon set at run time as it is, so it gets a
+    /// rendering of its own. The default icon is the bundle's.
+    fn rendering(icon: AppIcon) -> Option<&'static [u8]> {
+        let [before_26, since_26]: [&'static [u8]; 2] = match icon {
+            AppIcon::Orange => return None,
+            AppIcon::Graphite => [
+                include_bytes!("../resources/app-icon/variants/graphite-macos.png"),
+                include_bytes!("../resources/app-icon/variants/graphite-macos-26.png"),
+            ],
+            AppIcon::Light => [
+                include_bytes!("../resources/app-icon/variants/light-macos.png"),
+                include_bytes!("../resources/app-icon/variants/light-macos-26.png"),
+            ],
+            AppIcon::Blue => [
+                include_bytes!("../resources/app-icon/variants/blue-macos.png"),
+                include_bytes!("../resources/app-icon/variants/blue-macos-26.png"),
+            ],
+            AppIcon::Green => [
+                include_bytes!("../resources/app-icon/variants/green-macos.png"),
+                include_bytes!("../resources/app-icon/variants/green-macos-26.png"),
+            ],
+            AppIcon::Purple => [
+                include_bytes!("../resources/app-icon/variants/purple-macos.png"),
+                include_bytes!("../resources/app-icon/variants/purple-macos-26.png"),
+            ],
+        };
+        Some(if objc2::available!(macos = 26.0) {
+            since_26
+        } else {
+            before_26
+        })
+    }
+
     pub(super) fn show(icon: AppIcon) {
         let Some(main_thread) = MainThreadMarker::new() else {
             return;
@@ -135,7 +198,7 @@ mod dock {
         if SHOWN.get() == icon {
             return;
         }
-        let image = match super::png_512(icon) {
+        let image = match rendering(icon) {
             Some(png) => match NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png)) {
                 Some(image) => Some(image),
                 None => {
@@ -478,7 +541,7 @@ mod tests {
             },
         ])));
         app.set_settings_tab("General".into());
-        app.set_settings_open(true);
+        app.invoke_open_settings();
         app.show().unwrap();
         slint::platform::update_timers_and_animations();
 

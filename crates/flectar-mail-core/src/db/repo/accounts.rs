@@ -13,12 +13,14 @@ fn account_from_row(row: &Row) -> rusqlite::Result<Account> {
         id: row.get("id")?,
         email: row.get("email")?,
         display_name: row.get("display_name")?,
+        name: row.get("name")?,
         avatar_url: row.get("avatar_url")?,
         provider: row.get("provider")?,
         auth_kind: row.get("auth_kind")?,
         mail_protocol: row.get("mail_protocol")?,
         sync_state: row.get("sync_state")?,
         sync_error: row.get("sync_error")?,
+        sync_retry_at: row.get("sync_retry_at")?,
         can_create_top_level_mailbox: row.get::<_, i64>("can_create_top_level_mailbox")? != 0,
         server_keeps_mail_days: row.get::<_, Option<String>>("expire")?.and_then(|value| {
             match super::pop3::parse_expire(&value)? {
@@ -26,6 +28,7 @@ fn account_from_row(row: &Row) -> rusqlite::Result<Account> {
                 Expire::Never => None,
             }
         }),
+        caught_up_at: row.get("caught_up_at")?,
     })
 }
 
@@ -36,6 +39,7 @@ fn config_from_row(row: &Row) -> rusqlite::Result<AccountConfig> {
         id: row.get("id")?,
         email: row.get("email")?,
         display_name: row.get("display_name")?,
+        name: row.get("name")?,
         avatar_url: row.get("avatar_url")?,
         provider: row.get("provider")?,
         auth_kind: row.get("auth_kind")?,
@@ -53,9 +57,10 @@ fn config_from_row(row: &Row) -> rusqlite::Result<AccountConfig> {
 
 pub fn list(conn: &Connection) -> Result<Vec<Account>> {
     let mut stmt = conn.prepare(
-        "SELECT a.id, a.email, a.display_name, a.avatar_url, a.provider, a.auth_kind,
-                a.mail_protocol, a.sync_state, a.sync_error, a.can_create_top_level_mailbox,
-                s.expire
+        "SELECT a.id, a.email, a.display_name, a.name, a.avatar_url, a.provider, a.auth_kind,
+                a.mail_protocol, a.sync_state, a.sync_error, a.sync_retry_at,
+                a.can_create_top_level_mailbox,
+                a.caught_up_at, s.expire
          FROM accounts a LEFT JOIN pop3_sync_state s ON s.account_id = a.id
          WHERE a.sync_state <> ?1 AND a.mail_protocol <> 'local'
          ORDER BY a.sort_order, a.id",
@@ -68,7 +73,7 @@ pub fn list(conn: &Connection) -> Result<Vec<Account>> {
 
 pub fn list_configs(conn: &Connection) -> Result<Vec<AccountConfig>> {
     let mut stmt = conn.prepare(
-        "SELECT id, email, display_name, avatar_url, provider, auth_kind,
+        "SELECT id, email, display_name, name, avatar_url, provider, auth_kind,
                 mail_protocol, username, jmap_url, jmap_account_id, incoming_host,
                 incoming_port, smtp_host, smtp_port, settings_json
          FROM accounts
@@ -83,7 +88,7 @@ pub fn list_configs(conn: &Connection) -> Result<Vec<AccountConfig>> {
 
 pub fn get_config(conn: &Connection, id: i64) -> Result<Option<AccountConfig>> {
     let mut stmt = conn.prepare(
-        "SELECT id, email, display_name, avatar_url, provider, auth_kind,
+        "SELECT id, email, display_name, name, avatar_url, provider, auth_kind,
                 mail_protocol, username, jmap_url, jmap_account_id, incoming_host,
                 incoming_port, smtp_host, smtp_port, settings_json
          FROM accounts WHERE id = ?1 AND mail_protocol <> 'local'",
@@ -93,9 +98,10 @@ pub fn get_config(conn: &Connection, id: i64) -> Result<Option<AccountConfig>> {
 
 pub fn get(conn: &Connection, id: i64) -> Result<Option<Account>> {
     let mut stmt = conn.prepare(
-        "SELECT a.id, a.email, a.display_name, a.avatar_url, a.provider, a.auth_kind,
-                a.mail_protocol, a.sync_state, a.sync_error, a.can_create_top_level_mailbox,
-                s.expire
+        "SELECT a.id, a.email, a.display_name, a.name, a.avatar_url, a.provider, a.auth_kind,
+                a.mail_protocol, a.sync_state, a.sync_error, a.sync_retry_at,
+                a.can_create_top_level_mailbox,
+                a.caught_up_at, s.expire
          FROM accounts a LEFT JOIN pop3_sync_state s ON s.account_id = a.id
          WHERE a.id = ?1 AND a.mail_protocol <> 'local'",
     )?;
@@ -239,6 +245,19 @@ pub fn set_settings(conn: &Connection, id: i64, settings: &AccountSettings) -> R
     let changed = conn.execute(
         "UPDATE accounts SET settings_json = ?2 WHERE id = ?1",
         params![id, settings_json],
+    )?;
+    if changed == 0 {
+        return Err(crate::error::CoreError::NotFound(format!("account {id}")));
+    }
+    Ok(())
+}
+
+/// Give an account the name lists of accounts show for it, or take its name
+/// away with `None`. See [`Account::name`].
+pub fn set_name(conn: &Connection, id: i64, name: Option<&str>) -> Result<()> {
+    let changed = conn.execute(
+        "UPDATE accounts SET name = ?2 WHERE id = ?1 AND mail_protocol <> 'local'",
+        params![id, name],
     )?;
     if changed == 0 {
         return Err(crate::error::CoreError::NotFound(format!("account {id}")));
@@ -535,7 +554,7 @@ pub fn set_sync_state_with_error(
     state: &str,
     error: Option<&str>,
 ) -> Result<()> {
-    update_sync_state_with_error(conn, id, state, error)?;
+    update_sync_state_with_error(conn, id, state, error, None)?;
     Ok(())
 }
 
@@ -547,12 +566,33 @@ pub fn update_sync_state_with_error(
     id: i64,
     state: &str,
     error: Option<&str>,
+    retry_at: Option<i64>,
 ) -> Result<bool> {
     Ok(conn.execute(
-        "UPDATE accounts SET sync_state = ?2, sync_error = ?3
-         WHERE id = ?1 AND (sync_state IS NOT ?2 OR sync_error IS NOT ?3)",
-        params![id, state, error],
+        "UPDATE accounts SET sync_state = ?2, sync_error = ?3, sync_retry_at = ?4
+         WHERE id = ?1
+           AND (sync_state IS NOT ?2 OR sync_error IS NOT ?3 OR sync_retry_at IS NOT ?4)",
+        params![id, state, error, retry_at],
     )? != 0)
+}
+
+/// Note that a sync of the account that started at `started` stored all the
+/// mail its Inbox had by then.
+pub fn set_caught_up(conn: &Connection, id: i64, started: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE accounts SET caught_up_at = ?2 WHERE id = ?1",
+        params![id, started],
+    )?;
+    Ok(())
+}
+
+/// When each account's last complete sync started, for the accounts that
+/// have had one.
+pub fn caught_up(conn: &Connection) -> Result<std::collections::BTreeMap<i64, i64>> {
+    let mut statement =
+        conn.prepare("SELECT id, caught_up_at FROM accounts WHERE caught_up_at IS NOT NULL")?;
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Move one account before or after another and compact the persisted order.
@@ -647,6 +687,7 @@ mod tests {
             source,
             delivery_status: Default::default(),
             delivery_error: None,
+            bcc: Vec::new(),
         };
         super::super::sender_identities::save_manual(
             &conn,
@@ -719,6 +760,7 @@ mod tests {
                 source: SenderIdentitySource::Manual,
                 delivery_status: Default::default(),
                 delivery_error: None,
+                bcc: Vec::new(),
             },
         )
         .unwrap();
@@ -1027,15 +1069,73 @@ mod tests {
         let conn = crate::db::testutil::conn();
         crate::db::testutil::seed_account(&conn);
 
-        assert!(update_sync_state_with_error(&conn, 1, "syncing", None).unwrap());
-        assert!(!update_sync_state_with_error(&conn, 1, "syncing", None).unwrap());
+        assert!(update_sync_state_with_error(&conn, 1, "syncing", None, None).unwrap());
+        assert!(!update_sync_state_with_error(&conn, 1, "syncing", None, None).unwrap());
         assert!(
-            update_sync_state_with_error(&conn, 1, "retrying", Some("connection lost")).unwrap()
+            update_sync_state_with_error(&conn, 1, "retrying", Some("connection lost"), None)
+                .unwrap()
         );
         assert!(
-            !update_sync_state_with_error(&conn, 1, "retrying", Some("connection lost")).unwrap()
+            !update_sync_state_with_error(&conn, 1, "retrying", Some("connection lost"), None)
+                .unwrap()
         );
-        assert!(update_sync_state_with_error(&conn, 1, "idle", None).unwrap());
+        // A new time to try again is a change, and leaving the wait clears it.
+        assert!(
+            update_sync_state_with_error(&conn, 1, "throttled", Some("rate limit"), Some(1_000))
+                .unwrap()
+        );
+        assert!(
+            update_sync_state_with_error(&conn, 1, "throttled", Some("rate limit"), Some(2_000))
+                .unwrap()
+        );
+        assert_eq!(get(&conn, 1).unwrap().unwrap().sync_retry_at, Some(2_000));
+        assert!(update_sync_state_with_error(&conn, 1, "idle", None, None).unwrap());
+        assert_eq!(get(&conn, 1).unwrap().unwrap().sync_retry_at, None);
+    }
+
+    #[test]
+    fn accounts_tell_when_a_check_last_caught_their_inbox_up() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        assert_eq!(get(&conn, 1).unwrap().unwrap().caught_up_at, None);
+
+        set_caught_up(&conn, 1, 1_763_100_000_000).unwrap();
+        assert_eq!(
+            get(&conn, 1).unwrap().unwrap().caught_up_at,
+            Some(1_763_100_000_000)
+        );
+        assert_eq!(
+            list(&conn).unwrap()[0].caught_up_at,
+            Some(1_763_100_000_000)
+        );
+    }
+
+    #[test]
+    fn an_account_keeps_the_name_it_was_given_until_it_is_taken_away() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        assert_eq!(get(&conn, 1).unwrap().unwrap().name, None);
+
+        set_name(&conn, 1, Some("Shop")).unwrap();
+        assert_eq!(
+            get(&conn, 1).unwrap().unwrap().name.as_deref(),
+            Some("Shop")
+        );
+        assert_eq!(list(&conn).unwrap()[0].name.as_deref(), Some("Shop"));
+        assert_eq!(
+            get_config(&conn, 1).unwrap().unwrap().name.as_deref(),
+            Some("Shop")
+        );
+        assert_eq!(list(&conn).unwrap()[0].label(), "Shop");
+
+        set_name(&conn, 1, None).unwrap();
+        let account = get(&conn, 1).unwrap().unwrap();
+        assert_eq!(account.name, None);
+        assert_eq!(account.label(), account.email);
+        assert!(matches!(
+            set_name(&conn, 99, Some("Gone")),
+            Err(crate::error::CoreError::NotFound(_))
+        ));
     }
 
     #[test]

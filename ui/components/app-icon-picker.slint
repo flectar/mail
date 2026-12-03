@@ -1,6 +1,6 @@
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { AppIcon, AppIconOption, AppIconVariant } from "../app-icon.slint";
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 
@@ -26,7 +26,7 @@ component AppIconChoice inherits FocusVisibleScope {
     }
 
     Rectangle {
-        border-radius: 8px;
+        border-radius: LayoutMetrics.corner-radius;
         border-width: root.selected || root.focus-visible ? 2px : 1px;
         border-color: root.selected || root.focus-visible ? AppTheme.accent : AppTheme.border;
         background: choice-hit.has-hover ? AppTheme.control-bg : AppTheme.surface;
@@ -77,7 +77,7 @@ export component AppIconPicker inherits Rectangle {
 
     vertical-stretch: 0;
     height: picker-content.preferred-height;
-    border-radius: 8px;
+    border-radius: LayoutMetrics.corner-radius;
     border-width: 1px;
     border-color: AppTheme.border-subtle;
     background: AppTheme.surface;
@@ -113,7 +113,7 @@ export component AppIconPicker inherits Rectangle {
             if AppIcon.platform == "linux" || AppIcon.platform == "android" : Text {
                 height: max(16px, self.preferred-height);
                 text: AppIcon.platform == "android"
-                    ? @tr("The new icon appears after you leave Flectar Mail. Some launchers remove the old icon from the home screen.")
+                    ? @tr("The new icon appears after you leave Flectar Mail. Some launchers take a few minutes to show it, and some remove the old icon from the home screen.")
                     : @tr("Some desktops update the launcher icon after you sign in again.");
                 color: AppTheme.faint;
                 font-size: TypeScale.caption;

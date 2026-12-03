@@ -1,6 +1,7 @@
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { Button } from "button.slint";
 import { TypeScale } from "../typography.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 
 // Reusable destructive confirmation overlay. The scrim intentionally does
 // not dismiss the dialog: data deletion must end in an explicit choice.
@@ -19,6 +20,10 @@ export component ConfirmationDialog inherits Rectangle {
     in property <color> body-color;
     in property <color> muted-color;
     in property <color> danger-color: #d04a43;
+    // A confirmation that destroys nothing, such as marking mail read, asks
+    // in the accent color instead of red.
+    in property <bool> destructive: true;
+    private property <color> tone: root.destructive ? root.danger-color : AppTheme.accent;
     // An optional step before deciding, such as saving a copy of what will be
     // deleted. It leaves the dialog open and reports in `action-status`.
     in property <string> action-label;
@@ -30,7 +35,7 @@ export component ConfirmationDialog inherits Rectangle {
     private property <bool> confirm-selected: false;
 
     visible: root.open;
-    background: #00000088;
+    background: AppTheme.scrim;
     z: 1000;
     // Slint has no dialog accessibility role; groupbox is the closest
     // semantic container, while the focused scope owns keyboard interaction.
@@ -47,7 +52,13 @@ export component ConfirmationDialog inherits Rectangle {
         root.confirmed();
     }
 
-    changed open => {
+    // A dialog that `if` creates is open from the start, and `changed` is not
+    // called for a starting value, so it takes the focus as it is created
+    // too. Without it, keys would go to whatever opened it behind the scrim.
+    init => { root.take-focus(); }
+    changed open => { root.take-focus(); }
+
+    function take-focus() {
         if root.open {
             root.confirm-selected = false;
             dialog-focus.focus();
@@ -62,7 +73,7 @@ export component ConfirmationDialog inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: min(460px, parent.width - 32px);
         height: max(244px, dialog-content.preferred-height);
-        border-radius: 12px;
+        border-radius: LayoutMetrics.corner-base * 1.2;
         border-width: 1px;
         border-color: root.dialog-border-color;
         background: root.surface;
@@ -104,9 +115,9 @@ export component ConfirmationDialog inherits Rectangle {
                     Rectangle {
                         width: 42px;
                         height: 42px;
-                        border-radius: 21px;
-                        background: #d04a4324;
-                        Image { x: 11px; y: 11px; width: 20px; height: 20px; source: root.icon; colorize: root.danger-color; image-fit: contain; accessible-role: none; }
+                        border-radius: self.height / 2;
+                        background: root.tone.with-alpha(0.14);
+                        Image { x: 11px; y: 11px; width: 20px; height: 20px; source: root.icon; colorize: root.tone; image-fit: contain; accessible-role: none; }
                     }
                     dialog-title := Text { text: root.title; color: root.title-color; font-size: TypeScale.heading; font-weight: 700; vertical-alignment: center; wrap: word-wrap; }
                 }
@@ -122,7 +133,7 @@ export component ConfirmationDialog inherits Rectangle {
                     height: panel.width < 360px ? 76px : 34px;
                     spacing: 8px;
                     Button { row: 0; col: 0; height: 34px; text: root.cancel-label; selected: !root.confirm-selected; clicked => { root.cancel(); } }
-                    Button { row: panel.width < 360px ? 1 : 0; col: panel.width < 360px ? 0 : 1; height: 34px; text: root.confirm-label; destructive: true; clicked => { root.confirm(); } }
+                    Button { row: panel.width < 360px ? 1 : 0; col: panel.width < 360px ? 0 : 1; height: 34px; text: root.confirm-label; destructive: root.destructive; primary: !root.destructive; clicked => { root.confirm(); } }
                 }
             }
         }

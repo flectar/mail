@@ -1,5 +1,5 @@
 import { LoadingSkeletonBlock } from "loading-skeleton.slint";
-import { MotionSettings } from "../design-system.slint";
+import { MotionSettings, LayoutMetrics } from "../design-system.slint";
 
 // Shared motion contract for retained item lists. Only semantic navigation
 // (a new scope or a completed replacement load) restarts the reveal. Model
@@ -43,7 +43,7 @@ export component WorkspaceListTransition inherits Rectangle {
     }
 
     content-stage := Rectangle {
-        x: (1 - root.reveal-progress) * 10px;
+        x: MotionSettings.movement ? (1 - root.reveal-progress) * 10px : 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
@@ -52,7 +52,7 @@ export component WorkspaceListTransition inherits Rectangle {
         animate x {
             duration: 220ms;
             easing: spring(0);
-            enabled: MotionSettings.enabled && root.reveal-progress > 0;
+            enabled: MotionSettings.movement && root.reveal-progress > 0;
         }
         animate opacity {
             duration: 180ms;
@@ -86,7 +86,7 @@ export component WorkspaceListLoadingRow inherits Rectangle {
     private property <length> content-width: max(0px, root.trailing-x - root.content-x - 12px);
 
     height: root.row-height;
-    border-radius: 6px;
+    border-radius: LayoutMetrics.small-radius;
     background: transparent;
 
     if root.show-leading : LoadingSkeletonBlock {

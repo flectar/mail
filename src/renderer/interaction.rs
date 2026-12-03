@@ -1,3 +1,4 @@
+use super::details::{self, FindMatch, Searchable};
 use super::*;
 use parley::layout::{Affinity, Cursor, Selection};
 use unicode_segmentation::UnicodeSegmentation;
@@ -18,10 +19,15 @@ impl GpuEmailRenderer {
             return false;
         };
         let before = email.document.get_text_selection_ranges();
+        let mut toggled = None;
         match kind {
             "down" | "long-press" => {
                 self.pointer_down = true;
                 self.press_link = link.map(|url| (x, y, url));
+                self.press_section = (kind == "down")
+                    .then(|| details::clicked_section(&email.document, x, y))
+                    .flatten()
+                    .map(|section| (x, y, section));
                 let now = Instant::now();
                 self.click_count = if self.last_pointer_down.is_some_and(|(time, px, py)| {
                     now.duration_since(time) < Duration::from_millis(500)
@@ -77,6 +83,12 @@ impl GpuEmailRenderer {
                 {
                     self.press_link = None;
                 }
+                if self
+                    .press_section
+                    .is_some_and(|(px, py, _)| (px - x).abs() > 3.0 || (py - y).abs() > 3.0)
+                {
+                    self.press_section = None;
+                }
                 if let Some(pos) = email.document.find_text_position(x, y) {
                     self.selection_focus = Some(pos);
                 }
@@ -89,6 +101,12 @@ impl GpuEmailRenderer {
                     && !mods.shift
                 {
                     self.activation = Some(url);
+                }
+                if let Some((_, _, section)) = self.press_section.take()
+                    && !mods.shift
+                    && details::clicked_section(&email.document, x, y) == Some(section)
+                {
+                    toggled = Some(section);
                 }
             }
             "extend-start" | "extend-end" => {
@@ -103,6 +121,7 @@ impl GpuEmailRenderer {
             "cancel" => {
                 self.pointer_down = false;
                 self.press_link = None;
+                self.press_section = None;
             }
             _ => {}
         }
@@ -111,7 +130,34 @@ impl GpuEmailRenderer {
         }
         let changed = before != email.document.get_text_selection_ranges();
         self.paint_dirty |= changed;
+        if let Some(section) = toggled {
+            self.toggle_section_node(section);
+            return true;
+        }
         changed
+    }
+    /// Open or close the message's `index`th section, as reader mode's button
+    /// for its summary does.
+    pub fn toggle_section(&mut self, index: usize) -> bool {
+        let Some(email) = self.email.as_mut() else {
+            return false;
+        };
+        let Some(&section) = details::sections(&email.document).get(index) else {
+            return false;
+        };
+        self.toggle_section_node(section);
+        true
+    }
+    fn toggle_section_node(&mut self, section: NodeId) {
+        let Some(email) = self.email.as_mut() else {
+            return;
+        };
+        // The selection could lie in what closes, and a click selects nothing.
+        email.document.clear_text_selection();
+        self.selection_anchor = None;
+        self.selection_focus = None;
+        details::toggle(&mut email.document, section);
+        self.relayout_now();
     }
     pub fn take_activation(&mut self) -> Option<String> {
         self.activation.take()
@@ -133,20 +179,25 @@ impl GpuEmailRenderer {
         self.paint_dirty = true;
     }
     pub(super) fn move_selection(&mut self, key: Key, mods: InputModifiers) {
+        let Key::Named(key) = key else {
+            return;
+        };
         let Some(email) = self.email.as_mut() else {
             return;
         };
-        let mut roots = Vec::new();
-        email.document.visit(|id, node| {
-            if visible(node)
-                && node
-                    .element_data()
+        // In layout order, which includes the anonymous blocks that hold text
+        // next to a block.
+        let roots: Vec<NodeId> = details::inline_roots(&email.document)
+            .into_iter()
+            .filter(|&id| {
+                email
+                    .document
+                    .get_node(id)
+                    .and_then(|node| node.element_data())
                     .and_then(|e| e.inline_layout_data.as_ref())
                     .is_some_and(|l| !l.text.is_empty())
-            {
-                roots.push(id);
-            }
-        });
+            })
+            .collect();
         let Some(first) = roots.first().copied() else {
             return;
         };
@@ -162,21 +213,24 @@ impl GpuEmailRenderer {
         let selection = Selection::from_byte_index(&inline.layout, offset, Affinity::Downstream);
         let word = mods.control || mods.alt || mods.meta;
         let next = match key {
-            Key::ArrowLeft if word => selection.previous_visual_word(&inline.layout, false),
-            Key::ArrowRight if word => selection.next_visual_word(&inline.layout, false),
-            Key::ArrowLeft => selection.previous_visual(&inline.layout, false),
-            Key::ArrowRight => selection.next_visual(&inline.layout, false),
-            Key::ArrowUp => selection.previous_line(&inline.layout, false),
-            Key::ArrowDown => selection.next_line(&inline.layout, false),
-            Key::Home => selection.line_start(&inline.layout, false),
-            Key::End => selection.line_end(&inline.layout, false),
-            Key::PageUp => selection.move_lines(&inline.layout, -20, false),
-            Key::PageDown => selection.move_lines(&inline.layout, 20, false),
+            NamedKey::ArrowLeft if word => selection.previous_visual_word(&inline.layout, false),
+            NamedKey::ArrowRight if word => selection.next_visual_word(&inline.layout, false),
+            NamedKey::ArrowLeft => selection.previous_visual(&inline.layout, false),
+            NamedKey::ArrowRight => selection.next_visual(&inline.layout, false),
+            NamedKey::ArrowUp => selection.previous_line(&inline.layout, false),
+            NamedKey::ArrowDown => selection.next_line(&inline.layout, false),
+            NamedKey::Home => selection.line_start(&inline.layout, false),
+            NamedKey::End => selection.line_end(&inline.layout, false),
+            NamedKey::PageUp => selection.move_lines(&inline.layout, -20, false),
+            NamedKey::PageDown => selection.move_lines(&inline.layout, 20, false),
             _ => return,
         };
         let mut focus = (id, next.focus().index());
-        let backwards = matches!(key, Key::ArrowLeft | Key::ArrowUp | Key::PageUp | Key::Home);
-        if word && matches!(key, Key::Home | Key::End) {
+        let backwards = matches!(
+            key,
+            NamedKey::ArrowLeft | NamedKey::ArrowUp | NamedKey::PageUp | NamedKey::Home
+        );
+        if word && matches!(key, NamedKey::Home | NamedKey::End) {
             let target = if backwards {
                 first
             } else {
@@ -232,60 +286,71 @@ impl GpuEmailRenderer {
         self.paint_dirty = true;
     }
     pub fn find(&mut self, query: &str, direction: i32) -> (usize, usize, Option<f32>) {
+        if self.email.is_none() {
+            return (0, 0, None);
+        }
+        if query != self.find_query {
+            self.find_query = query.into();
+            self.find_index = 0;
+            self.collect_find_matches();
+        } else {
+            if self.find_revision != self.metadata_revision {
+                self.collect_find_matches();
+            }
+            if !self.find_matches.is_empty() {
+                self.find_index = (self.find_index as i32 + direction)
+                    .rem_euclid(self.find_matches.len() as i32)
+                    as usize;
+            }
+        }
+        // A match in a closed section opens it, and then any closed section
+        // that the match is still in (HTML, "Interaction with details").
+        for _ in 0..16 {
+            let Some(&FindMatch::Hidden(section)) = self.find_matches.get(self.find_index) else {
+                break;
+            };
+            let Some(email) = self.email.as_mut() else {
+                break;
+            };
+            details::open_section(&mut email.document, section);
+            if !self.relayout_now() {
+                break;
+            }
+            self.collect_find_matches();
+        }
         let Some(email) = self.email.as_mut() else {
             return (0, 0, None);
         };
-        if query != self.find_query || self.find_revision != self.metadata_revision {
-            self.find_revision = self.metadata_revision;
-            self.find_query = query.into();
-            self.find_matches.clear();
-            self.find_index = 0;
-            if !query.is_empty() {
-                email.document.visit(|id, node| {
-                    if !visible(node) || self.find_matches.len() >= 2000 {
-                        return;
-                    }
-                    let Some(inline) = node
-                        .element_data()
-                        .and_then(|e| e.inline_layout_data.as_ref())
-                    else {
-                        return;
-                    };
-                    // Map folded characters back to original UTF-8 offsets.
-                    let mut folded = String::new();
-                    let mut offsets = Vec::new();
-                    for (i, c) in inline.text.char_indices() {
-                        for lower in c.to_lowercase() {
-                            for _ in 0..lower.len_utf8() {
-                                offsets.push(i);
-                            }
-                            folded.push(lower);
-                        }
-                    }
-                    offsets.push(inline.text.len());
-                    for (i, m) in folded.match_indices(&query.to_lowercase()) {
-                        let start = offsets[i];
-                        let last = offsets[i + m.len() - 1];
-                        let end = last + inline.text[last..].chars().next().unwrap().len_utf8();
-                        self.find_matches.push((id, start, end));
-                        if self.find_matches.len() >= 2000 {
-                            break;
-                        }
-                    }
-                });
-            }
-        } else if !self.find_matches.is_empty() {
-            self.find_index = (self.find_index as i32 + direction)
-                .rem_euclid(self.find_matches.len() as i32) as usize;
-        }
         if query.is_empty() {
             email.document.clear_text_selection();
             self.selection_anchor = None;
             self.selection_focus = None;
             self.paint_dirty = true;
         }
+        // Every match is highlighted, as browsers do, and the current one
+        // most strongly. It's also selected, so it stays selected when find
+        // ends.
+        let highlights: Vec<_> = self
+            .find_matches
+            .iter()
+            .enumerate()
+            .filter_map(|(index, found)| match *found {
+                FindMatch::Shown(id, start, end) => Some(blitz_dom::TextHighlight {
+                    node: id,
+                    range: start..end,
+                    active: index == self.find_index,
+                }),
+                FindMatch::Hidden(_) => None,
+            })
+            .collect();
+        if email.document.text_highlights() != highlights.as_slice() {
+            email.document.set_text_highlights(highlights);
+            self.paint_dirty = true;
+        }
         let count = self.find_matches.len();
-        let y = if let Some(&(id, start, end)) = self.find_matches.get(self.find_index) {
+        let y = if let Some(&FindMatch::Shown(id, start, end)) =
+            self.find_matches.get(self.find_index)
+        {
             email.document.set_text_selection(id, start, id, end);
             self.selection_anchor = Some((id, start));
             self.selection_focus = Some((id, end));
@@ -303,6 +368,85 @@ impl GpuEmailRenderer {
             None
         };
         (if count == 0 { 0 } else { self.find_index + 1 }, count, y)
+    }
+
+    /// Ends find: the matches are no longer highlighted, and the current one
+    /// stays selected, as in browsers.
+    pub fn end_find(&mut self) {
+        if let Some(email) = self.email.as_mut()
+            && !email.document.text_highlights().is_empty()
+        {
+            email.document.set_text_highlights(Vec::new());
+            self.paint_dirty = true;
+        }
+    }
+
+    /// Find the current query in the message as it is laid out now, keeping
+    /// the current match's place in the list.
+    fn collect_find_matches(&mut self) {
+        self.find_revision = self.metadata_revision;
+        self.find_matches.clear();
+        let Some(email) = self.email.as_ref() else {
+            return;
+        };
+        let query = self.find_query.to_lowercase();
+        if query.is_empty() {
+            return;
+        }
+        for run in details::searchable(&email.document) {
+            if self.find_matches.len() >= 2000 {
+                break;
+            }
+            match run {
+                Searchable::Shown(id) => {
+                    let Some(inline) = email
+                        .document
+                        .get_node(id)
+                        .and_then(|node| node.element_data())
+                        .and_then(|element| element.inline_layout_data.as_ref())
+                    else {
+                        continue;
+                    };
+                    // Map folded characters back to original UTF-8 offsets.
+                    // Inline elements' edges, laid out as invisible characters,
+                    // are skipped, so text on both sides of one still matches.
+                    let mut folded = String::new();
+                    let mut offsets = Vec::new();
+                    for (i, c) in inline.text.char_indices() {
+                        if blitz_dom::node::is_inline_edge_char(c) {
+                            continue;
+                        }
+                        for lower in c.to_lowercase() {
+                            for _ in 0..lower.len_utf8() {
+                                offsets.push(i);
+                            }
+                            folded.push(lower);
+                        }
+                    }
+                    offsets.push(inline.text.len());
+                    for (i, m) in folded.match_indices(&query) {
+                        let start = offsets[i];
+                        let last = offsets[i + m.len() - 1];
+                        let end = last + inline.text[last..].chars().next().unwrap().len_utf8();
+                        self.find_matches.push(FindMatch::Shown(id, start, end));
+                        if self.find_matches.len() >= 2000 {
+                            break;
+                        }
+                    }
+                }
+                Searchable::Hidden { details, blocks } => {
+                    for block in blocks {
+                        let found = block.to_lowercase().matches(&query).count();
+                        self.find_matches
+                            .extend(std::iter::repeat_n(FindMatch::Hidden(details), found));
+                    }
+                    self.find_matches.truncate(2000);
+                }
+            }
+        }
+        self.find_index = self
+            .find_index
+            .min(self.find_matches.len().saturating_sub(1));
     }
 }
 
@@ -346,20 +490,15 @@ impl GpuEmailRenderer {
         let email = self.email.as_ref()?;
         let (anchor, focus) = (self.selection_anchor?, self.selection_focus?);
         let (mut start, mut end, mut offset) = (None, None, 0);
-        email.document.visit(|id, node| {
-            if let Some(inline) = node
-                .element_data()
-                .and_then(|e| e.inline_layout_data.as_ref())
-            {
-                if id == anchor.0 {
-                    start = Some(offset + anchor.1);
-                }
-                if id == focus.0 {
-                    end = Some(offset + focus.1);
-                }
-                offset += inline.text.len();
+        for (id, len) in text_runs(&email.document) {
+            if id == anchor.0 {
+                start = Some(offset + anchor.1);
             }
-        });
+            if id == focus.0 {
+                end = Some(offset + focus.1);
+            }
+            offset += len;
+        }
         Some((start?, end?))
     }
     pub fn restore_selection(&mut self, bookmark: Option<(usize, usize)>) {
@@ -371,21 +510,23 @@ impl GpuEmailRenderer {
         };
         let mut offset = 0;
         let (mut anchor, mut focus) = (None, None);
-        email.document.visit(|id, node| {
-            if let Some(inline) = node
-                .element_data()
-                .and_then(|e| e.inline_layout_data.as_ref())
-            {
-                let len = inline.text.len();
-                if start >= offset && start <= offset + len && anchor.is_none() {
-                    anchor = Some((id, inline.text.floor_char_boundary(start - offset)));
-                }
-                if end >= offset && end <= offset + len && focus.is_none() {
-                    focus = Some((id, inline.text.floor_char_boundary(end - offset)));
-                }
-                offset += len;
+        for (id, len) in text_runs(&email.document) {
+            let boundary = |at: usize| {
+                email
+                    .document
+                    .get_node(id)
+                    .and_then(|node| node.element_data())
+                    .and_then(|e| e.inline_layout_data.as_ref())
+                    .map_or(at, |inline| inline.text.floor_char_boundary(at))
+            };
+            if start >= offset && start <= offset + len && anchor.is_none() {
+                anchor = Some((id, boundary(start - offset)));
             }
-        });
+            if end >= offset && end <= offset + len && focus.is_none() {
+                focus = Some((id, boundary(end - offset)));
+            }
+            offset += len;
+        }
         if let (Some((a, ai)), Some((f, fi))) = (anchor, focus) {
             email.document.set_text_selection(a, ai, f, fi);
             self.selection_anchor = anchor;
@@ -393,4 +534,20 @@ impl GpuEmailRenderer {
             self.paint_dirty = true;
         }
     }
+}
+
+/// The laid out runs of text in layout order with their lengths, which a
+/// selection bookmark counts through.
+fn text_runs(document: &blitz_dom::BaseDocument) -> Vec<(NodeId, usize)> {
+    details::inline_roots(document)
+        .into_iter()
+        .filter_map(|id| {
+            let inline = document
+                .get_node(id)?
+                .element_data()?
+                .inline_layout_data
+                .as_ref()?;
+            Some((id, inline.text.len()))
+        })
+        .collect()
 }

@@ -36,7 +36,7 @@ pub(crate) fn suspend() {
 pub(crate) fn register(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
-    runtime: &Rc<tokio::runtime::Runtime>,
+    runtime: &tokio::runtime::Handle,
     documents: Arc<dyn crate::documents::DocumentProvider>,
     scratch_root: std::path::PathBuf,
 ) {
@@ -53,23 +53,6 @@ pub(crate) fn register(
         }));
         crate::platform::install_preview_lifecycle();
     }
-    let weak = app.as_weak();
-    date_format::on_change(move || {
-        let Some(app) = weak.upgrade() else {
-            return;
-        };
-        let rows = app.global::<FilesUi>().get_rows();
-        let formats = date_format::current();
-        for index in 0..rows.row_count() {
-            if let Some(mut row) = rows.row_data(index) {
-                let date = file_date(&formats, &row.iso_date);
-                if row.date != date {
-                    row.date = date;
-                    rows.set_row_data(index, row);
-                }
-            }
-        }
-    });
     let view_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let directory = Arc::new(Mutex::new((
         (0usize, 0u64),
@@ -82,7 +65,7 @@ pub(crate) fn register(
     let profile_pdf = pdf_document.clone();
     let weak = app.as_weak();
     let inbox = Rc::clone(state);
-    let handle = runtime.handle().clone();
+    let handle = runtime.clone();
     let worker = Rc::new(RefCell::new(
         None::<(Arc<flectar_mail_core::Core>, SyncWorker)>,
     ));
@@ -406,7 +389,8 @@ pub(crate) fn register(
                             Entry::Remote(n) => n.name,
                         })
                         .unwrap_or_else(|_| "download".into());
-                    result = documents.export(path, safe_name(&name)).await.map(|saved| {
+                    let dialog = crate::documents::download_dialog_for(&core).await;
+                    result = documents.export_with(path, safe_name(&name), dialog).await.map(|saved| {
                         ServiceOutput::Status(
                             if saved {
                                 "File downloaded."
@@ -430,8 +414,8 @@ pub(crate) fn register(
                 Ok(ServiceOutput::Preview(ServicePreview::Text(s))) => {
                     Ok(Output::Preview(Preview::Text(s)))
                 }
-                Ok(ServiceOutput::Preview(ServicePreview::Data(data, media))) => {
-                    preview(data, &media).await.map(Output::Preview)
+                Ok(ServiceOutput::Preview(ServicePreview::Data { data, media, name })) => {
+                    preview(data, &media, &name).await.map(Output::Preview)
                 }
                 Err(e) => Err(e),
             }};
@@ -559,6 +543,7 @@ fn reset_profile(ui: &FilesUi) {
     ui.set_query("".into());
     ui.set_endpoint("".into());
     ui.set_quota("".into());
+    ui.set_quota_fraction(-1.0);
     ui.set_status("".into());
 }
 fn size(bytes: u64) -> String {
@@ -589,6 +574,8 @@ struct Snapshot {
     path: String,
     query: String,
     quota: String,
+    quota_used: Option<u64>,
+    quota_total: Option<u64>,
 }
 
 /// The local day of a file's date. Snapshots are built off the UI thread,
@@ -609,6 +596,21 @@ fn file_date(formats: &DateFormats, iso_date: &str) -> SharedString {
     chrono::NaiveDate::parse_from_str(iso_date, "%Y-%m-%d")
         .map(|date| formats.date(DateStyle::Medium, date).into())
         .unwrap_or_default()
+}
+
+/// Rewrites the listed files' dates after the date formats changed.
+pub(crate) fn refresh_dates(app: &AppWindow) {
+    let rows = app.global::<FilesUi>().get_rows();
+    let formats = date_format::current();
+    for index in 0..rows.row_count() {
+        if let Some(mut row) = rows.row_data(index) {
+            let date = file_date(&formats, &row.iso_date);
+            if row.date != date {
+                row.date = date;
+                rows.set_row_data(index, row);
+            }
+        }
+    }
 }
 
 impl Snapshot {
@@ -727,6 +729,8 @@ impl Snapshot {
             },
             query: dir.query.clone(),
             quota: dir.quota.clone(),
+            quota_used: dir.quota_used,
+            quota_total: dir.quota_total,
         }
     }
     fn apply(mut self, ui: &FilesUi) {
@@ -770,6 +774,16 @@ impl Snapshot {
         ui.set_path(self.path.into());
         ui.set_query(self.query.into());
         ui.set_quota(self.quota.into());
+        // The storage bar: how full it is, and both sizes in the language's
+        // own way of writing numbers.
+        match (self.quota_used, self.quota_total) {
+            (Some(used), Some(total)) if total > 0 => {
+                ui.set_quota_fraction((used as f64 / total as f64).min(1.0) as f32);
+                ui.set_quota_used(crate::number_format::bytes(used).into());
+                ui.set_quota_total(crate::number_format::bytes(total).into());
+            }
+            _ => ui.set_quota_fraction(-1.0),
+        }
     }
 }
 

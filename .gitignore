@@ -1,6 +1,7 @@
 # Rust build output and locally packaged artifacts
 /target/
 /.flatpak-builder/
+/.flathub-local.yml
 /libs/
 /.artifacts/
 /tmp/
@@ -30,9 +31,19 @@
 /ui/.*.slint
 /settings-accounts-*.png
 
-# Candle and Slint's winit backend resolve through the application lockfiles.
-/crates/candle-core/Cargo.lock
+# Slint's winit backend resolves through the application lockfiles.
 /crates/i-slint-backend-winit/Cargo.lock
+/crates/i-slint-backend-android-activity/Cargo.lock
+/crates/i-slint-renderer-software/Cargo.lock
+/crates/fontique/Cargo.lock
+/crates/vello/Cargo.lock
+/crates/jmap-client/Cargo.lock
 
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/
+
+# The Secret portal test program's build, lockfile copy and Flatpak state.
+/packaging/flatpak/secret-portal-test/target/
+/packaging/flatpak/secret-portal-test/build/
+/packaging/flatpak/secret-portal-test/.flatpak-builder/
+/packaging/flatpak/secret-portal-test/Cargo.lock

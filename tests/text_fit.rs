@@ -13,12 +13,13 @@
 // FLECTAR_TEXT_FIT_SNAPSHOTS to a directory to save a render of each state.
 
 use flectar_mail::{
-    AccountImport, AccountRow, AppIcon, AppTheme, AppWindow, CalendarAgendaRow,
-    CalendarConnectionRow, CalendarDay, CalendarEventRow, CalendarSourceRow, CalendarWeekDay,
-    ContactAccountRow, ContactRow, ContactSidebarRow, ContactSidebarRowKind, ContactSyncState,
-    ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow, ImportFindingRow,
-    ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow,
-    MailListEntry, MailProfileRow, MailboxRow, MotionSettings, ProfileMemberRow, SidebarRow,
+    AccountImport, AccountMailPreferences, AccountRow, AppIcon, AppTheme, AppWindow,
+    CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEventRow,
+    CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposerUi, ContactAccountRow,
+    ContactRow, ContactSidebarRow, ContactSidebarRowKind, ContactSyncState, ContactValueRow,
+    EmailRow, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow,
+    LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow, MailListEntry, MailProfileRow,
+    MailboxRole, MailboxRow, MotionSettings, ProfileMemberRow, ReaderUi, SidebarRow,
     SidebarRowKind, StorageUsageRow, ThreadMessageRow,
 };
 use i_slint_core::accessibility::{
@@ -280,12 +281,12 @@ fn mail_entries(grouped: bool) -> Vec<MailListEntry> {
 }
 
 fn sidebar_rows() -> Vec<SidebarRow> {
-    let mailbox = |label: &str, scope: &str, count: &str| MailboxRow {
+    let mailbox = |role, label: &str, scope: &str, count: &str| MailboxRow {
         account_id: 1,
         label: label.into(),
         scope: scope.into(),
         count: count.into(),
-        is_standard: true,
+        role,
         is_selectable: true,
         ..Default::default()
     };
@@ -306,7 +307,7 @@ fn sidebar_rows() -> Vec<SidebarRow> {
         row(
             "unified-inbox",
             SidebarRowKind::UnifiedInbox,
-            mailbox("Unified Inbox", "Unified Inbox", "14"),
+            mailbox(MailboxRole::Inbox, "Unified Inbox", "Unified Inbox", "14"),
         ),
         row(
             "accounts-heading",
@@ -320,43 +321,39 @@ fn sidebar_rows() -> Vec<SidebarRow> {
                 is_account: true,
                 avatar: "AM".into(),
                 detail: "alex.morgan@example.com".into(),
-                ..mailbox("Alex Morgan", "account:1", "9")
+                ..mailbox(MailboxRole::None, "Alex Morgan", "account:1", "9")
             },
         ),
         row(
             "folder-1",
             SidebarRowKind::Folder,
-            mailbox("Inbox", "folder:1", "9"),
+            mailbox(MailboxRole::Inbox, "Inbox", "folder:1", "9"),
         ),
         row(
             "folder-2",
             SidebarRowKind::Folder,
-            mailbox("Sent", "folder:2", ""),
+            mailbox(MailboxRole::Sent, "Sent", "folder:2", ""),
         ),
         row(
             "folder-3",
             SidebarRowKind::Folder,
-            mailbox("Archive", "folder:3", ""),
+            mailbox(MailboxRole::Archive, "Archive", "folder:3", ""),
         ),
         row(
             "new-folder-1",
             SidebarRowKind::NewFolder,
-            mailbox("", "", ""),
+            mailbox(MailboxRole::None, "", "", ""),
         ),
     ]
 }
 
-fn calendar_event(id: i32, title: &str, day_index: i32, start_minutes: i32) -> CalendarEventRow {
+fn calendar_event(id: i32, title: &str, day_index: i32) -> CalendarEventRow {
     CalendarEventRow {
         id,
         editable: true,
         title: title.into(),
         detail: "Conference room 2 · Alex Morgan".into(),
         iso_date: format!("2026-10-{:02}", 19 + day_index).into(),
-        day_index,
-        month_index: 22 + day_index,
-        start_minutes,
-        duration_minutes: 60,
         color_index: id % 4,
         provider: "CalDAV".into(),
         account: "alex.morgan@example.com".into(),
@@ -412,18 +409,21 @@ fn apply_fixture(app: &AppWindow) {
     app.set_sidebar_rows(model(sidebar_rows()));
     app.set_unified_count("14".into());
     app.set_has_selected(true);
-    app.set_text_mode(true);
-    app.set_selected_sender("Jamie Rivera".into());
-    app.set_selected_address("jamie.rivera@example.com".into());
-    app.set_selected_subject("Quarterly planning notes and the revised agenda for Thursday".into());
-    app.set_selected_time("Oct 19, 2026, 9:41 AM".into());
-    app.set_selected_to("Alex Morgan".into());
-    app.set_selected_initials("JR".into());
-    app.set_selected_plain_text(
+    let reader = app.global::<ReaderUi>();
+    reader.set_text_mode(true);
+    reader.set_selected_sender("Jamie Rivera".into());
+    reader.set_selected_address("jamie.rivera@example.com".into());
+    reader.set_selected_subject(
+        "Quarterly planning notes and the revised agenda for Thursday".into(),
+    );
+    reader.set_selected_time("Oct 19, 2026, 9:41 AM".into());
+    reader.set_selected_to("Alex Morgan".into());
+    reader.set_selected_initials("JR".into());
+    reader.set_selected_plain_text(
         "Hi Alex,\n\nHere are the notes from today, including the open questions about the launch.\n\nJamie"
             .into(),
     );
-    app.set_thread_messages(model(vec![
+    reader.set_thread_messages(model(vec![
         ThreadMessageRow {
             index: 0,
             sender: "Jamie Rivera".into(),
@@ -464,9 +464,9 @@ fn apply_fixture(app: &AppWindow) {
             ..Default::default()
         })
         .collect();
-    app.set_mail_label_results(model(labels.clone()));
-    app.set_mail_labels(model(labels));
-    app.set_selected_mail_label_count(1);
+    reader.set_mail_label_results(model(labels.clone()));
+    reader.set_mail_labels(model(labels));
+    reader.set_selected_mail_label_count(1);
     app.set_sync_message(message("Local data ready."));
     app.set_app_version("0.1.0-alpha.7".into());
     app.set_storage_loaded(true);
@@ -519,15 +519,59 @@ fn apply_fixture(app: &AppWindow) {
             })
             .collect(),
     ));
-    let events = vec![
-        calendar_event(1, "Quarterly planning review", 0, 9 * 60),
-        calendar_event(2, "Design critique", 1, 11 * 60),
-        calendar_event(3, "Customer call with Northwind", 3, 15 * 60),
+    let events = [
+        calendar_event(1, "Quarterly planning review", 0),
+        calendar_event(2, "Design critique", 1),
+        calendar_event(3, "Customer call with Northwind", 3),
         CalendarEventRow {
             all_day: true,
-            ..calendar_event(4, "Company offsite", 2, 0)
+            ..calendar_event(4, "Company offsite", 2)
         },
     ];
+    // Timed events by day column and start, and the offsite on Wednesday
+    // and Thursday. Oct 19 starts the grid's fourth week.
+    let timed = [(0, 9 * 60), (1, 11 * 60), (3, 15 * 60)];
+    app.set_calendar_timed_blocks(model(
+        events
+            .iter()
+            .zip(timed)
+            .map(|(event, (column, start))| CalendarTimedBlock {
+                event: event.clone(),
+                column,
+                start_minutes: start,
+                end_minutes: start + 60,
+                lanes: 1,
+                lane_span: 1,
+                ..Default::default()
+            })
+            .collect(),
+    ));
+    let offsite = CalendarBar {
+        event: events[3].clone(),
+        column: 2,
+        span: 2,
+        ..Default::default()
+    };
+    app.set_calendar_week_bars(model(vec![offsite.clone()]));
+    app.set_calendar_week_lanes(1);
+    app.set_calendar_month_bars(model(
+        events
+            .iter()
+            .zip(timed)
+            .map(|(event, (column, start))| CalendarBar {
+                event: event.clone(),
+                row: 3,
+                column,
+                span: 1,
+                lane: i32::from(column >= 2),
+                time_label: format!("{}:00", start / 60).into(),
+                ..Default::default()
+            })
+            .chain([CalendarBar { row: 3, ..offsite }])
+            .collect(),
+    ));
+    app.set_calendar_month_row_lanes(model(vec![0, 0, 0, 2, 0, 0]));
+    app.set_calendar_selected_day_events(model(vec![events[0].clone()]));
     app.set_calendar_agenda_rows(model(
         events
             .iter()
@@ -559,7 +603,6 @@ fn apply_fixture(app: &AppWindow) {
             .collect(),
     ));
     app.set_calendar_agenda_event_count(events.len() as i32);
-    app.set_calendar_events(model(events));
     app.set_calendar_sources(model(vec![CalendarSourceRow {
         id: 1,
         account_id: 1,
@@ -614,14 +657,12 @@ fn apply_fixture(app: &AppWindow) {
     app.set_contact_sidebar_rows(model(
         [
             ContactSidebarRowKind::UnifiedHeading,
-            ContactSidebarRowKind::UnifiedSection,
             ContactSidebarRowKind::All,
             ContactSidebarRowKind::Favorites,
             ContactSidebarRowKind::Suggestions,
             ContactSidebarRowKind::AccountsHeading,
             ContactSidebarRowKind::Account,
             ContactSidebarRowKind::Contacts,
-            ContactSidebarRowKind::Hint,
         ]
         .into_iter()
         .enumerate()
@@ -689,13 +730,15 @@ fn reset(app: &AppWindow) {
     app.set_active_view("mail".into());
     app.set_mail_sidebar_collapsed(false);
     app.set_active_mail_profile(MailProfileRow::default());
-    app.set_settings_open(false);
+    app.invoke_close_settings();
+    app.set_settings_open_account(-1);
+    app.global::<AccountMailPreferences>().set_account_id(-1);
     app.set_contact_source("Personal · jamie.rivera@example.com".into());
     app.set_contact_sync(ContactSyncState::Pending);
     app.set_settings_tab("General".into());
-    app.set_compose_open(false);
+    app.global::<ComposerUi>().set_open(false);
     app.set_calendar_editor_open(false);
-    app.set_rendering_info_open(false);
+    app.global::<ReaderUi>().set_rendering_info_open(false);
     app.set_oauth_setup_open(false);
     app.set_custom_oauth_open(false);
     app.set_account_form_open(false);
@@ -1029,27 +1072,30 @@ fn states() -> Vec<State> {
         }),
         state("files", |app| app.set_active_view("files".into())),
         state("compose", |app| {
-            app.set_compose_to("jamie.rivera@example.com".into());
-            app.set_compose_subject("Re: Quarterly planning notes".into());
-            app.set_compose_open(true);
+            let composer = app.global::<ComposerUi>();
+            composer.set_to("jamie.rivera@example.com".into());
+            composer.set_subject("Re: Quarterly planning notes".into());
+            composer.set_open(true);
         }),
-        state("rendering info", |app| app.set_rendering_info_open(true)),
+        state("rendering info", |app| {
+            app.global::<ReaderUi>().set_rendering_info_open(true)
+        }),
         state("oauth setup", |app| app.set_oauth_setup_open(true)),
         state("settings custom theme", |app| {
             app.global::<AppTheme>().set_preset("custom".into());
             app.set_settings_tab("General".into());
-            app.set_settings_open(true);
+            app.invoke_open_settings();
         }),
         state("settings profile editor", |app| {
             app.set_settings_tab("Accounts".into());
-            app.set_settings_open(true);
+            app.invoke_open_settings();
             press(app, "Add profile");
         }),
         State {
             dismiss: Some("Keep my data"),
             ..state("settings delete confirmation", |app| {
                 app.set_settings_tab("Data".into());
-                app.set_settings_open(true);
+                app.invoke_open_settings();
                 press(app, "Delete everything");
             })
         },
@@ -1059,25 +1105,44 @@ fn states() -> Vec<State> {
         state("import error", |app| open_import(app, "error")),
         state("settings profile picker", |app| {
             app.set_settings_tab("Accounts".into());
-            app.set_settings_open(true);
+            // The second account's card, which has no profile, shows its
+            // settings.
+            app.set_settings_open_account(2);
+            app.invoke_open_settings();
             press(app, "No profile");
         }),
         state("settings caldav form", |app| {
             app.set_settings_tab("Accounts".into());
-            app.set_settings_open(true);
+            app.invoke_open_settings();
             app.set_caldav_account_id(1);
             app.set_caldav_url("https://dav.example.com/".into());
             app.set_caldav_username("alex.morgan@example.com".into());
         }),
         state("settings caldav settings", |app| {
             app.set_settings_tab("Accounts".into());
-            app.set_settings_open(true);
+            app.invoke_open_settings();
             app.set_caldav_account_id(1);
             app.set_caldav_connection_id(2);
             app.set_caldav_url("https://dav.example.com/".into());
             app.set_caldav_username("alex.morgan@example.com".into());
         }),
     ];
+    // The first account's card on each tab of its mail settings. The tabs
+    // are a row on a desktop and a column on a phone.
+    for tab in ["Signatures", "Composing", "OpenPGP", "Automatic replies"] {
+        states.push(state(&format!("settings account {tab}"), move |app| {
+            app.set_settings_tab("Accounts".into());
+            app.invoke_open_settings();
+            app.set_settings_open_account(1);
+            let preferences = app.global::<AccountMailPreferences>();
+            preferences.set_account_id(1);
+            preferences.set_auto_reply_supported(true);
+            preferences.set_auto_reply_subject_available(true);
+            // A card opens on General.
+            slint::platform::update_timers_and_animations();
+            press(app, tab);
+        }));
+    }
     for tab in [
         "General",
         "Accounts",
@@ -1090,7 +1155,7 @@ fn states() -> Vec<State> {
     ] {
         states.push(state(&format!("settings {tab}"), move |app| {
             app.set_settings_tab(tab.into());
-            app.set_settings_open(true);
+            app.invoke_open_settings();
         }));
     }
     states

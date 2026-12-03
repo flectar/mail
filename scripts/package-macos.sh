@@ -48,22 +48,10 @@ python3 "$project_dir/scripts/stage-pdfium.py" \
   --licenses-destination "$app_dir/Contents/Resources/Licenses/PDFium"
 chmod 0755 "$app_dir/Contents/Frameworks/libpdfium.dylib"
 
-icon_source="$project_dir/resources/app-icon/flectar-mail-masked.png"
-iconset_dir="$output_dir/FlectarMail.iconset"
-rm -rf "$iconset_dir"
-mkdir -p "$iconset_dir"
-sips -z 16 16 "$icon_source" --out "$iconset_dir/icon_16x16.png" >/dev/null
-sips -z 32 32 "$icon_source" --out "$iconset_dir/icon_16x16@2x.png" >/dev/null
-sips -z 32 32 "$icon_source" --out "$iconset_dir/icon_32x32.png" >/dev/null
-sips -z 64 64 "$icon_source" --out "$iconset_dir/icon_32x32@2x.png" >/dev/null
-sips -z 128 128 "$icon_source" --out "$iconset_dir/icon_128x128.png" >/dev/null
-sips -z 256 256 "$icon_source" --out "$iconset_dir/icon_128x128@2x.png" >/dev/null
-sips -z 256 256 "$icon_source" --out "$iconset_dir/icon_256x256.png" >/dev/null
-sips -z 512 512 "$icon_source" --out "$iconset_dir/icon_256x256@2x.png" >/dev/null
-sips -z 512 512 "$icon_source" --out "$iconset_dir/icon_512x512.png" >/dev/null
-cp "$icon_source" "$iconset_dir/icon_512x512@2x.png"
-iconutil -c icns "$iconset_dir" -o "$app_dir/Contents/Resources/FlectarMail.icns"
-rm -rf "$iconset_dir"
+# Every size follows Apple's macOS icon grid (resources/app-icon/generate.py),
+# so the Dock shows the icon at the size of other apps' icons.
+iconutil -c icns "$project_dir/resources/app-icon/flectar-mail.iconset" \
+  -o "$app_dir/Contents/Resources/FlectarMail.icns"
 
 cp "$project_dir/LICENSE" "$app_dir/Contents/Resources/Licenses/Flectar Mail/LICENSE"
 cp -R "$project_dir/LICENSES" "$app_dir/Contents/Resources/Licenses/Flectar Mail/LICENSES"
@@ -87,7 +75,24 @@ sed \
 # Sign nested code before the containing app. Distribution signing and
 # notarization replace these ad-hoc identities when Apple credentials exist.
 codesign --force --sign - "$app_dir/Contents/Frameworks/libpdfium.dylib"
-codesign --force --sign - "$app_dir"
+# The hardened runtime ignores DYLD_ variables, so other programs can't load
+# code into the app to read its keychain items. Its library validation would
+# refuse the PDFium library that the PDF worker loads with dlopen()
+# (src/pdf_preview.rs), because ad-hoc signatures have no Team ID, so the
+# entitlements turn that one check off. Drop them once one Developer ID signs
+# both. With library validation off, Gatekeeper rejects any library or rpath
+# load command that points outside the app and the system.
+entitlements="$project_dir/platform/macos/flectar-mail.entitlements"
+plutil -lint "$entitlements"
+codesign --force --options runtime --entitlements "$entitlements" --sign - "$app_dir"
+signature="$(codesign --display --verbose=2 "$app_dir" 2>&1)"
+runtime_flag='flags=0x[0-9a-f]+\([a-z,-]*runtime'
+if [[ ! "$signature" =~ $runtime_flag ]]; then
+  printf 'The app is not signed with the hardened runtime:\n%s\n' "$signature" >&2
+  exit 1
+fi
+# The PDF preview test runs the signed app, so it also shows that the
+# hardened runtime still lets the worker load PDFium.
 python3 "$project_dir/scripts/test-pdf-preview.py" "$app_dir/Contents/MacOS/flectar-mail"
 
 mkdir -p "$output_dir"

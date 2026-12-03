@@ -17,7 +17,7 @@ mod macos;
 const MINIMIZED_RELEASE_DELAY: Duration = Duration::from_secs(10);
 /// Let Slint destroy the native surface and process pending property changes
 /// that may still own image references before returning memory.
-const TRIM_DELAY: Duration = Duration::from_millis(250);
+pub(super) const TRIM_DELAY: Duration = Duration::from_millis(250);
 /// Coalesces the burst of startup updates applied while the window is hidden.
 const HIDDEN_TRIM_DELAY: Duration = Duration::from_secs(1);
 
@@ -37,22 +37,31 @@ struct Lifecycle {
     first_show: RefCell<Vec<Box<dyn FnOnce()>>>,
     /// Maximized and full-screen state when the window was hidden.
     hidden_state: Cell<(bool, bool)>,
+    /// The main window was closed while messages were being written or
+    /// read in their own windows; the application ends when the last one
+    /// closes.
+    quit_after_composers: Cell<bool>,
 }
 
 pub(super) fn create_and_register_window_lifecycle(
     app: &AppWindow,
+    runtime: &tokio::runtime::Handle,
 ) -> Result<Option<FlectarTray>, slint::PlatformError> {
     #[cfg(not(any(mobile, feature = "flatpak")))]
     let tray = Some(FlectarTray::new()?);
     #[cfg(any(mobile, feature = "flatpak"))]
     let tray: Option<FlectarTray> = None;
 
-    #[cfg(any(mobile, feature = "flatpak"))]
+    #[cfg(mobile)]
     app.set_close_to_tray(false);
+    // The Flatpak has no tray icon: closing keeps it running in the
+    // background, and Settings says so.
+    #[cfg(feature = "flatpak")]
+    app.set_tray_supported(false);
 
     if let Some(tray) = tray.as_ref() {
         tray.set_enabled(app.get_close_to_tray());
-        crate::app_icon::attach_tray(app, tray);
+        crate::tray::attach(app, tray, runtime);
 
         let app_for_tray = app.as_weak();
         tray.on_show_window(move || {
@@ -61,11 +70,11 @@ pub(super) fn create_and_register_window_lifecycle(
             }
         });
         let app_for_tray_quit = app.as_weak();
-        tray.on_quit_app(move || {
-            if let Some(app) = app_for_tray_quit.upgrade() {
-                let _ = app.hide();
+        tray.on_quit_app(move || match app_for_tray_quit.upgrade() {
+            Some(app) => quit(&app),
+            None => {
+                let _ = slint::quit_event_loop();
             }
-            let _ = slint::quit_event_loop();
         });
     }
 
@@ -83,14 +92,28 @@ pub(super) fn create_and_register_window_lifecycle(
     }
 
     let app_for_close = app.as_weak();
+    #[cfg(feature = "flatpak")]
+    let runtime = runtime.clone();
     app.window().on_close_requested(move || {
         let Some(app) = app_for_close.upgrade() else {
             return slint::CloseRequestResponse::HideWindow;
         };
-        if app.invoke_system_back_requested() {
+        // On a phone the system's back arrives as a close request: one step
+        // back through the app's screens, as a mouse's back button takes.
+        #[cfg(mobile)]
+        let stepped_back = app.invoke_navigate_back();
+        #[cfg(not(mobile))]
+        let stepped_back = app.invoke_system_back_requested();
+        if stepped_back {
             return slint::CloseRequestResponse::KeepWindowShown;
         }
         if app.get_close_to_tray() {
+            prepare_for_tray(&app);
+            #[cfg(feature = "flatpak")]
+            describe_background(&app, &runtime);
+            slint::CloseRequestResponse::HideWindow
+        } else if other_windows() > 0 {
+            LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.set(true));
             prepare_for_tray(&app);
             slint::CloseRequestResponse::HideWindow
         } else {
@@ -100,6 +123,21 @@ pub(super) fn create_and_register_window_lifecycle(
     });
 
     Ok(tray)
+}
+
+/// End the app, as Quit in the tray menu or a desktop's background-apps list
+/// asks.
+pub(super) fn quit(app: &AppWindow) {
+    let _ = app.hide();
+    let _ = slint::quit_event_loop();
+}
+
+/// Tell the desktop, in the current language, what the Flatpak does while
+/// its window is closed: GNOME lists it under Background Apps with this line.
+#[cfg(feature = "flatpak")]
+pub(super) fn describe_background(app: &AppWindow, runtime: &tokio::runtime::Handle) {
+    let status = app.global::<I18n>().invoke_background_status().to_string();
+    runtime.spawn(crate::autostart::set_background_status(status));
 }
 
 pub(super) fn prepare_for_tray(app: &AppWindow) {
@@ -114,12 +152,35 @@ pub(super) fn prepare_for_tray(app: &AppWindow) {
     slint::Timer::single_shot(TRIM_DELAY, release_free_memory);
 }
 
+/// The windows of the app's other than the main one: composers' and
+/// conversations'.
+fn other_windows() -> usize {
+    #[cfg(desktop)]
+    let conversations = crate::reader_window::open_windows();
+    #[cfg(mobile)]
+    let conversations = 0;
+    composer::open_windows() + conversations
+}
+
+/// A composer's or a conversation's window closed. Once the last one is
+/// gone, a main window that was closed while they were open ends the
+/// application.
+pub(super) fn window_closed() {
+    if LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.get()) && other_windows() == 0 {
+        let _ = slint::quit_event_loop();
+    }
+}
+
 pub(super) fn show_from_tray(app: &AppWindow) {
+    LIFECYCLE.with(|lifecycle| lifecycle.quit_after_composers.set(false));
     crate::window_chrome::before_show();
     if let Err(error) = app.show() {
         eprintln!("could not restore window: {error}");
         return;
     }
+    // A start in the tray shows the window here first.
+    #[cfg(desktop)]
+    crate::window_places::shown(crate::window_places::Kind::Main, app);
     let (maximized, fullscreen) = LIFECYCLE.with(|lifecycle| {
         lifecycle.minimized.set(false);
         lifecycle.hidden_state.take()
@@ -252,13 +313,15 @@ pub(crate) fn reported_minimized() -> bool {
     LIFECYCLE.with(|lifecycle| lifecycle.minimized.get())
 }
 
-/// Whether a background start can rely on a tray icon to bring the window
-/// back. Linux needs a StatusNotifier host, which some desktops (GNOME without
-/// an extension) do not provide; Windows and macOS always have one.
+/// Whether a background start leaves the user a way back to the window. A
+/// tray icon is one: Linux needs a StatusNotifier host for it, which some
+/// desktops (GNOME without an extension) do not provide, while Windows and
+/// macOS always have one. The Flatpak has no tray icon; opening it again
+/// brings the window back, and GNOME lists it under Background Apps meanwhile.
 #[cfg(desktop)]
-pub(super) fn tray_host_available(runtime: &tokio::runtime::Runtime) -> bool {
+pub(super) fn can_start_hidden(runtime: &tokio::runtime::Handle) -> bool {
     if cfg!(feature = "flatpak") {
-        return false;
+        return true;
     }
     #[cfg(linux_desktop)]
     return runtime.block_on(status_notifier_host_registered());
@@ -293,70 +356,48 @@ async fn status_notifier_host_registered() -> bool {
     )
 }
 
-/// Return already-free allocator pages to the operating system at an explicit
-/// idle boundary. Working caches are never purged periodically.
+/// Return memory once the window has gone to the tray or stayed minimized.
 fn release_free_memory() {
-    #[cfg(glibc)]
-    // SAFETY: malloc_trim only releases free heap pages; no pointers change.
-    unsafe {
-        libc::malloc_trim(0);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        unsafe extern "C" {
-            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
-        }
-        // SAFETY: a null zone asks every malloc zone to release free pages.
-        unsafe {
-            malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
-        }
-    }
+    crate::memory::release_free_heap();
     #[cfg(target_os = "windows")]
-    {
-        use windows_sys::Win32::System::{
-            Memory::{GetProcessHeap, HeapCompact, SetProcessWorkingSetSizeEx},
-            Threading::GetCurrentProcess,
-        };
-        // SAFETY: both calls act on this process's own heap and working set.
-        // Trimming moves idle pages to the standby list, which is what Task
-        // Manager reports; pages touched later by sync fault back cheaply.
-        unsafe {
-            HeapCompact(GetProcessHeap(), 0);
-            SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0);
-        }
-    }
+    crate::memory::trim_working_set();
 }
 
 pub(super) fn register_window_preference_callbacks(
     app: &AppWindow,
     tray: Option<&FlectarTray>,
     state: &Rc<RefCell<InboxState>>,
-    runtime: &Rc<tokio::runtime::Runtime>,
+    runtime: &tokio::runtime::Handle,
     ui_task_tx: &UiSender<UiTaskUpdate>,
 ) {
+    // Spelling languages, the startup entry and the default email app can also
+    // change in the system's own settings, so read them again whenever
+    // Settings appears: from the rail, a tab or a shortcut into a settings page.
+    #[cfg(desktop)]
+    let launch_at_login = LaunchAtLogin::register(app, runtime);
+    #[cfg(desktop)]
+    let default_email_app = crate::default_email_app::DefaultEmailAppRow::register(app, runtime);
     let app_weak = app.as_weak();
-    app.on_toggle_settings(move || {
+    app.on_settings_shown(move || {
         if let Some(app) = app_weak.upgrade() {
-            app.set_settings_open(!app.get_settings_open());
+            let window = app.as_weak();
+            crate::spelling::settings_shown(move |installed| {
+                let _ =
+                    window.upgrade_in_event_loop(move |app| app.set_spelling_installed(installed));
+            });
+            #[cfg(desktop)]
+            {
+                launch_at_login.refresh(&app, false);
+                if let Some(default_email_app) = &default_email_app {
+                    default_email_app.refresh(&app);
+                }
+            }
         }
     });
-    // The entry can also change in the system's own startup settings, so
-    // read it again whenever Settings appears: from the rail, a tab or a
-    // shortcut into a settings page.
-    #[cfg(desktop)]
-    {
-        let launch_at_login = LaunchAtLogin::register(app, runtime);
-        let app_weak = app.as_weak();
-        app.on_settings_shown(move || {
-            if let Some(app) = app_weak.upgrade() {
-                launch_at_login.refresh(&app, false);
-            }
-        });
-    }
 
     let app_weak = app.as_weak();
     let state_for_frame = Rc::clone(state);
-    let runtime_for_frame = Rc::clone(runtime);
+    let runtime_for_frame = runtime.clone();
     app.global::<WindowChrome>().on_choose(move |integrated| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -368,9 +409,7 @@ pub(super) fn register_window_preference_callbacks(
         };
         window_chrome::apply_preference(&app, frame);
         let Some(core) = state_for_frame.borrow().core.clone() else {
-            app.set_sync_status(UiMessage::plain(
-                "Window frame updated for this session.",
-            ));
+            app.set_sync_status(UiMessage::plain("Window frame updated for this session."));
             return;
         };
         match runtime_for_frame.block_on(core.set_window_frame(frame.key())) {
@@ -385,13 +424,13 @@ pub(super) fn register_window_preference_callbacks(
     let app_weak = app.as_weak();
     let tray_for_close_setting = tray.map(FlectarTray::as_weak);
     let state_for_close_setting = Rc::clone(state);
-    let runtime_for_close_setting = Rc::clone(runtime);
+    let runtime_for_close_setting = runtime.clone();
     let ui_task_tx_for_close_setting = ui_task_tx.clone();
     app.on_set_close_to_tray(move |enabled| {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
-        if cfg!(any(mobile, feature = "flatpak")) {
+        if cfg!(mobile) {
             app.set_close_to_tray(false);
             app.set_sync_status(UiMessage::plain(
                 "System tray behavior is unavailable in this package.",
@@ -406,52 +445,85 @@ pub(super) fn register_window_preference_callbacks(
             tray.set_enabled(enabled);
         }
 
-        let Some(core) = state_for_close_setting.borrow().core.clone() else {
-            app.set_sync_status(UiMessage::plain(
-                "Close-to-tray is active for this session.",
-            ));
-            return;
-        };
+        let core = state_for_close_setting.borrow().core.clone();
         app.set_sync_status(UiMessage::plain("Saving close behavior…"));
         let updates = ui_task_tx_for_close_setting.clone();
         runtime_for_close_setting.spawn(async move {
-            let update = match core.set_close_to_tray(enabled).await {
-                Ok(()) => UiTaskUpdate {
-                    message: if enabled {
-                        UiMessage::plain(
-                            "Closing the window will now keep Flectar Mail in the tray.",
-                        )
-                    } else {
-                        UiMessage::plain("Closing the window will now quit Flectar Mail.")
-                    },
-                    accounts: None,
-                    calendar_connections: None,
-                    carddav_connections: None,
-                    calendar_error: None,
-                    account_removal: None,
-                    clear_account_form: false,
-                    finishes_oauth: false,
-                    finishes_account_setup: false,
-                    close_to_tray: None,
-                },
-                Err(error) => UiTaskUpdate {
-                    message: UiMessage::detail("Could not save close behavior: {}", error),
-                    accounts: None,
-                    calendar_connections: None,
-                    carddav_connections: None,
-                    calendar_error: None,
-                    account_removal: None,
-                    clear_account_form: false,
-                    finishes_oauth: false,
-                    finishes_account_setup: false,
+            // The Flatpak may run with its window closed only while the
+            // desktop allows it; a refusal turns the switch back off.
+            #[cfg(feature = "flatpak")]
+            if enabled && let Some(message) = background_refusal().await {
+                let _ = updates
+                    .send(close_behavior_update(message, Some(false)))
+                    .await;
+                return;
+            }
+            let update = match core {
+                None => close_behavior_update(
+                    UiMessage::plain("Close-to-tray is active for this session."),
+                    None,
+                ),
+                Some(core) => match core.set_close_to_tray(enabled).await {
+                    Ok(()) => close_behavior_update(close_behavior_saved(enabled), None),
                     // Restore both the setting and tray visibility if the
                     // preference could not be persisted.
-                    close_to_tray: Some(!enabled),
+                    Err(error) => close_behavior_update(
+                        UiMessage::detail("Could not save close behavior: {}", error),
+                        Some(!enabled),
+                    ),
                 },
             };
             let _ = updates.send(update).await;
         });
     });
+}
+
+/// Ask the desktop to let the Flatpak run with its window closed; what to
+/// tell the user when it does not.
+#[cfg(feature = "flatpak")]
+async fn background_refusal() -> Option<UiMessage> {
+    match tokio::task::spawn_blocking(crate::autostart::allow_background).await {
+        Ok(Ok(true)) => None,
+        Ok(Ok(false)) => Some(UiMessage::plain(
+            "Your desktop did not allow Flectar Mail to run in the background.",
+        )),
+        Ok(Err(error)) => Some(UiMessage::detail(
+            "Could not save close behavior: {}",
+            error,
+        )),
+        Err(error) => Some(UiMessage::detail(
+            "Could not save close behavior: {}",
+            error,
+        )),
+    }
+}
+
+/// What closing the window does now.
+fn close_behavior_saved(enabled: bool) -> UiMessage {
+    if !enabled {
+        UiMessage::plain("Closing the window will now quit Flectar Mail.")
+    } else if cfg!(feature = "flatpak") {
+        UiMessage::plain("Closing the window will now keep Flectar Mail running in the background.")
+    } else {
+        UiMessage::plain("Closing the window will now keep Flectar Mail in the tray.")
+    }
+}
+
+/// A close-behavior result for the window: what to tell the user, and the
+/// switch to restore when the change did not take.
+fn close_behavior_update(message: UiMessage, close_to_tray: Option<bool>) -> UiTaskUpdate {
+    UiTaskUpdate {
+        message,
+        accounts: None,
+        calendar_connections: None,
+        carddav_connections: None,
+        calendar_error: None,
+        account_removal: None,
+        clear_account_form: false,
+        finishes_oauth: false,
+        finishes_account_setup: false,
+        close_to_tray,
+    }
 }
 
 /// The "Start automatically" switch. The operating system's startup list is
@@ -468,10 +540,10 @@ struct LaunchAtLogin {
 
 #[cfg(desktop)]
 impl LaunchAtLogin {
-    fn register(app: &AppWindow, runtime: &tokio::runtime::Runtime) -> Self {
+    fn register(app: &AppWindow, runtime: &tokio::runtime::Handle) -> Self {
         let this = Self {
             supported: crate::autostart::supported(),
-            runtime: runtime.handle().clone(),
+            runtime: runtime.clone(),
             lock: Arc::default(),
             requests: Arc::default(),
         };
@@ -500,7 +572,10 @@ impl LaunchAtLogin {
         let app = app.as_weak();
         self.runtime.spawn_blocking(move || {
             use std::sync::atomic::Ordering;
-            let _guard = this.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _guard = this
+                .lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let requests = this.requests.load(Ordering::SeqCst);
             if repair && let Err(error) = crate::autostart::repair() {
                 eprintln!("could not update the sign-in entry: {error}");
@@ -521,7 +596,10 @@ impl LaunchAtLogin {
         let request = self.requests.fetch_add(1, Ordering::SeqCst) + 1;
         let this = self.clone();
         self.runtime.spawn_blocking(move || {
-            let _guard = this.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _guard = this
+                .lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             // Only the latest request is applied; it supersedes this one.
             if this.requests.load(Ordering::SeqCst) != request {
                 return;
@@ -536,15 +614,16 @@ impl LaunchAtLogin {
                     Ok(Applied::Done) if enabled => {
                         UiMessage::plain("Flectar Mail will start when you sign in.")
                     }
-                    Ok(Applied::Done) => UiMessage::plain(
-                        "Flectar Mail will no longer start when you sign in.",
+                    Ok(Applied::Done) => {
+                        UiMessage::plain("Flectar Mail will no longer start when you sign in.")
+                    }
+                    Ok(Applied::NeedsApproval) if cfg!(target_os = "windows") => UiMessage::plain(
+                        "Turn on Flectar Mail under Startup apps in Windows Settings to finish.",
                     ),
                     Ok(Applied::NeedsApproval) => UiMessage::plain(
                         "Allow Flectar Mail under Login Items in System Settings to finish.",
                     ),
-                    Err(error) => {
-                        UiMessage::detail("Could not change startup behavior: {}", error)
-                    }
+                    Err(error) => UiMessage::detail("Could not change startup behavior: {}", error),
                 });
             });
         });
