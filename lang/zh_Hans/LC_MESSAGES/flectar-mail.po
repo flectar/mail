@@ -132,7 +132,7 @@ msgstr "AI 可能出错，请检查邮件中的重要内容。"
 msgid "Close the summary"
 msgstr "关闭摘要"
 
-#: ui/ai-summary.slint:110 ui/app.slint:690
+#: ui/ai-summary.slint:110 ui/app.slint:693
 msgid "Asking the AI server…"
 msgstr "正在询问 AI 服务器…"
 
@@ -140,7 +140,7 @@ msgstr "正在询问 AI 服务器…"
 msgid "Summarizing the conversation…"
 msgstr "正在总结会话…"
 
-#: ui/ai-summary.slint:119 ui/app.slint:684
+#: ui/ai-summary.slint:119 ui/app.slint:687
 msgid "Set up an AI server in Settings to use AI features."
 msgstr "请在设置中配置 AI 服务器以使用 AI 功能。"
 
@@ -193,17 +193,17 @@ msgstr "生成建议回复"
 msgid "Suggesting replies…"
 msgstr "正在生成建议回复…"
 
-#: ui/ai.slint:51
+#: ui/ai.slint:52
 msgid "The server didn't accept the key."
 msgstr "服务器未接受该密钥。"
 
-#: ui/ai.slint:52
+#: ui/ai.slint:53
 msgid ""
 "The server can't be reached. Check the address and that the server is "
 "running."
 msgstr "无法连接服务器。请检查地址，并确认服务器正在运行。"
 
-#: ui/ai.slint:53 ui/translation.slint:82
+#: ui/ai.slint:54 ui/translation.slint:82
 msgid ""
 "The server address has to start with https://, or with http://localhost for "
 "a server on this computer."
@@ -211,24 +211,24 @@ msgstr ""
 "服务器地址必须以 https:// 开头；若服务器在本机上，则可以 http://localhost 开"
 "头。"
 
-#: ui/ai.slint:54
+#: ui/ai.slint:55
 msgid "Choose a model first."
 msgstr "请先选择模型。"
 
-#: ui/ai.slint:55
+#: ui/ai.slint:56
 msgid ""
 "The server has no model called {}. Choose one of its models and save again."
 msgstr "服务器上没有名为 {} 的模型。请从其模型中选择一个，然后重新保存。"
 
-#: ui/ai.slint:56
+#: ui/ai.slint:57
 msgid "The server didn't answer as expected. It said: {}"
 msgstr "服务器未按预期响应。其返回内容：{}"
 
-#: ui/ai.slint:57
+#: ui/ai.slint:58
 msgid "The server didn't answer as expected."
 msgstr "服务器未按预期响应。"
 
-#: ui/ai.slint:108
+#: ui/ai.slint:109
 msgid ""
 "Summaries, suggested replies and help with writing come from an AI server "
 "you choose, on this computer or hosted. Nothing is sent until you use one of "
@@ -237,11 +237,11 @@ msgstr ""
 "摘要、建议回复和写作辅助均来自您选择的 AI 服务器（本机或托管）。在您使用这些"
 "功能之前，不会发送任何内容。"
 
-#: ui/ai.slint:127 ui/network.slint:140 ui/network.slint:156
+#: ui/ai.slint:128 ui/network.slint:141 ui/network.slint:157
 msgid "Server"
 msgstr "服务器"
 
-#: ui/ai.slint:129
+#: ui/ai.slint:130
 msgid ""
 "Any server with the OpenAI chat API works. Ollama and LM Studio run models "
 "on this computer, so what you send stays here."
@@ -249,54 +249,54 @@ msgstr ""
 "任何支持 OpenAI 聊天 API 的服务器均可使用。Ollama 和 LM Studio 在本机上运行模"
 "型，因此发送的内容不会离开本机。"
 
-#: ui/ai.slint:135 ui/dialogs/settings-dialog.slint:4681
-#: ui/link-services.slint:181
+#: ui/ai.slint:136 ui/dialogs/settings-dialog.slint:4698
+#: ui/link-services.slint:182
 msgid "Server address"
 msgstr "服务器地址"
 
-#: ui/ai.slint:144 ui/ai.slint:156 ui/ai.slint:166
+#: ui/ai.slint:145 ui/ai.slint:157 ui/ai.slint:167
 msgid "Model"
 msgstr "模型"
 
-#: ui/ai.slint:167
+#: ui/ai.slint:168
 msgid "The model's name on the server"
 msgstr "模型在服务器上的名称"
 
-#: ui/ai.slint:173
+#: ui/ai.slint:174
 msgid "List models"
 msgstr "列出模型"
 
-#: ui/ai.slint:183 ui/translation.slint:365
+#: ui/ai.slint:184 ui/translation.slint:365
 msgid "A key is saved."
 msgstr "已保存密钥。"
 
-#: ui/ai.slint:190 ui/translation.slint:372
+#: ui/ai.slint:191 ui/translation.slint:372
 msgid "Remove key"
 msgstr "移除密钥"
 
-#: ui/ai.slint:195 ui/translation.slint:377
+#: ui/ai.slint:196 ui/translation.slint:377
 msgid "API key, if the server asks for one"
 msgstr "API 密钥（如服务器要求提供）"
 
-#: ui/ai.slint:208 ui/components/account-mail-preferences.slint:653
-#: ui/dialogs/folder-dialog.slint:138 ui/network.slint:325
+#: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653
+#: ui/dialogs/folder-dialog.slint:138 ui/network.slint:326
 #: ui/translation.slint:390 ui/views/files-view.slint:766
 msgid "Save"
 msgstr "保存"
 
-#: ui/ai.slint:217
+#: ui/ai.slint:218
 msgid "Checking the server…"
 msgstr "正在检查服务器…"
 
-#: ui/ai.slint:218
+#: ui/ai.slint:219
 msgid "The server is ready."
 msgstr "服务器已就绪。"
 
-#: ui/ai.slint:247
+#: ui/ai.slint:248
 msgid "Your prompts"
 msgstr "您的提示词"
 
-#: ui/ai.slint:249
+#: ui/ai.slint:250
 msgid ""
 "Your prompts show in the composer's writing tools, to run on what you write, "
 "and under Ask AI when you select text in a message. Proofread is always "
@@ -305,50 +305,50 @@ msgstr ""
 "您的提示词会显示在撰写邮件的写作工具中，用于处理您所写的内容；在邮件中选中文"
 "本时，也会显示在“询问 AI”下方。“校对”始终可用。"
 
-#: ui/ai.slint:258 ui/components/rule-editor.slint:353
+#: ui/ai.slint:259 ui/components/rule-editor.slint:353
 #: ui/views/files-view.slint:688
 msgid "Name"
 msgstr "名称"
 
-#: ui/ai.slint:259
+#: ui/ai.slint:260
 msgid "Shorter"
 msgstr "更简短"
 
-#: ui/ai.slint:265
+#: ui/ai.slint:266
 msgid "What it asks for"
 msgstr "要求它做什么"
 
-#: ui/ai.slint:266
+#: ui/ai.slint:267
 msgid "Make it shorter, keeping what matters."
 msgstr "让内容更简短，同时保留要点。"
 
-#: ui/ai.slint:275 ui/components/account-mail-preferences.slint:423
-#: ui/device-sync.slint:210 ui/dialogs/settings-dialog.slint:5573
+#: ui/ai.slint:276 ui/components/account-mail-preferences.slint:423
+#: ui/device-sync.slint:210 ui/dialogs/settings-dialog.slint:5590
 #: ui/translation.slint:264
 msgid "Remove"
 msgstr "移除"
 
-#: ui/ai.slint:276 ui/translation.slint:265
+#: ui/ai.slint:277 ui/translation.slint:265
 msgid "Remove {}"
 msgstr "移除 {}"
 
-#: ui/ai.slint:286
+#: ui/ai.slint:287
 msgid "Add a prompt"
 msgstr "添加提示词"
 
-#: ui/ai.slint:292
+#: ui/ai.slint:293
 msgid "Save prompts"
 msgstr "保存提示词"
 
-#: ui/ai.slint:296
+#: ui/ai.slint:297
 msgid "Prompts saved."
 msgstr "提示词已保存。"
 
-#: ui/ai.slint:317
+#: ui/ai.slint:318
 msgid "What the server gets"
 msgstr "服务器能获取的内容"
 
-#: ui/ai.slint:319
+#: ui/ai.slint:320
 msgid ""
 "Only what you use an AI feature on: the conversation you summarize, or the "
 "text you ask it to work on. It gets the text a message shows, not text a "
@@ -758,7 +758,7 @@ msgstr "有往来邮件记录"
 msgid "New address-book entry"
 msgstr "新建通讯录条目"
 
-#: ui/app.slint:276 ui/app.slint:1607 ui/components/composer-fields.slint:95
+#: ui/app.slint:276 ui/app.slint:1611 ui/components/composer-fields.slint:95
 #: ui/components/email-composer.slint:62
 msgid "No connected account"
 msgstr "未连接账户"
@@ -812,7 +812,7 @@ msgid_plural "{n} unread conversations"
 msgstr[0] "{n} 个未读会话"
 
 #: ui/app.slint:298 ui/components/rule-editor.slint:71
-#: ui/dialogs/settings-dialog.slint:4045 ui/views/mail-list-pane.slint:1879
+#: ui/dialogs/settings-dialog.slint:4062 ui/views/mail-list-pane.slint:1879
 msgid "Archive"
 msgstr "归档"
 
@@ -838,11 +838,11 @@ msgstr "正在检查是否有新邮件"
 msgid "Last contacted {}"
 msgstr "上次联系于 {}"
 
-#: ui/app.slint:306 ui/app.slint:714
+#: ui/app.slint:306 ui/app.slint:717
 msgid "Loading local data…"
 msgstr "正在加载本地数据…"
 
-#: ui/app.slint:307 ui/app.slint:715
+#: ui/app.slint:307 ui/app.slint:718
 msgid "Local data ready."
 msgstr "本地数据已就绪。"
 
@@ -1002,7 +1002,7 @@ msgstr "列出的日历活动"
 msgid "Wrote a draft"
 msgstr "撰写了草稿"
 
-#: ui/app.slint:378 ui/dialogs/settings-dialog.slint:3822
+#: ui/app.slint:378 ui/dialogs/settings-dialog.slint:3839
 msgid "Mail on this device"
 msgstr "此设备上的邮件"
 
@@ -1286,868 +1286,886 @@ msgid "Could not save the interface text size: {}"
 msgstr "无法保存界面文字大小：{}"
 
 #: ui/app.slint:444
+#, fuzzy
+#| msgid "Copies saved."
+msgid "Corners saved."
+msgstr "副本已保存。"
+
+#: ui/app.slint:445
+#, fuzzy
+#| msgid "Theme updated for this session."
+msgid "Corners updated for this session."
+msgstr "主题仅在本次会话中生效。"
+
+#: ui/app.slint:446
+#, fuzzy
+#| msgid "Could not save the copies: {}"
+msgid "Could not save the corners: {}"
+msgstr "无法保存副本：{}"
+
+#: ui/app.slint:447
 msgid "Could not save theme: {}"
 msgstr "无法保存主题：{}"
 
-#: ui/app.slint:445
+#: ui/app.slint:448
 msgid "Theme palette updated for this session."
 msgstr "主题配色仅在本次会话中生效。"
 
-#: ui/app.slint:446
+#: ui/app.slint:449
 msgid "Theme palette saved."
 msgstr "主题配色已保存。"
 
-#: ui/app.slint:447
+#: ui/app.slint:450
 msgid "Could not save theme palette: {}"
 msgstr "无法保存主题配色：{}"
 
-#: ui/app.slint:448
+#: ui/app.slint:451
 msgid "Custom theme updated for this session."
 msgstr "自定义主题仅在本次会话中生效。"
 
-#: ui/app.slint:449
+#: ui/app.slint:452
 msgid "Custom theme saved."
 msgstr "自定义主题已保存。"
 
-#: ui/app.slint:450
+#: ui/app.slint:453
 msgid "Download location saved."
 msgstr "下载位置已保存。"
 
-#: ui/app.slint:451
+#: ui/app.slint:454
 msgid "Download location is saved once an account is set up."
 msgstr "设置好账户后，下载位置即会保存。"
 
-#: ui/app.slint:452
+#: ui/app.slint:455
 msgid "Could not save the download location: {}"
 msgstr "无法保存下载位置：{}"
 
-#: ui/app.slint:453
+#: ui/app.slint:456
 msgid "Choose download location"
 msgstr "选择下载位置"
 
-#: ui/app.slint:454
+#: ui/app.slint:457
 msgid "Could not save custom theme: {}"
 msgstr "无法保存自定义主题：{}"
 
-#: ui/app.slint:455
+#: ui/app.slint:458
 msgid "Language updated for this session."
 msgstr "语言仅在本次会话中生效。"
 
-#: ui/app.slint:456
+#: ui/app.slint:459
 msgid "Language preference saved."
 msgstr "语言偏好已保存。"
 
-#: ui/app.slint:457
+#: ui/app.slint:460
 msgid "Could not save language: {}"
 msgstr "无法保存语言设置：{}"
 
-#: ui/app.slint:458
+#: ui/app.slint:461
 msgid "Time format updated for this session."
 msgstr "时间格式仅在本次会话中生效。"
 
-#: ui/app.slint:459
+#: ui/app.slint:462
 msgid "Time format preference saved."
 msgstr "时间格式偏好已保存。"
 
-#: ui/app.slint:460
+#: ui/app.slint:463
 msgid "Could not save time format: {}"
 msgstr "无法保存时间格式：{}"
 
-#: ui/app.slint:461
+#: ui/app.slint:464
 msgid "Sidebar icon style updated for this session."
 msgstr "侧边栏图标样式仅在本次会话中生效。"
 
-#: ui/app.slint:462
+#: ui/app.slint:465
 msgid "Sidebar icon preference saved."
 msgstr "侧边栏图标偏好已保存。"
 
-#: ui/app.slint:463
+#: ui/app.slint:466
 msgid "Could not save sidebar icon preference: {}"
 msgstr "无法保存侧边栏图标偏好：{}"
 
-#: ui/app.slint:464
+#: ui/app.slint:467
 msgid "App icon updated for this session."
 msgstr "应用图标已针对本次会话更新。"
 
-#: ui/app.slint:465
+#: ui/app.slint:468
 msgid "App icon saved."
 msgstr "应用图标已保存。"
 
-#: ui/app.slint:466
+#: ui/app.slint:469
 msgid "Could not save app icon: {}"
 msgstr "无法保存应用图标：{}"
 
-#: ui/app.slint:467
+#: ui/app.slint:470
 msgid "Avatar preference updated for this session."
 msgstr "头像偏好仅在本次会话中生效。"
 
-#: ui/app.slint:468
+#: ui/app.slint:471
 msgid "Avatar preference saved."
 msgstr "头像偏好已保存。"
 
-#: ui/app.slint:469
+#: ui/app.slint:472
 msgid "Could not save avatar preference: {}"
 msgstr "无法保存头像偏好：{}"
 
-#: ui/app.slint:470
+#: ui/app.slint:473
 msgid "Window frame updated for this session."
 msgstr "已为本次会话更新窗口框架。"
 
-#: ui/app.slint:471
+#: ui/app.slint:474
 msgid "Window frame preference saved."
 msgstr "窗口框架偏好已保存。"
 
-#: ui/app.slint:472
+#: ui/app.slint:475
 msgid "Could not save window frame preference: {}"
 msgstr "无法保存窗口框架偏好：{}"
 
-#: ui/app.slint:473
+#: ui/app.slint:476
 msgid "Tabs preference updated for this session."
 msgstr "标签页偏好设置已针对本次会话更新。"
 
-#: ui/app.slint:474
+#: ui/app.slint:477
 msgid "Tabs preference saved."
 msgstr "标签页偏好设置已保存。"
 
-#: ui/app.slint:475
+#: ui/app.slint:478
 msgid "Could not save tabs preference: {}"
 msgstr "无法保存标签页偏好设置：{}"
 
-#: ui/app.slint:476
+#: ui/app.slint:479
 msgid "Could not save spelling preference: {}"
 msgstr "无法保存拼写检查偏好设置：{}"
 
-#: ui/app.slint:477
+#: ui/app.slint:480
 msgid "At most {} tabs can be open. Close a tab to open another."
 msgstr "最多可以打开 {} 个标签页。关闭一个标签页后可打开另一个。"
 
-#: ui/app.slint:478
+#: ui/app.slint:481
 msgid "Mail grouping is active for this session."
 msgstr "本次会话已启用邮件分组。"
 
-#: ui/app.slint:479
+#: ui/app.slint:482
 msgid "Mail grouping preference saved."
 msgstr "邮件分组偏好已保存。"
 
-#: ui/app.slint:480
+#: ui/app.slint:483
 msgid "Could not save mail grouping preference: {}"
 msgstr "无法保存邮件分组偏好设置：{}"
 
-#: ui/app.slint:481
+#: ui/app.slint:484
 msgid "Conversation view updated for this session."
 msgstr "会话视图已针对本次会话更新。"
 
-#: ui/app.slint:482
+#: ui/app.slint:485
 msgid "Conversation view preference saved."
 msgstr "会话视图偏好设置已保存。"
 
-#: ui/app.slint:483
+#: ui/app.slint:486
 msgid "Could not save conversation view preference: {}"
 msgstr "无法保存会话视图偏好设置：{}"
 
-#: ui/app.slint:484
+#: ui/app.slint:487
 msgid "Message list preference updated for this session."
 msgstr "邮件列表偏好设置已针对本次会话更新。"
 
-#: ui/app.slint:485
+#: ui/app.slint:488
 msgid "Message list preference saved."
 msgstr "邮件列表偏好设置已保存。"
 
-#: ui/app.slint:486
+#: ui/app.slint:489
 msgid "Could not save message list preference: {}"
 msgstr "无法保存邮件列表偏好设置：{}"
 
-#: ui/app.slint:487
+#: ui/app.slint:490
 msgid "Could not save the order of this list: {}"
 msgstr "无法保存此列表的顺序：{}"
 
-#: ui/app.slint:488
+#: ui/app.slint:491
 msgid "Profile changes require local mail data."
 msgstr "更改分组需要本地邮件数据。"
 
-#: ui/app.slint:489
+#: ui/app.slint:492
 msgid "Profile saved."
 msgstr "分组已保存。"
 
-#: ui/app.slint:490
+#: ui/app.slint:493
 msgid "Could not save profile: {}"
 msgstr "无法保存分组：{}"
 
-#: ui/app.slint:491
+#: ui/app.slint:494
 msgid "Account profile updated."
 msgstr "账户分组已更新。"
 
-#: ui/app.slint:492
+#: ui/app.slint:495
 msgid "Account color changes require local mail data."
 msgstr "修改账户颜色需要本地邮件数据。"
 
-#: ui/app.slint:493
+#: ui/app.slint:496
 msgid "Account color updated."
 msgstr "账户颜色已更新。"
 
-#: ui/app.slint:494
+#: ui/app.slint:497
 msgid "Could not update account color: {}"
 msgstr "无法更新账户颜色：{}"
 
-#: ui/app.slint:495
+#: ui/app.slint:498
 msgid "Could not update account profile: {}"
 msgstr "无法更新账户分组：{}"
 
-#: ui/app.slint:496
+#: ui/app.slint:499
 msgid "Profile deleted."
 msgstr "分组已删除。"
 
-#: ui/app.slint:497
+#: ui/app.slint:500
 msgid "Could not delete profile: {}"
 msgstr "无法删除分组：{}"
 
-#: ui/app.slint:498
+#: ui/app.slint:501
 msgid "Could not switch profile: {}"
 msgstr "无法切换配置文件：{}"
 
-#: ui/app.slint:499
+#: ui/app.slint:502
 msgid "Marker preference is active for this session."
 msgstr "标记偏好仅在本次会话中生效。"
 
-#: ui/app.slint:500
+#: ui/app.slint:503
 msgid "Mail-list marker preference saved."
 msgstr "邮件列表标记偏好已保存。"
 
-#: ui/app.slint:501
+#: ui/app.slint:504
 msgid "Could not save mail-list marker preference: {}"
 msgstr "无法保存邮件列表标记偏好：{}"
 
-#: ui/app.slint:502
+#: ui/app.slint:505
 msgid "Workspace layout updated for this session."
 msgstr "工作区布局仅在本次会话中生效。"
 
-#: ui/app.slint:503
+#: ui/app.slint:506
 msgid "Workspace layout preference saved."
 msgstr "工作区布局偏好已保存。"
 
-#: ui/app.slint:504
+#: ui/app.slint:507
 msgid "Could not save workspace layout: {}"
 msgstr "无法保存工作区布局：{}"
 
-#: ui/app.slint:505
+#: ui/app.slint:508
 msgid "Could not save list pane width: {}"
 msgstr "无法保存列表窗格宽度：{}"
 
-#: ui/app.slint:510
+#: ui/app.slint:513
 msgid "Opened {}"
 msgstr "已打开 {}"
 
-#: ui/app.slint:511
+#: ui/app.slint:514
 msgid "Could not open link: {}"
 msgstr "无法打开链接：{}"
 
-#: ui/app.slint:512
+#: ui/app.slint:515
 msgid "This email link is too long to open."
 msgstr "此电子邮件链接过长，无法打开。"
 
-#: ui/app.slint:513
+#: ui/app.slint:516
 msgid "The email link will open when you close this message."
 msgstr "关闭这封邮件后，电子邮件链接将会打开。"
 
-#: ui/app.slint:514
+#: ui/app.slint:517
 msgid "The message you were writing was saved to Drafts."
 msgstr "您正在撰写的邮件已保存到草稿箱。"
 
-#: ui/app.slint:515
+#: ui/app.slint:518
 msgid ""
 "Files from links are never attached for you. Attach them yourself if you "
 "trust them: {}"
 msgstr "链接指向的文件不会自动添加为附件。如果信任这些文件，请自行添加：{}"
 
-#: ui/app.slint:516
+#: ui/app.slint:519
 msgid "Copied HTML source"
 msgstr "已复制 HTML 源码"
 
-#: ui/app.slint:517
+#: ui/app.slint:520
 msgid "Copied HTML source. Paste it into the issue."
 msgstr "已复制 HTML 源码。请将其粘贴到问题报告中。"
 
-#: ui/app.slint:518
+#: ui/app.slint:521
 msgid "Saved HTML source. Attach the file to the issue."
 msgstr "已保存 HTML 源码。请将该文件添加到问题报告中。"
 
-#: ui/app.slint:519
+#: ui/app.slint:522
 msgid "Could not save HTML source: {}"
 msgstr "无法保存 HTML 源码：{}"
 
-#: ui/app.slint:520
+#: ui/app.slint:523
 msgid "Copied selected text"
 msgstr "已复制选中文本"
 
-#: ui/app.slint:521
+#: ui/app.slint:524
 msgid "Copied email text"
 msgstr "已复制邮件正文"
 
-#: ui/app.slint:522
+#: ui/app.slint:525
 msgid "Copied link"
 msgstr "已复制链接"
 
-#: ui/app.slint:523
+#: ui/app.slint:526
 msgid "Blitz software selection render failed: {}"
 msgstr "Blitz 软件方式渲染选区失败：{}"
 
-#: ui/app.slint:524
+#: ui/app.slint:527
 msgid "Blitz software tile render failed: {}"
 msgstr "Blitz 软件方式渲染分块失败：{}"
 
-#: ui/app.slint:525
+#: ui/app.slint:528
 msgid "Message ready."
 msgstr "邮件已就绪。"
 
-#: ui/app.slint:526
+#: ui/app.slint:529
 msgid "System tray behavior is unavailable in this package."
 msgstr "当前版本不支持系统托盘行为。"
 
-#: ui/app.slint:527
+#: ui/app.slint:530
 msgid "Close-to-tray is active for this session."
 msgstr "关闭时最小化到托盘仅在本次会话中生效。"
 
-#: ui/app.slint:528
+#: ui/app.slint:531
 msgid "Saving close behavior…"
 msgstr "正在保存关闭行为…"
 
-#: ui/app.slint:529
+#: ui/app.slint:532
 msgid "Closing the window will now keep Flectar Mail in the tray."
 msgstr "现在关闭窗口会将 Flectar Mail 保留在托盘中。"
 
-#: ui/app.slint:530
+#: ui/app.slint:533
 msgid "Closing the window will now quit Flectar Mail."
 msgstr "现在关闭窗口将退出 Flectar Mail。"
 
-#: ui/app.slint:531
+#: ui/app.slint:534
 msgid ""
 "Closing the window will now keep Flectar Mail running in the background."
 msgstr "现在关闭窗口后，Flectar Mail 会继续在后台运行。"
 
-#: ui/app.slint:532
+#: ui/app.slint:535
 msgid "Your desktop did not allow Flectar Mail to run in the background."
 msgstr "您的桌面环境不允许 Flectar Mail 在后台运行。"
 
-#: ui/app.slint:533
+#: ui/app.slint:536
 msgid "Could not save close behavior: {}"
 msgstr "无法保存关闭行为：{}"
 
-#: ui/app.slint:534
+#: ui/app.slint:537
 msgid "Flectar Mail will start when you sign in."
 msgstr "Flectar Mail 将在您登录时启动。"
 
-#: ui/app.slint:535
+#: ui/app.slint:538
 msgid "Flectar Mail is now your default email app."
 msgstr "Flectar Mail 现在已是您的默认电子邮件应用。"
 
-#: ui/app.slint:536
+#: ui/app.slint:539
 msgid "Choose Flectar Mail for MAILTO in Windows Settings to finish."
 msgstr "请在 Windows 设置中将 MAILTO 协议关联到 Flectar Mail，以完成设置。"
 
-#: ui/app.slint:537
+#: ui/app.slint:540
 msgid "Windows no longer offers this copy for email links."
 msgstr "对于电子邮件链接，Windows 将不再推荐此副本。"
 
-#: ui/app.slint:538
+#: ui/app.slint:541
 msgid "Could not change the default email app: {}"
 msgstr "无法更改默认电子邮件应用：{}"
 
-#: ui/app.slint:539
+#: ui/app.slint:542
 msgid "Flectar Mail will no longer start when you sign in."
 msgstr "Flectar Mail 将不再在您登录时启动。"
 
-#: ui/app.slint:540
+#: ui/app.slint:543
 msgid "Could not change startup behavior: {}"
 msgstr "无法更改启动行为：{}"
 
-#: ui/app.slint:541
+#: ui/app.slint:544
 msgid "Allow Flectar Mail under Login Items in System Settings to finish."
 msgstr "请在“系统设置”的“登录项”中允许 Flectar Mail 以完成设置。"
 
-#: ui/app.slint:542
+#: ui/app.slint:545
 msgid "Turn on Flectar Mail under Startup apps in Windows Settings to finish."
 msgstr "请在 Windows 设置的“启动应用”中开启 Flectar Mail，以完成设置。"
 
-#: ui/app.slint:547
+#: ui/app.slint:550
 msgid "Database snapshot exported to {}."
 msgstr "数据库快照已导出至 {}。"
 
-#: ui/app.slint:548
+#: ui/app.slint:551
 msgid "Choose where to export the mail"
 msgstr "选择邮件导出位置"
 
-#: ui/app.slint:549
+#: ui/app.slint:552
 msgid "Exporting mail…"
 msgstr "正在导出邮件…"
 
-#: ui/app.slint:550
+#: ui/app.slint:553
 msgid "Mail exported to {}."
 msgstr "邮件已导出到 {}。"
 
-#: ui/app.slint:551
+#: ui/app.slint:554
 msgid ""
 "Mail exported to {}. Some messages could not be found on this device or the "
 "mail server."
 msgstr "邮件已导出到 {}。部分邮件在此设备和邮件服务器上均未找到。"
 
-#: ui/app.slint:552
+#: ui/app.slint:555
 msgid "Could not export mail: {}"
 msgstr "无法导出邮件：{}"
 
-#: ui/app.slint:553
+#: ui/app.slint:556
 msgid "Could not export database snapshot: {}"
 msgstr "无法导出数据库快照：{}"
 
-#: ui/app.slint:554
+#: ui/app.slint:557
 msgid "Account order saved."
 msgstr "账户顺序已保存。"
 
-#: ui/app.slint:555
+#: ui/app.slint:558
 msgid "Could not save account order: {}"
 msgstr "无法保存账户顺序：{}"
 
-#: ui/app.slint:556
+#: ui/app.slint:559
 msgid "Mail history updated. Background sync is adjusting now."
 msgstr "邮件同步范围已更新，后台同步正在调整。"
 
-#: ui/app.slint:557
+#: ui/app.slint:560
 msgid "Account removed from this device."
 msgstr "账户已从此设备移除。"
 
-#: ui/app.slint:558
+#: ui/app.slint:561
 msgid "Accounts updated from your other devices."
 msgstr "已根据您的其他设备更新账户。"
 
-#: ui/app.slint:559
+#: ui/app.slint:562
 msgid "Account removed. Mail refresh will retry."
 msgstr "账户已移除，邮件刷新将重试。"
 
-#: ui/app.slint:560
+#: ui/app.slint:563
 msgid "Account removed; local cleanup needs a retry: {}"
 msgstr "账户已移除，但本地清理需要重试：{}"
 
-#: ui/app.slint:561
+#: ui/app.slint:564
 msgid "Could not remove account: {}"
 msgstr "无法移除账户：{}"
 
-#: ui/app.slint:562
+#: ui/app.slint:565
 msgid "Removing account…"
 msgstr "正在移除账户…"
 
-#: ui/app.slint:563
+#: ui/app.slint:566
 msgid "Deleting mail on this device…"
 msgstr "正在删除此设备上的邮件…"
 
-#: ui/app.slint:564
+#: ui/app.slint:567
 msgid "Mail on this device deleted."
 msgstr "此设备上的邮件已删除。"
 
-#: ui/app.slint:565
+#: ui/app.slint:568
 msgid "Mail on this device deleted. Mail refresh will retry."
 msgstr "此设备上的邮件已删除。邮件刷新将重试。"
 
-#: ui/app.slint:566
+#: ui/app.slint:569
 msgid "Mail on this device deleted; local cleanup needs a retry: {}"
 msgstr "此设备上的邮件已删除；本地清理需要重试：{}"
 
-#: ui/app.slint:567
+#: ui/app.slint:570
 msgid "Could not delete mail on this device: {}"
 msgstr "无法删除此设备上的邮件：{}"
 
-#: ui/app.slint:568
+#: ui/app.slint:571
 msgid "Synchronizing account…"
 msgstr "正在同步账户…"
 
-#: ui/app.slint:569
+#: ui/app.slint:572
 msgid "Could not update mail history: {}"
 msgstr "无法更新邮件同步范围：{}"
 
-#: ui/app.slint:570
+#: ui/app.slint:573
 msgid "Connected {}. Initial sync is running in the background."
 msgstr "已连接 {}，首次同步正在后台运行。"
 
-#: ui/app.slint:571
+#: ui/app.slint:574
 msgid "Account setup failed: {}"
 msgstr "账户设置失败：{}"
 
-#: ui/app.slint:572
+#: ui/app.slint:575
 msgid "OAuth failed: {}"
 msgstr "OAuth 授权失败：{}"
 
-#: ui/app.slint:573
+#: ui/app.slint:576
 msgid "Reconnected {}. Synchronization is resuming."
 msgstr "已重新连接 {}，同步正在恢复。"
 
-#: ui/app.slint:574
+#: ui/app.slint:577
 msgid "Reconnection failed: {}"
 msgstr "重新连接失败：{}"
 
-#: ui/app.slint:575
+#: ui/app.slint:578
 msgid "Calendar connected and initial sync started."
 msgstr "日历已连接，首次同步已开始。"
 
-#: ui/app.slint:576 ui/components/account-calendars.slint:282
+#: ui/app.slint:579 ui/components/account-calendars.slint:282
 msgid "Could not connect calendar: {}"
 msgstr "无法连接日历：{}"
 
-#: ui/app.slint:577
+#: ui/app.slint:580
 msgid "Calendar sync enabled."
 msgstr "日历同步已启用。"
 
-#: ui/app.slint:578
+#: ui/app.slint:581
 msgid "Calendar sync paused."
 msgstr "日历同步已暂停。"
 
-#: ui/app.slint:579
+#: ui/app.slint:582
 msgid "Could not update calendar sync: {}"
 msgstr "无法更新日历同步：{}"
 
-#: ui/app.slint:580
+#: ui/app.slint:583
 msgid "CalDAV connected and initial sync started."
 msgstr "CalDAV 已连接，首次同步已开始。"
 
-#: ui/app.slint:581
+#: ui/app.slint:584
 msgid "Could not connect CalDAV: {}"
 msgstr "无法连接 CalDAV：{}"
 
-#: ui/app.slint:582
+#: ui/app.slint:585
 msgid "Calendar removed."
 msgstr "日历已移除。"
 
-#: ui/app.slint:583
+#: ui/app.slint:586
 msgid "Could not remove calendar: {}"
 msgstr "无法移除日历：{}"
 
-#: ui/app.slint:584
+#: ui/app.slint:587
 msgid "CardDAV connected and initial sync started."
 msgstr "CardDAV 已连接，首次同步已开始。"
 
-#: ui/app.slint:585
+#: ui/app.slint:588
 msgid "Could not connect CardDAV: {}"
 msgstr "无法连接 CardDAV：{}"
 
-#: ui/app.slint:586
+#: ui/app.slint:589
 msgid "Authorize contacts access in your browser."
 msgstr "请在浏览器中授权访问联系人。"
 
-#: ui/app.slint:587
+#: ui/app.slint:590
 msgid "Google Contacts connected and initial sync started."
 msgstr "Google 通讯录已连接，初始同步已开始。"
 
-#: ui/app.slint:588 ui/dialogs/settings-dialog.slint:3637
+#: ui/app.slint:591 ui/dialogs/settings-dialog.slint:3654
 msgid "Could not connect Google Contacts: {}"
 msgstr "无法连接 Google 通讯录：{}"
 
-#: ui/app.slint:589
+#: ui/app.slint:592
 msgid "CardDAV sync enabled."
 msgstr "CardDAV 同步已启用。"
 
-#: ui/app.slint:590
+#: ui/app.slint:593
 msgid "CardDAV sync paused."
 msgstr "CardDAV 同步已暂停。"
 
-#: ui/app.slint:591
+#: ui/app.slint:594
 msgid "Could not update CardDAV sync: {}"
 msgstr "无法更新 CardDAV 同步：{}"
 
-#: ui/app.slint:592
+#: ui/app.slint:595
 msgid "CardDAV disconnected."
 msgstr "CardDAV 已断开连接。"
 
-#: ui/app.slint:593
+#: ui/app.slint:596
 msgid "Could not disconnect CardDAV: {}"
 msgstr "无法断开 CardDAV：{}"
 
-#: ui/app.slint:595
+#: ui/app.slint:598
 msgid "Updating download settings…"
 msgstr "正在更新下载设置…"
 
-#: ui/app.slint:596
+#: ui/app.slint:599
 msgid "Download settings updated."
 msgstr "下载设置已更新。"
 
-#: ui/app.slint:597
+#: ui/app.slint:600
 msgid "Could not update download settings: {}"
 msgstr "无法更新下载设置：{}"
 
-#: ui/app.slint:599
+#: ui/app.slint:602
 msgid "Copied the message source"
 msgstr "已复制邮件源码"
 
-#: ui/app.slint:600
+#: ui/app.slint:603
 msgid "Could not read the message source: {}"
 msgstr "无法读取邮件源码：{}"
 
-#: ui/app.slint:601
+#: ui/app.slint:604
 msgid "Could not save the message: {}"
 msgstr "无法保存邮件：{}"
 
-#: ui/app.slint:603
+#: ui/app.slint:606
 msgid "Copies saved."
 msgstr "副本已保存。"
 
-#: ui/app.slint:604
+#: ui/app.slint:607
 msgid "Could not save the copies: {}"
 msgstr "无法保存副本：{}"
 
-#: ui/app.slint:606
+#: ui/app.slint:609
 msgctxt "special folder"
 msgid "No folder"
 msgstr "无文件夹"
 
-#: ui/app.slint:607
+#: ui/app.slint:610
 msgid "Could not read the folders: {}"
 msgstr "无法读取文件夹：{}"
 
-#: ui/app.slint:608
+#: ui/app.slint:611
 msgid "Could not choose the folder: {}"
 msgstr "无法选择文件夹：{}"
 
-#: ui/app.slint:613
+#: ui/app.slint:616
 msgid "Connect an account before creating a backup."
 msgstr "请先连接账户再创建备份。"
 
-#: ui/app.slint:614
+#: ui/app.slint:617
 msgid "Export Flectar Mail account backup"
 msgstr "导出 Flectar Mail 账户备份"
 
-#: ui/app.slint:615
+#: ui/app.slint:618
 msgid "Flectar Mail backup"
 msgstr "Flectar Mail 备份"
 
-#: ui/app.slint:616 ui/dialogs/import-dialog.slint:407
+#: ui/app.slint:619 ui/dialogs/import-dialog.slint:407
 #: ui/views/onboarding-view.slint:298
 msgid "Import accounts and mail"
 msgstr "导入账户和邮件"
 
-#: ui/app.slint:617
+#: ui/app.slint:620
 msgid "Choose a Thunderbird profile or a folder of mail"
 msgstr "选择 Thunderbird 配置文件或邮件文件夹"
 
-#: ui/app.slint:618
+#: ui/app.slint:621
 msgid "Imported messages"
 msgstr "已导入的邮件"
 
-#: ui/app.slint:619
+#: ui/app.slint:622
 msgid "Choose where to export the database snapshot"
 msgstr "选择数据库快照的导出位置"
 
-#: ui/app.slint:620
+#: ui/app.slint:623
 msgid "Backup exported. Passwords and OAuth tokens were not included."
 msgstr "备份已导出，其中不包含密码和 OAuth 令牌。"
 
-#: ui/app.slint:621
+#: ui/app.slint:624
 msgid "Could not export backup: {}"
 msgstr "无法导出备份：{}"
 
-#: ui/app.slint:622
+#: ui/app.slint:625
 msgid "Local data storage is unavailable. Retry startup."
 msgstr "本地数据存储不可用，请重新启动。"
 
-#: ui/app.slint:623
+#: ui/app.slint:626
 msgid "Creating verified database snapshot…"
 msgstr "正在创建已验证的数据库快照…"
 
-#: ui/app.slint:624
+#: ui/app.slint:627
 msgid "All local Flectar Mail data was deleted."
 msgstr "Flectar Mail 的全部本地数据已删除。"
 
-#: ui/app.slint:625
+#: ui/app.slint:628
 msgid "Could not delete all local data: {}"
 msgstr "无法删除全部本地数据：{}"
 
-#: ui/app.slint:626
+#: ui/app.slint:629
 msgid "Deleting local accounts and cached data…"
 msgstr "正在删除本地账户和缓存数据…"
 
-#: ui/app.slint:631
+#: ui/app.slint:634
 msgid "Background mail refresh failed: {}"
 msgstr "后台邮件刷新失败：{}"
 
-#: ui/app.slint:632
+#: ui/app.slint:635
 msgid "No conversations in this folder"
 msgstr "此文件夹中没有会话"
 
-#: ui/app.slint:633
+#: ui/app.slint:636
 msgid "No conversations match this search"
 msgstr "没有符合该搜索条件的会话"
 
-#: ui/app.slint:634
+#: ui/app.slint:637
 msgid "Mail core is ready for account synchronization and message actions."
 msgstr "邮件核心已就绪，可进行账户同步和邮件操作。"
 
-#: ui/app.slint:635
+#: ui/app.slint:638
 msgid "Large message rendered in compatibility mode."
 msgstr "大型邮件已使用兼容模式渲染。"
 
-#: ui/app.slint:636
+#: ui/app.slint:639
 msgid "Software email render failed: {}"
 msgstr "软件方式渲染邮件失败：{}"
 
-#: ui/app.slint:637
+#: ui/app.slint:640
 msgid "Rendered with software fallback after GPU error: {}"
 msgstr "GPU 出错后已改用软件方式渲染：{}"
 
-#: ui/app.slint:638
+#: ui/app.slint:641
 msgid "Blitz render failed (GPU: {}; software: {})"
 msgstr "Blitz 渲染失败（GPU：{}；软件：{}）"
 
-#: ui/app.slint:643
+#: ui/app.slint:646
 msgid "Enter a name, email address, or phone number, then save."
 msgstr "输入姓名、邮箱地址或电话号码，然后保存。"
 
-#: ui/app.slint:644
+#: ui/app.slint:647
 msgid "Could not save: contact storage is unavailable."
 msgstr "无法保存：联系人存储不可用。"
 
-#: ui/app.slint:645
+#: ui/app.slint:648
 msgid "Could not save contact: {}"
 msgstr "无法保存联系人：{}"
 
-#: ui/app.slint:646
+#: ui/app.slint:649
 msgid "Contact saved."
 msgstr "联系人已保存。"
 
-#: ui/app.slint:647
+#: ui/app.slint:650
 msgid "Saved to contacts."
 msgstr "已保存到联系人。"
 
-#: ui/app.slint:648
+#: ui/app.slint:651
 msgid "Could not delete: contact storage is unavailable."
 msgstr "无法删除：联系人存储不可用。"
 
-#: ui/app.slint:649
+#: ui/app.slint:652
 msgid "Could not delete contact: {}"
 msgstr "无法删除联系人：{}"
 
-#: ui/app.slint:650
+#: ui/app.slint:653
 msgid "Contact deleted."
 msgstr "联系人已删除。"
 
-#: ui/app.slint:651
+#: ui/app.slint:654
 msgid "Could not load contacts: {}"
 msgstr "无法加载联系人：{}"
 
-#: ui/app.slint:652
+#: ui/app.slint:655
 msgid "Local contact storage is still starting…"
 msgstr "本地联系人存储仍在启动中…"
 
-#: ui/app.slint:653
+#: ui/app.slint:656
 msgid "Loading contacts…"
 msgstr "正在加载联系人…"
 
-#: ui/app.slint:658 ui/components/calendar-agenda.slint:242
+#: ui/app.slint:661 ui/components/calendar-agenda.slint:242
 msgid "Local calendar"
 msgstr "本地日历"
 
-#: ui/app.slint:659 ui/components/calendar.slint:337
+#: ui/app.slint:662 ui/components/calendar.slint:337
 #: ui/components/calendar.slint:381 ui/components/calendar.slint:545
 msgid "Calendar"
 msgstr "日历"
 
-#: ui/app.slint:660
+#: ui/app.slint:663
 msgid "Could not load calendar: {}"
 msgstr "无法加载日历：{}"
 
-#: ui/app.slint:661
+#: ui/app.slint:664
 msgid "Calendar shown and syncing."
 msgstr "日历已显示，正在同步。"
 
-#: ui/app.slint:662
+#: ui/app.slint:665
 msgid "Calendar hidden and sync paused."
 msgstr "日历已隐藏，同步已暂停。"
 
-#: ui/app.slint:663
+#: ui/app.slint:666
 msgid "Calendar update failed: {}"
 msgstr "日历更新失败：{}"
 
-#: ui/app.slint:664
+#: ui/app.slint:667
 msgid "Only events created in Flectar Mail can be edited."
 msgstr "只能编辑在 Flectar Mail 中创建的日程。"
 
-#: ui/app.slint:665
+#: ui/app.slint:668
 msgid "Only events created in Flectar Mail can be deleted."
 msgstr "只能删除在 Flectar Mail 中创建的日程。"
 
-#: ui/app.slint:666
+#: ui/app.slint:669
 msgid "Calendar storage is unavailable."
 msgstr "日历存储不可用。"
 
-#: ui/app.slint:667
+#: ui/app.slint:670
 msgid "Could not delete event: {}"
 msgstr "无法删除日程：{}"
 
-#: ui/app.slint:668
+#: ui/app.slint:671
 msgid "Event deleted, but refresh failed: {}"
 msgstr "日程已删除，但刷新失败：{}"
 
-#: ui/app.slint:669
+#: ui/app.slint:672
 msgid "Event deleted."
 msgstr "日程已删除。"
 
-#: ui/app.slint:670
+#: ui/app.slint:673
 msgid "Removed from your calendar."
 msgstr "已从您的日历中移除。"
 
-#: ui/app.slint:671
+#: ui/app.slint:674
 msgid "Could not answer: {}"
 msgstr "无法答复：{}"
 
-#: ui/app.slint:672
+#: ui/app.slint:675
 msgid "Could not remove the event: {}"
 msgstr "无法移除活动：{}"
 
-#: ui/app.slint:673
+#: ui/app.slint:676
 msgid "Could not add the event: {}"
 msgstr "无法添加活动：{}"
 
-#: ui/app.slint:674
+#: ui/app.slint:677
 msgid "Calendar invitations preference saved."
 msgstr "日历邀请偏好设置已保存。"
 
-#: ui/app.slint:675
+#: ui/app.slint:678
 msgid "Could not save the calendar invitations preference: {}"
 msgstr "无法保存日历邀请偏好设置：{}"
 
-#: ui/app.slint:676
+#: ui/app.slint:679
 msgid "Read receipt preference saved."
 msgstr "已读回执偏好设置已保存。"
 
-#: ui/app.slint:677
+#: ui/app.slint:680
 msgid "Could not save the read receipt preference: {}"
 msgstr "无法保存已读回执偏好设置：{}"
 
-#: ui/app.slint:678
+#: ui/app.slint:681
 msgid "Could not answer the read receipt request: {}"
 msgstr "无法响应已读回执请求：{}"
 
-#: ui/app.slint:679
+#: ui/app.slint:682
 msgid "Could not show the message: {}"
 msgstr "无法显示邮件：{}"
 
-#: ui/app.slint:680
+#: ui/app.slint:683
 msgid "Could not load the message: {}"
 msgstr "无法加载邮件：{}"
 
-#: ui/app.slint:681
+#: ui/app.slint:684
 msgid "Could not save the translation setting: {}"
 msgstr "无法保存翻译设置：{}"
 
-#: ui/app.slint:682
+#: ui/app.slint:685
 msgid "Could not remove the key: {}"
 msgstr "无法移除密钥：{}"
 
-#: ui/app.slint:683
+#: ui/app.slint:686
 msgid "Could not save the prompts: {}"
 msgstr "无法保存提示词：{}"
 
-#: ui/app.slint:685
+#: ui/app.slint:688
 msgid ""
 "The AI server can't be reached. Check its address in Settings and that it's "
 "running."
 msgstr "无法连接 AI 服务器。请在设置中检查其地址，并确认它正在运行。"
 
-#: ui/app.slint:686
+#: ui/app.slint:689
 msgid ""
 "The AI server's address in Settings has to start with https://, or with "
 "http://localhost for a server on this computer."
@@ -2155,1023 +2173,1023 @@ msgstr ""
 "设置中的 AI 服务器地址必须以 https:// 开头；若服务器在本机上，则可以 http://"
 "localhost 开头。"
 
-#: ui/app.slint:687
+#: ui/app.slint:690
 msgid "The AI server didn't accept the key in Settings."
 msgstr "AI 服务器未接受设置中的密钥。"
 
-#: ui/app.slint:688
+#: ui/app.slint:691
 msgid "The AI server didn't answer as expected. It said: {}"
 msgstr "AI 服务器未按预期响应。其返回内容：{}"
 
-#: ui/app.slint:689
+#: ui/app.slint:692
 msgid "Write something to improve first."
 msgstr "请先输入要改进的内容。"
 
-#: ui/app.slint:691
+#: ui/app.slint:694
 msgid "The AI server sent back no text, so the message stays as it is."
 msgstr "AI 服务器未返回任何文本，邮件保持原样。"
 
-#: ui/app.slint:692
+#: ui/app.slint:695
 msgid "The text changed while the AI server worked, so it stays as it is."
 msgstr "在 AI 服务器处理期间文本发生了变化，因此保持原样。"
 
-#: ui/app.slint:693
+#: ui/app.slint:696
 msgid "Changed by AI. Check it before you send it. Undo restores your text."
 msgstr "内容由 AI 修改。发送前请检查。撤消可恢复您的原文。"
 
-#: ui/app.slint:694
+#: ui/app.slint:697
 msgid "The AI server found nothing to change."
 msgstr "AI 服务器未发现需要修改的内容。"
 
-#: ui/app.slint:696
+#: ui/app.slint:699
 msgid "Automatic ({})"
 msgstr "自动（{}）"
 
-#: ui/app.slint:697
+#: ui/app.slint:700
 msgid "Could not mark all as read: {}"
 msgstr "无法全部标为已读：{}"
 
-#: ui/app.slint:698
+#: ui/app.slint:701
 msgid "Use YYYY-MM-DD for the date and a time such as {}."
 msgstr "请使用 YYYY-MM-DD 格式的日期和时间，例如 {}。"
 
-#: ui/app.slint:699
+#: ui/app.slint:702
 msgid "Event duration must be a number of minutes."
 msgstr "日程时长必须是以分钟为单位的数字。"
 
-#: ui/app.slint:700
+#: ui/app.slint:703
 msgid "Add a title and choose a duration from 15 to 1440 minutes."
 msgstr "请填写标题，并选择 15 至 1440 分钟之间的时长。"
 
-#: ui/app.slint:701
+#: ui/app.slint:704
 msgid "That local time does not exist in the current time zone."
 msgstr "该本地时间在当前时区不存在。"
 
-#: ui/app.slint:702
+#: ui/app.slint:705
 msgid "Could not save event: {}"
 msgstr "无法保存日程：{}"
 
-#: ui/app.slint:703
+#: ui/app.slint:706
 msgid "Event saved, but refresh failed: {}"
 msgstr "日程已保存，但刷新失败：{}"
 
-#: ui/app.slint:704
+#: ui/app.slint:707
 msgid "Event saved. Provider sync will run when enabled."
 msgstr "日程已保存。启用服务商同步后将自动同步。"
 
-#: ui/app.slint:709
+#: ui/app.slint:712
 msgid "Email resource render failed: {}"
 msgstr "邮件资源渲染失败：{}"
 
-#: ui/app.slint:710
+#: ui/app.slint:713
 msgid "Message refresh failed: {}"
 msgstr "邮件刷新失败：{}"
 
-#: ui/app.slint:711
+#: ui/app.slint:714
 msgid "Message load failed: {}"
 msgstr "邮件加载失败：{}"
 
-#: ui/app.slint:712
+#: ui/app.slint:715
 msgid ""
 "Your local mailbox could not be opened. No account operation was started. "
 "Retry, or copy the diagnostics for support."
 msgstr ""
 "无法打开本地邮箱，未执行任何账户操作。请重试，或复制诊断信息以寻求支持。"
 
-#: ui/app.slint:713
+#: ui/app.slint:716
 msgid "Local storage startup failed."
 msgstr "本地存储启动失败。"
 
-#: ui/app.slint:720
+#: ui/app.slint:723
 msgid "Could not identify the dragged account."
 msgstr "无法识别所拖动的账户。"
 
-#: ui/app.slint:721
+#: ui/app.slint:724
 msgid "Account ordering requires local mail data."
 msgstr "调整账户顺序需要本地邮件数据。"
 
-#: ui/app.slint:722
+#: ui/app.slint:725
 msgid "Could not find the account to reorder."
 msgstr "找不到要调整顺序的账户。"
 
-#: ui/app.slint:723
+#: ui/app.slint:726
 msgid "Saving account order…"
 msgstr "正在保存账户顺序…"
 
-#: ui/app.slint:724
+#: ui/app.slint:727
 msgid "Sent copy settings require local mail data."
 msgstr "已发送邮件副本设置需要本地邮件数据。"
 
-#: ui/app.slint:725
+#: ui/app.slint:728
 msgid "Updating Sent copy settings…"
 msgstr "正在更新已发送邮件副本设置…"
 
-#: ui/app.slint:726
+#: ui/app.slint:729
 msgid "Sent copy settings updated."
 msgstr "已发送邮件副本设置已更新。"
 
-#: ui/app.slint:727
+#: ui/app.slint:730
 msgid "Could not update Sent copy settings: {}"
 msgstr "无法更新已发送邮件副本设置：{}"
 
-#: ui/app.slint:728
+#: ui/app.slint:731
 msgid "Server mail settings require local mail data."
 msgstr "服务器邮件设置需要本地邮件数据。"
 
-#: ui/app.slint:729
+#: ui/app.slint:732
 msgid "Updating server mail settings…"
 msgstr "正在更新服务器邮件设置…"
 
-#: ui/app.slint:730
+#: ui/app.slint:733
 msgid "Server mail settings updated."
 msgstr "服务器邮件设置已更新。"
 
-#: ui/app.slint:731
+#: ui/app.slint:734
 msgid "Could not update server mail settings: {}"
 msgstr "无法更新服务器邮件设置：{}"
 
-#: ui/app.slint:732
+#: ui/app.slint:735
 msgid "Folder settings require local mail data."
 msgstr "文件夹设置需要本地邮件数据。"
 
-#: ui/app.slint:733
+#: ui/app.slint:736
 msgid "Updating folder settings…"
 msgstr "正在更新文件夹设置…"
 
-#: ui/app.slint:734
+#: ui/app.slint:737
 msgid "Folder settings updated."
 msgstr "文件夹设置已更新。"
 
-#: ui/app.slint:735
+#: ui/app.slint:738
 msgid "Could not update folder settings: {}"
 msgstr "无法更新文件夹设置：{}"
 
-#: ui/app.slint:736
+#: ui/app.slint:739
 msgid "Sync settings require local mail data."
 msgstr "同步设置需要本地邮件数据。"
 
-#: ui/app.slint:737
+#: ui/app.slint:740
 msgid "Updating sync settings…"
 msgstr "正在更新同步设置…"
 
-#: ui/app.slint:738
+#: ui/app.slint:741
 msgid "Sync settings updated."
 msgstr "同步设置已更新。"
 
-#: ui/app.slint:739
+#: ui/app.slint:742
 msgid "Could not update sync settings: {}"
 msgstr "无法更新同步设置：{}"
 
-#: ui/app.slint:740
+#: ui/app.slint:743
 msgid "Account names require local mail data."
 msgstr "账户名称需要本地邮件数据。"
 
-#: ui/app.slint:741
+#: ui/app.slint:744
 msgid "Saving the account name…"
 msgstr "正在保存账户名称…"
 
-#: ui/app.slint:742
+#: ui/app.slint:745
 msgid "Account name saved."
 msgstr "账户名称已保存。"
 
-#: ui/app.slint:743
+#: ui/app.slint:746
 msgid "Could not save the account name: {}"
 msgstr "无法保存账户名称：{}"
 
-#: ui/app.slint:744 ui/dialogs/contact-import-dialog.slint:22
+#: ui/app.slint:747 ui/dialogs/contact-import-dialog.slint:22
 msgid "Import contacts"
 msgstr "导入联系人"
 
-#: ui/app.slint:745
+#: ui/app.slint:748
 msgid "Export contacts"
 msgstr "导出联系人"
 
-#: ui/app.slint:746
+#: ui/app.slint:749
 msgid "vCard contacts"
 msgstr "vCard 联系人"
 
-#: ui/app.slint:747
+#: ui/app.slint:750
 msgid "Could not read the contacts file: {}"
 msgstr "无法读取联系人文件：{}"
 
-#: ui/app.slint:748
+#: ui/app.slint:751
 msgid "This file is larger than 64 MB."
 msgstr "此文件超过 64 MB。"
 
-#: ui/app.slint:749
+#: ui/app.slint:752
 msgid "This file has more than 25,000 contacts."
 msgstr "此文件包含超过 25,000 个联系人。"
 
-#: ui/app.slint:750
+#: ui/app.slint:753
 msgid "No contacts found in this file."
 msgstr "此文件中未找到联系人。"
 
-#: ui/app.slint:751
+#: ui/app.slint:754
 msgid "Imported one contact."
 msgid_plural "Imported {0} contacts."
 msgstr[0] "已导入 {0} 个联系人。"
 
-#: ui/app.slint:752
+#: ui/app.slint:755
 msgid "No new contacts to import."
 msgstr "没有可导入的新联系人。"
 
-#: ui/app.slint:753
+#: ui/app.slint:756
 msgid "Could not import contacts: {}"
 msgstr "无法导入联系人：{}"
 
-#: ui/app.slint:754
+#: ui/app.slint:757
 msgid "Exported one contact."
 msgid_plural "Exported {0} contacts."
 msgstr[0] "已导出 {0} 个联系人。"
 
-#: ui/app.slint:755
+#: ui/app.slint:758
 msgid "No saved contacts to export."
 msgstr "没有可导出的已保存联系人。"
 
-#: ui/app.slint:756
+#: ui/app.slint:759
 msgid "Could not export contacts: {}"
 msgstr "无法导出联系人：{}"
 
-#: ui/app.slint:757
+#: ui/app.slint:760
 msgid "Mail history requires local mail data."
 msgstr "设置邮件同步范围需要本地邮件数据。"
 
-#: ui/app.slint:758
+#: ui/app.slint:761
 msgid "Updating mail history…"
 msgstr "正在更新邮件同步范围…"
 
-#: ui/app.slint:759
+#: ui/app.slint:762
 msgid "Remote images are unavailable in this minimal build."
 msgstr "当前精简版本不支持远程图片。"
 
-#: ui/app.slint:760
+#: ui/app.slint:763
 msgid "Could not save remote-image setting: {}"
 msgstr "无法保存远程图片设置：{}"
 
-#: ui/app.slint:761
+#: ui/app.slint:764
 msgid "Remote sender icons unavailable: {}"
 msgstr "远程发件人图标不可用：{}"
 
-#: ui/app.slint:762
+#: ui/app.slint:765
 msgid "Remote images unavailable: {}"
 msgstr "远程图片不可用：{}"
 
-#: ui/app.slint:763
+#: ui/app.slint:766
 msgid "Remote body images and sender favicons enabled."
 msgstr "已启用正文远程图片和发件人网站图标。"
 
-#: ui/app.slint:764
+#: ui/app.slint:767
 msgid "Remote images blocked."
 msgstr "远程图片已阻止。"
 
-#: ui/app.slint:765
+#: ui/app.slint:768
 msgid "Could not refresh message images: {}"
 msgstr "无法刷新邮件图片：{}"
 
-#: ui/app.slint:766
+#: ui/app.slint:769
 msgid "Remote-image loading is disabled."
 msgstr "远程图片加载已禁用。"
 
-#: ui/app.slint:767
+#: ui/app.slint:770
 msgid "Could not load message images: {}"
 msgstr "无法加载邮件图片：{}"
 
-#: ui/app.slint:768
+#: ui/app.slint:771
 msgid "Sync finished, refresh failed: {}"
 msgstr "同步已完成，但刷新失败：{}"
 
-#: ui/app.slint:769
+#: ui/app.slint:772
 msgid "Sync complete."
 msgstr "同步完成。"
 
-#: ui/app.slint:770
+#: ui/app.slint:773
 msgid "Sync failed: {}"
 msgstr "同步失败：{}"
 
-#: ui/app.slint:771
+#: ui/app.slint:774
 msgid "Local mail data is unavailable; preview data is read-only."
 msgstr "本地邮件数据不可用，预览数据为只读。"
 
-#: ui/app.slint:772
+#: ui/app.slint:775
 msgid "Synchronizing accounts…"
 msgstr "正在同步账户…"
 
-#: ui/app.slint:777
+#: ui/app.slint:780
 msgid "Message action completed."
 msgstr "邮件操作已完成。"
 
-#: ui/app.slint:778
+#: ui/app.slint:781
 msgid ""
 "Permanent deletion queued. Mail will disappear after the server confirms."
 msgstr "已添加到永久删除队列。邮件将在服务器确认后消失。"
 
-#: ui/app.slint:779
+#: ui/app.slint:782
 msgid "Message action failed: {}"
 msgstr "邮件操作失败：{}"
 
-#: ui/app.slint:780
+#: ui/app.slint:783
 msgid ""
 "Your message may have gone out, but the mail server didn't confirm it. Check "
 "Sent before you send it again."
 msgstr "您的邮件可能已发出，但邮件服务器未确认。重新发送前请先检查“已发送”。"
 
-#: ui/app.slint:781
+#: ui/app.slint:784
 msgid "Message action failed: message is no longer available"
 msgstr "邮件操作失败：邮件已不存在"
 
-#: ui/app.slint:782
+#: ui/app.slint:785
 msgid "Label added."
 msgstr "标签已添加。"
 
-#: ui/app.slint:783
+#: ui/app.slint:786
 msgid "Label removed."
 msgstr "标签已移除。"
 
-#: ui/app.slint:784
+#: ui/app.slint:787
 msgid "Label created and added."
 msgstr "标签已创建并添加。"
 
-#: ui/app.slint:785
+#: ui/app.slint:788
 msgid "Label created."
 msgstr "标签已创建。"
 
-#: ui/app.slint:786
+#: ui/app.slint:789
 msgid "Label updated."
 msgstr "标签已更新。"
 
-#: ui/app.slint:787
+#: ui/app.slint:790
 msgid "Label deleted."
 msgstr "标签已删除。"
 
-#: ui/app.slint:788
+#: ui/app.slint:791
 msgid "No other folder to move this mail to."
 msgstr "没有其他文件夹可移动这封邮件。"
 
-#: ui/app.slint:789
+#: ui/app.slint:792
 msgid "Could not move mail: {}"
 msgstr "无法移动邮件：{}"
 
-#: ui/app.slint:790
+#: ui/app.slint:793
 msgid "Snoozed until {}"
 msgstr "已延后至 {}"
 
-#: ui/app.slint:791
+#: ui/app.slint:794
 msgid "Could not snooze mail: {}"
 msgstr "无法延后邮件：{}"
 
-#: ui/app.slint:792
+#: ui/app.slint:795
 msgid "Scheduled to send {}"
 msgstr "计划于 {} 发送"
 
-#: ui/app.slint:793
+#: ui/app.slint:796
 msgid "Could not schedule the message: {}"
 msgstr "无法安排发送这封邮件：{}"
 
-#: ui/app.slint:794
+#: ui/app.slint:797
 msgid "Could not send the message: {}"
 msgstr "无法发送邮件：{}"
 
-#: ui/app.slint:795
+#: ui/app.slint:798
 msgid "Could not cancel the send: {}"
 msgstr "无法取消发送：{}"
 
-#: ui/app.slint:796
+#: ui/app.slint:799
 msgid "Send cancelled. The message is a draft again."
 msgstr "发送已取消。邮件已恢复为草稿。"
 
-#: ui/app.slint:797
+#: ui/app.slint:800
 msgid "Send cancelled here, but another of your devices may still send it."
 msgstr "已在此处取消发送，但您的其他设备仍可能发送它。"
 
-#: ui/app.slint:798
+#: ui/app.slint:801
 msgid "This message is no longer scheduled."
 msgstr "这封邮件已不再定时发送。"
 
-#: ui/app.slint:799
+#: ui/app.slint:802
 msgid "Choose a reminder after the time the message goes out."
 msgstr "请选择晚于邮件发出时间的提醒。"
 
-#: ui/app.slint:800 ui/components/composer-actions.slint:612
+#: ui/app.slint:803 ui/components/composer-actions.slint:612
 msgid "Reminds you {} if nobody replies"
 msgstr "若无人回复，将在 {} 提醒您"
 
-#: ui/app.slint:801
+#: ui/app.slint:804
 msgid "Could not set the reminder: {}"
 msgstr "无法设置提醒：{}"
 
-#: ui/app.slint:802
+#: ui/app.slint:805
 msgid "Reminder removed."
 msgstr "提醒已移除。"
 
-#: ui/app.slint:803
+#: ui/app.slint:806
 msgid "Save recovery code"
 msgstr "保存恢复代码"
 
-#: ui/app.slint:804
+#: ui/app.slint:807
 msgid "Text files"
 msgstr "文本文件"
 
-#: ui/app.slint:805
+#: ui/app.slint:808
 msgid "No folder to copy this mail to."
 msgstr "没有文件夹可复制这封邮件。"
 
-#: ui/app.slint:806
+#: ui/app.slint:809
 msgid "Attaching the original's files…"
 msgstr "正在添加原邮件的附件…"
 
-#: ui/app.slint:807
+#: ui/app.slint:810
 msgid "Could not attach the original's files: {}"
 msgstr "无法添加原邮件的附件：{}"
 
-#: ui/app.slint:808
+#: ui/app.slint:811
 msgid "Some of the original's files are over the 25 MB limit for attachments."
 msgstr "原邮件的部分附件超过了 25 MB 的附件大小限制。"
 
-#: ui/app.slint:809
+#: ui/app.slint:812
 msgid "Could not copy mail: {}"
 msgstr "无法复制邮件：{}"
 
-#: ui/app.slint:810
+#: ui/app.slint:813
 msgid "Moving mail to the other account…"
 msgstr "正在将邮件移动到另一个账户…"
 
-#: ui/app.slint:811
+#: ui/app.slint:814
 msgid "Copying mail to the other account…"
 msgstr "正在将邮件复制到另一个账户…"
 
-#: ui/app.slint:812
+#: ui/app.slint:815
 msgid "Conversation archived."
 msgid_plural "{0} conversations archived."
 msgstr[0] "{0} 个会话已归档。"
 
-#: ui/app.slint:813
+#: ui/app.slint:816
 msgid "Message archived."
 msgid_plural "{0} messages archived."
 msgstr[0] "{0} 封邮件已归档。"
 
-#: ui/app.slint:814
+#: ui/app.slint:817
 msgid "Conversation moved to Trash."
 msgid_plural "{0} conversations moved to Trash."
 msgstr[0] "{0} 个会话已移到回收站。"
 
-#: ui/app.slint:815
+#: ui/app.slint:818
 msgid "Message moved to Trash."
 msgid_plural "{0} messages moved to Trash."
 msgstr[0] "{0} 封邮件已移到回收站。"
 
-#: ui/app.slint:816
+#: ui/app.slint:819
 msgid "Conversation marked as spam."
 msgid_plural "{0} conversations marked as spam."
 msgstr[0] "{0} 个会话已标记为垃圾邮件。"
 
-#: ui/app.slint:817
+#: ui/app.slint:820
 msgid "Message marked as spam."
 msgid_plural "{0} messages marked as spam."
 msgstr[0] "{0} 封邮件已标记为垃圾邮件。"
 
-#: ui/app.slint:818
+#: ui/app.slint:821
 msgid "Conversation moved."
 msgid_plural "{0} conversations moved."
 msgstr[0] "{0} 个会话已移动。"
 
-#: ui/app.slint:819
+#: ui/app.slint:822
 msgid "Message moved."
 msgid_plural "{0} messages moved."
 msgstr[0] "{0} 封邮件已移动。"
 
-#: ui/app.slint:820
+#: ui/app.slint:823
 msgid "Conversation marked as read."
 msgid_plural "{0} conversations marked as read."
 msgstr[0] "{0} 个会话已标为已读。"
 
-#: ui/app.slint:821
+#: ui/app.slint:824
 msgid "Message marked as read."
 msgid_plural "{0} messages marked as read."
 msgstr[0] "{0} 封邮件已标为已读。"
 
-#: ui/app.slint:822
+#: ui/app.slint:825
 msgid "Conversation marked as unread."
 msgid_plural "{0} conversations marked as unread."
 msgstr[0] "{0} 个会话已标为未读。"
 
-#: ui/app.slint:823
+#: ui/app.slint:826
 msgid "Message marked as unread."
 msgid_plural "{0} messages marked as unread."
 msgstr[0] "{0} 封邮件已标为未读。"
 
-#: ui/app.slint:824
+#: ui/app.slint:827
 msgid "Conversation starred."
 msgid_plural "{0} conversations starred."
 msgstr[0] "{0} 个会话已加星标。"
 
-#: ui/app.slint:825
+#: ui/app.slint:828
 msgid "Message starred."
 msgid_plural "{0} messages starred."
 msgstr[0] "{0} 封邮件已加星标。"
 
-#: ui/app.slint:826
+#: ui/app.slint:829
 msgid "Conversation unstarred."
 msgid_plural "{0} conversations unstarred."
 msgstr[0] "{0} 个会话已移除星标。"
 
-#: ui/app.slint:827
+#: ui/app.slint:830
 msgid "Message unstarred."
 msgid_plural "{0} messages unstarred."
 msgstr[0] "{0} 封邮件已移除星标。"
 
-#: ui/app.slint:828
+#: ui/app.slint:831
 msgid "This can no longer be undone."
 msgstr "此操作无法再撤消。"
 
-#: ui/app.slint:829
+#: ui/app.slint:832
 msgid "Could not undo: {}"
 msgstr "无法撤消：{}"
 
-#: ui/app.slint:830
+#: ui/app.slint:833
 msgid "This message names no way to unsubscribe."
 msgstr "这封邮件未提供取消订阅的方式。"
 
-#: ui/app.slint:831
+#: ui/app.slint:834
 msgid "Could not unsubscribe: {}"
 msgstr "无法取消订阅：{}"
 
-#: ui/app.slint:832
+#: ui/app.slint:835
 msgid "Unsubscribed from {}."
 msgstr "已从 {} 取消订阅。"
 
-#: ui/app.slint:833
+#: ui/app.slint:836
 msgid "Unsubscribe request sent to {}."
 msgstr "已向 {} 发送取消订阅请求。"
 
-#: ui/app.slint:834
+#: ui/app.slint:837
 msgid "Blocked {}."
 msgstr "已屏蔽 {}。"
 
-#: ui/app.slint:835
+#: ui/app.slint:838
 msgid "Unblocked {}."
 msgstr "已取消屏蔽 {}。"
 
-#: ui/app.slint:836
+#: ui/app.slint:839
 msgid "Could not block: {}"
 msgstr "无法屏蔽：{}"
 
-#: ui/app.slint:837
+#: ui/app.slint:840
 msgid "Could not unblock: {}"
 msgstr "无法取消屏蔽：{}"
 
-#: ui/app.slint:838
+#: ui/app.slint:841
 msgid "Moved one message to the other account."
 msgid_plural "Moved {0} messages to the other account."
 msgstr[0] "已将 {0} 封邮件移动到另一个账户。"
 
-#: ui/app.slint:839
+#: ui/app.slint:842
 msgid "Copied one message to the other account."
 msgid_plural "Copied {0} messages to the other account."
 msgstr[0] "已将 {0} 封邮件复制到另一个账户。"
 
-#: ui/app.slint:840
+#: ui/app.slint:843
 msgid "Moved or copied one message to the other account."
 msgid_plural "Moved or copied {0} messages to the other account."
 msgstr[0] "已将 {0} 封邮件移动或复制到另一个账户。"
 
-#: ui/app.slint:841
+#: ui/app.slint:844
 msgid "The other account had that message already."
 msgid_plural "The other account had those {0} messages already."
 msgstr[0] "另一个账户中已存在这 {0} 封邮件。"
 
-#: ui/app.slint:842
+#: ui/app.slint:845
 msgid "Could not move or copy one message: {1}"
 msgid_plural "Could not move or copy {0} messages: {1}"
 msgstr[0] "无法移动或复制 {0} 封邮件：{1}"
 
-#: ui/app.slint:843
+#: ui/app.slint:846
 msgid "Could not update label: {}"
 msgstr "无法更新标签：{}"
 
-#: ui/app.slint:844
+#: ui/app.slint:847
 msgid "Could not save label: {}"
 msgstr "无法保存标签：{}"
 
-#: ui/app.slint:845
+#: ui/app.slint:848
 msgid "Could not delete label: {}"
 msgstr "无法删除标签：{}"
 
-#: ui/app.slint:846
+#: ui/app.slint:849
 msgid "Folder created."
 msgstr "文件夹已创建。"
 
-#: ui/app.slint:847
+#: ui/app.slint:850
 msgid "Folder renamed."
 msgstr "文件夹已重命名。"
 
-#: ui/app.slint:848
+#: ui/app.slint:851
 msgid "Folder deleted."
 msgstr "文件夹已删除。"
 
-#: ui/app.slint:849
+#: ui/app.slint:852
 msgid "Could not create folder: {}"
 msgstr "无法创建文件夹：{}"
 
-#: ui/app.slint:850
+#: ui/app.slint:853
 msgid "Could not rename folder: {}"
 msgstr "无法重命名文件夹：{}"
 
-#: ui/app.slint:851
+#: ui/app.slint:854
 msgid "Could not delete folder: {}"
 msgstr "无法删除文件夹：{}"
 
-#: ui/app.slint:852
+#: ui/app.slint:855
 msgid "Folder hidden. Show it again in Settings → Accounts."
 msgstr "文件夹已隐藏。可在“设置”→“账户”中重新显示。"
 
-#: ui/app.slint:853
+#: ui/app.slint:856
 msgid "Could not hide folder: {}"
 msgstr "无法隐藏文件夹：{}"
 
-#: ui/app.slint:854
+#: ui/app.slint:857
 msgid "Label shown."
 msgstr "标签已显示。"
 
-#: ui/app.slint:855
+#: ui/app.slint:858
 msgid "Label hidden. It's under More."
 msgstr "标签已隐藏。它位于“更多”下。"
 
-#: ui/app.slint:856
+#: ui/app.slint:859
 msgid "Could not show label: {}"
 msgstr "无法显示标签：{}"
 
-#: ui/app.slint:857
+#: ui/app.slint:860
 msgid "Could not hide label: {}"
 msgstr "无法隐藏标签：{}"
 
-#: ui/app.slint:858
+#: ui/app.slint:861
 msgid "Could not change the folder: {}"
 msgstr "无法更改文件夹：{}"
 
-#: ui/app.slint:859
+#: ui/app.slint:862
 msgid "Could not close preview: {}"
 msgstr "无法关闭预览：{}"
 
-#: ui/app.slint:860
+#: ui/app.slint:863
 msgid "Opened the system print view."
 msgstr "已打开系统打印视图。"
 
-#: ui/app.slint:861
+#: ui/app.slint:864
 msgid "Could not print message: {}"
 msgstr "无法打印邮件：{}"
 
-#: ui/app.slint:862
+#: ui/app.slint:865
 msgid "Opened the message in your browser."
 msgstr "已在浏览器中打开该邮件。"
 
-#: ui/app.slint:863
+#: ui/app.slint:866
 msgid "Could not open message in browser: {}"
 msgstr "无法在浏览器中打开邮件：{}"
 
-#: ui/app.slint:864
+#: ui/app.slint:867
 msgid "Connect an account before replying or forwarding."
 msgstr "请先连接账户再进行回复或转发。"
 
-#: ui/app.slint:865
+#: ui/app.slint:868
 msgid "Choose a message first."
 msgstr "请先选择一封邮件。"
 
-#: ui/app.slint:866
+#: ui/app.slint:869
 msgid "Only drafts can be reopened for editing."
 msgstr "只有草稿箱中的邮件可以重新编辑。"
 
-#: ui/app.slint:867
+#: ui/app.slint:870
 msgid "Could not open draft: {}"
 msgstr "无法打开草稿：{}"
 
-#: ui/app.slint:868
+#: ui/app.slint:871
 msgid "Could not open draft: invalid account identifier"
 msgstr "无法打开草稿：账户标识无效"
 
-#: ui/app.slint:869
+#: ui/app.slint:872
 msgid "Connected account"
 msgstr "已连接账户"
 
-#: ui/app.slint:870
+#: ui/app.slint:873
 msgid "Could not open composer: {}"
 msgstr "无法打开邮件编辑器：{}"
 
-#: ui/app.slint:871
+#: ui/app.slint:874
 msgid "Could not open the conversation's window: {}"
 msgstr "无法打开会话窗口：{}"
 
-#: ui/app.slint:872
+#: ui/app.slint:875
 msgid "Add an account to send mail."
 msgstr "添加账户以发送邮件。"
 
-#: ui/app.slint:873 ui/components/sidebar.slint:615
-#: ui/dialogs/settings-dialog.slint:2701
+#: ui/app.slint:876 ui/components/sidebar.slint:615
+#: ui/dialogs/settings-dialog.slint:2718
 msgid "On this device"
 msgstr "在此设备上"
 
-#: ui/app.slint:874
+#: ui/app.slint:877
 msgid "Could not open composer: invalid account identifier"
 msgstr "无法打开邮件编辑器：账户标识无效"
 
 #. Reply and forward quotation headers, written into the draft.
-#: ui/app.slint:880
+#: ui/app.slint:883
 msgid "On {}, {} wrote:"
 msgstr "{}，{} 写道："
 
-#: ui/app.slint:881
+#: ui/app.slint:884
 msgid "{} wrote:"
 msgstr "{} 写道："
 
-#: ui/app.slint:882 ui/components/email-composer.slint:997
+#: ui/app.slint:885 ui/components/email-composer.slint:997
 msgid "Forwarded message"
 msgstr "转发的邮件"
 
-#: ui/app.slint:883
+#: ui/app.slint:886
 msgid "All profiles"
 msgstr "所有配置文件"
 
-#: ui/app.slint:884
+#: ui/app.slint:887
 msgid "A saved search named “{}” already exists."
 msgstr "名为“{}”的保存搜索已存在。"
 
-#: ui/app.slint:885
+#: ui/app.slint:888
 msgid "Couldn't save the search: {}"
 msgstr "无法保存搜索：{}"
 
-#: ui/app.slint:886
+#: ui/app.slint:889
 msgctxt "forwarded message header"
 msgid "From: {}"
 msgstr "发件人：{}"
 
-#: ui/app.slint:887
+#: ui/app.slint:890
 msgctxt "forwarded message header"
 msgid "Date: {}"
 msgstr "日期：{}"
 
-#: ui/app.slint:888
+#: ui/app.slint:891
 msgctxt "forwarded message header"
 msgid "Subject: {}"
 msgstr "主题：{}"
 
-#: ui/app.slint:889
+#: ui/app.slint:892
 msgctxt "forwarded message header"
 msgid "To: {}"
 msgstr "收件人：{}"
 
-#: ui/app.slint:890
+#: ui/app.slint:893
 msgctxt "forwarded message header"
 msgid "Cc: {}"
 msgstr "抄送：{}"
 
-#: ui/app.slint:891
+#: ui/app.slint:894
 msgid "Attach files to this email"
 msgstr "为此邮件添加附件"
 
-#: ui/app.slint:892
+#: ui/app.slint:895
 msgid "Could not add attachments: {}"
 msgstr "无法添加附件：{}"
 
-#: ui/app.slint:893
+#: ui/app.slint:896
 msgid "Could not show the quoted message: {}"
 msgstr "无法显示引用的邮件：{}"
 
-#: ui/app.slint:894
+#: ui/app.slint:897
 msgid "Added 1 attachment."
 msgstr "已添加 1 个附件。"
 
-#: ui/app.slint:895
+#: ui/app.slint:898
 msgid "Added {} attachments."
 msgstr "已添加 {} 个附件。"
 
-#: ui/app.slint:896
+#: ui/app.slint:899
 msgid ""
 "Attachments added: {}. Skipped: {} (duplicate, unreadable, or over the 25 MB "
 "total limit)."
 msgstr "已添加 {} 个附件，跳过 {} 个（重复、无法读取或超过 25 MB 总量上限）。"
 
-#: ui/app.slint:897
+#: ui/app.slint:900
 msgid "Attachment removed."
 msgstr "附件已移除。"
 
-#: ui/app.slint:898
+#: ui/app.slint:901
 msgid "Insert images in this email"
 msgstr "在此邮件中插入图片"
 
-#: ui/app.slint:899
+#: ui/app.slint:902
 msgid "Images"
 msgstr "图片"
 
-#: ui/app.slint:900
+#: ui/app.slint:903
 msgid "Could not add images: {}"
 msgstr "无法添加图片：{}"
 
-#: ui/app.slint:901
+#: ui/app.slint:904
 msgid "Attaching the message…"
 msgid_plural "Attaching {0} messages…"
 msgstr[0] "正在添加 {0} 封邮件作为附件…"
 
-#: ui/app.slint:902
+#: ui/app.slint:905
 msgid "Could not attach a forwarded message: {}"
 msgstr "无法将转发的邮件添加为附件：{}"
 
-#: ui/app.slint:903
+#: ui/app.slint:906
 msgid "{} isn't a PNG, JPEG, GIF or WebP image."
 msgstr "{} 不是 PNG、JPEG、GIF 或 WebP 图片。"
 
-#: ui/app.slint:904
+#: ui/app.slint:907
 msgid "Images and attachments can take up to 25 MB in all."
 msgstr "图片和附件总共最多 25 MB。"
 
-#: ui/app.slint:905
+#: ui/app.slint:908
 msgid "At full size, the photos would take the message over 25 MB."
 msgstr "如果按原始大小插入，这些照片会使邮件超过 25 MB。"
 
-#: ui/app.slint:906
+#: ui/app.slint:909
 msgid "Formatting and pictures removed. Undo restores them."
 msgstr "格式和图片已移除。撤消可恢复。"
 
-#: ui/app.slint:907
+#: ui/app.slint:910
 msgid "Give the signature a name."
 msgstr "请为签名命名。"
 
-#: ui/app.slint:908
+#: ui/app.slint:911
 msgid "A signature can hold pictures, but not attachments."
 msgstr "签名可以包含图片，但不能包含附件。"
 
-#: ui/app.slint:909
+#: ui/app.slint:912
 msgid "Downloading the signature's pictures…"
 msgstr "正在下载签名中的图片…"
 
-#: ui/app.slint:910
+#: ui/app.slint:913
 msgid "Couldn't download a picture for the signature."
 msgid_plural "Couldn't download {0} pictures for the signature."
 msgstr[0] "无法为签名下载 {0} 张图片。"
 
-#: ui/app.slint:911
+#: ui/app.slint:914
 msgid ""
 "The signature changed while its pictures were downloading, so nothing was "
 "added."
 msgstr "下载图片期间签名发生了更改，因此未添加任何内容。"
 
-#: ui/app.slint:912
+#: ui/app.slint:915
 msgid "Nothing in that HTML shows."
 msgstr "该 HTML 中不显示任何内容。"
 
-#: ui/app.slint:913
+#: ui/app.slint:916
 msgid "Choose the account this message should be sent from."
 msgstr "选择发送此邮件的账户。"
 
-#: ui/app.slint:914
+#: ui/app.slint:917
 msgid "Choose a verified sender identity for this message."
 msgstr "为此邮件选择已验证的发件人身份。"
 
-#: ui/app.slint:915
+#: ui/app.slint:918
 msgid "Connect an account before saving or sending mail."
 msgstr "请先连接账户再保存或发送邮件。"
 
-#: ui/app.slint:916
+#: ui/app.slint:919
 msgid "Message queued for delivery (action {})."
 msgstr "邮件已加入发送队列（操作 {}）。"
 
-#: ui/app.slint:917
+#: ui/app.slint:920
 msgid "Sending message…"
 msgstr "正在发送邮件…"
 
-#: ui/app.slint:918
+#: ui/app.slint:921
 msgid "This message has already been sent."
 msgstr "这封邮件已发送过。"
 
-#: ui/app.slint:919
+#: ui/app.slint:922
 msgid "Could not take the message back: {}"
 msgstr "无法撤回这封邮件：{}"
 
-#: ui/app.slint:920
+#: ui/app.slint:923
 msgid "Message sent."
 msgstr "邮件已发送。"
 
-#: ui/app.slint:921
+#: ui/app.slint:924
 msgid "Message was not sent: {} Your draft is preserved."
 msgstr "邮件未发送：{} 草稿已保留。"
 
-#: ui/app.slint:922
+#: ui/app.slint:925
 msgid "Draft saved locally (#{})."
 msgstr "草稿已保存到本地（#{}）。"
 
-#: ui/app.slint:923
+#: ui/app.slint:926
 msgid "Compose failed: {}"
 msgstr "撰写邮件失败：{}"
 
-#: ui/app.slint:924
+#: ui/app.slint:927
 msgid "Could not open the message in its own window."
 msgstr "无法在独立窗口中打开这封邮件。"
 
-#: ui/app.slint:925
+#: ui/app.slint:928
 msgid ""
 "Could not open the message in its own window, so it was saved to Drafts."
 msgstr "无法在独立窗口中打开这封邮件，因此已保存到草稿箱。"
 
-#: ui/app.slint:926
+#: ui/app.slint:929
 msgid "Connect an account before managing email templates."
 msgstr "请先连接账户再管理邮件模板。"
 
-#: ui/app.slint:927
+#: ui/app.slint:930
 msgid "Could not load email templates: {}"
 msgstr "无法加载邮件模板：{}"
 
-#: ui/app.slint:928
+#: ui/app.slint:931
 msgid "Enter a template name."
 msgstr "请输入模板名称。"
 
-#: ui/app.slint:929
+#: ui/app.slint:932
 msgid "Add a subject or message to the template."
 msgstr "请为模板添加主题或正文。"
 
-#: ui/app.slint:930
+#: ui/app.slint:933
 msgid "Email template saved."
 msgstr "邮件模板已保存。"
 
-#: ui/app.slint:931
+#: ui/app.slint:934
 msgid "Could not save email template: {}"
 msgstr "无法保存邮件模板：{}"
 
-#: ui/app.slint:932
+#: ui/app.slint:935
 msgid "Email template deleted."
 msgstr "邮件模板已删除。"
 
-#: ui/app.slint:933
+#: ui/app.slint:936
 msgid "Could not delete email template: {}"
 msgstr "无法删除邮件模板：{}"
 
-#: ui/app.slint:934
+#: ui/app.slint:937
 msgid "Email template is no longer available."
 msgstr "邮件模板已不存在。"
 
-#: ui/app.slint:935
+#: ui/app.slint:938
 msgid "Email template inserted."
 msgstr "邮件模板已插入。"
 
-#: ui/app.slint:936 ui/components/composer-actions.slint:1005
+#: ui/app.slint:939 ui/components/composer-actions.slint:1005
 msgid "Share files by link"
 msgstr "通过链接分享文件"
 
-#: ui/app.slint:937
+#: ui/app.slint:940
 msgid "Connect a storage service in Settings to send files by link."
 msgstr "请在设置中连接存储服务，以便通过链接发送文件。"
 
-#: ui/app.slint:938
+#: ui/app.slint:941
 msgid "{} asks for the password {}. Pass it on another way."
 msgstr "{} 要求提供密码 {}。请通过其他方式告知对方。"
 
-#: ui/app.slint:939
+#: ui/app.slint:942
 msgid "{} couldn't go up: {}"
 msgstr "{} 无法进入上级目录：{}"
 
-#: ui/app.slint:940
+#: ui/app.slint:943
 msgid "Uploading… {}%"
 msgstr "正在上传… {}%"
 
-#: ui/app.slint:941 ui/app.slint:974
+#: ui/app.slint:944 ui/app.slint:977
 msgid "{} · until {}"
 msgstr "{} · 有效期至 {}"
 
-#: ui/app.slint:942
+#: ui/app.slint:945
 msgid "1 file shared by link"
 msgid_plural "{0} files shared by link"
 msgstr[0] "{0} 个文件通过链接分享"
 
-#: ui/app.slint:943
+#: ui/app.slint:946
 msgid "available until {}"
 msgstr "有效期至 {}"
 
-#: ui/app.slint:944
+#: ui/app.slint:947
 msgid "password protected"
 msgstr "受密码保护"
 
-#: ui/app.slint:945
+#: ui/app.slint:948
 msgid "Remove {} to send the message."
 msgstr "请移除 {} 再发送邮件。"
 
-#: ui/app.slint:946
+#: ui/app.slint:949
 msgid "Files over the 25 MB limit go as links."
 msgstr "超过 25 MB 限制的文件将以链接形式发送。"
 
-#: ui/app.slint:947
+#: ui/app.slint:950
 msgid "Large files preference saved."
 msgstr "大文件偏好设置已保存。"
 
-#: ui/app.slint:948
+#: ui/app.slint:951
 msgid "Could not save the large files preference: {}"
 msgstr "无法保存大文件偏好设置：{}"
 
-#: ui/app.slint:949
+#: ui/app.slint:952
 msgid "Fill in {} before sending."
 msgstr "发送前请填写 {}。"
 
-#: ui/app.slint:950
+#: ui/app.slint:953
 msgid "Fill in {} or send again."
 msgstr "请填写 {}，或重新发送。"
 
-#: ui/app.slint:951
+#: ui/app.slint:954
 msgctxt ""
 "Comma-separated words that suggest a message has a file attached. Keep the "
 "English ones out: they always count."
@@ -3181,43 +3199,43 @@ msgid ""
 "letter, .pdf, .doc, .docx, .xls, .xlsx, .ppt, .pptx, .odt, .ods, .odp, .rtf, .zip"
 msgstr "附件,附上,随附,简历,求职信"
 
-#: ui/app.slint:952
+#: ui/app.slint:955
 msgid "Email template inserted, but its usage could not be saved: {}"
 msgstr "邮件模板已插入，但无法记录其使用情况：{}"
 
-#: ui/app.slint:953
+#: ui/app.slint:956
 msgid "Choose a supported account type and connection security."
 msgstr "请选择支持的账户类型和连接安全方式。"
 
-#: ui/app.slint:954
+#: ui/app.slint:957
 msgid "IMAP port must be between 1 and 65535."
 msgstr "IMAP 端口必须在 1 到 65535 之间。"
 
-#: ui/app.slint:955
+#: ui/app.slint:958
 msgid "POP3 port must be between 1 and 65535."
 msgstr "POP3 端口必须在 1 到 65535 之间。"
 
-#: ui/app.slint:956
+#: ui/app.slint:959
 msgid "SMTP port must be between 1 and 65535."
 msgstr "SMTP 端口必须在 1 到 65535 之间。"
 
-#: ui/app.slint:957
+#: ui/app.slint:960
 msgid "Local mail data is unavailable. Retry startup."
 msgstr "本地邮件数据不可用，请重新启动。"
 
-#: ui/app.slint:958
+#: ui/app.slint:961
 msgid "Discovering JMAP and checking capabilities…"
 msgstr "正在发现 JMAP 并检查服务能力…"
 
-#: ui/app.slint:959
+#: ui/app.slint:962
 msgid "Certificate imported. Connect to verify the server."
 msgstr "证书已导入。请连接以验证服务器。"
 
-#: ui/app.slint:960
+#: ui/app.slint:963
 msgid "Could not load account preferences: {}"
 msgstr "无法加载账户偏好设置：{}"
 
-#: ui/app.slint:961
+#: ui/app.slint:964
 msgid ""
 "Your edited signature was preserved. Choose No signature to keep it as "
 "message text before inserting another."
@@ -3225,55 +3243,55 @@ msgstr ""
 "您编辑过的签名已保留。插入其他签名前，请选择“不使用签名”，以便将其保留为邮件"
 "正文。"
 
-#: ui/app.slint:962
+#: ui/app.slint:965
 msgid "Certificate import failed: {}"
 msgstr "证书导入失败：{}"
 
-#: ui/app.slint:963
+#: ui/app.slint:966
 msgid "Testing IMAP and SMTP connections…"
 msgstr "正在测试 IMAP 和 SMTP 连接…"
 
-#: ui/app.slint:964
+#: ui/app.slint:967
 msgid "Testing POP3 and SMTP connections…"
 msgstr "正在测试 POP3 和 SMTP 连接…"
 
-#: ui/app.slint:965
+#: ui/app.slint:968
 msgid "Testing the IMAP connection…"
 msgstr "正在测试 IMAP 连接…"
 
-#: ui/app.slint:966
+#: ui/app.slint:969
 msgid "Testing the POP3 connection…"
 msgstr "正在测试 POP3 连接…"
 
-#: ui/app.slint:971
+#: ui/app.slint:974
 msgid ""
 "Another browser authorization is already in progress; finish it or choose "
 "Cancel."
 msgstr "已有另一项浏览器授权正在进行，请完成它或选择“取消”。"
 
-#: ui/app.slint:972
+#: ui/app.slint:975
 msgid "{n} account"
 msgid_plural "{n} accounts"
 msgstr[0] "{n} 个账户"
 
-#: ui/app.slint:973
+#: ui/app.slint:976
 msgid "{} · from {}"
 msgstr "{} · 来自 {}"
 
-#: ui/app.slint:975
+#: ui/app.slint:978
 msgid ""
 "POP3 accounts can't have automatic replies from Flectar Mail. Your "
 "provider's webmail may offer them."
 msgstr ""
 "POP3 账户无法由 Flectar Mail 设置自动回复。您的服务商网页邮箱可能提供此功能。"
 
-#: ui/app.slint:976
+#: ui/app.slint:979
 msgid ""
 "Flectar Mail can't set this account's automatic replies yet. Your provider's "
 "webmail can."
 msgstr "Flectar Mail 目前还无法设置此账户的自动回复。您的服务商网页邮箱可以。"
 
-#: ui/app.slint:977
+#: ui/app.slint:980
 msgid ""
 "Gmail answers each sender once, and again after four days. Mailing lists and "
 "spam get no reply."
@@ -3281,16 +3299,16 @@ msgstr ""
 "Gmail 会向每位发件人回复一次，四天后可再次回复。邮件列表和垃圾邮件不会收到回"
 "复。"
 
-#: ui/app.slint:978
+#: ui/app.slint:981
 msgid "Outlook answers each sender once while replies are on."
 msgstr "在自动回复开启期间，Outlook 会向每位发件人回复一次。"
 
-#: ui/app.slint:979
+#: ui/app.slint:982
 msgid ""
 "Your server answers each sender once every few days, and never mailing lists."
 msgstr "您的服务器每隔几天向每位发件人回复一次，且从不回复邮件列表。"
 
-#: ui/app.slint:980
+#: ui/app.slint:983
 msgid ""
 "Your server answers each sender once, and again after four days. Mailing "
 "lists and spam get no reply."
@@ -3298,7 +3316,7 @@ msgstr ""
 "您的服务器会向每位发件人回复一次，四天后可再次回复。邮件列表和垃圾邮件不会收"
 "到回复。"
 
-#: ui/app.slint:981
+#: ui/app.slint:984
 msgid ""
 "Flectar Mail found no way to set automatic replies on this account's server. "
 "Your provider's webmail may offer them."
@@ -3306,231 +3324,231 @@ msgstr ""
 "Flectar Mail 未找到在此账户服务器上设置自动回复的方法。您的服务商网页邮箱可能"
 "提供此功能。"
 
-#: ui/app.slint:982
+#: ui/app.slint:985
 msgid "Checking whether this account's server can send automatic replies…"
 msgstr "正在检查此账户的服务器能否发送自动回复…"
 
-#: ui/app.slint:983
+#: ui/app.slint:986
 msgid "Couldn't check this account's server: {}"
 msgstr "无法检查此账户的服务器：{}"
 
-#: ui/app.slint:984
+#: ui/app.slint:987
 msgid "Outlook needs a last day with a first day."
 msgstr "Outlook 要求首日和末日成对填写。"
 
-#: ui/app.slint:985
+#: ui/app.slint:988
 msgid "Senders who aren't in your contacts get no reply."
 msgstr "不在您联系人中的发件人不会收到回复。"
 
-#: ui/app.slint:986
+#: ui/app.slint:989
 msgid ""
 "Senders outside your organization who aren't in your contacts get no reply."
 msgstr "组织外且不在您联系人中的发件人不会收到回复。"
 
-#: ui/app.slint:987
+#: ui/app.slint:990
 msgid "Write the first day as YYYY-MM-DD."
 msgstr "首日请按 YYYY-MM-DD 格式填写。"
 
-#: ui/app.slint:988
+#: ui/app.slint:991
 msgid "Write the last day as YYYY-MM-DD."
 msgstr "末日请按 YYYY-MM-DD 格式填写。"
 
-#: ui/app.slint:989
+#: ui/app.slint:992
 msgid "The last day comes before the first."
 msgstr "末日早于首日。"
 
-#: ui/app.slint:990
+#: ui/app.slint:993
 msgid "Write the message to send."
 msgstr "请填写要发送的内容。"
 
-#: ui/app.slint:991
+#: ui/app.slint:994
 msgid "Allow Flectar Mail to change Gmail settings in your browser."
 msgstr "在浏览器中允许 Flectar Mail 更改 Gmail 设置。"
 
-#: ui/app.slint:992 ui/network.slint:206
+#: ui/app.slint:995 ui/network.slint:207
 msgid "Saved."
 msgstr "已保存。"
 
-#: ui/app.slint:993
+#: ui/app.slint:996
 msgid "Could not save automatic replies: {}"
 msgstr "无法保存自动回复：{}"
 
-#: ui/app.slint:994 ui/dialogs/settings-dialog.slint:2966
-#: ui/dialogs/settings-dialog.slint:3009 ui/views/onboarding-view.slint:184
+#: ui/app.slint:997 ui/dialogs/settings-dialog.slint:2983
+#: ui/dialogs/settings-dialog.slint:3026 ui/views/onboarding-view.slint:184
 msgid "Add app keys in Sign-in settings to enable this provider."
 msgstr "请在“登录设置”中添加应用密钥以启用此服务商。"
 
-#: ui/app.slint:995
+#: ui/app.slint:998
 msgid "Choose Gmail or Outlook OAuth."
 msgstr "请选择 Gmail 或 Outlook OAuth。"
 
-#: ui/app.slint:996
+#: ui/app.slint:999
 msgid "Complete sign-in in your browser, or choose Cancel here."
 msgstr "请在浏览器中完成登录，或在此处选择“取消”。"
 
-#: ui/app.slint:997
+#: ui/app.slint:1000
 msgid "Cancelling browser sign-in…"
 msgstr "正在取消浏览器登录…"
 
-#: ui/app.slint:998
+#: ui/app.slint:1001
 msgid "Finishing browser sign-in…"
 msgstr "正在完成浏览器登录…"
 
-#: ui/app.slint:999
+#: ui/app.slint:1002
 msgid "Could not use that browser address: {}"
 msgstr "无法使用该浏览器地址：{}"
 
-#: ui/app.slint:1000
+#: ui/app.slint:1003
 msgid "Calendar core is unavailable."
 msgstr "日历核心不可用。"
 
-#: ui/app.slint:1001
+#: ui/app.slint:1004
 msgid "Account no longer exists."
 msgstr "账户已不存在。"
 
-#: ui/app.slint:1002
+#: ui/app.slint:1005
 msgid "Authorize calendar access in your browser."
 msgstr "请在浏览器中授权日历访问。"
 
-#: ui/app.slint:1003
+#: ui/app.slint:1006
 msgid "OAuth app keys saved."
 msgstr "OAuth 应用密钥已保存。"
 
-#: ui/app.slint:1004
+#: ui/app.slint:1007
 msgid "{} OAuth settings saved."
 msgstr "{} OAuth 设置已保存。"
 
-#: ui/app.slint:1005
+#: ui/app.slint:1008
 msgid "OAuth settings failed: {}"
 msgstr "OAuth 设置失败：{}"
 
-#: ui/app.slint:1006
+#: ui/app.slint:1009
 msgid "Mail refresh failed: {}"
 msgstr "邮件刷新失败：{}"
 
-#: ui/app.slint:1007
+#: ui/app.slint:1010
 msgid "Mail filter failed: {}"
 msgstr "邮件筛选失败：{}"
 
-#: ui/app.slint:1008
+#: ui/app.slint:1011
 msgid "Mail pagination failed: {}"
 msgstr "邮件分页失败：{}"
 
-#: ui/app.slint:1009
+#: ui/app.slint:1012
 msgid "Could not mark message as read: {}"
 msgstr "无法将邮件标记为已读：{}"
 
-#: ui/app.slint:1010 ui/views/mail-reading-pane.slint:243
+#: ui/app.slint:1013 ui/views/mail-reading-pane.slint:243
 #: ui/views/mail-reading-pane.slint:1682
 msgid "Loading message…"
 msgstr "正在加载邮件…"
 
-#: ui/app.slint:1101 ui/components/workspace-navigation.slint:754
+#: ui/app.slint:1105 ui/components/workspace-navigation.slint:754
 #: ui/tray.slint:23 ui/tray.slint:24 ui/tray.slint:26
 #: ui/views/onboarding-view.slint:150
 msgid "Flectar Mail"
 msgstr "Flectar Mail"
 
-#: ui/app.slint:1873 ui/app.slint:1886
+#: ui/app.slint:1877 ui/app.slint:1890
 msgid "Global Labels (local only)"
 msgstr "全局标签（仅本地）"
 
-#: ui/app.slint:2859
+#: ui/app.slint:2863
 msgid "Drop to start a new message"
 msgstr "拖放文件以开始撰写新邮件"
 
-#: ui/app.slint:2867 ui/components/email-composer.slint:1349
+#: ui/app.slint:2871 ui/components/email-composer.slint:1349
 msgid "Pictures go in the text, and other files are attached."
 msgstr "图片插入正文中，其他文件作为附件。"
 
-#: ui/app.slint:2933
+#: ui/app.slint:2937
 msgid "Empty Trash?"
 msgstr "清空回收站？"
 
-#: ui/app.slint:2933 ui/reader-window.slint:155 ui/views/files-view.slint:684
+#: ui/app.slint:2937 ui/reader-window.slint:155 ui/views/files-view.slint:684
 msgid "Delete permanently?"
 msgstr "永久删除？"
 
-#: ui/app.slint:2937
+#: ui/app.slint:2941
 msgid ""
 "Permanently delete all messages in Trash across every connected account?"
 msgstr "永久删除每个已连接帐户的回收站中的所有邮件？"
 
-#: ui/app.slint:2938
+#: ui/app.slint:2942
 msgid "Permanently delete all messages in this account’s Trash?"
 msgstr "是否永久删除此帐户的回收站中的所有邮件？"
 
-#: ui/app.slint:2940
+#: ui/app.slint:2944
 msgid "Permanently delete the selected conversations from Trash?"
 msgstr "是否从回收站中永久删除选定的对话？"
 
-#: ui/app.slint:2941 ui/reader-window.slint:156
+#: ui/app.slint:2945 ui/reader-window.slint:156
 msgid "Permanently delete this conversation from Trash?"
 msgstr "是否从回收站中永久删除此对话？"
 
-#: ui/app.slint:2942 ui/app.slint:2968 ui/components/calendar.slint:1292
+#: ui/app.slint:2946 ui/app.slint:2972 ui/components/calendar.slint:1292
 #: ui/reader-window.slint:157
 msgid "This action cannot be undone."
 msgstr "此操作无法撤销。"
 
-#: ui/app.slint:2943 ui/dialogs/settings-dialog.slint:2768
+#: ui/app.slint:2947 ui/dialogs/settings-dialog.slint:2785
 msgid "Empty Trash"
 msgstr "清空回收站"
 
-#: ui/app.slint:2943 ui/reader-window.slint:158 ui/views/files-view.slint:766
+#: ui/app.slint:2947 ui/reader-window.slint:158 ui/views/files-view.slint:766
 msgid "Delete permanently"
 msgstr "永久删除"
 
-#: ui/app.slint:2965
+#: ui/app.slint:2969
 msgid "Mark all as read?"
 msgstr "全部标为已读？"
 
-#: ui/app.slint:2967
+#: ui/app.slint:2971
 msgid "All unread messages in {} will be marked as read."
 msgstr "{} 中的所有未读邮件都将标为已读。"
 
-#: ui/app.slint:2969
+#: ui/app.slint:2973
 msgid "Mark all as read"
 msgstr "全部标为已读"
 
-#: ui/app.slint:2987
+#: ui/app.slint:2991
 msgid "Run this rule on the Inbox?"
 msgstr "在收件箱上运行此规则？"
 
-#: ui/app.slint:2989
+#: ui/app.slint:2993
 msgid "It matches one message there now."
 msgid_plural "It matches {n} messages there now."
 msgstr[0] "目前可匹配其中的 {n} 封邮件。"
 
-#: ui/app.slint:2991
+#: ui/app.slint:2995
 msgid "One more can only be checked once its body is downloaded."
 msgid_plural "{n} more can only be checked once their bodies are downloaded."
 msgstr[0] "另有 {n} 封邮件需先下载正文后才能检查。"
 
-#: ui/app.slint:2992
+#: ui/app.slint:2996
 msgid "Undo takes it back."
 msgstr "撤消即可恢复。"
 
-#: ui/app.slint:2993
+#: ui/app.slint:2997
 msgid "Run rule"
 msgstr "运行规则"
 
-#: ui/app.slint:3012
+#: ui/app.slint:3016
 msgid "Replace changes made elsewhere?"
 msgstr "要替换在其他地方所做的更改吗？"
 
-#: ui/app.slint:3013
+#: ui/app.slint:3017
 msgid "Run replies before your filters?"
 msgstr "在您的筛选器之前运行自动回复？"
 
-#: ui/app.slint:3016
+#: ui/app.slint:3020
 msgid ""
 "The automatic replies script Flectar Mail keeps on your server was changed "
 "outside Flectar Mail."
 msgstr ""
 "Flectar Mail 保存在您服务器上的自动回复脚本已在 Flectar Mail 之外被更改。"
 
-#: ui/app.slint:3017
+#: ui/app.slint:3021
 msgid ""
 "Your server runs this filter script of yours. Flectar Mail would run the "
 "automatic replies first, then your script, unchanged."
@@ -3538,43 +3556,43 @@ msgstr ""
 "您的服务器运行着您自己的筛选器脚本。Flectar Mail 会先运行自动回复，然后原样运"
 "行您的脚本。"
 
-#: ui/app.slint:3019
+#: ui/app.slint:3023
 msgid "Saving replaces those changes with what you set here."
 msgstr "保存后会用您在此处的设置替换这些更改。"
 
-#: ui/app.slint:3020
+#: ui/app.slint:3024
 msgid "Your filters keep running, also once replies are off."
 msgstr "您的筛选器会继续运行，即使关闭自动回复后也是如此。"
 
-#: ui/app.slint:3021
+#: ui/app.slint:3025
 msgid "Replace changes"
 msgstr "替换更改"
 
-#: ui/app.slint:3021
+#: ui/app.slint:3025
 msgid "Run both"
 msgstr "两者都运行"
 
-#: ui/app.slint:3255
+#: ui/app.slint:3259
 msgid "Mailbox startup failed"
 msgstr "邮箱启动失败"
 
-#: ui/app.slint:3261
+#: ui/app.slint:3265
 msgid "Flectar Mail could not open local storage"
 msgstr "Flectar Mail 无法打开本地存储"
 
-#: ui/app.slint:3274
+#: ui/app.slint:3278
 msgid "Diagnostic ID: {}"
 msgstr "诊断 ID：{}"
 
-#: ui/app.slint:3277
+#: ui/app.slint:3281
 msgid "Diagnostic ID {}"
 msgstr "诊断 ID {}"
 
-#: ui/app.slint:3282
+#: ui/app.slint:3286
 msgid "Retry"
 msgstr "重试"
 
-#: ui/app.slint:3290 ui/components/copyable-diagnostic.slint:43
+#: ui/app.slint:3294 ui/components/copyable-diagnostic.slint:43
 msgid "Copy diagnostics"
 msgstr "复制诊断信息"
 
@@ -3621,7 +3639,7 @@ msgid "Paused"
 msgstr "已暂停"
 
 #: ui/components/account-calendars.slint:73
-#: ui/dialogs/settings-dialog.slint:3197
+#: ui/dialogs/settings-dialog.slint:3214
 msgid "Sign-in required"
 msgstr "需要登录"
 
@@ -3662,7 +3680,7 @@ msgid "Invitations for events you create here are sent from {}."
 msgstr "在此创建的活动的邀请将通过 {} 发送。"
 
 #: ui/components/account-calendars.slint:275
-#: ui/dialogs/settings-dialog.slint:4655
+#: ui/dialogs/settings-dialog.slint:4672
 msgid "Add CalDAV calendar"
 msgstr "添加 CalDAV 日历"
 
@@ -3768,7 +3786,7 @@ msgid "Search sender addresses"
 msgstr "搜索发件地址"
 
 #: ui/components/account-mail-preferences.slint:422
-#: ui/dialogs/settings-dialog.slint:3207
+#: ui/dialogs/settings-dialog.slint:3224
 msgid "Edit"
 msgstr "编辑"
 
@@ -3824,7 +3842,7 @@ msgstr ""
 "Flectar Mail 会显示服务器是否接受了最近的邮件。"
 
 #: ui/components/account-mail-preferences.slint:450
-#: ui/dialogs/settings-dialog.slint:4980 ui/views/onboarding-view.slint:342
+#: ui/dialogs/settings-dialog.slint:4997 ui/views/onboarding-view.slint:342
 msgid "Email address"
 msgstr "电子邮件地址"
 
@@ -3863,9 +3881,9 @@ msgstr "添加发件人地址"
 #: ui/components/account-mail-preferences.slint:465
 #: ui/components/rule-editor.slint:515 ui/device-sync.slint:1168
 #: ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120
-#: ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:4731
-#: ui/dialogs/settings-dialog.slint:5069 ui/dialogs/settings-dialog.slint:5383
-#: ui/link-services.slint:131 ui/network.slint:433
+#: ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:4748
+#: ui/dialogs/settings-dialog.slint:5086 ui/dialogs/settings-dialog.slint:5400
+#: ui/link-services.slint:132 ui/network.slint:434
 #: ui/views/files-view.slint:571 ui/views/mail-reading-pane.slint:2573
 msgid "Cancel"
 msgstr "取消"
@@ -4031,7 +4049,7 @@ msgstr "仅回复我所在的组织"
 msgid "Senders from other domains get no reply."
 msgstr "来自其他域的发件人不会收到回复。"
 
-#: ui/components/account-mail-preferences.slint:653 ui/network.slint:203
+#: ui/components/account-mail-preferences.slint:653 ui/network.slint:204
 msgid "Saving…"
 msgstr "正在保存…"
 
@@ -4161,8 +4179,8 @@ msgstr "导出解密后的邮件"
 #: ui/components/account-mail-preferences.slint:729
 #: ui/components/composer-fields.slint:83 ui/components/notice-toast.slint:90
 #: ui/components/rule-editor.slint:348 ui/device-sync.slint:1419
-#: ui/dialogs/move-dialog.slint:213 ui/dialogs/settings-dialog.slint:4812
-#: ui/dialogs/settings-dialog.slint:5155 ui/dialogs/when-dialog.slint:197
+#: ui/dialogs/move-dialog.slint:213 ui/dialogs/settings-dialog.slint:4829
+#: ui/dialogs/settings-dialog.slint:5172 ui/dialogs/when-dialog.slint:197
 #: ui/folder-visibility.slint:137 ui/views/files-view.slint:657
 #: ui/views/files-view.slint:830 ui/window-chrome.slint:238
 msgid "Close"
@@ -4416,7 +4434,7 @@ msgid "Show calendars"
 msgstr "显示日历"
 
 #: ui/components/calendar-agenda.slint:69 ui/components/theme-editor.slint:782
-#: ui/dialogs/settings-dialog.slint:2299
+#: ui/dialogs/settings-dialog.slint:2316
 msgid "Reset"
 msgstr "重置"
 
@@ -6148,11 +6166,11 @@ msgstr "以下所有条件"
 msgid "any of these conditions"
 msgstr "以下任一条件"
 
-#: ui/components/rule-editor.slint:335 ui/dialogs/settings-dialog.slint:2633
+#: ui/components/rule-editor.slint:335 ui/dialogs/settings-dialog.slint:2650
 msgid "New rule"
 msgstr "新建规则"
 
-#: ui/components/rule-editor.slint:335 ui/dialogs/settings-dialog.slint:5242
+#: ui/components/rule-editor.slint:335 ui/dialogs/settings-dialog.slint:5259
 msgid "Edit rule"
 msgstr "编辑规则"
 
@@ -6425,7 +6443,7 @@ msgid "Checking for new mail…"
 msgstr "正在检查新邮件…"
 
 #: ui/components/sidebar-controls.slint:475
-#: ui/dialogs/settings-dialog.slint:3363 ui/views/mail-list-pane.slint:884
+#: ui/dialogs/settings-dialog.slint:3380 ui/views/mail-list-pane.slint:884
 msgid "Check for new mail"
 msgstr "检查新邮件"
 
@@ -6433,7 +6451,7 @@ msgstr "检查新邮件"
 msgid "New version available"
 msgstr "有新版本可用"
 
-#: ui/components/sidebar.slint:79 ui/dialogs/settings-dialog.slint:4303
+#: ui/components/sidebar.slint:79 ui/dialogs/settings-dialog.slint:4320
 msgid "Version {}"
 msgstr "版本 {}"
 
@@ -6543,12 +6561,12 @@ msgstr[0] "已打开 {n} 个标签页"
 msgid "Files"
 msgstr "文件"
 
-#: ui/components/tab-overview.slint:70 ui/dialogs/settings-dialog.slint:2323
-#: ui/dialogs/settings-dialog.slint:3608 ui/dialogs/settings-dialog.slint:4583
+#: ui/components/tab-overview.slint:70 ui/dialogs/settings-dialog.slint:2340
+#: ui/dialogs/settings-dialog.slint:3625 ui/dialogs/settings-dialog.slint:4600
 msgid "Contacts"
 msgstr "联系人"
 
-#: ui/components/tab-overview.slint:72 ui/dialogs/settings-dialog.slint:4037
+#: ui/components/tab-overview.slint:72 ui/dialogs/settings-dialog.slint:4054
 msgid "Mail"
 msgstr "邮件"
 
@@ -6557,7 +6575,7 @@ msgid "Close tab"
 msgstr "关闭标签页"
 
 #: ui/components/tab-overview.slint:200 ui/components/tab-overview.slint:224
-#: ui/dialogs/settings-dialog.slint:4065
+#: ui/dialogs/settings-dialog.slint:4082
 msgid "Tabs"
 msgstr "标签页"
 
@@ -6651,7 +6669,7 @@ msgid "Palette"
 msgstr "配色"
 
 #: ui/components/theme-editor.slint:621 ui/components/theme-editor.slint:633
-#: ui/dialogs/settings-dialog.slint:1668
+#: ui/dialogs/settings-dialog.slint:1666
 msgid "Default"
 msgstr "默认"
 
@@ -6745,7 +6763,7 @@ msgstr "关闭其他标签页"
 msgid "Close tabs to the right"
 msgstr "关闭右侧标签页"
 
-#: ui/components/zoom-controls.slint:20 ui/dialogs/settings-dialog.slint:4061
+#: ui/components/zoom-controls.slint:20 ui/dialogs/settings-dialog.slint:4078
 msgid "Zoom out"
 msgstr "缩小"
 
@@ -6757,7 +6775,7 @@ msgstr "重置缩放（{}%）"
 msgid "Zoom percentage"
 msgstr "缩放比例"
 
-#: ui/components/zoom-controls.slint:39 ui/dialogs/settings-dialog.slint:4060
+#: ui/components/zoom-controls.slint:39 ui/dialogs/settings-dialog.slint:4077
 msgid "Zoom in"
 msgstr "放大"
 
@@ -6770,7 +6788,7 @@ msgstr "适应宽度"
 msgid "Scan the QR code your other device shows."
 msgstr "扫描您的其他设备显示的二维码。"
 
-#: ui/device-sync.slint:186 ui/dialogs/settings-dialog.slint:5569
+#: ui/device-sync.slint:186 ui/dialogs/settings-dialog.slint:5586
 msgid "Unnamed device"
 msgstr "未命名设备"
 
@@ -6786,7 +6804,7 @@ msgstr "按月"
 msgid "Yearly"
 msgstr "按年"
 
-#: ui/device-sync.slint:379 ui/dialogs/settings-dialog.slint:4192
+#: ui/device-sync.slint:379 ui/dialogs/settings-dialog.slint:4209
 msgid "Flectar Mail Sync"
 msgstr "Flectar Mail Sync"
 
@@ -6794,7 +6812,7 @@ msgstr "Flectar Mail Sync"
 msgid "All your devices, one subscription"
 msgstr "所有设备，一份订阅"
 
-#: ui/device-sync.slint:416 ui/dialogs/settings-dialog.slint:4196
+#: ui/device-sync.slint:416 ui/dialogs/settings-dialog.slint:4213
 msgid "Scheduled emails go out from any of your devices"
 msgstr "定时邮件可从您的任意设备发出"
 
@@ -6806,7 +6824,7 @@ msgstr "延后、回复提醒和模板在每台设备上同步"
 msgid "Accounts, sign-ins, signatures, profiles and preferences"
 msgstr "账户、登录凭据、签名、配置文件和偏好设置"
 
-#: ui/device-sync.slint:419 ui/dialogs/settings-dialog.slint:4199
+#: ui/device-sync.slint:419 ui/dialogs/settings-dialog.slint:4216
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr "端到端加密：连 Flectar Mail 也无法读取"
 
@@ -6867,7 +6885,7 @@ msgid "{} a year"
 msgstr "每年 {}"
 
 #: ui/device-sync.slint:617 ui/dialogs/settings-dialog.slint:96
-#: ui/dialogs/settings-dialog.slint:4505 ui/folder-visibility.slint:186
+#: ui/dialogs/settings-dialog.slint:4522 ui/folder-visibility.slint:186
 msgid "Sync"
 msgstr "同步"
 
@@ -7036,7 +7054,7 @@ msgstr "此处所做的更改将等待上传；不会丢失任何内容。"
 msgid "Syncing with {}"
 msgstr "正在与 {} 同步"
 
-#: ui/device-sync.slint:738 ui/dialogs/settings-dialog.slint:2179
+#: ui/device-sync.slint:738 ui/dialogs/settings-dialog.slint:2196
 msgid "Syncing…"
 msgstr "正在同步…"
 
@@ -7052,7 +7070,7 @@ msgstr "上次同步时间：{}。"
 msgid "Last synced on {}."
 msgstr "上次同步于 {}。"
 
-#: ui/device-sync.slint:751 ui/dialogs/settings-dialog.slint:2179
+#: ui/device-sync.slint:751 ui/dialogs/settings-dialog.slint:2196
 msgid "Sync now"
 msgstr "立即同步"
 
@@ -7129,7 +7147,7 @@ msgstr "重新开启自动续订，或查看发票。"
 msgid "Change your plan or payment method, see invoices, or cancel."
 msgstr "更改您的套餐或付款方式、查看发票，或取消订阅。"
 
-#: ui/device-sync.slint:808 ui/dialogs/settings-dialog.slint:3629
+#: ui/device-sync.slint:808 ui/dialogs/settings-dialog.slint:3646
 #: ui/views/files-view.slint:603
 msgid "Manage"
 msgstr "管理"
@@ -7138,7 +7156,7 @@ msgstr "管理"
 msgid "Devices"
 msgstr "设备"
 
-#: ui/device-sync.slint:820 ui/dialogs/settings-dialog.slint:5570
+#: ui/device-sync.slint:820 ui/dialogs/settings-dialog.slint:5587
 msgid "Removing a device stops it from reading anything new."
 msgstr "移除设备后，它将无法再读取任何新内容。"
 
@@ -7210,7 +7228,7 @@ msgstr ""
 "关闭会保留此设备的账户和设置。删除还会从服务器上移除加密副本；每台设备都保留"
 "自己的副本。"
 
-#: ui/device-sync.slint:946 ui/dialogs/settings-dialog.slint:3833
+#: ui/device-sync.slint:946 ui/dialogs/settings-dialog.slint:3850
 msgid "Delete…"
 msgstr "删除…"
 
@@ -7343,7 +7361,7 @@ msgstr "设备已添加"
 
 #. Connecting once this device has scanned the other one's code.
 #: ui/device-sync.slint:1295 ui/device-sync.slint:1497
-#: ui/dialogs/settings-dialog.slint:4885 ui/views/onboarding-view.slint:494
+#: ui/dialogs/settings-dialog.slint:4902 ui/views/onboarding-view.slint:494
 msgid "Connecting…"
 msgstr "正在连接…"
 
@@ -7487,13 +7505,13 @@ msgstr ""
 "次。"
 
 #: ui/device-sync.slint:1546 ui/device-sync.slint:1554
-#: ui/dialogs/settings-dialog.slint:3664 ui/dialogs/settings-dialog.slint:4885
-#: ui/link-services.slint:224
+#: ui/dialogs/settings-dialog.slint:3681 ui/dialogs/settings-dialog.slint:4902
+#: ui/link-services.slint:225
 msgid "Connect"
 msgstr "连接"
 
 #: ui/dialogs/attachment-preview-dialog.slint:39
-#: ui/dialogs/settings-dialog.slint:4365 ui/views/files-view.slint:601
+#: ui/dialogs/settings-dialog.slint:4382 ui/views/files-view.slint:601
 msgid "Download"
 msgstr "下载"
 
@@ -7714,7 +7732,7 @@ msgid "Importing…"
 msgstr "正在导入…"
 
 #: ui/dialogs/contact-import-dialog.slint:170
-#: ui/dialogs/settings-dialog.slint:3861
+#: ui/dialogs/settings-dialog.slint:3878
 msgid "Import"
 msgstr "导入"
 
@@ -7894,11 +7912,11 @@ msgstr "将使用服务商的标准发件服务器代替 {}。"
 msgid "This account syncs with {} instead of downloading mail with POP3."
 msgstr "此账户通过 {} 同步，而不是用 POP3 下载邮件。"
 
-#: ui/dialogs/import-dialog.slint:156 ui/dialogs/settings-dialog.slint:3479
+#: ui/dialogs/import-dialog.slint:156 ui/dialogs/settings-dialog.slint:3496
 msgid "Mail is removed from the server once it's on this device."
 msgstr "邮件下载到此设备后即从服务器上移除。"
 
-#: ui/dialogs/import-dialog.slint:157 ui/dialogs/settings-dialog.slint:3478
+#: ui/dialogs/import-dialog.slint:157 ui/dialogs/settings-dialog.slint:3495
 msgid "Mail you delete here is removed from the server too."
 msgstr "您在此删除的邮件也会从服务器上移除。"
 
@@ -8071,7 +8089,7 @@ msgstr "停止"
 msgid "Continue in background"
 msgstr "在后台继续"
 
-#: ui/dialogs/import-dialog.slint:338 ui/dialogs/settings-dialog.slint:2258
+#: ui/dialogs/import-dialog.slint:338 ui/dialogs/settings-dialog.slint:2275
 msgid "Choose folder…"
 msgstr "选择文件夹…"
 
@@ -8314,7 +8332,7 @@ msgstr "移动到"
 msgid "Search folders"
 msgstr "搜索文件夹"
 
-#: ui/dialogs/move-dialog.slint:234 ui/dialogs/settings-dialog.slint:3523
+#: ui/dialogs/move-dialog.slint:234 ui/dialogs/settings-dialog.slint:3540
 #: ui/folder-visibility.slint:200
 msgid "Folders"
 msgstr "文件夹"
@@ -8816,15 +8834,15 @@ msgstr "始终"
 msgid "Until deleted here"
 msgstr "在此删除前一直保留"
 
-#: ui/dialogs/settings-dialog.slint:892 ui/link-services.slint:250
+#: ui/dialogs/settings-dialog.slint:892 ui/link-services.slint:251
 msgid "7 days"
 msgstr "7 天"
 
-#: ui/dialogs/settings-dialog.slint:893 ui/link-services.slint:250
+#: ui/dialogs/settings-dialog.slint:893 ui/link-services.slint:251
 msgid "14 days"
 msgstr "14 天"
 
-#: ui/dialogs/settings-dialog.slint:894 ui/link-services.slint:250
+#: ui/dialogs/settings-dialog.slint:894 ui/link-services.slint:251
 msgid "30 days"
 msgstr "30 天"
 
@@ -9080,11 +9098,11 @@ msgstr "服务 Flectar 基础账户 登录 付费订阅 设备同步 企业邮�
 msgid "about version credits contributors license flectar"
 msgstr "关于 版本 致谢 贡献者 许可 flectar"
 
-#: ui/dialogs/settings-dialog.slint:1017 ui/dialogs/settings-dialog.slint:4458
+#: ui/dialogs/settings-dialog.slint:1017 ui/dialogs/settings-dialog.slint:4475
 msgid "Privacy policy"
 msgstr "隐私政策"
 
-#: ui/dialogs/settings-dialog.slint:1018 ui/dialogs/settings-dialog.slint:4472
+#: ui/dialogs/settings-dialog.slint:1018 ui/dialogs/settings-dialog.slint:4489
 msgid "Withdraw consent…"
 msgstr "撤回同意…"
 
@@ -9092,78 +9110,78 @@ msgstr "撤回同意…"
 msgid "updates new version release download check"
 msgstr "更新 新版本 发布 下载 检查"
 
-#: ui/dialogs/settings-dialog.slint:1435 ui/dialogs/settings-dialog.slint:4577
+#: ui/dialogs/settings-dialog.slint:1435 ui/dialogs/settings-dialog.slint:4594
 msgid "Search settings"
 msgstr "搜索设置"
 
-#: ui/dialogs/settings-dialog.slint:1435 ui/dialogs/settings-dialog.slint:4577
+#: ui/dialogs/settings-dialog.slint:1435 ui/dialogs/settings-dialog.slint:4594
 msgid "Clear settings search"
 msgstr "清除设置搜索"
 
-#: ui/dialogs/settings-dialog.slint:1439 ui/dialogs/settings-dialog.slint:4578
+#: ui/dialogs/settings-dialog.slint:1439 ui/dialogs/settings-dialog.slint:4595
 msgid "SETTINGS"
 msgstr "设置"
 
-#: ui/dialogs/settings-dialog.slint:1441 ui/dialogs/settings-dialog.slint:4579
+#: ui/dialogs/settings-dialog.slint:1441 ui/dialogs/settings-dialog.slint:4596
 msgid "No settings found"
 msgstr "未找到设置项"
 
 #: ui/dialogs/settings-dialog.slint:1442 ui/dialogs/settings-dialog.slint:1479
-#: ui/dialogs/settings-dialog.slint:4074 ui/dialogs/settings-dialog.slint:4580
+#: ui/dialogs/settings-dialog.slint:4091 ui/dialogs/settings-dialog.slint:4597
 msgid "General"
 msgstr "常规"
 
-#: ui/dialogs/settings-dialog.slint:1443 ui/dialogs/settings-dialog.slint:2811
-#: ui/dialogs/settings-dialog.slint:4581 ui/dialogs/settings-dialog.slint:5200
+#: ui/dialogs/settings-dialog.slint:1443 ui/dialogs/settings-dialog.slint:2828
+#: ui/dialogs/settings-dialog.slint:4598 ui/dialogs/settings-dialog.slint:5217
 msgid "Accounts"
 msgstr "账户"
 
-#: ui/dialogs/settings-dialog.slint:1446 ui/dialogs/settings-dialog.slint:2580
-#: ui/dialogs/settings-dialog.slint:4584
+#: ui/dialogs/settings-dialog.slint:1446 ui/dialogs/settings-dialog.slint:2597
+#: ui/dialogs/settings-dialog.slint:4601
 msgid "Rules"
 msgstr "规则"
 
-#: ui/dialogs/settings-dialog.slint:1447 ui/dialogs/settings-dialog.slint:2521
-#: ui/dialogs/settings-dialog.slint:4585
+#: ui/dialogs/settings-dialog.slint:1447 ui/dialogs/settings-dialog.slint:2538
+#: ui/dialogs/settings-dialog.slint:4602
 msgid "Translation"
 msgstr "翻译"
 
-#: ui/dialogs/settings-dialog.slint:1448 ui/dialogs/settings-dialog.slint:2552
-#: ui/dialogs/settings-dialog.slint:4586
+#: ui/dialogs/settings-dialog.slint:1448 ui/dialogs/settings-dialog.slint:2569
+#: ui/dialogs/settings-dialog.slint:4603
 msgid "AI"
 msgstr "AI"
 
-#: ui/dialogs/settings-dialog.slint:1449 ui/dialogs/settings-dialog.slint:3884
-#: ui/dialogs/settings-dialog.slint:4587
+#: ui/dialogs/settings-dialog.slint:1449 ui/dialogs/settings-dialog.slint:3901
+#: ui/dialogs/settings-dialog.slint:4604
 msgid "Notifications"
 msgstr "通知"
 
-#: ui/dialogs/settings-dialog.slint:1450 ui/dialogs/settings-dialog.slint:4511
+#: ui/dialogs/settings-dialog.slint:1450 ui/dialogs/settings-dialog.slint:4528
 msgid "Shortcuts"
 msgstr "快捷键"
 
-#: ui/dialogs/settings-dialog.slint:1451 ui/dialogs/settings-dialog.slint:3793
-#: ui/dialogs/settings-dialog.slint:4589
+#: ui/dialogs/settings-dialog.slint:1451 ui/dialogs/settings-dialog.slint:3810
+#: ui/dialogs/settings-dialog.slint:4606
 msgid "Storage"
 msgstr "存储"
 
-#: ui/dialogs/settings-dialog.slint:1452 ui/dialogs/settings-dialog.slint:3767
-#: ui/dialogs/settings-dialog.slint:4590
+#: ui/dialogs/settings-dialog.slint:1452 ui/dialogs/settings-dialog.slint:3784
+#: ui/dialogs/settings-dialog.slint:4607
 msgid "Network"
 msgstr "网络"
 
-#: ui/dialogs/settings-dialog.slint:1453 ui/dialogs/settings-dialog.slint:4123
-#: ui/dialogs/settings-dialog.slint:4591
+#: ui/dialogs/settings-dialog.slint:1453 ui/dialogs/settings-dialog.slint:4140
+#: ui/dialogs/settings-dialog.slint:4608
 msgid "AI agents"
 msgstr "AI 智能体"
 
-#: ui/dialogs/settings-dialog.slint:1454 ui/dialogs/settings-dialog.slint:4151
-#: ui/dialogs/settings-dialog.slint:4592
+#: ui/dialogs/settings-dialog.slint:1454 ui/dialogs/settings-dialog.slint:4168
+#: ui/dialogs/settings-dialog.slint:4609
 msgid "Services"
 msgstr "服务"
 
-#: ui/dialogs/settings-dialog.slint:1455 ui/dialogs/settings-dialog.slint:4254
-#: ui/dialogs/settings-dialog.slint:4593
+#: ui/dialogs/settings-dialog.slint:1455 ui/dialogs/settings-dialog.slint:4271
+#: ui/dialogs/settings-dialog.slint:4610
 msgid "About"
 msgstr "关于"
 
@@ -9251,11 +9269,11 @@ msgstr "菜单、列表和设置中的文字。邮件缩放保持独立。"
 msgid "Smaller"
 msgstr "更小"
 
-#: ui/dialogs/settings-dialog.slint:1649
+#: ui/dialogs/settings-dialog.slint:1649 ui/dialogs/settings-dialog.slint:1666
 msgid "Large"
 msgstr "大"
 
-#: ui/dialogs/settings-dialog.slint:1649
+#: ui/dialogs/settings-dialog.slint:1649 ui/dialogs/settings-dialog.slint:1666
 msgid "Larger"
 msgstr "更大"
 
@@ -9263,58 +9281,77 @@ msgstr "更大"
 msgid "Largest"
 msgstr "最大"
 
-#: ui/dialogs/settings-dialog.slint:1662
+#: ui/dialogs/settings-dialog.slint:1664
+msgid "Corners"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint:1665
+msgid "How round buttons, fields, cards and menus are."
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint:1666
+msgid "Square"
+msgstr ""
+
+#: ui/dialogs/settings-dialog.slint:1666
+#, fuzzy
+#| msgctxt "text size"
+#| msgid "Small"
+msgid "Small"
+msgstr "小"
+
+#: ui/dialogs/settings-dialog.slint:1679
 msgid "Workspace layout"
 msgstr "工作区布局"
 
-#: ui/dialogs/settings-dialog.slint:1674
+#: ui/dialogs/settings-dialog.slint:1691
 msgid "Minimal"
 msgstr "极简"
 
-#: ui/dialogs/settings-dialog.slint:1694
+#: ui/dialogs/settings-dialog.slint:1711
 msgid "Language and time"
 msgstr "语言和时间"
 
-#: ui/dialogs/settings-dialog.slint:1697
+#: ui/dialogs/settings-dialog.slint:1714
 msgid "Display language"
 msgstr "显示语言"
 
-#: ui/dialogs/settings-dialog.slint:1698
+#: ui/dialogs/settings-dialog.slint:1715
 msgid "Follow your device language when a translation is available."
 msgstr "有可用翻译时跟随设备语言。"
 
-#: ui/dialogs/settings-dialog.slint:1698
+#: ui/dialogs/settings-dialog.slint:1715
 msgid "Choose the language used throughout Flectar Mail."
 msgstr "选择 Flectar Mail 整体界面使用的语言。"
 
-#: ui/dialogs/settings-dialog.slint:1708
+#: ui/dialogs/settings-dialog.slint:1725
 msgid "Time format"
 msgstr "时间格式"
 
-#: ui/dialogs/settings-dialog.slint:1709
+#: ui/dialogs/settings-dialog.slint:1726
 msgid "Follow your region, for example {}."
 msgstr "遵循所在地区的习惯，例如 {}。"
 
-#: ui/dialogs/settings-dialog.slint:1709
+#: ui/dialogs/settings-dialog.slint:1726
 msgid "Times appear as {}."
 msgstr "时间显示为 {}。"
 
-#: ui/dialogs/settings-dialog.slint:1721
+#: ui/dialogs/settings-dialog.slint:1738
 msgid ""
 "Add a language in Windows Settings, under Time & language, to check spelling."
 msgstr "请在 Windows 设置的“时间和语言”下添加语言，以便进行拼写检查。"
 
-#: ui/dialogs/settings-dialog.slint:1723
+#: ui/dialogs/settings-dialog.slint:1740
 msgid "Turn on the spell checker in Android's settings to check spelling."
 msgstr "请在 Android 设置中开启拼写检查器，以便进行拼写检查。"
 
-#: ui/dialogs/settings-dialog.slint:1725
+#: ui/dialogs/settings-dialog.slint:1742
 msgid ""
 "Install Hunspell dictionaries for your languages from your system's software "
 "to check spelling."
 msgstr "请从系统的软件中心安装所用语言的 Hunspell 词典，以便进行拼写检查。"
 
-#: ui/dialogs/settings-dialog.slint:1727
+#: ui/dialogs/settings-dialog.slint:1744
 msgid ""
 "Underline misspelled words in messages you write, in the languages set in "
 "System Settings. Right-click a word for corrections."
@@ -9322,7 +9359,7 @@ msgstr ""
 "在您撰写的邮件中，按系统设置中的语言为拼错的单词添加下划线。右键点击单词可查"
 "看更正建议。"
 
-#: ui/dialogs/settings-dialog.slint:1729
+#: ui/dialogs/settings-dialog.slint:1746
 msgid ""
 "Underline misspelled words in messages you write, in the language set for "
 "Android's spell checker. Tap a word for corrections."
@@ -9330,7 +9367,7 @@ msgstr ""
 "在您撰写的邮件中，按 Android 拼写检查器的语言为拼错的单词添加下划线。点击单词"
 "可查看更正建议。"
 
-#: ui/dialogs/settings-dialog.slint:1731
+#: ui/dialogs/settings-dialog.slint:1748
 msgid ""
 "Underline misspelled words in messages you write, in your preferred "
 "languages from Settings. Tap a word for corrections."
@@ -9338,7 +9375,7 @@ msgstr ""
 "在您撰写的邮件中，按设置中的首选语言为拼错的单词添加下划线。点击单词可查看更"
 "正建议。"
 
-#: ui/dialogs/settings-dialog.slint:1732
+#: ui/dialogs/settings-dialog.slint:1749
 msgid ""
 "Underline misspelled words in messages you write. Right-click a word for "
 "corrections and languages."
@@ -9346,46 +9383,46 @@ msgstr ""
 "在您撰写的邮件中为拼错的单词添加下划线。右键点击单词可查看更正建议和语言设"
 "置。"
 
-#: ui/dialogs/settings-dialog.slint:1756
+#: ui/dialogs/settings-dialog.slint:1773
 msgid "Inbox behavior"
 msgstr "收件箱行为"
 
-#: ui/dialogs/settings-dialog.slint:1759 ui/mailbox-words.slint:55
+#: ui/dialogs/settings-dialog.slint:1776 ui/mailbox-words.slint:55
 msgid "Unified Inbox"
 msgstr "统一收件箱"
 
-#: ui/dialogs/settings-dialog.slint:1760
+#: ui/dialogs/settings-dialog.slint:1777
 msgid "DEFAULT"
 msgstr "默认"
 
-#: ui/dialogs/settings-dialog.slint:1762
+#: ui/dialogs/settings-dialog.slint:1779
 msgid "Combines incoming messages from every connected account."
 msgstr "汇总所有已连接账户收到的邮件。"
 
-#: ui/dialogs/settings-dialog.slint:1766
+#: ui/dialogs/settings-dialog.slint:1783
 msgid "Group messages by date"
 msgstr "按日期对消息进行分组"
 
-#: ui/dialogs/settings-dialog.slint:1767
+#: ui/dialogs/settings-dialog.slint:1784
 msgid "Show collapsible date sections in the mail list."
 msgstr "在邮件列表中显示可折叠日期部分。"
 
-#: ui/dialogs/settings-dialog.slint:1779
+#: ui/dialogs/settings-dialog.slint:1796
 msgid "Conversation view"
 msgstr "会话视图"
 
-#: ui/dialogs/settings-dialog.slint:1780
+#: ui/dialogs/settings-dialog.slint:1797
 msgid ""
 "Group replies with the messages they answer. Turn this off to list, open and "
 "act on each message on its own."
 msgstr ""
 "将回复与其所答复的邮件归为一组。关闭后，每封邮件会单独列出、打开和操作。"
 
-#: ui/dialogs/settings-dialog.slint:1792
+#: ui/dialogs/settings-dialog.slint:1809
 msgid "Keep messages open"
 msgstr "保持邮件展开"
 
-#: ui/dialogs/settings-dialog.slint:1793
+#: ui/dialogs/settings-dialog.slint:1810
 msgid ""
 "Messages you open in a conversation stay open when you open another. Turn "
 "this off to read one at a time."
@@ -9393,11 +9430,11 @@ msgstr ""
 "在同一会话中，您打开的邮件在打开另一封时会保持展开。关闭此选项可一封一封地阅"
 "读。"
 
-#: ui/dialogs/settings-dialog.slint:1806
+#: ui/dialogs/settings-dialog.slint:1823
 msgid "Mark messages as read"
 msgstr "将邮件标为已读"
 
-#: ui/dialogs/settings-dialog.slint:1807
+#: ui/dialogs/settings-dialog.slint:1824
 msgid ""
 "When an unread message you open counts as read. With a delay, messages you "
 "only pass over stay unread. Never leaves them for you to mark."
@@ -9405,31 +9442,31 @@ msgstr ""
 "打开的未读邮件何时算作已读。设置延迟后，仅一扫而过的邮件保持未读。选择“从不”"
 "则由您手动标记。"
 
-#: ui/dialogs/settings-dialog.slint:1820
+#: ui/dialogs/settings-dialog.slint:1837
 msgid "Show messages as"
 msgstr "邮件显示方式"
 
-#: ui/dialogs/settings-dialog.slint:1821
+#: ui/dialogs/settings-dialog.slint:1838
 msgid ""
 "How messages show when you open them. Each one can switch to plain text or "
 "back in its menu."
 msgstr "打开邮件时的显示方式。每封邮件都可以在其菜单中切换为纯文本或还原。"
 
-#: ui/dialogs/settings-dialog.slint:1834
+#: ui/dialogs/settings-dialog.slint:1851
 msgid "Plain text in a fixed-width font"
 msgstr "等宽字体的纯文本"
 
-#: ui/dialogs/settings-dialog.slint:1835
+#: ui/dialogs/settings-dialog.slint:1852
 msgid ""
 "Plain-text messages keep the columns their senders lined up. Each device "
 "keeps its own choice."
 msgstr "纯文本邮件会保留发件人排版好的列对齐。每台设备各自保留自己的选择。"
 
-#: ui/dialogs/settings-dialog.slint:1847 ui/read-receipts.slint:126
+#: ui/dialogs/settings-dialog.slint:1864 ui/read-receipts.slint:126
 msgid "Read receipts"
 msgstr "已读回执"
 
-#: ui/dialogs/settings-dialog.slint:1848
+#: ui/dialogs/settings-dialog.slint:1865
 msgid ""
 "When a sender asks to be notified that you read their message. Always send "
 "still asks when a request looks unusual."
@@ -9437,11 +9474,11 @@ msgstr ""
 "当发件人请求已读通知时的处理方式。即使是“始终发送”，在请求看起来异常时也会询"
 "问。"
 
-#: ui/dialogs/settings-dialog.slint:1872
+#: ui/dialogs/settings-dialog.slint:1889
 msgid "Writing"
 msgstr "撰写"
 
-#: ui/dialogs/settings-dialog.slint:1876
+#: ui/dialogs/settings-dialog.slint:1893
 msgid ""
 "New messages, replies and forwards start in this font. Default names none, "
 "so each reader sees their own."
@@ -9449,118 +9486,118 @@ msgstr ""
 "新邮件、回复和转发以该字体开始。“默认”不指定字体，因此每位读者看到的都是自己"
 "的字体。"
 
-#: ui/dialogs/settings-dialog.slint:1887
+#: ui/dialogs/settings-dialog.slint:1904
 msgid "New messages, replies and forwards start at this size."
 msgstr "新邮件、回复和转发以该字号开始。"
 
-#: ui/dialogs/settings-dialog.slint:1898
+#: ui/dialogs/settings-dialog.slint:1915
 msgid "Write in a new window"
 msgstr "在新窗口中撰写"
 
-#: ui/dialogs/settings-dialog.slint:1899
+#: ui/dialogs/settings-dialog.slint:1916
 msgid ""
 "New messages, replies, forwards and drafts open in a window of their own, so "
 "your mail stays in view."
 msgstr "新邮件、回复、转发和草稿会在各自的窗口中打开，让您的邮件始终保持可见。"
 
-#: ui/dialogs/settings-dialog.slint:1939
+#: ui/dialogs/settings-dialog.slint:1956
 msgid "Sending"
 msgstr "发送"
 
-#: ui/dialogs/settings-dialog.slint:1942
+#: ui/dialogs/settings-dialog.slint:1959
 msgid "Undo send"
 msgstr "撤回发送"
 
-#: ui/dialogs/settings-dialog.slint:1943
+#: ui/dialogs/settings-dialog.slint:1960
 msgid ""
 "How long a sent message waits before it leaves, so that you can take it back."
 msgstr "已发送的邮件在发出前等待的时间，以便您将其收回。"
 
-#: ui/dialogs/settings-dialog.slint:1968
+#: ui/dialogs/settings-dialog.slint:1985
 msgid "Add invitations to my calendar"
 msgstr "将邀请添加到我的日历"
 
-#: ui/dialogs/settings-dialog.slint:1969
+#: ui/dialogs/settings-dialog.slint:1986
 msgid "People you know are those you've emailed or saved as contacts."
 msgstr "“认识的人”是指您曾发过邮件或已保存为联系人的对象。"
 
-#: ui/dialogs/settings-dialog.slint:1970
+#: ui/dialogs/settings-dialog.slint:1987
 msgid "From everyone"
 msgstr "来自所有人"
 
-#: ui/dialogs/settings-dialog.slint:1970
+#: ui/dialogs/settings-dialog.slint:1987
 msgid "Only from people I know"
 msgstr "仅来自我认识的人"
 
-#: ui/dialogs/settings-dialog.slint:1970
+#: ui/dialogs/settings-dialog.slint:1987
 msgid "Only when I answer"
 msgstr "仅在我答复时"
 
-#: ui/dialogs/settings-dialog.slint:1996
+#: ui/dialogs/settings-dialog.slint:2013
 msgid "Remote images"
 msgstr "远程图片"
 
-#: ui/dialogs/settings-dialog.slint:1997
+#: ui/dialogs/settings-dialog.slint:2014
 msgid "Load sender favicons and images embedded in message bodies."
 msgstr "加载发件人网站图标和邮件正文中嵌入的图片。"
 
-#: ui/dialogs/settings-dialog.slint:1997
+#: ui/dialogs/settings-dialog.slint:2014
 msgid "Unavailable in this minimal build."
 msgstr "当前精简版本不支持。"
 
-#: ui/dialogs/settings-dialog.slint:1998
+#: ui/dialogs/settings-dialog.slint:2015
 msgid "Off by default to block tracking pixels and minimize memory use."
 msgstr "默认关闭，以阻止跟踪像素并减少内存占用。"
 
-#: ui/dialogs/settings-dialog.slint:2024
+#: ui/dialogs/settings-dialog.slint:2041
 msgid "Keep running in system tray"
 msgstr "在系统托盘中保持运行"
 
-#: ui/dialogs/settings-dialog.slint:2024
+#: ui/dialogs/settings-dialog.slint:2041
 msgid "Keep running in the background"
 msgstr "在后台保持运行"
 
-#: ui/dialogs/settings-dialog.slint:2025
+#: ui/dialogs/settings-dialog.slint:2042
 msgid "Closing the window hides Flectar Mail while mail continues syncing."
 msgstr "关闭窗口会隐藏 Flectar Mail，邮件仍在后台同步。"
 
-#: ui/dialogs/settings-dialog.slint:2026
+#: ui/dialogs/settings-dialog.slint:2043
 msgid "Disabled by default; Quit from the tray menu stops the app."
 msgstr "默认关闭；从托盘菜单选择“退出”可停止应用。"
 
-#: ui/dialogs/settings-dialog.slint:2026
+#: ui/dialogs/settings-dialog.slint:2043
 msgid "Disabled by default; open Flectar Mail again to bring its window back."
 msgstr "默认关闭；重新打开 Flectar Mail 即可恢复窗口。"
 
-#: ui/dialogs/settings-dialog.slint:2052
+#: ui/dialogs/settings-dialog.slint:2069
 msgid "Start automatically"
 msgstr "自动启动"
 
-#: ui/dialogs/settings-dialog.slint:2053
+#: ui/dialogs/settings-dialog.slint:2070
 msgid "Opens Flectar Mail when you sign in."
 msgstr "登录时打开 Flectar Mail。"
 
-#: ui/dialogs/settings-dialog.slint:2053
+#: ui/dialogs/settings-dialog.slint:2070
 msgid "Starts Flectar Mail in the system tray when you sign in."
 msgstr "登录时在系统托盘中启动 Flectar Mail。"
 
-#: ui/dialogs/settings-dialog.slint:2053
+#: ui/dialogs/settings-dialog.slint:2070
 msgid "Starts Flectar Mail in the background when you sign in."
 msgstr "登录时在后台启动 Flectar Mail。"
 
-#: ui/dialogs/settings-dialog.slint:2054
+#: ui/dialogs/settings-dialog.slint:2071
 msgid "Disabled by default; also listed in your system's startup apps."
 msgstr "默认关闭；也会显示在系统的启动应用列表中。"
 
-#: ui/dialogs/settings-dialog.slint:2080
+#: ui/dialogs/settings-dialog.slint:2097
 msgid "Default email app"
 msgstr "默认电子邮件应用"
 
-#: ui/dialogs/settings-dialog.slint:2083
+#: ui/dialogs/settings-dialog.slint:2100
 msgid "Email links in browsers and other apps open in Flectar Mail."
 msgstr "浏览器和其他应用中的电子邮件链接会在 Flectar Mail 中打开。"
 
-#: ui/dialogs/settings-dialog.slint:2084
+#: ui/dialogs/settings-dialog.slint:2101
 msgid ""
 "To open email links from browsers and other apps here, choose Flectar Mail "
 "for email in your system's default apps."
@@ -9568,7 +9605,7 @@ msgstr ""
 "要在此处打开来自浏览器和其他应用的电子邮件链接，请在系统的默认应用中选择 "
 "Flectar Mail 作为电子邮件应用。"
 
-#: ui/dialogs/settings-dialog.slint:2085
+#: ui/dialogs/settings-dialog.slint:2102
 msgid ""
 "Add Flectar Mail to your applications menu to open email links from browsers "
 "and other apps here."
@@ -9576,121 +9613,121 @@ msgstr ""
 "请将 Flectar Mail 添加到您的应用菜单，以便在此处打开来自浏览器和其他应用的电"
 "子邮件链接。"
 
-#: ui/dialogs/settings-dialog.slint:2086
+#: ui/dialogs/settings-dialog.slint:2103
 msgid "Open email links from browsers and other apps in Flectar Mail."
 msgstr "在 Flectar Mail 中打开来自浏览器和其他应用的电子邮件链接。"
 
-#: ui/dialogs/settings-dialog.slint:2093
+#: ui/dialogs/settings-dialog.slint:2110
 msgid "Opens Default apps in Windows Settings, where you choose Flectar Mail."
 msgstr "打开 Windows 设置中的“默认应用”，在那里选择 Flectar Mail。"
 
-#: ui/dialogs/settings-dialog.slint:2094
+#: ui/dialogs/settings-dialog.slint:2111
 msgid "macOS asks you to confirm the change."
 msgstr "macOS 会要求您确认此更改。"
 
-#: ui/dialogs/settings-dialog.slint:2095
+#: ui/dialogs/settings-dialog.slint:2112
 msgid ""
 "Run the AppImage with --integrate, or add it with your AppImage manager."
 msgstr "使用 --integrate 参数运行 AppImage，或通过您的 AppImage 管理器添加。"
 
-#: ui/dialogs/settings-dialog.slint:2096
+#: ui/dialogs/settings-dialog.slint:2113
 msgid ""
 "Links fill in a new message for you to review; files are never attached from "
 "them."
 msgstr "链接会自动填充新邮件供您检查；绝不会从中自动添加附件。"
 
-#: ui/dialogs/settings-dialog.slint:2111
+#: ui/dialogs/settings-dialog.slint:2128
 msgid "Make default"
 msgstr "设为默认"
 
-#: ui/dialogs/settings-dialog.slint:2119
+#: ui/dialogs/settings-dialog.slint:2136
 msgid "Remove from Windows"
 msgstr "从 Windows 中移除"
 
-#: ui/dialogs/settings-dialog.slint:2143
+#: ui/dialogs/settings-dialog.slint:2160
 msgid "Sync and notifications"
 msgstr "同步与通知"
 
-#: ui/dialogs/settings-dialog.slint:2147
+#: ui/dialogs/settings-dialog.slint:2164
 msgid "How often to refresh when an instant provider update is unavailable."
 msgstr "服务商不支持即时推送时的刷新频率。"
 
-#: ui/dialogs/settings-dialog.slint:2158 ui/dialogs/settings-dialog.slint:3902
+#: ui/dialogs/settings-dialog.slint:2175 ui/dialogs/settings-dialog.slint:3919
 msgid "Choose which incoming messages can alert you."
 msgstr "选择哪些收到的邮件会提醒您。"
 
-#: ui/dialogs/settings-dialog.slint:2171
+#: ui/dialogs/settings-dialog.slint:2188
 msgid "Provider synchronization is ready."
 msgstr "服务商同步已就绪。"
 
-#: ui/dialogs/settings-dialog.slint:2198
+#: ui/dialogs/settings-dialog.slint:2215
 msgid "Renderer"
 msgstr "渲染器"
 
-#: ui/dialogs/settings-dialog.slint:2199
+#: ui/dialogs/settings-dialog.slint:2216
 msgid "Changes take effect after restarting Flectar Mail."
 msgstr "更改将在重启 Flectar Mail 后生效。"
 
-#: ui/dialogs/settings-dialog.slint:2199
+#: ui/dialogs/settings-dialog.slint:2216
 msgid "GPU mode is unavailable in this build."
 msgstr "当前版本不支持 GPU 模式。"
 
-#: ui/dialogs/settings-dialog.slint:2200
+#: ui/dialogs/settings-dialog.slint:2217
 msgid "CPU — Low Memory"
 msgstr "CPU — 低内存"
 
-#: ui/dialogs/settings-dialog.slint:2200
+#: ui/dialogs/settings-dialog.slint:2217
 msgid "GPU — WGPU"
 msgstr "GPU — WGPU"
 
-#: ui/dialogs/settings-dialog.slint:2214
+#: ui/dialogs/settings-dialog.slint:2231
 msgid "GPU — WGPU could not start, so CPU — Low Memory is active."
 msgstr "GPU — WGPU 无法启动，因此已启用 CPU — 低内存。"
 
-#: ui/dialogs/settings-dialog.slint:2214
+#: ui/dialogs/settings-dialog.slint:2231
 msgid "Restart required. Your current renderer is still active."
 msgstr "需要重启。当前渲染器仍在运行。"
 
-#: ui/dialogs/settings-dialog.slint:2214
+#: ui/dialogs/settings-dialog.slint:2231
 msgid "Active: GPU — WGPU"
 msgstr "当前：GPU — WGPU"
 
-#: ui/dialogs/settings-dialog.slint:2214
+#: ui/dialogs/settings-dialog.slint:2231
 msgid "Active: CPU — Low Memory"
 msgstr "当前：CPU — 低内存"
 
-#: ui/dialogs/settings-dialog.slint:2240 ui/dialogs/settings-dialog.slint:2273
+#: ui/dialogs/settings-dialog.slint:2257 ui/dialogs/settings-dialog.slint:2290
 msgid "Download location"
 msgstr "下载位置"
 
-#: ui/dialogs/settings-dialog.slint:2249 ui/dialogs/settings-dialog.slint:2282
+#: ui/dialogs/settings-dialog.slint:2266 ui/dialogs/settings-dialog.slint:2299
 msgid ""
 "Saving an attachment asks where to put it, starting in the folder your "
 "system suggests."
 msgstr "保存附件时会询问保存位置，默认从系统建议的文件夹开始。"
 
-#: ui/dialogs/settings-dialog.slint:2326
+#: ui/dialogs/settings-dialog.slint:2343
 msgid ""
 "Keep your address book clean while still making frequent recipients easy to "
 "find."
 msgstr "让通讯录保持整洁，同时仍能快速找到常联系的收件人。"
 
-#: ui/dialogs/settings-dialog.slint:2348
+#: ui/dialogs/settings-dialog.slint:2365
 msgid "Remember people I email"
 msgstr "记住我发过邮件的人"
 
-#: ui/dialogs/settings-dialog.slint:2349
+#: ui/dialogs/settings-dialog.slint:2366
 msgid ""
 "While enabled, remember To, Cc, and Bcc recipients from new sends and synced "
 "Sent mail."
 msgstr ""
 "启用后，将记住新发送邮件以及已同步的“已发送”邮件中的收件人、抄送和密送地址。"
 
-#: ui/dialogs/settings-dialog.slint:2364
+#: ui/dialogs/settings-dialog.slint:2381
 msgid "Remember incoming senders"
 msgstr "记住来信的发件人"
 
-#: ui/dialogs/settings-dialog.slint:2365
+#: ui/dialogs/settings-dialog.slint:2382
 msgid ""
 "Remember human senders from new mail. Automated, spam, trash, and existing "
 "mail are excluded."
@@ -9698,32 +9735,32 @@ msgstr ""
 "记住新邮件中的发件人（不含自动发送的地址）。垃圾邮件、废纸篓中的邮件以及已有"
 "邮件不在其列。"
 
-#: ui/dialogs/settings-dialog.slint:2380
+#: ui/dialogs/settings-dialog.slint:2397
 msgid "Use suggestions from all accounts"
 msgstr "汇总所有账户的推荐"
 
-#: ui/dialogs/settings-dialog.slint:2381
+#: ui/dialogs/settings-dialog.slint:2398
 msgid ""
 "Include people emailed from any connected account. Turn off to keep learned "
 "recipients account-specific."
 msgstr "纳入所有已连接账户中联系过的人。关闭后，已记住的收件人将按账户区分。"
 
-#: ui/dialogs/settings-dialog.slint:2396
+#: ui/dialogs/settings-dialog.slint:2413
 msgid "Use suggestions when composing"
 msgstr "撰写邮件时使用推荐"
 
-#: ui/dialogs/settings-dialog.slint:2397
+#: ui/dialogs/settings-dialog.slint:2414
 msgid ""
 "Include learned people in recipient autocomplete. Saved and CardDAV contacts "
 "are always available."
 msgstr ""
 "在收件人自动补全中纳入已记住的人。已保存的联系人和 CardDAV 联系人始终可用。"
 
-#: ui/dialogs/settings-dialog.slint:2418
+#: ui/dialogs/settings-dialog.slint:2435
 msgid "Suggested people"
 msgstr "推荐联系人"
 
-#: ui/dialogs/settings-dialog.slint:2421
+#: ui/dialogs/settings-dialog.slint:2438
 msgid ""
 "People you email remain available as local suggestions and never sync to "
 "CardDAV. Clear them any time to restart learning."
@@ -9731,19 +9768,19 @@ msgstr ""
 "您联系过的人会作为本地推荐保留，且从不同步到 CardDAV。随时可以清除，清除后将"
 "重新开始积累。"
 
-#: ui/dialogs/settings-dialog.slint:2439
+#: ui/dialogs/settings-dialog.slint:2456
 msgid "Clear now"
 msgstr "立即清除"
 
-#: ui/dialogs/settings-dialog.slint:2439
+#: ui/dialogs/settings-dialog.slint:2456
 msgid "Clear suggested people"
 msgstr "清除推荐联系人"
 
-#: ui/dialogs/settings-dialog.slint:2462
+#: ui/dialogs/settings-dialog.slint:2479
 msgid "Blocked senders"
 msgstr "已屏蔽的发件人"
 
-#: ui/dialogs/settings-dialog.slint:2465
+#: ui/dialogs/settings-dialog.slint:2482
 msgid ""
 "Their mail goes to Spam when Flectar Mail receives it. Block a sender from "
 "the menu of one of their messages."
@@ -9751,19 +9788,19 @@ msgstr ""
 "Flectar Mail 收到他们的邮件时会将其归入垃圾邮件。可从他们任一邮件的菜单中进行"
 "屏蔽。"
 
-#: ui/dialogs/settings-dialog.slint:2471
+#: ui/dialogs/settings-dialog.slint:2488
 msgid "No one is blocked."
 msgstr "没有屏蔽任何人。"
 
-#: ui/dialogs/settings-dialog.slint:2493
+#: ui/dialogs/settings-dialog.slint:2510
 msgid "Unblock"
 msgstr "取消屏蔽"
 
-#: ui/dialogs/settings-dialog.slint:2494
+#: ui/dialogs/settings-dialog.slint:2511
 msgid "Unblock {}"
 msgstr "取消屏蔽 {}"
 
-#: ui/dialogs/settings-dialog.slint:2583
+#: ui/dialogs/settings-dialog.slint:2600
 msgid ""
 "Rules sort new mail as it arrives in an Inbox, trying them from the top. "
 "Where the server can run a rule, it does, so the rule works while Flectar "
@@ -9773,7 +9810,7 @@ msgstr ""
 "规则会在服务器上运行，因此即使 Flectar Mail 关闭也能生效。其他规则则需在 "
 "Flectar Mail 打开时运行。"
 
-#: ui/dialogs/settings-dialog.slint:2601
+#: ui/dialogs/settings-dialog.slint:2618
 msgid ""
 "The server for {} runs your filter script “{}”. Flectar Mail can run its "
 "rules there too, before that script, so they work while Flectar Mail is "
@@ -9782,7 +9819,7 @@ msgstr ""
 "{} 的服务器运行着您的筛选器脚本“{}”。Flectar Mail 也可以在该服务器上运行其规"
 "则，且先于该脚本执行，因此即使 Flectar Mail 关闭也能生效。"
 
-#: ui/dialogs/settings-dialog.slint:2602
+#: ui/dialogs/settings-dialog.slint:2619
 msgid ""
 "The server for {} runs rules saved on another device, so the rules here run "
 "while Flectar Mail is open."
@@ -9790,11 +9827,11 @@ msgstr ""
 "{} 的服务器运行着保存在其他设备上的规则，因此此处的规则需在 Flectar Mail 打开"
 "时运行。"
 
-#: ui/dialogs/settings-dialog.slint:2603
+#: ui/dialogs/settings-dialog.slint:2620
 msgid "The server for {} runs rules saved on another device."
 msgstr "{} 的服务器运行着保存在其他设备上的规则。"
 
-#: ui/dialogs/settings-dialog.slint:2604
+#: ui/dialogs/settings-dialog.slint:2621
 msgid ""
 "The script Flectar Mail keeps on the server for {} was changed elsewhere, so "
 "the rules here run while Flectar Mail is open."
@@ -9802,86 +9839,86 @@ msgstr ""
 "Flectar Mail 保存在 {} 服务器上的脚本已在其他地方被更改，因此此处的规则需在 "
 "Flectar Mail 打开时运行。"
 
-#: ui/dialogs/settings-dialog.slint:2605
+#: ui/dialogs/settings-dialog.slint:2622
 msgid "The rules couldn't go to the server for {}. {}"
 msgstr "规则无法发送到 {} 的服务器。{}"
 
-#: ui/dialogs/settings-dialog.slint:2618
+#: ui/dialogs/settings-dialog.slint:2635
 msgid "Run rules there"
 msgstr "在服务器上运行规则"
 
-#: ui/dialogs/settings-dialog.slint:2619
+#: ui/dialogs/settings-dialog.slint:2636
 msgid "Replace them"
 msgstr "替换它们"
 
-#: ui/dialogs/settings-dialog.slint:2620
+#: ui/dialogs/settings-dialog.slint:2637
 msgid "Remove them"
 msgstr "移除它们"
 
-#: ui/dialogs/settings-dialog.slint:2621
+#: ui/dialogs/settings-dialog.slint:2638
 msgid "Replace the changes"
 msgstr "替换这些更改"
 
-#: ui/dialogs/settings-dialog.slint:2652
+#: ui/dialogs/settings-dialog.slint:2669
 msgid "No rules yet. New mail stays where it arrives."
 msgstr "还没有规则。新邮件将留在到达的位置。"
 
-#: ui/dialogs/settings-dialog.slint:2687
+#: ui/dialogs/settings-dialog.slint:2704
 msgid "A folder or label it uses is gone. Edit the rule to choose another."
 msgstr "规则使用的文件夹或标签已不存在。请编辑规则以选择其他项。"
 
-#: ui/dialogs/settings-dialog.slint:2689
+#: ui/dialogs/settings-dialog.slint:2706
 msgid "{} · On the server"
 msgstr "{} · 在服务器上"
 
-#: ui/dialogs/settings-dialog.slint:2690
+#: ui/dialogs/settings-dialog.slint:2707
 msgid "{} · On some servers"
 msgstr "{} · 在部分服务器上"
 
-#: ui/dialogs/settings-dialog.slint:2691
+#: ui/dialogs/settings-dialog.slint:2708
 msgid "{} · On this device"
 msgstr "{} · 在此设备上"
 
-#: ui/dialogs/settings-dialog.slint:2699
+#: ui/dialogs/settings-dialog.slint:2716
 msgid "On the server"
 msgstr "在服务器上"
 
-#: ui/dialogs/settings-dialog.slint:2700
+#: ui/dialogs/settings-dialog.slint:2717
 msgid "On some servers"
 msgstr "在部分服务器上"
 
-#: ui/dialogs/settings-dialog.slint:2715
+#: ui/dialogs/settings-dialog.slint:2732
 msgid "Move {} up"
 msgstr "上移 {}"
 
-#: ui/dialogs/settings-dialog.slint:2726
+#: ui/dialogs/settings-dialog.slint:2743
 msgid "Move {} down"
 msgstr "下移 {}"
 
-#: ui/dialogs/settings-dialog.slint:2732 ui/dialogs/settings-dialog.slint:2743
+#: ui/dialogs/settings-dialog.slint:2749 ui/dialogs/settings-dialog.slint:2760
 msgid "Edit {}"
 msgstr "编辑 {}"
 
-#: ui/dialogs/settings-dialog.slint:2752
+#: ui/dialogs/settings-dialog.slint:2769
 msgid "Clean up"
 msgstr "清理"
 
-#: ui/dialogs/settings-dialog.slint:2769
+#: ui/dialogs/settings-dialog.slint:2786
 msgid ""
 "Deletes mail for good once it has been in Trash this long. Starred mail "
 "stays."
 msgstr "邮件在回收站中达到该时限后将被彻底删除。已加星标的邮件会保留。"
 
-#: ui/dialogs/settings-dialog.slint:2779
+#: ui/dialogs/settings-dialog.slint:2796
 msgid "Empty Junk"
 msgstr "清空垃圾邮件"
 
-#: ui/dialogs/settings-dialog.slint:2780
+#: ui/dialogs/settings-dialog.slint:2797
 msgid ""
 "Deletes mail for good once it has been in Junk this long. Starred mail stays."
 msgstr "邮件在垃圾邮件文件夹中达到该时限后将被彻底删除。已加星标的邮件会保留。"
 
-#: ui/dialogs/settings-dialog.slint:2791
+#: ui/dialogs/settings-dialog.slint:2808
 msgid ""
 "Flectar Mail empties them while it's open, counting from when mail went into "
 "each folder. Gmail and Outlook.com empty both after 30 days themselves."
@@ -9889,432 +9926,432 @@ msgstr ""
 "Flectar Mail 会在打开时清空这两个文件夹，从邮件进入各文件夹的时间起算。Gmail "
 "和 Outlook.com 会在 30 天后自动清空这两者。"
 
-#: ui/dialogs/settings-dialog.slint:2812
+#: ui/dialogs/settings-dialog.slint:2829
 msgid ""
 "Manage connected mailboxes and add providers. Drag an account to change its "
 "order everywhere."
 msgstr "管理已连接的邮箱并添加服务商。拖动账户可在所有位置调整其顺序。"
 
-#: ui/dialogs/settings-dialog.slint:2839
+#: ui/dialogs/settings-dialog.slint:2856
 msgid ""
 "Group accounts as Personal or Work and identify them by color in the mail "
 "list."
 msgstr "将账户归入“个人”或“工作”，并在邮件列表中用颜色加以区分。"
 
-#: ui/dialogs/settings-dialog.slint:2848 ui/dialogs/settings-dialog.slint:2878
+#: ui/dialogs/settings-dialog.slint:2865 ui/dialogs/settings-dialog.slint:2895
 msgid "Add profile"
 msgstr "添加分组"
 
-#: ui/dialogs/settings-dialog.slint:2862 ui/dialogs/settings-dialog.slint:2870
+#: ui/dialogs/settings-dialog.slint:2879 ui/dialogs/settings-dialog.slint:2887
 msgid "Show account color at the left edge of each message"
 msgstr "在每封邮件左侧显示账户颜色"
 
-#: ui/dialogs/settings-dialog.slint:2892
+#: ui/dialogs/settings-dialog.slint:2909
 msgid ""
 "No profiles yet. Accounts keep their individual or generated colors until "
 "you create one."
 msgstr "暂无分组。创建分组之前，账户将保持各自或自动生成的颜色。"
 
-#: ui/dialogs/settings-dialog.slint:2937 ui/dialogs/settings-dialog.slint:5096
+#: ui/dialogs/settings-dialog.slint:2954 ui/dialogs/settings-dialog.slint:5113
 msgid "Edit profile"
 msgstr "编辑分组"
 
-#: ui/dialogs/settings-dialog.slint:2947 ui/dialogs/settings-dialog.slint:5449
+#: ui/dialogs/settings-dialog.slint:2964 ui/dialogs/settings-dialog.slint:5466
 msgid "Delete profile"
 msgstr "删除分组"
 
-#: ui/dialogs/settings-dialog.slint:2963 ui/dialogs/settings-dialog.slint:3009
+#: ui/dialogs/settings-dialog.slint:2980 ui/dialogs/settings-dialog.slint:3026
 msgid "Add Gmail"
 msgstr "添加 Gmail"
 
-#: ui/dialogs/settings-dialog.slint:2976 ui/dialogs/settings-dialog.slint:3010
+#: ui/dialogs/settings-dialog.slint:2993 ui/dialogs/settings-dialog.slint:3027
 msgid "Add Outlook"
 msgstr "添加 Outlook"
 
-#: ui/dialogs/settings-dialog.slint:2989 ui/dialogs/settings-dialog.slint:3011
+#: ui/dialogs/settings-dialog.slint:3006 ui/dialogs/settings-dialog.slint:3028
 msgid "Add mail account"
 msgstr "添加邮件账户"
 
-#: ui/dialogs/settings-dialog.slint:3002 ui/dialogs/settings-dialog.slint:3012
+#: ui/dialogs/settings-dialog.slint:3019 ui/dialogs/settings-dialog.slint:3029
 msgid "Cancel sign-in"
 msgstr "取消登录"
 
-#: ui/dialogs/settings-dialog.slint:3197
+#: ui/dialogs/settings-dialog.slint:3214
 msgid "Couldn't check mail · Retrying automatically"
 msgstr "无法检查邮件 · 正在自动重试"
 
-#: ui/dialogs/settings-dialog.slint:3197
+#: ui/dialogs/settings-dialog.slint:3214
 msgid "Connected · Gmail"
 msgstr "已连接 · Gmail"
 
-#: ui/dialogs/settings-dialog.slint:3197
+#: ui/dialogs/settings-dialog.slint:3214
 msgid "Connected · JMAP"
 msgstr "已连接 · JMAP"
 
-#: ui/dialogs/settings-dialog.slint:3197
+#: ui/dialogs/settings-dialog.slint:3214
 msgid "Connected without encryption · POP3"
 msgstr "已连接（未加密）· POP3"
 
-#: ui/dialogs/settings-dialog.slint:3197
+#: ui/dialogs/settings-dialog.slint:3214
 msgid "Connected · POP3"
 msgstr "已连接 · POP3"
 
-#: ui/dialogs/settings-dialog.slint:3197
+#: ui/dialogs/settings-dialog.slint:3214
 msgid "Connected without encryption · POP3 + SMTP"
 msgstr "已连接（未加密）· POP3 + SMTP"
 
-#: ui/dialogs/settings-dialog.slint:3197
+#: ui/dialogs/settings-dialog.slint:3214
 msgid "Connected · POP3 + SMTP"
 msgstr "已连接 · POP3 + SMTP"
 
-#: ui/dialogs/settings-dialog.slint:3197
+#: ui/dialogs/settings-dialog.slint:3214
 msgid "Connected without encryption · IMAP"
 msgstr "已连接（未加密）· IMAP"
 
-#: ui/dialogs/settings-dialog.slint:3197
+#: ui/dialogs/settings-dialog.slint:3214
 msgid "Connected · IMAP"
 msgstr "已连接 · IMAP"
 
-#: ui/dialogs/settings-dialog.slint:3197
+#: ui/dialogs/settings-dialog.slint:3214
 msgid "Connected without encryption · IMAP + SMTP"
 msgstr "已连接（未加密）· IMAP + SMTP"
 
-#: ui/dialogs/settings-dialog.slint:3197
+#: ui/dialogs/settings-dialog.slint:3214
 msgid "Connected · IMAP + SMTP"
 msgstr "已连接 · IMAP + SMTP"
 
-#: ui/dialogs/settings-dialog.slint:3197
+#: ui/dialogs/settings-dialog.slint:3214
 msgid "Account status: {}"
 msgstr "账户状态：{}"
 
-#: ui/dialogs/settings-dialog.slint:3207 ui/dialogs/settings-dialog.slint:3261
-#: ui/dialogs/settings-dialog.slint:3652 ui/dialogs/settings-dialog.slint:4885
+#: ui/dialogs/settings-dialog.slint:3224 ui/dialogs/settings-dialog.slint:3278
+#: ui/dialogs/settings-dialog.slint:3669 ui/dialogs/settings-dialog.slint:4902
 msgid "Reconnect"
 msgstr "重新连接"
 
-#: ui/dialogs/settings-dialog.slint:3223
+#: ui/dialogs/settings-dialog.slint:3240
 msgid "Hide account settings"
 msgstr "隐藏账户设置"
 
-#: ui/dialogs/settings-dialog.slint:3223
+#: ui/dialogs/settings-dialog.slint:3240
 msgid "Show account settings"
 msgstr "显示账户设置"
 
-#: ui/dialogs/settings-dialog.slint:3239
+#: ui/dialogs/settings-dialog.slint:3256
 msgid "Mail synchronization error: {}"
 msgstr "邮件同步错误：{}"
 
-#: ui/dialogs/settings-dialog.slint:3278
+#: ui/dialogs/settings-dialog.slint:3295
 msgid "Signatures"
 msgstr "签名"
 
-#: ui/dialogs/settings-dialog.slint:3278
+#: ui/dialogs/settings-dialog.slint:3295
 msgid "Composing"
 msgstr "撰写"
 
-#: ui/dialogs/settings-dialog.slint:3278
+#: ui/dialogs/settings-dialog.slint:3295
 msgid "OpenPGP"
 msgstr "OpenPGP"
 
-#: ui/dialogs/settings-dialog.slint:3278
+#: ui/dialogs/settings-dialog.slint:3295
 msgid "Automatic replies"
 msgstr "自动回复"
 
-#: ui/dialogs/settings-dialog.slint:3315
+#: ui/dialogs/settings-dialog.slint:3332
 msgid "Account name"
 msgstr "账户名称"
 
-#: ui/dialogs/settings-dialog.slint:3316
+#: ui/dialogs/settings-dialog.slint:3333
 msgid ""
 "Shown instead of the address in the sidebar and lists. People you email "
 "don't see it."
 msgstr "在侧边栏和列表中代替地址显示。您发邮件的对象看不到它。"
 
-#: ui/dialogs/settings-dialog.slint:3328
+#: ui/dialogs/settings-dialog.slint:3345
 msgid "Mail history"
 msgstr "邮件同步范围"
 
-#: ui/dialogs/settings-dialog.slint:3331
+#: ui/dialogs/settings-dialog.slint:3348
 msgid ""
 "Download the full mailbox. Large accounts can take considerable time and "
 "storage."
 msgstr "下载完整邮箱。大型账户可能需要较长时间和较多存储空间。"
 
-#: ui/dialogs/settings-dialog.slint:3332
+#: ui/dialogs/settings-dialog.slint:3349
 msgid "How far back to download. Mail already stored on this device is kept."
 msgstr "下载多久以前的邮件。已存储在本设备上的邮件会保留。"
 
-#: ui/dialogs/settings-dialog.slint:3347
+#: ui/dialogs/settings-dialog.slint:3364
 msgid "Messages download when you open them."
 msgstr "打开邮件时下载。"
 
-#: ui/dialogs/settings-dialog.slint:3348
+#: ui/dialogs/settings-dialog.slint:3365
 msgid ""
 "Messages and their attachments up to 25 MB download ahead of time, to open "
 "them offline."
 msgstr "邮件及其不超过 25 MB 的附件会提前下载，以便离线打开。"
 
-#: ui/dialogs/settings-dialog.slint:3349
+#: ui/dialogs/settings-dialog.slint:3366
 msgid "Messages download ahead of time, and attachments when you open them."
 msgstr "邮件会提前下载，附件在打开时下载。"
 
-#: ui/dialogs/settings-dialog.slint:3364
+#: ui/dialogs/settings-dialog.slint:3381
 msgid "When the app starts, and when you check for new mail."
 msgstr "应用启动时，以及您检查新邮件时。"
 
-#: ui/dialogs/settings-dialog.slint:3365
+#: ui/dialogs/settings-dialog.slint:3382
 msgid "As often as set in General."
 msgstr "按“常规”中设置的频率。"
 
-#: ui/dialogs/settings-dialog.slint:3366
+#: ui/dialogs/settings-dialog.slint:3383
 msgid "How often this account checks its server."
 msgstr "此账户检查服务器的频率。"
 
-#: ui/dialogs/settings-dialog.slint:3379
+#: ui/dialogs/settings-dialog.slint:3396
 msgid "Instant updates"
 msgstr "即时更新"
 
-#: ui/dialogs/settings-dialog.slint:3382
+#: ui/dialogs/settings-dialog.slint:3399
 msgid "Off while the account checks only when you ask."
 msgstr "当账户仅按需检查时关闭。"
 
-#: ui/dialogs/settings-dialog.slint:3383
+#: ui/dialogs/settings-dialog.slint:3400
 msgid "The server tells Flectar Mail of new mail as soon as it arrives."
 msgstr "新邮件一到，服务器就会通知 Flectar Mail。"
 
-#: ui/dialogs/settings-dialog.slint:3396
+#: ui/dialogs/settings-dialog.slint:3413
 msgid "Server timeout"
 msgstr "服务器超时"
 
-#: ui/dialogs/settings-dialog.slint:3397
+#: ui/dialogs/settings-dialog.slint:3414
 msgid "How long to wait for a slow server before giving up."
 msgstr "等待慢速服务器的最长时间，超时后放弃。"
 
-#: ui/dialogs/settings-dialog.slint:3410
+#: ui/dialogs/settings-dialog.slint:3427
 msgid "Sent copies"
 msgstr "已发送邮件副本"
 
-#: ui/dialogs/settings-dialog.slint:3412
+#: ui/dialogs/settings-dialog.slint:3429
 msgid ""
 "Choose who saves sent mail. Use Flectar Mail if your server does not save a "
 "copy."
 msgstr "选择由谁保存已发送的邮件。如果服务器不保存副本，请使用 Flectar Mail。"
 
-#: ui/dialogs/settings-dialog.slint:3413
+#: ui/dialogs/settings-dialog.slint:3430
 msgid "Provider default"
 msgstr "服务商默认设置"
 
-#: ui/dialogs/settings-dialog.slint:3413
+#: ui/dialogs/settings-dialog.slint:3430
 msgid "Server saves a copy"
 msgstr "由服务器保存副本"
 
-#: ui/dialogs/settings-dialog.slint:3413
+#: ui/dialogs/settings-dialog.slint:3430
 msgid "Flectar Mail saves a copy"
 msgstr "由 Flectar Mail 保存副本"
 
-#: ui/dialogs/settings-dialog.slint:3428
+#: ui/dialogs/settings-dialog.slint:3445
 msgid "Subscribed folders only"
 msgstr "仅已订阅的文件夹"
 
-#: ui/dialogs/settings-dialog.slint:3430
+#: ui/dialogs/settings-dialog.slint:3447
 msgid ""
 "Show and sync only the folders you subscribed to on the server, plus Inbox "
 "and the folders mail is filed into."
 msgstr "仅显示和同步您在服务器上订阅的文件夹，以及收件箱和存入邮件的文件夹。"
 
-#: ui/dialogs/settings-dialog.slint:3446 ui/folder-roles.slint:132
+#: ui/dialogs/settings-dialog.slint:3463 ui/folder-roles.slint:132
 msgid "Special folders"
 msgstr "特殊文件夹"
 
-#: ui/dialogs/settings-dialog.slint:3455
+#: ui/dialogs/settings-dialog.slint:3472
 msgid "Sent, Drafts, Trash, Spam and Archive"
 msgstr "已发送、草稿箱、回收站、垃圾邮件和归档"
 
-#: ui/dialogs/settings-dialog.slint:3466 ui/dialogs/settings-dialog.slint:3543
+#: ui/dialogs/settings-dialog.slint:3483 ui/dialogs/settings-dialog.slint:3560
 msgid "Choose…"
 msgstr "选择…"
 
-#: ui/dialogs/settings-dialog.slint:3476
+#: ui/dialogs/settings-dialog.slint:3493
 msgid "Keep mail on the server"
 msgstr "在服务器上保留邮件"
 
-#: ui/dialogs/settings-dialog.slint:3480
+#: ui/dialogs/settings-dialog.slint:3497
 msgid "Flectar Mail never removes mail from the server."
 msgstr "Flectar Mail 绝不会从服务器上移除邮件。"
 
-#: ui/dialogs/settings-dialog.slint:3481
+#: ui/dialogs/settings-dialog.slint:3498
 msgid "Mail is removed after this time, or once deleted here."
 msgstr "邮件在此时限后移除，或在此删除后立即移除。"
 
-#: ui/dialogs/settings-dialog.slint:3496
+#: ui/dialogs/settings-dialog.slint:3513
 msgid "This server removes mail as soon as it's downloaded."
 msgstr "此服务器在邮件下载后立即将其移除。"
 
-#: ui/dialogs/settings-dialog.slint:3497
+#: ui/dialogs/settings-dialog.slint:3514
 msgid "This server removes downloaded mail after one day."
 msgid_plural "This server removes downloaded mail after {n} days."
 msgstr[0] "此服务器会在邮件下载 {n} 天后将其移除。"
 
-#: ui/dialogs/settings-dialog.slint:3508
+#: ui/dialogs/settings-dialog.slint:3525
 msgid ""
 "Mail removed from the server is kept only on this device. Database snapshots "
 "in Storage include it."
 msgstr ""
 "从服务器移除的邮件仅保留在此设备上。存储页面中的数据库快照包含这些邮件。"
 
-#: ui/dialogs/settings-dialog.slint:3532
+#: ui/dialogs/settings-dialog.slint:3549
 msgid "Which folders show in the sidebar and sync"
 msgstr "侧边栏中显示并同步哪些文件夹"
 
-#: ui/dialogs/settings-dialog.slint:3532
+#: ui/dialogs/settings-dialog.slint:3549
 msgid "Which folders show in the sidebar"
 msgstr "侧边栏中显示哪些文件夹"
 
-#: ui/dialogs/settings-dialog.slint:3585
+#: ui/dialogs/settings-dialog.slint:3602
 msgid "Sync contacts with your Google account."
 msgstr "将联系人与您的 Google 账户同步。"
 
-#: ui/dialogs/settings-dialog.slint:3586 ui/dialogs/settings-dialog.slint:4809
+#: ui/dialogs/settings-dialog.slint:3603 ui/dialogs/settings-dialog.slint:4826
 msgid "Sync contacts with a standards-compliant CardDAV server."
 msgstr "与符合标准的 CardDAV 服务器同步联系人。"
 
-#: ui/dialogs/settings-dialog.slint:3590
+#: ui/dialogs/settings-dialog.slint:3607
 msgid "Google Contacts"
 msgstr "Google 通讯录"
 
-#: ui/dialogs/settings-dialog.slint:3614 ui/dialogs/settings-dialog.slint:3652
+#: ui/dialogs/settings-dialog.slint:3631 ui/dialogs/settings-dialog.slint:3669
 msgid "Connect Google Contacts"
 msgstr "连接 Google 通讯录"
 
-#: ui/dialogs/settings-dialog.slint:3621 ui/dialogs/settings-dialog.slint:3658
+#: ui/dialogs/settings-dialog.slint:3638 ui/dialogs/settings-dialog.slint:3675
 msgid "Disconnect"
 msgstr "断开连接"
 
-#: ui/dialogs/settings-dialog.slint:3627 ui/dialogs/settings-dialog.slint:3663
-#: ui/dialogs/settings-dialog.slint:4808
+#: ui/dialogs/settings-dialog.slint:3644 ui/dialogs/settings-dialog.slint:3680
+#: ui/dialogs/settings-dialog.slint:4825
 msgid "Connect CardDAV"
 msgstr "连接 CardDAV"
 
-#: ui/dialogs/settings-dialog.slint:3629 ui/dialogs/settings-dialog.slint:3665
+#: ui/dialogs/settings-dialog.slint:3646 ui/dialogs/settings-dialog.slint:3682
 msgid "Fix CardDAV"
 msgstr "修复 CardDAV"
 
-#: ui/dialogs/settings-dialog.slint:3638
+#: ui/dialogs/settings-dialog.slint:3655
 msgid "Contacts sync error: {}"
 msgstr "联系人同步错误：{}"
 
-#: ui/dialogs/settings-dialog.slint:3689
+#: ui/dialogs/settings-dialog.slint:3706
 msgid "Uses the {} color in the mail list"
 msgstr "在邮件列表中使用 {} 颜色"
 
-#: ui/dialogs/settings-dialog.slint:3691
+#: ui/dialogs/settings-dialog.slint:3708
 msgid "Uses a custom account color"
 msgstr "使用自定义账户颜色"
 
-#: ui/dialogs/settings-dialog.slint:3692
+#: ui/dialogs/settings-dialog.slint:3709
 msgid "Uses a generated account color"
 msgstr "使用自动生成的账户颜色"
 
-#: ui/dialogs/settings-dialog.slint:3738
+#: ui/dialogs/settings-dialog.slint:3755
 msgid "OAuth app credentials"
 msgstr "OAuth 应用凭据"
 
-#: ui/dialogs/settings-dialog.slint:3738
+#: ui/dialogs/settings-dialog.slint:3755
 msgid "Your own app keys are set up on this device."
 msgstr "您的应用密钥已在此设备上设置。"
 
-#: ui/dialogs/settings-dialog.slint:3738
+#: ui/dialogs/settings-dialog.slint:3755
 msgid ""
 "Advanced: use your own Gmail or Microsoft app registration on this device."
 msgstr "高级：在此设备上使用您自己的 Gmail 或 Microsoft 应用注册。"
 
-#: ui/dialogs/settings-dialog.slint:3738
+#: ui/dialogs/settings-dialog.slint:3755
 msgid "Custom desktop app credentials are configured."
 msgstr "已配置自定义桌面应用凭据。"
 
-#: ui/dialogs/settings-dialog.slint:3738
+#: ui/dialogs/settings-dialog.slint:3755
 msgid "Advanced: use your own Gmail or Microsoft desktop app registration."
 msgstr "高级：使用您自己的 Gmail 或 Microsoft 桌面应用注册。"
 
-#: ui/dialogs/settings-dialog.slint:3739
+#: ui/dialogs/settings-dialog.slint:3756
 msgid "Hide"
 msgstr "隐藏"
 
-#: ui/dialogs/settings-dialog.slint:3739
+#: ui/dialogs/settings-dialog.slint:3756
 msgid "Configure"
 msgstr "配置"
 
-#: ui/dialogs/settings-dialog.slint:3742 ui/dialogs/settings-dialog.slint:3743
+#: ui/dialogs/settings-dialog.slint:3759 ui/dialogs/settings-dialog.slint:3760
 msgid "Gmail desktop client ID"
 msgstr "Gmail 桌面客户端 ID"
 
-#: ui/dialogs/settings-dialog.slint:3742 ui/dialogs/settings-dialog.slint:3743
+#: ui/dialogs/settings-dialog.slint:3759 ui/dialogs/settings-dialog.slint:3760
 msgid "Gmail client secret (optional)"
 msgstr "Gmail 客户端密钥（可选）"
 
-#: ui/dialogs/settings-dialog.slint:3742
+#: ui/dialogs/settings-dialog.slint:3759
 msgid "Save Gmail"
 msgstr "保存 Gmail"
 
-#: ui/dialogs/settings-dialog.slint:3743
+#: ui/dialogs/settings-dialog.slint:3760
 msgid "Save Gmail settings"
 msgstr "保存 Gmail 设置"
 
-#: ui/dialogs/settings-dialog.slint:3744
+#: ui/dialogs/settings-dialog.slint:3761
 msgid "Save Outlook"
 msgstr "保存 Outlook"
 
-#: ui/dialogs/settings-dialog.slint:3745
+#: ui/dialogs/settings-dialog.slint:3762
 msgid ""
 "Outlook public desktop clients use PKCE and do not need a client secret."
 msgstr "Outlook 公共桌面客户端使用 PKCE，无需客户端密钥。"
 
-#: ui/dialogs/settings-dialog.slint:3796
+#: ui/dialogs/settings-dialog.slint:3813
 msgid ""
 "See what Flectar Mail stores locally and manage the data on this device."
 msgstr "查看 Flectar Mail 在本地存储的内容，并管理本设备上的数据。"
 
-#: ui/dialogs/settings-dialog.slint:3822
+#: ui/dialogs/settings-dialog.slint:3839
 msgid ""
 "Mail you imported. It is kept only here, so export it to keep a copy "
 "elsewhere."
 msgstr "您导入的邮件。它仅保留在此处，请导出以在其他地方保留副本。"
 
-#: ui/dialogs/settings-dialog.slint:3824 ui/dialogs/settings-dialog.slint:5398
+#: ui/dialogs/settings-dialog.slint:3841 ui/dialogs/settings-dialog.slint:5415
 msgid "One message"
 msgid_plural "{} messages"
 msgstr[0] "{} 封邮件"
 
-#: ui/dialogs/settings-dialog.slint:3832 ui/dialogs/settings-dialog.slint:5360
-#: ui/dialogs/settings-dialog.slint:5426
+#: ui/dialogs/settings-dialog.slint:3849 ui/dialogs/settings-dialog.slint:5377
+#: ui/dialogs/settings-dialog.slint:5443
 msgid "Export mail…"
 msgstr "导出邮件…"
 
-#: ui/dialogs/settings-dialog.slint:3841
+#: ui/dialogs/settings-dialog.slint:3858
 msgid "Database snapshot"
 msgstr "数据库快照"
 
-#: ui/dialogs/settings-dialog.slint:3841
+#: ui/dialogs/settings-dialog.slint:3858
 msgid ""
 "Export verified copies of the mail and calendar databases with their schema "
 "versions."
 msgstr "导出邮件和日历数据库的已验证副本及其架构版本。"
 
-#: ui/dialogs/settings-dialog.slint:3843
+#: ui/dialogs/settings-dialog.slint:3860
 msgid ""
 "The snapshot contains private local mail and settings, but not passwords or "
 "OAuth tokens. Store it securely."
 msgstr "快照包含本地私密邮件和设置，但不含密码或 OAuth 令牌。请妥善保管。"
 
-#: ui/dialogs/settings-dialog.slint:3844
+#: ui/dialogs/settings-dialog.slint:3861
 msgid "Export snapshot"
 msgstr "导出快照"
 
-#: ui/dialogs/settings-dialog.slint:3851
+#: ui/dialogs/settings-dialog.slint:3868
 msgid "Transfer account setup"
 msgstr "迁移账户配置"
 
-#: ui/dialogs/settings-dialog.slint:3851
+#: ui/dialogs/settings-dialog.slint:3868
 msgid ""
 "Import accounts and mail from Thunderbird, K-9 Mail, mail files, or a "
 "backup, or export one connected account and your preferences."
@@ -10325,28 +10362,28 @@ msgstr[0] ""
 "从 Thunderbird、K-9 Mail、邮件文件或备份导入账户和邮件，或导出 {n} 个已连接的"
 "账户和您的偏好设置。"
 
-#: ui/dialogs/settings-dialog.slint:3853
+#: ui/dialogs/settings-dialog.slint:3870
 msgid ""
 "Passwords and OAuth tokens stay in the system keyring. A restored device "
 "asks you to sign in securely."
 msgstr ""
 "密码和 OAuth 令牌保存在系统密钥环中。在恢复的设备上，系统会要求您安全登录。"
 
-#: ui/dialogs/settings-dialog.slint:3862
+#: ui/dialogs/settings-dialog.slint:3879
 msgid "Export"
 msgstr "导出"
 
-#: ui/dialogs/settings-dialog.slint:3869
+#: ui/dialogs/settings-dialog.slint:3886
 msgid "Delete all local data"
 msgstr "删除全部本地数据"
 
-#: ui/dialogs/settings-dialog.slint:3869
+#: ui/dialogs/settings-dialog.slint:3886
 msgid ""
 "Remove accounts, downloaded mail, calendars, contacts, preferences, and "
 "credentials from this device."
 msgstr "从此设备移除账户、已下载的邮件、日历、联系人、偏好设置和凭据。"
 
-#: ui/dialogs/settings-dialog.slint:3871
+#: ui/dialogs/settings-dialog.slint:3888
 msgid ""
 "Imported mail and the mail of any POP3 account are stored only on this "
 "device. Nothing is deleted from Gmail, Outlook, or IMAP servers."
@@ -10354,181 +10391,181 @@ msgstr ""
 "导入的邮件和所有 POP3 账户的邮件仅存储在此设备上。不会从 Gmail、Outlook 或 "
 "IMAP 服务器删除任何内容。"
 
-#: ui/dialogs/settings-dialog.slint:3871
+#: ui/dialogs/settings-dialog.slint:3888
 msgid ""
 "POP3 mail is stored only on this device. Nothing is deleted from Gmail, "
 "Outlook, or IMAP servers."
 msgstr ""
 "POP3 邮件仅存储在此设备上。不会从 Gmail、Outlook 或 IMAP 服务器删除任何内容。"
 
-#: ui/dialogs/settings-dialog.slint:3871
+#: ui/dialogs/settings-dialog.slint:3888
 msgid "This does not delete anything from Gmail, Outlook, or your IMAP server."
 msgstr "这不会删除 Gmail、Outlook 或 IMAP 服务器上的任何内容。"
 
-#: ui/dialogs/settings-dialog.slint:3872 ui/dialogs/settings-dialog.slint:5364
+#: ui/dialogs/settings-dialog.slint:3889 ui/dialogs/settings-dialog.slint:5381
 msgid "Delete everything"
 msgstr "全部删除"
 
-#: ui/dialogs/settings-dialog.slint:3885
+#: ui/dialogs/settings-dialog.slint:3902
 msgid "Choose how Flectar Mail gets your attention."
 msgstr "选择 Flectar Mail 提醒您的方式。"
 
-#: ui/dialogs/settings-dialog.slint:3929 ui/dialogs/settings-dialog.slint:3944
-#: ui/dialogs/settings-dialog.slint:3982
+#: ui/dialogs/settings-dialog.slint:3946 ui/dialogs/settings-dialog.slint:3961
+#: ui/dialogs/settings-dialog.slint:3999
 msgid "Open system settings"
 msgstr "打开系统设置"
 
-#: ui/dialogs/settings-dialog.slint:3989
+#: ui/dialogs/settings-dialog.slint:4006
 msgid "Notification sounds"
 msgstr "通知提示音"
 
-#: ui/dialogs/settings-dialog.slint:3991
+#: ui/dialogs/settings-dialog.slint:4008
 msgid "Your desktop decides whether notifications play a sound."
 msgstr "通知是否播放声音由您的桌面环境决定。"
 
-#: ui/dialogs/settings-dialog.slint:3992
+#: ui/dialogs/settings-dialog.slint:4009
 msgid "Play a sound with new mail notifications."
 msgstr "新邮件通知时播放声音。"
 
-#: ui/dialogs/settings-dialog.slint:4005
+#: ui/dialogs/settings-dialog.slint:4022
 msgid "Unread count on the app icon"
 msgstr "应用图标上的未读数"
 
-#: ui/dialogs/settings-dialog.slint:4010
+#: ui/dialogs/settings-dialog.slint:4027
 msgid ""
 "Show how many unread messages are in your Inbox, on docks that show counts."
 msgstr "在支持显示计数的 Dock 上，显示收件箱中的未读邮件数。"
 
-#: ui/dialogs/settings-dialog.slint:4011
+#: ui/dialogs/settings-dialog.slint:4028
 msgid ""
 "Show how many unread Important messages are in your Inbox, on docks that "
 "show counts."
 msgstr "在支持显示计数的 Dock 上，显示收件箱中的未读重要邮件数。"
 
-#: ui/dialogs/settings-dialog.slint:4013
+#: ui/dialogs/settings-dialog.slint:4030
 msgid "Show how many unread messages are in your Inbox."
 msgstr "显示收件箱中的未读邮件数。"
 
-#: ui/dialogs/settings-dialog.slint:4014
+#: ui/dialogs/settings-dialog.slint:4031
 msgid "Show how many unread Important messages are in your Inbox."
 msgstr "显示收件箱中的未读重要邮件数。"
 
-#: ui/dialogs/settings-dialog.slint:4035
+#: ui/dialogs/settings-dialog.slint:4052
 msgid "Keyboard shortcuts"
 msgstr "键盘快捷键"
 
-#: ui/dialogs/settings-dialog.slint:4036
+#: ui/dialogs/settings-dialog.slint:4053
 msgid "Move through mail without leaving the keyboard."
 msgstr "无需离开键盘即可操作邮件。"
 
-#: ui/dialogs/settings-dialog.slint:4038
+#: ui/dialogs/settings-dialog.slint:4055
 msgid "Compose a new message"
 msgstr "撰写新邮件"
 
-#: ui/dialogs/settings-dialog.slint:4039
+#: ui/dialogs/settings-dialog.slint:4056
 msgid "Edit a message as new"
 msgstr "将邮件作为新邮件编辑"
 
-#: ui/dialogs/settings-dialog.slint:4040
+#: ui/dialogs/settings-dialog.slint:4057
 msgid "Show a message's source"
 msgstr "显示邮件源码"
 
-#: ui/dialogs/settings-dialog.slint:4041
+#: ui/dialogs/settings-dialog.slint:4058
 msgid "Take back a message just sent"
 msgstr "收回刚发送的邮件"
 
-#: ui/dialogs/settings-dialog.slint:4043
+#: ui/dialogs/settings-dialog.slint:4060
 msgid "Check every account for new mail"
 msgstr "检查所有账户的新邮件"
 
-#: ui/dialogs/settings-dialog.slint:4044 ui/views/mail-list-pane.slint:866
+#: ui/dialogs/settings-dialog.slint:4061 ui/views/mail-list-pane.slint:866
 msgid "Search mail"
 msgstr "搜索邮件"
 
-#: ui/dialogs/settings-dialog.slint:4046
+#: ui/dialogs/settings-dialog.slint:4063
 msgid "Move to a folder"
 msgstr "移动到文件夹"
 
-#: ui/dialogs/settings-dialog.slint:4047
+#: ui/dialogs/settings-dialog.slint:4064
 msgid "Copy to a folder"
 msgstr "复制到文件夹"
 
-#: ui/dialogs/settings-dialog.slint:4051
+#: ui/dialogs/settings-dialog.slint:4068
 msgid "Navigation"
 msgstr "导航"
 
-#: ui/dialogs/settings-dialog.slint:4052
+#: ui/dialogs/settings-dialog.slint:4069
 msgid "Move between messages"
 msgstr "在邮件之间移动"
 
-#: ui/dialogs/settings-dialog.slint:4053
+#: ui/dialogs/settings-dialog.slint:4070
 msgid "Open message"
 msgstr "打开邮件"
 
-#: ui/dialogs/settings-dialog.slint:4054
+#: ui/dialogs/settings-dialog.slint:4071
 msgid "Open message in a new window"
 msgstr "在新窗口中打开邮件"
 
-#: ui/dialogs/settings-dialog.slint:4055
+#: ui/dialogs/settings-dialog.slint:4072
 msgid "Select message"
 msgstr "选择邮件"
 
-#: ui/dialogs/settings-dialog.slint:4056
+#: ui/dialogs/settings-dialog.slint:4073
 msgid "Switch between list and message"
 msgstr "在列表和邮件之间切换"
 
-#: ui/dialogs/settings-dialog.slint:4058
+#: ui/dialogs/settings-dialog.slint:4075
 msgid "Reading"
 msgstr "阅读"
 
-#: ui/dialogs/settings-dialog.slint:4059 ui/views/mail-reading-pane.slint:1609
+#: ui/dialogs/settings-dialog.slint:4076 ui/views/mail-reading-pane.slint:1609
 msgid "Find in message"
 msgstr "在邮件中查找"
 
-#: ui/dialogs/settings-dialog.slint:4062
+#: ui/dialogs/settings-dialog.slint:4079
 msgid "Reset zoom"
 msgstr "重置缩放"
 
-#: ui/dialogs/settings-dialog.slint:4063 ui/views/mail-reading-pane.slint:2038
+#: ui/dialogs/settings-dialog.slint:4080 ui/views/mail-reading-pane.slint:2038
 msgid "Caret browsing"
 msgstr "光标浏览"
 
-#: ui/dialogs/settings-dialog.slint:4069
+#: ui/dialogs/settings-dialog.slint:4086
 msgid "Next tab"
 msgstr "下一个标签页"
 
-#: ui/dialogs/settings-dialog.slint:4070
+#: ui/dialogs/settings-dialog.slint:4087
 msgid "Previous tab"
 msgstr "上一个标签页"
 
-#: ui/dialogs/settings-dialog.slint:4071
+#: ui/dialogs/settings-dialog.slint:4088
 msgid "Go to tab 1–8"
 msgstr "转到标签页 1–8"
 
-#: ui/dialogs/settings-dialog.slint:4072
+#: ui/dialogs/settings-dialog.slint:4089
 msgid "Go to last tab"
 msgstr "转到最后一个标签页"
 
-#: ui/dialogs/settings-dialog.slint:4075
+#: ui/dialogs/settings-dialog.slint:4092
 msgid "Quit Flectar Mail"
 msgstr "退出 Flectar Mail"
 
-#: ui/dialogs/settings-dialog.slint:4152
+#: ui/dialogs/settings-dialog.slint:4169
 msgid ""
 "Optional paid services from Flectar. Flectar Mail stays free and works "
 "without them."
 msgstr ""
 "来自 Flectar 的可选付费服务。Flectar Mail 保持免费，无需这些服务即可使用。"
 
-#: ui/dialogs/settings-dialog.slint:4157
+#: ui/dialogs/settings-dialog.slint:4174
 msgid "Flectar account"
 msgstr "Flectar 账户"
 
-#: ui/dialogs/settings-dialog.slint:4157
+#: ui/dialogs/settings-dialog.slint:4174
 msgid "Not signed in"
 msgstr "未登录"
 
-#: ui/dialogs/settings-dialog.slint:4159
+#: ui/dialogs/settings-dialog.slint:4176
 msgid ""
 "A Flectar account is only needed for business email. Flectar Mail Sync works "
 "without one. Learn more at flectar.com/mail."
@@ -10536,19 +10573,19 @@ msgstr ""
 "只有商务邮箱才需要 Flectar 账户。Flectar Mail Sync 无需账户即可使用。详情请"
 "见 flectar.com/mail。"
 
-#: ui/dialogs/settings-dialog.slint:4167
+#: ui/dialogs/settings-dialog.slint:4184
 msgid "Sign in with Flectar"
 msgstr "使用 Flectar 登录"
 
-#: ui/dialogs/settings-dialog.slint:4167 ui/dialogs/settings-dialog.slint:4179
+#: ui/dialogs/settings-dialog.slint:4184 ui/dialogs/settings-dialog.slint:4196
 msgid "Sign-in coming soon"
 msgstr "登录功能即将上线"
 
-#: ui/dialogs/settings-dialog.slint:4193
+#: ui/dialogs/settings-dialog.slint:4210
 msgid "Your setup on every device"
 msgstr "您的每台设备上的设置"
 
-#: ui/dialogs/settings-dialog.slint:4194
+#: ui/dialogs/settings-dialog.slint:4211
 msgid ""
 "Connect your phone and computers once. Your accounts, preferences, "
 "templates, snoozes and reply reminders stay the same on all of them, and any "
@@ -10557,19 +10594,19 @@ msgstr ""
 "只需将手机和电脑连接一次。您的账户、偏好设置、模板、延后和回复提醒在所有设备"
 "上保持一致，并且任意设备都能发送您的定时邮件。"
 
-#: ui/dialogs/settings-dialog.slint:4197
+#: ui/dialogs/settings-dialog.slint:4214
 msgid "Snoozes, reply reminders and templates everywhere"
 msgstr "延后、回复提醒和模板随处可用"
 
-#: ui/dialogs/settings-dialog.slint:4198
+#: ui/dialogs/settings-dialog.slint:4215
 msgid "Mail accounts, profiles, signatures and preferences"
 msgstr "邮件账户、配置文件、签名和偏好设置"
 
-#: ui/dialogs/settings-dialog.slint:4200
+#: ui/dialogs/settings-dialog.slint:4217
 msgid "No account needed: a recovery code restores it"
 msgstr "无需账户：恢复代码即可恢复"
 
-#: ui/dialogs/settings-dialog.slint:4202
+#: ui/dialogs/settings-dialog.slint:4219
 msgid ""
 "Your mail stays with your mail provider. Flectar Mail Sync carries your "
 "setup and sign-ins, and a scheduled message until it goes out."
@@ -10577,286 +10614,286 @@ msgstr ""
 "您的邮件始终保存在邮件服务商处。Flectar Mail Sync 只承载您的配置和登录凭据，"
 "以及尚未发出的定时邮件。"
 
-#: ui/dialogs/settings-dialog.slint:4217
+#: ui/dialogs/settings-dialog.slint:4234
 msgid "Business email"
 msgstr "商务邮箱"
 
-#: ui/dialogs/settings-dialog.slint:4218
+#: ui/dialogs/settings-dialog.slint:4235
 msgid "Mailboxes on your own domain"
 msgstr "您自有域名上的邮箱"
 
-#: ui/dialogs/settings-dialog.slint:4219
+#: ui/dialogs/settings-dialog.slint:4236
 msgid "Professional addresses such as you@yourcompany.com, hosted by Flectar."
 msgstr "由 Flectar 托管的专业地址，例如 you@yourcompany.com。"
 
-#: ui/dialogs/settings-dialog.slint:4221
+#: ui/dialogs/settings-dialog.slint:4238
 msgid "Connect a domain you already own"
 msgstr "连接您已拥有的域名"
 
-#: ui/dialogs/settings-dialog.slint:4222
+#: ui/dialogs/settings-dialog.slint:4239
 msgid "Create and manage mailboxes for your team"
 msgstr "为您的团队创建和管理邮箱"
 
-#: ui/dialogs/settings-dialog.slint:4223
+#: ui/dialogs/settings-dialog.slint:4240
 msgid "New mailboxes appear in Flectar Mail automatically"
 msgstr "新邮箱将自动出现在 Flectar Mail 中"
 
-#: ui/dialogs/settings-dialog.slint:4225
+#: ui/dialogs/settings-dialog.slint:4242
 msgid "Billed per mailbox."
 msgstr "按邮箱计费。"
 
-#: ui/dialogs/settings-dialog.slint:4237
+#: ui/dialogs/settings-dialog.slint:4254
 msgid "Plans and prices will be announced on flectar.com/mail."
 msgstr "套餐和价格将在 flectar.com/mail 上公布。"
 
-#: ui/dialogs/settings-dialog.slint:4255
+#: ui/dialogs/settings-dialog.slint:4272
 msgid "Flectar Mail, its makers, and its community."
 msgstr "Flectar Mail 及其开发者和社区。"
 
-#: ui/dialogs/settings-dialog.slint:4271 ui/views/onboarding-view.slint:144
+#: ui/dialogs/settings-dialog.slint:4288 ui/views/onboarding-view.slint:144
 msgid "Flectar Mail logo"
 msgstr "Flectar Mail 标志"
 
-#: ui/dialogs/settings-dialog.slint:4291
+#: ui/dialogs/settings-dialog.slint:4308
 msgid "A native mail client for a calm, private inbox."
 msgstr "一款原生邮件客户端，带来安静、私密的收件箱。"
 
-#: ui/dialogs/settings-dialog.slint:4314
+#: ui/dialogs/settings-dialog.slint:4331
 msgid "Updates"
 msgstr "更新"
 
-#: ui/dialogs/settings-dialog.slint:4314
+#: ui/dialogs/settings-dialog.slint:4331
 msgid "Flectar Mail looks for new versions once a day."
 msgstr "Flectar Mail 每天查找一次新版本。"
 
-#: ui/dialogs/settings-dialog.slint:4324
+#: ui/dialogs/settings-dialog.slint:4341
 msgid "Check for new versions"
 msgstr "检查新版本"
 
-#: ui/dialogs/settings-dialog.slint:4325
+#: ui/dialogs/settings-dialog.slint:4342
 msgid "It asks GitHub, without any account or mail details."
 msgstr "查询 GitHub 时不会发送任何账户或邮件信息。"
 
-#: ui/dialogs/settings-dialog.slint:4372 ui/dialogs/settings-dialog.slint:4403
+#: ui/dialogs/settings-dialog.slint:4389 ui/dialogs/settings-dialog.slint:4420
 msgid "Check now"
 msgstr "立即检查"
 
-#: ui/dialogs/settings-dialog.slint:4414
+#: ui/dialogs/settings-dialog.slint:4431
 msgid "Credits"
 msgstr "致谢"
 
-#: ui/dialogs/settings-dialog.slint:4414
+#: ui/dialogs/settings-dialog.slint:4431
 msgid "Built by Flectar with help from the open-source community."
 msgstr "由 Flectar 开发，并得到开源社区的帮助。"
 
-#: ui/dialogs/settings-dialog.slint:4423
+#: ui/dialogs/settings-dialog.slint:4440
 msgid "Flectar"
 msgstr "Flectar"
 
-#: ui/dialogs/settings-dialog.slint:4424
+#: ui/dialogs/settings-dialog.slint:4441
 msgid "Company website"
 msgstr "公司网站"
 
-#: ui/dialogs/settings-dialog.slint:4434
+#: ui/dialogs/settings-dialog.slint:4451
 msgid "Open-source contributors"
 msgstr "开源贡献者"
 
-#: ui/dialogs/settings-dialog.slint:4435
+#: ui/dialogs/settings-dialog.slint:4452
 msgid "Meet the people who have contributed on GitHub"
 msgstr "认识在 GitHub 上做出贡献的人们"
 
-#: ui/dialogs/settings-dialog.slint:4449
+#: ui/dialogs/settings-dialog.slint:4466
 msgid "Privacy"
 msgstr "隐私"
 
-#: ui/dialogs/settings-dialog.slint:4449
+#: ui/dialogs/settings-dialog.slint:4466
 msgid "How Flectar Mail handles your data."
 msgstr "Flectar Mail 如何处理您的数据。"
 
-#: ui/dialogs/settings-dialog.slint:4459
+#: ui/dialogs/settings-dialog.slint:4476
 msgid "Read it on flectar.com"
 msgstr "在 flectar.com 上阅读"
 
-#: ui/dialogs/settings-dialog.slint:4471
+#: ui/dialogs/settings-dialog.slint:4488
 msgid ""
 "You agreed to this policy when you started Flectar Mail. Withdrawing consent "
 "closes the app until you agree again."
 msgstr ""
 "您在启动 Flectar Mail 时已同意此政策。撤回同意将关闭应用，直到您再次同意。"
 
-#: ui/dialogs/settings-dialog.slint:4479
+#: ui/dialogs/settings-dialog.slint:4496
 msgid "License"
 msgstr "许可"
 
-#: ui/dialogs/settings-dialog.slint:4479
+#: ui/dialogs/settings-dialog.slint:4496
 msgid "AGPL-3.0-only."
 msgstr "AGPL-3.0-only。"
 
-#: ui/dialogs/settings-dialog.slint:4479
+#: ui/dialogs/settings-dialog.slint:4496
 msgid ""
 "Flectar Mail is released under the GNU Affero General Public License v3.0 "
 "only."
 msgstr ""
 "Flectar Mail 以 GNU Affero 通用公共许可证第 3 版（AGPL-3.0-only）发布。"
 
-#: ui/dialogs/settings-dialog.slint:4485
+#: ui/dialogs/settings-dialog.slint:4502
 msgid "Third-party components retain their own licenses and notices."
 msgstr "第三方组件保留其各自的许可证和声明。"
 
-#: ui/dialogs/settings-dialog.slint:4518
+#: ui/dialogs/settings-dialog.slint:4535
 msgid "Settings sections"
 msgstr "设置分区"
 
-#: ui/dialogs/settings-dialog.slint:4530
+#: ui/dialogs/settings-dialog.slint:4547
 msgid "Close settings"
 msgstr "关闭设置"
 
-#: ui/dialogs/settings-dialog.slint:4552
+#: ui/dialogs/settings-dialog.slint:4569
 msgid "Close settings sections"
 msgstr "关闭设置分区"
 
-#: ui/dialogs/settings-dialog.slint:4606 ui/dialogs/settings-dialog.slint:4655
+#: ui/dialogs/settings-dialog.slint:4623 ui/dialogs/settings-dialog.slint:4672
 msgid "CalDAV settings"
 msgstr "CalDAV 设置"
 
-#: ui/dialogs/settings-dialog.slint:4656
+#: ui/dialogs/settings-dialog.slint:4673
 msgid "Discover new calendars."
 msgstr "发现新日历。"
 
-#: ui/dialogs/settings-dialog.slint:4656
+#: ui/dialogs/settings-dialog.slint:4673
 msgid ""
 "Works with iCloud, Fastmail, Nextcloud, and standards-compliant CalDAV "
 "servers."
 msgstr "支持 iCloud、Fastmail、Nextcloud 以及符合标准的 CalDAV 服务器。"
 
-#: ui/dialogs/settings-dialog.slint:4683
+#: ui/dialogs/settings-dialog.slint:4700
 msgid "https://calendar.example.com/"
 msgstr "https://calendar.example.com/"
 
-#: ui/dialogs/settings-dialog.slint:4692
+#: ui/dialogs/settings-dialog.slint:4709
 msgid ""
 "To sync one calendar, such as a shared mailbox's, enter that calendar's own "
 "address."
 msgstr "要同步单个日历（例如共享邮箱的日历），请输入该日历自身的地址。"
 
-#: ui/dialogs/settings-dialog.slint:4700 ui/dialogs/settings-dialog.slint:4847
-#: ui/dialogs/settings-dialog.slint:4981
+#: ui/dialogs/settings-dialog.slint:4717 ui/dialogs/settings-dialog.slint:4864
+#: ui/dialogs/settings-dialog.slint:4998
 msgid "Username"
 msgstr "用户名"
 
-#: ui/dialogs/settings-dialog.slint:4702 ui/dialogs/settings-dialog.slint:4849
-#: ui/dialogs/settings-dialog.slint:4981
+#: ui/dialogs/settings-dialog.slint:4719 ui/dialogs/settings-dialog.slint:4866
+#: ui/dialogs/settings-dialog.slint:4998
 msgid "Usually your email address"
 msgstr "通常是您的电子邮件地址"
 
-#: ui/dialogs/settings-dialog.slint:4708
+#: ui/dialogs/settings-dialog.slint:4725
 msgid "New app password · Optional"
 msgstr "新应用专用密码 · 可选"
 
-#: ui/dialogs/settings-dialog.slint:4708 ui/dialogs/settings-dialog.slint:4855
-#: ui/link-services.slint:197
+#: ui/dialogs/settings-dialog.slint:4725 ui/dialogs/settings-dialog.slint:4872
+#: ui/link-services.slint:198
 msgid "App password"
 msgstr "应用专用密码"
 
-#: ui/dialogs/settings-dialog.slint:4710
+#: ui/dialogs/settings-dialog.slint:4727
 msgid "Leave blank to keep the current password"
 msgstr "留空则保留当前密码"
 
-#: ui/dialogs/settings-dialog.slint:4710 ui/dialogs/settings-dialog.slint:4857
+#: ui/dialogs/settings-dialog.slint:4727 ui/dialogs/settings-dialog.slint:4874
 msgid "Stored securely in your system keyring"
 msgstr "安全保存在系统密钥环中"
 
-#: ui/dialogs/settings-dialog.slint:4754 ui/dialogs/settings-dialog.slint:4808
+#: ui/dialogs/settings-dialog.slint:4771 ui/dialogs/settings-dialog.slint:4825
 msgid "CardDAV settings"
 msgstr "CardDAV 设置"
 
-#: ui/dialogs/settings-dialog.slint:4837
+#: ui/dialogs/settings-dialog.slint:4854
 msgid "https://contacts.example.com/"
 msgstr "https://contacts.example.com/"
 
-#: ui/dialogs/settings-dialog.slint:4904
+#: ui/dialogs/settings-dialog.slint:4921
 msgid "Edit mail account"
 msgstr "编辑邮件账户"
 
-#: ui/dialogs/settings-dialog.slint:4904 ui/dialogs/settings-dialog.slint:4952
+#: ui/dialogs/settings-dialog.slint:4921 ui/dialogs/settings-dialog.slint:4969
 msgid "Connect a mail account"
 msgstr "连接邮件账户"
 
-#: ui/dialogs/settings-dialog.slint:4953
+#: ui/dialogs/settings-dialog.slint:4970
 msgid "Uses JMAP for mail sync and sending, with automatic discovery."
 msgstr "使用 JMAP 收发和同步邮件，支持自动发现。"
 
-#: ui/dialogs/settings-dialog.slint:4953
+#: ui/dialogs/settings-dialog.slint:4970
 msgid ""
 "Downloads mail from a POP3 server to this device and sends through SMTP."
 msgstr "从 POP3 服务器下载邮件到此设备，并通过 SMTP 发送。"
 
-#: ui/dialogs/settings-dialog.slint:4953
+#: ui/dialogs/settings-dialog.slint:4970
 msgid "Uses separate IMAP and SMTP servers for mail sync and sending."
 msgstr "使用独立的 IMAP 和 SMTP 服务器收发和同步邮件。"
 
-#: ui/dialogs/settings-dialog.slint:4973 ui/dialogs/settings-dialog.slint:4980
+#: ui/dialogs/settings-dialog.slint:4990 ui/dialogs/settings-dialog.slint:4997
 msgid "name@example.com"
 msgstr "name@example.com"
 
-#: ui/dialogs/settings-dialog.slint:4984 ui/views/onboarding-view.slint:360
+#: ui/dialogs/settings-dialog.slint:5001 ui/views/onboarding-view.slint:360
 msgid "Password, app password, or API token"
 msgstr "密码、应用专用密码或 API 令牌"
 
-#: ui/dialogs/settings-dialog.slint:4984 ui/views/onboarding-view.slint:360
+#: ui/dialogs/settings-dialog.slint:5001 ui/views/onboarding-view.slint:360
 msgid "Password or app password"
 msgstr "密码或应用专用密码"
 
-#: ui/dialogs/settings-dialog.slint:4991 ui/views/onboarding-view.slint:373
+#: ui/dialogs/settings-dialog.slint:5008 ui/views/onboarding-view.slint:373
 msgid "IMAP"
 msgstr "IMAP"
 
-#: ui/dialogs/settings-dialog.slint:4992 ui/views/onboarding-view.slint:381
+#: ui/dialogs/settings-dialog.slint:5009 ui/views/onboarding-view.slint:381
 msgid "POP3"
 msgstr "POP3"
 
-#: ui/dialogs/settings-dialog.slint:4993 ui/views/onboarding-view.slint:389
+#: ui/dialogs/settings-dialog.slint:5010 ui/views/onboarding-view.slint:389
 msgid "JMAP"
 msgstr "JMAP"
 
-#: ui/dialogs/settings-dialog.slint:4997
+#: ui/dialogs/settings-dialog.slint:5014
 msgid "Server address · Optional"
 msgstr "服务器地址 · 可选"
 
-#: ui/dialogs/settings-dialog.slint:4999
+#: ui/dialogs/settings-dialog.slint:5016
 msgid "Discovered from your email domain"
 msgstr "根据您的邮件域名自动发现"
 
-#: ui/dialogs/settings-dialog.slint:5006 ui/views/onboarding-view.slint:413
+#: ui/dialogs/settings-dialog.slint:5023 ui/views/onboarding-view.slint:413
 msgid "POP3 server"
 msgstr "POP3 服务器"
 
-#: ui/dialogs/settings-dialog.slint:5006 ui/views/onboarding-view.slint:413
+#: ui/dialogs/settings-dialog.slint:5023 ui/views/onboarding-view.slint:413
 msgid "IMAP server"
 msgstr "IMAP 服务器"
 
-#: ui/dialogs/settings-dialog.slint:5006
+#: ui/dialogs/settings-dialog.slint:5023
 msgid "pop.example.com"
 msgstr "pop.example.com"
 
-#: ui/dialogs/settings-dialog.slint:5006
+#: ui/dialogs/settings-dialog.slint:5023
 msgid "imap.example.com"
 msgstr "imap.example.com"
 
-#: ui/dialogs/settings-dialog.slint:5007 ui/dialogs/settings-dialog.slint:5014
-#: ui/network.slint:163 ui/views/onboarding-view.slint:421
+#: ui/dialogs/settings-dialog.slint:5024 ui/dialogs/settings-dialog.slint:5031
+#: ui/network.slint:164 ui/views/onboarding-view.slint:421
 msgid "Port"
 msgstr "端口"
 
-#: ui/dialogs/settings-dialog.slint:5013 ui/views/onboarding-view.slint:435
+#: ui/dialogs/settings-dialog.slint:5030 ui/views/onboarding-view.slint:435
 msgid "SMTP server"
 msgstr "SMTP 服务器"
 
-#: ui/dialogs/settings-dialog.slint:5013
+#: ui/dialogs/settings-dialog.slint:5030
 msgid "smtp.example.com"
 msgstr "smtp.example.com"
 
-#: ui/dialogs/settings-dialog.slint:5017 ui/views/onboarding-view.slint:451
+#: ui/dialogs/settings-dialog.slint:5034 ui/views/onboarding-view.slint:451
 msgid ""
 "Proton Bridge: use the local servers, ports and password shown in Bridge, "
 "and match its encryption settings."
@@ -10864,64 +10901,64 @@ msgstr ""
 "Proton Bridge：请使用 Bridge 中显示的本地服务器、端口和密码，并与其加密设置保"
 "持一致。"
 
-#: ui/dialogs/settings-dialog.slint:5075
+#: ui/dialogs/settings-dialog.slint:5092
 msgid "Save account"
 msgstr "保存账户"
 
-#: ui/dialogs/settings-dialog.slint:5075 ui/views/onboarding-view.slint:494
+#: ui/dialogs/settings-dialog.slint:5092 ui/views/onboarding-view.slint:494
 msgid "Connect account"
 msgstr "连接账户"
 
-#: ui/dialogs/settings-dialog.slint:5096 ui/dialogs/settings-dialog.slint:5152
+#: ui/dialogs/settings-dialog.slint:5113 ui/dialogs/settings-dialog.slint:5169
 msgid "Create profile"
 msgstr "创建分组"
 
-#: ui/dialogs/settings-dialog.slint:5153
+#: ui/dialogs/settings-dialog.slint:5170
 msgid ""
 "Its color marks its accounts' mail, and choosing it shows only their mail."
 msgstr "其颜色用于标记其账户的邮件，选择它后仅显示这些账户的邮件。"
 
-#: ui/dialogs/settings-dialog.slint:5158
+#: ui/dialogs/settings-dialog.slint:5175
 msgid "Profile name"
 msgstr "分组名称"
 
-#: ui/dialogs/settings-dialog.slint:5160
+#: ui/dialogs/settings-dialog.slint:5177
 msgid "Personal or Work"
 msgstr "个人或工作"
 
-#: ui/dialogs/settings-dialog.slint:5166 ui/views/mail-reading-pane.slint:2542
+#: ui/dialogs/settings-dialog.slint:5183 ui/views/mail-reading-pane.slint:2542
 msgid "Color"
 msgstr "颜色"
 
-#: ui/dialogs/settings-dialog.slint:5175
+#: ui/dialogs/settings-dialog.slint:5192
 msgid "Profile color {}"
 msgstr "分组颜色 {}"
 
-#: ui/dialogs/settings-dialog.slint:5217
+#: ui/dialogs/settings-dialog.slint:5234
 msgid "Save profile"
 msgstr "保存分组"
 
-#: ui/dialogs/settings-dialog.slint:5225
+#: ui/dialogs/settings-dialog.slint:5242
 msgid "Could not save this profile. Check the name and try again."
 msgstr "无法保存此分组。请检查名称后重试。"
 
-#: ui/dialogs/settings-dialog.slint:5263
+#: ui/dialogs/settings-dialog.slint:5280
 msgid "Choose a profile for {}"
 msgstr "为 {} 选择分组"
 
-#: ui/dialogs/settings-dialog.slint:5314
+#: ui/dialogs/settings-dialog.slint:5331
 msgid "Folders of {}"
 msgstr "{} 的文件夹"
 
-#: ui/dialogs/settings-dialog.slint:5335
+#: ui/dialogs/settings-dialog.slint:5352
 msgid "Special folders of {}"
 msgstr "{} 的特殊文件夹"
 
-#: ui/dialogs/settings-dialog.slint:5353
+#: ui/dialogs/settings-dialog.slint:5370
 msgid "Delete all local data?"
 msgstr "删除全部本地数据？"
 
-#: ui/dialogs/settings-dialog.slint:5354
+#: ui/dialogs/settings-dialog.slint:5371
 msgid ""
 "This removes every account, downloaded message, calendar, contact, "
 "preference, and credential stored by Flectar Mail on this device."
@@ -10929,7 +10966,7 @@ msgstr ""
 "这将从此设备移除 Flectar Mail 存储的所有账户、已下载的邮件、日历、联系人、偏"
 "好设置和凭据。"
 
-#: ui/dialogs/settings-dialog.slint:5356
+#: ui/dialogs/settings-dialog.slint:5373
 msgid ""
 "Imported mail and the mail of any POP3 account are stored only on this "
 "device and will be deleted. Mail and events on Gmail, Outlook, and IMAP "
@@ -10938,7 +10975,7 @@ msgstr ""
 "导入的邮件和所有 POP3 账户的邮件仅存储在此设备上，将被删除。Gmail、Outlook "
 "和 IMAP 服务器上的邮件和活动不会被删除。"
 
-#: ui/dialogs/settings-dialog.slint:5358
+#: ui/dialogs/settings-dialog.slint:5375
 msgid ""
 "POP3 mail is stored only on this device and will be deleted. Mail and events "
 "on Gmail, Outlook, and IMAP servers will not be deleted."
@@ -10946,148 +10983,148 @@ msgstr ""
 "POP3 邮件仅存储在此设备上，将被删除。Gmail、Outlook 和 IMAP 服务器上的邮件和"
 "活动不会被删除。"
 
-#: ui/dialogs/settings-dialog.slint:5359
+#: ui/dialogs/settings-dialog.slint:5376
 msgid ""
 "Mail and events on Gmail, Outlook, and IMAP servers will not be deleted."
 msgstr "Gmail、Outlook 和 IMAP 服务器上的邮件和日程不会被删除。"
 
-#: ui/dialogs/settings-dialog.slint:5360
+#: ui/dialogs/settings-dialog.slint:5377
 msgid "Export POP3 mail…"
 msgstr "导出 POP3 邮件…"
 
-#: ui/dialogs/settings-dialog.slint:5365
+#: ui/dialogs/settings-dialog.slint:5382
 msgid "Keep my data"
 msgstr "保留我的数据"
 
-#: ui/dialogs/settings-dialog.slint:5379
+#: ui/dialogs/settings-dialog.slint:5396
 msgid "Withdraw privacy consent?"
 msgstr "撤回隐私同意？"
 
-#: ui/dialogs/settings-dialog.slint:5380
+#: ui/dialogs/settings-dialog.slint:5397
 msgid ""
 "Flectar Mail will stop and show the privacy consent screen the next time you "
 "open it."
 msgstr "下次打开时，Flectar Mail 将停止并显示隐私同意页面。"
 
-#: ui/dialogs/settings-dialog.slint:5381
+#: ui/dialogs/settings-dialog.slint:5398
 msgid ""
 "Your local mail and settings stay on this device. You can delete them on the "
 "Storage page in Settings."
 msgstr "您的本地邮件和设置仍保留在此设备上。可在设置的“存储”页面中删除它们。"
 
-#: ui/dialogs/settings-dialog.slint:5382
+#: ui/dialogs/settings-dialog.slint:5399
 msgid "Withdraw consent"
 msgstr "撤回同意"
 
-#: ui/dialogs/settings-dialog.slint:5397
+#: ui/dialogs/settings-dialog.slint:5414
 msgid "Delete mail on this device?"
 msgstr "删除此设备上的邮件？"
 
-#: ui/dialogs/settings-dialog.slint:5399
+#: ui/dialogs/settings-dialog.slint:5416
 msgid "Delete the mail you imported and its folders from this device."
 msgstr "从此设备上删除您导入的邮件及其文件夹。"
 
-#: ui/dialogs/settings-dialog.slint:5400
+#: ui/dialogs/settings-dialog.slint:5417
 msgid "It exists only here. Export it first to keep a copy."
 msgstr "它仅存在于此处。请先导出以保留副本。"
 
-#: ui/dialogs/settings-dialog.slint:5405
+#: ui/dialogs/settings-dialog.slint:5422
 msgid "Delete mail"
 msgstr "删除邮件"
 
-#: ui/dialogs/settings-dialog.slint:5406
+#: ui/dialogs/settings-dialog.slint:5423
 msgid "Keep mail"
 msgstr "保留邮件"
 
-#: ui/dialogs/settings-dialog.slint:5420
+#: ui/dialogs/settings-dialog.slint:5437
 msgid "Remove account?"
 msgstr "移除账户？"
 
-#: ui/dialogs/settings-dialog.slint:5422
+#: ui/dialogs/settings-dialog.slint:5439
 msgid "Remove this account and its downloaded mail from this device."
 msgstr "从此设备移除此账户及其已下载的邮件。"
 
-#: ui/dialogs/settings-dialog.slint:5424
+#: ui/dialogs/settings-dialog.slint:5441
 msgid ""
 "This account's mail is stored only on this device. Export it first to keep a "
 "copy."
 msgstr "此账户的邮件仅存储在此设备上。请先导出以保留副本。"
 
-#: ui/dialogs/settings-dialog.slint:5425
+#: ui/dialogs/settings-dialog.slint:5442
 msgid "Messages on the mail server will not be deleted."
 msgstr "邮件服务器上的邮件不会被删除。"
 
-#: ui/dialogs/settings-dialog.slint:5430
+#: ui/dialogs/settings-dialog.slint:5447
 msgid "Remove account"
 msgstr "移除账户"
 
-#: ui/dialogs/settings-dialog.slint:5431
+#: ui/dialogs/settings-dialog.slint:5448
 msgid "Keep account"
 msgstr "保留账户"
 
-#: ui/dialogs/settings-dialog.slint:5445
+#: ui/dialogs/settings-dialog.slint:5462
 msgid "Delete profile?"
 msgstr "删除分组？"
 
-#: ui/dialogs/settings-dialog.slint:5447
+#: ui/dialogs/settings-dialog.slint:5464
 msgid ""
 "Accounts assigned to this profile will return to their individual or "
 "generated account colors."
 msgstr "归入此分组的账户将恢复为各自或自动生成的颜色。"
 
-#: ui/dialogs/settings-dialog.slint:5448
+#: ui/dialogs/settings-dialog.slint:5465
 msgid "Accounts and provider data are not changed."
 msgstr "账户和服务商数据不会改变。"
 
-#: ui/dialogs/settings-dialog.slint:5450
+#: ui/dialogs/settings-dialog.slint:5467
 msgid "Keep profile"
 msgstr "保留分组"
 
-#: ui/dialogs/settings-dialog.slint:5464
+#: ui/dialogs/settings-dialog.slint:5481
 msgid "Remove calendar?"
 msgstr "移除日历？"
 
-#: ui/dialogs/settings-dialog.slint:5466
+#: ui/dialogs/settings-dialog.slint:5483
 msgid "Stop syncing it and remove its events from this device."
 msgstr "停止同步并从此设备上移除其活动。"
 
-#: ui/dialogs/settings-dialog.slint:5467
+#: ui/dialogs/settings-dialog.slint:5484
 msgid "Events on the server will not be deleted."
 msgstr "服务器上的活动不会被删除。"
 
-#: ui/dialogs/settings-dialog.slint:5469
+#: ui/dialogs/settings-dialog.slint:5486
 msgid "Keep calendar"
 msgstr "保留日历"
 
-#: ui/dialogs/settings-dialog.slint:5549
+#: ui/dialogs/settings-dialog.slint:5566
 msgid "Delete sync for every device?"
 msgstr "删除所有设备的同步？"
 
-#: ui/dialogs/settings-dialog.slint:5550
+#: ui/dialogs/settings-dialog.slint:5567
 msgid ""
 "Removes your encrypted setup from the sync server and turns sync off on all "
 "your devices."
 msgstr "从同步服务器上移除您的加密配置，并在所有设备上关闭同步。"
 
-#: ui/dialogs/settings-dialog.slint:5551
+#: ui/dialogs/settings-dialog.slint:5568
 msgid ""
 "Each device keeps its own accounts and settings. Mail on your mail servers "
 "is not touched."
 msgstr "每台设备都保留自己的账户和设置。邮件服务器上的邮件不受影响。"
 
-#: ui/dialogs/settings-dialog.slint:5552
+#: ui/dialogs/settings-dialog.slint:5569
 msgid "Delete sync"
 msgstr "删除同步"
 
-#: ui/dialogs/settings-dialog.slint:5553
+#: ui/dialogs/settings-dialog.slint:5570
 msgid "Keep syncing"
 msgstr "继续同步"
 
-#: ui/dialogs/settings-dialog.slint:5568
+#: ui/dialogs/settings-dialog.slint:5585
 msgid "Remove device?"
 msgstr "移除设备？"
 
-#: ui/dialogs/settings-dialog.slint:5572
+#: ui/dialogs/settings-dialog.slint:5589
 msgid ""
 "It may still be signed in to {}. If it's lost or not yours, change those "
 "passwords, and remove Flectar Mail's access in each account's security "
@@ -11096,12 +11133,12 @@ msgstr ""
 "它可能仍处于 {} 的登录状态。如果它已丢失或不属于您，请更改这些密码，并在各账"
 "户的安全设置中移除 Flectar Mail 的访问权限。"
 
-#: ui/dialogs/settings-dialog.slint:5589
+#: ui/dialogs/settings-dialog.slint:5606
 msgid ""
 "Outlook needs your app key to sign in on this device. Save it to sign in."
 msgstr "Outlook 需要您的应用密钥才能在此设备上登录。请保存密钥后登录。"
 
-#: ui/dialogs/settings-dialog.slint:5590
+#: ui/dialogs/settings-dialog.slint:5607
 msgid ""
 "Gmail needs your app keys to sign in on this device. Save them to sign in."
 msgstr "Gmail 需要您的应用密钥才能在此设备上登录。请保存密钥后登录。"
@@ -11291,11 +11328,11 @@ msgstr ""
 msgid "Showing {} of {} folders. Type more to narrow them down."
 msgstr "正在显示 {} 个文件夹（共 {} 个）。继续输入可缩小范围。"
 
-#: ui/link-services.slint:101
+#: ui/link-services.slint:102
 msgid "Large files"
 msgstr "大文件"
 
-#: ui/link-services.slint:103
+#: ui/link-services.slint:104
 msgid ""
 "Files too large for a message, and ones you share by link, go to cloud "
 "storage, and the message carries links to them. A message uses its account's "
@@ -11306,55 +11343,55 @@ msgstr ""
 "们的链接。若已连接，邮件会使用其账户的 Google Drive 或 OneDrive，否则使用您"
 "的 Nextcloud 或 ownCloud 服务器。"
 
-#: ui/link-services.slint:119
+#: ui/link-services.slint:120
 msgid "Remove {} ({})"
 msgstr "移除 {}（{}）"
 
-#: ui/link-services.slint:124
+#: ui/link-services.slint:125
 msgid "Turn on"
 msgstr "开启"
 
-#: ui/link-services.slint:125
+#: ui/link-services.slint:126
 msgid "Turn on {} ({})"
 msgstr "开启 {}（{}）"
 
-#: ui/link-services.slint:132
+#: ui/link-services.slint:133
 msgid "Stop turning on {} ({})"
 msgstr "停止开启 {}（{}）"
 
-#: ui/link-services.slint:138 ui/link-services.slint:164
+#: ui/link-services.slint:139 ui/link-services.slint:165
 msgid "Finish signing in in your browser."
 msgstr "请在浏览器中完成登录。"
 
-#: ui/link-services.slint:155
+#: ui/link-services.slint:156
 msgid "Nextcloud or ownCloud"
 msgstr "Nextcloud 或 ownCloud"
 
-#: ui/link-services.slint:182
+#: ui/link-services.slint:183
 msgid "Server address, such as cloud.example.com"
 msgstr "服务器地址，例如 cloud.example.com"
 
-#: ui/link-services.slint:188 ui/link-services.slint:189
+#: ui/link-services.slint:189 ui/link-services.slint:190
 msgid "Name you sign in with"
 msgstr "登录时使用的名称"
 
-#: ui/link-services.slint:207 ui/link-services.slint:224
+#: ui/link-services.slint:208 ui/link-services.slint:225
 msgid "Sign in"
 msgstr "登录"
 
-#: ui/link-services.slint:213 ui/link-services.slint:231
+#: ui/link-services.slint:214 ui/link-services.slint:232
 msgid "Sign in in the browser"
 msgstr "在浏览器中登录"
 
-#: ui/link-services.slint:213 ui/link-services.slint:231
+#: ui/link-services.slint:214 ui/link-services.slint:232
 msgid "Use an app password"
 msgstr "使用应用密码"
 
-#: ui/link-services.slint:248
+#: ui/link-services.slint:249
 msgid "Links work for"
 msgstr "链接有效期"
 
-#: ui/link-services.slint:249
+#: ui/link-services.slint:250
 msgid ""
 "A server that limits links shortens it. Google Drive links, and OneDrive "
 "ones without Microsoft 365, last until the file is deleted."
@@ -11362,19 +11399,19 @@ msgstr ""
 "限制链接的服务器会缩短有效期。Google Drive 链接以及不含 Microsoft 365 的 "
 "OneDrive 链接，在文件删除前一直有效。"
 
-#: ui/link-services.slint:250
+#: ui/link-services.slint:251
 msgid "90 days"
 msgstr "90 天"
 
-#: ui/link-services.slint:250
+#: ui/link-services.slint:251
 msgid "As long as the file is kept"
 msgstr "与文件保留时间相同"
 
-#: ui/link-services.slint:259
+#: ui/link-services.slint:260
 msgid "Ask for a password"
 msgstr "要求输入密码"
 
-#: ui/link-services.slint:260
+#: ui/link-services.slint:261
 msgid ""
 "Each Nextcloud or ownCloud link gets a password of its own, which the "
 "message leaves out for you to pass on another way."
@@ -11469,121 +11506,121 @@ msgstr "统一回收站"
 msgid "Unified Drafts"
 msgstr "统一草稿箱"
 
-#: ui/network.slint:126
+#: ui/network.slint:127
 msgid "Kind of proxy"
 msgstr "代理类型"
 
-#: ui/network.slint:128
+#: ui/network.slint:129
 msgid ""
 "The proxy looks up the servers' names too, so this computer's network "
 "doesn't see them."
 msgstr "代理也会查询服务器的名称，因此这台计算机所在的网络看不到它们。"
 
-#: ui/network.slint:129
+#: ui/network.slint:130
 msgid ""
 "Many HTTP proxies only let web connections through, so mail servers may be "
 "refused."
 msgstr "许多 HTTP 代理只允许网页连接通过，因此邮件服务器可能会被拒绝。"
 
-#: ui/network.slint:170
+#: ui/network.slint:171
 msgid "User name, if the proxy asks for one"
 msgstr "用户名（如代理要求提供）"
 
-#: ui/network.slint:179
+#: ui/network.slint:180
 msgid "A password is saved."
 msgstr "已保存密码。"
 
-#: ui/network.slint:186
+#: ui/network.slint:187
 msgid "Remove password"
 msgstr "移除密码"
 
-#: ui/network.slint:191
+#: ui/network.slint:192
 msgid "Password"
 msgstr "密码"
 
-#: ui/network.slint:204
+#: ui/network.slint:205
 msgid "Connecting through the proxy…"
 msgstr "正在通过代理连接…"
 
-#: ui/network.slint:205
+#: ui/network.slint:206
 msgid "Your mail server answered through the proxy."
 msgstr "您的邮件服务器已通过代理作出响应。"
 
-#: ui/network.slint:213
+#: ui/network.slint:214
 msgid "Enter a port from 1 to 65535."
 msgstr "请输入 1 到 65535 之间的端口。"
 
-#: ui/network.slint:214
+#: ui/network.slint:215
 msgid "The proxy can't be reached. Check its server and port."
 msgstr "无法连接代理。请检查其服务器和端口。"
 
-#: ui/network.slint:215
+#: ui/network.slint:216
 msgid "The proxy didn't answer in time."
 msgstr "代理未及时响应。"
 
-#: ui/network.slint:216
+#: ui/network.slint:217
 msgid "The proxy asks for a user name and password."
 msgstr "代理要求提供用户名和密码。"
 
-#: ui/network.slint:217
+#: ui/network.slint:218
 msgid "The proxy didn't accept the user name and password."
 msgstr "代理未接受该用户名和密码。"
 
-#: ui/network.slint:218
+#: ui/network.slint:219
 msgid "The proxy asks for {} sign-in, which Flectar Mail doesn't support."
 msgstr "代理要求使用 {} 登录方式，Flectar Mail 不支持。"
 
-#: ui/network.slint:219
+#: ui/network.slint:220
 msgid ""
 "The proxy asks for a way of signing in that Flectar Mail doesn't support."
 msgstr "代理要求的登录方式是 Flectar Mail 不支持的。"
 
-#: ui/network.slint:220
+#: ui/network.slint:221
 msgid ""
 "The proxy didn't connect to your mail server. Many proxies only let web "
 "connections through."
 msgstr "代理未能连接到您的邮件服务器。许多代理只允许网页连接通过。"
 
-#: ui/network.slint:221
+#: ui/network.slint:222
 msgid ""
 "The proxy's answer can't be read. Check that it's the kind of proxy chosen "
 "above."
 msgstr "无法读取代理的响应。请确认它是上方所选的代理类型。"
 
-#: ui/network.slint:222
+#: ui/network.slint:223
 msgid "Your mail server can't be reached through the proxy. {}"
 msgstr "无法通过代理访问您的邮件服务器。{}"
 
-#: ui/network.slint:223
+#: ui/network.slint:224
 msgid "Your mail server can't be reached through the proxy."
 msgstr "无法通过代理访问您的邮件服务器。"
 
-#: ui/network.slint:224
+#: ui/network.slint:225
 msgid ""
 "The password can't be saved, as the system's password storage isn't "
 "available."
 msgstr "无法保存密码，因为系统的密码存储不可用。"
 
-#: ui/network.slint:226
+#: ui/network.slint:227
 msgid "The proxy settings can't be saved."
 msgstr "无法保存代理设置。"
 
-#: ui/network.slint:255
+#: ui/network.slint:256
 msgid ""
 "How Flectar Mail reaches mail servers and everything else it loads, such as "
 "pictures in messages."
 msgstr ""
 "Flectar Mail 访问邮件服务器及其他所加载内容（例如邮件中的图片）的方式。"
 
-#: ui/network.slint:274
+#: ui/network.slint:275
 msgid "Proxy"
 msgstr "代理"
 
-#: ui/network.slint:277
+#: ui/network.slint:278
 msgid "Connect through"
 msgstr "连接方式"
 
-#: ui/network.slint:279
+#: ui/network.slint:280
 msgid ""
 "The proxy your system is set up with. Mail servers go through its SOCKS "
 "proxy only, as web proxies often refuse them."
@@ -11591,11 +11628,11 @@ msgstr ""
 "使用系统配置的代理。邮件服务器仅通过其 SOCKS 代理，因为网页代理通常会拒绝邮件"
 "服务器。"
 
-#: ui/network.slint:281
+#: ui/network.slint:282
 msgid "Every connection goes straight to its server."
 msgstr "所有连接都直接连接到其服务器。"
 
-#: ui/network.slint:282
+#: ui/network.slint:283
 msgid ""
 "Every connection Flectar Mail makes goes through this proxy. If it can't be "
 "reached, Flectar Mail doesn't connect without it. Your system may still "
@@ -11604,72 +11641,72 @@ msgstr ""
 "Flectar Mail 的所有连接都会经过此代理。如果无法连到代理，Flectar Mail 不会绕"
 "过它直接连接。您的系统仍可能直接向颁发者校验证书。"
 
-#: ui/network.slint:283
+#: ui/network.slint:284
 msgid "System settings"
 msgstr "系统设置"
 
-#: ui/network.slint:283 ui/network.slint:381
+#: ui/network.slint:284 ui/network.slint:382
 msgid "No proxy"
 msgstr "不使用代理"
 
-#: ui/network.slint:283
+#: ui/network.slint:284
 msgid "This proxy"
 msgstr "此代理"
 
-#: ui/network.slint:307
+#: ui/network.slint:308
 msgid "Don't use the proxy for"
 msgstr "以下地址不使用代理"
 
-#: ui/network.slint:314
+#: ui/network.slint:315
 msgid ""
 "Separate names and addresses with commas. A name covers its subdomains. "
 "Servers on this computer never use the proxy."
 msgstr "名称和地址以逗号分隔。名称涵盖其子域。本机上的服务器从不使用代理。"
 
-#: ui/network.slint:366
+#: ui/network.slint:367
 msgid ""
 "An account can connect without a proxy, or through one of its own, along "
 "with its calendars, contacts and files."
 msgstr ""
 "账户可以不通过代理连接，或使用其专属代理连接，其日历、联系人和文件同样如此。"
 
-#: ui/network.slint:377
+#: ui/network.slint:378
 msgid "The proxy above."
 msgstr "使用上方的代理。"
 
-#: ui/network.slint:378
+#: ui/network.slint:379
 msgid "No proxy."
 msgstr "不使用代理。"
 
-#: ui/network.slint:379
+#: ui/network.slint:380
 msgid "Its own proxy, {}."
 msgstr "其专属代理：{}。"
 
-#: ui/network.slint:380
+#: ui/network.slint:381
 msgid "Its own proxy."
 msgstr "其专属代理。"
 
-#: ui/network.slint:381
+#: ui/network.slint:382
 msgid "Same as above"
 msgstr "与上方相同"
 
-#: ui/network.slint:381
+#: ui/network.slint:382
 msgid "Its own proxy"
 msgstr "专属代理"
 
-#: ui/network.slint:395
+#: ui/network.slint:396
 msgid "Change proxy"
 msgstr "更改代理"
 
-#: ui/network.slint:472
+#: ui/network.slint:473
 msgid "Metered connections"
 msgstr "按流量计费的连接"
 
-#: ui/network.slint:476
+#: ui/network.slint:477
 msgid "Pause downloads"
 msgstr "暂停下载"
 
-#: ui/network.slint:477
+#: ui/network.slint:478
 msgid ""
 "On a metered connection, such as mobile data or a hotspot, accounts still "
 "check for new mail, and messages and attachments download when you open them."
@@ -11677,11 +11714,11 @@ msgstr ""
 "在按流量计费的连接上（如移动数据或热点），账户仍会检查新邮件，邮件和附件则在"
 "您打开时才下载。"
 
-#: ui/network.slint:488
+#: ui/network.slint:489
 msgid "This connection is metered, so downloads wait."
 msgstr "此连接按流量计费，因此下载会等待。"
 
-#: ui/network.slint:489
+#: ui/network.slint:490
 msgid "This connection is metered."
 msgstr "此连接按流量计费。"
 
