@@ -8051,6 +8051,14 @@ impl Core {
             .join(attachment_id.to_string());
         tokio::fs::create_dir_all(&dir).await?;
         let path = dir.join(&safe_name);
+        // Defense in depth: `safe_filename` guarantees a single path component,
+        // so the write lands directly inside the per-attachment directory.
+        // Refuse rather than write if that invariant ever regresses.
+        if path.parent() != Some(dir.as_path()) {
+            return Err(CoreError::Other(
+                "attachment name did not reduce to a safe file name".into(),
+            ));
+        }
         crate::file_io::write_atomic(&path, &bytes, "attachment cache").await?;
 
         let path_str = path.to_string_lossy().to_string();
@@ -12482,24 +12490,229 @@ fn ext_for_mime(mime: &str) -> Option<&'static str> {
     )
 }
 
+/// Reduce a sender-supplied attachment name to a single, inert file name that is
+/// safe to `join` onto a directory on every platform. The result holds no path
+/// separator, drive prefix, or other character an OS reads as path structure, so
+/// `dir.join(safe_filename(name))` can only ever name a file directly inside
+/// `dir`.
+///
+/// Windows rules are applied on every platform because the attachment cache is
+/// shared across them. In particular `:` must go: on Windows `dir.join("C:x")`
+/// drops `dir` and resolves against drive C, which would let a sender-chosen
+/// name escape the cache. The reserved device names (`CON`, `NUL`, `COM1`, ...)
+/// cannot be opened as files on Windows either, so they are defused too.
+/// Stripping all of this unconditionally keeps one portable cache layout.
 fn safe_filename(name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| {
-            if c == '/' || c == '\\' || c == '\0' || c.is_control() {
+            // `/ \`: path separators. `:`: Windows drive and NTFS stream prefix.
+            // `< > " | ? *`: Windows wildcard/redirect characters. `\0` and the
+            // other control characters: rejected by filesystems and unsafe to
+            // echo into logs or the UI.
+            if matches!(
+                c,
+                '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*' | '\0'
+            ) || c.is_control()
+            {
                 '_'
             } else {
                 c
             }
         })
         .collect();
-    let trimmed = cleaned.trim_matches(['.', ' ']);
-    let base = if trimmed.is_empty() {
-        "attachment"
+    let base = trim_filename_edges(&cleaned);
+    // Truncating can re-expose a trailing dot or space, so normalize once more.
+    let base = trim_filename_edges(&truncate_filename(&base, MAX_FILENAME_BYTES));
+    // Windows refuses to open a reserved device name as a file even with an
+    // extension (`NUL`, `NUL.png`, ...); prefix it so it is an ordinary name.
+    if is_reserved_device_name(&base) {
+        format!("_{base}")
     } else {
-        trimmed
+        base
+    }
+}
+
+/// Longest cached attachment name, in bytes. File systems allow 255 bytes per
+/// name (ext4, APFS) or 255 UTF-16 code units (NTFS), and a UTF-8 byte count is
+/// never smaller than the UTF-16 length. The cap leaves room for the 26 bytes
+/// `write_atomic`'s temporary file adds, the `_` a reserved name gains, and the
+/// extension of up to five bytes `get_attachment` may append.
+const MAX_FILENAME_BYTES: usize = 200;
+
+/// Shorten `name` to at most `max` bytes on a character boundary, keeping an
+/// extension of up to 16 bytes so the file still opens in the right app.
+fn truncate_filename(name: &str, max: usize) -> String {
+    if name.len() <= max {
+        return name.to_owned();
+    }
+    match name.rfind('.') {
+        Some(dot) if name.len() - dot <= 16 => {
+            let (stem, extension) = name.split_at(dot);
+            let stem = &stem[..stem.floor_char_boundary(max - extension.len())];
+            format!("{stem}{extension}")
+        }
+        _ => name[..name.floor_char_boundary(max)].to_owned(),
+    }
+}
+
+/// Trim the leading and trailing dots and spaces Windows silently drops from a
+/// file name, falling back to a fixed name when nothing usable is left.
+fn trim_filename_edges(name: &str) -> String {
+    let trimmed = name.trim_matches(['.', ' ']);
+    if trimmed.is_empty() {
+        "attachment".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Whether `name`'s stem is a Windows reserved device name. Microsoft reserves
+/// `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9` and `LPT1`-`LPT9`, including the
+/// superscript forms `COM¹`-`COM³` and `LPT¹`-`LPT³`, in every directory and
+/// regardless of extension (`NUL.tar.gz` is `NUL`), so only the part before the
+/// first dot is examined. Like CPython's `ntpath.isreserved`, the console names
+/// `CONIN$` and `CONOUT$` are treated as reserved too, out of caution.
+fn is_reserved_device_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    let Some(port) = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+    else {
+        return false;
     };
-    base.chars().take(200).collect()
+    let mut digits = port.chars();
+    matches!(
+        (digits.next(), digits.next()),
+        (Some('1'..='9' | '¹' | '²' | '³'), None)
+    )
+}
+
+#[cfg(test)]
+mod safe_filename_tests {
+    use super::{is_reserved_device_name, safe_filename};
+
+    #[test]
+    fn strips_characters_an_os_reads_as_path_structure() {
+        // A drive-prefixed name must not keep the `:` that lets
+        // `dir.join(name)` resolve against another drive on Windows.
+        assert_eq!(safe_filename("C:pdfium.dll"), "C_pdfium.dll");
+        for name in [
+            "a/b", "a\\b", "a:b", "a<b", "a>b", "a\"b", "a|b", "a?b", "a*b",
+        ] {
+            let safe = safe_filename(name);
+            assert!(
+                !safe.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*']),
+                "{name} -> {safe} still holds a reserved character",
+            );
+        }
+    }
+
+    #[test]
+    fn output_is_always_one_component_inside_the_target_dir() {
+        // Whatever the input, joining the result onto a directory names a file
+        // directly inside it; it can never climb out.
+        let dir = std::path::Path::new("/cache/7");
+        for name in [
+            "C:pdfium.dll",
+            "..",
+            "../../etc/passwd",
+            "..\\..\\windows\\system32\\x.dll",
+            "/etc/passwd",
+            "\\\\server\\share\\x",
+            "nested/name",
+        ] {
+            let joined = dir.join(safe_filename(name));
+            assert_eq!(
+                joined.parent(),
+                Some(dir),
+                "{name} escaped its directory as {joined:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn defuses_windows_reserved_device_names() {
+        for name in [
+            "CON",
+            "nul",
+            "NUL.png",
+            "NUL .txt",
+            "CoM1",
+            "LPT9.tar.gz",
+            "COM¹",
+            "lpt³.txt",
+            "CONIN$",
+            "conout$.log",
+        ] {
+            assert!(is_reserved_device_name(name), "{name} should be reserved");
+        }
+        for name in [
+            "COM0",
+            "COM10",
+            "COM",
+            "COM1x",
+            "CONSOLE",
+            "LPT",
+            "report.pdf",
+        ] {
+            assert!(
+                !is_reserved_device_name(name),
+                "{name} should not be reserved",
+            );
+        }
+        assert_eq!(safe_filename("NUL.png"), "_NUL.png");
+        assert_eq!(safe_filename("con"), "_con");
+        assert_eq!(safe_filename("COM¹.txt"), "_COM¹.txt");
+    }
+
+    #[test]
+    fn trims_edges_and_replaces_control_characters() {
+        assert_eq!(safe_filename("  report.pdf  "), "report.pdf");
+        assert_eq!(safe_filename("evil.exe."), "evil.exe");
+        assert_eq!(safe_filename("a\u{7}b"), "a_b");
+        assert_eq!(safe_filename("a\u{0}b"), "a_b");
+    }
+
+    #[test]
+    fn empty_or_fully_trimmed_names_fall_back() {
+        for name in ["", "   ", "..."] {
+            assert_eq!(safe_filename(name), "attachment", "{name:?}");
+        }
+    }
+
+    #[test]
+    fn caps_length_without_leaving_a_trailing_dot() {
+        let safe = safe_filename(&"a.".repeat(300));
+        assert!(safe.len() <= 200);
+        assert!(!safe.ends_with('.'));
+        assert!(!safe.ends_with(' '));
+    }
+
+    #[test]
+    fn long_names_fit_file_system_limits_and_keep_their_extension() {
+        let ascii = safe_filename(&format!("{}.pdf", "a".repeat(300)));
+        assert!(ascii.len() <= 200 && ascii.ends_with(".pdf"), "{ascii}");
+        // Non-Latin names pass the 255-byte limit long before 200 characters.
+        let cjk = safe_filename(&format!("{}.pdf", "資料".repeat(100)));
+        assert!(cjk.len() <= 200 && cjk.ends_with(".pdf"), "{cjk}");
+        let accented = safe_filename(&"é".repeat(300));
+        assert!(accented.len() <= 200, "{accented}");
+        // A long tail after the last dot is not an extension worth keeping.
+        let tail = safe_filename(&format!("a.{}", "b".repeat(300)));
+        assert!(tail.len() <= 200 && tail.starts_with("a."), "{tail}");
+    }
 }
 
 /// Copy a composer-picked file into the app-managed draft-attachment staging
@@ -12539,6 +12752,14 @@ async fn stage_draft_attachment(
     let sub = root.join(crate::mime::rand_token());
     tokio::fs::create_dir_all(&sub).await?;
     let dst = sub.join(safe_filename(filename));
+    // `safe_filename` yields a single path component; confirm the staged file
+    // stays inside its own staging subdirectory before writing to it.
+    if dst.parent() != Some(sub.as_path()) {
+        let _ = tokio::fs::remove_dir(&sub).await;
+        return Err(CoreError::Other(
+            "attachment name did not reduce to a safe file name".into(),
+        ));
+    }
     let size = match crate::file_io::copy(&canon_src, &dst, max_bytes, "draft attachment").await {
         Ok(size) => size,
         Err(error) => {
