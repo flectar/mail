@@ -451,6 +451,15 @@ pub fn display_preview(preview: &str) -> String {
     }
 }
 
+/// What the reader shows of a message whose body hasn't arrived: its
+/// preview, which is the message's own text, so it goes in escaped.
+pub fn preview_document(preview: &str) -> String {
+    format!(
+        "<html><body style=\"font-family:Arial,sans-serif;padding:32px;line-height:1.6;color:#303348\"><p>{}</p></body></html>",
+        crate::email_document::escape(&display_preview(preview))
+    )
+}
+
 /// Thin native host adapter over the existing offline-first mail core.
 /// Authentication, synchronization, persistence, folder discovery, draft
 /// saving, and sending remain owned by flectar-mail-core rather than being

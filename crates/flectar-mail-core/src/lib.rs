@@ -5269,10 +5269,11 @@ impl Core {
                 break;
             }
             let normalized = crate::mime::normalize_cid(&content_id);
+            // Only an image whose type can go into the markup as written.
             if !referenced.contains(&normalized)
-                || mime
+                || !mime
                     .as_deref()
-                    .is_some_and(|value| !value.starts_with("image/"))
+                    .is_some_and(|value| crate::mime::image_media_type(value).is_some())
             {
                 continue;
             }
@@ -5387,12 +5388,13 @@ impl Core {
         let mut message_counts: HashMap<i64, usize> = HashMap::new();
         for (message_id, attachment_id, content_id, mime, file_path, declared_size) in atts {
             let normalized = crate::mime::normalize_cid(&content_id);
+            // Only an image whose type can go into the markup as written.
             if !referenced
                 .get(&message_id)
                 .is_some_and(|cids| cids.contains(&normalized))
-                || mime
+                || !mime
                     .as_deref()
-                    .is_some_and(|value| !value.starts_with("image/"))
+                    .is_some_and(|value| crate::mime::image_media_type(value).is_some())
             {
                 continue;
             }

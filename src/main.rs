@@ -196,7 +196,7 @@ use flectar_mail_core::models::{
 use mail::fixture_messages;
 use mail::{
     ComposeMessage, ComposeSource, CoreMailSource, MailCursor, MailMessage, MailMetadata,
-    MailTarget, MailboxEntry, SidebarBadges, display_preview,
+    MailTarget, MailboxEntry, SidebarBadges, display_preview, preview_document,
 };
 use mail_groups::{
     MailGroupState, earlier_entry, mail_group_key, mail_list_entry_key, project_mail_list,
@@ -8736,6 +8736,14 @@ mod tests {
         assert_eq!(display_preview(""), "(No content)");
         assert_eq!(display_preview(" \n\t"), "(No content)");
         assert_eq!(display_preview("Message body"), "Message body");
+        // A preview is text, even when it looks like markup.
+        let shown = preview_document("<svg><image href=\"/x.png\"/></svg> a & b");
+        assert!(
+            shown.contains(
+                "<p>&lt;svg&gt;&lt;image href=&quot;/x.png&quot;/&gt;&lt;/svg&gt; a &amp; b</p>"
+            ),
+            "{shown}"
+        );
     }
 
     #[test]

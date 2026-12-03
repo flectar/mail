@@ -182,12 +182,7 @@ fn shown_html(message: &MailMessage) -> String {
     crate::translation::shown_html(i64::from(message.id))
         .or_else(|| crate::plain_text_view::shown_html(message))
         .or_else(|| message.html.clone())
-        .unwrap_or_else(|| {
-            format!(
-                "<html><body style=\"font-family:Arial,sans-serif;padding:32px;line-height:1.6;color:#303348\"><p>{}</p></body></html>",
-                display_preview(&message.preview)
-            )
-        })
+        .unwrap_or_else(|| preview_document(&message.preview))
 }
 
 /// Bring the open messages in line with the conversation and its active

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 mod embedded;
 pub mod flowed;
+mod nesting;
 mod seven_bit;
 
 pub use seven_bit::seven_bit;
@@ -377,8 +378,9 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
         unnamed: Option<String>,
     ) {
         let section = section(path);
-        let mut mime_type = format!("{}/{}", common.ty.ty, common.ty.subtype);
-        mime_type.make_ascii_lowercase();
+        // A type stored for a part can end up in the reader's markup.
+        let mime_type = media_type(common.ty.ty.as_ref(), Some(common.ty.subtype.as_ref()))
+            .unwrap_or_else(|| "application/octet-stream".to_owned());
         let filename = common
             .disposition
             .as_ref()
@@ -1505,9 +1507,30 @@ fn is_mail_url(value: &str) -> bool {
     }
 }
 
+/// How deeply HTML may nest for the sanitizer to keep its markup, counted
+/// as the elements the HTML parser holds open. Messages stay far below it,
+/// and the reader shows anything nested more than 96 levels deep as text.
+const MAX_SANITIZED_NESTING: usize = 256;
+
 pub fn sanitize_html(html: &str) -> String {
+    sanitized_document(html).unwrap_or_else(|| {
+        // Markup nested deeper than that keeps only its text, which is flat,
+        // so it never comes back here.
+        let text = mail_parser::decoders::html::html_to_text(html);
+        sanitized_document(&mail_parser::decoders::html::text_to_html(&text)).unwrap_or_default()
+    })
+}
+
+/// `html` cleaned by the sanitizer, unless it nests deeper than
+/// [`MAX_SANITIZED_NESTING`]: the parser's work grows with the square of the
+/// nesting, so such markup is never handed to it whole.
+fn clean(html: &str) -> Option<String> {
+    (!nesting::deeper_than(html, MAX_SANITIZED_NESTING)).then(|| SANITIZER.clean(html).to_string())
+}
+
+fn sanitized_document(html: &str) -> Option<String> {
     let Some(body) = html_document_section(html, "body") else {
-        return SANITIZER.clean(html).to_string();
+        return clean(html);
     };
 
     // Ammonia intentionally returns an HTML fragment. Passing it a complete
@@ -1516,10 +1539,11 @@ pub fn sanitize_html(html: &str) -> String {
     // Sanitize the inert head and renderable body independently, then restore
     // their semantic boundary. This also keeps class/id hooks meaningful for
     // the sanitized stylesheet without special-casing email template names.
-    let head = html_document_section(html, "head")
-        .map(|section| SANITIZER.clean(section.content).to_string())
-        .unwrap_or_default();
-    let body_content = SANITIZER.clean(body.content).to_string();
+    let head = match html_document_section(html, "head") {
+        Some(section) => clean(section.content)?,
+        None => String::new(),
+    };
+    let body_content = clean(body.content)?;
     let body_attributes = sanitize_container_attributes(body.attributes, &BODY_SANITIZER);
     let html_attributes = html_document_section(html, "html")
         .map(|section| sanitize_container_attributes(section.attributes, &SANITIZER))
@@ -1544,7 +1568,7 @@ pub fn sanitize_html(html: &str) -> String {
     ] {
         sanitized.push_str(part);
     }
-    sanitized
+    Some(sanitized)
 }
 
 #[derive(Clone, Copy)]
@@ -1608,6 +1632,102 @@ fn html_tag_end(html: &str, start: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// A tag in markup the sanitizer wrote: where it starts, where it ends (at
+/// its `>`), and its name.
+struct SanitizedTag<'a> {
+    start: usize,
+    end: usize,
+    name: &'a str,
+    closing: bool,
+}
+
+/// The tags of markup the sanitizer wrote, in order. Its serializer escapes
+/// `<` in text, so a `<` starts a tag, except inside a quoted attribute
+/// value or the text of a `<style>` element. Searching such markup for a
+/// substring instead could find a tag inside either, and splitting it there
+/// would turn stylesheet text into markup.
+fn sanitized_tags(html: &str) -> impl Iterator<Item = SanitizedTag<'_>> {
+    let bytes = html.as_bytes();
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        loop {
+            let start = at + bytes.get(at..)?.iter().position(|&byte| byte == b'<')?;
+            if bytes[start..].starts_with(b"<!--") {
+                at = bytes[start + 4..]
+                    .windows(3)
+                    .position(|window| window == b"-->")
+                    .map_or(bytes.len(), |end| start + 4 + end + 3);
+                continue;
+            }
+            let closing = bytes.get(start + 1) == Some(&b'/');
+            let name_start = start + 1 + usize::from(closing);
+            let name_length = bytes[name_start..]
+                .iter()
+                .take_while(|byte| byte.is_ascii_alphanumeric())
+                .count();
+            let end = html_tag_end(html, start)?;
+            at = end + 1;
+            if name_length == 0 {
+                // A doctype or processing instruction.
+                continue;
+            }
+            let name = &html[name_start..name_start + name_length];
+            if !closing && name.eq_ignore_ascii_case("style") {
+                at = style_text_end(bytes, at);
+            }
+            return Some(SanitizedTag {
+                start,
+                end,
+                name,
+                closing,
+            });
+        }
+    })
+}
+
+/// Where the text of a `<style>` element starting at `from` ends: at the
+/// first `</style` followed by whitespace, `/` or `>`, as the HTML tokenizer
+/// ends it.
+fn style_text_end(bytes: &[u8], from: usize) -> usize {
+    let mut at = from;
+    while let Some(relative) = bytes.get(at..).and_then(|rest| {
+        rest.windows(7)
+            .position(|window| window.eq_ignore_ascii_case(b"</style"))
+    }) {
+        let start = at + relative;
+        if bytes
+            .get(start + 7)
+            .is_none_or(|byte| matches!(byte, b'\t' | b'\n' | b'\x0c' | b'\r' | b' ' | b'/' | b'>'))
+        {
+            return start;
+        }
+        at = start + 1;
+    }
+    bytes.len()
+}
+
+/// The section of a document the sanitizer wrote that `tag` encloses. Unlike
+/// [`html_document_section`], which splits raw HTML before it is sanitized,
+/// this reads only real tags, so text that looks like one stays text.
+fn sanitized_section<'a>(html: &'a str, tag: &str) -> Option<HtmlDocumentSection<'a>> {
+    let mut tags = sanitized_tags(html);
+    let open = tags.find(|found| !found.closing && found.name.eq_ignore_ascii_case(tag))?;
+    let close = tags
+        .find(|found| found.closing && found.name.eq_ignore_ascii_case(tag))
+        .map_or(html.len(), |found| found.start);
+    Some(HtmlDocumentSection {
+        attributes: html.get(open.start + 1 + tag.len()..open.end)?,
+        content: html.get(open.end + 1..close)?,
+    })
+}
+
+/// Where the first end tag named `tag` starts in markup the sanitizer wrote.
+fn sanitized_end_tag(html: &str, tag: &str) -> Option<usize> {
+    sanitized_tags(html)
+        .find(|found| found.closing && found.name.eq_ignore_ascii_case(tag))
+        .map(|found| found.start)
 }
 
 /// Reuse Ammonia's attribute policy by cleaning the attributes on an allowed
@@ -1814,9 +1934,14 @@ pub fn rewrite_cid_src_with_images(
 ) -> String {
     use base64::Engine;
 
+    // The type is written into the URL as it is, so only a plain image type
+    // ever is: a stored one can hold quotes and markup.
     rewrite_cid_references(
         html,
-        |id| map.get(id),
+        |id| {
+            let (mime, bytes) = map.get(id)?;
+            Some((image_media_type(mime)?, bytes))
+        },
         |(mime, bytes)| {
             let encoded_len = base64::encoded_len(bytes.len(), true)
                 .expect("bounded inline CID image cannot overflow base64 length");
@@ -1832,9 +1957,97 @@ pub fn rewrite_cid_src_with_images(
 }
 
 #[cfg(test)]
+mod media_type_tests {
+    use super::{media_type, parse_message, sanitize_html};
+
+    #[test]
+    fn media_types_are_tokens_in_lower_case() {
+        assert_eq!(
+            media_type("Image", Some("PNG")).as_deref(),
+            Some("image/png")
+        );
+        assert_eq!(media_type("text", None).as_deref(), Some("text"));
+        assert_eq!(
+            media_type("application", Some("vnd.ms-excel")).as_deref(),
+            Some("application/vnd.ms-excel")
+        );
+        assert_eq!(media_type("image", Some("png\"><svg")), None);
+        assert_eq!(media_type("image", Some("png x")), None);
+        assert_eq!(media_type("", Some("png")), None);
+    }
+
+    #[test]
+    fn a_part_whose_type_is_not_one_is_stored_without_one() {
+        let raw = "From: a@example.com\r\n\
+            MIME-Version: 1.0\r\n\
+            Content-Type: multipart/related; boundary=\"B\"\r\n\
+            \r\n\
+            --B\r\n\
+            Content-Type: text/html\r\n\
+            \r\n\
+            <p>hi</p><img src=\"cid:x@y\">\r\n\
+            --B\r\n\
+            Content-Type: image/png\"><svg><image href=\"/x.png\"/></svg><img src=\"x\r\n\
+            Content-ID: <x@y>\r\n\
+            Content-Disposition: inline\r\n\
+            Content-Transfer-Encoding: base64\r\n\
+            \r\n\
+            AQID\r\n\
+            --B--\r\n";
+        let parsed = parse_message(raw.as_bytes()).unwrap();
+        assert_eq!(parsed.attachments.len(), 1);
+        assert_eq!(parsed.attachments[0].mime_type, None);
+    }
+
+    #[test]
+    fn markup_nested_too_deeply_keeps_its_text() {
+        let deep = format!(
+            "<html><body>{}hello{}</body></html>",
+            "<div>".repeat(1_000),
+            "</div>".repeat(1_000)
+        );
+        let clean = sanitize_html(&deep);
+        assert!(clean.contains("hello"), "{clean}");
+        assert!(!clean.contains("<div"), "{clean}");
+        // Parsed whole, this took minutes.
+        let deeper = format!(
+            "{}hello{}",
+            "<div>".repeat(200_000),
+            "</div>".repeat(200_000)
+        );
+        assert!(sanitize_html(&deeper).contains("hello"));
+        let shallow = format!("<div>{}hello{}</div>", "<b>".repeat(10), "</b>".repeat(10));
+        assert!(sanitize_html(&shallow).contains("<b><b>"));
+    }
+}
+
+#[cfg(test)]
 mod cid_tests {
     use super::{normalize_cid, referenced_cids, rewrite_cid_src, rewrite_cid_src_with_images};
     use std::collections::HashMap;
+
+    #[test]
+    fn only_plain_image_types_are_written_into_the_markup() {
+        let map = HashMap::from([
+            (
+                "a".to_owned(),
+                (
+                    "image/png\"><svg><image href=\"/x.png\"/></svg><img src=\"x".to_owned(),
+                    vec![1, 2, 3],
+                ),
+            ),
+            ("b".to_owned(), ("IMAGE/PNG".to_owned(), vec![1, 2, 3])),
+            (
+                "c".to_owned(),
+                ("application/octet-stream".to_owned(), vec![1, 2, 3]),
+            ),
+        ]);
+        let html = "<img src=\"cid:a\"><img src=\"cid:b\"><img src=\"cid:c\">";
+        assert_eq!(
+            rewrite_cid_src_with_images(html, &map),
+            "<img src=\"cid:a\"><img src=\"data:image/png;base64,AQID\"><img src=\"cid:c\">"
+        );
+    }
 
     #[test]
     fn rewrites_known_cid_and_leaves_unknown() {
@@ -3556,7 +3769,32 @@ struct InlineImage {
 
 /// The media type of an embedded image, lowercased, when it's a plain
 /// `image/<subtype>` that can go in a part's header as it is.
-fn image_media_type(value: &str) -> Option<String> {
+/// `type/subtype`, or `type` alone when no subtype is named, in lower case,
+/// when each is an RFC 2045 token. Anything else isn't a media type, so
+/// quotes, spaces and angle brackets are never stored as one.
+pub(crate) fn media_type(ty: &str, subtype: Option<&str>) -> Option<String> {
+    // RFC 2045 section 5.1: any character but spaces, controls and
+    // `()<>@,;:\"/[]?=`, with RFC 6838's limit of 127 characters.
+    let token = |value: &str| {
+        (1..=127).contains(&value.len())
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() && !b"()<>@,;:\\\"/[]?=".contains(&byte))
+    };
+    if !token(ty) || subtype.is_some_and(|subtype| !token(subtype)) {
+        return None;
+    }
+    let mut value = match subtype {
+        Some(subtype) => format!("{ty}/{subtype}"),
+        None => ty.to_owned(),
+    };
+    value.make_ascii_lowercase();
+    Some(value)
+}
+
+/// An image media type in lower case, when `value` is one written only with
+/// letters, digits, `.`, `+` and `-`, which can go into markup as it is.
+pub(crate) fn image_media_type(value: &str) -> Option<String> {
     let value = value.split(';').next()?.trim().to_ascii_lowercase();
     let subtype = value.strip_prefix("image/")?;
     let valid = (1..=64).contains(&subtype.len())

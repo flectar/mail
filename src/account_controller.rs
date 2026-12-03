@@ -970,12 +970,9 @@ pub(super) fn open_shown_message_in_browser(
 ) -> Result<(), String> {
     let message = crate::reader_host::shown_message(state, reader)
         .ok_or_else(|| "selected message is no longer available".to_owned())?;
-    let html = message.html.unwrap_or_else(|| {
-        let preview = display_preview(&message.preview);
-        format!(
-            "<html><body style=\"font-family:Arial,sans-serif;padding:32px;line-height:1.6;color:#303348\"><p>{preview}</p></body></html>"
-        )
-    });
+    let html = message
+        .html
+        .unwrap_or_else(|| preview_document(&message.preview));
     open_temporary_html(
         "flectar-mail-message-",
         &crate::email_document::export_html(&html, false),
