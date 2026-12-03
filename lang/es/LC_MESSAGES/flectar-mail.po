@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-03 01:54+0000\n"
+"PO-Revision-Date: 2026-12-03 16:27+0000\n"
 "Last-Translator: Admin <admin@flectar.com>\n"
 "Language-Team: Spanish <https://translate.flectar.com/projects/flectar-mail/"
 "mail/es/>\n"
@@ -981,17 +981,13 @@ msgid "Could not save the cleanup preference: {}"
 msgstr "No se pudo guardar la preferencia de limpieza: {}"
 
 #: ui/app.slint:366
-#, fuzzy
-#| msgid "Allow Flectar Mail to change Gmail settings in your browser."
 msgid "Allow Flectar Mail to change Outlook settings in your browser."
 msgstr ""
-"Permite que Flectar Mail cambie la configuración de Gmail en tu navegador."
+"Permite que Flectar Mail cambie la configuración de Outlook en tu navegador."
 
 #: ui/app.slint:367
-#, fuzzy
-#| msgid "Could not run the rule: {}"
 msgid "Could not run the rules on the server: {}"
-msgstr "No se pudo ejecutar la regla: {}"
+msgstr "No se pudieron ejecutar las reglas en el servidor: {}"
 
 #: ui/app.slint:368
 msgid "Notification preferences are active for this session."
@@ -6541,62 +6537,45 @@ msgstr ""
 "servidor ejecuta sus reglas primero."
 
 #: ui/components/rule-editor.slint:482
-#, fuzzy
-#| msgid ""
-#| "Runs while Flectar Mail is open, as the server can't tell attachments the "
-#| "way Flectar Mail does."
 msgid ""
 "Runs while Flectar Mail is open, as the server doesn't compare text the way "
 "Flectar Mail does."
 msgstr ""
-"Se ejecuta con Flectar Mail abierto, porque el servidor no puede detectar "
-"adjuntos como lo hace Flectar Mail."
+"Se ejecuta mientras Flectar Mail está abierto, porque el servidor no compara "
+"el texto como lo hace Flectar Mail."
 
 #: ui/components/rule-editor.slint:483
-#, fuzzy
-#| msgid ""
-#| "Runs while Flectar Mail is open, as the server can't file mail into one "
-#| "of its folders."
 msgid ""
 "Runs while Flectar Mail is open, as the server only compares whole addresses "
 "in From, or in To or Cc."
 msgstr ""
-"Se ejecuta con Flectar Mail abierto, porque el servidor no puede archivar el "
-"correo en una de sus carpetas."
+"Se ejecuta mientras Flectar Mail está abierto, porque el servidor solo "
+"compara direcciones completas en De, o en Para o Cc."
 
 #: ui/components/rule-editor.slint:484
-#, fuzzy
-#| msgid ""
-#| "Runs while Flectar Mail is open, as the server can't tell attachments the "
-#| "way Flectar Mail does."
 msgid ""
 "Runs while Flectar Mail is open, as the server can't combine its conditions "
 "the way Flectar Mail does."
 msgstr ""
-"Se ejecuta con Flectar Mail abierto, porque el servidor no puede detectar "
-"adjuntos como lo hace Flectar Mail."
+"Se ejecuta mientras Flectar Mail está abierto, porque el servidor no puede "
+"combinar sus condiciones como lo hace Flectar Mail."
 
 #: ui/components/rule-editor.slint:485
-#, fuzzy
-#| msgid "Runs while Flectar Mail is open, as the server can't do all it asks."
 msgid ""
 "Runs while Flectar Mail is open, as the server measures message size another "
 "way."
 msgstr ""
-"Se ejecuta con Flectar Mail abierto, porque el servidor no puede hacer todo "
-"lo que pide."
+"Se ejecuta mientras Flectar Mail está abierto, porque el servidor mide el "
+"tamaño de los mensajes de otra forma."
 
 #: ui/components/rule-editor.slint:486
-#, fuzzy
-#| msgid ""
-#| "Runs while Flectar Mail is open, as the server can't file mail into one "
-#| "of its folders."
 msgid ""
 "Runs while Flectar Mail is open, as the server would run it even after a "
 "rule above it files mail away or stops the rules."
 msgstr ""
-"Se ejecuta con Flectar Mail abierto, porque el servidor no puede archivar el "
-"correo en una de sus carpetas."
+"Se ejecuta mientras Flectar Mail está abierto, porque el servidor la "
+"ejecutaría incluso después de que una regla anterior mueva el correo a una "
+"carpeta o detenga las reglas."
 
 #: ui/components/rule-editor.slint:487
 msgid "Runs while Flectar Mail is open."
@@ -10429,18 +10408,27 @@ msgid ""
 "Gmail still runs filters Flectar Mail put there for {}. Google asks you to "
 "let Flectar Mail change Gmail settings again, so it can remove them."
 msgstr ""
+"Gmail sigue ejecutando los filtros que Flectar Mail puso allí para {}. "
+"Google te pide que permitas de nuevo que Flectar Mail cambie la "
+"configuración de Gmail para poder eliminarlos."
 
 #: ui/dialogs/settings-dialog.slint:2700
 msgid ""
 "Outlook still runs inbox rules Flectar Mail put there for {}. Microsoft asks "
 "you to let Flectar Mail change Outlook settings again, so it can remove them."
 msgstr ""
+"Outlook sigue ejecutando las reglas de la bandeja de entrada que Flectar "
+"Mail puso allí para {}. Microsoft te pide que permitas de nuevo que Flectar "
+"Mail cambie la configuración de Outlook para poder eliminarlas."
 
 #: ui/dialogs/settings-dialog.slint:2701
 msgid ""
 "Gmail can run some of these rules for {}, so they work while Flectar Mail is "
 "closed. Google asks you to let Flectar Mail change Gmail settings first."
 msgstr ""
+"Gmail puede ejecutar algunas de estas reglas para {}, así funcionan aunque "
+"Flectar Mail esté cerrado. Google te pide primero que permitas que Flectar "
+"Mail cambie la configuración de Gmail."
 
 #: ui/dialogs/settings-dialog.slint:2702
 msgid ""
@@ -10448,28 +10436,24 @@ msgid ""
 "is closed. Microsoft asks you to let Flectar Mail change Outlook settings "
 "and see your folders first."
 msgstr ""
+"Outlook puede ejecutar algunas de estas reglas para {}, así funcionan aunque "
+"Flectar Mail esté cerrado. Microsoft te pide primero que permitas que "
+"Flectar Mail cambie la configuración de Outlook y vea tus carpetas."
 
 #: ui/dialogs/settings-dialog.slint:2703
-#, fuzzy
-#| msgid ""
-#| "The script Flectar Mail keeps on the server for {} was changed elsewhere, "
-#| "so the rules here run while Flectar Mail is open."
 msgid ""
 "The rules Flectar Mail put on the server for {} were changed elsewhere, so "
 "the rules here run while Flectar Mail is open."
 msgstr ""
-"El script que Flectar Mail guarda en el servidor de {} se cambió en otro "
-"sitio, así que las reglas de aquí se ejecutan con Flectar Mail abierto."
+"Las reglas que Flectar Mail puso en el servidor para {} se cambiaron en otro "
+"sitio, así que las reglas de aquí se ejecutan mientras Flectar Mail está "
+"abierto."
 
 #: ui/dialogs/settings-dialog.slint:2704
-#, fuzzy
-#| msgid ""
-#| "The script Flectar Mail keeps on the server for {} was changed elsewhere, "
-#| "so the rules here run while Flectar Mail is open."
 msgid "The rules Flectar Mail put on the server for {} were changed elsewhere."
 msgstr ""
-"El script que Flectar Mail guarda en el servidor de {} se cambió en otro "
-"sitio, así que las reglas de aquí se ejecutan con Flectar Mail abierto."
+"Las reglas que Flectar Mail puso en el servidor para {} se cambiaron en otro "
+"sitio."
 
 #: ui/dialogs/settings-dialog.slint:2705
 msgid ""
@@ -10477,6 +10461,10 @@ msgid ""
 "can run its rules on Gmail too, so they work while it's closed, but Gmail "
 "would then run them on that mail as well."
 msgstr ""
+"Tus propios filtros de Gmail para {} sacan parte del correo de la bandeja de "
+"entrada. Flectar Mail también puede ejecutar sus reglas en Gmail, para que "
+"funcionen aunque esté cerrado, pero entonces Gmail también las ejecutaría "
+"sobre ese correo."
 
 #: ui/dialogs/settings-dialog.slint:2706
 msgid ""
@@ -10484,6 +10472,10 @@ msgid ""
 "after them. Flectar Mail can run its rules on Outlook too, so they work "
 "while it's closed, but Outlook would then run them on that mail as well."
 msgstr ""
+"Tus propias reglas de Outlook para {} mueven parte del correo sin detener "
+"las reglas que van después. Flectar Mail también puede ejecutar sus reglas "
+"en Outlook, para que funcionen aunque esté cerrado, pero entonces Outlook "
+"también las ejecutaría sobre ese correo."
 
 #: ui/dialogs/settings-dialog.slint:2707
 msgid "The rules couldn't go to the server for {}. {}"
@@ -10506,10 +10498,8 @@ msgid "Replace the changes"
 msgstr "Reemplazar los cambios"
 
 #: ui/dialogs/settings-dialog.slint:2726
-#, fuzzy
-#| msgid "Yellow"
 msgid "Allow"
-msgstr "Amarillo"
+msgstr "Permitir"
 
 #: ui/dialogs/settings-dialog.slint:2760
 msgid "No rules yet. New mail stays where it arrives."
