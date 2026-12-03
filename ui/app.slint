@@ -141,6 +141,9 @@ export global I18n {
     pure callback no-connected-account() -> string;
     // New mail's From when every account only receives mail.
     pure callback no-sending-account() -> string;
+    // Settings' choice to start new mail from the account the mail view
+    // shows (#571).
+    pure callback new-mail-from-view() -> string;
     pure callback interaction-count(int) -> string;
     // Words of new-mail notifications (src/notifications.rs).
     pure callback notification-new-message() -> string;
@@ -275,6 +278,7 @@ export global I18n {
     new-contact-entry() => { return @tr("New address-book entry"); }
     no-connected-account() => { return @tr("No connected account"); }
     no-sending-account() => { return @tr("No account sends mail"); }
+    new-mail-from-view() => { return @tr("Account you're viewing"); }
     interaction-count(count) => {
         return @tr("{n} interaction" | "{n} interactions" % count);
     }
@@ -412,11 +416,13 @@ export global I18n {
         if (key == "Undo send preference saved.") { return @tr("Undo send preference saved."); }
         if (key == "Text style preference saved.") { return @tr("Text style preference saved."); }
         if (key == "Writing window preference saved.") { return @tr("Writing window preference saved."); }
+        if (key == "New message preference saved.") { return @tr("New message preference saved."); }
         if (key == "Could not save notifications: {}") { return @tr("Could not save notifications: {}", argument); }
         if (key == "Could not save the update preference: {}") { return @tr("Could not save the update preference: {}", argument); }
         if (key == "Could not save the undo send preference: {}") { return @tr("Could not save the undo send preference: {}", argument); }
         if (key == "Could not save the text style preference: {}") { return @tr("Could not save the text style preference: {}", argument); }
         if (key == "Could not save the writing window preference: {}") { return @tr("Could not save the writing window preference: {}", argument); }
+        if (key == "Could not save the new message preference: {}") { return @tr("Could not save the new message preference: {}", argument); }
         if (key == "Could not save the signature: {}") { return @tr("Could not save the signature: {}", argument); }
         if (key == "Sync interval is active for this session.") { return @tr("Sync interval is active for this session."); }
         if (key == "Sync interval set to {} minutes.") { return @tr("Sync interval set to {} minutes.", argument); }
@@ -1202,6 +1208,8 @@ export component AppWindow inherits Window {
     callback save_undo_send(int);
     callback save_compose_text_style(string, string);
     callback save_compose_in_window(bool);
+    // The index of new_mail_account_choices new mail starts from (#571).
+    callback save_new_mail_account(int);
     callback save_mark_read(string);
     callback save_message_view(string);
     callback save_plain_text_fixed_width(bool);
@@ -1608,6 +1616,11 @@ export component AppWindow inherits Window {
     in-out property <bool> remote-images-enabled: false;
     // The account a new message is written from: one the mail view shows.
     in-out property <int> compose_account_id: -1;
+    // The account Settings starts new mail from, or -1 for the account the
+    // mail view shows (#571), and the choices Settings lists for it.
+    in-out property <int> new_mail_account: -1;
+    in-out property <[string]> new_mail_account_choices;
+    in-out property <int> new_mail_account_index: 0;
     in-out property <string> compose_from_label: @tr("No connected account");
     in-out property <string> account_email: "";
     in-out property <string> account_username: "";
@@ -2571,6 +2584,8 @@ export component AppWindow inherits Window {
             undo_send_seconds <=> root.undo_send_seconds;
             compose_font <=> root.compose_font;
             compose_in_window <=> root.compose_in_window;
+            new_mail_account_choices: root.new_mail_account_choices;
+            new_mail_account_index <=> root.new_mail_account_index;
             compose_text_size <=> root.compose_text_size;
             mark_read <=> root.mark_read;
             message_view <=> root.message_view;
@@ -2689,6 +2704,7 @@ export component AppWindow inherits Window {
             save_undo_send(seconds) => { root.save_undo_send(seconds); }
             save_compose_text_style(font, size) => { root.save_compose_text_style(font, size); }
             save_compose_in_window(enabled) => { root.save_compose_in_window(enabled); }
+            save_new_mail_account(index) => { root.save_new_mail_account(index); }
             save_mark_read(choice) => { root.save_mark_read(choice); }
             save_message_view(choice) => { root.save_message_view(choice); }
             save_plain_text_fixed_width(on) => { root.save_plain_text_fixed_width(on); }

@@ -494,6 +494,10 @@ export component SettingsDialog inherits Rectangle {
     // The font and size new messages start in.
     in-out property <string> compose_font: "default";
     in-out property <bool> compose_in_window: false;
+    // Where new mail starts: the account the mail view shows, then each
+    // account that sends (#571).
+    in property <[string]> new_mail_account_choices;
+    in-out property <int> new_mail_account_index: 0;
     in-out property <string> compose_text_size: "normal";
     // When an opened unread message counts as read: "immediately",
     // "afterTwoSeconds", "afterFiveSeconds" or "never".
@@ -644,6 +648,7 @@ export component SettingsDialog inherits Rectangle {
     callback save_undo_send(int);
     callback save_compose_text_style(string, string);
     callback save_compose_in_window(bool);
+    callback save_new_mail_account(int);
     callback save_mark_read(string);
     callback save_message_view(string);
     callback save_plain_text_fixed_width(bool);
@@ -988,6 +993,7 @@ export component SettingsDialog inherits Rectangle {
             ? @tr("general theme appearance palette app icon dock taskbar launcher language time clock 12-hour 24-hour workspace layout window frameless title bar renderer privacy remote images sync group messages date inbox tray background startup sign in login download location folder attachments save tabs conversations threads reduce motion animation accessibility text size font") + " " + @tr("sending undo send delay take back") + " " + @tr("large files share by link cloud storage nextcloud owncloud google drive onedrive expiry password")
                 + " " + @tr("spelling spell check dictionary misspelled words")
                 + " " + @tr("writing default text style font typeface text size")
+                + " " + @tr("send new messages from account sender address")
                 + " " + @tr("message list density compact comfortable rows preview lines")
                 + " " + @tr("mark read opened delay receipts")
             : section == "Accounts"
@@ -1944,6 +1950,20 @@ export component SettingsDialog inherits Rectangle {
                                     padding-left: 20px;
                                     spacing: 5px;
                                     Text { text: @tr("Writing"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
+                                    SettingsSelectRow {
+                                        compact: root.compact;
+                                        title: @tr("Send new messages from");
+                                        description: @tr("Replies and forwards still go from the address the message reached.");
+                                        choices: root.new_mail_account_choices;
+                                        selected-index: root.new_mail_account_index;
+                                        title-color: root.body-text;
+                                        description-color: root.faint-text;
+                                        selected(index, value) => {
+                                            root.new_mail_account_index = index;
+                                            root.save_new_mail_account(index);
+                                        }
+                                    }
+                                    Rectangle { height: 1px; background: root.border-subtle; }
                                     SettingsSelectRow {
                                         compact: root.compact;
                                         title: @tr("Font");

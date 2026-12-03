@@ -2416,6 +2416,17 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Start new mail from `account` on this device, or from the account the mail view
+    /// shows when there is none (#571).
+    pub async fn set_new_mail_account(&self, account: Option<i64>) -> Result<(), String> {
+        let mut settings = self.load_settings().await?;
+        settings.new_mail_account = account;
+        self.core
+            .set_settings(settings)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn set_conversation_view(&self, enabled: bool) -> Result<(), String> {
         let mut settings = self.load_settings().await?;
         settings.conversation_view = enabled;

@@ -253,6 +253,42 @@ pub(super) fn register_settings_preference_callbacks(
     });
 
     let app_weak = app.as_weak();
+    let state_for_new_mail = Rc::clone(state);
+    let runtime_for_new_mail = runtime.clone();
+    app.on_save_new_mail_account(move |index| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_new_mail.borrow().core.clone() else {
+            return;
+        };
+        let account = account_controller::new_mail_account_at(&app, index);
+        match runtime_for_new_mail.block_on(core.set_new_mail_account(account)) {
+            Ok(()) => {
+                account_controller::apply_new_mail_account(&app, account);
+                account_controller::prefer_shown_compose_account(
+                    &app,
+                    &state_for_new_mail.borrow(),
+                );
+                app.set_sync_status(UiMessage::plain("New message preference saved."));
+            }
+            Err(error) => {
+                // Settings shows the choice that still holds.
+                account_controller::apply_new_mail_account(
+                    &app,
+                    u32::try_from(app.get_new_mail_account())
+                        .ok()
+                        .map(i64::from),
+                );
+                app.set_sync_status(UiMessage::detail(
+                    "Could not save the new message preference: {}",
+                    error,
+                ));
+            }
+        }
+    });
+
+    let app_weak = app.as_weak();
     let state_for_mark_read = Rc::clone(state);
     let runtime_for_mark_read = runtime.clone();
     app.on_save_mark_read(move |choice| {

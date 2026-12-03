@@ -381,6 +381,13 @@ menu's **Choose another address…** and Settings' **Default sender identity**
 open a picker that finds an address by its name or address as you type, and
 Settings lists 50 at a time with a search for the others.
 
+New messages start from the account whose mailbox, folder or label you're
+viewing. In a view across accounts, such as the unified Inbox or a profile, they
+start from the account you last wrote from while the view shows it. To start
+every new message from one account, choose it under **Send new messages from**
+in Settings → General, and each device keeps its own choice. Replies and
+forwards go from the address the message reached either way.
+
 ## Automatic Cc and Bcc
 
 Every message you write from an account can start with copies to the same

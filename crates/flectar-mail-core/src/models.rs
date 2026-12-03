@@ -3532,6 +3532,12 @@ pub struct Settings {
     /// window of their own instead of over the mail (#254).
     #[serde(default)]
     pub compose_in_window: bool,
+    /// The account new messages start from on this device (#571), or none
+    /// for the account the mail view shows. Replies and forwards answer
+    /// from the address the message reached either way. Account ids differ
+    /// between devices, so this never syncs.
+    #[serde(default)]
+    pub new_mail_account: Option<i64>,
     /// How many days a link to a file sent by link works, or 0 for as long as the file is
     /// kept. A server that limits links shortens it.
     #[serde(default = "default_link_expiry_days")]
@@ -3987,6 +3993,7 @@ impl Default for Settings {
             compose_font: default_compose_font(),
             compose_text_size: default_compose_text_size(),
             compose_in_window: false,
+            new_mail_account: None,
             link_expiry_days: default_link_expiry_days(),
             link_password: false,
             load_remote_images: false,
@@ -4546,6 +4553,8 @@ mod tests {
         assert!(s.conversation_view);
         // Messages are written over the mail until Settings says otherwise.
         assert!(!s.compose_in_window);
+        // New mail starts from the account the mail view shows.
+        assert_eq!(s.new_mail_account, None);
         // One message is open at a time until Settings says otherwise.
         assert!(!s.keep_messages_open);
         // New installs draw their own frame; a saved choice stays.
