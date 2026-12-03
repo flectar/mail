@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn mail_domain(address: &str) -> Option<&str> {
+pub(super) fn mail_domain(address: &str) -> Option<&str> {
     let address = address.trim();
     if address.is_empty() || address.chars().any(char::is_whitespace) {
         return None;
@@ -294,6 +294,9 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
     state
         .collapsed_sidebar_sections
         .remove(&format!("account-labels:{account_id}"));
+    state
+        .collapsed_sidebar_sections
+        .remove(&format!("account-labels-more:{account_id}"));
     state.collapsed_folder_ids.retain(|id| {
         state
             .mailboxes
@@ -395,6 +398,7 @@ pub(super) fn apply_connected_accounts(
                 resume_day,
                 resume_at: resume_at.into(),
                 initials: avatar_initials(&name).into(),
+                avatar_tone: crate::avatar_tone::avatar_tone(&account.email),
                 avatar: avatar
                     .map(|images| slint_image(&images.regular))
                     .unwrap_or_default(),
@@ -465,6 +469,9 @@ pub(super) fn apply_connected_accounts(
                     .unwrap_or_default()
                     .into(),
                 carddav_connected: carddav.is_some(),
+                carddav_google: carddav.is_some_and(|connection| {
+                    connection.kind == flectar_mail_core::models::CardDavKind::Google
+                }),
                 carddav_enabled: carddav.is_some_and(|connection| connection.enabled),
                 carddav_status: carddav
                     .and_then(|connection| connection.last_error.clone())
@@ -730,7 +737,11 @@ pub(super) fn sending_accounts(app: &AppWindow) -> ModelRc<AccountRow> {
 pub(super) fn apply_connected_account_rows(app: &AppWindow, rows: Vec<AccountRow>) {
     let selected = rows
         .iter()
-        .find(|account| account.id == app.get_compose_account_id() && !account.receive_only)
+        .find(|account| account.id == app.get_new_mail_account() && !account.receive_only)
+        .or_else(|| {
+            rows.iter()
+                .find(|account| account.id == app.get_compose_account_id() && !account.receive_only)
+        })
         .or_else(|| rows.iter().find(|account| !account.receive_only));
     if selected.is_none() && !rows.is_empty() {
         app.set_compose_account_id(-1);
@@ -739,14 +750,21 @@ pub(super) fn apply_connected_account_rows(app: &AppWindow, rows: Vec<AccountRow
         set_compose_account(app, selected);
     }
     app.set_connected_accounts(ModelRc::new(VecModel::from(rows)));
+    show_new_mail_accounts(app);
     composer::accounts_changed(app);
     #[cfg(mobile)]
     crate::notifications::ui::ask_for_permission(app);
 }
 
-/// New mail starts from the account the last message was written from.
+/// New mail starts from the account the last message was written from,
+/// unless Settings names an account that sends to start it from.
 pub(super) fn remember_compose_account(app: &AppWindow, account_id: i32) {
-    if app.get_compose_account_id() == account_id {
+    let configured = app.get_new_mail_account();
+    if app.get_compose_account_id() == account_id
+        || new_mail_choices(app)
+            .iter()
+            .any(|account| account.id == configured)
+    {
         return;
     }
     if let Some(account) = connected_account_rows(app)
@@ -771,16 +789,79 @@ fn set_compose_account(app: &AppWindow, account: Option<&AccountRow>) {
     }
 }
 
-/// New mail starts from an account the mail view shows, so writing from a
-/// profile sends from one of its accounts.
+/// New mail starts from the account Settings names (#571), else from the
+/// account whose mailbox, folder or label the mail view shows, else from an
+/// account the view shows, so writing from a profile sends from one of its
+/// accounts.
 pub(super) fn prefer_shown_compose_account(app: &AppWindow, state: &InboxState) {
+    let rows = connected_account_rows(app);
+    let sending = |id: i64| {
+        rows.iter()
+            .find(|account| i64::from(account.id) == id && !account.receive_only)
+    };
+    let chosen = sending(i64::from(app.get_new_mail_account()))
+        .or_else(|| state.scope_account().and_then(sending));
+    if let Some(account) = chosen {
+        if account.id != app.get_compose_account_id() {
+            set_compose_account(app, Some(account));
+        }
+        return;
+    }
     if state.shows_account(i64::from(app.get_compose_account_id())) {
         return;
     }
-    let rows = connected_account_rows(app);
     if let Some(account) = rows
         .iter()
         .find(|account| state.shows_account(i64::from(account.id)) && !account.receive_only)
+    {
+        set_compose_account(app, Some(account));
+    }
+}
+
+/// What Settings offers new mail to start from (#571): the account the mail
+/// view shows, then each account that sends, by address.
+fn show_new_mail_accounts(app: &AppWindow) {
+    let accounts = new_mail_choices(app);
+    let configured = app.get_new_mail_account();
+    let mut choices = vec![app.global::<I18n>().invoke_new_mail_from_view()];
+    choices.extend(accounts.iter().map(|account| account.email.clone()));
+    let index = accounts
+        .iter()
+        .position(|account| account.id == configured)
+        .map_or(0, |index| index + 1);
+    app.set_new_mail_account_choices(ModelRc::new(VecModel::from(choices)));
+    app.set_new_mail_account_index(i32::try_from(index).unwrap_or(0));
+}
+
+/// The accounts Settings lists for new mail to start from, in its order.
+fn new_mail_choices(app: &AppWindow) -> Vec<AccountRow> {
+    connected_account_rows(app)
+        .into_iter()
+        .filter(|account| !account.receive_only)
+        .collect()
+}
+
+/// The account choice `index` of Settings names, or none for the account
+/// the mail view shows.
+pub(super) fn new_mail_account_at(app: &AppWindow, index: i32) -> Option<i64> {
+    let index = usize::try_from(index).ok()?.checked_sub(1)?;
+    new_mail_choices(app)
+        .get(index)
+        .map(|account| i64::from(account.id))
+}
+
+/// Start new mail from `account`, or from the account the mail view shows
+/// when there is none.
+pub(super) fn apply_new_mail_account(app: &AppWindow, account: Option<i64>) {
+    app.set_new_mail_account(
+        account
+            .and_then(|account| i32::try_from(account).ok())
+            .unwrap_or(-1),
+    );
+    show_new_mail_accounts(app);
+    if let Some(account) = new_mail_choices(app)
+        .iter()
+        .find(|row| row.id == app.get_new_mail_account())
     {
         set_compose_account(app, Some(account));
     }
@@ -869,54 +950,29 @@ pub(super) fn reorder_connected_account_rows(
     true
 }
 
-pub(super) fn print_selected_message(state: &Rc<RefCell<InboxState>>) -> Result<(), String> {
-    let html = {
-        let state = state.borrow();
-        let selected_id = state
-            .selected_id
-            .ok_or_else(|| "no message is selected".to_owned())?;
-        let selected = state
-            .conversation_messages
-            .get(state.conversation_selected_index)
-            .filter(|_| state.conversation_owner_id == Some(selected_id))
-            .or_else(|| {
-                state
-                    .messages
-                    .iter()
-                    .find(|message| message.id == selected_id)
-            });
-        selected
-            .and_then(|message| message.html.clone())
-            .ok_or_else(|| "message body is not ready".to_owned())?
-    };
+/// Print the message `reader` shows.
+pub(super) fn print_shown_message(
+    state: &Rc<RefCell<InboxState>>,
+    reader: ReaderKey,
+) -> Result<(), String> {
+    let html = crate::reader_host::shown_message(state, reader)
+        .ok_or_else(|| "no message is selected".to_owned())?
+        .html
+        .ok_or_else(|| "message body is not ready".to_owned())?;
     let printable = crate::email_document::export_html(&html, true);
     open_temporary_html("flectar-mail-print-", &printable)
 }
 
-pub(super) fn open_selected_message_in_browser(
+/// Open the message `reader` shows in the browser.
+pub(super) fn open_shown_message_in_browser(
     state: &Rc<RefCell<InboxState>>,
+    reader: ReaderKey,
 ) -> Result<(), String> {
-    let html = {
-        let state = state.borrow();
-        let selected_id = state
-            .selected_id
-            .ok_or_else(|| "no message is selected".to_owned())?;
-        let message = state
-            .conversation_messages
-            .get(state.conversation_selected_index)
-            .filter(|_| state.conversation_owner_id == Some(selected_id))
-            .or_else(|| {
-                state
-                    .messages
-                    .iter()
-                    .find(|message| message.id == selected_id)
-            })
-            .ok_or_else(|| "selected message is no longer available".to_owned())?;
-        message
-            .html
-            .clone()
-            .unwrap_or_else(|| preview_document(&message.preview))
-    };
+    let message = crate::reader_host::shown_message(state, reader)
+        .ok_or_else(|| "selected message is no longer available".to_owned())?;
+    let html = message
+        .html
+        .unwrap_or_else(|| preview_document(&message.preview));
     open_temporary_html(
         "flectar-mail-message-",
         &crate::email_document::export_html(&html, false),
@@ -1086,5 +1142,125 @@ mod mail_transport_suggestion_tests {
         let suggestion =
             suggested_mail_transport(&configs, "second@gmail.com", MailProtocol::Imap).unwrap();
         assert_eq!(suggestion.incoming_host, "imap.proxy.example");
+    }
+}
+
+#[cfg(test)]
+mod new_mail_account_tests {
+    use super::*;
+    use slint::platform::{
+        Platform, WindowAdapter,
+        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+    };
+
+    struct Headless(Rc<MinimalSoftwareWindow>);
+    impl Platform for Headless {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    fn row(id: i32, receive_only: bool) -> AccountRow {
+        AccountRow {
+            id,
+            email: format!("account-{id}@example.test").into(),
+            name: format!("Account {id}").into(),
+            receive_only,
+            ..Default::default()
+        }
+    }
+
+    fn choices(app: &AppWindow) -> Vec<String> {
+        app.get_new_mail_account_choices()
+            .iter()
+            .map(|choice| choice.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn new_mail_starts_from_the_account_settings_or_the_view_names() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (favicons, _) = bounded_ui_channel();
+        let (avatars, _) = bounded_ui_channel();
+        let mut state = InboxState::empty(
+            None,
+            UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+            None,
+            UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+            false,
+            false,
+            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        );
+        apply_new_mail_account(&app, None);
+        apply_connected_account_rows(&app, vec![row(1, false), row(2, false), row(3, true)]);
+        assert_eq!(app.get_compose_account_id(), 1);
+        // Settings lists the accounts that send, after the account the view
+        // shows.
+        assert_eq!(
+            choices(&app)[1..],
+            ["account-1@example.test", "account-2@example.test"]
+        );
+        assert_eq!(app.get_new_mail_account_index(), 0);
+
+        // The account whose mailbox the view shows, and the last one in a
+        // view across accounts.
+        state.scope = Scope::Account {
+            account_id: 2,
+            mailbox: StandardMailbox::Inbox,
+        };
+        prefer_shown_compose_account(&app, &state);
+        assert_eq!(app.get_compose_account_id(), 2);
+        state.scope = Scope::UNIFIED_INBOX;
+        prefer_shown_compose_account(&app, &state);
+        assert_eq!(app.get_compose_account_id(), 2);
+        // A receive-only account's mailbox leaves it as it was.
+        state.scope = Scope::Account {
+            account_id: 3,
+            mailbox: StandardMailbox::Inbox,
+        };
+        prefer_shown_compose_account(&app, &state);
+        assert_eq!(app.get_compose_account_id(), 2);
+
+        // The account Settings names holds wherever the view goes, and
+        // writing from another account once doesn't change it.
+        assert_eq!(new_mail_account_at(&app, 1), Some(1));
+        assert_eq!(new_mail_account_at(&app, 0), None);
+        assert_eq!(new_mail_account_at(&app, 3), None);
+        apply_new_mail_account(&app, Some(1));
+        assert_eq!(app.get_compose_account_id(), 1);
+        assert_eq!(app.get_new_mail_account_index(), 1);
+        state.scope = Scope::Account {
+            account_id: 2,
+            mailbox: StandardMailbox::Inbox,
+        };
+        prefer_shown_compose_account(&app, &state);
+        assert_eq!(app.get_compose_account_id(), 1);
+        remember_compose_account(&app, 2);
+        assert_eq!(app.get_compose_account_id(), 1);
+        apply_connected_account_rows(&app, vec![row(2, false), row(1, false)]);
+        assert_eq!(app.get_compose_account_id(), 1);
+        assert_eq!(app.get_new_mail_account_index(), 2);
+
+        // Back to the account the view shows.
+        apply_new_mail_account(&app, None);
+        prefer_shown_compose_account(&app, &state);
+        assert_eq!(app.get_compose_account_id(), 2);
+        assert_eq!(app.get_new_mail_account_index(), 0);
+
+        // Once the account Settings named is gone, new mail starts as if it
+        // named none.
+        apply_new_mail_account(&app, Some(1));
+        apply_connected_account_rows(&app, vec![row(2, false), row(4, false)]);
+        assert_eq!(app.get_compose_account_id(), 2);
+        assert_eq!(app.get_new_mail_account_index(), 0);
+        remember_compose_account(&app, 4);
+        assert_eq!(app.get_compose_account_id(), 4);
     }
 }

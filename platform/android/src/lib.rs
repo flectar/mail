@@ -148,6 +148,9 @@ fn android_main(app: slint::android::AndroidApp) {
     if let Err(error) = motion::install(&app) {
         tracing::warn!(%error, "the system's reduce motion setting is unavailable");
     }
+    if let Err(error) = metered::install(&app) {
+        tracing::warn!(%error, "whether the network is metered is unavailable");
+    }
     let documents =
         documents::AndroidDocuments::new(&app).expect("failed to initialize document access");
     let mut platform = flectar_mail::PlatformContext::app_private(
@@ -163,6 +166,7 @@ fn android_main(app: slint::android::AndroidApp) {
         Ok(spelling) => platform.spelling = Some(std::sync::Arc::new(spelling)),
         Err(error) => tracing::warn!(%error, "spell checking unavailable"),
     }
+    platform.qr_scanner = Some(std::sync::Arc::new(qr_scanner::AndroidQrScanner::new(&app)));
     slint::android::init(app).expect("failed to initialize Slint's Android backend");
     flectar_mail::run(platform).expect("Flectar Mail terminated with an error");
     // Work that outlives the activity, such as a check for new mail, asks
@@ -191,11 +195,14 @@ mod launcher_icon;
 #[cfg(target_os = "android")]
 mod memory;
 #[cfg(target_os = "android")]
+mod metered;
+#[cfg(target_os = "android")]
 mod motion;
 #[cfg(target_os = "android")]
 mod pdf;
 #[cfg(target_os = "android")]
 mod proxy;
+mod qr_scanner;
 #[cfg(target_os = "android")]
 mod spelling;
 #[cfg(target_os = "android")]

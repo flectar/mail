@@ -86,6 +86,20 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/067_jmap_body_downloads.sql")),
     Migration::Plain(include_str!("migrations/068_account_names.sql")),
     Migration::Plain(include_str!("migrations/069_bodies_to_read_again.sql")),
+    Migration::Plain(include_str!("migrations/070_app_key_sync.sql")),
+    Migration::Plain(include_str!("migrations/071_account_authentication.sql")),
+    Migration::Plain(include_str!("migrations/072_sealed_deletions.sql")),
+    Migration::Plain(include_str!("migrations/073_sync_turned_away.sql")),
+    Migration::Plain(include_str!("migrations/074_sign_in_holds.sql")),
+    Migration::Plain(include_str!("migrations/075_gmail_text_decoded_twice.sql")),
+    Migration::Plain(include_str!("migrations/076_gmail_body_downloads.sql")),
+    Migration::Plain(include_str!("migrations/077_google_contacts.sql")),
+    Migration::Plain(include_str!(
+        "migrations/078_flowed_bodies_to_read_again.sql"
+    )),
+    Migration::Plain(include_str!(
+        "migrations/079_gmail_label_list_visibility.sql"
+    )),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -394,12 +408,14 @@ mod tests {
     fn fresh_schema_has_the_canonical_mail_contract() {
         let conn = fresh();
         let expected = [
+            "account_authentication",
             "accounts",
             "agent_activity",
             "agent_activity_actions",
             "agent_activity_labels",
             "agent_drafts",
             "ai_usage_events",
+            "app_key_shares",
             "app_settings",
             "auto_replies",
             "attachment_files_fts",
@@ -451,6 +467,7 @@ mod tests {
             "sender_identities",
             "server_rules",
             "sign_in_arrivals",
+            "sign_in_holds",
             "sign_in_shares",
             "snippets",
             "snoozes",
@@ -486,6 +503,10 @@ mod tests {
         assert_eq!(
             index_columns("idx_messages_pending_body_page"),
             ["folder_id", "date", "id"]
+        );
+        assert_eq!(
+            index_columns("idx_messages_gmail_pending_body"),
+            ["account_id", "date", "id"]
         );
         assert_eq!(index_columns("idx_contacts_unfolded"), ["id"]);
         assert_eq!(
@@ -1812,6 +1833,114 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_downloads_again_gmail_text_decoded_twice() {
+        let mut conn = staged(74);
+        conn.execute_batch(
+            "INSERT INTO accounts (
+               id, email, provider, auth_kind, mail_protocol, username, incoming_host,
+               incoming_port, smtp_host, smtp_port, created_at, settings_json
+             ) VALUES (1, 'me@gmail.example', 'gmail', 'oauth2', 'gmail', 'me', 'h', 993,
+                       'h', 587, 0, '{}'),
+                      (2, 'me@imap.example', 'generic', 'password', 'imap', 'me', 'h', 993,
+                       'h', 587, 0, '{}');
+             INSERT INTO folders (id, account_id, path, role)
+               VALUES (1, 1, 'INBOX', 'inbox'), (2, 2, 'INBOX', 'inbox');
+             INSERT INTO threads (id, account_id, subject_norm) VALUES (1, 1, 's'), (2, 2, 's');
+             INSERT INTO messages (
+               id, account_id, thread_id, folder_id, gm_msgid, uid, subject, from_addr, date,
+               body_state, raw_path, is_draft
+             ) VALUES
+               (1, 1, 1, 1, 'g1', NULL, 'garbled', 'a@mail.example', 1, 'cached', NULL, 0),
+               (2, 1, 1, 1, 'g2', NULL, 'ascii', 'a@mail.example', 2, 'cached', NULL, 0),
+               (3, 1, 1, 1, 'g3', NULL, 'read whole', 'a@mail.example', 3, 'cached', '/m.eml', 0),
+               (4, 1, 1, 1, 'g4', NULL, 'draft', 'a@mail.example', 4, 'cached', NULL, 1),
+               (5, 1, 1, 1, 'g5', NULL, 'html', 'a@mail.example', 5, 'cached', NULL, 0),
+               (6, 2, 2, 2, NULL, 6, 'imap', 'a@mail.example', 6, 'cached', NULL, 0);
+             INSERT INTO message_bodies (message_id, text_body, html_body) VALUES
+               (1, 'AtualizaÃ§Ãµes', NULL),
+               (2, 'Thanks', '<p>Thanks</p>'),
+               (3, 'Atualizações', NULL),
+               (4, 'Atualizações', NULL),
+               (5, NULL, '<p>Спасибо</p>'),
+               (6, 'Atualizações', NULL);",
+        )
+        .unwrap();
+
+        upgrade_to(&mut conn, 75).unwrap();
+
+        let states = conn
+            .prepare("SELECT id, body_state FROM messages ORDER BY id")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        let again: Vec<i64> = states
+            .iter()
+            .filter(|(_, state)| state == "none")
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(again, [1, 5]);
+        // The body kept shows until the new one arrives.
+        let kept: String = conn
+            .query_row(
+                "SELECT text_body FROM message_bodies WHERE message_id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, "AtualizaÃ§Ãµes");
+    }
+
+    #[test]
+    fn upgrade_reads_again_bodies_that_could_be_flowed() {
+        let mut conn = staged(77);
+        conn.execute_batch(
+            "INSERT INTO accounts (
+               id, email, provider, auth_kind, mail_protocol, username, incoming_host,
+               incoming_port, smtp_host, smtp_port, created_at, settings_json
+             ) VALUES (1, 'me@imap.example', 'generic', 'password', 'imap', 'me', 'h', 993,
+                       'h', 587, 0, '{}');
+             INSERT INTO folders (id, account_id, path, role) VALUES (1, 1, 'INBOX', 'inbox');
+             INSERT INTO threads (id, account_id, subject_norm) VALUES (1, 1, 's');
+             INSERT INTO messages (
+               id, account_id, thread_id, folder_id, uid, subject, from_addr, date,
+               body_state, is_draft
+             ) VALUES
+               (1, 1, 1, 1, 1, 'crlf', 'a@mail.example', 1, 'cached', 0),
+               (2, 1, 1, 1, 2, 'lf', 'a@mail.example', 2, 'cached', 0),
+               (3, 1, 1, 1, 3, 'fixed', 'a@mail.example', 3, 'cached', 0),
+               (4, 1, 1, 1, 4, 'draft', 'a@mail.example', 4, 'cached', 1),
+               (5, 1, 1, 1, 5, 'html only', 'a@mail.example', 5, 'cached', 0),
+               (6, 1, 1, 1, 6, 'not here yet', 'a@mail.example', 6, 'none', 0),
+               (7, 1, 1, 1, 7, 'queued already', 'a@mail.example', 7, 'cached', 0);
+             INSERT INTO message_bodies (message_id, text_body, html_body) VALUES
+               (1, 'A paragraph that goes ' || char(13, 10) || 'on', NULL),
+               (2, 'A paragraph that goes ' || char(10) || 'on', NULL),
+               (3, 'Two' || char(13, 10) || 'lines', NULL),
+               (4, 'A paragraph that goes ' || char(13, 10) || 'on', NULL),
+               (5, NULL, '<p>Hi</p>'),
+               (6, 'A paragraph that goes ' || char(13, 10) || 'on', NULL),
+               (7, 'A paragraph that goes ' || char(13, 10) || 'on', NULL);
+             INSERT INTO bodies_to_read_again (message_id) VALUES (7);",
+        )
+        .unwrap();
+
+        upgrade_to(&mut conn, 78).unwrap();
+
+        let again: Vec<i64> = conn
+            .prepare("SELECT message_id FROM bodies_to_read_again ORDER BY message_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(again, [1, 2, 7]);
+    }
+
+    #[test]
     fn a_rebuild_that_orphans_rows_changes_nothing() {
         let mut conn = fresh();
         seed_mail_graph(&conn);
@@ -2043,6 +2172,42 @@ mod tests {
                 .next()
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn sealed_deletions_leave_the_server_s_bare_ones_behind() {
+        let mut conn = staged(71);
+        conn.execute_batch(
+            "INSERT INTO device_sync_mirror
+               (record_id, seq, stamp_ms, stamp_counter, stamp_device, collection, schema, body)
+             VALUES (x'01010101010101010101010101010101', 3, 5, 0,
+                     x'07070707070707070707070707070707', 'pref', 1, '{}'),
+                    (x'02020202020202020202020202020202', 4, 5, 0,
+                     x'07070707070707070707070707070707', NULL, NULL, NULL),
+                    (x'03030303030303030303030303030303', 5, NULL, NULL, NULL, NULL, NULL, NULL);",
+        )
+        .unwrap();
+        upgrade_to(&mut conn, 72).unwrap();
+        let rows: Vec<(Vec<u8>, i64, String, bool)> = conn
+            .prepare("SELECT record_id, seq, collection, compacted FROM device_sync_mirror")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(rows, vec![(vec![1; 16], 3, "pref".to_owned(), false)]);
+        // A deletion now names its collection and has a stamp of its own.
+        assert!(
+            conn.execute(
+                "INSERT INTO device_sync_mirror (record_id, seq, stamp_ms, stamp_counter,
+                   stamp_device, collection) VALUES (x'04040404040404040404040404040404', 6,
+                   NULL, NULL, NULL, NULL)",
+                [],
+            )
+            .is_err()
         );
     }
 }

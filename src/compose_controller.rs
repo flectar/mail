@@ -170,7 +170,12 @@ pub(super) fn prepare_message_compose(
         Some(sent_at) => UiMessage::arguments("On {}, {} wrote:", sent_at, &sender),
         None => UiMessage::detail("{} wrote:", &sender),
     });
-    let quote = ComposeQuote::reply(&attribution, original_body, source.html_body.as_deref());
+    // A reply leaves the original's signature out of what it quotes (#544).
+    let quote = ComposeQuote::reply(
+        &attribution,
+        crate::compose_quote::without_signature(original_body),
+        source.html_body.as_deref(),
+    );
 
     Ok(PreparedMessageCompose {
         account_id: source.account_id,
@@ -248,18 +253,27 @@ fn append_address(output: &mut String, address: &flectar_mail_core::models::Addr
         .filter(|name| !name.is_empty())
     {
         Some(name) => {
-            let name = if name.contains([',', ';', '<', '>', '\r', '\n']) {
-                std::borrow::Cow::Owned(
-                    name.chars()
-                        .filter(|character| {
-                            !matches!(character, ',' | ';' | '<' | '>' | '\r' | '\n')
-                        })
-                        .collect::<String>(),
-                )
+            // A name never spans lines. One with a character that would end
+            // or split the entry goes in quotes, which the field reads back
+            // (RFC 5322 section 3.2.4), so a name from received mail can't
+            // make the field send to fewer people than it shows.
+            let name: String = name
+                .chars()
+                .filter(|character| !character.is_control())
+                .collect();
+            let name = name.trim();
+            if name.contains([',', ';', '<', '>', '"', '\\']) {
+                output.push('"');
+                for character in name.chars() {
+                    if matches!(character, '"' | '\\') {
+                        output.push('\\');
+                    }
+                    output.push(character);
+                }
+                output.push('"');
             } else {
-                std::borrow::Cow::Borrowed(name)
-            };
-            output.push_str(name.trim());
+                output.push_str(name);
+            }
             output.push_str(" <");
             output.push_str(&address.email);
             output.push('>');
@@ -452,12 +466,12 @@ pub(super) fn apply_rendered_compose_editor(ui: &ComposerUi<'_>, rendered: Rende
     ui.set_editor_caret_x(rendered.caret_x);
     ui.set_editor_caret_y(rendered.caret_y);
     ui.set_editor_caret_height(rendered.caret_height);
-    let [x, y, width, height] = rendered.image_box.unwrap_or_default();
-    ui.set_editor_image_shown(rendered.image_box.is_some());
-    ui.set_editor_image_x(x);
-    ui.set_editor_image_y(y);
-    ui.set_editor_image_width(width);
-    ui.set_editor_image_height(height);
+    let [x, y, width, height] = rendered.object_box.unwrap_or_default();
+    ui.set_editor_object_shown(rendered.object_box.is_some());
+    ui.set_editor_object_x(x);
+    ui.set_editor_object_y(y);
+    ui.set_editor_object_width(width);
+    ui.set_editor_object_height(height);
     if let Some(started) = started {
         eprintln!(
             "compose Slint model update: {:.2}ms tiles={tile_count} replaced_model={replaced_model}",
@@ -479,6 +493,9 @@ pub(super) fn compose_editor_style(ui: &ComposerUi<'_>) -> ComposeEditorStyle {
         ),
         selected_text: ui.get_editor_selected_text_color(),
         misspelling: ui.get_editor_misspelling_color(),
+        // Plain text is written in the font it's read in (#544).
+        fixed_width: ui.get_plain_text() && crate::plain_text_view::look().fixed_width,
+        layout_colors: crate::composer::message_colors(),
     }
 }
 
@@ -515,6 +532,7 @@ pub(super) fn apply_rich_compose_state(
     ui.set_active_image_shown_width(
         image.map_or(0, |image| image.shown_size().0.min(i32::MAX as u32) as i32),
     );
+    ui.set_active_layout(document.selected_layout().is_some());
 }
 
 /// A color the selection shares as the toolbar shows it: `#rrggbb`, `none` when it has none,
@@ -537,6 +555,7 @@ pub(super) fn apply_compose_contacts(
             name: contact.name.clone().unwrap_or_default().into(),
             email: contact.email.clone().into(),
             initials: contact_initials(contact).into(),
+            avatar_tone: crate::avatar_tone::avatar_tone(&contact.email),
         })
         .collect::<Vec<_>>();
     ui.set_contact_suggestions(ModelRc::new(VecModel::from(rows)));
@@ -751,6 +770,25 @@ mod tests {
         source.to = vec![address("Alex at work", "work@example.net")];
         let prepared = prepare_message_compose(&source, "forward", "", english).unwrap();
         assert_eq!(prepared.sender_email, "work@example.net");
+    }
+
+    #[test]
+    fn a_reply_quotes_the_original_without_its_signature() {
+        let mut source = source();
+        source.html_body = None;
+        let body = "The plan is ready.\n\n-- \nMaya\nBuild team";
+        let reply = prepare_message_compose(&source, "reply", body, english).unwrap();
+        let quote = reply.quote.unwrap();
+        assert!(
+            quote.plain.ends_with("> The plan is ready."),
+            "{}",
+            quote.plain
+        );
+        assert!(!quote.plain.contains("Maya\n"), "{}", quote.plain);
+        assert!(!quote.html.contains("Build team"), "{}", quote.html);
+        // A forward passes the whole message on.
+        let forward = prepare_message_compose(&source, "forward", body, english).unwrap();
+        assert!(forward.quote.unwrap().plain.ends_with("Build team"));
     }
 
     #[test]

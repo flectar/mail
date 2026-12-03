@@ -15,13 +15,13 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
-/// Dev/self-hosted escape hatch: FLECTAR_MAIL_TLS_INSECURE=1 disables certificate
-/// verification (e.g. self-signed Dovecot). Off by default; never set it for
-/// real accounts.
+/// Test escape hatch: FLECTAR_MAIL_TLS_INSECURE=1 disables certificate
+/// verification (e.g. a self-signed Dovecot in an end-to-end test). Release
+/// builds ignore it, so nothing in the environment can turn the checks off
+/// for real accounts; those trust a server's own certificate per account.
 pub fn insecure() -> bool {
-    std::env::var("FLECTAR_MAIL_TLS_INSECURE")
-        .map(|v| v == "1")
-        .unwrap_or(false)
+    cfg!(debug_assertions)
+        && std::env::var("FLECTAR_MAIL_TLS_INSECURE").is_ok_and(|value| value == "1")
 }
 
 /// The crypto provider of every mail connection. Several rustls backends can
@@ -251,9 +251,17 @@ pub(crate) fn http_config() -> rustls::ClientConfig {
 /// The start of every HTTP client of the app: reqwest's builder with these
 /// certificate checks (`http_config`). On Android only these checks work,
 /// so clippy.toml rejects reqwest's own constructors everywhere else.
+///
+/// Responses come as servers send them. Only a client that asks for gzip,
+/// such as the Gmail API's, gets compressed ones, because reqwest asks for
+/// gzip on byte-range requests too and then can't decode the part it gets.
+/// It also unpacks a .gz file that a server labels as compressed in transit,
+/// and a decoded response loses its Content-Length.
 #[allow(clippy::disallowed_methods)]
 pub fn client_builder() -> reqwest::ClientBuilder {
-    reqwest::Client::builder().tls_backend_preconfigured(http_config())
+    reqwest::Client::builder()
+        .tls_backend_preconfigured(http_config())
+        .no_gzip()
 }
 
 fn system_connector() -> TlsConnector {

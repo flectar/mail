@@ -572,6 +572,10 @@ pub struct AccountSettings {
     /// when new messages start formatted.
     #[serde(default = "plain_text_replies_default")]
     pub plain_text_replies: bool,
+    /// Replies start below the original they quote, which goes into the
+    /// message as text to answer between its lines (#544).
+    #[serde(default)]
+    pub reply_below_quote: bool,
     /// New messages ask for a read receipt (RFC 8098), which each message
     /// can still change.
     #[serde(default)]
@@ -604,6 +608,17 @@ pub struct AccountSettings {
     /// keeps the fields a record leaves out as a newer version's.
     #[serde(default)]
     pub folder_roles: std::collections::BTreeMap<String, String>,
+    /// The folders hidden from the sidebar and the Move to list, with the
+    /// folders in them, by their paths (#253). Their mail still syncs. Always
+    /// written, empty too, as `folder_roles` is.
+    #[serde(default)]
+    pub hidden_folders: std::collections::BTreeSet<String>,
+    /// IMAP accounts: the folders this device leaves out of its background
+    /// sync, by their paths (#253). Opening one checks it once. The Inbox,
+    /// Sent and Drafts always sync. Each device keeps its own, as it does
+    /// `mail_history`.
+    #[serde(default)]
+    pub unsynced_folders: std::collections::BTreeSet<String>,
 }
 
 const fn plain_text_replies_default() -> bool {
@@ -628,11 +643,14 @@ impl AccountSettings {
             keep_on_server: KeepOnServer::Always,
             message_format: MessageFormat::Formatted,
             plain_text_replies: plain_text_replies_default(),
+            reply_below_quote: false,
             request_read_receipts: false,
             subscribed_folders_only: false,
             check_interval: CheckInterval::App,
             push: push_default(),
             folder_roles: std::collections::BTreeMap::new(),
+            hidden_folders: std::collections::BTreeSet::new(),
+            unsynced_folders: std::collections::BTreeSet::new(),
             copies: AutomaticCopies::default(),
             identity_copies: std::collections::BTreeMap::new(),
         }
@@ -695,6 +713,13 @@ mod account_settings_tests {
         // Accounts from before the choice start formatted, with plain-text replies to plain text.
         assert_eq!(settings.message_format, MessageFormat::Formatted);
         assert!(settings.plain_text_replies);
+        // And replies above the original, until the account says otherwise.
+        assert!(!settings.reply_below_quote);
+        assert!(!AccountSettings::new(settings.connection.clone()).reply_below_quote);
+        settings.reply_below_quote = true;
+        let restored: AccountSettings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert!(restored.reply_below_quote);
         let new = AccountSettings::new(settings.connection.clone());
         assert_eq!(
             (new.message_format, new.plain_text_replies),
@@ -830,6 +855,43 @@ mod account_settings_tests {
             );
         }
         assert_eq!(DownloadPolicy::from_storage("bodies"), None);
+    }
+
+    /// Every folder starts synced, and the unsynced ones are always written
+    /// (#253).
+    #[test]
+    fn unsynced_folders_start_empty_and_are_always_written() {
+        let mut settings: AccountSettings = serde_json::from_str(MINIMAL_SETTINGS).unwrap();
+        assert!(settings.unsynced_folders.is_empty());
+        assert!(
+            serde_json::to_string(&settings)
+                .unwrap()
+                .contains(r#""unsyncedFolders":[]"#)
+        );
+        settings.unsynced_folders.insert("Archive".into());
+        let restored: AccountSettings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(restored.unsynced_folders, settings.unsynced_folders);
+    }
+
+    /// No folder starts hidden, and the hidden ones are always written, so
+    /// Flectar Mail Sync carries showing the last one again (#253).
+    #[test]
+    fn hidden_folders_start_empty_and_are_always_written() {
+        let mut settings: AccountSettings = serde_json::from_str(MINIMAL_SETTINGS).unwrap();
+        assert!(settings.hidden_folders.is_empty());
+        assert!(
+            serde_json::to_string(&settings)
+                .unwrap()
+                .contains(r#""hiddenFolders":[]"#)
+        );
+        settings.hidden_folders.insert("Notes".into());
+        let restored: AccountSettings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(
+            restored.hidden_folders,
+            std::collections::BTreeSet::from(["Notes".to_owned()])
+        );
     }
 
     #[test]
@@ -1435,11 +1497,39 @@ pub struct AddressBook {
     pub last_synced_at: Option<i64>,
 }
 
+/// How a CardDAV connection signs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CardDavKind {
+    /// Any CardDAV server, with a username and an app password.
+    Generic,
+    /// Google Contacts, with the Gmail account's own OAuth tokens.
+    Google,
+}
+
+impl CardDavKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Generic => "generic",
+            Self::Google => "google",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "generic" => Some(Self::Generic),
+            "google" => Some(Self::Google),
+            _ => None,
+        }
+    }
+}
+
 /// Per-account CardDAV connection shown by account settings.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CardDavConnection {
     pub account_id: i64,
+    pub kind: CardDavKind,
     pub base_url: String,
     pub username: String,
     pub enabled: bool,
@@ -1621,6 +1711,45 @@ pub struct Label {
     /// at sync time, never pushed to IMAP, not deletable.
     #[serde(default)]
     pub is_auto: bool,
+    /// How a Gmail label shows in the sidebar, as Gmail's own label list
+    /// shows it (#253). Every other label shows.
+    #[serde(default)]
+    pub list_visibility: LabelListVisibility,
+}
+
+/// Gmail's "Show in label list" choice for a label, its `labelListVisibility`
+/// (#253): a label that doesn't show sits under More, as in Gmail.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LabelListVisibility {
+    /// `labelShow`, which a label Gmail sends without a choice has too.
+    #[default]
+    Show,
+    /// `labelShowIfUnread`: it shows while it has unread mail.
+    ShowIfUnread,
+    /// `labelHide`.
+    Hide,
+}
+
+impl LabelListVisibility {
+    /// The value Gmail's API names it by.
+    pub const fn as_gmail(self) -> &'static str {
+        match self {
+            Self::Show => "labelShow",
+            Self::ShowIfUnread => "labelShowIfUnread",
+            Self::Hide => "labelHide",
+        }
+    }
+
+    /// The choice Gmail's API names `value`, and a label shown for one it
+    /// doesn't name.
+    pub fn from_gmail(value: Option<&str>) -> Self {
+        match value {
+            Some("labelShowIfUnread") => Self::ShowIfUnread,
+            Some("labelHide") => Self::Hide,
+            _ => Self::Show,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2511,6 +2640,19 @@ pub struct ScheduledSend {
     pub error: Option<String>,
 }
 
+/// What stopping a draft's scheduled send did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelledSend {
+    /// No send waited.
+    NotScheduled,
+    /// The send is cancelled.
+    Cancelled,
+    /// The send is cancelled here, but another of the user's devices may
+    /// still send it: it holds the send, may be sending it right now, or
+    /// can't hear of the cancel yet.
+    MayStillGoOut,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueSendResult {
@@ -2560,6 +2702,30 @@ pub struct FolderChoice {
     /// The folder's name after its parents' names, outermost first, as
     /// "Archive" and "2026".
     pub names: Vec<String>,
+}
+
+/// One of an account's folders as Settings lists them, to choose which show
+/// (#253). Parents come before the folders in them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountFolder {
+    pub id: i64,
+    /// The folder's name after its parents' names, outermost first, as
+    /// "Archive" and "2026".
+    pub names: Vec<String>,
+    /// The Inbox and the folders with a role such as Sent always show.
+    pub always_shown: bool,
+    /// Hidden by the user.
+    pub hidden: bool,
+    /// Hidden with a folder it's in.
+    pub inside_hidden: bool,
+    /// IMAP accounts: whether this device syncs it in the background.
+    pub synced: bool,
+    /// The Inbox, Sent and Drafts always sync.
+    pub always_synced: bool,
+    /// A folder Flectar Mail syncs at all: one that holds mail, but not the
+    /// All Mail folder that repeats every other one.
+    pub syncable: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2951,6 +3117,42 @@ impl ReadReceiptPolicy {
     }
 }
 
+/// How round the interface's corners are. Every corner follows one base
+/// size (ui/design-system.slint), which this picks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Corners {
+    Square,
+    Small,
+    #[default]
+    Default,
+    Large,
+    Larger,
+}
+
+impl Corners {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Square => "square",
+            Self::Small => "small",
+            Self::Default => "default",
+            Self::Large => "large",
+            Self::Larger => "larger",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "square" => Some(Self::Square),
+            "small" => Some(Self::Small),
+            "default" => Some(Self::Default),
+            "large" => Some(Self::Large),
+            "larger" => Some(Self::Larger),
+            _ => None,
+        }
+    }
+}
+
 /// The interface's text size (#231), as a step on the system's own text size.
 /// Message zoom and the composer's text size stay separate.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3140,6 +3342,45 @@ impl ListDensity {
 /// The most lines of a message's text the mail list shows.
 pub const MAX_PREVIEW_LINES: u8 = 3;
 
+/// How messages show when they open (#544). Each one can still switch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MessageView {
+    /// As the sender formatted them.
+    #[default]
+    Original,
+    /// In Reader mode, when they have HTML.
+    Reader,
+    /// As plain text: the text the sender wrote beside the HTML, or else the
+    /// HTML's text.
+    PlainText,
+}
+
+impl MessageView {
+    pub const ALL: [Self; 3] = [Self::Original, Self::Reader, Self::PlainText];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Original => "original",
+            Self::Reader => "reader",
+            Self::PlainText => "plainText",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|choice| choice.as_str() == value)
+    }
+}
+
+/// Whether plain-text mail shows in a fixed-width font unless the user says
+/// otherwise: on the desktop, where it keeps text laid out in columns as it
+/// was written, and not on phones, whose narrow screens fit fewer columns.
+pub fn default_plain_text_fixed_width() -> bool {
+    cfg!(desktop)
+}
+
 /// When an unread message the user opens counts as read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -3202,6 +3443,14 @@ pub struct Settings {
     /// The interface's text size.
     #[serde(default)]
     pub interface_text_size: InterfaceTextSize,
+    /// How round the interface's corners are.
+    #[serde(default)]
+    pub corners: Corners,
+    /// On a metered connection, such as a phone's mobile data, accounts
+    /// check for mail but download messages only when they're opened
+    /// (#253). Each device keeps its own.
+    #[serde(default)]
+    pub pause_downloads_when_metered: bool,
     /// What to do when a message asks for a read receipt.
     #[serde(default)]
     pub read_receipts: ReadReceiptPolicy,
@@ -3240,6 +3489,10 @@ pub struct Settings {
     /// lists, opens and acts on every message on its own.
     #[serde(default = "default_true")]
     pub conversation_view: bool,
+    /// Messages opened in a conversation stay open when another one opens.
+    /// Off shows one message at a time (#435).
+    #[serde(default)]
+    pub keep_messages_open: bool,
     /// Workspace presentation: "default" keeps lists and details side by
     /// side, while "minimal" navigates between those shared surfaces.
     /// `mailLayout` was the short-lived original key before Contacts shared
@@ -3275,6 +3528,16 @@ pub struct Settings {
     pub compose_font: String,
     #[serde(default = "default_compose_text_size")]
     pub compose_text_size: String,
+    /// On the desktop, new messages, replies, forwards and drafts open in a
+    /// window of their own instead of over the mail (#254).
+    #[serde(default)]
+    pub compose_in_window: bool,
+    /// The account new messages start from on this device (#571), or none
+    /// for the account the mail view shows. Replies and forwards answer
+    /// from the address the message reached either way. Account ids differ
+    /// between devices, so this never syncs.
+    #[serde(default)]
+    pub new_mail_account: Option<i64>,
     /// How many days a link to a file sent by link works, or 0 for as long as the file is
     /// kept. A server that limits links shortens it.
     #[serde(default = "default_link_expiry_days")]
@@ -3287,6 +3550,12 @@ pub struct Settings {
     /// When an unread message the user opens counts as read.
     #[serde(default)]
     pub mark_read: MarkRead,
+    /// How messages show when they open.
+    #[serde(default)]
+    pub message_view: MessageView,
+    /// Plain-text mail shows in a fixed-width font. Each device keeps its own.
+    #[serde(default = "default_plain_text_fixed_width")]
+    pub plain_text_fixed_width: bool,
     /// Directory desktop save dialogs open in. An empty value follows the
     /// platform default. The path is deliberately not validated when stored:
     /// a saved location can be unavailable later, such as an unmounted network
@@ -3698,6 +3967,8 @@ impl Default for Settings {
             message_appearance: MessageAppearance::default(),
             reduce_motion: ReduceMotion::default(),
             interface_text_size: InterfaceTextSize::default(),
+            corners: Corners::default(),
+            pause_downloads_when_metered: false,
             read_receipts: ReadReceiptPolicy::default(),
             empty_trash_after_days: 0,
             empty_junk_after_days: 0,
@@ -3709,6 +3980,7 @@ impl Default for Settings {
             preview_lines: default_preview_lines(),
             show_tabs: true,
             conversation_view: true,
+            keep_messages_open: false,
             workspace_layout: default_workspace_layout(),
             workspace_list_pane_width: default_workspace_list_pane_width(),
             window_frame: default_window_frame(),
@@ -3720,10 +3992,14 @@ impl Default for Settings {
             undo_send_seconds: 10,
             compose_font: default_compose_font(),
             compose_text_size: default_compose_text_size(),
+            compose_in_window: false,
+            new_mail_account: None,
             link_expiry_days: default_link_expiry_days(),
             link_password: false,
             load_remote_images: false,
             mark_read: MarkRead::Immediately,
+            message_view: MessageView::Original,
+            plain_text_fixed_width: default_plain_text_fixed_width(),
             download_directory: String::new(),
             google_client_id: String::new(),
             google_client_secret: String::new(),
@@ -4198,6 +4474,10 @@ mod tests {
             assert_eq!(MarkRead::parse(choice.as_str()), Some(choice));
             assert_eq!(serde_json::to_value(choice).unwrap(), choice.as_str());
         }
+        for choice in MessageView::ALL {
+            assert_eq!(MessageView::parse(choice.as_str()), Some(choice));
+            assert_eq!(serde_json::to_value(choice).unwrap(), choice.as_str());
+        }
         assert_eq!(MarkRead::parse("sometimes"), None);
         assert_eq!(MarkRead::Immediately.delay(), Some(Duration::ZERO));
         assert_eq!(
@@ -4241,6 +4521,16 @@ mod tests {
         ] {
             assert_eq!(InterfaceTextSize::parse(size.as_str()), Some(size));
         }
+        assert_eq!(s.corners, Corners::Default);
+        for corners in [
+            Corners::Square,
+            Corners::Small,
+            Corners::Default,
+            Corners::Large,
+            Corners::Larger,
+        ] {
+            assert_eq!(Corners::parse(corners.as_str()), Some(corners));
+        }
         // Settings saved before the choice existed take the safe default.
         assert_eq!(s.add_invitations, AddInvitations::Known);
         for adding in [
@@ -4261,6 +4551,12 @@ mod tests {
         assert_eq!(ListDensity::parse("cozy"), None);
         assert!(s.show_tabs);
         assert!(s.conversation_view);
+        // Messages are written over the mail until Settings says otherwise.
+        assert!(!s.compose_in_window);
+        // New mail starts from the account the mail view shows.
+        assert_eq!(s.new_mail_account, None);
+        // One message is open at a time until Settings says otherwise.
+        assert!(!s.keep_messages_open);
         // New installs draw their own frame; a saved choice stays.
         assert_eq!(s.window_frame, "integrated");
         let saved: Settings = serde_json::from_str(
@@ -4330,6 +4626,7 @@ mod tests {
         assert_eq!(serialized["groupMailByDate"], true);
         assert_eq!(serialized["showTabs"], true);
         assert_eq!(serialized["conversationView"], true);
+        assert_eq!(serialized["keepMessagesOpen"], false);
         assert_eq!(
             serialized["workspaceListPaneWidth"],
             MIN_WORKSPACE_LIST_PANE_WIDTH

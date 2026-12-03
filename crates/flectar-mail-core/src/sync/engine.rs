@@ -107,7 +107,7 @@ struct InboxBaseline {
     first_live_uid: u32,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct CycleMode {
     /// Cycles completed so far; every fifth checks every folder in full.
     cycle: u64,
@@ -117,6 +117,24 @@ struct CycleMode {
     list_status: bool,
     /// What the server pushed for the Inbox during IDLE since the last cycle.
     inbox_pushed: PushedChanges,
+    folders: FolderSync,
+}
+
+/// Which folders a cycle syncs besides the Inbox (#253).
+#[derive(Debug, Clone, Default)]
+struct FolderSync {
+    /// The folders this device leaves out of its background sync, by path.
+    unsynced: std::collections::BTreeSet<String>,
+    /// Folders opened since the last cycle, which it checks in full though
+    /// they're left out.
+    checks: HashSet<i64>,
+}
+
+impl FolderSync {
+    /// Whether the cycle syncs `folder`.
+    fn includes(&self, folder: &Folder) -> bool {
+        repo::folders::syncs(folder, &self.unsynced) || self.checks.contains(&folder.id)
+    }
 }
 
 /// Changes the server reported for the selected Inbox during IDLE. The next
@@ -166,8 +184,14 @@ pub struct AccountHandle {
     settings_tx: Option<watch::Sender<crate::models::AccountSettings>>,
     /// The account's server timeout, which its tasks wait by (#252).
     server_timeout: std::time::Duration,
+    /// IMAP and JMAP accounts: folders opened that the account's sync leaves
+    /// out, which its next pass checks (#253).
+    folder_checks: Option<FolderChecks>,
     tasks: Vec<tokio::task::AbortHandle>,
 }
+
+/// Folders an IMAP or JMAP account's worker checks in its next pass (#253).
+pub(crate) type FolderChecks = Arc<std::sync::Mutex<HashSet<i64>>>;
 
 /// A request to download a stored message's original file again after it
 /// went missing from this device. Answered with the file's new path.
@@ -263,6 +287,19 @@ impl AccountHandle {
         for task in &self.tasks {
             task.abort();
         }
+    }
+
+    /// Check a folder this device leaves out of its sync, once, as it's
+    /// opened (#253). Whether the account's worker was told.
+    pub fn check_folder(&self, folder_id: i64) -> bool {
+        let Some(checks) = &self.folder_checks else {
+            return false;
+        };
+        checks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(folder_id);
+        self.send(SyncCmd::SyncNow { complete: None })
     }
 
     pub fn sync_now(&self) -> oneshot::Receiver<std::result::Result<(), String>> {
@@ -363,6 +400,7 @@ impl AccountHandle {
             restore_tx: None,
             settings_tx: None,
             server_timeout: crate::net::timeouts::STANDARD,
+            folder_checks: None,
             tasks: Vec::new(),
         }
     }
@@ -386,6 +424,7 @@ mod account_handle_tests {
             restore_tx: None,
             settings_tx: Some(settings_tx),
             server_timeout: crate::net::timeouts::STANDARD,
+            folder_checks: None,
             tasks: Vec::new(),
         };
 
@@ -406,6 +445,9 @@ pub struct SyncCtx {
     /// When each account's server asked to be left alone until, and how
     /// many connections it takes (#251).
     pub pace: Arc<super::pacing::Pace>,
+    /// Whether downloading ahead of time waits on a metered connection
+    /// (#253).
+    pub metered: Arc<crate::net::metered::Metered>,
 }
 
 pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
@@ -419,6 +461,11 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
     // Every task of the account waits for its servers as long as its server
     // timeout says (#252).
     let server_timeout = config.settings.connection.server_timeout();
+    let folder_checks = matches!(
+        config.mail_protocol,
+        MailProtocol::Imap | MailProtocol::Jmap
+    )
+    .then(FolderChecks::default);
     // API protocols own their submission queues. SMTP-based protocols get a
     // dedicated submission worker that never waits behind mailbox sync.
     let (joins, send_tx, restore_tx) =
@@ -429,7 +476,14 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                 None,
             ),
             MailProtocol::Jmap => (
-                crate::jmap::sync::spawn(ctx, config, rx, body_rx, settings_rx),
+                crate::jmap::sync::spawn(
+                    ctx,
+                    config,
+                    rx,
+                    body_rx,
+                    settings_rx,
+                    folder_checks.clone().unwrap_or_default(),
+                ),
                 None,
                 None,
             ),
@@ -454,6 +508,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                         pool_tx.clone(),
                         hist_tx,
                         settings_rx.clone(),
+                        folder_checks.clone().unwrap_or_default(),
                     )),
                     crate::net::timeouts::spawn(run_body_fetcher(
                         ctx.clone(),
@@ -522,6 +577,7 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
         restore_tx,
         settings_tx: Some(settings_tx),
         server_timeout,
+        folder_checks,
         tasks: joins
             .iter()
             .map(tokio::task::JoinHandle::abort_handle)
@@ -542,6 +598,7 @@ pub fn spawn_local(ctx: SyncCtx, account_id: i64) -> AccountHandle {
         restore_tx: None,
         settings_tx: None,
         server_timeout: crate::net::timeouts::STANDARD,
+        folder_checks: None,
         tasks: vec![join.abort_handle()],
     }
 }
@@ -1040,6 +1097,7 @@ async fn run_actor(
     pool_tx: mpsc::Sender<()>,
     hist_tx: mpsc::Sender<()>,
     settings_rx: watch::Receiver<AccountSettings>,
+    folder_checks: FolderChecks,
 ) {
     let account_id = config.id;
     crate::events::sync_diagnostic("imap_worker", Some(account_id), "started");
@@ -1113,6 +1171,11 @@ async fn run_actor(
                         "imap connect rejected at auth; marking needs_reauth"
                     );
                     set_state(&ctx, account_id, "needs_reauth").await;
+                    // Checks waiting on this account learn at once that it
+                    // needs a sign-in, rather than when they give up.
+                    for waiter in sync_waiters.drain(..) {
+                        let _ = waiter.send(Err("authentication required".into()));
+                    }
                     // Wait for an external nudge before retrying auth.
                     match rx.recv().await {
                         None | Some(SyncCmd::Shutdown) => return,
@@ -1137,6 +1200,10 @@ async fn run_actor(
                     ctx.bus.emit(CoreEvent::NetworkState { online: false });
                     let message = e.to_string();
                     set_state_error(&ctx, account_id, "offline", &message).await;
+                    // As do checks of an account that can't be reached.
+                    for waiter in sync_waiters.drain(..) {
+                        let _ = waiter.send(Err(message.clone()));
+                    }
                     // Backoff, but wake early on commands.
                     let wait = backoff.after(&e).duration;
                     match tokio::time::timeout(wait, rx.recv()).await {
@@ -1190,6 +1257,17 @@ async fn run_actor(
         let settings = settings_rx.borrow().clone();
         listing.subscribed_only(settings.subscribed_folders_only);
         let foreground_only = !sync_waiters.is_empty();
+        // Folders opened since the last cycle; a foreground pass leaves them
+        // to the full one right after it.
+        let checks = if foreground_only {
+            HashSet::new()
+        } else {
+            std::mem::take(
+                &mut *folder_checks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            )
+        };
         let cycle_result = run_cycle(
             &ctx,
             &config,
@@ -1203,9 +1281,20 @@ async fn run_actor(
                 immediate_follow_up,
                 list_status: capabilities.is_some_and(|offered| offered.list_status),
                 inbox_pushed,
+                folders: FolderSync {
+                    unsynced: settings.unsynced_folders.clone(),
+                    checks: checks.clone(),
+                },
             },
         )
         .await;
+        // A cycle that failed checks them in the next one.
+        if cycle_result.is_err() {
+            folder_checks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend(checks);
+        }
         tracing::debug!(
             account_id,
             cycle,
@@ -1815,11 +1904,33 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
 
 pub(super) async fn emit_sync_status(ctx: &SyncCtx, account_id: i64) {
     if let Ok(status) = status_for_account(&ctx.db, account_id).await {
-        ctx.bus.emit(CoreEvent::SyncStatus(status));
+        ctx.bus.emit(CoreEvent::SyncStatus(Box::new(status)));
     }
 }
 
 pub(crate) async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
+    let session = sign_in(ctx, config).await;
+    // How signing in went decides when work in the background signs in again.
+    let pace = ctx.pace.account(config.id);
+    match &session {
+        Ok(_) => pace.signed_in(),
+        Err(CoreError::NeedsReauth | CoreError::Auth(_)) => pace.sign_in_refused(),
+        Err(_) => {}
+    }
+    session
+}
+
+/// [`connect`] for work in the background. After the server refused the
+/// account's sign-in, only one connection signs in again, once the wait is
+/// over; the rest give up for now as if refused too.
+async fn connect_in_background(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
+    if !ctx.pace.account(config.id).may_sign_in() {
+        return Err(CoreError::NeedsReauth);
+    }
+    connect(ctx, config).await
+}
+
+async fn sign_in(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
     crate::events::sync_diagnostic("imap_credentials", Some(config.id), "loading");
     let creds = imap_credentials(ctx, config).await?;
     crate::events::sync_diagnostic("imap_connect", Some(config.id), "connecting");
@@ -1878,6 +1989,7 @@ async fn run_cycle(
         immediate_follow_up,
         list_status,
         inbox_pushed,
+        folders: folder_sync,
     } = mode;
     let account_id = config.id;
     let started = now_ms();
@@ -1903,8 +2015,12 @@ async fn run_cycle(
             .await?
     };
 
-    // Sync order: inbox first, then sent/drafts, then the rest.
-    let mut ordered: Vec<&Folder> = folders.iter().filter(|folder| folder.selectable).collect();
+    // Sync order: inbox first, then sent/drafts, then the rest. Folders this
+    // device leaves out wait until they're opened (#253).
+    let mut ordered: Vec<&Folder> = folders
+        .iter()
+        .filter(|folder| folder.selectable && folder_sync.includes(folder))
+        .collect();
     ordered.sort_by_key(|f| match f.role.as_deref() {
         Some(roles::INBOX) => 0,
         Some(roles::SENT) => 1,
@@ -1998,8 +2114,10 @@ async fn run_cycle(
         if folder.role.as_deref() == Some(roles::ALL) {
             continue;
         }
-        let folder_check = check(folder, full_pass);
-        if !full_pass && folder_check.unchanged() {
+        // An opened folder left out of sync is brought up to date in full.
+        let opened = folder_sync.checks.contains(&folder.id);
+        let folder_check = check(folder, full_pass || opened);
+        if !full_pass && !opened && folder_check.unchanged() {
             continue;
         }
         match sync_folder(
@@ -2733,9 +2851,10 @@ async fn run_history_backfill(
             }
         }
 
-        // While the server asks to wait, older mail waits too.
+        // While the server asks to wait, or refused the account's sign-in,
+        // older mail waits too.
         let pace = ctx.pace.account(account_id);
-        if pace.paused().is_some() {
+        if pace.paused().is_some() || pace.waits_to_sign_in() {
             continue;
         }
         // Accounts take turns downloading older mail, on one of the
@@ -2750,6 +2869,11 @@ async fn run_history_backfill(
         let mut refused = HashSet::new();
         'work: loop {
             if settings_rx.has_changed().unwrap_or(true) {
+                break 'work;
+            }
+            // Older mail waits for an unmetered connection, when the device
+            // chose so (#253).
+            if ctx.metered.downloads_wait() {
                 break 'work;
             }
             let mut progressed = match retry_one_header_failure(&ctx, &config, &mut session).await {
@@ -2771,8 +2895,13 @@ async fn run_history_backfill(
                 Ok(f) => f,
                 Err(_) => break,
             };
-            let mut ordered: Vec<&Folder> =
-                folders.iter().filter(|folder| folder.selectable).collect();
+            // Folders this device leaves out of its sync stay as they are
+            // (#253).
+            let unsynced = settings_rx.borrow().unsynced_folders.clone();
+            let mut ordered: Vec<&Folder> = folders
+                .iter()
+                .filter(|folder| folder.selectable && repo::folders::syncs(folder, &unsynced))
+                .collect();
             ordered.sort_by_key(|f| match f.role.as_deref() {
                 Some(roles::INBOX) => 0,
                 Some(roles::SENT) => 1,
@@ -2789,7 +2918,7 @@ async fn run_history_backfill(
                     continue;
                 }
                 if session.is_none() {
-                    match connect(&ctx, &config).await {
+                    match connect_in_background(&ctx, &config).await {
                         Ok(s) => session = Some(s),
                         Err(e) => {
                             tracing::warn!(account_id, error = %e, "history backfill: connect failed");
@@ -2866,7 +2995,8 @@ async fn run_history_backfill(
             if !progressed {
                 // Fully caught up. Don't hold an idle connection open between
                 // ticks - servers reap them and the next step would fail.
-                if let Err(e) = settle_unlinked_mail(&ctx, &config, &mut session).await {
+                let unsynced = settings_rx.borrow().unsynced_folders.clone();
+                if let Err(e) = settle_unlinked_mail(&ctx, &config, &mut session, &unsynced).await {
                     tracing::warn!(account_id, error = %e, "could not settle mail without a UID; retrying later");
                     note_limit(&ctx, account_id, &e);
                 }
@@ -2886,10 +3016,13 @@ async fn run_history_backfill(
 /// Each folder's mail since the oldest waiting message is matched by
 /// Message-ID first, so mail outside the history is found too, and whatever
 /// still waits is no longer on the server.
+/// `unsynced` names the folders this device leaves out of its sync (#253),
+/// whose history isn't waited for, though they're searched.
 async fn settle_unlinked_mail(
     ctx: &SyncCtx,
     config: &AccountConfig,
     session: &mut Option<Session>,
+    unsynced: &std::collections::BTreeSet<String>,
 ) -> Result<()> {
     let account_id = config.id;
     let Some(oldest) = ctx
@@ -2912,9 +3045,10 @@ async fn settle_unlinked_mail(
     if !synced
         .iter()
         .any(|folder| folder.role.as_deref() == Some(roles::INBOX))
-        || synced
-            .iter()
-            .any(|folder| folder.backfill_cursor.is_none() || !folder.backfill_done)
+        || synced.iter().any(|folder| {
+            repo::folders::syncs(folder, unsynced)
+                && (folder.backfill_cursor.is_none() || !folder.backfill_done)
+        })
     {
         return Ok(());
     }
@@ -2953,7 +3087,7 @@ async fn relink_waiting_mail(
     since: chrono::NaiveDate,
 ) -> Result<()> {
     if session.is_none() {
-        *session = Some(connect(ctx, config).await?);
+        *session = Some(connect_in_background(ctx, config).await?);
     }
     let Some(s) = session.as_mut() else {
         return Ok(());
@@ -3026,7 +3160,7 @@ async fn retry_one_header_failure(
         return Ok(true);
     }
     if session.is_none() {
-        *session = Some(connect(ctx, config).await?);
+        *session = Some(connect_in_background(ctx, config).await?);
     }
     let s = session
         .as_mut()
@@ -3951,7 +4085,7 @@ const BACKGROUND_BODY_BUDGET_KIB: u32 = 16 * 1024;
 static BACKGROUND_BODY_BUDGET: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
     std::sync::OnceLock::new();
 
-async fn reserve_background_body_bytes(bytes: u64) -> tokio::sync::OwnedSemaphorePermit {
+pub(crate) async fn reserve_background_body_bytes(bytes: u64) -> tokio::sync::OwnedSemaphorePermit {
     let permits = bytes
         .div_ceil(1024)
         .clamp(1, u64::from(BACKGROUND_BODY_BUDGET_KIB)) as u32;
@@ -4370,8 +4504,10 @@ async fn run_backfill_pool(
         }
         // Coalesce nudges that piled up while the previous drain ran.
         while rx.try_recv().is_ok() {}
-        // While the server asks to wait, downloads wait too.
-        if ctx.pace.account(account_id).paused().is_some() {
+        // While the server asks to wait, or refused the account's sign-in,
+        // downloads wait too.
+        let pace = ctx.pace.account(account_id);
+        if pace.paused().is_some() || pace.waits_to_sign_in() {
             continue;
         }
         if let Err(e) = drain_missing_bodies(&ctx, &config, &mut settings_rx).await {
@@ -4406,13 +4542,17 @@ async fn drain_missing_bodies(
         // queued IDs across accounts and always takes the planning permit
         // before any worker can take the body-byte permit.
         let plan_page = Arc::new(reserve_background_plan_page().await);
-        let (mail_history, download) = {
+        let (mail_history, download, unsynced) = {
             let settings = settings_rx.borrow_and_update();
-            (settings.mail_history, settings.download)
+            (
+                settings.mail_history,
+                settings.download,
+                settings.unsynced_folders.clone(),
+            )
         };
-        // Only the headers are wanted: messages download when they're
-        // opened (#253).
-        if download == crate::models::DownloadPolicy::Headers {
+        // Only the headers are wanted, or the device waits for an unmetered
+        // connection: messages download when they're opened (#253).
+        if download == crate::models::DownloadPolicy::Headers || ctx.metered.downloads_wait() {
             return Ok(());
         }
         let cutoff_ms = mail_history.cutoff_ms_at(now_ms());
@@ -4420,7 +4560,11 @@ async fn drain_missing_bodies(
             .db
             .read(move |conn| repo::folders::list(conn, Some(account_id)))
             .await?;
-        let mut ordered: Vec<&Folder> = folders.iter().filter(|folder| folder.selectable).collect();
+        // Nor do the folders this device leaves out of its sync (#253).
+        let mut ordered: Vec<&Folder> = folders
+            .iter()
+            .filter(|folder| folder.selectable && repo::folders::syncs(folder, &unsynced))
+            .collect();
         ordered.sort_by_key(|f| match f.role.as_deref() {
             Some(roles::INBOX) => 0,
             Some(roles::SENT) => 1,
@@ -4584,7 +4728,7 @@ async fn body_worker(
             detail: pause.reason,
         });
     }
-    let mut session = match connect(&ctx, &config).await {
+    let mut session = match connect_in_background(&ctx, &config).await {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!(account_id, error = %e, "body worker: connect failed");
@@ -4661,7 +4805,7 @@ async fn body_worker(
                         pending.push_front(retry);
                     }
                     drop(session);
-                    match connect(&ctx, &config).await {
+                    match connect_in_background(&ctx, &config).await {
                         Ok(fresh) => {
                             session = fresh;
                             selected = None;
@@ -4684,7 +4828,7 @@ async fn body_worker(
                     if queue.lock().await.is_empty() {
                         return Ok(());
                     }
-                    session = connect(&ctx, &config).await?;
+                    session = connect_in_background(&ctx, &config).await?;
                     selected = None;
                     continue;
                 } else {

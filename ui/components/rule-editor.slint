@@ -1,7 +1,8 @@
 // The editor of a rule that sorts new mail (#238): its name and account,
 // the conditions mail must meet, and what to do with it (src/rules.rs).
-import { ComboBox, ScrollView } from "std-widgets.slint";
-import { AppTheme } from "../design-system.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Select } from "select.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { MailRules } from "../rules.slint";
 import { Button } from "button.slint";
@@ -85,9 +86,7 @@ export global RuleChoices {
     ];
 }
 
-component RuleSelect inherits ComboBox {
-    height: 36px;
-}
+component RuleSelect inherits Select { }
 
 // One value field of a condition, with "KB" after a size.
 component RuleValue inherits HorizontalLayout {
@@ -301,7 +300,7 @@ export component RuleEditor inherits Rectangle {
     private property <[string]> match-choices: [@tr("all of these conditions"), @tr("any of these conditions")];
 
     background: AppTheme.surface;
-    border-radius: 12px;
+    border-radius: LayoutMetrics.corner-base * 1.2;
     border-width: 1px;
     border-color: AppTheme.border-subtle;
     drop-shadow-blur: 24px;

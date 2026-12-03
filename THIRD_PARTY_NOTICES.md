@@ -17,13 +17,18 @@ documented in [`patches/slint-winit/README.md`](patches/slint-winit/README.md).
 The locally patched `i-slint-backend-android-activity` 1.19.0 crate likewise
 retains its upstream license texts in
 [`crates/i-slint-backend-android-activity/LICENSES`](crates/i-slint-backend-android-activity/LICENSES),
-and its pointer scroll backport is documented in
+and its patches, the pointer scroll backport and Back as a close request, are
+documented in
 [`patches/slint-android-activity/README.md`](patches/slint-android-activity/README.md).
 The locally patched `i-slint-renderer-software` 1.19.0 crate retains its
 upstream license texts in
 [`crates/i-slint-renderer-software/LICENSES`](crates/i-slint-renderer-software/LICENSES),
 and its clip fix is documented in
 [`patches/slint-renderer-software/README.md`](patches/slint-renderer-software/README.md).
+The locally patched `i-slint-core` 1.19.0 crate retains its upstream license
+texts in [`crates/i-slint-core/LICENSES`](crates/i-slint-core/LICENSES), and its
+fling fix is documented in
+[`patches/slint-core/README.md`](patches/slint-core/README.md).
 
 ## Vello
 
@@ -54,8 +59,9 @@ crate, copyright © Stalwart Labs LLC and used under its `MIT` option. It
 retains its license texts in
 [`crates/jmap-client/LICENSE-MIT`](crates/jmap-client/LICENSE-MIT) and
 [`crates/jmap-client/LICENSE-APACHE`](crates/jmap-client/LICENSE-APACHE). The
-upstream source is <https://github.com/stalwartlabs/jmap-client>. Its proxy
-and TLS patches, source checksum, and removal condition are documented in
+upstream source is <https://github.com/stalwartlabs/jmap-client>. Its proxy,
+TLS and compression patches, source checksum, and removal condition are
+documented in
 [`patches/jmap-client/README.md`](patches/jmap-client/README.md).
 
 ## Blitz

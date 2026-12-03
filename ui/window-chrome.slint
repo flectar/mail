@@ -1,4 +1,4 @@
-import { AppTheme, MotionSettings } from "design-system.slint";
+import { AppTheme, MotionSettings, LayoutMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 
 // Window frame state shared by the window controls, the toolbars that make
@@ -250,7 +250,7 @@ component LinuxWindowButton inherits Rectangle {
         y: 5px;
         width: 24px;
         height: 24px;
-        border-radius: 12px;
+        border-radius: self.height / 2;
         private property <bool> lit: hit.has-hover || hit.pressed;
         // libadwaita tints the circle with 10%, 15% and 30% of the text
         // color. Breeze fills it with the text color, or its negative red.

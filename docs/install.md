@@ -27,8 +27,9 @@ Microsoft app registration, or connect an IMAP, POP3, or JMAP account. Custom
 keys are shared with Settings and take precedence over bundled keys; clearing a
 custom client ID restores the defaults when available. Each provider enables
 separately once its configuration is saved. A Google app needs the Gmail API
-turned on in its Google Cloud project, and the Google Drive API as well for
-sending large files from Google Drive.
+turned on in its Google Cloud project. Google Calendar also needs the CalDAV
+API and the Google Calendar API, Google Contacts the Google Contacts CardDAV
+API, and sending large files from Google Drive the Google Drive API.
 
 ## Windows and macOS
 
@@ -42,6 +43,11 @@ Windows downloads come in x64 and arm64 builds. A Windows on Arm PC can run
 the x64 build through emulation, but the arm64 build runs natively. The
 [Microsoft Store package](microsoft-store.md) is built with every release and
 is not published in the Store yet.
+
+On macOS, the PDF preview runs in a sandbox that can't read the installed
+fonts. PDFs that don't embed their fonts are drawn with built-in fonts
+instead, and Chinese, Japanese or Korean text in such fonts doesn't show in
+the preview.
 
 ## Linux
 
@@ -161,17 +167,18 @@ attestations. With GitHub CLI installed, verify a download with
 
 ## Android
 
-Starting with alpha 8, Android alpha, beta, release-candidate, and stable builds
+Starting with beta 1, Android alpha, beta, release-candidate, and stable builds
 use one package (`com.flectar.mail`) and one persistent signing identity. Later
 versions can update the app in place and retain local data. Alpha 6 and alpha 7
 used different keys and cannot update to this signing identity.
 
-Both Android release workflows use the `android-release` GitHub environment.
-They require the same keystore and password secrets, verify the public
-certificate against `platform/android/app-signing-certificate.sha256`, and
-derive Android version codes from the release version. A missing or different
-key blocks publication. **Do not generate a replacement key or change the
-pinned fingerprint for a routine release.** Password changes preserve the
+Release APKs are signed in the `android-release` GitHub environment, which
+verifies the public certificate against
+`platform/android/app-signing-certificate.sha256` and derives Android version
+codes from the release version. Google Play signs the copies it installs with
+the same key, so Play and GitHub installs update each other. A missing or
+different key blocks publication. **Do not generate a replacement key or change
+the pinned fingerprint for a routine release.** Password changes preserve the
 identity when the original private key and certificate are retained.
 
 See [Android signing setup and recovery](android-signing.md) for the one-time

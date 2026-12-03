@@ -91,6 +91,8 @@ export struct MailboxRow {
     can_create_children: bool,
     can_rename: bool,
     can_delete: bool,
+    // A folder the user can hide from the sidebar (#253).
+    can_hide: bool,
     label_has_emoji: bool,
     label: string,
     scope: string,
@@ -99,6 +101,9 @@ export struct MailboxRow {
     avatar: string,
     avatar_image: image,
     has_avatar: bool,
+    // The color of the avatar without a picture: Avatar's color-tone,
+    // from the address (src/avatar_tone.rs).
+    avatar_tone: int,
     is_account: bool,
     count: string,
     color: color,
@@ -106,6 +111,10 @@ export struct MailboxRow {
     // Account rows only.
     status: AccountStatus,
 }
+
+// How Gmail's label list shows a Gmail label, Gmail's "Show in label list"
+// (#253). The sidebar lists it under More when it doesn't show.
+export enum LabelListing { shown, shown-if-unread, hidden }
 
 // Provider labels and local auto-categories share one presentation model.
 // `applied` is projected for the currently selected thread so menus and chips
@@ -131,6 +140,9 @@ export struct MailLabelRow {
     role: MailboxRole,
     // Unread mail the label's list shows, as the sidebar badge shows it.
     count: string,
+    // A Gmail label, which shows or hides as Gmail's label list does.
+    gmail: bool,
+    listing: LabelListing,
 }
 
 // One visible navigation entry per list row; stable keys also identify sections.
@@ -140,6 +152,9 @@ export enum SidebarRowKind {
     global-labels-section, global-label,
     saved-searches-section, saved-search,
     accounts-heading, account, folder, account-labels-section, account-label,
+    // Shows a Gmail account's labels that its label list hides, or hides
+    // them again.
+    account-labels-more,
     new-folder, new-label,
 }
 
@@ -175,6 +190,9 @@ export struct EmailRow {
     sender: string,
     address: string,
     initials: string,
+    // The color of the avatar without a picture: Avatar's color-tone,
+    // from the address (src/avatar_tone.rs).
+    avatar_tone: int,
     favicon: image,
     favicon_small: image,
     has_favicon: bool,
@@ -250,6 +268,9 @@ export struct ProfileMemberRow {
     name: string,
     email: string,
     initials: string,
+    // The color of the avatar without a picture: Avatar's color-tone,
+    // from the address (src/avatar_tone.rs).
+    avatar_tone: int,
     avatar: image,
     has_avatar: bool,
     // The other profile the account is in now; empty when none.
@@ -268,11 +289,23 @@ export struct MessageDetails {
     date: string,
 }
 
+// Email HTML is rasterized into bounded vertical tiles. Coordinates are
+// normalized against the reading-pane width so HiDPI scaling stays in Slint
+// and no single full-message bitmap has to move on every scroll frame.
+export struct EmailTile {
+    image: image,
+    y: float,
+    height: float,
+}
+
 export struct ThreadMessageRow {
     index: int,
     sender: string,
     address: string,
     initials: string,
+    // The color of the avatar without a picture: Avatar's color-tone,
+    // from the address (src/avatar_tone.rs).
+    avatar_tone: int,
     favicon: image,
     favicon_small: image,
     has_favicon: bool,
@@ -283,6 +316,27 @@ export struct ThreadMessageRow {
     outgoing: bool,
     body_pending: bool,
     selected: bool,
+    // Shown open while another message is the one the reader acts on (#435),
+    // with its body's height per width of the reader, its height that doesn't
+    // scale, and the same summed over the messages open above it.
+    open: bool,
+    body_aspect: float,
+    body_extra: length,
+    aspect_above: float,
+    extra_above: length,
+    // The body as painted, positioned like the open message's tiles.
+    width_ratio: float,
+    tiles: [EmailTile],
+}
+
+// The messages of the open conversation that are open together (#435).
+export global OpenMessages {
+    // How many are open, the one the reader acts on included.
+    in property <int> count: 1;
+    callback collapse(int);
+    // The part of a message kept open whose body is in view, from the top
+    // of its body. An empty part means it's out of view.
+    callback region(int, length, length);
 }
 
 // A calendar server an account syncs; mirrors
@@ -326,6 +380,9 @@ export struct AccountRow {
     resume_day: int,
     resume_at: string,
     initials: string,
+    // The color of the avatar without a picture: Avatar's color-tone,
+    // from the address (src/avatar_tone.rs).
+    avatar_tone: int,
     avatar: image,
     avatar_small: image,
     has_avatar: bool,
@@ -378,6 +435,9 @@ export struct AccountRow {
     // Why connecting the provider's calendar last failed.
     provider_calendar_error: string,
     carddav_connected: bool,
+    // The connection is the Gmail account's Google Contacts, signed in with
+    // its Google sign-in rather than a CardDAV app password.
+    carddav_google: bool,
     carddav_enabled: bool,
     carddav_status: string,
     carddav_url: string,
@@ -393,15 +453,6 @@ export struct EmailLink {
     name: string
 }
 
-// Email HTML is rasterized into bounded vertical tiles. Coordinates are
-// normalized against the reading-pane width so HiDPI scaling stays in Slint
-// and no single full-message bitmap has to move on every scroll frame.
-export struct EmailTile {
-    image: image,
-    y: float,
-    height: float,
-}
-
 // The composer uses the same bounded-tile strategy as the message renderer,
 // but these coordinates are logical pixels because cosmic-text owns the
 // editor's exact wrapping and caret geometry.
@@ -412,11 +463,6 @@ export struct ComposeEditorTile {
 }
 
 // A language spelling can be checked in, as the editor menu lists it.
-export struct SpellingLanguage {
-    name: string,
-    checked: bool,
-}
-
 export struct EmailTemplateRow {
     id: int,
     name: string,
@@ -549,6 +595,13 @@ export struct CalendarSourceRow {
     name: string,
     account_name: string,
     email: string,
+    // The account's initials and picture, as the other sidebars show them.
+    initials: string,
+    avatar: image,
+    has_avatar: bool,
+    // The color of the avatar without a picture: Avatar's color-tone,
+    // from the address (src/avatar_tone.rs).
+    avatar_tone: int,
     provider: string,
     color: string,
     color_index: int,
@@ -579,6 +632,9 @@ export struct ComposeContact {
     name: string,
     email: string,
     initials: string,
+    // The color of the avatar without a picture: Avatar's color-tone,
+    // from the address (src/avatar_tone.rs).
+    avatar_tone: int,
 }
 
 // Mirrors flectar_mail_core::models::ContactSync.
@@ -615,13 +671,16 @@ export struct ContactAccountRow {
     name: string,
     email: string,
     initials: string,
+    // The color of the avatar without a picture: Avatar's color-tone,
+    // from the address (src/avatar_tone.rs).
+    avatar_tone: int,
     avatar: image,
     has_avatar: bool,
     count: string,
     selected: bool,
 }
 
-export enum ContactSidebarRowKind { unified-heading, unified-section, all, favorites, suggestions, accounts-heading, account, contacts, hint }
+export enum ContactSidebarRowKind { unified-heading, all, favorites, suggestions, accounts-heading, account, contacts }
 export struct ContactSidebarRow {
     key: string,
     kind: ContactSidebarRowKind,
@@ -652,6 +711,9 @@ export global EmailReader {
     pure callback mailbox-text(string, string) -> string;
     callback command(string);
     callback find(string, int);
+    // Find is over, however the find bar closed: its matches stop being
+    // highlighted.
+    callback find-closed();
     // Opens or closes the section that a "section" row of `items` stands for.
     callback toggle-section(int);
     in-out property <bool> auto-fit: true;
@@ -664,11 +726,20 @@ export global EmailReader {
     in-out property <string> find-status;
     in-out property <string> notice;
     in-out property <bool> find-open: false;
+    changed find-open => {
+        if !self.find-open {
+            self.find-closed();
+        }
+    }
     in-out property <bool> reader-mode: false;
     in-out property <bool> caret-mode: false;
     in-out property <[ReaderItem]> items;
     in-out property <string> authored-text;
-    in-out property <bool> use-authored-text: false;
+    // The message shows as plain text, and it has HTML to switch to (#544).
+    in-out property <bool> plain-text: false;
+    in-out property <bool> html-part: false;
+    // The message opened the way messages show, as set in Settings.
+    in-out property <bool> default-view-applied: false;
 }
 
 export struct MailAttachment {
@@ -685,6 +756,8 @@ export struct MailAttachment {
 export global MailAttachments {
     callback deliver();
     in-out property <[MailAttachment]> rows;
+    // The rows' names, for the reader's attachments menu.
+    in-out property <[string]> names;
     in-out property <bool> open: false;
     in-out property <bool> busy: false;
     in-out property <string> name;

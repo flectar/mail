@@ -5,6 +5,10 @@ use crate::models::Provider;
 /// the default GOOGLE scopes: mail-only accounts should not be asked for it.
 pub const GOOGLE_CALENDAR_SCOPE: &str = "https://www.googleapis.com/auth/calendar";
 
+/// Incremental-consent scope for Google Contacts (CardDAV access), asked for
+/// only when the account connects its contacts, as the calendar's is.
+pub const GOOGLE_CONTACTS_SCOPE: &str = "https://www.googleapis.com/auth/carddav";
+
 /// Incremental-consent scope (Microsoft Graph) for creating Teams meetings.
 /// Kept out of the default MICROSOFT scopes: those all target
 /// `outlook.office.com`, and Microsoft issues a single-resource access token,
@@ -251,7 +255,7 @@ pub fn resolve_credentials(provider: Provider) -> Result<(String, Option<String>
         return checked_credentials(provider, &id, secret.as_deref());
     }
     Err(CoreError::Auth(format!(
-        "no OAuth app configured for {}: use custom OAuth credentials in Settings → General, or build with {}",
+        "no app keys for {} on this device: add them under OAuth app credentials in Settings → Accounts, or build with {}",
         provider.as_str(),
         bundled_client_id_env(provider)
     )))

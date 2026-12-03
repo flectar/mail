@@ -1087,6 +1087,7 @@ checksum = "ce2548391e9c1929c21bf6aa2680af86fe4c1b33e6cea9ac1cfeec0bd11218cf"
 dependencies = [
  "compression-core",
  "flate2",
+ "memchr",
 ]
 
 [[package]]
@@ -1430,9 +1431,9 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.0",
@@ -1987,6 +1988,7 @@ dependencies = [
  "kurbo",
  "landlock",
  "libc",
+ "linkify",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
@@ -2077,10 +2079,12 @@ dependencies = [
  "jmap-client",
  "keyring",
  "lettre",
+ "libc",
  "mail-builder",
  "mail-parser",
  "once_cell",
  "percent-encoding",
+ "psl",
  "quick-xml 0.42.0",
  "rand 0.9.5",
  "regex",
@@ -2099,6 +2103,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "unicode-width",
  "url",
  "webpki-roots",
  "whatlang",
@@ -2109,7 +2114,7 @@ dependencies = [
 [[package]]
 name = "flectar-mail-sync-client"
 version = "0.1.0"
-source = "git+https://github.com/flectar/mail-sync-client?rev=bc06e7501b43e5ae1be7dc8af0eb334cc5fb467a#bc06e7501b43e5ae1be7dc8af0eb334cc5fb467a"
+source = "git+https://github.com/flectar/mail-sync-client?rev=f09489df8b9c7c870e95a0421ec1818d0ff1eaf6#f09489df8b9c7c870e95a0421ec1818d0ff1eaf6"
 dependencies = [
  "flectar-mail-sync-crypto",
  "flectar-mail-sync-proto",
@@ -2127,7 +2132,7 @@ dependencies = [
 [[package]]
 name = "flectar-mail-sync-crypto"
 version = "0.1.0"
-source = "git+https://github.com/flectar/mail-sync-client?rev=bc06e7501b43e5ae1be7dc8af0eb334cc5fb467a#bc06e7501b43e5ae1be7dc8af0eb334cc5fb467a"
+source = "git+https://github.com/flectar/mail-sync-client?rev=f09489df8b9c7c870e95a0421ec1818d0ff1eaf6#f09489df8b9c7c870e95a0421ec1818d0ff1eaf6"
 dependencies = [
  "bip39",
  "chacha20poly1305",
@@ -2144,7 +2149,7 @@ dependencies = [
 [[package]]
 name = "flectar-mail-sync-proto"
 version = "0.1.0"
-source = "git+https://github.com/flectar/mail-sync-client?rev=bc06e7501b43e5ae1be7dc8af0eb334cc5fb467a#bc06e7501b43e5ae1be7dc8af0eb334cc5fb467a"
+source = "git+https://github.com/flectar/mail-sync-client?rev=f09489df8b9c7c870e95a0421ec1818d0ff1eaf6#f09489df8b9c7c870e95a0421ec1818d0ff1eaf6"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -3153,8 +3158,6 @@ dependencies = [
 [[package]]
 name = "i-slint-core"
 version = "1.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9590458a3ba4ad8e66a6b572dbe758cc5d4f84f57e682a097358e4fe0f02b006"
 dependencies = [
  "async-channel 2.5.0",
  "bitflags 2.13.1",
@@ -3874,7 +3877,6 @@ dependencies = [
  "email_address",
  "futures-io",
  "futures-util",
- "hostname",
  "idna",
  "nom 8.0.0",
  "percent-encoding",
@@ -3972,6 +3974,15 @@ name = "linebender_resource_handle"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
+
+[[package]]
+name = "linkify"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19ddb16a872aaef460efdefe77da5f20e12226d220580952710c4a9d60e1aa7c"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "linux-raw-sys"
@@ -5146,9 +5157,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pin-utils"
@@ -5326,6 +5337,21 @@ name = "profiling"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
+
+[[package]]
+name = "psl"
+version = "2.1.249"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d5a4e068733aa4f2ef06083331e02678699f997128ad66e57a8adc7e3f654ba0"
+dependencies = [
+ "psl-types",
+]
+
+[[package]]
+name = "psl-types"
+version = "2.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33cb294fe86a74cbcf50d4445b37da762029549ebeea341421c7c70370f86cac"
 
 [[package]]
 name = "pulldown-cmark"
@@ -6995,9 +7021,9 @@ dependencies = [
 
 [[package]]
 name = "taffy"
-version = "0.15.0"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c8480887e8803986d96a7173729565520d4bbb721ad6b7ad6941a22897207aa"
+checksum = "31f7bd2d97198df05186f93a3a3c306845f40e8b3c22bf9279cdd7e5cf5fea7d"
 dependencies = [
  "serde",
  "slotmap",
@@ -7362,12 +7388,17 @@ version = "0.6.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4cfcf7e2740e6fc6d4d688b4ef00650406bb94adf4731e43c096c3a19fe40840"
 dependencies = [
+ "async-compression",
  "bitflags 2.13.1",
  "bytes",
+ "futures-core",
  "futures-util",
  "http",
  "http-body",
+ "http-body-util",
  "pin-project-lite",
+ "tokio",
+ "tokio-util",
  "tower",
  "tower-layer",
  "tower-service",

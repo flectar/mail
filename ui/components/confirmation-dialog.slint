@@ -1,7 +1,7 @@
 import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { Button } from "button.slint";
 import { TypeScale } from "../typography.slint";
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 
 // Reusable destructive confirmation overlay. The scrim intentionally does
 // not dismiss the dialog: data deletion must end in an explicit choice.
@@ -35,7 +35,7 @@ export component ConfirmationDialog inherits Rectangle {
     private property <bool> confirm-selected: false;
 
     visible: root.open;
-    background: #00000088;
+    background: AppTheme.scrim;
     z: 1000;
     // Slint has no dialog accessibility role; groupbox is the closest
     // semantic container, while the focused scope owns keyboard interaction.
@@ -73,7 +73,7 @@ export component ConfirmationDialog inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: min(460px, parent.width - 32px);
         height: max(244px, dialog-content.preferred-height);
-        border-radius: 12px;
+        border-radius: LayoutMetrics.corner-base * 1.2;
         border-width: 1px;
         border-color: root.dialog-border-color;
         background: root.surface;
@@ -115,7 +115,7 @@ export component ConfirmationDialog inherits Rectangle {
                     Rectangle {
                         width: 42px;
                         height: 42px;
-                        border-radius: 21px;
+                        border-radius: self.height / 2;
                         background: root.tone.with-alpha(0.14);
                         Image { x: 11px; y: 11px; width: 20px; height: 20px; source: root.icon; colorize: root.tone; image-fit: contain; accessible-role: none; }
                     }

@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { AccountRow, MailProfileRow, ProfileMemberRow } from "../models.slint";
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Avatar } from "avatar.slint";
 import { Button } from "button.slint";
@@ -82,7 +82,7 @@ export component ProfileChoiceRow inherits FocusVisibleScope {
     }
 
     Rectangle {
-        border-radius: 8px;
+        border-radius: LayoutMetrics.corner-radius;
         border-width: root.focus-visible ? 2px : 0px;
         border-color: AppTheme.accent;
         background: root.checked ? AppTheme.accent-pale
@@ -94,7 +94,7 @@ export component ProfileChoiceRow inherits FocusVisibleScope {
         y: (parent.height - self.height) / 2;
         width: 12px;
         height: 12px;
-        border-radius: 6px;
+        border-radius: self.height / 2;
         background: root.dot-color;
     }
     title-label := Text {
@@ -156,7 +156,7 @@ export component ProfileActionRow inherits FocusVisibleScope {
     }
 
     Rectangle {
-        border-radius: 8px;
+        border-radius: LayoutMetrics.corner-radius;
         border-width: root.focus-visible ? 2px : 0px;
         border-color: AppTheme.accent;
         background: hit.has-hover ? AppTheme.control-bg : transparent;
@@ -217,7 +217,7 @@ export component ProfileMemberChoice inherits FocusVisibleScope {
     }
 
     Rectangle {
-        border-radius: 8px;
+        border-radius: LayoutMetrics.corner-radius;
         border-width: root.focus-visible ? 2px : 0px;
         border-color: AppTheme.accent;
         background: hit.has-hover ? AppTheme.control-bg : transparent;
@@ -228,7 +228,7 @@ export component ProfileMemberChoice inherits FocusVisibleScope {
         y: (parent.height - self.height) / 2;
         width: 18px;
         height: 18px;
-        border-radius: 4px;
+        border-radius: LayoutMetrics.corner-base * 0.4;
         border-width: root.member.checked ? 0px : 1px;
         border-color: AppTheme.secondary;
         background: root.member.checked ? AppTheme.accent : AppTheme.input-bg;
@@ -248,6 +248,7 @@ export component ProfileMemberChoice inherits FocusVisibleScope {
         y: (parent.height - self.height) / 2;
         size: 30px;
         fallback: root.member.initials;
+        color-tone: root.member.avatar_tone;
         source: root.member.avatar;
         has-source: root.member.has_avatar;
         background-color: AppTheme.avatar-bg;
@@ -313,7 +314,7 @@ export component AccountProfilePicker inherits Rectangle {
     }
 
     background: AppTheme.surface;
-    border-radius: 12px;
+    border-radius: LayoutMetrics.corner-base * 1.2;
     border-width: 1px;
     border-color: AppTheme.border-subtle;
     drop-shadow-blur: 24px;
@@ -352,6 +353,7 @@ export component AccountProfilePicker inherits Rectangle {
                     Avatar {
                         size: 40px;
                         fallback: root.account.initials;
+                        color-tone: root.account.avatar_tone;
                         source: root.account.avatar;
                         has-source: root.account.has_avatar;
                         background-color: AppTheme.avatar-bg;
