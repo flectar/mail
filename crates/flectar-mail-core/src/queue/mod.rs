@@ -661,7 +661,17 @@ async fn resolve_source(
             "queued move source belongs to another account".into(),
         ));
     }
-    imap::select(session, &folder.path).await?;
+    if let Err(error) = imap::select(session, &folder.path).await {
+        // A server can also refuse a mailbox that it has: only its list
+        // tells. An empty list is a server fault.
+        if let CoreError::ImapRefused(reply) = &error {
+            let listed = imap::list_folders(session).await?;
+            if !listed.is_empty() && listed.iter().all(|remote| remote.name != folder.path) {
+                return Err(CoreError::NotFound(format!("source mailbox: {reply}")));
+            }
+        }
+        return Err(error);
+    }
     if let Some(uid) = valid_uid(action.payload["srcUid"].as_i64()) {
         return Ok((folder, uid));
     }
@@ -849,7 +859,7 @@ async fn move_action(
         Ok((_src, uid)) => uid,
         // The server has no copy of a draft written here, or not even its
         // mailbox: the local move is all.
-        Err(CoreError::NotFound(_) | CoreError::ImapRefused(_))
+        Err(CoreError::NotFound(_))
             if crate::sync::is_local_only_draft(ctx, message_id).await? =>
         {
             return Ok(());
