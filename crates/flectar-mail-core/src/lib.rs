@@ -14425,22 +14425,28 @@ mod move_action_validation_tests {
                 .await
                 .unwrap()
         );
-        core.db
-            .write(move |conn| {
-                repo::actions::enqueue(
-                    conn,
-                    1,
-                    "trash",
-                    Some(draft_id),
-                    None,
-                    &serde_json::json!({"srcUid": 42}),
-                    None,
-                )?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        assert!(!sync::is_local_only_draft(&ctx, draft_id).await.unwrap());
+        for kind in ["archive", "unarchive", "spam", "not_spam", "move", "trash"] {
+            core.db
+                .write(move |conn| {
+                    conn.execute("DELETE FROM pending_actions", [])?;
+                    repo::actions::enqueue(
+                        conn,
+                        1,
+                        kind,
+                        Some(draft_id),
+                        None,
+                        &serde_json::json!({"srcUid": 42}),
+                        None,
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert!(
+                !sync::is_local_only_draft(&ctx, draft_id).await.unwrap(),
+                "{kind}"
+            );
+        }
         sync::finish_permanent_delete(&ctx, Some(draft_id))
             .await
             .unwrap();

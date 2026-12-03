@@ -2919,6 +2919,26 @@ async fn an_email_another_device_sent_is_never_replaced() {
     assert_eq!(destroyed(&mock), vec![json!("E1")]);
 }
 
+/// A protected draft stays on this device, and so does its move.
+#[tokio::test]
+async fn a_draft_the_server_does_not_have_moves_on_this_device() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap::default()).await;
+    let moved = ctx
+        .db
+        .write(move |conn| {
+            conn.execute("UPDATE messages SET jmap_id = NULL WHERE id = ?1", [draft])?;
+            conn.execute("INSERT INTO drafts_meta (message_id) VALUES (?1)", [draft])?;
+            repo::actions::enqueue(conn, 1, "trash", Some(draft), Some(40), &json!({}), None)
+        })
+        .await
+        .unwrap();
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(action(&ctx, moved).await.0, "done");
+    assert!(mock.calls("Email/set").is_empty());
+}
+
 /// Inbox mail: a1 unread before the request, a2 already read, a3 unread
 /// but newer than it; elsewhere b1 unread.
 fn marking_mock() -> MockJmap {

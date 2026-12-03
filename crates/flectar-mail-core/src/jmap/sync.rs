@@ -3077,6 +3077,12 @@ async fn execute_action(
         // A move and a copy both leave the Email in the mailboxes it is in
         // here.
         "archive" | "unarchive" | "trash" | "spam" | "not_spam" | "move" | "copy" => {
+            // A protected draft is never uploaded: the local move is all.
+            if let Some(message_id) = action.message_id
+                && crate::sync::is_local_only_draft(ctx, message_id).await?
+            {
+                return Ok(());
+            }
             let Some(remote_id) = linked_or_retry(&remote_id)? else {
                 return Ok(());
             };

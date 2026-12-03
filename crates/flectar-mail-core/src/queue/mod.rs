@@ -845,6 +845,10 @@ async fn move_action(
     let message_id = action
         .message_id
         .ok_or_else(|| CoreError::NotFound("message for queued move".into()))?;
+    // The server has no copy of a draft written here: the local move is all.
+    if crate::sync::is_local_only_draft(ctx, message_id).await? {
+        return Ok(());
+    }
     let (_src, uid) = resolve_source(ctx, session, action, message_id).await?;
     let tfid = action.payload["targetFolderId"]
         .as_i64()

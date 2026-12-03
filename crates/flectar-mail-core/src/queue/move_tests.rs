@@ -525,3 +525,103 @@ async fn blocking_a_sender_moves_their_inbox_mail_to_spam_until_undone() {
         ["hi@test.dev", "sale@shop.test"]
     );
 }
+
+/// A draft written on an IMAP account is only on this device. Move to trash,
+/// its Undo and Archive change it here, and the server has nothing to move.
+#[tokio::test]
+async fn a_draft_the_server_does_not_have_moves_to_trash_and_back() {
+    let temp = tempfile::tempdir().unwrap();
+    let credentials = Arc::new(DevelopmentFileCredentialStore::new(
+        temp.path().join("credentials.json"),
+    ));
+    let core = Core::start_mail_ui_with_credentials(Paths::for_tests(temp.path()), credentials)
+        .await
+        .unwrap();
+    let (config, thread_id, draft_id) = core
+        .db
+        .write(|conn| {
+            testutil::seed_account(conn);
+            conn.execute_batch(
+                "INSERT INTO folders (id, account_id, path, role, uidvalidity)
+                   VALUES (2, 1, 'Drafts', 'drafts', 7), (3, 1, 'Trash', 'trash', 7),
+                          (4, 1, 'Archive', 'archive', 7);",
+            )?;
+            let (thread_id, draft_id) =
+                testutil::seed_message(conn, "me@mail.example", "Plans", false);
+            // As the composer saves it: no UID and no Message-ID.
+            conn.execute(
+                "UPDATE messages SET is_draft = 1, is_outgoing = 1, folder_id = 2,
+                        uid = NULL, message_id = NULL
+                 WHERE id = ?1",
+                [draft_id],
+            )?;
+            conn.execute(
+                "INSERT INTO drafts_meta (message_id) VALUES (?1)",
+                [draft_id],
+            )?;
+            Ok((
+                repo::accounts::get_config(conn, 1)?.unwrap(),
+                thread_id,
+                draft_id,
+            ))
+        })
+        .await
+        .unwrap();
+    let server = Server::start(BTreeMap::from([
+        (
+            "Drafts".into(),
+            (6, vec![stored(5, "other@mail.example", &[])]),
+        ),
+        ("Trash".into(), (1, Vec::new())),
+        ("Archive".into(), (1, Vec::new())),
+    ]))
+    .await;
+    let mut session = server.connect().await;
+    let ctx = core.sync_ctx();
+    let perform = |kind| {
+        core.perform_action(PerformActionArgs {
+            kind,
+            target: ActionTarget::Threads(vec![thread_id]),
+            params: None,
+        })
+    };
+    let folder = || {
+        core.db
+            .read(move |conn| Ok(repo::messages::get_row(conn, draft_id)?.unwrap().folder_id))
+    };
+
+    let trashed = perform(ActionKind::Trash).await.unwrap().action_ids;
+    execute_due(&ctx, &config, &mut session).await.unwrap();
+    assert_eq!(folder().await.unwrap(), Some(3));
+
+    assert!(core.undo_actions(trashed).await.unwrap());
+    execute_due(&ctx, &config, &mut session).await.unwrap();
+    assert_eq!(folder().await.unwrap(), Some(2));
+
+    perform(ActionKind::Archive).await.unwrap();
+    execute_due(&ctx, &config, &mut session).await.unwrap();
+    assert_eq!(folder().await.unwrap(), Some(4));
+
+    let states = core
+        .db
+        .read(|conn| {
+            let mut statement =
+                conn.prepare("SELECT kind, state FROM pending_actions ORDER BY id")?;
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<(String, String)>>>()?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        states,
+        [
+            ("trash".into(), "done".into()),
+            ("move".into(), "done".into()),
+            ("archive".into(), "done".into()),
+        ]
+    );
+    assert_eq!(
+        server.mailbox("Drafts"),
+        [stored(5, "other@mail.example", &[])]
+    );
+}

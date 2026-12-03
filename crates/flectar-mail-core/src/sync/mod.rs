@@ -31,10 +31,11 @@ pub(crate) async fn complete_device_actions(ctx: &SyncCtx, account_id: i64) -> R
         .await
 }
 
-/// Only a composer-created draft with no provider identity can be removed
-/// locally once nothing can still create it remotely. A synced draft whose UID
-/// was invalidated has no `drafts_meta` row, while IMAP moves retain their
-/// source UID in the action log; neither can be mistaken for a local-only draft.
+/// Only a composer-created draft with no provider identity can be moved or
+/// removed locally once nothing can still create it remotely. A synced draft
+/// whose UID was invalidated has no `drafts_meta` row, while IMAP moves retain
+/// their source UID in the action log; neither can be mistaken for a local-only
+/// draft.
 pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Result<bool> {
     ctx.db
         .read(move |conn| {
@@ -81,7 +82,8 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
                     }
                     let moved_from_server: bool = conn.query_row(
                         "SELECT EXISTS(SELECT 1 FROM pending_actions
-                         WHERE message_id = ?1 AND kind IN ('trash','move')
+                         WHERE message_id = ?1
+                           AND kind IN ('archive','unarchive','trash','spam','not_spam','move')
                            AND json_extract(payload, '$.srcUid') IS NOT NULL)",
                         params![message_id],
                         |row| row.get(0),
