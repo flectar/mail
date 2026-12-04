@@ -4913,9 +4913,7 @@ async fn apply_action(
                     remove.push("INBOX".into());
                 }
                 _ => {
-                    if let Some(provider_id) = target_provider {
-                        add.push(provider_id);
-                    }
+                    add.extend(label_to_add(target_provider, is_draft));
                     if let Some(provider_id) = source_provider {
                         remove.push(provider_id);
                     }
@@ -4936,6 +4934,12 @@ async fn apply_action(
         api.modify_message(&provider_message_id, &add, &remove)
             .await
     }
+}
+
+/// The label a move to another folder adds. Gmail refuses to add DRAFT, and a
+/// draft keeps it wherever it moves, as when Undo takes one out of Trash.
+fn label_to_add(target: Option<String>, is_draft: bool) -> Option<String> {
+    target.filter(|label| !(is_draft && label == "DRAFT"))
 }
 
 /// The Gmail conversation an action may change as a whole. An action on one
@@ -6251,6 +6255,14 @@ mod tests {
         );
         assert_eq!(retry_after_in_message("Retry after a while"), None);
         assert_eq!(retry_after_in_message("User-rate limit exceeded"), None);
+    }
+
+    #[test]
+    fn a_draft_moves_back_to_drafts_without_adding_its_label() {
+        let label = |id: &str, is_draft| label_to_add(Some(id.into()), is_draft);
+        assert_eq!(label("DRAFT", true), None);
+        assert_eq!(label("Label_1", true).as_deref(), Some("Label_1"));
+        assert_eq!(label("DRAFT", false).as_deref(), Some("DRAFT"));
     }
 
     #[test]
