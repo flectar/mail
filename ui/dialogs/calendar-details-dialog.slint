@@ -283,6 +283,8 @@ export component CalendarDetailsDialog inherits Rectangle {
     in property <string> attendees;
     in property <string> description;
     in property <string> join-url;
+    // The event's web page, shown unless it is the meeting link.
+    in property <string> url;
     in property <bool> editable: false;
     in property <color> accent;
     in property <color> accent-soft;
@@ -419,6 +421,7 @@ export component CalendarDetailsDialog inherits Rectangle {
                 DetailField { label: @tr("CALENDAR"); value: root.calendar; label-color: root.muted-text; value-color: root.title-color; }
                 DetailField { label: @tr("ACCOUNT"); value: root.account; label-color: root.muted-text; value-color: root.title-color; }
                 LinkedField { label: @tr("LOCATION"); value: root.location; label-color: root.muted-text; value-color: root.title-color; link-color: root.accent; open-link(url) => { root.open-link(url); } reached => { root.reveal(self.y, self.height); } }
+                if root.url != "" && root.url != root.join-url : LinkedField { label: @tr("LINK"); value: root.url; label-color: root.muted-text; value-color: root.title-color; link-color: root.accent; open-link(url) => { root.open-link(url); } reached => { root.reveal(self.y, self.height); } }
                 DetailField { label: @tr("ORGANIZER"); value: root.organizer; label-color: root.muted-text; value-color: root.title-color; }
                 DetailField { label: @tr("ACCESS"); value: root.access; label-color: root.muted-text; value-color: root.title-color; }
                 DetailField { label: @tr("SYNC"); value: root.sync; label-color: root.muted-text; value-color: root.title-color; }

@@ -1081,6 +1081,13 @@ declined or cancelled events are faded with their title struck through. An
 invitation reminds you of itself only once you accept it or answer **Maybe**,
 so one you haven't answered, such as calendar spam, stays quiet.
 
+An event's details show its location and description as they were written,
+with web and email addresses as links. Click one, or reach it with Tab and
+press Enter. **Join meeting** opens the event's online meeting, which comes
+from the conference link its calendar gives or from a link to a meeting
+service such as Zoom, Google Meet, Microsoft Teams, Webex or Yandex Telemost.
+An event's own web page shows under **Link**.
+
 ## Translation
 
 Flectar Mail translates messages in other languages through a service you
