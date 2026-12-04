@@ -1089,8 +1089,11 @@ jobs:
     # further up to have run, and some are skipped on purpose; beta.1's
     # repository stayed unpublished that way.
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' && needs.release.result == 'success' }}
+    # A called workflow gets no more than this, so it includes what that
+    # workflow asks for at its top.
     permissions:
       actions: read
+      contents: read
       pages: write
       id-token: write
     uses: ./.github/workflows/publish-rpm-repository.yml
