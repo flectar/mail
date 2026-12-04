@@ -144,6 +144,7 @@ mod sync_controller;
 mod tabs;
 #[cfg(test)]
 mod tall_surface_tests;
+mod text_links;
 mod text_size;
 mod theme;
 mod translation;
@@ -3253,6 +3254,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // Counts group their digits the way the UI language does.
     app.global::<Numbers>()
         .on_count(|value| number_format::count(u64::try_from(value).unwrap_or(0)).into());
+    // Addresses in event locations and descriptions open.
+    text_links::install(&app);
 
     let app_weak = app.as_weak();
     let state_for_dates = Rc::clone(&state);
