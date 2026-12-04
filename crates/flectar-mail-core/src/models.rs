@@ -4135,6 +4135,8 @@ pub struct CalendarEvent {
     pub description: Option<String>,
     pub attendees: Vec<EventAttendee>,
     pub join_url: Option<String>,
+    /// The event's web page (its URL property), when it has one.
+    pub url: Option<String>,
     /// Our response to the invite: ACCEPTED | TENTATIVE | DECLINED.
     pub rsvp_status: Option<String>,
     /// Created in Flectar Mail (vs. parsed from an incoming invite).

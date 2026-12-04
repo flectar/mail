@@ -10,7 +10,7 @@ macro_rules! event_select {
     ($tail:literal) => {
         concat!(
             "SELECT id, account_id, message_id, summary, location, organizer, ",
-            "description, attendees_json, join_url, rsvp_status, is_local, ",
+            "description, attendees_json, join_url, url, rsvp_status, is_local, ",
             "calendar_id, rrule, starts_at, ends_at, all_day, status, method ",
             "FROM calendar_events ",
             $tail
@@ -22,7 +22,7 @@ macro_rules! sync_event_select {
     ($tail:literal) => {
         concat!(
             "SELECT id, account_id, message_id, summary, location, organizer, ",
-            "description, attendees_json, join_url, rsvp_status, is_local, ",
+            "description, attendees_json, join_url, url, rsvp_status, is_local, ",
             "calendar_id, rrule, starts_at, ends_at, all_day, status, method, ",
             "ical_uid, sequence, caldav_href, etag, ical_raw, deleted ",
             "FROM calendar_events ",
@@ -47,6 +47,7 @@ fn from_row(row: &Row) -> rusqlite::Result<CalendarEvent> {
         description: row.get("description")?,
         attendees,
         join_url: row.get("join_url")?,
+        url: row.get("url")?,
         rsvp_status: row.get("rsvp_status")?,
         is_local: row.get::<_, i64>("is_local")? != 0,
         calendar_id: row.get("calendar_id")?,
@@ -307,7 +308,7 @@ fn apply_request(conn: &Connection, invitation: &Invitation, own: &OwnAddresses)
                 organizer = COALESCE(organizer, ?6), description = ?7, attendees_json = ?8,
                 join_url = ?9, sequence = ?10, rrule = ?11, tzid = ?12,
                 starts_at = ?13, ends_at = ?14, all_day = ?15, status = ?16,
-                dtstamp = ?17,
+                dtstamp = ?17, url = ?19,
                 ical_raw = CASE WHEN calendar_id IS NULL THEN ?18 ELSE ical_raw END
              WHERE id = ?1 AND dirty = 0
                AND (?10 > sequence
@@ -332,6 +333,7 @@ fn apply_request(conn: &Connection, invitation: &Invitation, own: &OwnAddresses)
                 ev.status,
                 ev.dtstamp_ms,
                 raw,
+                ev.url,
             ],
         )?;
     } else if invitation.adds_new {
@@ -353,8 +355,8 @@ fn insert_invitation(
         "INSERT INTO calendar_events
             (account_id, message_id, ical_uid, method, summary, location, organizer,
              description, attendees_json, join_url, sequence, rrule, tzid,
-             starts_at, ends_at, all_day, status, dtstamp, ical_raw)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+             starts_at, ends_at, all_day, status, dtstamp, ical_raw, url)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
         params![
             invitation.account_id,
             invitation.message_id,
@@ -375,6 +377,7 @@ fn insert_invitation(
             ev.status,
             dtstamp,
             raw,
+            ev.url,
         ],
     )?;
     Ok(())
@@ -534,7 +537,7 @@ fn apply_occurrences(
                     message_id = ?2, summary = ?3, location = ?4, organizer = ?5,
                     description = ?6, attendees_json = ?7, join_url = ?8,
                     starts_at = ?9, ends_at = ?10, all_day = ?11, status = ?12,
-                    ical_raw = ?13
+                    ical_raw = ?13, url = ?14
                  WHERE id = ?1",
                 params![
                     id,
@@ -550,6 +553,7 @@ fn apply_occurrences(
                     version.all_day as i64,
                     version.status,
                     merged,
+                    version.url,
                 ],
             )?;
         }
@@ -696,7 +700,7 @@ pub fn upsert_remote(
                     ical_uid = ?6, summary = ?7, location = ?8, organizer = ?9,
                     description = ?10, attendees_json = ?11, join_url = ?12,
                     sequence = ?13, rrule = ?14, tzid = ?15, starts_at = ?16,
-                    ends_at = ?17, all_day = ?18, status = ?19
+                    ends_at = ?17, all_day = ?18, status = ?19, url = ?20
                  WHERE id = ?1",
                 params![
                     id,
@@ -718,6 +722,7 @@ pub fn upsert_remote(
                     ev.ends_at_ms,
                     ev.all_day as i64,
                     ev.status,
+                    ev.url,
                 ],
             )?;
             Ok(false)
@@ -727,8 +732,8 @@ pub fn upsert_remote(
                 "INSERT INTO calendar_events
                     (account_id, calendar_id, caldav_href, etag, ical_raw, ical_uid,
                      summary, location, organizer, description, attendees_json,
-                     join_url, sequence, rrule, tzid, starts_at, ends_at, all_day, status)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+                     join_url, sequence, rrule, tzid, starts_at, ends_at, all_day, status, url)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
                 params![
                     account_id,
                     calendar_id,
@@ -749,6 +754,7 @@ pub fn upsert_remote(
                     ev.ends_at_ms,
                     ev.all_day as i64,
                     ev.status,
+                    ev.url,
                 ],
             )?;
             Ok(true)
@@ -799,7 +805,8 @@ pub fn insert_local(
 }
 
 /// Apply a local edit: replace the user-editable fields, bump SEQUENCE, and
-/// flag the row dirty so the CalDAV push picks it up.
+/// flag the row dirty so the CalDAV push picks it up. A web page that was
+/// the meeting link follows it.
 pub fn update_local_fields(
     conn: &Connection,
     args: &UpdateEventArgs,
@@ -808,6 +815,7 @@ pub fn update_local_fields(
     conn.execute(
         "UPDATE calendar_events SET
             summary = ?2, description = ?3, location = ?4, join_url = ?5,
+            url = CASE WHEN url = join_url THEN ?5 ELSE url END,
             starts_at = ?6, ends_at = ?7, all_day = ?8, attendees_json = ?9,
             sequence = sequence + 1, dirty = 1
          WHERE id = ?1",
@@ -1235,6 +1243,78 @@ pub fn set_notified(conn: &Connection, event_id: i64, occurrence_start: i64) -> 
     Ok(())
 }
 
+/// Read the links of the stored events again, as [`crate::calendar::parse_ics`]
+/// reads them now: each event's web page, and its meeting link from more
+/// places.
+pub(crate) fn reread_links(conn: &Connection) -> Result<()> {
+    struct Stored {
+        id: i64,
+        raw: Option<String>,
+        starts_at: i64,
+        location: Option<String>,
+        description: Option<String>,
+        join_url: Option<String>,
+    }
+    let mut after = 0;
+    loop {
+        let rows = conn
+            .prepare_cached(
+                "SELECT id, ical_raw, starts_at, location, description, join_url
+                 FROM calendar_events WHERE id > ?1 ORDER BY id LIMIT 200",
+            )?
+            .query_map(params![after], |row| {
+                Ok(Stored {
+                    id: row.get(0)?,
+                    raw: row.get(1)?,
+                    starts_at: row.get(2)?,
+                    location: row.get(3)?,
+                    description: row.get(4)?,
+                    join_url: row.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let Some(last) = rows.last() else {
+            return Ok(());
+        };
+        after = last.id;
+        for row in rows {
+            let raw = row.raw.as_deref().unwrap_or_default();
+            let (url, join_url) = if raw.trim().is_empty() {
+                // Without iCalendar text, as Microsoft's events and those
+                // made here before they reach a server: the link the event
+                // has, else one written in its location or description.
+                let found = || {
+                    crate::calendar::meeting_link_in(
+                        row.location.as_deref(),
+                        row.description.as_deref(),
+                    )
+                };
+                (None, row.join_url.clone().or_else(found))
+            } else {
+                // The row is the whole event, or the one occurrence it
+                // stands for.
+                let events = crate::calendar::parse_ics(raw);
+                let Some(event) = events
+                    .iter()
+                    .find(|event| event.recurrence_id_ms.is_none())
+                    .or_else(|| {
+                        events
+                            .iter()
+                            .find(|event| event.starts_at_ms == row.starts_at)
+                    })
+                else {
+                    continue;
+                };
+                (event.url.clone(), event.join_url.clone())
+            };
+            conn.execute(
+                "UPDATE calendar_events SET url = ?2, join_url = ?3 WHERE id = ?1",
+                params![row.id, url, join_url],
+            )?;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1506,10 +1586,7 @@ mod tests {
         apply_from(&c, 83, &cancel, "guest@example.org", true);
         let ev = get(&c, id).unwrap().unwrap();
         assert_eq!(ev.starts_at, for_message(&c, 80).unwrap()[0].starts_at);
-        assert_eq!(
-            ev.join_url.as_deref(),
-            Some("https://meet.example.com/review")
-        );
+        assert_eq!(ev.url.as_deref(), Some("https://meet.example.com/review"));
         assert_ne!(ev.status.as_deref(), Some("CANCELLED"));
 
         // The organizer can, and an update never hands the event to
@@ -1517,7 +1594,7 @@ mod tests {
         let handed_over = moved.replace("mailto:boss@example.com", "mailto:spy@example.net");
         apply_from(&c, 84, &handed_over, "BOSS@example.com", true);
         let ev = get(&c, id).unwrap().unwrap();
-        assert_eq!(ev.join_url.as_deref(), Some("https://evil.example/zoom"));
+        assert_eq!(ev.url.as_deref(), Some("https://evil.example/zoom"));
         assert_eq!(ev.organizer.as_deref(), Some("boss@example.com"));
         let cancel = cancel.replace("SEQUENCE:0", "SEQUENCE:10000");
         apply_from(&c, 85, &cancel, "boss@example.com", true);
@@ -1881,6 +1958,151 @@ mod tests {
         assert_eq!(list_range(&c, 0, 1_000_000).unwrap().len(), 650);
         assert_eq!(recurring_masters(&c, 1_000_000).unwrap().len(), 650);
         assert_eq!(list_range(&c, 600_000, 610_000).unwrap().len(), 10);
+    }
+
+    #[test]
+    fn a_web_page_that_was_the_meeting_link_follows_it() {
+        let c = testutil::calendar_conn();
+        let mut ids = Vec::new();
+        for (uid, url) in [
+            ("same@flectar-mail", "https://meet.google.com/aaa-bbbb-ccc"),
+            ("page@flectar-mail", "https://example.com/launch"),
+        ] {
+            let id = insert_local(
+                &c,
+                1,
+                None,
+                uid,
+                "Planning",
+                None,
+                None,
+                Some("https://meet.google.com/aaa-bbbb-ccc"),
+                "me@test.dev",
+                &[],
+                5_000,
+                6_000,
+                false,
+            )
+            .unwrap();
+            c.execute(
+                "UPDATE calendar_events SET url = ?2 WHERE id = ?1",
+                params![id, url],
+            )
+            .unwrap();
+            ids.push(id);
+        }
+        for &id in &ids {
+            let args = UpdateEventArgs {
+                event_id: id,
+                summary: "Planning".into(),
+                description: None,
+                location: None,
+                join_url: Some("https://acme.zoom.us/j/1".into()),
+                starts_at: 5_000,
+                ends_at: 6_000,
+                all_day: false,
+                attendees: Vec::new(),
+                notify: false,
+            };
+            update_local_fields(&c, &args, &[]).unwrap();
+        }
+        let urls: Vec<Option<String>> = ids
+            .iter()
+            .map(|&id| get(&c, id).unwrap().unwrap().url)
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                Some("https://acme.zoom.us/j/1".into()),
+                Some("https://example.com/launch".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn stored_events_get_their_links_read_again() {
+        let c = testutil::calendar_conn();
+        let calendar = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART:19700101T000005Z\r\n{lines}END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let raw = |uid: &str, lines: &str| calendar.replace("{uid}", uid).replace("{lines}", lines);
+        // (uid, location, join_url as stored, ical_raw)
+        let rows = [
+            (
+                "page@example.com",
+                None,
+                Some("https://example.com/launch"),
+                Some(raw(
+                    "page@example.com",
+                    "URL:https://example.com/launch\r\nLOCATION:https://telemost.yandex.ru/j/1\r\n",
+                )),
+            ),
+            (
+                "teams@example.com",
+                None,
+                None,
+                Some(raw(
+                    "teams@example.com",
+                    "X-MICROSOFT-SKYPETEAMSMEETINGURL:https://teams.microsoft.com/l/meetup-join/1\r\n",
+                )),
+            ),
+            (
+                "graph-1",
+                Some("Zoom https://acme.zoom.us/j/2"),
+                None,
+                Some(String::new()),
+            ),
+            // Made here: before it reaches a server, and after.
+            (
+                "new@flectar-mail",
+                Some("Room https://acme.zoom.us/j/4"),
+                Some("https://acme.zoom.us/j/3"),
+                None,
+            ),
+            (
+                "sent@flectar-mail",
+                None,
+                Some("https://acme.zoom.us/j/5"),
+                Some(raw(
+                    "sent@flectar-mail",
+                    "URL:https://meet.google.com/aaa-bbbb-ccc\r\n",
+                )),
+            ),
+        ];
+        for (uid, location, join_url, ical_raw) in &rows {
+            c.execute(
+                "INSERT INTO calendar_events
+                    (account_id, ical_uid, starts_at, location, join_url, ical_raw)
+                 VALUES (1, ?1, 5000, ?2, ?3, ?4)",
+                params![uid, location, join_url, ical_raw],
+            )
+            .unwrap();
+        }
+
+        reread_links(&c).unwrap();
+
+        let links: Vec<(Option<String>, Option<String>)> = c
+            .prepare("SELECT url, join_url FROM calendar_events ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let link = |url: &str| Some(url.to_owned());
+        assert_eq!(
+            links,
+            [
+                (
+                    link("https://example.com/launch"),
+                    link("https://telemost.yandex.ru/j/1")
+                ),
+                (None, link("https://teams.microsoft.com/l/meetup-join/1")),
+                (None, link("https://acme.zoom.us/j/2")),
+                (None, link("https://acme.zoom.us/j/3")),
+                (
+                    link("https://meet.google.com/aaa-bbbb-ccc"),
+                    link("https://meet.google.com/aaa-bbbb-ccc")
+                ),
+            ]
+        );
     }
 
     #[test]
