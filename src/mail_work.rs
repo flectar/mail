@@ -928,6 +928,208 @@ mod tests {
         assert_eq!(notice.get_action(), "");
     }
 
+    /// The user presses Move to trash on a draft that waits in Scheduled on
+    /// an IMAP account. The real core refuses it, and the notice tells the
+    /// user to cancel the send first. After Cancel send, Move to trash moves
+    /// the draft, and Undo in the notice puts it back in Drafts.
+    #[test]
+    fn a_scheduled_draft_tells_the_user_to_cancel_the_send_before_trash() {
+        use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
+        use flectar_mail_core::db::repo;
+        use flectar_mail_core::models::{
+            AccountSettings, Address, AuthKind, ConnectionSecurity, MailConnectionSettings,
+            MailProtocol, Provider, QueueSendArgs, SaveDraftArgs, roles,
+        };
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        struct Headless(Rc<MinimalSoftwareWindow>);
+        impl slint::platform::Platform for Headless {
+            fn create_window_adapter(
+                &self,
+            ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+
+        // An IMAP account whose server does not answer: nothing is sent.
+        let dead_port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let source = runtime
+            .block_on(CoreMailSource::start(
+                flectar_mail_core::config::Paths::for_tests(dir.path()),
+                Arc::new(DevelopmentFileCredentialStore::new(
+                    dir.path().join("credentials.json"),
+                )),
+                Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+            ))
+            .unwrap();
+        let core = source.file_core();
+        let account_id = runtime
+            .block_on(core.db.write(move |conn| {
+                let account_id = repo::accounts::insert(
+                    conn,
+                    &repo::accounts::NewAccount {
+                        email: "later@example.com",
+                        display_name: Some("Later User"),
+                        avatar_url: None,
+                        provider: Provider::Generic,
+                        auth_kind: AuthKind::Password,
+                        mail_protocol: MailProtocol::Imap,
+                        username: "later",
+                        jmap_url: "",
+                        jmap_account_id: None,
+                        incoming_host: "127.0.0.1",
+                        incoming_port: dead_port,
+                        smtp_host: "127.0.0.1",
+                        smtp_port: dead_port,
+                    },
+                    &AccountSettings::new(MailConnectionSettings::new(
+                        ConnectionSecurity::Tls,
+                        ConnectionSecurity::Tls,
+                    )),
+                )?;
+                for (path, role) in [
+                    ("INBOX", roles::INBOX),
+                    ("Sent", roles::SENT),
+                    ("Drafts", roles::DRAFTS),
+                    ("Trash", roles::TRASH),
+                ] {
+                    repo::folders::upsert(conn, account_id, path, None, Some(role))?;
+                }
+                Ok(account_id)
+            }))
+            .unwrap();
+
+        // A new draft from the composer, scheduled for one hour later.
+        let draft_id = runtime
+            .block_on(source.save_draft(SaveDraftArgs {
+                draft_id: None,
+                account_id,
+                from: None,
+                to: vec![Address {
+                    name: Some("Alice Chen".into()),
+                    email: "alice@example.com".into(),
+                }],
+                cc: vec![],
+                bcc: vec![],
+                subject: "Monday plans".into(),
+                body_text: "See you on Monday.".into(),
+                body_html: None,
+                mode: "new".into(),
+                in_reply_to_message_id: None,
+                in_reply_to_header: None,
+                attachments: vec![],
+                request_read_receipt: false,
+                importance: Default::default(),
+            }))
+            .unwrap();
+        runtime
+            .block_on(source.queue_send(QueueSendArgs {
+                draft_id,
+                send_at: Some(chrono::Utc::now().timestamp_millis() + 3_600_000),
+                remind_at: None,
+            }))
+            .unwrap();
+        let thread_id = runtime.block_on(core.scheduled_sends()).unwrap()[0]
+            .thread_id
+            .unwrap();
+        let folder_role = || {
+            runtime
+                .block_on(core.db.read(move |conn| {
+                    Ok(conn.query_row(
+                        "SELECT f.role FROM messages m JOIN folders f ON f.id = m.folder_id
+                         WHERE m.id = ?1",
+                        [draft_id],
+                        |row| row.get::<_, String>(0),
+                    )?)
+                }))
+                .unwrap()
+        };
+
+        let (favicons, _) = bounded_ui_channel();
+        let (avatars, _) = bounded_ui_channel();
+        let state = Rc::new(RefCell::new(InboxState::empty(
+            None,
+            UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+            None,
+            UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+            false,
+            false,
+            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        )));
+        state.borrow_mut().core = Some(source.clone());
+        crate::undo::install(&app, &state, runtime.handle());
+        let notice = app.global::<Notice>();
+        // The work of the action queue: the core acts, and the app reports.
+        let move_to_trash = |target| {
+            let result = runtime.block_on(collect_results(
+                0,
+                vec![(1, target, Operation::Action("trash".into()))],
+                |target, operation| {
+                    let source = source.clone();
+                    async move { operation.perform(&source, target).await }
+                },
+            ));
+            report(&app, result);
+        };
+
+        // Refused for the conversation (the default grouping) and for the
+        // message (the grouping by messages). The notice tells what to do.
+        for target in [
+            MailTarget::Thread(thread_id),
+            MailTarget::Message {
+                id: draft_id,
+                thread_id,
+            },
+        ] {
+            notice.set_shown(false);
+            move_to_trash(target);
+            assert!(notice.get_shown(), "the refusal shows");
+            let message = notice.get_message();
+            assert_eq!(message.key, "Message action failed: {}");
+            assert!(
+                message.argument.contains("Scheduled")
+                    && message.argument.contains("Trash")
+                    && message.argument.contains("Cancel send first"),
+                "{}",
+                message.argument
+            );
+            // Nothing moved, so there is nothing to take back.
+            assert_eq!(notice.get_action(), "");
+            assert_eq!(runtime.block_on(core.scheduled_sends()).unwrap().len(), 1);
+            assert_eq!(folder_role(), roles::DRAFTS);
+        }
+
+        // The user does what the notice tells: Cancel send, then Move to trash.
+        runtime
+            .block_on(core.cancel_scheduled_send(draft_id))
+            .unwrap();
+        move_to_trash(MailTarget::Message {
+            id: draft_id,
+            thread_id,
+        });
+        assert_eq!(folder_role(), roles::TRASH);
+        assert!(notice.get_shown());
+        let message = notice.get_message();
+        assert_eq!(message.key, "{} messages moved to Trash.");
+        assert_eq!(message.argument, "1");
+        assert_eq!(notice.get_action(), "undo");
+
+        // Undo in the notice puts the draft back in Drafts.
+        notice.invoke_act();
+        assert!(!notice.get_shown());
+        assert_eq!(folder_role(), roles::DRAFTS);
+    }
+
     #[tokio::test]
     async fn waiting_for_a_mutation_does_not_block_the_executor() {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
