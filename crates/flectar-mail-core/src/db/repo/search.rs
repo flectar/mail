@@ -79,7 +79,8 @@ fn bound_ids(ids: &[i64], bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>) -> St
 }
 
 /// Whether message `m` is in any of `folder_ids` as mail lists show it: its
-/// folder, or for Gmail any of its labels. An empty set matches nothing.
+/// folder, or for Gmail any of its labels but DRAFT, which a draft in Trash
+/// keeps. An empty set matches nothing.
 pub(crate) fn folder_set_clause(
     folder_ids: &[i64],
     bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>,
@@ -92,8 +93,10 @@ pub(crate) fn folder_set_clause(
         "(m.folder_id IN ({placeholders})
           OR (EXISTS (SELECT 1 FROM accounts ma
                       WHERE ma.id = m.account_id AND ma.provider = 'gmail')
-              AND EXISTS (SELECT 1 FROM message_folders mf
-                          WHERE mf.message_id = m.id AND mf.folder_id IN ({placeholders}))))"
+              AND EXISTS (SELECT 1 FROM message_folders mf JOIN folders f ON f.id = mf.folder_id
+                          WHERE mf.message_id = m.id AND mf.folder_id IN ({placeholders})
+                            AND f.role IS NOT '{}')))",
+        roles::DRAFTS
     )
 }
 
@@ -1386,6 +1389,13 @@ mod tests {
         let mut both = found(vec![2]);
         both.sort();
         assert_eq!(both, [inbox, junk]);
+        // But not DRAFT, which a draft keeps in Trash.
+        c.execute_batch(&format!(
+            "INSERT INTO folders (id, account_id, path, role) VALUES (3, 1, 'DRAFT', 'drafts');
+             INSERT INTO message_folders (message_id, folder_id) VALUES ({junk}, 3);"
+        ))
+        .unwrap();
+        assert!(found(vec![3]).is_empty());
     }
 
     #[test]

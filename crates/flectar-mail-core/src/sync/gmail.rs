@@ -5937,6 +5937,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_draft_in_trash_leaves_drafts_though_gmail_keeps_its_label() {
+        use crate::models::MailGrouping;
+        let (_dir, ctx, config) = gmail_account().await;
+        ctx.db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO folders (id, account_id, path, role) VALUES
+                       (6, 1, '[Gmail]/Drafts', 'drafts'),
+                       (7, 1, '[Gmail]/Trash', 'trash');
+                     INSERT INTO gmail_labels (account_id, provider_id, name, folder_id) VALUES
+                       (1, 'DRAFT', 'DRAFT', 6),
+                       (1, 'TRASH', 'TRASH', 7);",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // users.messages.trash adds TRASH to a draft, and DRAFT stays.
+        let resources = [
+            ("kept", json!(["DRAFT"])),
+            ("trashed", json!(["DRAFT", "TRASH"])),
+        ]
+        .map(|(id, labels)| {
+            json!({
+                "id": id, "threadId": id, "labelIds": labels,
+                "internalDate": "1000",
+                "payload": {"headers": [{"name": "Subject", "value": id}]}
+            })
+        });
+        store_resources(
+            &ctx,
+            &config,
+            &resources,
+            None,
+            false,
+            true,
+            None,
+            Arrivals::None,
+        )
+        .await
+        .unwrap();
+
+        for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
+            let badges = ctx
+                .db
+                .read(move |conn| repo::counts::mailbox_badge_counts(conn, grouping))
+                .await
+                .unwrap();
+            assert_eq!(badges[0].drafts, 1, "{grouping:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn rules_sort_only_the_mail_the_history_added() {
         use crate::models::{MailRule, RuleAction, RuleCondition, RuleField, RuleOp};
         let (_dir, ctx, config) = gmail_account().await;

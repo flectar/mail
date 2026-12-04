@@ -1,6 +1,7 @@
 //! Exact sidebar badges, sharing the predicate shapes of `threads::list`.
 //! Kept out of threads.rs so the two evolve independently.
 
+use super::threads::in_drafts;
 use crate::error::Result;
 use crate::models::{MailGrouping, MailboxBadgeCounts, Settings, roles};
 use rusqlite::Connection;
@@ -381,23 +382,14 @@ fn tally_messages(conn: &Connection, tally: &mut Tally) -> Result<()> {
 /// message indexes and avoids inspecting every inbox row; `CROSS JOIN` keeps
 /// the folders the outer loop.
 fn drafts_sql(messages: bool) -> String {
-    let counted = if messages { "message_id" } else { "thread_id" };
+    let counted = if messages { "id" } else { "thread_id" };
     format!(
-        "SELECT account_id, COUNT(DISTINCT {counted})
-         FROM (
-             SELECT m.account_id, m.thread_id, m.id AS message_id
-             FROM folders f
-             CROSS JOIN messages m ON m.folder_id = f.id
-             WHERE f.role = 'drafts' AND m.is_draft = 1 AND m.thread_id IS NOT NULL
-             UNION ALL
-             SELECT m.account_id, m.thread_id, m.id AS message_id
-             FROM folders f
-             CROSS JOIN message_folders mf ON mf.folder_id = f.id
-             CROSS JOIN messages m ON m.id = mf.message_id
-             JOIN accounts a ON a.id = m.account_id AND a.provider = 'gmail'
-             WHERE f.role = 'drafts' AND m.is_draft = 1 AND m.thread_id IS NOT NULL
-         )
-         GROUP BY account_id"
+        "SELECT m.account_id, COUNT(DISTINCT m.{counted})
+         FROM folders f
+         CROSS JOIN messages m ON m.folder_id = f.id
+         WHERE f.role = 'drafts' AND m.thread_id IS NOT NULL AND {}
+         GROUP BY m.account_id",
+        in_drafts()
     )
 }
 
@@ -859,7 +851,12 @@ mod tests {
                         };
                         (folder, Vec::new())
                     } else if draft {
-                        (11, vec![16])
+                        // Gmail keeps the label of a draft in Trash.
+                        if thread_id % 2 == 0 {
+                            (15, vec![11, 15, 16])
+                        } else {
+                            (16, vec![11, 16])
+                        }
                     } else if outgoing {
                         (11, vec![13])
                     } else {
@@ -909,6 +906,14 @@ mod tests {
                 crate::db::repo::threads::recompute(&conn, thread_id).unwrap();
             }
         }
+        // Some drafts wait in Scheduled.
+        conn.execute(
+            "INSERT INTO pending_actions (account_id, kind, message_id, payload, created_at)
+             SELECT account_id, 'send', id, '{\"scheduled\":true}', 0 FROM messages
+             WHERE is_draft = 1 AND id % 3 = 0",
+            [],
+        )
+        .unwrap();
         conn
     }
 
