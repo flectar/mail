@@ -6111,7 +6111,8 @@ impl Core {
         };
         let thread_ids = scopes.iter().map(|(id, _)| *id).collect::<Vec<_>>();
         // Scheduled mail is thrown away after Cancel send, as it is edited. Told
-        // before anything changes.
+        // before anything changes, with what to do. A send in progress cannot
+        // be cancelled, so it is not told to.
         if args.kind == ActionKind::Trash {
             for send in self.scheduled_sends().await? {
                 let targeted = scopes.iter().any(|(thread_id, messages)| {
@@ -6121,9 +6122,11 @@ impl Core {
                             .is_none_or(|messages| messages.contains(&send.draft_id))
                 });
                 if targeted {
-                    return Err(CoreError::Other(
-                        "a message in Scheduled cannot move to Trash".into(),
-                    ));
+                    return Err(CoreError::Other(if send.state == "inflight" {
+                        "a message in Scheduled cannot move to Trash while it sends".into()
+                    } else {
+                        "a message in Scheduled cannot move to Trash. Cancel send first".into()
+                    }));
                 }
             }
         }

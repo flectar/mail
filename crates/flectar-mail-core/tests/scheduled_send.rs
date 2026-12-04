@@ -198,7 +198,9 @@ async fn a_scheduled_draft_moves_to_trash_only_once_cancelled() {
             .unwrap_err()
             .to_string();
         assert!(
-            refused.contains("Scheduled") && refused.contains("Trash"),
+            refused.contains("Scheduled")
+                && refused.contains("Trash")
+                && refused.contains("Cancel send first"),
             "{refused}"
         );
     }

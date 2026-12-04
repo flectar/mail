@@ -409,31 +409,38 @@ pub(super) fn register(
                 app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
                 continue;
             }
-            match result.error {
-                Some(error) => {
-                    app.set_render_status(UiMessage::detail("Message action failed: {}", error))
-                }
-                // What became of it is told once the other account has it.
-                None if result.transfer_started == Some(true) => {
-                    app.set_render_status(UiMessage::plain("Moving mail to the other account…"))
-                }
-                None if result.transfer_started == Some(false) => {
-                    app.set_render_status(UiMessage::plain("Copying mail to the other account…"))
-                }
-                None if result.deletion_queued => app.set_render_status(UiMessage::plain(
-                    "Permanent deletion queued. Mail will disappear after the server confirms.",
-                )),
-                None if result.reported => {}
-                None => match result.undoable {
-                    // Something Undo can take back: its notice tells of it.
-                    Some(batch) => crate::undo::gesture(&app, result.action_ids, batch),
-                    None => app.set_render_status(UiMessage::plain("Message action completed.")),
-                },
-            }
+            report(&app, result);
         }
         // Core events accumulated during a batch need only one metadata/list refresh.
         app.invoke_drain_core_updates();
     });
+}
+
+/// Tell the user what became of a batch of message actions.
+fn report(app: &AppWindow, result: ActionResult) {
+    match result.error {
+        // A batch with an error offers no Undo, so the notice is free for
+        // the reason the rows stayed in the list.
+        Some(error) => {
+            crate::undo::tell(app, UiMessage::detail("Message action failed: {}", error))
+        }
+        // What became of it is told once the other account has it.
+        None if result.transfer_started == Some(true) => {
+            app.set_render_status(UiMessage::plain("Moving mail to the other account…"))
+        }
+        None if result.transfer_started == Some(false) => {
+            app.set_render_status(UiMessage::plain("Copying mail to the other account…"))
+        }
+        None if result.deletion_queued => app.set_render_status(UiMessage::plain(
+            "Permanent deletion queued. Mail will disappear after the server confirms.",
+        )),
+        None if result.reported => {}
+        None => match result.undoable {
+            // Something Undo can take back: its notice tells of it.
+            Some(batch) => crate::undo::gesture(app, result.action_ids, batch),
+            None => app.set_render_status(UiMessage::plain("Message action completed.")),
+        },
+    }
 }
 
 pub(super) fn refresh(
@@ -865,6 +872,60 @@ mod tests {
         )
         .await;
         assert_eq!(deleted.undoable, None);
+    }
+
+    #[test]
+    fn a_refused_action_tells_why_in_the_notice() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        struct Headless(Rc<MinimalSoftwareWindow>);
+        impl slint::platform::Platform for Headless {
+            fn create_window_adapter(
+                &self,
+            ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (favicons, _) = bounded_ui_channel();
+        let (avatars, _) = bounded_ui_channel();
+        let state = Rc::new(RefCell::new(InboxState::empty(
+            None,
+            UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+            None,
+            UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+            false,
+            false,
+            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        )));
+        crate::undo::install(&app, &state, runtime.handle());
+
+        // Trash refuses the conversation of a scheduled draft.
+        let refusal = "a message in Scheduled cannot move to Trash. Cancel send first";
+        let operations = vec![(
+            1,
+            MailTarget::Thread(101),
+            Operation::Action("trash".into()),
+        )];
+        let result = runtime.block_on(collect_results(0, operations, |_, _| async {
+            Err(refusal.to_owned())
+        }));
+        assert_eq!(result.undoable, None);
+        report(&app, result);
+
+        let notice = app.global::<Notice>();
+        assert!(notice.get_shown());
+        let message = notice.get_message();
+        assert_eq!(message.key, "Message action failed: {}");
+        assert_eq!(message.argument, refusal);
+        // Nothing moved, so there is nothing to take back.
+        assert_eq!(notice.get_action(), "");
     }
 
     #[tokio::test]
