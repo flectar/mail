@@ -1085,21 +1085,17 @@ jobs:
   rpm-pages:
     name: Publish the RPM repository
     needs: release
-    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.release.result == 'success'
-    runs-on: ubuntu-24.04
+    # Without a status check GitHub adds success(), which also wants every job
+    # further up to have run, and some are skipped on purpose; beta.1's
+    # repository stayed unpublished that way.
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' && needs.release.result == 'success' }}
+    # A called workflow gets no more than this, so it includes what that
+    # workflow asks for at its top.
     permissions:
+      actions: read
+      contents: read
       pages: write
       id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}rpm/
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: rpm-repository
-          path: site/rpm
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
-        with:
-          path: site
-      - id: deploy
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+    uses: ./.github/workflows/publish-rpm-repository.yml
+    with:
+      run-id: ${{ github.run_id }}
