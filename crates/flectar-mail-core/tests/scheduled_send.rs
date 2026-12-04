@@ -191,9 +191,18 @@ async fn a_scheduled_draft_moves_to_trash_only_once_cancelled() {
     let thread = || ActionTarget::Threads(vec![thread_id]);
     let message = |id| ActionTarget::Messages(vec![id]);
 
-    // Refused as a whole, and the send still waits.
-    assert!(file(ActionKind::Trash, thread()).await.is_err());
-    assert!(file(ActionKind::Trash, message(draft_id)).await.is_err());
+    // Refused as a whole, with the reason, and the send still waits.
+    for target in [thread(), message(draft_id)] {
+        let refused = file(ActionKind::Trash, target)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("Scheduled") && refused.contains("Trash"),
+            "{refused}"
+        );
+    }
+    assert_eq!(scheduled_threads(&core).await, 1);
     // The rest of its conversation moves without it.
     assert_eq!(file(ActionKind::Archive, thread()).await.unwrap(), 1);
     assert_eq!(file(ActionKind::Trash, message(received)).await.unwrap(), 1);

@@ -2939,6 +2939,37 @@ async fn a_draft_the_server_does_not_have_moves_on_this_device() {
     assert!(mock.calls("Email/set").is_empty());
 }
 
+/// Archive, spam, a folder move and the move that Undo queues also stay on
+/// this device for a draft that was never uploaded.
+#[tokio::test]
+async fn each_move_of_a_draft_the_server_does_not_have_stays_on_this_device() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap::default()).await;
+    ctx.db
+        .write(move |conn| {
+            conn.execute("UPDATE messages SET jmap_id = NULL WHERE id = ?1", [draft])?;
+            conn.execute("INSERT INTO drafts_meta (message_id) VALUES (?1)", [draft])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for kind in ["archive", "unarchive", "spam", "not_spam", "move"] {
+        let queued = ctx
+            .db
+            .write(move |conn| {
+                let inbox = repo::folders::by_jmap_role(conn, 1, roles::INBOX)?.unwrap();
+                let payload = json!({"targetFolderId": inbox.id});
+                repo::actions::enqueue(conn, 1, kind, Some(draft), Some(40), &payload, None)
+            })
+            .await
+            .unwrap();
+        execute_actions(&ctx, &config, &mock.connected)
+            .await
+            .unwrap();
+        assert_eq!(action(&ctx, queued).await.0, "done", "{kind}");
+    }
+    assert!(mock.calls("Email/set").is_empty());
+}
+
 #[tokio::test]
 async fn a_draft_moved_before_its_first_upload_stays_moved() {
     let (_dir, ctx, config, mock, draft) = with_draft(MockJmap::default()).await;

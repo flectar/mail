@@ -613,3 +613,220 @@ async fn a_draft_the_server_does_not_have_moves_to_trash_and_back() {
         ]
     );
 }
+
+/// An IMAP account with the Drafts, Trash and Projects mailboxes, and a stub
+/// server that has `mailboxes`.
+async fn draft_account(mailboxes: Mailboxes) -> (tempfile::TempDir, Core, AccountConfig, Server) {
+    let temp = tempfile::tempdir().unwrap();
+    let credentials = Arc::new(DevelopmentFileCredentialStore::new(
+        temp.path().join("credentials.json"),
+    ));
+    let core = Core::start_mail_ui_with_credentials(Paths::for_tests(temp.path()), credentials)
+        .await
+        .unwrap();
+    let config = core
+        .db
+        .write(|conn| {
+            testutil::seed_account(conn);
+            conn.execute_batch(
+                "UPDATE folders SET uidvalidity = 7;
+                 INSERT INTO folders (id, account_id, path, role, uidvalidity)
+                   VALUES (2, 1, 'Drafts', 'drafts', 7), (3, 1, 'Trash', 'trash', 7),
+                          (5, 1, 'Projects', NULL, 7);",
+            )?;
+            Ok(repo::accounts::get_config(conn, 1)?.unwrap())
+        })
+        .await
+        .unwrap();
+    let server = Server::start(mailboxes).await;
+    (temp, core, config, server)
+}
+
+/// The conversations in a view of the mail list.
+async fn listed(core: &Core, view: crate::models::View) -> usize {
+    core.list_threads(view, None, None, None, None, (None, 10))
+        .await
+        .unwrap()
+        .threads
+        .len()
+}
+
+/// (kind, state, last error) of each queued move, oldest first.
+async fn queued_moves(core: &Core) -> Vec<(String, String, Option<String>)> {
+    core.db
+        .read(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT kind, state, last_error FROM pending_actions
+                 WHERE kind IN ('archive','unarchive','trash','spam','not_spam','move')
+                 ORDER BY id",
+            )?;
+            let rows =
+                statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+        .unwrap()
+}
+
+/// The user writes a new draft on an IMAP account, which keeps it on this
+/// device. Move to trash of its conversation, a move of the message to a
+/// folder, and the Undo of each stay done after the queue runs. The draft is
+/// where the user put it.
+#[tokio::test]
+async fn a_new_draft_from_the_composer_moves_to_trash_and_to_a_folder() {
+    use crate::models::{ActionParams, Address, SaveDraftArgs, View};
+    let (_temp, core, config, server) = draft_account(BTreeMap::new()).await;
+    let draft_id = core
+        .save_draft(SaveDraftArgs {
+            draft_id: None,
+            account_id: 1,
+            from: None,
+            to: vec![Address {
+                name: Some("Alice".into()),
+                email: "alice@mail.example".into(),
+            }],
+            cc: vec![],
+            bcc: vec![],
+            subject: "Plans for Monday".into(),
+            body_text: "Not finished".into(),
+            body_html: None,
+            mode: "new".into(),
+            in_reply_to_message_id: None,
+            in_reply_to_header: None,
+            attachments: vec![],
+            request_read_receipt: false,
+            importance: Default::default(),
+        })
+        .await
+        .unwrap();
+    let thread_id = core
+        .db
+        .read(move |conn| Ok(repo::messages::get_row(conn, draft_id)?.unwrap().thread_id))
+        .await
+        .unwrap()
+        .expect("a draft is in a conversation");
+    assert_eq!(listed(&core, View::Drafts).await, 1);
+    let mut session = server.connect().await;
+    let ctx = core.sync_ctx();
+    // A row of a conversation, and a row of one message, as the list groups
+    // its mail.
+    let conversation = || ActionTarget::Threads(vec![thread_id]);
+    let message = || ActionTarget::Messages(vec![draft_id]);
+    let perform = |kind, target, target_folder_id: Option<i64>| {
+        core.perform_action(PerformActionArgs {
+            kind,
+            target,
+            params: target_folder_id.map(|id| ActionParams {
+                wake_at: None,
+                target_folder_id: Some(id),
+                label_id: None,
+            }),
+        })
+    };
+    let folder = || {
+        core.db
+            .read(move |conn| Ok(repo::messages::get_row(conn, draft_id)?.unwrap().folder_id))
+    };
+
+    let trashed = perform(ActionKind::Trash, conversation(), None)
+        .await
+        .unwrap()
+        .action_ids;
+    execute_due(&ctx, &config, &mut session).await.unwrap();
+    assert_eq!(folder().await.unwrap(), Some(3));
+    assert_eq!(listed(&core, View::Drafts).await, 0);
+    assert_eq!(listed(&core, View::Trash).await, 1);
+
+    assert!(core.undo_actions(trashed).await.unwrap());
+    execute_due(&ctx, &config, &mut session).await.unwrap();
+    assert_eq!(folder().await.unwrap(), Some(2));
+    assert_eq!(listed(&core, View::Drafts).await, 1);
+    assert_eq!(listed(&core, View::Trash).await, 0);
+
+    let moved = perform(ActionKind::Move, message(), Some(5))
+        .await
+        .unwrap()
+        .action_ids;
+    execute_due(&ctx, &config, &mut session).await.unwrap();
+    assert_eq!(folder().await.unwrap(), Some(5));
+    assert_eq!(listed(&core, View::Drafts).await, 0);
+
+    assert!(core.undo_actions(moved).await.unwrap());
+    execute_due(&ctx, &config, &mut session).await.unwrap();
+    assert_eq!(folder().await.unwrap(), Some(2));
+    assert_eq!(listed(&core, View::Drafts).await, 1);
+
+    let done = |kind: &str| (kind.to_string(), "done".to_string(), None);
+    assert_eq!(
+        queued_moves(&core).await,
+        [done("trash"), done("move"), done("move"), done("move")]
+    );
+}
+
+/// A draft that the server has, also one the user opened here, goes to the
+/// server's Trash, and its Undo puts it back in the server's Drafts.
+#[tokio::test]
+async fn a_draft_the_server_has_moves_to_trash_on_the_server() {
+    let (_temp, core, config, server) = draft_account(BTreeMap::from([
+        (
+            "Drafts".into(),
+            (6, vec![stored(5, "monday@mail.example", &["\\Draft"])]),
+        ),
+        ("Trash".into(), (20, vec![])),
+    ]))
+    .await;
+    let (thread_id, draft_id) = core
+        .db
+        .write(|conn| {
+            let (thread_id, draft_id) =
+                testutil::seed_message(conn, "me@mail.example", "Plans", false);
+            conn.execute(
+                "UPDATE messages SET is_draft = 1, is_outgoing = 1, folder_id = 2,
+                        uid = 5, message_id = 'monday@mail.example'
+                 WHERE id = ?1",
+                [draft_id],
+            )?;
+            conn.execute(
+                "INSERT INTO drafts_meta (message_id) VALUES (?1)",
+                [draft_id],
+            )?;
+            Ok((thread_id, draft_id))
+        })
+        .await
+        .unwrap();
+    let mut session = server.connect().await;
+    let ctx = core.sync_ctx();
+
+    let trashed = core
+        .perform_action(PerformActionArgs {
+            kind: ActionKind::Trash,
+            target: ActionTarget::Threads(vec![thread_id]),
+            params: None,
+        })
+        .await
+        .unwrap()
+        .action_ids;
+    execute_due(&ctx, &config, &mut session).await.unwrap();
+    assert!(server.mailbox("Drafts").is_empty());
+    assert_eq!(
+        server.mailbox("Trash"),
+        [stored(20, "monday@mail.example", &["\\Draft"])]
+    );
+    let folder = || {
+        core.db
+            .read(move |conn| Ok(repo::messages::get_row(conn, draft_id)?.unwrap().folder_id))
+    };
+    assert_eq!(folder().await.unwrap(), Some(3));
+
+    assert!(core.undo_actions(trashed).await.unwrap());
+    execute_due(&ctx, &config, &mut session).await.unwrap();
+    assert_eq!(
+        server.mailbox("Drafts"),
+        [stored(6, "monday@mail.example", &["\\Draft"])]
+    );
+    assert!(server.mailbox("Trash").is_empty());
+    assert_eq!(folder().await.unwrap(), Some(2));
+
+    let done = |kind: &str| (kind.to_string(), "done".to_string(), None);
+    assert_eq!(queued_moves(&core).await, [done("trash"), done("move")]);
+}
