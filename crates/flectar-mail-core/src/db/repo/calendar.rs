@@ -24,7 +24,8 @@ macro_rules! sync_event_select {
             "SELECT id, account_id, message_id, summary, location, organizer, ",
             "description, attendees_json, join_url, url, rsvp_status, is_local, ",
             "calendar_id, rrule, starts_at, ends_at, all_day, status, method, ",
-            "ical_uid, sequence, caldav_href, etag, ical_raw, deleted, chosen_reminders ",
+            "ical_uid, sequence, caldav_href, etag, ical_raw, deleted, chosen_reminders, ",
+            "edited_fields ",
             "FROM calendar_events ",
             $tail
         )
@@ -75,6 +76,8 @@ pub struct SyncRow {
     /// The reminders chosen for it here that its calendar's server doesn't
     /// have yet (see [`super::event_reminders::choose`]).
     pub chosen_reminders: Option<Vec<i64>>,
+    /// The fields edited here that its calendar's server doesn't have yet.
+    pub edited: EditedFields,
 }
 
 fn sync_row(row: &Row) -> rusqlite::Result<SyncRow> {
@@ -87,7 +90,102 @@ fn sync_row(row: &Row) -> rusqlite::Result<SyncRow> {
         ical_raw: row.get("ical_raw")?,
         deleted: row.get::<_, i64>("deleted")? != 0,
         chosen_reminders: super::event_reminders::minutes_column(row.get("chosen_reminders")?),
+        edited: EditedFields::from_bits(row.get("edited_fields")?),
     })
+}
+
+/// Fields of an event edited here, as the `edited_fields` column keeps them
+/// until its calendar's server has them. An update to Outlook sends only
+/// those, so what Outlook keeps of the others, like the body's formatting,
+/// the time zone or the room, stays as it is. A CalDAV server gets the
+/// whole event instead.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EditedFields(i64);
+
+impl EditedFields {
+    pub const SUMMARY: Self = Self(1);
+    pub const DESCRIPTION: Self = Self(1 << 1);
+    pub const LOCATION: Self = Self(1 << 2);
+    /// The start, the end and whether it lasts all day.
+    pub const TIMES: Self = Self(1 << 3);
+    pub const ATTENDEES: Self = Self(1 << 4);
+    pub const JOIN_URL: Self = Self(1 << 5);
+    pub const ALL: Self = Self((1 << 6) - 1);
+
+    pub fn from_bits(bits: i64) -> Self {
+        Self(bits & Self::ALL.0)
+    }
+
+    pub fn bits(self) -> i64 {
+        self.0
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Whether any of `fields` is among these.
+    pub fn any(self, fields: Self) -> bool {
+        self.0 & fields.0 != 0
+    }
+
+    /// What an edit of `event` to `args` and `attendees` changes. Text left
+    /// empty is the same as none, and attendees are the same people
+    /// whatever their order or the case of their addresses.
+    pub fn between(
+        event: &CalendarEvent,
+        args: &UpdateEventArgs,
+        attendees: &[EventAttendee],
+    ) -> Self {
+        fn text(value: Option<&str>) -> Option<&str> {
+            value.filter(|value| !value.is_empty())
+        }
+        fn people<'a>(list: impl Iterator<Item = &'a str>) -> std::collections::BTreeSet<String> {
+            list.map(str::to_lowercase).collect()
+        }
+        let mut edited = Self::default();
+        let mut note = |field: Self, changed: bool| {
+            if changed {
+                edited = edited | field;
+            }
+        };
+        note(
+            Self::SUMMARY,
+            text(event.summary.as_deref()) != text(Some(&args.summary)),
+        );
+        note(
+            Self::DESCRIPTION,
+            text(event.description.as_deref()) != text(args.description.as_deref()),
+        );
+        note(
+            Self::LOCATION,
+            text(event.location.as_deref()) != text(args.location.as_deref()),
+        );
+        note(
+            Self::JOIN_URL,
+            text(event.join_url.as_deref()) != text(args.join_url.as_deref()),
+        );
+        note(
+            Self::TIMES,
+            event.starts_at != args.starts_at
+                || event.ends_at != Some(args.ends_at)
+                || event.all_day != args.all_day,
+        );
+        note(
+            Self::ATTENDEES,
+            people(event.attendees.iter().map(|a| a.email.as_str()))
+                != people(attendees.iter().map(|a| a.email.as_str())),
+        );
+        edited
+    }
+}
+
+impl std::ops::BitOr for EditedFields {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
 }
 
 fn attendees_json(ev: &IcsEvent) -> Result<Option<String>> {
@@ -821,19 +919,24 @@ pub fn insert_local(
     Ok(conn.last_insert_rowid())
 }
 
-/// Apply a local edit: replace the user-editable fields, bump SEQUENCE, and
-/// flag the row dirty so the CalDAV push picks it up. A web page that was
-/// the meeting link follows it.
+/// Apply a local edit: replace the user-editable fields, bump SEQUENCE, note
+/// which fields changed ([`EditedFields`]), and flag the row dirty so the
+/// push picks it up. A web page that was the meeting link follows it.
 pub fn update_local_fields(
     conn: &Connection,
     args: &UpdateEventArgs,
     attendees: &[EventAttendee],
 ) -> Result<()> {
+    let Some(event) = get(conn, args.event_id)? else {
+        return Ok(());
+    };
+    let edited = EditedFields::between(&event, args, attendees);
     conn.execute(
         "UPDATE calendar_events SET
             summary = ?2, description = ?3, location = ?4, join_url = ?5,
             url = CASE WHEN url = join_url THEN ?5 ELSE url END,
             starts_at = ?6, ends_at = ?7, all_day = ?8, attendees_json = ?9,
+            edited_fields = edited_fields | ?10,
             sequence = sequence + 1, dirty = 1
          WHERE id = ?1",
         params![
@@ -846,6 +949,7 @@ pub fn update_local_fields(
             args.ends_at,
             args.all_day as i64,
             attendees_to_json(attendees)?,
+            edited.bits(),
         ],
     )?;
     Ok(())
@@ -877,20 +981,25 @@ pub fn hard_delete(conn: &Connection, event_id: i64) -> Result<()> {
     Ok(())
 }
 
-/// After a successful PUT: record the server's identity for the row.
+/// After a successful PUT: record the server's identity for the row. The
+/// row is no longer pending when the version that went up, `sequence`, is
+/// still its newest. An edit made meanwhile stays pending and goes up next.
 pub fn clear_dirty_set_etag(
     conn: &Connection,
     event_id: i64,
+    sequence: i64,
     calendar_id: i64,
     href: &str,
     etag: Option<&str>,
     ical_raw: &str,
 ) -> Result<()> {
     conn.execute(
-        "UPDATE calendar_events SET dirty = 0, calendar_id = ?2, caldav_href = ?3,
-                etag = COALESCE(?4, etag), ical_raw = ?5
+        "UPDATE calendar_events SET
+            dirty = CASE WHEN sequence = ?6 THEN 0 ELSE dirty END,
+            edited_fields = CASE WHEN sequence = ?6 THEN 0 ELSE edited_fields END,
+            calendar_id = ?2, caldav_href = ?3, etag = COALESCE(?4, etag), ical_raw = ?5
          WHERE id = ?1",
-        params![event_id, calendar_id, href, etag, ical_raw],
+        params![event_id, calendar_id, href, etag, ical_raw, sequence],
     )?;
     Ok(())
 }
@@ -2111,6 +2220,124 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_notes_the_fields_it_changes() {
+        let c = testutil::calendar_conn();
+        let cal = seed_calendar(&c);
+        let ana = EventAttendee {
+            email: "ana@test.dev".into(),
+            name: None,
+            partstat: Some("NEEDS-ACTION".into()),
+            answered_at: None,
+        };
+        let id = insert_local(
+            &c,
+            1,
+            Some(cal),
+            "u1@flectar-mail",
+            "Planning",
+            None,
+            Some("Agenda"),
+            None,
+            "me@test.dev",
+            std::slice::from_ref(&ana),
+            5_000,
+            6_000,
+            false,
+        )
+        .unwrap();
+        let edit = |summary: &str, location: Option<&str>, ends_at: i64| UpdateEventArgs {
+            event_id: id,
+            summary: summary.into(),
+            description: Some("Agenda".into()),
+            location: location.map(Into::into),
+            join_url: Some(String::new()),
+            starts_at: 5_000,
+            ends_at,
+            all_day: false,
+            attendees: Vec::new(),
+            notify: false,
+        };
+        let edited = |c: &Connection| sync_row_for(c, id).unwrap().unwrap().edited;
+        // The same address in another case is the same guest.
+        let ana_again = EventAttendee {
+            email: "Ana@Test.dev".into(),
+            ..ana.clone()
+        };
+
+        let guests = std::slice::from_ref(&ana_again);
+        update_local_fields(&c, &edit("Planning", None, 6_000), guests).unwrap();
+        assert!(edited(&c).is_empty(), "nothing changed");
+
+        update_local_fields(&c, &edit("Planning", Some("Room 1"), 6_000), guests).unwrap();
+        assert_eq!(edited(&c), EditedFields::LOCATION);
+
+        // Edits add up until the server has them.
+        update_local_fields(&c, &edit("Review", Some("Room 1"), 7_000), &[]).unwrap();
+        assert_eq!(
+            edited(&c),
+            EditedFields::LOCATION
+                | EditedFields::SUMMARY
+                | EditedFields::TIMES
+                | EditedFields::ATTENDEES
+        );
+        let row = sync_row_for(&c, id).unwrap().unwrap();
+        clear_dirty_set_etag(&c, id, row.sequence, cal, "graph-id", None, "").unwrap();
+        assert!(edited(&c).is_empty());
+        assert!(dirty_rows(&c, 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_edit_made_while_the_last_one_went_up_goes_up_next() {
+        let c = testutil::calendar_conn();
+        let cal = seed_calendar(&c);
+        let id = insert_local(
+            &c,
+            1,
+            Some(cal),
+            "u1@flectar-mail",
+            "Planning",
+            None,
+            None,
+            None,
+            "me@test.dev",
+            &[],
+            5_000,
+            6_000,
+            false,
+        )
+        .unwrap();
+        let edit = |summary: &str, location: Option<&str>| UpdateEventArgs {
+            event_id: id,
+            summary: summary.into(),
+            description: None,
+            location: location.map(Into::into),
+            join_url: None,
+            starts_at: 5_000,
+            ends_at: 6_000,
+            all_day: false,
+            attendees: Vec::new(),
+            notify: false,
+        };
+        update_local_fields(&c, &edit("Review", None), &[]).unwrap();
+        let pushed = dirty_rows(&c, 1).unwrap().remove(0);
+        assert_eq!(pushed.edited, EditedFields::SUMMARY);
+
+        // Edited again while the first edit is on its way.
+        update_local_fields(&c, &edit("Review", Some("Room 1")), &[]).unwrap();
+        clear_dirty_set_etag(&c, id, pushed.sequence, cal, "graph-id", None, "").unwrap();
+
+        let rows = dirty_rows(&c, 1).unwrap();
+        assert_eq!(rows.len(), 1, "the newer edit still waits");
+        assert_eq!(rows[0].caldav_href.as_deref(), Some("graph-id"));
+        assert_eq!(
+            rows[0].edited,
+            EditedFields::SUMMARY | EditedFields::LOCATION
+        );
+        clear_dirty_set_etag(&c, id, rows[0].sequence, cal, "graph-id", None, "").unwrap();
+        assert!(dirty_rows(&c, 1).unwrap().is_empty());
+    }
+
+    #[test]
     fn dirty_and_tombstone_lifecycle() {
         let c = testutil::calendar_conn();
         let cal = seed_calendar(&c);
@@ -2180,7 +2407,7 @@ mod tests {
         );
 
         // Successful push clears dirty and records server identity.
-        clear_dirty_set_etag(&c, id, cal, "/cal/u1.ics", Some("\"e2\""), "ICSDATA").unwrap();
+        clear_dirty_set_etag(&c, id, 1, cal, "/cal/u1.ics", Some("\"e2\""), "ICSDATA").unwrap();
         assert!(dirty_rows(&c, 1).unwrap().is_empty());
         let row = sync_row_for(&c, id).unwrap().unwrap();
         assert_eq!(row.etag.as_deref(), Some("\"e2\""));

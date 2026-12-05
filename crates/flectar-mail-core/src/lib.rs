@@ -8876,16 +8876,7 @@ impl Core {
                 oauth::providers::MS_CALENDARS_SCOPE,
             )
             .await?;
-        // Fold the join link into the body so it rides along in Outlook/Teams.
-        let body_html = match (&args.description, &args.join_url) {
-            (d, Some(url)) => Some(format!(
-                "{}<p><a href=\"{}\">Join the meeting</a></p>",
-                d.as_deref().unwrap_or(""),
-                url
-            )),
-            (Some(d), None) if !d.trim().is_empty() => Some(d.clone()),
-            _ => None,
-        };
+        let body = graphcal::event_body(args.description.as_deref(), args.join_url.as_deref());
         let attendees = args
             .attendees
             .iter()
@@ -8907,13 +8898,19 @@ impl Core {
             &token,
             None,
             &graph::GraphEvent {
-                subject: args.summary.trim(),
-                body_html,
-                location: args.location.as_deref(),
-                start_ms: args.starts_at,
-                end_ms: args.ends_at,
-                all_day: args.all_day,
-                attendees,
+                subject: Some(args.summary.trim()),
+                body: (!body.is_empty()).then_some(body),
+                location: args
+                    .location
+                    .as_deref()
+                    .filter(|location| !location.is_empty())
+                    .map(Some),
+                times: Some(graph::GraphTimes {
+                    start_ms: args.starts_at,
+                    end_ms: args.ends_at,
+                    all_day: args.all_day,
+                }),
+                attendees: Some(attendees),
                 reminder: Some(reminder),
             },
         )

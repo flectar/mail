@@ -410,7 +410,7 @@ pub fn retain_calendars(
 pub fn forget_calendar(conn: &Connection, calendar_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE calendar_events
-         SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0
+         SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0
          WHERE calendar_id = ?1
            AND (message_id IS NOT NULL OR (dirty = 1 AND deleted = 0))",
         params![calendar_id],

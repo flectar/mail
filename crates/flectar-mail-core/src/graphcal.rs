@@ -15,6 +15,7 @@ use crate::caldav::sync::Synced;
 use crate::calendar::{IcsAttendee, IcsEvent, meeting_link_in};
 use crate::db::Db;
 use crate::db::repo;
+use crate::db::repo::calendar::EditedFields;
 use crate::error::{CoreError, Result};
 use crate::events::NewEventInfo;
 use crate::graph;
@@ -67,9 +68,10 @@ pub async fn sync_connection(
 }
 
 /// Push the changes routed to this connection via Graph. Updates are
-/// unconditional PATCHes (Graph offers no If-Match on delegated events), so
-/// concurrent remote edits resolve last-writer-wins; the next pull
-/// reconciles the row.
+/// unconditional PATCHes (Graph offers no If-Match on delegated events) of
+/// the fields edited here, so a field changed in Outlook meanwhile keeps
+/// Outlook's change unless it was edited here too; the next pull reconciles
+/// the row.
 async fn push_routed(db: &Db, owner: Owner, token: &str, pushes: &[PendingPush]) -> Result<bool> {
     let mut any = false;
     for push in pushes {
@@ -94,15 +96,22 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
         return Ok(());
     }
 
-    let subject = row.event.summary.clone().unwrap_or_default();
-    let mut ev = graph_event(&subject, &row.event);
     let calendar_id = push.calendar.id;
     let id = match &row.caldav_href {
         Some(href) => {
-            graph::update_calendar_event(owner, token, href, &ev).await?;
+            // Only what was edited here, so Outlook keeps the rest as it has
+            // it, such as the body's formatting, the time zone or the room.
+            if !row.edited.is_empty() {
+                let ev = graph_event(&row.event, row.edited);
+                graph::update_calendar_event(owner, token, href, &ev).await?;
+            }
             href.clone()
         }
         None => {
+            let mut ev = graph_event(&row.event, EditedFields::ALL);
+            // A new event leaves out what it doesn't have.
+            ev.location = ev.location.filter(Option::is_some);
+            ev.body = ev.body.filter(|body| !body.is_empty());
             // Outlook keeps one reminder.
             ev.reminder = Some(push.reminders.first().copied());
             let id =
@@ -113,9 +122,10 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
             id
         }
     };
+    let sequence = row.sequence;
     let carried = push.carried_choice().map(<[i64]>::to_vec);
     db.write(move |conn| {
-        repo::calendar::clear_dirty_set_etag(conn, event_id, calendar_id, &id, None, "")?;
+        repo::calendar::clear_dirty_set_etag(conn, event_id, sequence, calendar_id, &id, None, "")?;
         if let Some(chosen) = &carried {
             repo::event_reminders::chosen_reached_server(conn, event_id, chosen, true)?;
         }
@@ -125,37 +135,64 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
     Ok(())
 }
 
-fn graph_event<'a>(
-    subject: &'a str,
-    ev: &'a crate::models::CalendarEvent,
-) -> graph::GraphEvent<'a> {
-    // Fold the join link into the body so it survives in Outlook/Teams.
-    let body_html = match (&ev.description, &ev.join_url) {
-        (d, Some(url)) => Some(format!(
-            "{}<p><a href=\"{}\">Join the meeting</a></p>",
-            d.as_deref().unwrap_or(""),
-            url
-        )),
-        (Some(d), None) if !d.trim().is_empty() => Some(d.clone()),
-        _ => None,
-    };
+/// The `fields` of `ev` as Outlook takes them. A field emptied here empties
+/// Outlook's.
+fn graph_event(ev: &crate::models::CalendarEvent, fields: EditedFields) -> graph::GraphEvent<'_> {
     graph::GraphEvent {
-        subject,
-        body_html,
-        location: ev.location.as_deref(),
-        start_ms: ev.starts_at,
-        end_ms: ev.ends_at.unwrap_or(ev.starts_at + 1_800_000),
-        all_day: ev.all_day,
-        attendees: ev
-            .attendees
-            .iter()
-            .map(|a| graph::GraphAttendee {
-                email: a.email.clone(),
-                name: a.name.clone(),
-            })
-            .collect(),
+        subject: fields
+            .any(EditedFields::SUMMARY)
+            .then(|| ev.summary.as_deref().unwrap_or_default()),
+        body: fields
+            .any(EditedFields::DESCRIPTION | EditedFields::JOIN_URL)
+            .then(|| event_body(ev.description.as_deref(), ev.join_url.as_deref())),
+        location: fields.any(EditedFields::LOCATION).then(|| {
+            ev.location
+                .as_deref()
+                .filter(|location| !location.is_empty())
+        }),
+        times: fields.any(EditedFields::TIMES).then(|| graph::GraphTimes {
+            start_ms: ev.starts_at,
+            end_ms: ev.ends_at.unwrap_or(ev.starts_at + 1_800_000),
+            all_day: ev.all_day,
+        }),
+        attendees: fields.any(EditedFields::ATTENDEES).then(|| {
+            ev.attendees
+                .iter()
+                .map(|a| graph::GraphAttendee {
+                    email: a.email.clone(),
+                    name: a.name.clone(),
+                })
+                .collect()
+        }),
         reminder: None,
     }
+}
+
+/// The body an event made here has in Outlook, as plain text: its
+/// description, then its meeting link on a line of its own, as its
+/// invitations have it, unless the description has the link already.
+/// Outlook has no field of its own for a meeting link it didn't make, so
+/// the link shows in Outlook and Teams this way, and comes back as the
+/// event's meeting link ([`description_from_body`]).
+pub(crate) fn event_body(description: Option<&str>, join_url: Option<&str>) -> String {
+    let description = description.unwrap_or_default().trim_end();
+    match join_url.filter(|url| !url.is_empty() && !description.contains(url)) {
+        Some(url) if description.is_empty() => url.to_owned(),
+        Some(url) => format!("{description}\n\n{url}"),
+        None => description.to_owned(),
+    }
+}
+
+/// An event's description from its body in Outlook: the text, without the
+/// meeting link on the last line that [`event_body`] puts there, which is
+/// the event's meeting link, `join_url`.
+fn description_from_body(body: &str, join_url: Option<&str>) -> Option<String> {
+    let text = body.trim_end();
+    let text = join_url
+        .and_then(|url| text.strip_suffix(url))
+        .filter(|before| before.is_empty() || before.ends_with('\n'))
+        .map_or(text, str::trim_end);
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 async fn sync_calendar(
@@ -365,6 +402,13 @@ fn ics_event(ev: &graph::DeltaEvent) -> IcsEvent {
             .unwrap_or_else(|| ev.id.clone()),
         _ => ev.id.clone(),
     };
+    // The whole body, which the preview cuts short at 255 characters.
+    let body = ev.body.as_deref().or(ev.body_preview.as_deref());
+    // Graph gives a Teams meeting's link; another service's is in the text.
+    let join_url = ev
+        .join_url
+        .clone()
+        .or_else(|| meeting_link_in(ev.location.as_deref(), body));
     IcsEvent {
         uid,
         method: None,
@@ -373,7 +417,7 @@ fn ics_event(ev: &graph::DeltaEvent) -> IcsEvent {
         organizer: ev.organizer_email.clone(),
         organizer_name: None,
         dtstamp_ms: None,
-        description: ev.body_preview.clone(),
+        description: body.and_then(|body| description_from_body(body, join_url.as_deref())),
         attendees: ev
             .attendees
             .iter()
@@ -384,12 +428,7 @@ fn ics_event(ev: &graph::DeltaEvent) -> IcsEvent {
                 ..Default::default()
             })
             .collect(),
-        // Graph gives a Teams meeting's link; another service's is in the
-        // text.
-        join_url: ev
-            .join_url
-            .clone()
-            .or_else(|| meeting_link_in(ev.location.as_deref(), ev.body_preview.as_deref())),
+        join_url,
         url: None,
         sequence: 0,
         rrule: None,
@@ -429,6 +468,132 @@ mod tests {
         bytes.extend((data.len() as u32).to_le_bytes());
         bytes.extend(data);
         bytes.iter().map(|byte| format!("{byte:02X}")).collect()
+    }
+
+    #[test]
+    fn the_meeting_link_goes_up_in_the_body_and_comes_back_apart() {
+        let link = "https://meet.google.com/abc-defg-hij";
+        let body = event_body(Some("Agenda\n- budget\n"), Some(link));
+        assert_eq!(body, format!("Agenda\n- budget\n\n{link}"));
+        assert_eq!(event_body(None, Some(link)), link);
+        assert_eq!(event_body(Some("Agenda"), None), "Agenda");
+        assert_eq!(event_body(None, None), "");
+        // A description that has the link already keeps it where it is.
+        let written = format!("Call at {link} sharp");
+        assert_eq!(event_body(Some(&written), Some(link)), written);
+
+        // Outlook gives the body back with its own line ends.
+        let back = format!("Agenda\n- budget\n\n{link}\n");
+        assert_eq!(
+            description_from_body(&back, Some(link)).as_deref(),
+            Some("Agenda\n- budget")
+        );
+        assert_eq!(description_from_body(link, Some(link)), None);
+        assert_eq!(
+            description_from_body(&written, Some(link)).as_deref(),
+            Some(written.as_str()),
+            "a link inside the text stays"
+        );
+        assert_eq!(
+            description_from_body(&format!("Join:{link}"), Some(link)).as_deref(),
+            Some(format!("Join:{link}").as_str())
+        );
+        assert_eq!(
+            description_from_body("Agenda\n", None).as_deref(),
+            Some("Agenda")
+        );
+    }
+
+    #[test]
+    fn an_event_comes_down_with_its_whole_description() {
+        let link = "https://acme.zoom.us/j/123";
+        let mut delta = graph::DeltaEvent {
+            id: "AAMkAD1".into(),
+            removed: false,
+            ical_uid: Some("plan@example.com".into()),
+            event_type: Some("singleInstance".into()),
+            series_master_id: None,
+            etag: None,
+            subject: Some("Planning".into()),
+            body: Some(format!("{}\n\n{link}", "Notes. ".repeat(60).trim_end())),
+            body_preview: Some("Notes. Notes.".into()),
+            location: None,
+            organizer_email: None,
+            attendees: Vec::new(),
+            join_url: None,
+            start_ms: 1_000,
+            end_ms: Some(2_000),
+            all_day: false,
+            cancelled: false,
+            reminder_minutes: None,
+        };
+        let ev = ics_event(&delta);
+        assert_eq!(ev.join_url.as_deref(), Some(link));
+        assert_eq!(
+            ev.description.as_deref(),
+            Some("Notes. ".repeat(60).trim_end())
+        );
+
+        // Without the body, the preview it had before.
+        delta.body = None;
+        let ev = ics_event(&delta);
+        assert_eq!(ev.description.as_deref(), Some("Notes. Notes."));
+        assert_eq!(ev.join_url, None);
+    }
+
+    #[test]
+    fn an_update_sends_only_what_was_edited() {
+        let event = crate::models::CalendarEvent {
+            id: 1,
+            account_id: 1,
+            message_id: None,
+            summary: Some("Planning".into()),
+            location: None,
+            organizer: Some("me@example.com".into()),
+            description: Some("Agenda".into()),
+            attendees: vec![crate::models::EventAttendee {
+                email: "ana@example.com".into(),
+                name: None,
+                partstat: None,
+                answered_at: None,
+            }],
+            join_url: Some("https://meet.google.com/abc-defg-hij".into()),
+            url: None,
+            rsvp_status: None,
+            is_local: true,
+            calendar_id: Some(1),
+            rrule: None,
+            starts_at: 1_000,
+            ends_at: Some(2_000),
+            all_day: false,
+            status: None,
+            method: None,
+            invited: false,
+            recurrence_id: None,
+        };
+        let ev = graph_event(&event, EditedFields::LOCATION);
+        assert_eq!(
+            ev.location,
+            Some(None),
+            "an emptied location empties Outlook's"
+        );
+        assert!(ev.subject.is_none() && ev.body.is_none() && ev.times.is_none());
+        assert!(ev.attendees.is_none() && ev.reminder.is_none());
+
+        let ev = graph_event(&event, EditedFields::JOIN_URL);
+        assert_eq!(
+            ev.body.as_deref(),
+            Some("Agenda\n\nhttps://meet.google.com/abc-defg-hij")
+        );
+        assert!(ev.location.is_none());
+
+        let ev = graph_event(&event, EditedFields::ALL);
+        assert_eq!(ev.subject, Some("Planning"));
+        assert_eq!(
+            ev.times.map(|t| (t.start_ms, t.end_ms)),
+            Some((1_000, 2_000))
+        );
+        assert_eq!(ev.attendees.map(|a| a.len()), Some(1));
     }
 
     #[test]
