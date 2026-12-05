@@ -192,16 +192,7 @@ fn attendees_json(ev: &IcsEvent) -> Result<Option<String>> {
     if ev.attendees.is_empty() {
         return Ok(None);
     }
-    let list: Vec<EventAttendee> = ev
-        .attendees
-        .iter()
-        .map(|a| EventAttendee {
-            email: a.email.clone(),
-            name: a.name.clone(),
-            partstat: a.partstat.clone(),
-            answered_at: None,
-        })
-        .collect();
+    let list: Vec<EventAttendee> = ev.attendees.iter().map(EventAttendee::from).collect();
     Ok(Some(serde_json::to_string(&list)?))
 }
 
@@ -1626,6 +1617,8 @@ mod tests {
             name: Some("Bob".into()),
             partstat: Some("NEEDS-ACTION".into()),
             answered_at: None,
+            role: None,
+            cutype: None,
         }];
         let id = insert_local(
             &c,
@@ -1727,6 +1720,8 @@ mod tests {
             name: None,
             partstat: Some("NEEDS-ACTION".into()),
             answered_at: None,
+            role: None,
+            cutype: None,
         }];
         insert_local(
             c,
@@ -2228,6 +2223,8 @@ mod tests {
             name: None,
             partstat: Some("NEEDS-ACTION".into()),
             answered_at: None,
+            role: None,
+            cutype: None,
         };
         let id = insert_local(
             &c,
@@ -2380,6 +2377,8 @@ mod tests {
             name: None,
             partstat: Some("NEEDS-ACTION".into()),
             answered_at: None,
+            role: None,
+            cutype: None,
         }];
         update_local_fields(&c, &args, &atts).unwrap();
         let rows = dirty_rows(&c, 1).unwrap();

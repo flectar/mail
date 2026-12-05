@@ -161,10 +161,28 @@ fn graph_event(ev: &crate::models::CalendarEvent, fields: EditedFields) -> graph
                 .map(|a| graph::GraphAttendee {
                     email: a.email.clone(),
                     name: a.name.clone(),
+                    kind: graph_attendee_kind(a),
                 })
                 .collect()
         }),
         reminder: None,
+    }
+}
+
+/// How Outlook invites a guest: rooms and equipment as resources, and
+/// people as required guests unless they are optional.
+fn graph_attendee_kind(guest: &crate::models::EventAttendee) -> &'static str {
+    let is = |value: &Option<String>, name: &str| {
+        value
+            .as_deref()
+            .is_some_and(|value| value.eq_ignore_ascii_case(name))
+    };
+    if is(&guest.cutype, "RESOURCE") || is(&guest.cutype, "ROOM") {
+        "resource"
+    } else if is(&guest.role, "OPT-PARTICIPANT") {
+        "optional"
+    } else {
+        "required"
     }
 }
 
@@ -421,11 +439,20 @@ fn ics_event(ev: &graph::DeltaEvent) -> IcsEvent {
         attendees: ev
             .attendees
             .iter()
-            .map(|(email, name, partstat)| IcsAttendee {
-                email: email.clone(),
-                name: name.clone(),
-                partstat: partstat.clone(),
-                ..Default::default()
+            .map(|a| {
+                let (role, cutype) = match a.kind.as_deref() {
+                    Some("optional") => (Some("OPT-PARTICIPANT"), None),
+                    Some("resource") => (None, Some("RESOURCE")),
+                    _ => (None, None),
+                };
+                IcsAttendee {
+                    email: a.email.clone(),
+                    name: a.name.clone(),
+                    partstat: a.partstat.clone(),
+                    role: role.map(str::to_owned),
+                    cutype: cutype.map(str::to_owned),
+                    ..Default::default()
+                }
             })
             .collect(),
         join_url,
@@ -504,10 +531,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_event_comes_down_with_its_whole_description() {
-        let link = "https://acme.zoom.us/j/123";
-        let mut delta = graph::DeltaEvent {
+    fn delta_event() -> graph::DeltaEvent {
+        graph::DeltaEvent {
             id: "AAMkAD1".into(),
             removed: false,
             ical_uid: Some("plan@example.com".into()),
@@ -515,8 +540,8 @@ mod tests {
             series_master_id: None,
             etag: None,
             subject: Some("Planning".into()),
-            body: Some(format!("{}\n\n{link}", "Notes. ".repeat(60).trim_end())),
-            body_preview: Some("Notes. Notes.".into()),
+            body: None,
+            body_preview: None,
             location: None,
             organizer_email: None,
             attendees: Vec::new(),
@@ -526,6 +551,16 @@ mod tests {
             all_day: false,
             cancelled: false,
             reminder_minutes: None,
+        }
+    }
+
+    #[test]
+    fn an_event_comes_down_with_its_whole_description() {
+        let link = "https://acme.zoom.us/j/123";
+        let mut delta = graph::DeltaEvent {
+            body: Some(format!("{}\n\n{link}", "Notes. ".repeat(60).trim_end())),
+            body_preview: Some("Notes. Notes.".into()),
+            ..delta_event()
         };
         let ev = ics_event(&delta);
         assert_eq!(ev.join_url.as_deref(), Some(link));
@@ -539,6 +574,78 @@ mod tests {
         let ev = ics_event(&delta);
         assert_eq!(ev.description.as_deref(), Some("Notes. Notes."));
         assert_eq!(ev.join_url, None);
+    }
+
+    #[test]
+    fn guests_keep_how_outlook_invites_them() {
+        let guest = |email: &str, kind: Option<&str>| graph::DeltaAttendee {
+            email: email.into(),
+            name: None,
+            partstat: Some("NEEDS-ACTION".into()),
+            kind: kind.map(Into::into),
+        };
+        let delta = graph::DeltaEvent {
+            attendees: vec![
+                guest("ana@example.com", Some("required")),
+                guest("bo@example.com", Some("optional")),
+                guest("room-1@example.com", Some("resource")),
+                guest("cy@example.com", None),
+            ],
+            ..delta_event()
+        };
+        let stored: Vec<crate::models::EventAttendee> = ics_event(&delta)
+            .attendees
+            .iter()
+            .map(crate::models::EventAttendee::from)
+            .collect();
+        let kept = |guests: &[crate::models::EventAttendee]| {
+            guests
+                .iter()
+                .map(|g| (g.role.clone(), g.cutype.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            kept(&stored),
+            [
+                (None, None),
+                (Some("OPT-PARTICIPANT".into()), None),
+                (None, Some("RESOURCE".into())),
+                (None, None),
+            ]
+        );
+        assert_eq!(
+            stored.iter().map(graph_attendee_kind).collect::<Vec<_>>(),
+            ["required", "optional", "resource", "required"]
+        );
+
+        // A guest from an invitation, as iCalendar names them. Its defaults
+        // are left out.
+        let invited = |role: &str, cutype: &str| IcsAttendee {
+            email: "dee@example.com".into(),
+            role: Some(role.into()),
+            cutype: Some(cutype.into()),
+            ..IcsAttendee::default()
+        };
+        let guests: Vec<crate::models::EventAttendee> = [
+            invited("REQ-PARTICIPANT", "INDIVIDUAL"),
+            invited("CHAIR", "INDIVIDUAL"),
+            invited("REQ-PARTICIPANT", "ROOM"),
+        ]
+        .iter()
+        .map(crate::models::EventAttendee::from)
+        .collect();
+        assert_eq!(
+            kept(&guests),
+            [
+                (None, None),
+                (Some("CHAIR".into()), None),
+                (None, Some("ROOM".into())),
+            ]
+        );
+        assert_eq!(
+            guests.iter().map(graph_attendee_kind).collect::<Vec<_>>(),
+            ["required", "required", "resource"]
+        );
     }
 
     #[test]
@@ -556,6 +663,8 @@ mod tests {
                 name: None,
                 partstat: None,
                 answered_at: None,
+                role: None,
+                cutype: None,
             }],
             join_url: Some("https://meet.google.com/abc-defg-hij".into()),
             url: None,

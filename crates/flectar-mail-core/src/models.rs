@@ -4260,6 +4260,14 @@ pub struct EventAttendee {
     /// (its DTSTAMP), so an older answer read later doesn't replace it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answered_at: Option<i64>,
+    /// How they are invited, when not as a required guest: OPT-PARTICIPANT,
+    /// NON-PARTICIPANT or CHAIR (RFC 5545 ROLE).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// What they are, when not a person: GROUP, RESOURCE, ROOM or UNKNOWN
+    /// (RFC 5545 CUTYPE).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutype: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

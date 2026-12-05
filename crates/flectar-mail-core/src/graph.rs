@@ -37,6 +37,8 @@ pub struct OnlineMeeting {
 pub struct GraphAttendee {
     pub email: String,
     pub name: Option<String>,
+    /// "required", "optional" or "resource", a room or equipment.
+    pub kind: &'static str,
 }
 
 /// A calendar event to create in the user's Microsoft 365 calendar, or the
@@ -281,7 +283,7 @@ fn event_payload(ev: &GraphEvent<'_>) -> Result<serde_json::Value> {
             .map(|a| {
                 serde_json::json!({
                     "emailAddress": { "address": a.email, "name": a.name },
-                    "type": "required",
+                    "type": a.kind,
                 })
             })
             .collect();
@@ -601,7 +603,7 @@ pub struct DeltaEvent {
     pub body_preview: Option<String>,
     pub location: Option<String>,
     pub organizer_email: Option<String>,
-    pub attendees: Vec<(String, Option<String>, Option<String>)>, // (email, name, partstat)
+    pub attendees: Vec<DeltaAttendee>,
     pub join_url: Option<String>,
     pub start_ms: i64,
     pub end_ms: Option<i64>,
@@ -610,6 +612,17 @@ pub struct DeltaEvent {
     /// Minutes before the start that Outlook reminds of it, when it does
     /// (`isReminderOn`, `reminderMinutesBeforeStart`).
     pub reminder_minutes: Option<i64>,
+}
+
+/// One attendee of a delta event.
+pub struct DeltaAttendee {
+    pub email: String,
+    pub name: Option<String>,
+    /// Their answer as iCalendar has it: NEEDS-ACTION, ACCEPTED, TENTATIVE
+    /// or DECLINED.
+    pub partstat: Option<String>,
+    /// "required", "optional" or "resource".
+    pub kind: Option<String>,
 }
 
 pub struct DeltaPage {
@@ -738,7 +751,13 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
                     "tentativelyAccepted" => "TENTATIVE".to_string(),
                     _ => "NEEDS-ACTION".to_string(),
                 });
-            Some((email, name, partstat))
+            let kind = a.get("type").and_then(|x| x.as_str()).map(str::to_owned);
+            Some(DeltaAttendee {
+                email,
+                name,
+                partstat,
+                kind,
+            })
         })
         .collect();
     Some(DeltaEvent {
@@ -923,6 +942,7 @@ mod tests {
             "organizer": { "emailAddress": { "address": "boss@x.com", "name": "Boss" } },
             "attendees": [
                 { "emailAddress": { "address": "a@x.com", "name": "A" },
+                  "type": "optional",
                   "status": { "response": "tentativelyAccepted" } }
             ],
             "onlineMeeting": { "joinUrl": "https://teams.microsoft.com/l/x" },
@@ -935,7 +955,8 @@ mod tests {
         assert_eq!(ev.ical_uid.as_deref(), Some("040000008200E0"));
         assert_eq!(ev.location.as_deref(), Some("Room 1"));
         assert_eq!(ev.organizer_email.as_deref(), Some("boss@x.com"));
-        assert_eq!(ev.attendees[0].2.as_deref(), Some("TENTATIVE"));
+        assert_eq!(ev.attendees[0].partstat.as_deref(), Some("TENTATIVE"));
+        assert_eq!(ev.attendees[0].kind.as_deref(), Some("optional"));
         assert_eq!(
             ev.join_url.as_deref(),
             Some("https://teams.microsoft.com/l/x")
@@ -1008,6 +1029,7 @@ mod tests {
             attendees: Some(vec![GraphAttendee {
                 email: "ana@example.com".into(),
                 name: Some("Ana".into()),
+                kind: "optional",
             }]),
             ..GraphEvent::default()
         })
@@ -1019,7 +1041,7 @@ mod tests {
                 "body": { "contentType": "text", "content": "Agenda <b>first</b>" },
                 "attendees": [{
                     "emailAddress": { "address": "ana@example.com", "name": "Ana" },
-                    "type": "required",
+                    "type": "optional",
                 }],
             })
         );

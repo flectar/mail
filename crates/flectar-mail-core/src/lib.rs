@@ -8769,6 +8769,8 @@ impl Core {
                 name: a.name.clone(),
                 partstat: Some("NEEDS-ACTION".into()),
                 answered_at: None,
+                role: None,
+                cutype: None,
             })
             .collect();
 
@@ -8883,6 +8885,7 @@ impl Core {
             .map(|a| graph::GraphAttendee {
                 email: a.email.clone(),
                 name: a.name.clone(),
+                kind: "required",
             })
             .collect();
         // It takes the default reminder along, as the event here has it.
@@ -9134,26 +9137,7 @@ impl Core {
             ));
         }
 
-        // Preserve responses attendees already gave; new addresses start out
-        // NEEDS-ACTION.
-        let attendees: Vec<EventAttendee> = args
-            .attendees
-            .iter()
-            .map(|a| {
-                let previous = existing
-                    .attendees
-                    .iter()
-                    .find(|old| old.email.eq_ignore_ascii_case(&a.email));
-                EventAttendee {
-                    email: a.email.clone(),
-                    name: a.name.clone(),
-                    partstat: previous
-                        .and_then(|old| old.partstat.clone())
-                        .or_else(|| Some("NEEDS-ACTION".into())),
-                    answered_at: previous.and_then(|old| old.answered_at),
-                }
-            })
-            .collect();
+        let attendees = guests_after_edit(&existing.attendees, &args.attendees);
 
         let args_for_db = args.clone();
         let atts_for_db = attendees.clone();
@@ -13075,13 +13059,8 @@ pub(crate) fn occurrence_guests(ical_raw: Option<&str>) -> Vec<(i64, Vec<EventAt
             let original = event.recurrence_id_ms?;
             let guests = event
                 .attendees
-                .into_iter()
-                .map(|guest| EventAttendee {
-                    email: guest.email,
-                    name: guest.name,
-                    partstat: guest.partstat,
-                    answered_at: None,
-                })
+                .iter()
+                .map(EventAttendee::from)
                 .collect::<Vec<_>>();
             (!guests.is_empty()).then_some((original, guests))
         })
@@ -13153,6 +13132,85 @@ pub(crate) fn mark_invitations(
                 .clone()
                 .filter(|answer| answer != "NEEDS-ACTION");
         }
+    }
+}
+
+/// The guests of an event after an edit to `chosen`: those it had keep their
+/// answer, role and type, and new ones are required guests yet to answer.
+fn guests_after_edit(had: &[EventAttendee], chosen: &[Address]) -> Vec<EventAttendee> {
+    chosen
+        .iter()
+        .map(|guest| {
+            let previous = had
+                .iter()
+                .find(|old| old.email.eq_ignore_ascii_case(&guest.email));
+            EventAttendee {
+                email: guest.email.clone(),
+                name: guest.name.clone(),
+                partstat: previous
+                    .and_then(|old| old.partstat.clone())
+                    .or_else(|| Some("NEEDS-ACTION".into())),
+                answered_at: previous.and_then(|old| old.answered_at),
+                role: previous.and_then(|old| old.role.clone()),
+                cutype: previous.and_then(|old| old.cutype.clone()),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod guests_after_edit_tests {
+    use super::*;
+
+    #[test]
+    fn guests_keep_what_they_had_and_new_ones_are_required() {
+        let ana = EventAttendee {
+            email: "Ana@example.com".into(),
+            name: Some("Ana".into()),
+            partstat: Some("ACCEPTED".into()),
+            answered_at: Some(5),
+            role: Some("OPT-PARTICIPANT".into()),
+            cutype: None,
+        };
+        let room = EventAttendee {
+            email: "room-1@example.com".into(),
+            name: None,
+            partstat: Some("ACCEPTED".into()),
+            answered_at: None,
+            role: None,
+            cutype: Some("RESOURCE".into()),
+        };
+        let chosen = [
+            Address {
+                name: None,
+                email: "ana@example.com".into(),
+            },
+            Address {
+                name: Some("Bo".into()),
+                email: "bo@example.com".into(),
+            },
+        ];
+        assert_eq!(
+            guests_after_edit(&[ana, room], &chosen),
+            [
+                EventAttendee {
+                    email: "ana@example.com".into(),
+                    name: None,
+                    partstat: Some("ACCEPTED".into()),
+                    answered_at: Some(5),
+                    role: Some("OPT-PARTICIPANT".into()),
+                    cutype: None,
+                },
+                EventAttendee {
+                    email: "bo@example.com".into(),
+                    name: Some("Bo".into()),
+                    partstat: Some("NEEDS-ACTION".into()),
+                    answered_at: None,
+                    role: None,
+                    cutype: None,
+                },
+            ]
+        );
     }
 }
 
