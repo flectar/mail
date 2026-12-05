@@ -167,7 +167,7 @@ export component RenderingInfoDialog inherits Rectangle {
                     spacing: 8px;
                     Button {
                         width: max(root.compact ? 64px : 76px, self.content-width);
-                        height: 36px;
+                        height: LayoutMetrics.medium-control-height;
                         text: @tr("Close");
                         selected: root.selected-action == 0;
                         clicked => { root.close(); }
@@ -175,7 +175,7 @@ export component RenderingInfoDialog inherits Rectangle {
                     Rectangle { horizontal-stretch: 1; }
                     Button {
                         width: max(root.compact ? 104px : 112px, self.content-width);
-                        height: 36px;
+                        height: LayoutMetrics.medium-control-height;
                         text: @tr("Copy source");
                         selected: root.selected-action == 1;
                         clicked => {
@@ -185,7 +185,7 @@ export component RenderingInfoDialog inherits Rectangle {
                     }
                     Button {
                         width: max(root.compact ? 118px : 112px, self.content-width);
-                        height: 36px;
+                        height: LayoutMetrics.medium-control-height;
                         text: @tr("Report issue");
                         primary: true;
                         selected: root.selected-action == 2;

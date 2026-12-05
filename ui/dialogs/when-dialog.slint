@@ -270,7 +270,7 @@ export component WhenDialog inherits Rectangle {
                 if !root.compact : HorizontalLayout {
                     spacing: 8px;
                     LineEdit {
-                        height: 36px;
+                        height: LayoutMetrics.medium-control-height;
                         text <=> WhenUi.date;
                         placeholder-text: "YYYY-MM-DD";
                         input-label: @tr("Date");
@@ -278,14 +278,14 @@ export component WhenDialog inherits Rectangle {
                     }
                     LineEdit {
                         width: 110px;
-                        height: 36px;
+                        height: LayoutMetrics.medium-control-height;
                         text <=> WhenUi.time;
                         placeholder-text: WhenUi.time-placeholder;
                         input-label: @tr("Time");
                         accepted => { root.pick(); }
                     }
                     Button {
-                        height: 36px;
+                        height: LayoutMetrics.medium-control-height;
                         text: root.confirm;
                         primary: true;
                         clicked => { root.pick(); }

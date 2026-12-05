@@ -156,7 +156,7 @@ export component ContactImportDialog inherits Rectangle {
                     Button {
                         row: root.narrow ? 1 : 0;
                         col: 0;
-                        height: 34px;
+                        height: LayoutMetrics.medium-control-height;
                         enabled: !root.working;
                         text: @tr("Cancel");
                         clicked => { ContactImport.close(); }
@@ -164,7 +164,7 @@ export component ContactImportDialog inherits Rectangle {
                     Button {
                         row: 0;
                         col: root.narrow ? 0 : 1;
-                        height: 34px;
+                        height: LayoutMetrics.medium-control-height;
                         primary: true;
                         enabled: !root.working && !root.idle;
                         text: root.working ? @tr("Importing…") : @tr("Import");
