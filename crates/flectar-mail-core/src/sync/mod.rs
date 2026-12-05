@@ -95,6 +95,42 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
         .await
 }
 
+/// Drop the save of an agent whose draft was changed or thrown away in another
+/// app. The agent loses the draft, its saves not uploaded yet go too, and the
+/// text here waits for the one on the server. Whether the draft was still the
+/// agent's: a save of the user here since stands.
+pub(crate) async fn drop_agent_save(ctx: &SyncCtx, draft_id: i64) -> Result<bool> {
+    ctx.db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let agents = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM agent_drafts WHERE draft_id = ?1)",
+                params![draft_id],
+                |row| row.get(0),
+            )?;
+            if agents {
+                repo::agent_drafts::forget(&tx, draft_id)?;
+                tx.execute(
+                    "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2
+                     WHERE message_id = ?1 AND kind = 'save_draft' AND state = 'pending'",
+                    params![draft_id, now_ms()],
+                )?;
+                tx.execute(
+                    "DELETE FROM message_bodies WHERE message_id = ?1",
+                    params![draft_id],
+                )?;
+                tx.execute(
+                    "UPDATE messages SET body_state = 'none' WHERE id = ?1",
+                    params![draft_id],
+                )?;
+                repo::search::index_message(&tx, draft_id)?;
+            }
+            tx.commit()?;
+            Ok(agents)
+        })
+        .await
+}
+
 /// Remove the cache entry only after the provider confirms permanent deletion.
 /// Keeping it until then lets a failed queued action be retried safely.
 pub(crate) async fn finish_permanent_delete(ctx: &SyncCtx, message_id: Option<i64>) -> Result<()> {

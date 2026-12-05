@@ -11,7 +11,7 @@ use super::engine::{
     check_interval, emit_sync_status, note_limit, set_state, set_state_error, wait_for_turn,
     wait_out_pause,
 };
-use super::pacing;
+use super::{drop_agent_save, pacing};
 use crate::db::repo::{self, messages::NewMessage};
 use crate::error::{CoreError, LimitKind, Result};
 use crate::events::{CoreEvent, SyncProgress};
@@ -4257,42 +4257,6 @@ async fn agent_draft_replaced(
         Err(CoreError::NotFound(_)) => Ok(true),
         Err(error) => Err(error),
     }
-}
-
-/// Drop the save of an agent whose draft was changed or thrown away in another
-/// app. The agent loses the draft, its saves not uploaded yet go too, and the
-/// text here waits for the one on Gmail. Whether the draft was still the
-/// agent's: a save of the user here since stands.
-async fn drop_agent_save(ctx: &SyncCtx, draft_id: i64) -> Result<bool> {
-    ctx.db
-        .write(move |conn| {
-            let tx = conn.transaction()?;
-            let agents = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM agent_drafts WHERE draft_id = ?1)",
-                params![draft_id],
-                |row| row.get(0),
-            )?;
-            if agents {
-                repo::agent_drafts::forget(&tx, draft_id)?;
-                tx.execute(
-                    "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2
-                     WHERE message_id = ?1 AND kind = 'save_draft' AND state = 'pending'",
-                    params![draft_id, now_ms()],
-                )?;
-                tx.execute(
-                    "DELETE FROM message_bodies WHERE message_id = ?1",
-                    params![draft_id],
-                )?;
-                tx.execute(
-                    "UPDATE messages SET body_state = 'none' WHERE id = ?1",
-                    params![draft_id],
-                )?;
-                repo::search::index_message(&tx, draft_id)?;
-            }
-            tx.commit()?;
-            Ok(agents)
-        })
-        .await
 }
 
 async fn persist_remote_draft_identity(
