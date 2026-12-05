@@ -622,10 +622,11 @@ export component MailReadingPane inherits FocusScope {
     private property <length> returned-section-y: root.attachment-flow-y + root.attachment-section-height
         + (MailAttachments.rows.length > 0 ? 12px : 0px);
     // Normal HTML uses its intrinsic rendered height. Alternate surfaces own
-    // their scrolling. Fit their body and footer in the outer viewport when
-    // possible so a short reader view cannot scroll its header away.
+    // their scrolling. Fit their body, footer and the scroll's end gap in the
+    // outer viewport when possible so a short reader view cannot scroll its
+    // header away.
     private property <length> message-body-content-height: root.alternate-body-active
-        ? max(40px, root.email-viewport-height - root.attachment-section-height
+        ? max(40px, root.email-viewport-height - root.scroll-end-gap - root.attachment-section-height
             - (MailAttachments.rows.length > 0 ? 12px : 0px)
             - root.returned-section-height - (ReadReceipts.returned.length > 0 ? 12px : 0px)
             - root.message-actions-height)
