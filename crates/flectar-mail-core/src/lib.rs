@@ -7268,6 +7268,8 @@ impl Core {
                     rusqlite::params![draft_id, (!staged.is_empty()) as i64],
                 )?;
                 if let Some(all_folder) = gmail_all_folder {
+                    // A draft edited in Trash goes back to Drafts.
+                    repo::messages::set_uid_and_folder(&tx, draft_id, drafts_folder, None)?;
                     repo::gmail::set_message_folders(
                         &tx,
                         draft_id,

@@ -127,6 +127,7 @@ pub(crate) mod cost {
     pub(super) const MESSAGES_MODIFY: u32 = 5;
     pub(super) const MESSAGES_BATCH_MODIFY: u32 = 50;
     pub(super) const MESSAGES_TRASH: u32 = 20;
+    pub(super) const MESSAGES_UNTRASH: u32 = 5;
     pub(super) const MESSAGES_DELETE: u32 = 10;
     pub(super) const MESSAGES_BATCH_DELETE: u32 = 50;
     pub(super) const MESSAGES_SEND: u32 = 100;
@@ -697,6 +698,17 @@ impl GmailApi {
         )
     }
 
+    async fn untrash_message(&self, message_id: &str) -> Result<()> {
+        ignore_not_found(
+            self.post_json(
+                &format!("{GMAIL_API}/messages/{}/untrash", urlencode(message_id)),
+                &json!({}),
+                cost::MESSAGES_UNTRASH,
+            )
+            .await,
+        )
+    }
+
     async fn delete_message_permanently(&self, message_id: &str) -> Result<()> {
         ignore_not_found(
             self.delete_json(
@@ -978,7 +990,10 @@ impl GmailApi {
         let mut page: Option<String> = None;
         let mut seen_page_tokens = HashSet::new();
         for _ in 0..MAX_DRAFT_PAGES {
-            let mut url = format!("{GMAIL_API}/drafts?maxResults=500");
+            // Drafts in Spam and Trash too, which Gmail leaves out unless
+            // asked. Without its draft id, an edit to a draft in Trash would
+            // make a second draft, and discarding it would leave it there.
+            let mut url = format!("{GMAIL_API}/drafts?maxResults=500&includeSpamTrash=true");
             if let Some(token) = page.as_deref() {
                 url.push_str("&pageToken=");
                 url.push_str(&urlencode(token));
@@ -4125,6 +4140,7 @@ async fn save_remote_draft(
         .map(str::to_owned)
         .or(prepared.provider_thread_id);
     let cleanup_draft_id = provider_draft_id.clone();
+    let saved_message_id = provider_message_id.clone();
     let persisted = persist_remote_draft_identity(
         ctx,
         draft_id,
@@ -4139,8 +4155,40 @@ async fn save_remote_draft(
         // flight. Compensate immediately so the completed autosave cannot
         // resurrect an orphan draft in Gmail.
         api.delete_draft(&cleanup_draft_id).await?;
+    } else if draft_has_label(&value, "TRASH") && in_drafts(ctx, draft_id).await? {
+        // Google doesn't say whether the message that replaces a draft in
+        // Trash stays there. An edit takes such a draft back to Drafts, so it
+        // leaves Trash on Gmail too, unless the user has put it back since.
+        api.untrash_message(&saved_message_id).await?;
     }
     Ok(())
+}
+
+/// Whether Gmail's answer to drafts.create or drafts.update has the draft's
+/// message in `label`.
+fn draft_has_label(draft: &Value, label: &str) -> bool {
+    draft
+        .pointer("/message/labelIds")
+        .and_then(Value::as_array)
+        .is_some_and(|labels| labels.iter().any(|id| id.as_str() == Some(label)))
+}
+
+/// Whether the local draft `draft_id` is in Drafts.
+async fn in_drafts(ctx: &SyncCtx, draft_id: i64) -> Result<bool> {
+    ctx.db
+        .read(move |conn| {
+            let role: Option<String> = conn
+                .query_row(
+                    "SELECT f.role FROM messages m JOIN folders f ON f.id = m.folder_id
+                     WHERE m.id = ?1",
+                    params![draft_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            Ok(role.as_deref() == Some(roles::DRAFTS))
+        })
+        .await
 }
 
 async fn persist_remote_draft_identity(
@@ -4913,11 +4961,15 @@ async fn apply_action(
                     remove.push("INBOX".into());
                 }
                 _ => {
-                    if let Some(provider_id) = target_provider {
-                        add.push(provider_id);
-                    }
-                    if let Some(provider_id) = source_provider {
-                        remove.push(provider_id);
+                    add.extend(label_to_add(target_provider, is_draft));
+                    match source_provider {
+                        // Gmail takes no label changes on a draft, and
+                        // messages.untrash is its way out of Trash.
+                        Some(source) if is_draft && source == "TRASH" => {
+                            api.untrash_message(&provider_message_id).await?;
+                        }
+                        Some(source) => remove.push(source),
+                        None => {}
                     }
                 }
             }
@@ -4936,6 +4988,12 @@ async fn apply_action(
         api.modify_message(&provider_message_id, &add, &remove)
             .await
     }
+}
+
+/// The label a move to another folder adds. Gmail refuses to add DRAFT, and a
+/// draft keeps it wherever it moves, as when Undo takes one out of Trash.
+fn label_to_add(target: Option<String>, is_draft: bool) -> Option<String> {
+    target.filter(|label| !(is_draft && label == "DRAFT"))
 }
 
 /// The Gmail conversation an action may change as a whole. An action on one
@@ -5937,6 +5995,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_draft_in_trash_leaves_drafts_though_gmail_keeps_its_label() {
+        use crate::models::MailGrouping;
+        let (_dir, ctx, config) = gmail_account().await;
+        ctx.db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO folders (id, account_id, path, role) VALUES
+                       (6, 1, '[Gmail]/Drafts', 'drafts'),
+                       (7, 1, '[Gmail]/Trash', 'trash');
+                     INSERT INTO gmail_labels (account_id, provider_id, name, folder_id) VALUES
+                       (1, 'DRAFT', 'DRAFT', 6),
+                       (1, 'TRASH', 'TRASH', 7);",
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // users.messages.trash adds TRASH to a draft, and DRAFT stays.
+        let resources = [
+            ("kept", json!(["DRAFT"])),
+            ("trashed", json!(["DRAFT", "TRASH"])),
+        ]
+        .map(|(id, labels)| {
+            json!({
+                "id": id, "threadId": id, "labelIds": labels,
+                "internalDate": "1000",
+                "payload": {"headers": [{"name": "Subject", "value": id}]}
+            })
+        });
+        store_resources(
+            &ctx,
+            &config,
+            &resources,
+            None,
+            false,
+            true,
+            None,
+            Arrivals::None,
+        )
+        .await
+        .unwrap();
+
+        for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
+            let badges = ctx
+                .db
+                .read(move |conn| repo::counts::mailbox_badge_counts(conn, grouping))
+                .await
+                .unwrap();
+            assert_eq!(badges[0].drafts, 1, "{grouping:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn rules_sort_only_the_mail_the_history_added() {
         use crate::models::{MailRule, RuleAction, RuleCondition, RuleField, RuleOp};
         let (_dir, ctx, config) = gmail_account().await;
@@ -6198,6 +6309,14 @@ mod tests {
         );
         assert_eq!(retry_after_in_message("Retry after a while"), None);
         assert_eq!(retry_after_in_message("User-rate limit exceeded"), None);
+    }
+
+    #[test]
+    fn a_draft_moves_back_to_drafts_without_adding_its_label() {
+        let label = |id: &str, is_draft| label_to_add(Some(id.into()), is_draft);
+        assert_eq!(label("DRAFT", true), None);
+        assert_eq!(label("Label_1", true).as_deref(), Some("Label_1"));
+        assert_eq!(label("DRAFT", false).as_deref(), Some("DRAFT"));
     }
 
     #[test]
