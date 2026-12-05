@@ -75,10 +75,7 @@ async fn request_raw(
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body.to_string());
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| CoreError::Network(format!("graph request failed: {e}")))?;
+    let resp = req.send().await.map_err(send_error)?;
 
     let status = resp.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
@@ -134,6 +131,17 @@ async fn request_json(
         )));
     }
     serde_json::from_str(&text).map_err(|e| CoreError::Other(format!("graph response parse: {e}")))
+}
+
+/// A request that never got an answer. Unreachable is offline, as for the
+/// other calendar servers, so calendar sync and its queued changes wait for
+/// the network instead of failing.
+fn send_error(error: reqwest::Error) -> CoreError {
+    if error.is_connect() || error.is_timeout() {
+        CoreError::Offline
+    } else {
+        CoreError::Network(format!("graph request failed: {error}"))
+    }
 }
 
 fn validated_graph_url(path_or_url: &str) -> Result<url::Url> {
@@ -754,6 +762,24 @@ fn graph_datetime(ms: i64, all_day: bool) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_unreachable_server_is_offline() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let error = crate::net::tls::client_builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://127.0.0.1:{port}/"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(matches!(send_error(error), CoreError::Offline));
+    }
 
     fn ms(time: &str) -> i64 {
         chrono::DateTime::parse_from_rfc3339(time)

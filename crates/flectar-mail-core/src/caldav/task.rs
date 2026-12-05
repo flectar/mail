@@ -26,6 +26,9 @@ use super::sync::{Synced, sync_connection};
 const COLLECTION_REFRESH_SECS: i64 = 6 * 60 * 60;
 const SCHEDULING_REFRESH_MS: i64 = 24 * 60 * 60 * 1_000;
 const MAX_ATTEMPTS: i64 = 8;
+/// How soon an action waiting for its calendar is looked at again: at the
+/// first cycle after.
+const WAITING_RETRY_MS: i64 = 60_000;
 
 /// The kind of a queued answer to an invitation.
 pub const ANSWER_KIND: &str = "cal_answer";
@@ -351,13 +354,9 @@ impl Cycle<'_> {
             if let Err(error) = &outcome {
                 tracing::warn!("answer {} to an invitation failed: {error}", action.id);
             }
-            answered.push((
-                action.id,
-                action.attempts,
-                outcome.err().map(|e| e.to_string()),
-            ));
+            answered.push((action.id, action.attempts, Outcome::of(&outcome)));
         }
-        self.settle(answered).await?;
+        settle(self.db, answered).await?;
 
         // One snapshot routes every pending change to exactly one connection.
         let mut routes = self
@@ -423,13 +422,9 @@ impl Cycle<'_> {
                 tracing::warn!("reminders {} of an event failed: {error}", action.id);
             }
             changed |= outcome.as_ref().is_ok_and(|&reminded| reminded);
-            reminded.push((
-                action.id,
-                action.attempts,
-                outcome.err().map(|e| e.to_string()),
-            ));
+            reminded.push((action.id, action.attempts, Outcome::of(&outcome)));
         }
-        self.settle(reminded).await?;
+        settle(self.db, reminded).await?;
 
         if changed || states_changed {
             self.bus.emit(CoreEvent::CalendarUpdated { account_id });
@@ -541,9 +536,9 @@ impl Cycle<'_> {
             .iter()
             .find(|(cfg, _)| cfg.id == calendar.connection_id)
         else {
-            return Err(CoreError::Other(
-                "the calendar holding the invitation did not sign in".into(),
-            ));
+            // Its calendar didn't sign in, and the cycle recorded why: the
+            // answer waits for it (see `Outcome::Waiting`).
+            return Err(CoreError::Offline);
         };
         let comment = answer.comment.as_deref();
         match session {
@@ -644,32 +639,6 @@ impl Cycle<'_> {
         }
     }
 
-    /// Keep what became of actions carried out on their own: done, failed
-    /// for good after [`MAX_ATTEMPTS`], or tried again later, each time
-    /// later than the last.
-    async fn settle(&self, outcomes: Vec<(i64, i64, Option<String>)>) -> Result<()> {
-        if outcomes.is_empty() {
-            return Ok(());
-        }
-        self.db
-            .write(move |conn| {
-                for (id, attempts, error) in &outcomes {
-                    match error {
-                        None => repo::actions::set_state(conn, *id, "done", None)?,
-                        Some(message) if *attempts + 1 >= MAX_ATTEMPTS => {
-                            repo::actions::set_state(conn, *id, "failed", Some(message))?
-                        }
-                        Some(message) => {
-                            let backoff = 60_000 * (1 << (*attempts).min(6));
-                            repo::actions::bump_attempt(conn, *id, now_ms() + backoff, message)?
-                        }
-                    }
-                }
-                Ok(())
-            })
-            .await
-    }
-
     /// Give an event's calendar server the reminders chosen for it, when
     /// they still wait: Outlook keeps one, through Graph; Google's own API
     /// sets them on the user's copy, even of a meeting someone else
@@ -712,9 +681,9 @@ impl Cycle<'_> {
             .iter()
             .find(|(cfg, _, _)| cfg.id == calendar.connection_id)
         else {
-            return Err(CoreError::Other(
-                "the calendar holding the event did not sign in".into(),
-            ));
+            // Its calendar didn't sign in, and the cycle recorded why: the
+            // choice waits for it (see `Outcome::Waiting`).
+            return Err(CoreError::Offline);
         };
         let owner = Owner::Account(self.account_id);
         match session {
@@ -827,6 +796,62 @@ impl Cycle<'_> {
     }
 }
 
+/// What became of an action the cycle carries out on its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Outcome {
+    Done,
+    /// The server turned it down, or it failed some other way. It is tried
+    /// again later, until [`MAX_ATTEMPTS`].
+    Failed(String),
+    /// Its calendar couldn't be reached or didn't sign in, asked to wait,
+    /// or needs the user to sign in again. It waits for that without using
+    /// up a try, as the mail queue's actions wait for the network
+    /// ([`repo::actions::defer_offline`]).
+    Waiting(String),
+}
+
+impl Outcome {
+    fn of<T>(result: &Result<T>) -> Self {
+        match result {
+            Ok(_) => Self::Done,
+            Err(
+                error @ (CoreError::Offline
+                | CoreError::NeedsReauth
+                | CoreError::RateLimited { .. }),
+            ) => Self::Waiting(error.to_string()),
+            Err(error) => Self::Failed(error.to_string()),
+        }
+    }
+}
+
+/// Keep what became of actions the cycle carried out on their own: done,
+/// tried again later, each time later than the last, until
+/// [`MAX_ATTEMPTS`], or waiting for their calendar.
+async fn settle(db: &Db, outcomes: Vec<(i64, i64, Outcome)>) -> Result<()> {
+    if outcomes.is_empty() {
+        return Ok(());
+    }
+    db.write(move |conn| {
+        for (id, attempts, outcome) in &outcomes {
+            match outcome {
+                Outcome::Done => repo::actions::set_state(conn, *id, "done", None)?,
+                Outcome::Waiting(message) => {
+                    repo::actions::defer_offline(conn, *id, now_ms() + WAITING_RETRY_MS, message)?
+                }
+                Outcome::Failed(message) if *attempts + 1 >= MAX_ATTEMPTS => {
+                    repo::actions::set_state(conn, *id, "failed", Some(message))?
+                }
+                Outcome::Failed(message) => {
+                    let backoff = 60_000 * (1 << (*attempts).min(6));
+                    repo::actions::bump_attempt(conn, *id, now_ms() + backoff, message)?
+                }
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -919,6 +944,76 @@ mod tests {
             .await
             .unwrap();
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn an_action_whose_calendar_was_not_reached_waits() {
+        let failed = |error| Outcome::of(&Err::<(), _>(error));
+        assert_eq!(Outcome::of(&Ok(())), Outcome::Done);
+        assert!(matches!(failed(CoreError::Offline), Outcome::Waiting(_)));
+        assert!(matches!(
+            failed(CoreError::NeedsReauth),
+            Outcome::Waiting(_)
+        ));
+        assert!(matches!(
+            failed(CoreError::RateLimited {
+                service: "graph.microsoft.com".into(),
+                kind: crate::error::LimitKind::Requests,
+                retry_after: None,
+                detail: "429".into(),
+            }),
+            Outcome::Waiting(_)
+        ));
+        // The server answered, and said no.
+        assert!(matches!(
+            failed(CoreError::CalDav("PUT: HTTP 500".into())),
+            Outcome::Failed(_)
+        ));
+        assert!(matches!(
+            failed(CoreError::Network(
+                "graph PATCH event failed (400): bad reminder".into()
+            )),
+            Outcome::Failed(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn waiting_uses_up_no_tries() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        let ids = db
+            .write(|conn| {
+                let payload = serde_json::json!({ "eventId": 1 });
+                (0..3)
+                    .map(|_| {
+                        repo::actions::enqueue(conn, 4, REMINDERS_KIND, None, None, &payload, None)
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })
+            .await
+            .unwrap();
+        // Seven tries gone: waiting leaves the last one, and failing once
+        // more ends it.
+        let outcomes = vec![
+            (ids[0], 7, Outcome::Waiting("offline".into())),
+            (ids[1], 7, Outcome::Failed("PUT: HTTP 500".into())),
+            (ids[2], 0, Outcome::Failed("PUT: HTTP 500".into())),
+        ];
+        settle(&db, outcomes).await.unwrap();
+        let actions = db
+            .read(move |conn| {
+                ids.iter()
+                    .map(|&id| repo::actions::get(conn, id))
+                    .collect::<Result<Vec<_>>>()
+            })
+            .await
+            .unwrap();
+        let states: Vec<(&str, i64)> = actions
+            .iter()
+            .flatten()
+            .map(|action| (action.state.as_str(), action.attempts))
+            .collect();
+        assert_eq!(states, [("pending", 0), ("failed", 0), ("pending", 1)]);
     }
 
     #[test]
