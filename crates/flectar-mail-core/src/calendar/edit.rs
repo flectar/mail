@@ -8,11 +8,14 @@ use std::collections::HashMap;
 
 use chrono::{Duration, Local, TimeZone, Utc};
 
+use super::alarms::{AlarmKind, kind_of};
 use super::{
     CalendarParts, Component, IcsEvent, TzObservance, cal_address, escape, fmt_utc, fmt_utc_date,
     line_tzid, offset_for, param, param_value, parse_duration, parse_ics, property_is, raw_parts,
     split_prop, split_value, without_params,
 };
+use crate::mime::rand_token;
+use crate::models::now_ms;
 
 /// The properties a meeting link comes in. An event keeps only the best of
 /// them, so the server's copy keeps them all until the link changes.
@@ -123,6 +126,127 @@ pub(crate) fn edited(raw: &str, edit: &EventEdit<'_>) -> Option<String> {
             .insert(0, "PRODID:-//FlectarMail//FlectarMail Calendar//EN".into());
     }
     Some(parts.render())
+}
+
+/// `raw`, the server's copy of an event, reminding `minutes` before each
+/// occurrence of `uid` starts: the reminders chosen for it, in order. In
+/// each of its VEVENTs the alarms that remind by the start, at it or before
+/// (see [`Alarm::lead_minutes`]), give way to one for each of `minutes`.
+/// Those still chosen stay as they were, with their UID and when they were
+/// dismissed (RFC 9074 §4, §6.1). The other alarms stay too, such as one
+/// that sends mail or goes off at a set time, except one that does nothing
+/// (ACTION:NONE, Apple's "None") once the event has a reminder. None when
+/// the copy holds no VEVENT of `uid` or already reminds so.
+///
+/// [`Alarm::lead_minutes`]: super::alarms::Alarm::lead_minutes
+pub(crate) fn with_reminders(raw: &str, uid: &str, minutes: &[i64]) -> Option<String> {
+    let mut parts = CalendarParts::parse(raw);
+    let mut found = false;
+    let mut changed = false;
+    for component in parts.components.iter_mut().filter(|component| {
+        component.kind == "VEVENT"
+            && component.own_lines().any(|line| {
+                raw_parts(line).is_some_and(|(name, _, value)| {
+                    name.eq_ignore_ascii_case("UID") && value.trim() == uid
+                })
+            })
+    }) {
+        found = true;
+        changed |= remind_by(component, minutes);
+    }
+    (found && changed).then(|| parts.render())
+}
+
+/// One VEVENT's alarms made to remind `minutes` before it starts (see
+/// [`with_reminders`]). Whether that changed them.
+fn remind_by(component: &mut Component, minutes: &[i64]) -> bool {
+    let lines = std::mem::take(&mut component.lines);
+    let mut out = Vec::with_capacity(lines.len() + 6 * minutes.len());
+    let mut kept: Vec<i64> = Vec::new();
+    let mut changed = false;
+    let mut depth = 0usize;
+    // The VALARM being read, its lines from its BEGIN on.
+    let mut alarm: Option<Vec<String>> = None;
+    for line in lines {
+        let upper = line.trim().to_ascii_uppercase();
+        let begins = upper.starts_with("BEGIN:");
+        let ends = upper.starts_with("END:");
+        if let Some(block) = alarm.as_mut() {
+            block.push(line);
+            if begins {
+                depth += 1;
+            } else if ends {
+                depth -= 1;
+            }
+            if depth == 1 {
+                let block = alarm.take().unwrap_or_default();
+                let keep = match kind_of(&block) {
+                    AlarmKind::Reminds(found) => match found.lead_minutes() {
+                        Some(lead) if minutes.contains(&lead) => {
+                            kept.push(lead);
+                            true
+                        }
+                        Some(_) => false,
+                        None => true,
+                    },
+                    AlarmKind::Nothing => minutes.is_empty(),
+                    AlarmKind::Other => true,
+                };
+                if keep {
+                    out.extend(block);
+                } else {
+                    changed = true;
+                }
+            }
+            continue;
+        }
+        if begins {
+            depth += 1;
+            if depth == 2 && upper == "BEGIN:VALARM" {
+                alarm = Some(vec![line]);
+                continue;
+            }
+        } else if ends {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                for &lead in minutes.iter().filter(|lead| !kept.contains(lead)) {
+                    out.extend(reminder_lines(lead));
+                    changed = true;
+                }
+            }
+        }
+        out.push(line);
+    }
+    component.lines = out;
+    changed
+}
+
+/// A new alarm that shows a reminder `minutes` before the start, with a UID
+/// of its own (RFC 9074 §4).
+fn reminder_lines(minutes: i64) -> [String; 6] {
+    [
+        "BEGIN:VALARM".into(),
+        format!("UID:{}-{}@flectar-mail", now_ms(), rand_token()),
+        "ACTION:DISPLAY".into(),
+        "DESCRIPTION:Reminder".into(),
+        format!("TRIGGER:{}", lead_trigger(minutes)),
+        "END:VALARM".into(),
+    ]
+}
+
+/// A trigger `minutes` before the start, in the largest unit that holds it
+/// whole, as calendars write them: -PT15M, -PT1H, -P1D, -P1W.
+fn lead_trigger(minutes: i64) -> String {
+    const HOUR: i64 = 60;
+    const DAY: i64 = 24 * HOUR;
+    const WEEK: i64 = 7 * DAY;
+    match minutes {
+        0 => "PT0S".into(),
+        m if m % WEEK == 0 => format!("-P{}W", m / WEEK),
+        m if m % DAY == 0 => format!("-P{}D", m / DAY),
+        m if m % HOUR == 0 => format!("-PT{}H", m / HOUR),
+        m => format!("-PT{m}M"),
+    }
 }
 
 /// What the edit changed, by what the event's properties read as.

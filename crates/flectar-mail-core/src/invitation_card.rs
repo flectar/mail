@@ -83,16 +83,7 @@ impl Shown {
                 name: shown.organizer_name.clone(),
                 email,
             }),
-            attendees: shown
-                .attendees
-                .iter()
-                .map(|attendee| EventAttendee {
-                    email: attendee.email.clone(),
-                    name: attendee.name.clone(),
-                    partstat: attendee.partstat.clone(),
-                    answered_at: None,
-                })
-                .collect(),
+            attendees: shown.attendees.iter().map(EventAttendee::from).collect(),
             cancelled: shown.status.as_deref() == Some("CANCELLED"),
             sequence: shown.sequence,
             dtstamp: shown.dtstamp_ms,

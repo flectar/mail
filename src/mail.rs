@@ -1,7 +1,7 @@
 use crate::favicon::domain_from_address;
 use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
 use flectar_mail_core::{
-    Core,
+    Core, ReminderChoice,
     config::Paths,
     events::CoreEvent,
     models::{
@@ -3424,6 +3424,34 @@ impl CoreMailSource {
             })
             .await
             .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    /// The reminders of an event, or of `occurrence` (a RECURRENCE-ID) of
+    /// it, and whether the user can change them.
+    pub async fn event_reminder_choice(
+        &self,
+        event_id: i64,
+        occurrence: Option<i64>,
+    ) -> Result<ReminderChoice, String> {
+        self.core
+            .event_reminder_choice(event_id, occurrence)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Choose an event's reminders, in minutes before it starts, for every
+    /// occurrence of it; the core sends them to its calendar's server. What
+    /// it, or `occurrence` of it, has then comes back.
+    pub async fn choose_event_reminders(
+        &self,
+        event_id: i64,
+        occurrence: Option<i64>,
+        minutes: Vec<i64>,
+    ) -> Result<ReminderChoice, String> {
+        self.core
+            .choose_event_reminders(event_id, occurrence, minutes)
+            .await
             .map_err(|error| error.to_string())
     }
 

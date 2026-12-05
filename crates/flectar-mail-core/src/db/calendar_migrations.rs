@@ -154,6 +154,10 @@ CREATE INDEX idx_calendar_actions_due
     Migration::Plain(include_str!("migrations/calendar_007_event_url.sql")),
     Migration::Rows(super::repo::calendar::reread_links),
     Migration::Plain(include_str!("migrations/calendar_008_event_reminders.sql")),
+    Migration::Plain(include_str!("migrations/calendar_009_chosen_reminders.sql")),
+    Migration::Plain(include_str!(
+        "migrations/calendar_010_outlook_event_data.sql"
+    )),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -475,6 +479,45 @@ mod tests {
                 .is_err()
         );
         assert!(!foreign_key_violations(&conn));
+    }
+
+    #[test]
+    fn outlook_events_come_down_again_and_waiting_edits_send_every_field() {
+        let mut conn = staged(10);
+        conn.execute_batch(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (1, 7, 'microsoft', 'https://graph.test/'),
+                    (2, 7, 'generic', 'https://dav.test/');
+             INSERT INTO calendars (id, account_id, connection_id, url, sync_token)
+             VALUES (1, 7, 1, 'graph-calendar', 'https://graph.test/delta?token=1'),
+                    (2, 7, 2, 'https://dav.test/cal/', 'dav-token');
+             INSERT INTO calendar_events (id, account_id, ical_uid, starts_at, dirty, deleted)
+             VALUES (1, 7, 'edited', 1000, 1, 0),
+                    (2, 7, 'synced', 1000, 0, 0),
+                    (3, 7, 'removed', 1000, 1, 1);",
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        let tokens: Vec<Option<String>> = conn
+            .prepare("SELECT sync_token FROM calendars ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(tokens, [None, Some("dav-token".to_owned())]);
+
+        let edited: Vec<i64> = conn
+            .prepare("SELECT edited_fields FROM calendar_events ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let all = crate::db::repo::calendar::EditedFields::ALL.bits();
+        assert_eq!(edited, [all, 0, 0]);
     }
 
     #[test]

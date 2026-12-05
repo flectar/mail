@@ -3,10 +3,12 @@
 //! An occurrence reminds by the alarms its event carries: its VALARMs
 //! (RFC 5545 §3.6.6), or the one reminder Microsoft Graph gives. The events
 //! kept here, the ones made here and the invitations answered from mail,
-//! remind by the default reminders when they carry none, as other
-//! calendars give theirs to the events they make or accept; events from a
-//! calendar server carry the reminders the user set there. An invitation
-//! reminds only once accepted or answered Maybe (see [`crate::reminds`]).
+//! remind by the default reminders until they are on a calendar server,
+//! and take them along when they go up, as other calendars give theirs to
+//! the events they make or accept (see [`crate::caldav::route`]). Reminders
+//! chosen for an event here apply at once, and go to its calendar's server
+//! (see [`crate::caldav::task::REMINDERS_KIND`]). An invitation reminds only
+//! once accepted or answered Maybe (see [`crate::reminds`]).
 //!
 //! Each occurrence has one reminder, told of again as each of its alarms
 //! goes off, and the calendar store keeps what became of it: shown,
@@ -21,14 +23,14 @@ use std::future::Future;
 use chrono::TimeZone;
 
 use crate::Core;
-use crate::calendar::alarms::{self, Alarm, EventAlarms};
+use crate::calendar::alarms::{self, Alarm, EventAlarms, MAX_LEAD_MINUTES};
 use crate::db::repo::{
     self,
     event_reminders::{ReminderState, Source},
 };
-use crate::error::Result;
+use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
-use crate::models::{CalendarEvent, Settings, now_ms};
+use crate::models::{CalendarConnectionKind, CalendarEvent, Settings, now_ms};
 
 const MINUTE_MS: i64 = 60_000;
 const DAY_MS: i64 = 24 * 60 * MINUTE_MS;
@@ -44,7 +46,8 @@ const SLACK_MS: i64 = DAY_MS;
 const LOOK_AGAIN_MS: i64 = 6 * 60 * MINUTE_MS;
 /// How long a reminder the system couldn't show waits for another try.
 const RETRY_MS: i64 = MINUTE_MS;
-/// The most default reminders an event gets.
+/// The most default reminders an event gets, and the most it can be given
+/// where its calendar's server keeps no number: Google Calendar keeps five.
 pub const MAX_DEFAULT_REMINDERS: usize = 5;
 
 /// One reminder for the app to show. The fields are raw values: the app
@@ -84,6 +87,23 @@ impl From<&ReminderState> for ShownReminder {
             occurrence: state.occurrence,
         }
     }
+}
+
+/// The reminders of an event, as its details show them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReminderChoice {
+    /// Minutes before the start, the nearest to it first.
+    pub minutes: Vec<i64>,
+    /// They are the default reminders: the event has none of its own yet.
+    pub defaults: bool,
+    /// How many alarms it has besides, set in another app, such as at a set
+    /// time or before it ends. They stay as they are.
+    pub others: usize,
+    /// The most reminders it can have: Outlook keeps one, Google five.
+    pub most: usize,
+    /// Whether they can be changed: not in a calendar the user may only
+    /// read.
+    pub changeable: bool,
 }
 
 /// What became of a reminder the app was asked to show.
@@ -266,6 +286,101 @@ impl Core {
         Ok(join_url)
     }
 
+    /// The reminders of an event, or of one occurrence of it (its
+    /// RECURRENCE-ID), as its details show them.
+    pub async fn event_reminder_choice(
+        &self,
+        event_id: i64,
+        occurrence: Option<i64>,
+    ) -> Result<ReminderChoice> {
+        let defaults = default_alarms(&self.get_settings().await?);
+        let (row, source, calendar) = self
+            .calendar_db
+            .read(move |conn| {
+                let row = repo::calendar::sync_row_for(conn, event_id)?;
+                let source = repo::event_reminders::sources(conn, &[event_id])?.remove(&event_id);
+                let calendar = match row.as_ref().and_then(|row| row.event.calendar_id) {
+                    Some(id) => repo::caldav::get_calendar(conn, id)?,
+                    None => None,
+                };
+                Ok((row, source, calendar))
+            })
+            .await?;
+        let row = row
+            .filter(|row| !row.deleted)
+            .ok_or_else(|| CoreError::NotFound("event".into()))?;
+        let mut event = row.event;
+        event.recurrence_id = occurrence;
+        let (alarms, defaults) =
+            alarms_for(&event, source.as_ref(), &defaults, &mut HashMap::new());
+        let leads: Vec<i64> = alarms.iter().filter_map(Alarm::lead_minutes).collect();
+        let others = alarms.len() - leads.len();
+        let minutes = lead_minutes(leads, usize::MAX);
+        let kind = calendar.as_ref().map(|calendar| calendar.kind);
+        Ok(ReminderChoice {
+            most: most_reminders(kind).unwrap_or(MAX_DEFAULT_REMINDERS.max(minutes.len())),
+            minutes,
+            defaults,
+            others,
+            changeable: calendar.is_none_or(|calendar| !calendar.read_only),
+        })
+    }
+
+    /// Choose the reminders of an event, in minutes before it starts. They
+    /// apply at once, to every occurrence, and go to its calendar's server
+    /// when it is on one, for the user's other devices. What it has then
+    /// comes back, as for [`Self::event_reminder_choice`] with `occurrence`.
+    pub async fn choose_event_reminders(
+        &self,
+        event_id: i64,
+        occurrence: Option<i64>,
+        minutes: Vec<i64>,
+    ) -> Result<ReminderChoice> {
+        let (row, calendar) = self
+            .calendar_db
+            .read(move |conn| {
+                let row = repo::calendar::sync_row_for(conn, event_id)?;
+                let calendar = match row.as_ref().and_then(|row| row.event.calendar_id) {
+                    Some(id) => repo::caldav::get_calendar(conn, id)?,
+                    None => None,
+                };
+                Ok((row, calendar))
+            })
+            .await?;
+        let row = row
+            .filter(|row| !row.deleted)
+            .ok_or_else(|| CoreError::NotFound("event".into()))?;
+        if calendar.as_ref().is_some_and(|calendar| calendar.read_only) {
+            return Err(CoreError::Other(
+                "the event's calendar can only be read".into(),
+            ));
+        }
+        let kind = calendar.as_ref().map(|calendar| calendar.kind);
+        let minutes = lead_minutes(minutes, most_reminders(kind).unwrap_or(usize::MAX));
+        let account_id = row.event.account_id;
+        // An event its calendar's server has or will have; an invitation
+        // only goes up to a CalDAV server (see `crate::caldav::route`).
+        // Others reach their server when it brings its own copy, and the
+        // choice follows them there (`repo::calendar::upsert_remote`).
+        let reaches_server = row.caldav_href.is_some()
+            || kind
+                .is_some_and(|kind| row.event.is_local || kind == CalendarConnectionKind::Generic);
+        self.calendar_db
+            .write(move |conn| {
+                repo::event_reminders::choose(conn, event_id, &minutes)?;
+                if reaches_server {
+                    repo::event_reminders::send_choice(conn, account_id, event_id)?;
+                }
+                Ok(())
+            })
+            .await?;
+        if reaches_server {
+            self.nudge_cal(Some(account_id)).await;
+        }
+        self.bus.emit(CoreEvent::RemindersChanged);
+        self.event_reminder_choice(event_id, occurrence).await
+    }
+
     fn has_calendar_store(&self) -> bool {
         self.calendar_db.is_open() || self.paths.calendar_db_file().exists()
     }
@@ -357,13 +472,7 @@ fn plan(
         if end <= now {
             continue;
         }
-        let alarms = alarms_of(event, sources.get(&event.id), &mut parsed).unwrap_or_else(|| {
-            if kept_here(event) && !event.all_day {
-                defaults.to_vec()
-            } else {
-                Vec::new()
-            }
-        });
+        let (alarms, _) = alarms_for(event, sources.get(&event.id), defaults, &mut parsed);
         let mut latest: Option<(i64, Alarm)> = None;
         for alarm in alarms {
             let first = alarm.first(start, end);
@@ -495,19 +604,64 @@ fn may_remind(event: &CalendarEvent) -> bool {
 
 /// Whether the default reminders are the event's to have: made here, or an
 /// invitation answered from mail, whose organizer's alarms were left out.
-fn kept_here(event: &CalendarEvent) -> bool {
+pub(crate) fn kept_here(event: &CalendarEvent) -> bool {
     event.is_local || event.message_id.is_some()
 }
 
-/// The alarms an event carries, or `None` when it carries none. An event in
-/// an Outlook calendar always says whether it reminds.
+/// The alarms an occurrence reminds by, and whether they are the default
+/// reminders: an event kept here has those until it is on a calendar
+/// server, which then has them too.
+fn alarms_for(
+    event: &CalendarEvent,
+    source: Option<&Source>,
+    defaults: &[Alarm],
+    parsed: &mut HashMap<i64, EventAlarms>,
+) -> (Vec<Alarm>, bool) {
+    if let Some(alarms) = alarms_of(event, source, parsed) {
+        return (alarms, false);
+    }
+    let on_server = source.is_some_and(|source| source.on_server);
+    if kept_here(event) && !event.all_day && !on_server {
+        (defaults.to_vec(), true)
+    } else {
+        (Vec::new(), false)
+    }
+}
+
+/// The alarms an event carries, or `None` when it carries none: the ones
+/// chosen for it here, else the ones its calendar's server gives. An event
+/// in an Outlook calendar always says whether it reminds.
 fn alarms_of(
     event: &CalendarEvent,
     source: Option<&Source>,
     parsed: &mut HashMap<i64, EventAlarms>,
 ) -> Option<Vec<Alarm>> {
     let source = source?;
-    if source.microsoft {
+    let raw = source.raw.as_deref().filter(|raw| !raw.trim().is_empty());
+    let mut copy = |raw| {
+        parsed
+            .entry(event.id)
+            .or_insert_with(|| alarms::parse(raw))
+            .of(event.recurrence_id)
+    };
+    if let Some(chosen) = &source.chosen {
+        // The copy's other alarms stay, as its server will have them (see
+        // `crate::calendar::edit::with_reminders`).
+        let others = raw.and_then(&mut copy).unwrap_or_default();
+        return Some(
+            chosen
+                .iter()
+                .copied()
+                .map(Alarm::before_start)
+                .chain(
+                    others
+                        .into_iter()
+                        .filter(|alarm| alarm.lead_minutes().is_none()),
+                )
+                .collect(),
+        );
+    }
+    if source.microsoft && source.on_server {
         return Some(
             source
                 .reminder_minutes
@@ -516,26 +670,47 @@ fn alarms_of(
                 .collect(),
         );
     }
-    let raw = source.raw.as_deref().filter(|raw| !raw.trim().is_empty())?;
-    parsed
-        .entry(event.id)
-        .or_insert_with(|| alarms::parse(raw))
-        .of(event.recurrence_id)
+    raw.and_then(copy)
 }
 
-/// The default reminders as alarms: at most [`MAX_DEFAULT_REMINDERS`], and
-/// none further ahead than reminders are looked for.
-fn default_alarms(settings: &Settings) -> Vec<Alarm> {
-    let mut minutes: Vec<i64> = settings
-        .default_reminders
-        .iter()
-        .copied()
-        .filter(|minutes| (0..=HORIZON_MS / MINUTE_MS).contains(minutes))
+/// The most reminders an event in a calendar of this kind can have, when
+/// its server keeps a number.
+fn most_reminders(kind: Option<CalendarConnectionKind>) -> Option<usize> {
+    match kind? {
+        CalendarConnectionKind::Microsoft => Some(1),
+        CalendarConnectionKind::Google => Some(MAX_DEFAULT_REMINDERS),
+        CalendarConnectionKind::Generic => None,
+    }
+}
+
+/// Reminders as minutes before the start, as an event keeps them: the
+/// nearest to the start first, each once, none further ahead than
+/// [`MAX_LEAD_MINUTES`], and at most `most`.
+pub(crate) fn lead_minutes(minutes: impl IntoIterator<Item = i64>, most: usize) -> Vec<i64> {
+    let mut minutes: Vec<i64> = minutes
+        .into_iter()
+        .filter(|minutes| (0..=MAX_LEAD_MINUTES).contains(minutes))
         .collect();
     minutes.sort_unstable();
     minutes.dedup();
-    minutes.truncate(MAX_DEFAULT_REMINDERS);
-    minutes.into_iter().map(Alarm::before_start).collect()
+    minutes.truncate(most);
+    minutes
+}
+
+/// The default reminders, in minutes before the start.
+pub(crate) fn default_minutes(settings: &Settings) -> Vec<i64> {
+    lead_minutes(
+        settings.default_reminders.iter().copied(),
+        MAX_DEFAULT_REMINDERS,
+    )
+}
+
+/// The default reminders as alarms.
+fn default_alarms(settings: &Settings) -> Vec<Alarm> {
+    default_minutes(settings)
+        .into_iter()
+        .map(Alarm::before_start)
+        .collect()
 }
 
 /// When an occurrence starts and ends. An all-day one runs from midnight to
