@@ -538,6 +538,8 @@ fn folder_tree_ids(mailboxes: &[MailboxEntry], folder_id: i64) -> Vec<i64> {
 
 struct FolderMutationUpdate {
     message: UiMessage,
+    /// The change failed, and `message` says why.
+    failed: bool,
     metadata: Option<mail::MailMetadata>,
     reveal_parent_id: Option<i64>,
     /// Mailbox shown when the change was made. The result moves the list to
@@ -3956,6 +3958,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 }
             }
             if !update.message.is_empty() {
+                // The sync status shows only in Settings: the notice tells
+                // what became of the change, and a failure stays until it's
+                // read.
+                if update.failed {
+                    undo::warn(&app, update.message.clone());
+                } else {
+                    undo::tell(&app, update.message.clone());
+                }
                 app.set_sync_status(update.message);
             }
         }
@@ -4031,6 +4041,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             } else {
                 None
             };
+            let failed = result.is_err();
             let message = match result {
                 Ok(()) => UiMessage::plain("Folder created."),
                 Err(error) => UiMessage::detail("Could not create folder: {}", error),
@@ -4038,6 +4049,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let _ = updates
                 .send(FolderMutationUpdate {
                     message,
+                    failed,
                     metadata,
                     reveal_parent_id: (parent_id >= 0).then_some(i64::from(parent_id)),
                     issued_scope: scope,
@@ -4064,6 +4076,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             } else {
                 None
             };
+            let failed = result.is_err();
             let message = match result {
                 Ok(()) => UiMessage::plain("Folder renamed."),
                 Err(error) => UiMessage::detail("Could not rename folder: {}", error),
@@ -4071,6 +4084,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let _ = updates
                 .send(FolderMutationUpdate {
                     message,
+                    failed,
                     metadata,
                     reveal_parent_id: None,
                     issued_scope: scope,
@@ -4109,6 +4123,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             } else {
                 None
             };
+            let failed = result.is_err();
             let message = match result {
                 Ok(()) => UiMessage::plain("Folder deleted."),
                 Err(error) => UiMessage::detail("Could not delete folder: {}", error),
@@ -4116,6 +4131,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let _ = updates
                 .send(FolderMutationUpdate {
                     message,
+                    failed,
                     metadata,
                     reveal_parent_id: None,
                     issued_scope: current_scope,
@@ -4151,6 +4167,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             } else {
                 None
             };
+            let failed = result.is_err();
             let message = match result {
                 Ok(()) => UiMessage::plain("Folder hidden. Show it again in Settings → Accounts."),
                 Err(error) => UiMessage::detail("Could not hide folder: {}", error),
@@ -4158,6 +4175,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let _ = updates
                 .send(FolderMutationUpdate {
                     message,
+                    failed,
                     metadata,
                     reveal_parent_id: None,
                     issued_scope: current_scope,
@@ -4192,6 +4210,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             } else {
                 None
             };
+            let failed = result.is_err();
             let message = match (result, listed) {
                 (Ok(()), true) => UiMessage::plain("Label shown."),
                 (Ok(()), false) => UiMessage::plain("Label hidden. It's under More."),
@@ -4201,6 +4220,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let _ = updates
                 .send(FolderMutationUpdate {
                     message,
+                    failed,
                     metadata,
                     reveal_parent_id: None,
                     issued_scope: scope,
