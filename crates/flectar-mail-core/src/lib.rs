@@ -515,6 +515,33 @@ fn folder_exists() -> CoreError {
     CoreError::Other("a folder with this name already exists".into())
 }
 
+/// Files a new folder of mail kept only on this device, local mail's or a
+/// POP3 account's, in `parent` (its id and path) or at the top. Returns its
+/// id.
+fn insert_device_folder(
+    tx: &rusqlite::Transaction<'_>,
+    account_id: i64,
+    parent: Option<(i64, &str)>,
+    name: &str,
+) -> Result<i64> {
+    let delimiter = repo::folders::DEVICE_DELIMITER;
+    if name.contains(delimiter) {
+        return Err(CoreError::Other(format!(
+            "folder names cannot contain the hierarchy separator {delimiter:?}"
+        )));
+    }
+    let path = match parent {
+        Some((_, parent)) => format!("{parent}{delimiter}{name}"),
+        None => name.to_owned(),
+    };
+    if repo::folders::path_exists(tx, account_id, &path)? {
+        return Err(folder_exists());
+    }
+    let folder_id = repo::folders::upsert(tx, account_id, &path, Some(delimiter), None)?;
+    repo::folders::set_parent(tx, folder_id, parent.map(|(id, _)| id))?;
+    Ok(folder_id)
+}
+
 /// Gmail mail is only reachable through Google sign-in.
 fn gmail_needs_google_sign_in() -> CoreError {
     CoreError::Auth("Gmail accounts sign in with Google, not with a password".into())
@@ -1748,13 +1775,14 @@ impl Core {
         self.db.read(|conn| repo::accounts::list(conn)).await
     }
 
-    /// The account of local mail, once an import has created it. Cheaper
-    /// than [`Self::local_mail`], which also measures it.
+    /// The account of local mail, once an import or its first folder has
+    /// created it. Cheaper than [`Self::local_mail`], which also measures it.
     pub async fn local_mail_account(&self) -> Result<Option<i64>> {
         self.db.read(|conn| repo::local::id(conn)).await
     }
 
-    /// Mail kept on this device, once an import has created it.
+    /// Mail kept on this device, once an import or its first folder has
+    /// created it.
     pub async fn local_mail(&self) -> Result<Option<LocalMail>> {
         self.db
             .read(|conn| {
@@ -5688,32 +5716,41 @@ impl Core {
                     .await?
             }
             MailProtocol::Pop3 | MailProtocol::Local => {
-                let delimiter = repo::folders::DEVICE_DELIMITER;
-                if name.contains(delimiter) {
-                    return Err(CoreError::Other(format!(
-                        "folder names cannot contain the hierarchy separator {delimiter:?}"
-                    )));
-                }
-                let parent_local_id = parent.as_ref().map(|folder| folder.id);
-                let path = parent
-                    .as_ref()
-                    .map(|parent| format!("{}{delimiter}{name}", parent.path))
-                    .unwrap_or(name);
                 self.db
                     .write(move |conn| {
                         let tx = conn.transaction()?;
-                        if repo::folders::path_exists(&tx, account_id, &path)? {
-                            return Err(folder_exists());
-                        }
-                        let folder_id =
-                            repo::folders::upsert(&tx, account_id, &path, Some(delimiter), None)?;
-                        repo::folders::set_parent(&tx, folder_id, parent_local_id)?;
+                        let parent = parent
+                            .as_ref()
+                            .map(|folder| (folder.id, folder.path.as_str()));
+                        let folder_id = insert_device_folder(&tx, account_id, parent, &name)?;
                         tx.commit()?;
                         Ok(folder_id)
                     })
                     .await?
             }
         };
+        self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
+        Ok(folder_id)
+    }
+
+    /// Create a folder at the top of the mail kept on this device, which
+    /// starts with it when there's none yet, as people keep mail there
+    /// without importing any (#590). Both happen in one transaction, so a
+    /// folder that can't be made leaves no empty local mail behind. Returns
+    /// the folder's id.
+    pub async fn create_device_folder(&self, name: String) -> Result<i64> {
+        let name = validate_folder_leaf(&name)?;
+        let (account_id, folder_id) = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let account_id = repo::local::ensure(&tx)?;
+                let folder_id = insert_device_folder(&tx, account_id, None, &name)?;
+                tx.commit()?;
+                Ok((account_id, folder_id))
+            })
+            .await?;
+        self.spawn_local_actor(account_id).await;
         self.bus.emit(CoreEvent::MailUpdated { thread_ids: vec![] });
         Ok(folder_id)
     }
@@ -17492,6 +17529,14 @@ mod unsubscribe_offer_tests {
 fn account_setup_is_send(core: &Core, args: AddPasswordAccountArgs) {
     fn send<T: Send>(_: T) {}
     send(core.add_account_password(args));
+}
+
+/// It creates folders on this device there too (#590).
+#[cfg(test)]
+#[allow(dead_code)]
+fn device_folder_is_send(core: &Core) {
+    fn send<T: Send>(_: T) {}
+    send(core.create_device_folder(String::new()));
 }
 
 #[cfg(test)]

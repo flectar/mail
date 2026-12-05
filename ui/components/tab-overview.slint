@@ -134,8 +134,8 @@ component TabCard inherits Rectangle {
             close-button := IconButton {
                 x: parent.width - self.width - 4px;
                 y: (TabCardMetrics.header - self.height) / 2;
-                width: 40px;
-                height: 40px;
+                width: LayoutMetrics.desktop-icon-button-size;
+                height: LayoutMetrics.desktop-icon-button-size;
                 icon: @image-url("../icons/lucide/outline/x.svg");
                 icon-size: 14px;
                 icon-color: AppTheme.secondary;

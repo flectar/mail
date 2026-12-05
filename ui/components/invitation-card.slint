@@ -37,7 +37,7 @@ component CardNote inherits HorizontalLayout {
 component AnswerButton inherits Button {
     in property <string> answer;
     in property <bool> compact;
-    height: root.compact ? 40px : 32px;
+    height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
     preferred-width: root.compact ? 0px : max(88px, self.content-width);
     min-width: self.preferred-width;
     horizontal-stretch: root.compact ? 1 : 0;
@@ -52,7 +52,7 @@ component AnswerButton inherits Button {
 
 component JoinButton inherits Button {
     in property <bool> compact;
-    height: root.compact ? 40px : 32px;
+    height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
     preferred-width: max(88px, self.content-width);
     min-width: self.preferred-width;
     horizontal-stretch: root.compact ? 1 : 0;
@@ -257,7 +257,7 @@ export component InvitationCard inherits Rectangle {
             if Invitation.answerable : AnswerButton { compact: root.compact; answer: "TENTATIVE"; text: @tr("Maybe"); }
             if Invitation.answerable : AnswerButton { compact: root.compact; answer: "DECLINED"; text: @tr("Decline"); }
             if Invitation.removable : Button {
-                height: root.compact ? 40px : 32px;
+                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 preferred-width: max(96px, self.content-width);
                 min-width: self.preferred-width;
                 horizontal-stretch: root.compact ? 1 : 0;
@@ -266,7 +266,7 @@ export component InvitationCard inherits Rectangle {
                 clicked => { Invitation.remove(); }
             }
             if Invitation.addable : Button {
-                height: root.compact ? 40px : 32px;
+                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 preferred-width: max(96px, self.content-width);
                 min-width: self.preferred-width;
                 horizontal-stretch: root.compact ? 1 : 0;

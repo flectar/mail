@@ -371,6 +371,8 @@ export component WorkspaceSearchToolbar inherits Rectangle {
         padding-left: clearance.leading;
         padding-right: clearance.trailing;
         spacing: 6px;
+        // The field is shorter than the icon buttons; it centers on them.
+        cross-axis-alignment: center;
 
         if root.show-leading : ToolbarIconButton {
             width: LayoutMetrics.desktop-icon-button-size;

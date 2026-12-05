@@ -198,7 +198,7 @@ component AnswerField inherits VerticalLayout {
             { answer: "TENTATIVE", response: "tentative", label: @tr("Maybe") },
             { answer: "DECLINED", response: "declined", label: @tr("Decline") },
         ] : Button {
-            height: root.compact ? 40px : 32px;
+            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
             width: max(88px, self.content-width);
             text: choice.label;
             checkable: true;
@@ -224,7 +224,7 @@ component AnswerField inherits VerticalLayout {
             spacing: 8px;
             alignment: start;
             Button {
-                height: root.compact ? 40px : 32px;
+                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 width: max(88px, self.content-width);
                 text: @tr("This event");
                 primary: true;
@@ -234,7 +234,7 @@ component AnswerField inherits VerticalLayout {
                 }
             }
             Button {
-                height: root.compact ? 40px : 32px;
+                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 width: max(88px, self.content-width);
                 text: @tr("All events");
                 clicked => {
@@ -243,7 +243,7 @@ component AnswerField inherits VerticalLayout {
                 }
             }
             Button {
-                height: root.compact ? 40px : 32px;
+                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 width: max(88px, self.content-width);
                 text: @tr("Cancel");
                 clicked => { root.pending = ""; }
@@ -445,9 +445,10 @@ export component CalendarDetailsDialog inherits Rectangle {
         Button {
             visible: root.kind == "event" && root.editable;
             x: 24px;
-            y: parent.height - 52px;
+            // Centered in the 64px band under the divider.
+            y: parent.height - 32px - self.height / 2;
             width: max(90px, self.content-width);
-            height: 40px;
+            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
             text: @tr("Delete");
             destructive: true;
             clicked => { root.delete-event(); }
@@ -455,27 +456,30 @@ export component CalendarDetailsDialog inherits Rectangle {
         Button {
             visible: root.kind == "event" && root.removable;
             x: 24px;
-            y: parent.height - 52px;
+            // Centered in the 64px band under the divider.
+            y: parent.height - 32px - self.height / 2;
             width: max(90px, self.content-width);
-            height: 40px;
+            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
             text: @tr("Remove from calendar");
             clicked => { root.remove-event(); }
         }
         Button {
             visible: root.kind == "event" && root.editable;
             x: details-close.x - self.width - 8px;
-            y: parent.height - 52px;
+            // Centered in the 64px band under the divider.
+            y: parent.height - 32px - self.height / 2;
             width: max(82px, self.content-width);
-            height: 40px;
+            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
             text: @tr("Edit");
             primary: true;
             clicked => { root.edit-event(); }
         }
         details-close := Button {
             x: parent.width - self.width - 24px;
-            y: parent.height - 52px;
+            // Centered in the 64px band under the divider.
+            y: parent.height - 32px - self.height / 2;
             width: max(82px, self.content-width);
-            height: 40px;
+            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
             text: @tr("Close");
             clicked => { root.open = false; }
         }

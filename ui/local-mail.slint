@@ -1,8 +1,12 @@
-// Mail kept on this device, which belongs to no account: the mail the user
-// imported. Rust keeps it up to date.
+// Mail kept on this device, which belongs to no account: mail the user
+// imported or moved here. Rust keeps it up to date.
 export global LocalMailUi {
-    // Its account's id, or -1 until mail is imported.
+    // Its account's id, or -1 until an import or a first folder starts it.
     in property <int> account-id: -1;
+    // New folders can go here from any account's, which starts it when
+    // there's none yet. Desktops only: mail kept only on a phone is easily
+    // lost, so there it holds only what was imported (#590).
+    in property <bool> can-start: false;
     in property <int> messages: 0;
     in property <string> size: "";
     // The conversation the reader shows is local mail.

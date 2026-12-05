@@ -60,7 +60,7 @@ export component DetailEmptyState inherits Rectangle {
             horizontal-alignment: center;
         }
         if root.action-label != "" : Button {
-            height: 36px;
+            height: LayoutMetrics.medium-control-height;
             min-width: 156px;
             text: root.action-label;
             has-icon: true;
