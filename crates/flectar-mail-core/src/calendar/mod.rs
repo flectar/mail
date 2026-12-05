@@ -9,6 +9,7 @@ use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc, Weekda
 use std::{borrow::Cow, collections::HashMap};
 
 pub mod alarms;
+pub(crate) mod edit;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct IcsAttendee {
