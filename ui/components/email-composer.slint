@@ -1,6 +1,6 @@
 import { AccountMailPreferences } from "account-mail-preferences.slint";
 import { SenderPicker } from "sender-picker.slint";
-import { ScrollView, VerticalBox } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { AccountRow, ComposeAttachment, ComposeLink, ComposeContact, ComposeEditorTile, EmailTemplateRow } from "../models.slint";
 import { ComposerFromRow, ComposerHeader, ComposerRecipients, ComposerSubject } from "composer-fields.slint";
 import { ComposerAttachments, ComposerFooter, ComposerNotice, ComposerPhotos, ComposerToolbar, DiscardConfirmation, ImageAltEditor, ImageBar, ImageResizeFrame, LayoutBar, LayoutHtmlEditor, LinkEditor, TranslateEditor } from "composer-actions.slint";
@@ -92,6 +92,9 @@ export component EmailComposer inherits Rectangle {
     // Whether the selection is one layout block, kept in the layout it was pasted with.
     in property <bool> active-layout: false;
     in property <bool> can-pop-out: false;
+    // In the main window on the desktop: minimize and maximize.
+    in property <bool> can-resize: false;
+    in property <bool> maximized: false;
     // When the message reminds the user unless someone replies, as shown,
     // or empty.
     in property <string> remind-time: "";
@@ -140,6 +143,8 @@ export component EmailComposer inherits Rectangle {
 
     callback close;
     callback pop-out;
+    callback minimize;
+    callback toggle-maximize;
     callback back-requested;
     callback submit(bool);
     // What sending asks first: "subject", or "attachment" with the keyword
@@ -334,6 +339,11 @@ export component EmailComposer inherits Rectangle {
         root.image-alt-open = true;
     }
 
+    // Back from the bottom of the window, the cursor returns to the text.
+    public function focus-body() {
+        body-input.focus();
+    }
+
     function request-close() {
         if (root.sending) {
             return;
@@ -437,7 +447,7 @@ export component EmailComposer inherits Rectangle {
     drop-shadow-color: root.framed ? #00000035 : transparent;
     clip: true;
 
-    VerticalBox {
+    VerticalLayout {
         spacing: 0px;
 
         if !root.windowed : ComposerHeader {
@@ -445,6 +455,10 @@ export component EmailComposer inherits Rectangle {
             mode: root.mode;
             can-pop-out: root.can-pop-out && !root.sending;
             pop-out => { root.pop-out(); }
+            can-resize: root.can-resize;
+            maximized: root.maximized;
+            minimize => { root.minimize(); }
+            toggle-maximize => { root.toggle-maximize(); }
             control-hover-color: root.control-hover-color;
             muted-color: root.muted-color;
             raised-color: root.raised-color;
@@ -1006,8 +1020,8 @@ export component EmailComposer inherits Rectangle {
 
                     IconButton {
                         x: parent.width - 72px;
-                        width: 32px;
-                        height: 32px;
+                        width: LayoutMetrics.small-control-height;
+                        height: LayoutMetrics.small-control-height;
                         icon: @image-url("../icons/lucide/outline/pencil.svg");
                         icon-color: root.secondary-color;
                         hover-background: root.control-hover-color;
@@ -1017,8 +1031,8 @@ export component EmailComposer inherits Rectangle {
 
                     IconButton {
                         x: parent.width - 36px;
-                        width: 32px;
-                        height: 32px;
+                        width: LayoutMetrics.small-control-height;
+                        height: LayoutMetrics.small-control-height;
                         icon: @image-url("../icons/lucide/outline/x.svg");
                         icon-color: root.secondary-color;
                         hover-background: root.control-hover-color;
@@ -1392,11 +1406,9 @@ export component EmailComposer inherits Rectangle {
         open: root.image-alt-open;
         alt <=> root.image-alt;
         background-color: root.background-color;
-        body-color: root.body-color;
         frame-border-color: root.frame-border-color;
         muted-color: root.muted-color;
         title-color: root.title-color;
-        accent-color: root.accent-color;
         cancel => {
             root.image-alt-open = false;
             body-input.set-selection-offsets(root.image-selection-start, root.image-selection-end);
@@ -1448,11 +1460,9 @@ export component EmailComposer inherits Rectangle {
         url <=> root.link-url;
         has-existing-link: root.active-link-url != "";
         background-color: root.background-color;
-        body-color: root.body-color;
         frame-border-color: root.frame-border-color;
         muted-color: root.muted-color;
         title-color: root.title-color;
-        accent-color: root.accent-color;
         cancel => {
             root.link-editor-open = false;
             body-input.set-selection-offsets(root.link-selection-start, root.link-selection-end);

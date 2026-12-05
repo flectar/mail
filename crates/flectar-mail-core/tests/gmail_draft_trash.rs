@@ -1,5 +1,5 @@
-//! A Gmail draft moved to Trash, synced, and brought back with Undo, against
-//! a local Gmail server.
+//! A Gmail draft moved to Trash and brought back, with Undo and by an edit,
+//! against a local Gmail server.
 //! This file keeps to one test, as `support/gmail.rs` explains.
 #![cfg(all(desktop, unix, not(target_vendor = "apple")))]
 
@@ -12,6 +12,24 @@ use std::sync::{Arc, Mutex};
 
 #[path = "support/gmail.rs"]
 mod gmail_support;
+
+/// The id of the conversation `subject` in `view`.
+async fn thread(core: &Core, view: View, subject: &str) -> i64 {
+    let page = core.list_threads(view, None, None, None, None, (None, 10));
+    let threads = page.await.unwrap().threads;
+    threads.iter().find(|t| t.subject == subject).unwrap().id
+}
+
+/// Move the draft `subject` to Trash from Drafts, and give the actions that
+/// Undo takes back.
+async fn trash(core: &Core, subject: &str) -> Vec<i64> {
+    let args = PerformActionArgs {
+        kind: ActionKind::Trash,
+        target: ActionTarget::Threads(vec![thread(core, View::Drafts, subject).await]),
+        params: None,
+    };
+    core.perform_action(args).await.unwrap().action_ids
+}
 
 /// Check what Drafts and Trash show, and the Drafts badges of both accounts.
 async fn assert_shows(core: &Core, drafts: &[&str], trash: &[&str], badges: [i64; 2]) {
@@ -28,7 +46,7 @@ async fn assert_shows(core: &Core, drafts: &[&str], trash: &[&str], badges: [i64
 }
 
 #[test]
-fn a_trashed_gmail_draft_stays_in_trash_until_undo() {
+fn a_trashed_gmail_draft_stays_in_trash_until_undo_or_an_edit() {
     trust_server();
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let gmail = Arc::new(Mutex::new(Gmail::default()));
@@ -60,23 +78,13 @@ fn a_trashed_gmail_draft_stays_in_trash_until_undo() {
         sync(&core).await;
         assert_shows(&core, &["holiday", "invoice", "report"], &[], [2, 1]).await;
 
-        let drafts = core.list_threads(View::Drafts, None, None, None, None, (None, 10));
-        let drafts = drafts.await.unwrap().threads;
-        let invoice = drafts.iter().find(|t| t.subject == "invoice").unwrap().id;
-        let trashed = core
-            .perform_action(PerformActionArgs {
-                kind: ActionKind::Trash,
-                target: ActionTarget::Threads(vec![invoice]),
-                params: None,
-            })
-            .await
-            .unwrap();
+        let trashed = trash(&core, "invoice").await;
         sync(&core).await;
         let labels = |id: &str| Vec::from_iter(gmail.lock().unwrap().drafts[id].labels.clone());
         assert_eq!(labels("invoice"), ["DRAFT", "TRASH"]);
         assert_shows(&core, &["holiday", "report"], &["invoice"], [1, 1]).await;
 
-        assert!(core.undo_actions(trashed.action_ids).await.unwrap());
+        assert!(core.undo_actions(trashed).await.unwrap());
         sync(&core).await;
         assert_eq!(labels("invoice"), ["DRAFT"]);
         assert_shows(&core, &["holiday", "invoice", "report"], &[], [2, 1]).await;
@@ -85,5 +93,32 @@ fn a_trashed_gmail_draft_stays_in_trash_until_undo() {
         gmail.lock().unwrap().change("invoice", &["STARRED"], &[]);
         sync(&core).await;
         assert_shows(&core, &["holiday", "invoice", "report"], &[], [2, 1]).await;
+
+        // Opened from Trash and edited, as "Continue editing" there does, the
+        // draft goes back to Drafts. It stays one draft on Gmail.
+        trash(&core, "invoice").await;
+        sync(&core).await;
+        assert_shows(&core, &["holiday", "report"], &["invoice"], [1, 1]).await;
+        let invoice = thread(&core, View::Trash, "invoice").await;
+        let outline = core.get_thread_outline(invoice).await.unwrap();
+        let mut draft = core.get_draft(outline.messages[0].id).await.unwrap();
+        draft.body_text = "Updated".into();
+        core.save_draft(draft).await.unwrap();
+        sync(&core).await;
+        let drafts = Vec::from_iter(gmail.lock().unwrap().drafts.keys().cloned());
+        assert_eq!(drafts, ["holiday", "invoice"]);
+        assert_eq!(labels("invoice"), ["DRAFT"]);
+        assert_shows(&core, &["holiday", "invoice", "report"], &[], [2, 1]).await;
+
+        // Each time, messages.untrash took the draft out of Trash.
+        let calls = gmail.lock().unwrap().calls.clone();
+        let expected = [
+            "trash invoice",
+            "untrash invoice",
+            "trash invoice",
+            "update invoice",
+            "untrash invoice",
+        ];
+        assert_eq!(calls, expected);
     });
 }

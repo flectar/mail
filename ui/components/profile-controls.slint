@@ -378,8 +378,8 @@ export component AccountProfilePicker inherits Rectangle {
                         }
                     }
                     IconButton {
-                        width: 36px;
-                        height: 36px;
+                        width: LayoutMetrics.desktop-icon-button-size;
+                        height: LayoutMetrics.desktop-icon-button-size;
                         icon: @image-url("../icons/lucide/outline/x.svg");
                         icon-color: AppTheme.secondary;
                         ghost: true;
@@ -452,13 +452,13 @@ export component AccountProfilePicker inherits Rectangle {
                     if !root.compact : HorizontalLayout {
                         spacing: 8px;
                         Button {
-                            height: 34px;
+                            height: LayoutMetrics.medium-control-height;
                             text: @tr("Generated color");
                             selected: root.generated-selected;
                             clicked => { root.choose-generated(); }
                         }
                         Button {
-                            height: 34px;
+                            height: LayoutMetrics.medium-control-height;
                             text: @tr("Custom color…");
                             selected: root.custom-selected;
                             clicked => { root.open-custom(); }
@@ -467,13 +467,13 @@ export component AccountProfilePicker inherits Rectangle {
                     if root.compact : VerticalLayout {
                         spacing: 8px;
                         Button {
-                            height: 44px;
+                            height: LayoutMetrics.touch-target;
                             text: @tr("Generated color");
                             selected: root.generated-selected;
                             clicked => { root.choose-generated(); }
                         }
                         Button {
-                            height: 44px;
+                            height: LayoutMetrics.touch-target;
                             text: @tr("Custom color…");
                             selected: root.custom-selected;
                             clicked => { root.open-custom(); }
@@ -487,7 +487,7 @@ export component AccountProfilePicker inherits Rectangle {
                     if root.custom-open : HorizontalLayout {
                         alignment: end;
                         Button {
-                            height: 34px;
+                            height: LayoutMetrics.medium-control-height;
                             text: @tr("Use custom color");
                             primary: true;
                             clicked => {
@@ -503,7 +503,7 @@ export component AccountProfilePicker inherits Rectangle {
                     padding-top: 4px;
                     Button {
                         width: max(96px, self.content-width);
-                        height: root.compact ? 44px : 34px;
+                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                         text: @tr("Done");
                         primary: true;
                         clicked => { root.close(); }

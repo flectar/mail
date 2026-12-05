@@ -139,7 +139,7 @@ export component MailView inherits FocusScope {
     callback toggle_folder(int, bool);
     callback toggle_sidebar_section(string, bool);
     callback filter_folders(string);
-    callback request_folder_create(int, int, string);
+    callback request_folder_create(int, int, string, string);
     callback request_label_create(int, string, int, string);
     callback request_folder_rename(int, string);
     callback request_folder_delete(int, string);
@@ -359,7 +359,9 @@ export component MailView inherits FocusScope {
                 toggle-section(key, open) => { root.toggle_sidebar_section(key, open); }
                 toggle-folder(id, expanded) => { root.toggle_folder(id, expanded); }
                 filter-folders(query) => { root.filter_folders(query); }
-                request-create-folder(account-id, parent-id, parent-name) => { root.request_folder_create(account-id, parent-id, parent-name); }
+                request-create-folder(account-id, parent-id, parent-name, account-name) => {
+                    root.request_folder_create(account-id, parent-id, parent-name, account-name);
+                }
                 request-create-label(account-id, account-name, parent-id, parent-path) => {
                     root.request_label_create(account-id, account-name, parent-id, parent-path);
                 }
@@ -553,7 +555,9 @@ export component MailView inherits FocusScope {
                 toggle-section(key, open) => { root.toggle_sidebar_section(key, open); }
                 toggle-folder(id, expanded) => { root.toggle_folder(id, expanded); }
                 filter-folders(query) => { root.filter_folders(query); }
-                request-create-folder(account-id, parent-id, parent-name) => { root.request_folder_create(account-id, parent-id, parent-name); }
+                request-create-folder(account-id, parent-id, parent-name, account-name) => {
+                    root.request_folder_create(account-id, parent-id, parent-name, account-name);
+                }
                 request-create-label(account-id, account-name, parent-id, parent-path) => {
                     root.request_label_create(account-id, account-name, parent-id, parent-path);
                 }
@@ -788,7 +792,9 @@ export component MailView inherits FocusScope {
                 toggle-section(key, open) => { root.toggle_sidebar_section(key, open); }
                 toggle-folder(id, expanded) => { root.toggle_folder(id, expanded); }
                 filter-folders(query) => { root.filter_folders(query); }
-                request-create-folder(account-id, parent-id, parent-name) => { root.request_folder_create(account-id, parent-id, parent-name); }
+                request-create-folder(account-id, parent-id, parent-name, account-name) => {
+                    root.request_folder_create(account-id, parent-id, parent-name, account-name);
+                }
                 request-create-label(account-id, account-name, parent-id, parent-path) => {
                     root.request_label_create(account-id, account-name, parent-id, parent-path);
                 }

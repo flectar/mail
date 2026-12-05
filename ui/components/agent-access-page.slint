@@ -130,7 +130,7 @@ export component AgentAccessPage inherits VerticalLayout {
                     if account.shown : Button {
                         y: (parent.height - self.height) / 2;
                         width: max(140px, self.content-width);
-                        height: 32px;
+                        height: LayoutMetrics.small-control-height;
                         text: account.folders-open ? @tr("Done") : @tr("Choose folders");
                         clicked => { AgentAccess.toggle-folders(account.id); }
                     }
@@ -273,7 +273,7 @@ export component AgentAccessPage inherits VerticalLayout {
                 alignment: start;
                 Button {
                     width: max(110px, self.content-width);
-                    height: 32px;
+                    height: LayoutMetrics.small-control-height;
                     text: @tr("Copy");
                     icon: @image-url("../icons/lucide/outline/copy.svg");
                     has-icon: true;
@@ -285,7 +285,7 @@ export component AgentAccessPage inherits VerticalLayout {
                 }
                 if AgentAccess.install-label != "" : Button {
                     width: max(150px, self.content-width);
-                    height: 32px;
+                    height: LayoutMetrics.small-control-height;
                     text: AgentAccess.install-label;
                     icon: @image-url("../icons/lucide/outline/external-link.svg");
                     has-icon: true;
@@ -344,7 +344,7 @@ export component AgentAccessPage inherits VerticalLayout {
                 if entry.undoable : Button {
                     y: (parent.height - self.height) / 2;
                     width: max(80px, self.content-width);
-                    height: 28px;
+                    height: LayoutMetrics.small-control-height;
                     text: @tr("Undo");
                     clicked => { AgentAccess.undo-activity(entry.id); }
                 }
@@ -370,7 +370,7 @@ export component AgentAccessPage inherits VerticalLayout {
                 }
                 Button {
                     width: max(130px, self.content-width);
-                    height: 32px;
+                    height: LayoutMetrics.small-control-height;
                     text: @tr("Clear activity");
                     clicked => { AgentAccess.clear-activity(); }
                 }

@@ -1,6 +1,6 @@
 // Automatic replies an account's server sends while the user is away (#239),
 // told over the mail list while they're on, as webmail does.
-import { AppTheme } from "design-system.slint";
+import { AppTheme, LayoutMetrics } from "design-system.slint";
 import { TypeScale } from "typography.slint";
 import { Button } from "components/button.slint";
 
@@ -75,7 +75,7 @@ export component AutoReplyActivity inherits Rectangle {
             horizontal-stretch: 0;
             alignment: center;
             Button {
-                height: 28px;
+                height: LayoutMetrics.small-control-height;
                 width: max(80px, self.content-width);
                 text: AutoReplies.account-id > 0 ? @tr("Turn off") : @tr("Settings");
                 clicked => {

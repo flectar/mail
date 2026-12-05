@@ -1,5 +1,8 @@
 //! A local Gmail server for tests, and an account that uses it.
 //!
+//! The server answers as Google's reference says Gmail does, and where it says
+//! nothing, as the client can least count on.
+//!
 //! The account reaches Gmail through a proxy of its own, which is that server.
 //! The test process trusts its certificate through SSL_CERT_FILE, which only
 //! Linux and the BSDs honour. The verifier reads it once per process, so a file
@@ -36,29 +39,47 @@ pub fn trust_server() {
 }
 
 pub struct Draft {
+    /// The id of its message, which each save replaces with a new one.
     message: String,
     pub mime: String,
     pub labels: BTreeSet<String>,
 }
 
-/// The drafts on Gmail, and the ones that changed, in order. The id of a draft
-/// is its first subject, and also the id of its thread.
+/// The drafts on Gmail, by id, which is also the id of their thread; the
+/// drafts that changed, in order; and the changes the account asked for.
 #[derive(Default)]
 pub struct Gmail {
     pub drafts: BTreeMap<String, Draft>,
     history: Vec<String>,
+    pub calls: Vec<String>,
 }
 
 impl Gmail {
-    /// Write a draft. As on Gmail, this replaces its message with a new one.
+    /// Write draft `id`. As drafts.update does, this replaces its message with
+    /// a new one. Google doesn't say whether the new message stays in Trash,
+    /// so here it does.
     pub fn write(&mut self, id: &str, mime: &str) {
+        let mut labels = BTreeSet::from(["DRAFT".to_owned()]);
+        let old = self.drafts.get(id);
+        if old.is_some_and(|draft| draft.labels.contains("TRASH")) {
+            labels.insert("TRASH".to_owned());
+        }
         self.history.push(id.to_owned());
         let draft = Draft {
             message: format!("{id}-{}", self.history.len()),
             mime: mime.to_owned(),
-            labels: BTreeSet::from(["DRAFT".to_owned()]),
+            labels,
         };
         self.drafts.insert(id.to_owned(), draft);
+    }
+
+    /// The id for a new draft: its subject, numbered when a draft has that.
+    fn new_id(&self, mime: &str) -> String {
+        let mail = mail_parser::MessageParser::default().parse(mime).unwrap();
+        let subject = mail.subject().unwrap();
+        let numbered = (2..).map(|n| format!("{subject}{n}"));
+        let mut ids = std::iter::once(subject.to_owned()).chain(numbered);
+        ids.find(|id| !self.drafts.contains_key(id)).unwrap()
     }
 
     /// The draft that has `message` now.
@@ -89,6 +110,15 @@ impl Gmail {
         })
     }
 
+    /// The drafts a list with `query` shows, with their ids. Gmail leaves out
+    /// those in Spam and Trash unless the list asks for them.
+    fn listed(&self, query: &str) -> impl Iterator<Item = (&String, &Draft)> {
+        let all = query.split('&').any(|pair| pair == "includeSpamTrash=true");
+        self.drafts.iter().filter(move |(_, draft)| {
+            all || !(draft.labels.contains("SPAM") || draft.labels.contains("TRASH"))
+        })
+    }
+
     fn history_id(&self) -> String {
         (FIRST_HISTORY_ID + self.history.len()).to_string()
     }
@@ -101,7 +131,7 @@ impl Gmail {
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         let path = path.strip_prefix("/gmail/v1/users/me/").unwrap_or(path);
         let parts = path.split('/').collect::<Vec<_>>();
-        let missing = (404, json!({"error": {"message": target}}));
+        let missing = (404, json!({"error": {"code": 404, "message": target}}));
         // A request names a message by its id, which a new version changes.
         let draft = match parts.as_slice() {
             ["messages", message, ..] => match self.draft_of(message) {
@@ -129,30 +159,33 @@ impl Gmail {
             }),
             ("GET", ["settings", "vacation"]) => json!({}),
             ("GET", ["messages"]) => json!({
-                "messages": self.drafts.values()
-                    .map(|draft| json!({"id": draft.message}))
+                "messages": self.listed(query)
+                    .map(|(id, draft)| json!({"id": draft.message, "threadId": id}))
                     .collect::<Vec<_>>()
             }),
             ("GET", ["messages", _]) => self.message(&draft),
             ("GET", ["threads", id]) => json!({"id": id, "messages": [self.message(id)]}),
+            ("GET", ["drafts"]) => json!({
+                "drafts": self.listed(query)
+                    .map(|(id, draft)| json!({"id": id, "message": {"id": draft.message}}))
+                    .collect::<Vec<_>>()
+            }),
             ("POST", ["drafts"]) | ("PUT", ["drafts", _]) => {
                 let body: Value = serde_json::from_str(body).unwrap();
                 let raw = body["message"]["raw"].as_str().unwrap();
                 let mime = String::from_utf8(URL_SAFE_NO_PAD.decode(raw).unwrap()).unwrap();
-                let id = if method == "PUT" {
-                    draft
-                } else {
-                    let mail = mail_parser::MessageParser::default().parse(&mime);
-                    mail.unwrap().subject().unwrap().to_owned()
+                let (call, id) = match method {
+                    "PUT" => ("update", draft),
+                    _ => ("create", self.new_id(&mime)),
                 };
+                self.calls.push(format!("{call} {id}"));
                 self.write(&id, &mime);
-                json!({"id": id, "message": {"id": self.drafts[&id].message, "threadId": id}})
+                let draft = &self.drafts[&id];
+                json!({
+                    "id": id,
+                    "message": {"id": draft.message, "threadId": id, "labelIds": draft.labels},
+                })
             }
-            ("GET", ["drafts"]) => json!({
-                "drafts": self.drafts.iter()
-                    .map(|(id, draft)| json!({"id": id, "message": {"id": draft.message}}))
-                    .collect::<Vec<_>>()
-            }),
             ("GET", ["history"]) => {
                 let start = query
                     .split('&')
@@ -167,23 +200,31 @@ impl Gmail {
             }
             // Gmail keeps the DRAFT label of a draft in Trash.
             ("POST", ["messages", _, "trash"]) => {
+                self.calls.push(format!("trash {draft}"));
                 self.change(&draft, &["TRASH"], &[]);
-                json!({})
+                self.message(&draft)
             }
+            ("POST", ["messages", _, "untrash"]) => {
+                self.calls.push(format!("untrash {draft}"));
+                self.change(&draft, &[], &["TRASH"]);
+                self.message(&draft)
+            }
+            // "You can't apply labels to draft messages", Google's labels
+            // guide says, and nothing says a client may take one off.
             ("POST", ["messages", _, "modify"]) => {
-                let body: Value = serde_json::from_str(body).unwrap();
-                let labels = |key: &str| {
-                    let labels = body[key].as_array().unwrap().iter();
-                    labels.map(|id| id.as_str().unwrap()).collect::<Vec<_>>()
-                };
-                let (add, remove) = (labels("addLabelIds"), labels("removeLabelIds"));
-                if add.contains(&"DRAFT") {
-                    return (400, json!({"error": {"message": "Invalid label: DRAFT"}}));
-                }
-                self.change(&draft, &add, &remove);
-                json!({})
+                self.calls.push(format!("modify {draft}"));
+                let error = json!({
+                    "code": 400, "message": "Invalid label", "status": "INVALID_ARGUMENT",
+                    "errors": [{"domain": "global", "reason": "invalidArgument"}],
+                });
+                return (400, json!({ "error": error }));
             }
-            _ => return missing,
+            _ => {
+                if method != "GET" {
+                    self.calls.push(format!("{method} {path}"));
+                }
+                return missing;
+            }
         };
         (200, answer)
     }

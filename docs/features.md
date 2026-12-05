@@ -601,14 +601,17 @@ in view while you write.
 
 Mail, calendars, and contacts sit side by side, synced over Google, Microsoft,
 CalDAV, and CardDAV. Mailbox and calendar data are stored locally, so synced
-data stays useful without a connection. The Files view browses JMAP and WebDAV
-storage, searches mail attachments, keeps files offline, and previews PDFs,
-images and text. [Contacts and CardDAV](carddav-contacts.md) describes how
-contacts are stored and synced. To sync an account's contacts with a CardDAV
-server, open its card in Settings → Accounts and choose **Connect** under
-Contacts. A Gmail account that signs in with Google can sync its Google
-Contacts instead. Choose **Connect Google Contacts** there and allow contacts
-access when Google asks in the browser.
+data stays useful without a connection. Saving an event on a Google or CalDAV
+calendar changes only what you edited, so its time zone, its guests' details,
+its alarms and what other calendar apps keep in it stay as they were. The Files
+view browses JMAP and WebDAV storage, searches mail attachments, keeps files
+offline, and previews PDFs, images and text.
+[Contacts and CardDAV](carddav-contacts.md) describes how contacts are stored
+and synced. To sync an account's contacts with a CardDAV server, open its card
+in Settings → Accounts and choose **Connect** under Contacts. A Gmail account
+that signs in with Google can sync its Google Contacts instead. Choose
+**Connect Google Contacts** there and allow contacts access when Google asks in
+the browser.
 
 To bring contacts from another address book, a phone or Google Contacts,
 export them there as a vCard file and choose **Import contacts…** in the menu
@@ -1260,6 +1263,22 @@ all of this on or off for every device.
 Flectar Mail Sync is a paid service, with a free trial, that pays for the
 servers it runs on. Each contribution to Flectar Mail earns a free year of it,
 see [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+## Mail on this device
+
+Mail can also be kept on this device alone, outside every account, as an
+archive of your own or to free up space on a mail server. On a computer,
+**Move to** and **Copy to** list **On this device** with **New folder…**, which
+creates a folder there and puts the mail in it, and **New folder** in the
+sidebar can put a folder **On this device** instead of in the account. Its
+folders then show under **On this device** in the sidebar, where you can add,
+rename and delete them like any others.
+
+Mail moved there is stored on this device before the original goes. It exists
+nowhere else, so deleting one of its folders can't be undone. Settings →
+Storage shows how much there is, exports it as mbox files, one per folder, or
+deletes it, and database snapshots include it. Phones don't offer it until mail
+has been imported there, since mail kept only on a phone is easily lost.
 
 ## Storage and backups
 

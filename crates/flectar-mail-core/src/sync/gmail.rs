@@ -127,6 +127,7 @@ pub(crate) mod cost {
     pub(super) const MESSAGES_MODIFY: u32 = 5;
     pub(super) const MESSAGES_BATCH_MODIFY: u32 = 50;
     pub(super) const MESSAGES_TRASH: u32 = 20;
+    pub(super) const MESSAGES_UNTRASH: u32 = 5;
     pub(super) const MESSAGES_DELETE: u32 = 10;
     pub(super) const MESSAGES_BATCH_DELETE: u32 = 50;
     pub(super) const MESSAGES_SEND: u32 = 100;
@@ -697,6 +698,17 @@ impl GmailApi {
         )
     }
 
+    async fn untrash_message(&self, message_id: &str) -> Result<()> {
+        ignore_not_found(
+            self.post_json(
+                &format!("{GMAIL_API}/messages/{}/untrash", urlencode(message_id)),
+                &json!({}),
+                cost::MESSAGES_UNTRASH,
+            )
+            .await,
+        )
+    }
+
     async fn delete_message_permanently(&self, message_id: &str) -> Result<()> {
         ignore_not_found(
             self.delete_json(
@@ -978,7 +990,10 @@ impl GmailApi {
         let mut page: Option<String> = None;
         let mut seen_page_tokens = HashSet::new();
         for _ in 0..MAX_DRAFT_PAGES {
-            let mut url = format!("{GMAIL_API}/drafts?maxResults=500");
+            // Drafts in Spam and Trash too, which Gmail leaves out unless
+            // asked. Without its draft id, an edit to a draft in Trash would
+            // make a second draft, and discarding it would leave it there.
+            let mut url = format!("{GMAIL_API}/drafts?maxResults=500&includeSpamTrash=true");
             if let Some(token) = page.as_deref() {
                 url.push_str("&pageToken=");
                 url.push_str(&urlencode(token));
@@ -4135,6 +4150,7 @@ async fn save_remote_draft(
         .map(str::to_owned)
         .or(prepared.provider_thread_id);
     let cleanup_draft_id = provider_draft_id.clone();
+    let saved_message_id = provider_message_id.clone();
     let persisted = persist_remote_draft_identity(
         ctx,
         draft_id,
@@ -4149,8 +4165,40 @@ async fn save_remote_draft(
         // flight. Compensate immediately so the completed autosave cannot
         // resurrect an orphan draft in Gmail.
         api.delete_draft(&cleanup_draft_id).await?;
+    } else if draft_has_label(&value, "TRASH") && in_drafts(ctx, draft_id).await? {
+        // Google doesn't say whether the message that replaces a draft in
+        // Trash stays there. An edit takes such a draft back to Drafts, so it
+        // leaves Trash on Gmail too, unless the user has put it back since.
+        api.untrash_message(&saved_message_id).await?;
     }
     Ok(())
+}
+
+/// Whether Gmail's answer to drafts.create or drafts.update has the draft's
+/// message in `label`.
+fn draft_has_label(draft: &Value, label: &str) -> bool {
+    draft
+        .pointer("/message/labelIds")
+        .and_then(Value::as_array)
+        .is_some_and(|labels| labels.iter().any(|id| id.as_str() == Some(label)))
+}
+
+/// Whether the local draft `draft_id` is in Drafts.
+async fn in_drafts(ctx: &SyncCtx, draft_id: i64) -> Result<bool> {
+    ctx.db
+        .read(move |conn| {
+            let role: Option<String> = conn
+                .query_row(
+                    "SELECT f.role FROM messages m JOIN folders f ON f.id = m.folder_id
+                     WHERE m.id = ?1",
+                    params![draft_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            Ok(role.as_deref() == Some(roles::DRAFTS))
+        })
+        .await
 }
 
 /// Whether someone changed or threw away an agent's draft in another app, and
@@ -4962,8 +5010,14 @@ async fn apply_action(
                 }
                 _ => {
                     add.extend(label_to_add(target_provider, is_draft));
-                    if let Some(provider_id) = source_provider {
-                        remove.push(provider_id);
+                    match source_provider {
+                        // Gmail takes no label changes on a draft, and
+                        // messages.untrash is its way out of Trash.
+                        Some(source) if is_draft && source == "TRASH" => {
+                            api.untrash_message(&provider_message_id).await?;
+                        }
+                        Some(source) => remove.push(source),
+                        None => {}
                     }
                 }
             }

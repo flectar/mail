@@ -177,21 +177,21 @@ export component LargeFilesCard inherits Rectangle {
         if !LinkServices.has-server && LinkServices.state != "waiting" : VerticalLayout {
             spacing: 8px;
             LineEdit {
-                height: 36px;
+                height: LayoutMetrics.medium-control-height;
                 text <=> root.server;
                 input-label: @tr("Server address");
                 placeholder-text: @tr("Server address, such as cloud.example.com");
                 enabled: LinkServices.state == "idle";
             }
             if root.with-password : LineEdit {
-                height: 36px;
+                height: LayoutMetrics.medium-control-height;
                 text <=> root.login-name;
                 input-label: @tr("Name you sign in with");
                 placeholder-text: @tr("Name you sign in with");
                 enabled: LinkServices.state == "idle";
             }
             if root.with-password : LineEdit {
-                height: 36px;
+                height: LayoutMetrics.medium-control-height;
                 text <=> root.app-password;
                 input-type: password;
                 input-label: @tr("App password");
