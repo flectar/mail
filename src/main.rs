@@ -43,6 +43,7 @@ mod default_email_app;
 mod document_preview;
 pub mod documents;
 mod email_document;
+mod event_reminder_choice;
 pub mod favicon;
 mod files_controller;
 #[cfg(all(linux_desktop, feature = "flatpak"))]
@@ -6954,6 +6955,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     server_search::install(&app, &state, &runtime);
     mail_rules::install(&app, &state, &runtime, platform.external_urls.clone());
     invitation::install(&app, &state, &calendar_state, &runtime);
+    event_reminder_choice::install(&app, &state, &runtime);
     #[cfg(target_os = "macos")]
     mailto_links::receive_from_macos(&app);
     notifications::ui::attach(

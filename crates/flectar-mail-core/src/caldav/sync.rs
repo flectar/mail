@@ -346,7 +346,7 @@ pub(crate) mod tests {
         self_email: &str,
     ) -> Result<bool> {
         let routes = db
-            .read(move |c| crate::caldav::route::pending(c, account_id))
+            .read(move |c| crate::caldav::route::pending(c, account_id, &[]))
             .await?;
         let pushes: Vec<PendingPush> = routes.pushes.into_values().flatten().collect();
         sync_connection(db, bus, t, account_id, 1, self_email, &pushes)

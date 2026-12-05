@@ -438,6 +438,57 @@ pub async fn answer_meeting(
     Ok(())
 }
 
+/// The reminders of an event as the Calendar API sets them: its own, as
+/// pop-ups `minutes` before it starts, or none, rather than the calendar's
+/// defaults.
+fn reminders_patch(minutes: &[i64]) -> serde_json::Value {
+    let overrides: Vec<serde_json::Value> = minutes
+        .iter()
+        .map(|minutes| serde_json::json!({ "method": "popup", "minutes": minutes }))
+        .collect();
+    serde_json::json!({ "reminders": { "useDefault": false, "overrides": overrides } })
+}
+
+/// Set the user's reminders for their copy of an event (`events.patch`).
+/// Reminders are the user's own, even on a meeting someone else organizes,
+/// and changing them tells nobody (`sendUpdates=none`).
+pub async fn set_reminders(
+    owner: Owner,
+    access_token: &str,
+    calendar_id: &str,
+    copy: &MeetingCopy,
+    minutes: &[i64],
+) -> Result<()> {
+    let mut url = events_url(calendar_id, Some(&copy.event_id))?;
+    url.query_pairs_mut().append_pair("sendUpdates", "none");
+    let response = calendar_http_client(owner)?
+        .patch(url)
+        .bearer_auth(access_token)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(reminders_patch(minutes).to_string())
+        .send()
+        .await
+        .map_err(network_error)?;
+    let status = response.status();
+    let text = http_body::text(
+        response,
+        MAX_EVENT_BODY_BYTES,
+        "Google Calendar reminders response",
+    )
+    .await?;
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(CoreError::NeedsReauth);
+    }
+    if !status.is_success() {
+        return Err(CoreError::CalDav(format!(
+            "Google Calendar couldn't change the reminders (HTTP {}).{}",
+            status.as_u16(),
+            response_excerpt(&text)
+        )));
+    }
+    Ok(())
+}
+
 fn answer_error(status: u16, body: &str) -> CoreError {
     CoreError::CalDav(format!(
         "Google Calendar couldn't answer the meeting (HTTP {status}).{}",
@@ -633,6 +684,22 @@ mod tests {
             })
         );
         assert!(answer_patch("me@example.com", "NEEDS-ACTION", None).is_err());
+    }
+
+    #[test]
+    fn chosen_reminders_replace_the_calendars_defaults() {
+        assert_eq!(
+            reminders_patch(&[10, 1440]),
+            serde_json::json!({"reminders": {"useDefault": false, "overrides": [
+                {"method": "popup", "minutes": 10},
+                {"method": "popup", "minutes": 1440}
+            ]}})
+        );
+        // No reminders is none, not the calendar's.
+        assert_eq!(
+            reminders_patch(&[]),
+            serde_json::json!({"reminders": {"useDefault": false, "overrides": []}})
+        );
     }
 
     #[test]

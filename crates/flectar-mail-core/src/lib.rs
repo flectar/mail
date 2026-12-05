@@ -272,7 +272,7 @@ pub use crate::db::repo::notifications::{
 };
 pub use crate::db::snapshot::DatabaseSnapshotManifest;
 pub use crate::event_reminders::{
-    EventReminder, MAX_DEFAULT_REMINDERS, ReminderOutcome, ShownReminder,
+    EventReminder, MAX_DEFAULT_REMINDERS, ReminderChoice, ReminderOutcome, ShownReminder,
 };
 pub use crate::network::{AccountNetwork, NetworkCheck, NetworkSettings, ProxyPassword};
 
@@ -8894,6 +8894,14 @@ impl Core {
                 name: a.name.clone(),
             })
             .collect();
+        // It takes the default reminder along, as the event here has it.
+        let reminder = if args.all_day {
+            None
+        } else {
+            event_reminders::default_minutes(&self.get_settings().await?)
+                .first()
+                .copied()
+        };
         graph::create_calendar_event(
             net::proxy::Owner::Account(account_id),
             &token,
@@ -8906,6 +8914,7 @@ impl Core {
                 end_ms: args.ends_at,
                 all_day: args.all_day,
                 attendees,
+                reminder: Some(reminder),
             },
         )
         .await

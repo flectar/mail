@@ -3,7 +3,7 @@
 //! the server wins - its copy replaces the local row and the user's edit is
 //! preserved as a detached local-only duplicate (nobody is emailed).
 
-use crate::calendar::edit::{EditAttendee, EventEdit, MEETING_LINKS, edited};
+use crate::calendar::edit::{EditAttendee, EventEdit, MEETING_LINKS, edited, with_reminders};
 use crate::calendar::{escape, fmt_utc, fold, parse_ics, push_prop};
 use crate::db::Db;
 use crate::db::repo;
@@ -67,7 +67,12 @@ async fn push_row(
     let calendar_id = calendar.id;
     let abs_url = super::discovery::resolve(&calendar.url, &href_path)?;
 
-    let body = build_put_body(row, (!self_email.is_empty()).then_some(self_email));
+    let mut body = build_put_body(row, (!self_email.is_empty()).then_some(self_email));
+    if !push.reminders.is_empty()
+        && let Some(reminding) = with_reminders(&body, &row.ical_uid, &push.reminders)
+    {
+        body = reminding;
+    }
 
     let headers: Vec<(&str, &str)> = match &if_match {
         Some(etag) => vec![("If-Match", etag.as_str())],
@@ -104,6 +109,7 @@ async fn push_row(
     let event_id = row.event.id;
     let etag = resp.etag.clone();
     let href = href_path.clone();
+    let carried = push.carried_choice().map(<[i64]>::to_vec);
     db.write(move |conn| {
         repo::calendar::clear_dirty_set_etag(
             conn,
@@ -112,7 +118,11 @@ async fn push_row(
             &href,
             etag.as_deref(),
             &body,
-        )
+        )?;
+        if let Some(chosen) = &carried {
+            repo::event_reminders::chosen_reached_server(conn, event_id, chosen, false)?;
+        }
+        Ok(())
     })
     .await?;
     Ok(())
@@ -175,6 +185,97 @@ pub async fn put_partstat(
             etag.as_deref(),
             &body,
         )
+    })
+    .await
+}
+
+/// Give the user's copy of an event on a CalDAV server the reminders chosen
+/// for it, `minutes` before it starts: the copy as this app last had it,
+/// with only its alarms changed (see [`with_reminders`]), written over that
+/// version (If-Match). An edit still to go up goes over the new version.
+/// When the copy changed on the server meanwhile, the next pull brings it
+/// and the reminders are tried again.
+pub async fn put_reminders(
+    db: &Db,
+    t: &dyn Transport,
+    row: &SyncRow,
+    calendar: &Calendar,
+    minutes: &[i64],
+) -> Result<()> {
+    let (Some(href), Some(raw)) = (row.caldav_href.as_deref(), row.ical_raw.as_deref()) else {
+        return Err(super::err("the server's copy of the event isn't here yet"));
+    };
+    let Some(body) = with_reminders(raw, &row.ical_uid, minutes) else {
+        // It reminds so already, as when it went up with them.
+        return Ok(());
+    };
+    let url = super::discovery::resolve(&calendar.url, href)?;
+    let headers: Vec<(&str, &str)> = match row.etag.as_deref() {
+        Some(etag) => vec![("If-Match", etag)],
+        None => Vec::new(),
+    };
+    let mut resp = t
+        .request("PUT", &url, None, &headers, Some(body.clone()))
+        .await?;
+    if !resp.ok() {
+        return Err(super::err(format!("PUT {url}: HTTP {}", resp.status)));
+    }
+    if resp.etag.is_none()
+        && let Ok(head) = t.request("HEAD", &url, None, &[], None).await
+    {
+        resp.etag = head.etag;
+    }
+    let (event_id, etag) = (row.event.id, resp.etag);
+    db.write(move |conn| repo::calendar::set_server_copy(conn, event_id, etag.as_deref(), &body))
+        .await
+}
+
+/// Read the user's copy of an event again after it changed on the server
+/// apart from CalDAV, as reminders set through Google Calendar's API do:
+/// the event takes the server's version, and an edit still to go up goes
+/// over it.
+pub async fn reread_copy(
+    db: &Db,
+    t: &dyn Transport,
+    row: &SyncRow,
+    calendar: &Calendar,
+) -> Result<()> {
+    let Some(href) = row.caldav_href.clone() else {
+        return Ok(());
+    };
+    let url = super::discovery::resolve(&calendar.url, &href)?;
+    let mut resp = t.request("GET", &url, None, &[], None).await?;
+    if !resp.ok() {
+        return Err(super::err(format!("GET {url}: HTTP {}", resp.status)));
+    }
+    if resp.etag.is_none()
+        && let Ok(head) = t.request("HEAD", &url, None, &[], None).await
+    {
+        resp.etag = head.etag;
+    }
+    let Some(etag) = resp.etag else {
+        return Err(super::err(format!("GET {url}: no ETag")));
+    };
+    let (account_id, calendar_id, event_id) = (row.event.account_id, calendar.id, row.event.id);
+    let raw = resp.body;
+    db.write(move |conn| {
+        let events = parse_ics(&raw);
+        if let Some(master) = events
+            .iter()
+            .find(|event| event.recurrence_id_ms.is_none())
+            .or_else(|| events.first())
+        {
+            repo::calendar::upsert_remote(
+                conn,
+                account_id,
+                calendar_id,
+                &href,
+                &etag,
+                &raw,
+                master,
+            )?;
+        }
+        repo::calendar::set_server_copy(conn, event_id, Some(&etag), &raw)
     })
     .await
 }
@@ -604,8 +705,21 @@ mod tests {
         account_id: i64,
         self_email: &str,
     ) -> Result<bool> {
+        push_with_defaults(db, bus, t, account_id, self_email, &[]).await
+    }
+
+    /// Route and push, with these default reminders.
+    async fn push_with_defaults(
+        db: &Db,
+        bus: &EventBus,
+        t: &dyn Transport,
+        account_id: i64,
+        self_email: &str,
+        defaults: &[i64],
+    ) -> Result<bool> {
+        let defaults = defaults.to_vec();
         let routes = db
-            .read(move |c| crate::caldav::route::pending(c, account_id))
+            .read(move |c| crate::caldav::route::pending(c, account_id, &defaults))
             .await?;
         let pushes: Vec<PendingPush> = routes.pushes.into_values().flatten().collect();
         push_routed(db, bus, t, account_id, self_email, &pushes).await
@@ -1441,5 +1555,209 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    /// The server's copy kept in calendar 10, as a pull stores it, and the
+    /// calendar.
+    async fn kept_copy(db: &Db) -> (i64, Calendar) {
+        db.write(|c| {
+            let ev = parse_ics(SERVER_COPY).remove(0);
+            repo::calendar::upsert_remote(
+                c,
+                1,
+                10,
+                "/cal/me/work/kept.ics",
+                "\"k1\"",
+                SERVER_COPY,
+                &ev,
+            )?;
+            let id: i64 = c.query_row(
+                "SELECT id FROM calendar_events WHERE ical_uid = 'kept@server'",
+                [],
+                |r| r.get(0),
+            )?;
+            Ok((id, repo::caldav::get_calendar(c, 10)?.unwrap()))
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn chosen_reminders_go_up_with_only_the_alarms_changed() {
+        let (db, _dir) = seed_db().await;
+        let (id, calendar) = kept_copy(&db).await;
+        // An edit still waits to go up, and goes over the new version.
+        db.write(move |c| repo::calendar::mark_dirty(c, id))
+            .await
+            .unwrap();
+        let row = db
+            .read(move |c| repo::calendar::sync_row_for(c, id))
+            .await
+            .unwrap()
+            .unwrap();
+        let t = MockTransport::new(vec![DavResponse {
+            status: 204,
+            etag: Some("\"k2\"".into()),
+            ..Default::default()
+        }]);
+        put_reminders(&db, &t, &row, &calendar, &[60])
+            .await
+            .unwrap();
+
+        let (method, url, body) = t.seen.lock().unwrap()[0].clone();
+        let body = body.unwrap();
+        assert_eq!(method, "PUT");
+        assert!(url.ends_with("/cal/me/work/kept.ics"), "{url}");
+        assert_eq!(
+            t.headers_seen.lock().unwrap()[0]
+                .get("If-Match")
+                .map(String::as_str),
+            Some("\"k1\"")
+        );
+        let new = new_lines(&body);
+        assert_eq!(new.len(), 3, "{new:?}");
+        assert!(new[0].starts_with("UID:") && new[0].ends_with("@flectar-mail"));
+        assert_eq!(new[1..], ["DESCRIPTION:Reminder", "TRIGGER:-PT1H"]);
+        let gone: Vec<String> = unfolded(SERVER_COPY)
+            .into_iter()
+            .filter(|line| !unfolded(&body).contains(line))
+            .collect();
+        assert_eq!(gone, ["DESCRIPTION:Soon", "TRIGGER:-PT15M"]);
+
+        let row = db
+            .read(move |c| repo::calendar::sync_row_for(c, id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.etag.as_deref(), Some("\"k2\""));
+        assert_eq!(row.ical_raw.as_deref(), Some(body.as_str()));
+        assert_eq!(
+            db.read(|c| repo::calendar::dirty_rows(c, 1))
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "the edit still waits"
+        );
+
+        // A copy that reminds so already isn't sent again.
+        let t = MockTransport::new(Vec::new());
+        put_reminders(&db, &t, &row, &calendar, &[60])
+            .await
+            .unwrap();
+        assert!(t.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn reminders_set_through_google_are_read_back() {
+        let (db, _dir) = seed_db().await;
+        let (id, calendar) = kept_copy(&db).await;
+        let row = db
+            .read(move |c| repo::calendar::sync_row_for(c, id))
+            .await
+            .unwrap()
+            .unwrap();
+        let google = SERVER_COPY
+            .replace("TRIGGER:-PT15M", "TRIGGER:-P0DT0H30M0S")
+            .replace("SUMMARY;LANGUAGE=es:Revisión", "SUMMARY:Revisión final");
+        let t = MockTransport::new(vec![DavResponse {
+            status: 200,
+            etag: Some("\"g2\"".into()),
+            body: google.clone(),
+            ..Default::default()
+        }]);
+        reread_copy(&db, &t, &row, &calendar).await.unwrap();
+        assert_eq!(t.seen.lock().unwrap()[0].0, "GET");
+        let row = db
+            .read(move |c| repo::calendar::sync_row_for(c, id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.etag.as_deref(), Some("\"g2\""));
+        assert_eq!(row.ical_raw.as_deref(), Some(google.as_str()));
+        assert_eq!(row.event.summary.as_deref(), Some("Revisión final"));
+    }
+
+    #[tokio::test]
+    async fn a_new_event_goes_up_with_its_reminders() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let insert = |uid: &'static str, all_day: bool, chosen: Option<&'static str>| {
+            let db = db.clone();
+            async move {
+                db.write(move |c| {
+                    let id = repo::calendar::insert_local(
+                        c,
+                        1,
+                        None,
+                        uid,
+                        "Fresh",
+                        None,
+                        None,
+                        None,
+                        "me@test.dev",
+                        &[],
+                        86_400_000,
+                        2 * 86_400_000,
+                        all_day,
+                    )?;
+                    c.execute(
+                        "UPDATE calendar_events SET dirty = 1, chosen_reminders = ?2 WHERE id = ?1",
+                        rusqlite::params![id, chosen],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            }
+        };
+        insert("timed@flectar-mail", false, None).await;
+        insert("all-day@flectar-mail", true, None).await;
+        insert("chosen@flectar-mail", false, Some("[5]")).await;
+        insert("none@flectar-mail", false, Some("[]")).await;
+        let created = || DavResponse {
+            status: 201,
+            etag: Some("\"n\"".into()),
+            ..Default::default()
+        };
+        let t = MockTransport::new((0..4).map(|_| created()).collect());
+        push_with_defaults(&db, &bus, &t, 1, "me@test.dev", &[15, 60])
+            .await
+            .unwrap();
+
+        {
+            let seen = t.seen.lock().unwrap();
+            let triggers = |uid: &str| {
+                let body = seen
+                    .iter()
+                    .filter_map(|(_, _, body)| body.as_deref())
+                    .find(|body| body.contains(&format!("UID:{uid}")))
+                    .unwrap();
+                unfolded(body)
+                    .into_iter()
+                    .filter(|line| line.starts_with("TRIGGER"))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                triggers("timed@flectar-mail"),
+                ["TRIGGER:-PT15M", "TRIGGER:-PT1H"]
+            );
+            assert!(triggers("all-day@flectar-mail").is_empty());
+            assert_eq!(triggers("chosen@flectar-mail"), ["TRIGGER:-PT5M"]);
+            assert!(triggers("none@flectar-mail").is_empty());
+        }
+
+        // What went up is the server's now: the choices no longer wait.
+        let waiting: i64 = db
+            .read(|c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(*) FROM calendar_events WHERE chosen_reminders IS NOT NULL",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(waiting, 0);
     }
 }

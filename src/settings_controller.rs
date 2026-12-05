@@ -1351,8 +1351,9 @@ pub(super) fn register_settings_preference_callbacks(
 }
 
 /// The default reminders Settings offers, in minutes before an event, in
-/// step with `lead-choices` in ui/event-reminders.slint.
-const REMINDER_LEADS: [i64; 10] = [0, 5, 10, 15, 30, 60, 120, 1440, 2880, 10_080];
+/// step with `lead-choices` in ui/event-reminders.slint. An event's details
+/// offer them too.
+pub(crate) const REMINDER_LEADS: [i64; 10] = [0, 5, 10, 15, 30, 60, 120, 1440, 2880, 10_080];
 /// The snoozes it offers, in minutes, in step with `snooze-choices` there.
 const SNOOZE_MINUTES: [i64; 5] = [5, 10, 15, 30, 60];
 
@@ -1396,18 +1397,35 @@ fn lead_choices(minutes: &[i64]) -> Vec<i32> {
     choices
 }
 
-/// The default reminder to add to `choices`: the next one after the
-/// longest kept, else the longest one left; a quarter of an hour for the
-/// first.
-fn next_lead_choice(choices: &[i32]) -> Option<i32> {
-    let offered = 0..i32::try_from(REMINDER_LEADS.len()).unwrap_or(0);
-    let Some(&longest) = choices.iter().max() else {
-        return Some(3);
+/// The default reminders in `choices`, in minutes.
+fn offered_minutes(choices: &[i32]) -> Vec<i64> {
+    choices
+        .iter()
+        .filter_map(|&choice| REMINDER_LEADS.get(usize::try_from(choice).ok()?).copied())
+        .collect()
+}
+
+/// The reminder to add to `minutes`: the next one offered after the
+/// longest, else the longest one left; a quarter of an hour for the first.
+pub(crate) fn next_lead(minutes: &[i64]) -> Option<i64> {
+    let Some(&longest) = minutes.iter().max() else {
+        return Some(15);
     };
-    offered
-        .clone()
-        .find(|choice| *choice > longest && !choices.contains(choice))
-        .or_else(|| offered.rev().find(|choice| !choices.contains(choice)))
+    let left = || {
+        REMINDER_LEADS
+            .into_iter()
+            .filter(|lead| !minutes.contains(lead))
+    };
+    left()
+        .find(|&lead| lead > longest)
+        .or_else(|| left().next_back())
+}
+
+/// The default reminder to add to `choices`, as [`next_lead`] has it.
+fn next_lead_choice(choices: &[i32]) -> Option<i32> {
+    let lead = next_lead(&offered_minutes(choices))?;
+    let choice = REMINDER_LEADS.iter().position(|&offered| offered == lead)?;
+    i32::try_from(choice).ok()
 }
 
 /// Settings' reminder choices: on or off, the default reminders, the snooze
@@ -1494,10 +1512,7 @@ fn save_event_reminders(
         ));
         return;
     };
-    let defaults = choices
-        .iter()
-        .filter_map(|&choice| REMINDER_LEADS.get(usize::try_from(choice).ok()?).copied())
-        .collect();
+    let defaults = offered_minutes(&choices);
     let snooze = usize::try_from(reminders.get_snooze_index())
         .ok()
         .and_then(|index| SNOOZE_MINUTES.get(index).copied())
@@ -1701,5 +1716,9 @@ mod tests {
         // Nothing after a week: the longest one left.
         assert_eq!(next_lead_choice(&[3, 9]), Some(8));
         assert_eq!(next_lead_choice(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]), None);
+        // An event's own reminder, such as 45 minutes from another app,
+        // counts for the longest.
+        assert_eq!(next_lead(&[45]), Some(60));
+        assert_eq!(next_lead(&[20_000]), Some(10_080));
     }
 }

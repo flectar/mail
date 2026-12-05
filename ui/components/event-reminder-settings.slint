@@ -2,42 +2,19 @@ import { HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
-import { IconButton } from "controls.slint";
-import { SettingsSelect, SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
+import { ReminderRow } from "reminder-row.slint";
+import { SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
 import { EventReminders } from "../event-reminders.slint";
 import { SystemNotifications } from "../system-notifications.slint";
-
-// One default reminder: when it goes off, and a button that removes it.
-component DefaultReminder inherits HorizontalLayout {
-    in property <int> lead;
-    callback chosen(int);
-    callback remove();
-
-    spacing: 6px;
-    SettingsSelect {
-        choices: EventReminders.lead-choices;
-        selected-index: root.lead;
-        accessible-label: @tr("Default reminder");
-        selection-changed(index, value) => { root.chosen(index); }
-    }
-    IconButton {
-        width: LayoutMetrics.medium-control-height;
-        height: LayoutMetrics.medium-control-height;
-        icon: @image-url("../icons/lucide/outline/x.svg");
-        icon-color: AppTheme.secondary;
-        ghost: true;
-        hover-background: AppTheme.muted-control-bg;
-        tooltip-text: @tr("Remove reminder");
-        clicked => { root.remove(); }
-    }
-}
 
 // The default reminders, each in its row, and a button that adds one. The
 // selects take the width the column leaves beside their buttons.
 component DefaultReminders inherits VerticalLayout {
     spacing: 6px;
-    for lead[row] in EventReminders.defaults : DefaultReminder {
+    for lead[row] in EventReminders.defaults : ReminderRow {
+        choices: EventReminders.lead-choices;
         lead: lead;
+        label: @tr("Default reminder");
         chosen(index) => { EventReminders.change-default(row, index); }
         remove => { EventReminders.remove-default(row); }
     }

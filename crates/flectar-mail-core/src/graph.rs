@@ -48,6 +48,9 @@ pub struct GraphEvent<'a> {
     pub end_ms: i64,
     pub all_day: bool,
     pub attendees: Vec<GraphAttendee>,
+    /// The one reminder Outlook keeps for it, in minutes before it starts:
+    /// `Some(None)` for none, and `None` leaves Outlook's as it is.
+    pub reminder: Option<Option<i64>>,
 }
 
 /// Send a JSON request to Graph. `path_or_url` is either a v1.0 path
@@ -72,10 +75,7 @@ async fn request_raw(
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body.to_string());
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| CoreError::Network(format!("graph request failed: {e}")))?;
+    let resp = req.send().await.map_err(send_error)?;
 
     let status = resp.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
@@ -131,6 +131,17 @@ async fn request_json(
         )));
     }
     serde_json::from_str(&text).map_err(|e| CoreError::Other(format!("graph response parse: {e}")))
+}
+
+/// A request that never got an answer. Unreachable is offline, as for the
+/// other calendar servers, so calendar sync and its queued changes wait for
+/// the network instead of failing.
+fn send_error(error: reqwest::Error) -> CoreError {
+    if error.is_connect() || error.is_timeout() {
+        CoreError::Offline
+    } else {
+        CoreError::Network(format!("graph request failed: {error}"))
+    }
 }
 
 fn validated_graph_url(path_or_url: &str) -> Result<url::Url> {
@@ -244,7 +255,47 @@ fn event_payload(ev: &GraphEvent<'_>) -> Result<serde_json::Value> {
     if let Some(loc) = ev.location {
         payload["location"] = serde_json::json!({ "displayName": loc });
     }
+    if let Some(minutes) = ev.reminder
+        && let serde_json::Value::Object(reminder) = reminder_payload(minutes)
+        && let Some(fields) = payload.as_object_mut()
+    {
+        fields.extend(reminder);
+    }
     Ok(payload)
+}
+
+/// The fields of an event that hold its one reminder: `minutes` before it
+/// starts, or none.
+fn reminder_payload(minutes: Option<i64>) -> serde_json::Value {
+    match minutes {
+        Some(minutes) => serde_json::json!({
+            "isReminderOn": true,
+            "reminderMinutesBeforeStart": minutes,
+        }),
+        None => serde_json::json!({ "isReminderOn": false }),
+    }
+}
+
+/// Set the one reminder Outlook keeps for an event (`PATCH
+/// /me/events/{id}`): `minutes` before it starts, or none. A meeting the user
+/// was invited to has its own reminder in their calendar, and changing it
+/// tells nobody.
+pub async fn set_event_reminder(
+    owner: Owner,
+    access_token: &str,
+    event_id: &str,
+    minutes: Option<i64>,
+) -> Result<()> {
+    let url = graph_resource_url(&["me", "events", event_id])?;
+    request_json(
+        owner,
+        reqwest::Method::PATCH,
+        access_token,
+        url.as_str(),
+        Some(&reminder_payload(minutes)),
+    )
+    .await
+    .map(|_| ())
 }
 
 /// Create an event in a Microsoft 365 calendar (the default one when
@@ -712,6 +763,24 @@ fn graph_datetime(ms: i64, all_day: bool) -> Result<String> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn an_unreachable_server_is_offline() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let error = crate::net::tls::client_builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://127.0.0.1:{port}/"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(matches!(send_error(error), CoreError::Offline));
+    }
+
     fn ms(time: &str) -> i64 {
         chrono::DateTime::parse_from_rfc3339(time)
             .unwrap()
@@ -818,6 +887,34 @@ mod tests {
         });
         let ev = parse_delta_event(&v).unwrap();
         assert_eq!(ev.series_master_id.as_deref(), Some("AAMkAD1-master"));
+    }
+
+    #[test]
+    fn a_new_event_takes_its_reminder_along() {
+        let event = |reminder| GraphEvent {
+            subject: "Review",
+            body_html: None,
+            location: None,
+            start_ms: 1_796_000_000_000,
+            end_ms: 1_796_003_600_000,
+            all_day: false,
+            attendees: Vec::new(),
+            reminder,
+        };
+        let fields = |reminder| {
+            let payload = event_payload(&event(reminder)).unwrap();
+            (
+                payload.get("isReminderOn").cloned(),
+                payload.get("reminderMinutesBeforeStart").cloned(),
+            )
+        };
+        assert_eq!(fields(Some(Some(10))), (Some(true.into()), Some(10.into())));
+        assert_eq!(fields(Some(None)), (Some(false.into()), None));
+        assert_eq!(fields(None), (None, None), "Outlook's own stays");
+        assert_eq!(
+            reminder_payload(Some(0)),
+            serde_json::json!({"isReminderOn": true, "reminderMinutesBeforeStart": 0})
+        );
     }
 
     #[test]
