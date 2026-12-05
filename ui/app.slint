@@ -32,6 +32,7 @@ export { MailRules, RuleActionRow, RuleConditionRow, RuleRow } from "rules.slint
 import { MailRules } from "rules.slint";
 export { Invitation } from "invitation.slint";
 export { InvitationSettings } from "invitation-settings.slint";
+export { EventReminders } from "event-reminders.slint";
 import { AppIcon, AppIconVariant } from "app-icon.slint";
 import { AgentAccess } from "agent-access.slint";
 import { WindowChrome, WindowControls, WindowDragArea } from "window-chrome.slint";
@@ -161,6 +162,13 @@ export global I18n {
     // or of conversations where the mail list shows those.
     pure callback notification-unread-count(int) -> string;
     pure callback notification-unread-conversations(int) -> string;
+    // A reminder's buttons, and the days its time names
+    // (src/notifications/reminders.rs).
+    pure callback notification-join() -> string;
+    pure callback notification-snooze() -> string;
+    pure callback notification-dismiss() -> string;
+    pure callback reminder-today() -> string;
+    pure callback reminder-tomorrow() -> string;
     // The line a desktop shows for the app while it runs with its window
     // closed (GNOME's Background Apps).
     pure callback background-status() -> string;
@@ -306,6 +314,13 @@ export global I18n {
     // notification settings list: mail that may play a sound, and the rest.
     notification-new-mail-channel() => { return @tr("New mail"); }
     notification-quiet-mail-channel() => { return @tr("New mail without sound"); }
+    notification-join() => { return @tr("a button that opens an online meeting" => "Join"); }
+    notification-snooze() => {
+        return @tr("a reminder's button that shows it again a few minutes later" => "Snooze");
+    }
+    notification-dismiss() => { return @tr("a reminder's button that takes it away" => "Dismiss"); }
+    reminder-today() => { return @tr("Today"); }
+    reminder-tomorrow() => { return @tr("Tomorrow"); }
     background-status() => { return @tr("Checking for new mail"); }
     last-contacted(date) => { return @tr("Last contacted {}", date); }
     loading-local-data() => { return @tr("Loading local data…"); }
@@ -1141,8 +1156,14 @@ export component AppWindow inherits Window {
     callback toggle_sidebar_section(string, bool);
     callback filter_folders(string);
     callback create_folder(int, int, string);
+    // Create a folder at the top of the mail kept on this device, which
+    // starts it when there's none yet (#590).
+    callback create_device_folder(string);
     callback rename_folder(int, string);
     callback delete_folder(int);
+    // The folder's mail is kept only on this device: local mail's or a POP3
+    // account's.
+    pure callback folder_on_device(int) -> bool;
     // Hide a folder from the sidebar and the Move to list (#253).
     callback hide_folder(int);
     // Show a Gmail label in Gmail's label list, or move it under More (#253).
@@ -1829,8 +1850,12 @@ export component AppWindow inherits Window {
     private property <bool> folder-dialog-has-descendants: false;
     private property <string> folder-dialog-name: "";
     private property <color> folder-dialog-label-color: transparent;
+    private property <string> folder-dialog-account-name: "";
+    private property <bool> folder-dialog-offers-device: false;
+    private property <bool> folder-dialog-on-device: false;
+    private property <bool> folder-dialog-device-only: false;
 
-    function open-folder-create(account-id: int, parent-id: int, parent-name: string) {
+    function open-folder-create(account-id: int, parent-id: int, parent-name: string, account-name: string) {
         root.folder-dialog-item-kind = "folder";
         root.folder-dialog-mode = "create";
         root.folder-dialog-account-id = account-id;
@@ -1840,6 +1865,12 @@ export component AppWindow inherits Window {
         root.folder-dialog-has-descendants = false;
         root.folder-dialog-parent-name = parent-name;
         root.folder-dialog-name = "";
+        // A folder at the top of an account's can go on this device instead.
+        root.folder-dialog-account-name = account-name;
+        root.folder-dialog-offers-device = LocalMailUi.can-start && parent-id < 0
+            && account-id != LocalMailUi.account-id;
+        root.folder-dialog-on-device = false;
+        root.folder-dialog-device-only = false;
         root.folder-dialog-open = true;
     }
 
@@ -1880,6 +1911,7 @@ export component AppWindow inherits Window {
         root.folder-dialog-has-descendants = false;
         root.folder-dialog-parent-name = "";
         root.folder-dialog-name = name;
+        root.folder-dialog-device-only = root.folder_on_device(folder-id);
         root.folder-dialog-open = true;
     }
 
@@ -2247,7 +2279,9 @@ export component AppWindow inherits Window {
             toggle_sidebar_section(key, open) => { root.toggle_sidebar_section(key, open); }
             toggle_folder(id, expanded) => { root.toggle_folder(id, expanded); }
             filter_folders(query) => { root.filter_folders(query); }
-            request_folder_create(account-id, parent-id, parent-name) => { root.open-folder-create(account-id, parent-id, parent-name); }
+            request_folder_create(account-id, parent-id, parent-name, account-name) => {
+                root.open-folder-create(account-id, parent-id, parent-name, account-name);
+            }
             request_label_create(account-id, account-name, parent-id, parent-path) => {
                 root.open-label-create(account-id, account-name, parent-id, parent-path);
             }
@@ -3109,6 +3143,10 @@ export component AppWindow inherits Window {
         name <=> root.folder-dialog-name;
         parent-name: root.folder-dialog-parent-name;
         has-descendants: root.folder-dialog-has-descendants;
+        account-name: root.folder-dialog-account-name;
+        offers-device: root.folder-dialog-offers-device;
+        on-device <=> root.folder-dialog-on-device;
+        device-only: root.folder-dialog-device-only;
         surface-color: root.surface;
         ui-border-color: root.border;
         title-color: root.title-color;
@@ -3131,6 +3169,8 @@ export component AppWindow inherits Window {
                         true,
                     );
                 }
+            } else if (root.folder-dialog-mode == "create" && root.folder-dialog-on-device) {
+                root.create-device-folder(name);
             } else if (root.folder-dialog-mode == "create") {
                 root.create-folder(root.folder-dialog-account-id, root.folder-dialog-parent-id, name);
             } else {

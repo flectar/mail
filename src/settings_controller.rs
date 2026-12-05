@@ -1346,6 +1346,178 @@ pub(super) fn register_settings_preference_callbacks(
             ));
         }
     });
+
+    register_event_reminder_callbacks(app, state, runtime);
+}
+
+/// The default reminders Settings offers, in minutes before an event, in
+/// step with `lead-choices` in ui/event-reminders.slint.
+const REMINDER_LEADS: [i64; 10] = [0, 5, 10, 15, 30, 60, 120, 1440, 2880, 10_080];
+/// The snoozes it offers, in minutes, in step with `snooze-choices` there.
+const SNOOZE_MINUTES: [i64; 5] = [5, 10, 15, 30, 60];
+
+/// Show this device's reminder settings.
+pub(crate) fn apply_event_reminders(
+    app: &AppWindow,
+    settings: &flectar_mail_core::models::Settings,
+) {
+    let reminders = app.global::<EventReminders>();
+    reminders.set_enabled(settings.event_reminders);
+    reminders.set_defaults(ModelRc::new(VecModel::from(lead_choices(
+        &settings.default_reminders,
+    ))));
+    reminders.set_most_defaults(
+        i32::try_from(flectar_mail_core::MAX_DEFAULT_REMINDERS).unwrap_or(i32::MAX),
+    );
+    let snooze = SNOOZE_MINUTES
+        .iter()
+        .position(|&minutes| minutes == settings.reminder_snooze_minutes)
+        .unwrap_or(0);
+    reminders.set_snooze_index(i32::try_from(snooze).unwrap_or(0));
+    reminders.set_sound(settings.reminder_sound != "none");
+}
+
+/// The default reminders as Settings offers them: their places in
+/// [`REMINDER_LEADS`], once each, in the order kept. Settings only keeps
+/// those it offers.
+fn lead_choices(minutes: &[i64]) -> Vec<i32> {
+    let mut choices = Vec::new();
+    for minutes in minutes {
+        if let Some(choice) = REMINDER_LEADS
+            .iter()
+            .position(|lead| lead == minutes)
+            .and_then(|choice| i32::try_from(choice).ok())
+            && !choices.contains(&choice)
+        {
+            choices.push(choice);
+        }
+    }
+    choices.truncate(flectar_mail_core::MAX_DEFAULT_REMINDERS);
+    choices
+}
+
+/// The default reminder to add to `choices`: the next one after the
+/// longest kept, else the longest one left; a quarter of an hour for the
+/// first.
+fn next_lead_choice(choices: &[i32]) -> Option<i32> {
+    let offered = 0..i32::try_from(REMINDER_LEADS.len()).unwrap_or(0);
+    let Some(&longest) = choices.iter().max() else {
+        return Some(3);
+    };
+    offered
+        .clone()
+        .find(|choice| *choice > longest && !choices.contains(choice))
+        .or_else(|| offered.rev().find(|choice| !choices.contains(choice)))
+}
+
+/// Settings' reminder choices: on or off, the default reminders, the snooze
+/// and the sound. Each change is kept at once.
+fn register_event_reminder_callbacks(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+) {
+    let reminders = app.global::<EventReminders>();
+    let save = {
+        let app = app.as_weak();
+        let state = Rc::clone(state);
+        let runtime = runtime.clone();
+        Rc::new(move |choices: Vec<i32>| {
+            if let Some(app) = app.upgrade() {
+                save_event_reminders(&app, &state, &runtime, choices);
+            }
+        })
+    };
+    let kept = |app: &slint::Weak<AppWindow>| -> Vec<i32> {
+        app.upgrade()
+            .map(|app| {
+                app.global::<EventReminders>()
+                    .get_defaults()
+                    .iter()
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    let (app_weak, save_all) = (app.as_weak(), Rc::clone(&save));
+    reminders.on_save(move || save_all(kept(&app_weak)));
+
+    let (app_weak, save_added) = (app.as_weak(), Rc::clone(&save));
+    reminders.on_add_default(move || {
+        let mut choices = kept(&app_weak);
+        if choices.len() >= flectar_mail_core::MAX_DEFAULT_REMINDERS {
+            return;
+        }
+        if let Some(choice) = next_lead_choice(&choices) {
+            choices.push(choice);
+            save_added(choices);
+        }
+    });
+
+    let (app_weak, save_changed) = (app.as_weak(), Rc::clone(&save));
+    reminders.on_change_default(move |row, choice| {
+        let mut choices = kept(&app_weak);
+        let Some(slot) = usize::try_from(row).ok().filter(|&row| row < choices.len()) else {
+            return;
+        };
+        if choices.contains(&choice) {
+            // Chosen twice is the same reminder: the row merges with the other.
+            choices.remove(slot);
+        } else {
+            choices[slot] = choice;
+        }
+        save_changed(choices);
+    });
+
+    let (app_weak, save_removed) = (app.as_weak(), save);
+    reminders.on_remove_default(move |row| {
+        let mut choices = kept(&app_weak);
+        if let Some(slot) = usize::try_from(row).ok().filter(|&row| row < choices.len()) {
+            choices.remove(slot);
+            save_removed(choices);
+        }
+    });
+}
+
+/// Keep Settings' reminder choices, with `choices` as the default
+/// reminders, and show what was kept.
+fn save_event_reminders(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    runtime: &tokio::runtime::Handle,
+    choices: Vec<i32>,
+) {
+    let reminders = app.global::<EventReminders>();
+    let Some(core) = state.borrow().core.clone() else {
+        app.set_sync_status(UiMessage::plain(
+            "Notification preferences are active for this session.",
+        ));
+        return;
+    };
+    let defaults = choices
+        .iter()
+        .filter_map(|&choice| REMINDER_LEADS.get(usize::try_from(choice).ok()?).copied())
+        .collect();
+    let snooze = usize::try_from(reminders.get_snooze_index())
+        .ok()
+        .and_then(|index| SNOOZE_MINUTES.get(index).copied())
+        .unwrap_or(SNOOZE_MINUTES[0]);
+    let saved = runtime.block_on(core.set_event_reminders(
+        reminders.get_enabled(),
+        defaults,
+        snooze,
+        reminders.get_sound(),
+    ));
+    match saved {
+        Ok(()) => app.set_sync_status(UiMessage::plain("Notification preferences saved.")),
+        Err(error) => {
+            app.set_sync_status(UiMessage::detail("Could not save notifications: {}", error))
+        }
+    }
+    // Show what is kept, as the rows are rebuilt from it.
+    if let Ok(settings) = runtime.block_on(core.load_settings()) {
+        apply_event_reminders(app, &settings);
+    }
 }
 
 /// Both entry points share one asynchronous persistence path and busy state.
@@ -1511,5 +1683,23 @@ mod tests {
         app.invoke_close_settings();
         slint::platform::update_timers_and_animations();
         assert_eq!(theme.get_custom_light_primary(), chosen);
+    }
+
+    #[test]
+    fn default_reminders_show_once_each_as_offered() {
+        // A quarter of an hour, a day, the quarter again, 7 minutes, which
+        // isn't offered, and a week.
+        assert_eq!(lead_choices(&[15, 1440, 15, 7, 10_080]), [3, 7, 9]);
+        assert_eq!(lead_choices(&[0, 5, 10, 15, 30, 60]), [0, 1, 2, 3, 4]);
+        assert!(lead_choices(&[]).is_empty());
+    }
+
+    #[test]
+    fn an_added_reminder_comes_after_the_longest() {
+        assert_eq!(next_lead_choice(&[]), Some(3));
+        assert_eq!(next_lead_choice(&[7, 3]), Some(8));
+        // Nothing after a week: the longest one left.
+        assert_eq!(next_lead_choice(&[3, 9]), Some(8));
+        assert_eq!(next_lead_choice(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]), None);
     }
 }

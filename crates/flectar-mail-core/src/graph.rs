@@ -520,6 +520,9 @@ pub struct DeltaEvent {
     pub end_ms: Option<i64>,
     pub all_day: bool,
     pub cancelled: bool,
+    /// Minutes before the start that Outlook reminds of it, when it does
+    /// (`isReminderOn`, `reminderMinutesBeforeStart`).
+    pub reminder_minutes: Option<i64>,
 }
 
 pub struct DeltaPage {
@@ -600,6 +603,7 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
             end_ms: None,
             all_day: false,
             cancelled: false,
+            reminder_minutes: None,
         });
     }
     let s = |path: &[&str]| -> Option<String> {
@@ -660,6 +664,12 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
             .get("isCancelled")
             .and_then(|x| x.as_bool())
             .unwrap_or(false),
+        reminder_minutes: v
+            .get("isReminderOn")
+            .and_then(|x| x.as_bool())
+            .filter(|&on| on)
+            .and_then(|_| v.get("reminderMinutesBeforeStart")?.as_i64())
+            .filter(|&minutes| minutes >= 0),
         id,
     })
 }
@@ -808,6 +818,30 @@ mod tests {
         });
         let ev = parse_delta_event(&v).unwrap();
         assert_eq!(ev.series_master_id.as_deref(), Some("AAMkAD1-master"));
+    }
+
+    #[test]
+    fn reads_the_reminder_outlook_gives() {
+        let event = |reminder: serde_json::Value| {
+            let mut v = serde_json::json!({
+                "id": "AAMkAD1",
+                "start": { "dateTime": "2026-08-01T09:00:00.0000000", "timeZone": "UTC" },
+                "end": { "dateTime": "2026-08-01T10:00:00.0000000", "timeZone": "UTC" }
+            });
+            v.as_object_mut()
+                .unwrap()
+                .extend(reminder.as_object().unwrap().clone());
+            parse_delta_event(&v).unwrap().reminder_minutes
+        };
+        assert_eq!(
+            event(serde_json::json!({"isReminderOn": true, "reminderMinutesBeforeStart": 15})),
+            Some(15)
+        );
+        assert_eq!(
+            event(serde_json::json!({"isReminderOn": false, "reminderMinutesBeforeStart": 15})),
+            None
+        );
+        assert_eq!(event(serde_json::json!({})), None);
     }
 
     #[test]

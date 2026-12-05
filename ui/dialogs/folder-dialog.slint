@@ -1,5 +1,6 @@
 import { Button } from "../components/button.slint";
 import { LineEdit } from "../components/controls.slint";
+import { Select } from "../components/select.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 
@@ -11,6 +12,23 @@ export component FolderDialog inherits Rectangle {
     in-out property <string> name: "";
     in property <string> parent-name: "";
     in property <bool> has-descendants: false;
+    // A new folder at the top of an account's can go on this device instead,
+    // which starts the mail kept there (#590). `account-name` names the
+    // account in the choice, and `on-device` is what was chosen, or where the
+    // folder goes without a choice.
+    in property <string> account-name: "";
+    in property <bool> offers-device: false;
+    in-out property <bool> on-device: false;
+    // Its mail is kept only on this device, so deleting it can't be undone:
+    // a folder of local mail or of a POP3 account.
+    in property <bool> device-only: false;
+    // Why the folder could not be created, while the dialog stays open.
+    in property <string> error: "";
+    // The folder is being created, which can't be called off.
+    in property <bool> busy: false;
+    // What covers the window around the card: nothing over a dialog that
+    // already dims it.
+    in property <brush> backdrop: AppTheme.scrim;
     in property <color> surface-color;
     in property <color> ui-border-color;
     in property <color> title-color;
@@ -19,7 +37,9 @@ export component FolderDialog inherits Rectangle {
     callback submit(string);
     callback confirm-delete;
 
-    background: AppTheme.scrim;
+    private property <bool> offers-location: root.offers-device && root.mode == "create" && root.item-kind == "folder";
+
+    background: root.backdrop;
     forward-focus: folder-name-input;
     accessible-role: groupbox;
     accessible-label: root.mode == "create" && root.item-kind == "label" ? @tr("New label")
@@ -29,104 +49,154 @@ export component FolderDialog inherits Rectangle {
         : root.item-kind == "label" ? @tr("Delete label?")
         : @tr("Delete folder?");
 
+    init => {
+        if root.mode == "delete" {
+            keys.focus();
+        } else {
+            folder-name-input.focus();
+        }
+    }
+
     TouchArea { }
 
-    dialog-card := Rectangle {
-        width: min(420px, parent.width - 32px);
-        // The message and name field follow the heading, which grows with the platform font.
-        height: root.mode == "delete"
-            ? folder-message.y + folder-message.height + 86px
-            : folder-name-input.y + folder-name-input.height + 86px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        border-radius: LayoutMetrics.corner-base * 1.2;
-        border-width: 1px;
-        border-color: root.ui-border-color;
-        background: root.surface-color;
-
-        folder-heading := Text {
-            x: 22px;
-            y: 20px;
-            width: parent.width - 44px;
-            height: max(28px, self.preferred-height);
-            text: root.mode == "create" && root.item-kind == "label" ? @tr("New label")
-                : root.mode == "create" ? @tr("New folder")
-                : root.mode == "rename" && root.item-kind == "label" ? @tr("Rename label")
-                : root.mode == "rename" ? @tr("Rename folder")
-                : root.item-kind == "label" ? @tr("Delete label?")
-                : @tr("Delete folder?");
-            color: root.title-color;
-            font-size: TypeScale.heading;
-            font-weight: 700;
-            overflow: elide;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                if !root.busy {
+                    root.cancel();
+                }
+                return accept;
+            }
+            reject
         }
 
-        folder-message := Text {
-            x: 22px;
-            y: folder-heading.y + folder-heading.height + 6px;
-            width: parent.width - 44px;
-            height: max(root.mode == "delete" ? 54px : 34px, self.preferred-height);
-            text: root.mode == "delete"
-                ? root.item-kind == "label"
-                    ? root.has-descendants
-                        ? @tr("Delete “{}” and all nested labels from “{}”? Messages will not be deleted.", root.name, root.parent-name)
-                        : @tr("Delete “{}” from “{}”? Messages will not be deleted.", root.name, root.parent-name)
-                    : @tr("Delete “{}” and its contents from the mail server?", root.name)
-                : root.mode == "rename"
+        dialog-card := Rectangle {
+            width: min(420px, parent.width - 32px);
+            // The message and name field follow the heading, which grows with the platform font.
+            height: root.mode == "delete"
+                ? folder-message.y + folder-message.height + 86px
+                : folder-error.y + folder-error.height + 78px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: LayoutMetrics.corner-base * 1.2;
+            border-width: 1px;
+            border-color: root.ui-border-color;
+            background: root.surface-color;
+
+            folder-heading := Text {
+                x: 22px;
+                y: 20px;
+                width: parent.width - 44px;
+                height: max(28px, self.preferred-height);
+                text: root.mode == "create" && root.item-kind == "label" ? @tr("New label")
+                    : root.mode == "create" ? @tr("New folder")
+                    : root.mode == "rename" && root.item-kind == "label" ? @tr("Rename label")
+                    : root.mode == "rename" ? @tr("Rename folder")
+                    : root.item-kind == "label" ? @tr("Delete label?")
+                    : @tr("Delete folder?");
+                color: root.title-color;
+                font-size: TypeScale.heading;
+                font-weight: 700;
+                overflow: elide;
+            }
+
+            folder-message := Text {
+                x: 22px;
+                y: folder-heading.y + folder-heading.height + 6px;
+                width: parent.width - 44px;
+                height: max(root.mode == "delete" ? 54px : 34px, self.preferred-height);
+                text: root.mode == "delete"
                     ? root.item-kind == "label"
-                        ? @tr("Rename this label in “{}”.", root.parent-name)
-                        : @tr("Enter a new name for this folder.")
-                : root.item-kind == "label"
-                    ? @tr("Create a label in “{}”.", root.parent-name)
-                : root.parent-name == ""
-                    ? @tr("Create at the top level")
-                    : @tr("Inside “{}”", root.parent-name);
-            color: root.muted-color;
-            font-size: TypeScale.secondary;
-            wrap: word-wrap;
-        }
+                        ? root.has-descendants
+                            ? @tr("Delete “{}” and all nested labels from “{}”? Messages will not be deleted.", root.name, root.parent-name)
+                            : @tr("Delete “{}” from “{}”? Messages will not be deleted.", root.name, root.parent-name)
+                        : root.device-only
+                            ? @tr("Delete “{}” and its contents from this device? This can't be undone.", root.name)
+                            : @tr("Delete “{}” and its contents from the mail server?", root.name)
+                    : root.mode == "rename"
+                        ? root.item-kind == "label"
+                            ? @tr("Rename this label in “{}”.", root.parent-name)
+                            : @tr("Enter a new name for this folder.")
+                    : root.item-kind == "label"
+                        ? @tr("Create a label in “{}”.", root.parent-name)
+                    : root.on-device
+                        ? @tr("Mail in this folder is kept only on this device.")
+                    : root.parent-name == ""
+                        ? @tr("Create at the top level")
+                        : @tr("Inside “{}”", root.parent-name);
+                color: root.muted-color;
+                font-size: TypeScale.secondary;
+                wrap: word-wrap;
+            }
 
-        folder-name-input := LineEdit {
-            visible: root.mode != "delete";
-            x: 22px;
-            y: folder-message.y + folder-message.height + 10px;
-            width: parent.width - 44px;
-            text <=> root.name;
-            enabled: root.mode != "delete";
-            input-label: root.item-kind == "label" ? @tr("Label name") : @tr("Folder name");
-            accepted(value) => {
-                if value != "" {
-                    root.submit(value);
+            if root.offers-location : Select {
+                x: 22px;
+                y: folder-message.y + folder-message.height + 10px;
+                width: parent.width - 44px;
+                model: [root.account-name, @tr("On this device")];
+                current-index: root.on-device ? 1 : 0;
+                accessible-label: @tr("Location");
+                selected => { root.on-device = self.current-index == 1; }
+            }
+
+            folder-name-input := LineEdit {
+                visible: root.mode != "delete";
+                x: 22px;
+                y: folder-message.y + folder-message.height + 10px
+                    + (root.offers-location ? LayoutMetrics.medium-control-height + 10px : 0px);
+                width: parent.width - 44px;
+                text <=> root.name;
+                enabled: root.mode != "delete";
+                // What the empty field is for, as the Files view's New folder
+                // says it, now that a location can come before it.
+                placeholder-text: @tr("Name");
+                input-label: @tr("Name");
+                accepted(value) => {
+                    if value != "" && !root.busy {
+                        root.submit(value);
+                    }
                 }
             }
-        }
 
-        HorizontalLayout {
-            x: 22px;
-            y: parent.height - 54px;
-            width: parent.width - 44px;
-            height: LayoutMetrics.medium-control-height;
-            spacing: 8px;
-            Rectangle { horizontal-stretch: 1; }
-            Button {
-                min-width: max(64px, self.content-width);
-                text: @tr("Cancel");
-                clicked => { root.cancel(); }
+            folder-error := Text {
+                x: 22px;
+                y: folder-name-input.y + folder-name-input.height + 8px;
+                width: parent.width - 44px;
+                height: root.error == "" ? 0px : self.preferred-height;
+                text: root.error;
+                color: AppTheme.destructive-text;
+                font-size: TypeScale.secondary;
+                wrap: word-wrap;
             }
-            Button {
-                min-width: max(64px, self.content-width);
-                text: root.mode == "delete" ? @tr("Delete")
-                    : root.mode == "create" && root.item-kind == "label" ? @tr("Create label")
-                    : root.mode == "create" ? @tr("Create folder")
-                    : @tr("Save");
-                destructive: root.mode == "delete";
-                primary: root.mode != "delete";
-                enabled: root.mode == "delete" || root.name != "";
-                clicked => {
-                    if root.mode == "delete" {
-                        root.confirm-delete();
-                    } else {
-                        root.submit(root.name);
+
+            HorizontalLayout {
+                x: 22px;
+                y: parent.height - 54px;
+                width: parent.width - 44px;
+                height: LayoutMetrics.medium-control-height;
+                spacing: 8px;
+                Rectangle { horizontal-stretch: 1; }
+                Button {
+                    min-width: max(64px, self.content-width);
+                    text: @tr("Cancel");
+                    enabled: !root.busy;
+                    clicked => { root.cancel(); }
+                }
+                Button {
+                    min-width: max(64px, self.content-width);
+                    text: root.mode == "delete" ? @tr("Delete")
+                        : root.mode == "create" && root.item-kind == "label" ? @tr("Create label")
+                        : root.mode == "create" ? @tr("Create folder")
+                        : @tr("Save");
+                    destructive: root.mode == "delete";
+                    primary: root.mode != "delete";
+                    enabled: root.mode == "delete" || (root.name != "" && !root.busy);
+                    clicked => {
+                        if root.mode == "delete" {
+                            root.confirm-delete();
+                        } else {
+                            root.submit(root.name);
+                        }
                     }
                 }
             }

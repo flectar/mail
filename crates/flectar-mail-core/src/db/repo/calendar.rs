@@ -700,7 +700,8 @@ pub fn upsert_remote(
                     ical_uid = ?6, summary = ?7, location = ?8, organizer = ?9,
                     description = ?10, attendees_json = ?11, join_url = ?12,
                     sequence = ?13, rrule = ?14, tzid = ?15, starts_at = ?16,
-                    ends_at = ?17, all_day = ?18, status = ?19, url = ?20
+                    ends_at = ?17, all_day = ?18, status = ?19, url = ?20,
+                    reminder_minutes = ?21
                  WHERE id = ?1",
                 params![
                     id,
@@ -723,6 +724,7 @@ pub fn upsert_remote(
                     ev.all_day as i64,
                     ev.status,
                     ev.url,
+                    ev.reminder_minutes,
                 ],
             )?;
             Ok(false)
@@ -732,8 +734,9 @@ pub fn upsert_remote(
                 "INSERT INTO calendar_events
                     (account_id, calendar_id, caldav_href, etag, ical_raw, ical_uid,
                      summary, location, organizer, description, attendees_json,
-                     join_url, sequence, rrule, tzid, starts_at, ends_at, all_day, status, url)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+                     join_url, sequence, rrule, tzid, starts_at, ends_at, all_day, status, url,
+                     reminder_minutes)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
                 params![
                     account_id,
                     calendar_id,
@@ -755,6 +758,7 @@ pub fn upsert_remote(
                     ev.all_day as i64,
                     ev.status,
                     ev.url,
+                    ev.reminder_minutes,
                 ],
             )?;
             Ok(true)
@@ -1201,46 +1205,6 @@ pub fn for_message(conn: &Connection, message_id: i64) -> Result<Vec<CalendarEve
         .query_map(params![message_id], from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
-}
-
-/// Non-recurring events starting within the reminder window that have not
-/// been notified for this start time yet. (Recurring occurrences are handled
-/// by the caller via the expander; the notified_at gate is per-occurrence.)
-pub fn upcoming_for_notify(
-    conn: &Connection,
-    now: i64,
-    lead_ms: i64,
-) -> Result<Vec<CalendarEvent>> {
-    let mut stmt = conn.prepare(event_select!(
-        "WHERE deleted = 0 AND all_day = 0
-           AND COALESCE(status,'') != 'CANCELLED'
-           AND COALESCE(rsvp_status,'') != 'DECLINED'
-           -- An invitation known only from mail reminds once answered; the
-           -- caller judges those a calendar server holds.
-           AND NOT (message_id IS NOT NULL AND calendar_id IS NULL AND is_local = 0
-                    AND rsvp_status IS NULL)
-           AND (calendar_id IS NULL OR EXISTS (
-                SELECT 1 FROM calendars c WHERE c.id = calendar_events.calendar_id AND c.enabled = 1
-           ))
-           -- An invitation known from mail whose series Exchange holds shows
-           -- from there.
-           AND (calendar_id IS NOT NULL OR message_id IS NULL OR series_master_id IS NULL)
-           AND starts_at > ?1 AND starts_at <= ?1 + ?2
-           AND (notified_at IS NULL OR notified_at < starts_at)
-         ORDER BY starts_at LIMIT 20"
-    ))?;
-    let rows = stmt
-        .query_map(params![now, lead_ms], from_row)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
-}
-
-pub fn set_notified(conn: &Connection, event_id: i64, occurrence_start: i64) -> Result<()> {
-    conn.execute(
-        "UPDATE calendar_events SET notified_at = ?2 WHERE id = ?1",
-        params![event_id, occurrence_start],
-    )?;
-    Ok(())
 }
 
 /// Read the links of the stored events again, as [`crate::calendar::parse_ics`]
@@ -1912,7 +1876,7 @@ mod tests {
     }
 
     #[test]
-    fn disabled_provider_calendar_hides_events_and_reminders() {
+    fn disabled_provider_calendar_hides_its_events() {
         let c = testutil::calendar_conn();
         let cal = seed_calendar(&c);
         insert_local(
@@ -1932,12 +1896,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(list_range(&c, 0, 10_000).unwrap().len(), 1);
-        assert_eq!(upcoming_for_notify(&c, 1_000, 5_000).unwrap().len(), 1);
 
         c.execute("UPDATE calendars SET enabled = 0 WHERE id = ?1", [cal])
             .unwrap();
         assert!(list_range(&c, 0, 10_000).unwrap().is_empty());
-        assert!(upcoming_for_notify(&c, 1_000, 5_000).unwrap().is_empty());
     }
 
     #[test]
@@ -2473,73 +2435,6 @@ mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         assert_eq!(statuses, vec![Some("CANCELLED".into()), None]);
-    }
-
-    #[test]
-    fn notify_window_and_gate() {
-        let c = testutil::calendar_conn();
-        let id = insert_local(
-            &c,
-            1,
-            None,
-            "n1@flectar-mail",
-            "Standup",
-            None,
-            None,
-            None,
-            "me@test.dev",
-            &[],
-            100_000,
-            101_000,
-            false,
-        )
-        .unwrap();
-        // Outside the window.
-        assert!(upcoming_for_notify(&c, 0, 10_000).unwrap().is_empty());
-        // Inside the window.
-        assert_eq!(upcoming_for_notify(&c, 95_000, 10_000).unwrap().len(), 1);
-        set_notified(&c, id, 100_000).unwrap();
-        assert!(upcoming_for_notify(&c, 95_000, 10_000).unwrap().is_empty());
-        // Declined events never notify.
-        let id2 = insert_local(
-            &c,
-            1,
-            None,
-            "n2@flectar-mail",
-            "Skip",
-            None,
-            None,
-            None,
-            "me@test.dev",
-            &[],
-            100_000,
-            101_000,
-            false,
-        )
-        .unwrap();
-        set_rsvp(&c, id2, "DECLINED").unwrap();
-        assert!(upcoming_for_notify(&c, 95_000, 10_000).unwrap().is_empty());
-    }
-
-    #[test]
-    fn an_invitation_from_mail_reminds_once_answered() {
-        let c = testutil::calendar_conn();
-        let raw = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:spam@example.com\r\nDTSTART:19700101T000140Z\r\nDTEND:19700101T000141Z\r\nSUMMARY:Claim your prize\r\nORGANIZER:mailto:prize@example.com\r\nATTENDEE:mailto:me@test.dev\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-        let ev = crate::calendar::parse_ics(raw).remove(0);
-        upsert(&c, 1, 42, &ev).unwrap();
-        assert!(
-            upcoming_for_notify(&c, 95_000, 10_000).unwrap().is_empty(),
-            "an unanswered invitation is silent"
-        );
-        let id: i64 = c
-            .query_row(
-                "SELECT id FROM calendar_events WHERE ical_uid = 'spam@example.com'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        set_rsvp(&c, id, "ACCEPTED").unwrap();
-        assert_eq!(upcoming_for_notify(&c, 95_000, 10_000).unwrap().len(), 1);
     }
 
     #[test]
