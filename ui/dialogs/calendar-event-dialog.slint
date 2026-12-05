@@ -62,11 +62,11 @@ export component CalendarEventDialog inherits Rectangle {
                     x: parent.width / 2 + 4px;
                     y: duration-field.y;
                     width: (parent.width - 56px) / 2;
-                    height: root.compact ? 44px : 38px;
+                    height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                     spacing: 8px;
                     for color in [0, 1, 2, 3] : Rectangle {
                         width: max(30px, (parent.width - 24px) / 4);
-                        height: root.compact ? 44px : 36px;
+                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                         border-radius: LayoutMetrics.corner-radius;
                         border-width: root.calendar_event_color == color ? 2px : 0px;
                         border-color: root.accent;
@@ -82,12 +82,12 @@ export component CalendarEventDialog inherits Rectangle {
                     }
                 }
                 event-divider := Rectangle { x: 0px; y: root.compact ? root.height - 72px : duration-field.y + 64px; width: parent.width; height: 1px; background: root.border-subtle; }
-                Button { x: save-button.x - self.width - 8px; y: save-button.y; width: max(82px, self.content-width); height: root.compact ? 44px : 40px; text: @tr("Cancel"); clicked => { root.calendar_editor_open = false; } }
+                Button { x: save-button.x - self.width - 8px; y: save-button.y; width: max(82px, self.content-width); height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height; text: @tr("Cancel"); clicked => { root.calendar_editor_open = false; } }
                 save-button := Button {
                     x: parent.width - self.width - 24px;
                     y: root.compact ? root.height - 60px : event-divider.y + 24px;
                     width: max(82px, self.content-width);
-                    height: root.compact ? 44px : 40px;
+                    height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                     text: root.calendar_event_editing ? @tr("Save") : @tr("Create");
                     primary: true;
                     enabled: root.calendar_event_title != "";

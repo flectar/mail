@@ -81,8 +81,8 @@ export component NoticeToast inherits Rectangle {
             clicked => { Notice.act(); }
         }
         IconButton {
-            width: 32px;
-            height: 32px;
+            width: LayoutMetrics.small-control-height;
+            height: LayoutMetrics.small-control-height;
             icon: @image-url("../icons/lucide/outline/x.svg");
             icon-size: 14px;
             icon-color: root.text-color;

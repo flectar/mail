@@ -163,7 +163,7 @@ export component RenderingInfoDialog inherits Rectangle {
                 Rectangle { vertical-stretch: 1; }
 
                 rendering-actions := HorizontalBox {
-                    height: 36px;
+                    height: LayoutMetrics.medium-control-height;
                     spacing: 8px;
                     Button {
                         width: max(root.compact ? 64px : 76px, self.content-width);

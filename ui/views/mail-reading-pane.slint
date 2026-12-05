@@ -2397,7 +2397,7 @@ export component MailReadingPane inherits FocusScope {
                                         // closing the message.
                                         if root.scheduled : Button {
                                             width: self.content-width;
-                                            height: root.compact ? 36px : 30px;
+                                            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                             text: @tr("Cancel send");
                                             enabled: root.has_selected;
                                             clicked => { SendLaterUi.cancel(); }
@@ -2414,7 +2414,7 @@ export component MailReadingPane inherits FocusScope {
                                         // or back because nobody replied.
                                         if root.reminding : Button {
                                             width: self.content-width;
-                                            height: root.compact ? 36px : 30px;
+                                            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                             text: ReminderUi.open-due ? @tr("Dismiss") : @tr("Cancel reminder");
                                             enabled: root.has_selected;
                                             clicked => { ReminderUi.dismiss(); }
@@ -2435,7 +2435,7 @@ export component MailReadingPane inherits FocusScope {
                                         // message ends, as newsletters put theirs.
                                         if Unsubscribe.available && !LocalMailUi.selected : Button {
                                             width: self.content-width;
-                                            height: root.compact ? 36px : 30px;
+                                            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                             text: @tr("Unsubscribe");
                                             has-icon: true;
                                             icon: @image-url("../icons/lucide/outline/mail-x.svg");

@@ -1,7 +1,7 @@
 import { HorizontalBox, ScrollView } from "std-widgets.slint";
 import { ComposeAttachment, ComposeLink } from "../models.slint";
 import { Button } from "button.slint";
-import { IconButton, Switch, TextEdit } from "controls.slint";
+import { IconButton, LineEdit, Switch, TextEdit } from "controls.slint";
 import { TypeScale } from "../typography.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
@@ -1329,11 +1329,9 @@ export component ImageAltEditor inherits Rectangle {
     in property <bool> open: false;
     in-out property <string> alt: "";
     in property <color> background-color;
-    in property <color> body-color;
     in property <color> frame-border-color;
     in property <color> muted-color;
     in property <color> title-color;
-    in property <color> accent-color;
     callback cancel();
     callback apply(string);
 
@@ -1381,50 +1379,27 @@ export component ImageAltEditor inherits Rectangle {
             wrap: word-wrap;
         }
 
-        alt-field := Rectangle {
+        // Escape leaves the editor from the field too.
+        alt-field := FocusScope {
             x: 20px;
             y: alt-note.y + alt-note.height + 10px;
             width: parent.width - 40px;
             height: LayoutMetrics.medium-control-height;
-            border-radius: LayoutMetrics.corner-base * 0.7;
-            border-width: 1px;
-            border-color: alt-input.has-focus ? root.accent-color : root.frame-border-color;
-            background: root.background-color;
-
-            Text {
-                x: 11px;
-                width: parent.width - 22px;
-                height: parent.height;
-                visible: root.alt == "";
-                text: @tr("Describe the image");
-                color: root.muted-color;
-                font-size: TypeScale.body;
-                vertical-alignment: center;
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.cancel();
+                    return accept;
+                }
+                reject
             }
 
-            alt-input := TextInput {
-                x: 11px;
-                width: parent.width - 22px;
-                height: parent.height;
+            alt-input := LineEdit {
                 text <=> root.alt;
-                color: root.body-color;
-                selection-background-color: root.accent-color;
-                selection-foreground-color: white;
-                font-size: TypeScale.body;
-                single-line: true;
-                vertical-alignment: center;
-                accessible-label: @tr("Alt text");
-                key-pressed(event) => {
-                    if (event.text == Key.Escape) {
-                        root.cancel();
-                        return accept;
-                    }
-                    if (event.text == Key.Return) {
-                        root.apply(root.alt);
-                        return accept;
-                    }
-                    reject
-                }
+                placeholder-text: @tr("Describe the image");
+                input-label: @tr("Alt text");
+                accepted(value) => { root.apply(value); }
             }
         }
 
@@ -1553,11 +1528,9 @@ export component LinkEditor inherits Rectangle {
     in-out property <string> url: "";
     in property <bool> has-existing-link: false;
     in property <color> background-color;
-    in property <color> body-color;
     in property <color> frame-border-color;
     in property <color> muted-color;
     in property <color> title-color;
-    in property <color> accent-color;
     callback cancel();
     callback apply(string);
     callback remove();
@@ -1606,49 +1579,27 @@ export component LinkEditor inherits Rectangle {
             wrap: word-wrap;
         }
 
-        link-field := Rectangle {
+        // Escape leaves the editor from the field too.
+        link-field := FocusScope {
             x: 20px;
             y: link-note.y + link-note.height + 10px;
             width: parent.width - 40px;
             height: LayoutMetrics.medium-control-height;
-            border-radius: LayoutMetrics.corner-base * 0.7;
-            border-width: 1px;
-            border-color: link-input.has-focus ? root.accent-color : root.frame-border-color;
-            background: root.background-color;
-
-            Text {
-                x: 11px;
-                width: parent.width - 22px;
-                height: parent.height;
-                visible: root.url == "";
-                text: @tr("https://example.com");
-                color: root.muted-color;
-                font-size: TypeScale.body;
-                vertical-alignment: center;
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.cancel();
+                    return accept;
+                }
+                reject
             }
 
-            link-input := TextInput {
-                x: 11px;
-                width: parent.width - 22px;
-                height: parent.height;
+            link-input := LineEdit {
                 text <=> root.url;
-                color: root.body-color;
-                selection-background-color: root.accent-color;
-                selection-foreground-color: white;
-                font-size: TypeScale.body;
-                single-line: true;
-                vertical-alignment: center;
-                key-pressed(event) => {
-                    if (event.text == Key.Escape) {
-                        root.cancel();
-                        return accept;
-                    }
-                    if (event.text == Key.Return && root.url != "") {
-                        root.apply(root.url);
-                        return accept;
-                    }
-                    reject
-                }
+                placeholder-text: @tr("https://example.com");
+                input-label: @tr("Link address");
+                accepted(value) => { if value != "" { root.apply(value); } }
             }
         }
 
@@ -1753,7 +1704,7 @@ export component TranslateEditor inherits Rectangle {
             x: 20px;
             y: translate-note.y + translate-note.height + 12px;
             width: parent.width - 40px;
-            height: 36px;
+            height: LayoutMetrics.medium-control-height;
             choices: root.choices;
             selected-index <=> root.choice-index;
             enabled: !root.busy && root.choices.length > 0;

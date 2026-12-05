@@ -337,7 +337,7 @@ component PeriodSwitch inherits Rectangle {
     in property <string> saving;
     callback choose(bool /* yearly */);
 
-    height: 36px;
+    height: LayoutMetrics.medium-control-height;
     border-radius: LayoutMetrics.corner-base * 1.8;
     background: AppTheme.control-bg;
     border-width: 1px;
@@ -1139,7 +1139,7 @@ export component RedeemCodeDialog inherits SyncModal {
         wrap: word-wrap;
     }
     if !root.redeemed : LineEdit {
-        height: 40px;
+        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
         placeholder-text: "XXXX-XXXX-XXXX-XXXX";
         input-label: @tr("Code");
         text <=> root.code;
@@ -1456,7 +1456,7 @@ export component JoinDeviceDialog inherits SyncModal {
         wrap: word-wrap;
     }
     if root.typing && root.method == "code" : LineEdit {
-        height: 40px;
+        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
         placeholder-text: "1234 5678";
         input-label: @tr("Code");
         text <=> root.code;
@@ -1473,7 +1473,7 @@ export component JoinDeviceDialog inherits SyncModal {
         wrap: word-wrap;
     }
     if root.typing && root.method == "recovery" : LineEdit {
-        height: 40px;
+        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
         placeholder-text: @tr("24 words, separated by spaces");
         input-label: @tr("Recovery code");
         text <=> root.words;

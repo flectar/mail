@@ -1006,8 +1006,8 @@ export component EmailComposer inherits Rectangle {
 
                     IconButton {
                         x: parent.width - 72px;
-                        width: 32px;
-                        height: 32px;
+                        width: LayoutMetrics.small-control-height;
+                        height: LayoutMetrics.small-control-height;
                         icon: @image-url("../icons/lucide/outline/pencil.svg");
                         icon-color: root.secondary-color;
                         hover-background: root.control-hover-color;
@@ -1017,8 +1017,8 @@ export component EmailComposer inherits Rectangle {
 
                     IconButton {
                         x: parent.width - 36px;
-                        width: 32px;
-                        height: 32px;
+                        width: LayoutMetrics.small-control-height;
+                        height: LayoutMetrics.small-control-height;
                         icon: @image-url("../icons/lucide/outline/x.svg");
                         icon-color: root.secondary-color;
                         hover-background: root.control-hover-color;
@@ -1392,11 +1392,9 @@ export component EmailComposer inherits Rectangle {
         open: root.image-alt-open;
         alt <=> root.image-alt;
         background-color: root.background-color;
-        body-color: root.body-color;
         frame-border-color: root.frame-border-color;
         muted-color: root.muted-color;
         title-color: root.title-color;
-        accent-color: root.accent-color;
         cancel => {
             root.image-alt-open = false;
             body-input.set-selection-offsets(root.image-selection-start, root.image-selection-end);
@@ -1448,11 +1446,9 @@ export component EmailComposer inherits Rectangle {
         url <=> root.link-url;
         has-existing-link: root.active-link-url != "";
         background-color: root.background-color;
-        body-color: root.body-color;
         frame-border-color: root.frame-border-color;
         muted-color: root.muted-color;
         title-color: root.title-color;
-        accent-color: root.accent-color;
         cancel => {
             root.link-editor-open = false;
             body-input.set-selection-offsets(root.link-selection-start, root.link-selection-end);

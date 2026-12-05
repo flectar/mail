@@ -3107,11 +3107,8 @@ export component AppWindow inherits Window {
         parent-name: root.folder-dialog-parent-name;
         has-descendants: root.folder-dialog-has-descendants;
         surface-color: root.surface;
-        raised-color: root.control-bg;
         ui-border-color: root.border;
-        accent-color: root.accent;
         title-color: root.title-color;
-        body-color: root.body-text;
         muted-color: root.muted-text;
         cancel => { root.folder-dialog-open = false; }
         submit(name) => {
@@ -3150,6 +3147,7 @@ export component AppWindow inherits Window {
     // Slint conditional elements are instantiated lazily. The comparatively
     // large onboarding form is unnecessary on normal launches with an account.
     if root.startup_ready && !root.has-mail : OnboardingView {
+        compact: root.compact-layout;
         x: root.content-x;
         y: root.content-y;
         width: root.content-width;

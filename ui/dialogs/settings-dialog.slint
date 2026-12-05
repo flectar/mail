@@ -2813,8 +2813,8 @@ export component SettingsDialog inherits Rectangle {
                                                 }
                                             }
                                             IconButton {
-                                                width: 36px;
-                                                height: 36px;
+                                                width: LayoutMetrics.desktop-icon-button-size;
+                                                height: LayoutMetrics.desktop-icon-button-size;
                                                 interactive: index > 0;
                                                 icon: @image-url("../icons/lucide/outline/chevron-up.svg");
                                                 icon-color: root.secondary-text;
@@ -2824,8 +2824,8 @@ export component SettingsDialog inherits Rectangle {
                                                 clicked => { MailRules.move(rule.id, -1); }
                                             }
                                             IconButton {
-                                                width: 36px;
-                                                height: 36px;
+                                                width: LayoutMetrics.desktop-icon-button-size;
+                                                height: LayoutMetrics.desktop-icon-button-size;
                                                 interactive: index < MailRules.rows.length - 1;
                                                 icon: @image-url("../icons/lucide/outline/chevron-down.svg");
                                                 icon-color: root.secondary-text;
@@ -2842,8 +2842,8 @@ export component SettingsDialog inherits Rectangle {
                                             }
                                             // A phone leaves the name the room.
                                             if root.compact : IconButton {
-                                                width: 36px;
-                                                height: 36px;
+                                                width: LayoutMetrics.desktop-icon-button-size;
+                                                height: LayoutMetrics.desktop-icon-button-size;
                                                 icon: @image-url("../icons/lucide/outline/pencil.svg");
                                                 icon-color: root.secondary-text;
                                                 ghost: true;
@@ -2982,7 +2982,7 @@ export component SettingsDialog inherits Rectangle {
                                         }
                                     }
                                     if root.compact : Button {
-                                        width: max(112px, self.content-width); height: 40px;
+                                        width: max(112px, self.content-width); height: LayoutMetrics.touch-target;
                                         text: @tr("Add profile");
                                         primary: true;
                                         clicked => { root.open-new-profile(-1); }
@@ -3036,8 +3036,8 @@ export component SettingsDialog inherits Rectangle {
                                     vertical-alignment: center;
                                 }
                                 IconButton {
-                                    x: parent.width - 90px; y: 13px;
-                                    width: 38px; height: 38px;
+                                    x: parent.width - 86px; y: 14px;
+                                    width: LayoutMetrics.desktop-icon-button-size; height: LayoutMetrics.desktop-icon-button-size;
                                     icon: @image-url("../icons/lucide/outline/pencil.svg");
                                     icon-color: root.secondary-text;
                                     ghost: true;
@@ -3046,8 +3046,8 @@ export component SettingsDialog inherits Rectangle {
                                     clicked => { root.edit-profile(profile); }
                                 }
                                 IconButton {
-                                    x: parent.width - 48px; y: 13px;
-                                    width: 38px; height: 38px;
+                                    x: parent.width - 46px; y: 14px;
+                                    width: LayoutMetrics.desktop-icon-button-size; height: LayoutMetrics.desktop-icon-button-size;
                                     icon: @image-url("../icons/lucide/outline/trash.svg");
                                     icon-color: AppTheme.destructive;
                                     ghost: true;
@@ -5094,11 +5094,11 @@ export component SettingsDialog inherits Rectangle {
                                 // never switches to or from POP3.
                                 if !(root.account_editing && root.account_protocol == "pop3") : HorizontalBox {
                                     padding: 0px;
-                                    height: 40px;
+                                    height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                     spacing: 8px;
-                                    Button { horizontal-stretch: 1; height: 40px; text: @tr("IMAP"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "imap"; clicked => { root.choose-protocol("imap"); } }
-                                    if !root.account_editing : Button { horizontal-stretch: 1; height: 40px; text: @tr("POP3"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "pop3"; clicked => { root.choose-protocol("pop3"); } }
-                                    Button { horizontal-stretch: 1; height: 40px; text: @tr("JMAP"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "jmap"; clicked => { root.choose-protocol("jmap"); } }
+                                    Button { horizontal-stretch: 1; height: parent.height; text: @tr("IMAP"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "imap"; clicked => { root.choose-protocol("imap"); } }
+                                    if !root.account_editing : Button { horizontal-stretch: 1; height: parent.height; text: @tr("POP3"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "pop3"; clicked => { root.choose-protocol("pop3"); } }
+                                    Button { horizontal-stretch: 1; height: parent.height; text: @tr("JMAP"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "jmap"; clicked => { root.choose-protocol("jmap"); } }
                                 }
                                 if root.account_protocol == "jmap" : FormField { enabled: !root.account_setup_in_progress;
                                     height: 57px;
@@ -5260,7 +5260,7 @@ export component SettingsDialog inherits Rectangle {
                                 Text { text: root.profile-editor-id == "" ? @tr("Create profile") : @tr("Edit profile"); color: root.title-color; font-size: TypeScale.heading; font-weight: 700; overflow: elide; }
                                 Text { text: @tr("Its color marks its accounts' mail, and choosing it shows only their mail."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
                             }
-                            IconButton { width: 36px; height: 36px; icon: @image-url("../icons/lucide/outline/x.svg"); icon-color: root.secondary-text; ghost: true; hover-background: root.accent-soft; tooltip-text: @tr("Close"); clicked => { root.close-profile-editor(); } }
+                            IconButton { width: LayoutMetrics.desktop-icon-button-size; height: LayoutMetrics.desktop-icon-button-size; icon: @image-url("../icons/lucide/outline/x.svg"); icon-color: root.secondary-text; ghost: true; hover-background: root.accent-soft; tooltip-text: @tr("Close"); clicked => { root.close-profile-editor(); } }
                         }
                         profile-name-field := FormField {
                             label: @tr("Profile name");
