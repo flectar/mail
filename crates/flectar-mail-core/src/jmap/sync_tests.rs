@@ -141,6 +141,9 @@ struct MockJmap {
     refuse_updates: bool,
     /// EmailSubmission/set sends at once what it was asked to hold.
     ignore_holds: bool,
+    /// Emails Email/set no longer finds to destroy, as another app destroyed
+    /// them since Email/get read them.
+    gone: Vec<&'static str>,
 }
 
 impl Default for MockJmap {
@@ -163,6 +166,7 @@ impl Default for MockJmap {
             no_header_search: false,
             refuse_updates: false,
             ignore_holds: false,
+            gone: Vec::new(),
         }
     }
 }
@@ -503,11 +507,20 @@ impl MockJmap {
                     }
                     updated.insert(id.clone(), Value::Null);
                 }
-                let destroyed = args["destroy"].as_array().cloned().unwrap_or_default();
+                let (gone, destroyed): (Vec<_>, Vec<_>) = args["destroy"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .partition(|id| self.gone.iter().any(|gone| id == gone));
+                let not_destroyed = gone
+                    .iter()
+                    .map(|id| (id.as_str().unwrap().to_owned(), json!({"type": "notFound"})))
+                    .collect::<serde_json::Map<_, _>>();
                 json!({
                     "accountId": "mail-account", "oldState": "state-0", "newState": "state-1",
                     "created": {}, "updated": updated, "destroyed": destroyed,
-                    "notCreated": {}, "notUpdated": not_updated, "notDestroyed": {}
+                    "notCreated": {}, "notUpdated": not_updated, "notDestroyed": not_destroyed
                 })
             }
             // Each import is a new Email, named after its blob.
@@ -3749,5 +3762,116 @@ async fn a_full_sync_leaves_left_out_folders_out_and_keeps_their_mail() {
             json!({"inMailboxOtherThan": ["lists-remote"]})
         );
     }
+    mock.task.abort();
+}
+
+/// An agent's draft, `E1` on the server, and a save of the agent that waits
+/// to upload, with its id.
+async fn agents_draft(
+    server: MockJmap,
+) -> (tempfile::TempDir, SyncCtx, AccountConfig, Mock, i64, i64) {
+    let (dir, ctx, config, mock, draft) = with_draft(server).await;
+    let save = ctx
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "INSERT INTO message_bodies (message_id, text_body) VALUES (?1, 'Second')",
+                [draft],
+            )?;
+            conn.execute(
+                "UPDATE messages SET body_state = 'cached' WHERE id = ?1",
+                [draft],
+            )?;
+            repo::agent_drafts::record(conn, draft, "Test agent")?;
+            let payload = json!({ "draftId": draft });
+            repo::actions::enqueue(conn, 1, "save_draft", Some(draft), Some(40), &payload, None)
+        })
+        .await
+        .unwrap();
+    (dir, ctx, config, mock, draft, save)
+}
+
+/// Whether draft `draft` is still the agent's, and the state of its body.
+async fn agents(ctx: &SyncCtx, draft: i64) -> (bool, String) {
+    ctx.db
+        .read(move |conn| {
+            let body = conn.query_row(
+                "SELECT body_state FROM messages WHERE id = ?1",
+                [draft],
+                |row| row.get(0),
+            )?;
+            Ok((repo::agent_drafts::unchanged(conn, draft)?, body))
+        })
+        .await
+        .unwrap()
+}
+
+/// The user changed an agent's draft in another app, as a new Email with its
+/// Message-ID or another one, or sent it, discarded it or moved it out of
+/// Drafts. The agent's save waiting here gives way, and its text goes too.
+#[tokio::test]
+async fn an_agents_save_gives_way_to_a_change_in_another_app() {
+    let mut renamed = plans_draft("E2");
+    renamed["messageId"] = json!(["plans-2@mail.example"]);
+    let moved = plans("E1", "inbox-remote", json!({"$draft": true}));
+    for emails in [
+        vec![plans_draft("E2")],
+        vec![renamed],
+        vec![plans_sent("E1")],
+        vec![],
+        vec![moved],
+    ] {
+        let (_dir, ctx, config, mock, draft, save) = agents_draft(MockJmap {
+            emails,
+            ..MockJmap::default()
+        })
+        .await;
+        execute_actions(&ctx, &config, &mock.connected)
+            .await
+            .unwrap();
+        assert!(mock.calls("upload").is_empty());
+        assert!(mock.calls("Email/import").is_empty());
+        assert!(destroyed(&mock).is_empty());
+        assert_eq!(action(&ctx, save).await.0, "done");
+        assert_eq!(agents(&ctx, draft).await, (false, "none".into()));
+        mock.task.abort();
+    }
+}
+
+/// While its Email is still in Drafts, an agent's save replaces it, and the
+/// draft stays the agent's.
+#[tokio::test]
+async fn an_agents_save_replaces_its_draft_while_it_is_there() {
+    let (_dir, ctx, config, mock, draft, save) = agents_draft(MockJmap {
+        emails: vec![plans_draft("E1")],
+        ..MockJmap::default()
+    })
+    .await;
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(destroyed(&mock), vec![json!("E1")]);
+    assert_eq!(mock.calls("Email/import").len(), 1);
+    assert_eq!(action(&ctx, save).await.0, "done");
+    assert_eq!(agents(&ctx, draft).await, (true, "cached".into()));
+    mock.task.abort();
+}
+
+/// The user sends or discards an agent's draft in another app just as the
+/// agent's save goes out. It stays sent or discarded.
+#[tokio::test]
+async fn an_agents_save_leaves_a_draft_gone_meanwhile_gone() {
+    let (_dir, ctx, config, mock, draft, save) = agents_draft(MockJmap {
+        emails: vec![plans_draft("E1")],
+        gone: vec!["E1"],
+        ..MockJmap::default()
+    })
+    .await;
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert!(mock.calls("Email/import").is_empty());
+    assert_eq!(action(&ctx, save).await.0, "done");
+    assert_eq!(agents(&ctx, draft).await, (false, "none".into()));
     mock.task.abort();
 }
