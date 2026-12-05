@@ -670,9 +670,11 @@ pub fn upsert_remote(
     ical_raw: &str,
     ev: &IcsEvent,
 ) -> Result<bool> {
-    let existing: Option<(i64, i64, i64, Option<i64>)> = conn
+    let existing: Option<(i64, i64, i64, Option<i64>, bool)> = conn
         .query_row(
-            "SELECT id, dirty, deleted, calendar_id FROM calendar_events
+            "SELECT id, dirty, deleted, calendar_id,
+                    caldav_href IS NULL AND chosen_reminders IS NOT NULL
+             FROM calendar_events
              WHERE (calendar_id = ?1 AND caldav_href = ?2)
                 OR (account_id = ?3 AND ical_uid = ?4
                     AND (calendar_id = ?1 OR calendar_id IS NULL))
@@ -685,18 +687,18 @@ pub fn upsert_remote(
                       id
              LIMIT 1",
             params![calendar_id, href, account_id, ev.uid],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
 
     match existing {
-        Some((_, dirty, _, _)) if dirty != 0 => Ok(false),
+        Some((_, dirty, _, _, _)) if dirty != 0 => Ok(false),
         // Tombstone awaiting our own server-side DELETE - the push resolves it.
-        Some((_, _, deleted, Some(_))) if deleted != 0 => Ok(false),
+        Some((_, _, deleted, Some(_), _)) if deleted != 0 => Ok(false),
         // A deleted row with no collection is a terminal mail-invite
         // tombstone; the event demonstrably exists on the server, so the
         // server wins and the update below revives it (deleted = 0).
-        Some((id, _, _, _)) => {
+        Some((id, _, _, _, choice_waits)) => {
             conn.execute(
                 "UPDATE calendar_events SET
                     deleted = 0,
@@ -731,6 +733,13 @@ pub fn upsert_remote(
                     ev.reminder_minutes,
                 ],
             )?;
+            // Most often an invitation stored from mail, which the server
+            // has now. Reminders chosen for it here go there too, as they go
+            // up with an event's first copy (see
+            // `crate::caldav::route::PendingPush::carried_choice`).
+            if choice_waits {
+                super::event_reminders::send_choice(conn, account_id, id)?;
+            }
             Ok(false)
         }
         None => {
@@ -2400,6 +2409,40 @@ mod tests {
         assert_eq!(n, 1);
         let ev = &for_message(&c, msg).unwrap()[0];
         assert_eq!(ev.calendar_id, Some(cal));
+    }
+
+    #[test]
+    fn an_adopted_invitation_sends_the_reminders_chosen_for_it() {
+        let c = testutil::calendar_conn();
+        let cal = seed_calendar(&c);
+        let mut later = sample_ics_event();
+        later.uid = "later@test".into();
+        upsert(&c, 1, 46, &sample_ics_event()).unwrap();
+        upsert(&c, 1, 47, &later).unwrap();
+        // Reminders chosen for the first before its calendar had it.
+        c.execute(
+            "UPDATE calendar_events SET chosen_reminders = '[10]' WHERE message_id = 46",
+            [],
+        )
+        .unwrap();
+
+        upsert_remote(&c, 1, cal, "/cal/a.ics", "\"a\"", "A", &sample_ics_event()).unwrap();
+        upsert_remote(&c, 1, cal, "/cal/b.ics", "\"b\"", "B", &later).unwrap();
+        // Pulled again: it is on the server already.
+        upsert_remote(&c, 1, cal, "/cal/a.ics", "\"a2\"", "A", &sample_ics_event()).unwrap();
+
+        let chosen = for_message(&c, 46).unwrap()[0].id;
+        let queued: Vec<(String, i64)> = c
+            .prepare("SELECT kind, json_extract(payload, '$.eventId') FROM pending_actions")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            queued,
+            [(crate::caldav::task::REMINDERS_KIND.into(), chosen)]
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use std::sync::Mutex;
 
 use super::*;
+use crate::caldav::task::QueuedReminders;
 use crate::calendar::{IcsEvent, fmt_utc, parse_ics};
 use crate::config::Paths;
 use crate::db::repo::calendar::{insert_local, upsert_remote};

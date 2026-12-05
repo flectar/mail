@@ -27,6 +27,18 @@ pub struct PendingPush {
     pub reminders: Vec<i64>,
 }
 
+impl PendingPush {
+    /// The reminders chosen for the event that its new copy takes along.
+    /// Once the copy is up they are its server's, so the choice no longer
+    /// waits ([`crate::db::repo::event_reminders::chosen_reached_server`]).
+    pub fn carried_choice(&self) -> Option<&[i64]> {
+        self.row
+            .chosen_reminders
+            .as_deref()
+            .filter(|chosen| self.row.caldav_href.is_none() && *chosen == self.reminders)
+    }
+}
+
 /// The account's pending changes, sorted by destination.
 #[derive(Debug, Default)]
 pub struct Routes {
@@ -238,5 +250,33 @@ mod tests {
             routed(&routes, shared.id),
             vec![("delete-team".into(), team), ("edit-team".into(), team)]
         );
+    }
+
+    #[test]
+    fn only_a_new_copy_takes_the_choice_along() {
+        let c = testutil::calendar_conn();
+        let own = add_connection(&c, 1, CalendarConnectionKind::Generic);
+        let mine =
+            repo::caldav::upsert_calendar(&c, &own, "https://a/me/", None, None, false).unwrap();
+        repo::caldav::set_default_calendar(&c, 1, mine).unwrap();
+        insert(&c, "new", None, None, 1, 0);
+        insert(&c, "on-server", Some(mine), Some("/me/s.ics"), 1, 0);
+        c.execute(
+            "UPDATE calendar_events SET is_local = 1, chosen_reminders = '[10,60]'",
+            [],
+        )
+        .unwrap();
+
+        let routes = pending(&c, 1, &[15]).unwrap();
+        let carried = |uid: &str| {
+            let push = routes.pushes[&own.id]
+                .iter()
+                .find(|push| push.row.ical_uid == uid)
+                .unwrap();
+            push.carried_choice().map(<[i64]>::to_vec)
+        };
+        assert_eq!(carried("new"), Some(vec![10, 60]));
+        // The server's copy gets the choice apart.
+        assert_eq!(carried("on-server"), None);
     }
 }

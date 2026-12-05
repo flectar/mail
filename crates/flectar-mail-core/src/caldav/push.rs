@@ -109,6 +109,7 @@ async fn push_row(
     let event_id = row.event.id;
     let etag = resp.etag.clone();
     let href = href_path.clone();
+    let carried = push.carried_choice().map(<[i64]>::to_vec);
     db.write(move |conn| {
         repo::calendar::clear_dirty_set_etag(
             conn,
@@ -117,7 +118,11 @@ async fn push_row(
             &href,
             etag.as_deref(),
             &body,
-        )
+        )?;
+        if let Some(chosen) = &carried {
+            repo::event_reminders::chosen_reached_server(conn, event_id, chosen, false)?;
+        }
+        Ok(())
     })
     .await?;
     Ok(())
@@ -1720,24 +1725,39 @@ mod tests {
             .await
             .unwrap();
 
-        let seen = t.seen.lock().unwrap();
-        let triggers = |uid: &str| {
-            let body = seen
-                .iter()
-                .filter_map(|(_, _, body)| body.as_deref())
-                .find(|body| body.contains(&format!("UID:{uid}")))
-                .unwrap();
-            unfolded(body)
-                .into_iter()
-                .filter(|line| line.starts_with("TRIGGER"))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            triggers("timed@flectar-mail"),
-            ["TRIGGER:-PT15M", "TRIGGER:-PT1H"]
-        );
-        assert!(triggers("all-day@flectar-mail").is_empty());
-        assert_eq!(triggers("chosen@flectar-mail"), ["TRIGGER:-PT5M"]);
-        assert!(triggers("none@flectar-mail").is_empty());
+        {
+            let seen = t.seen.lock().unwrap();
+            let triggers = |uid: &str| {
+                let body = seen
+                    .iter()
+                    .filter_map(|(_, _, body)| body.as_deref())
+                    .find(|body| body.contains(&format!("UID:{uid}")))
+                    .unwrap();
+                unfolded(body)
+                    .into_iter()
+                    .filter(|line| line.starts_with("TRIGGER"))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                triggers("timed@flectar-mail"),
+                ["TRIGGER:-PT15M", "TRIGGER:-PT1H"]
+            );
+            assert!(triggers("all-day@flectar-mail").is_empty());
+            assert_eq!(triggers("chosen@flectar-mail"), ["TRIGGER:-PT5M"]);
+            assert!(triggers("none@flectar-mail").is_empty());
+        }
+
+        // What went up is the server's now: the choices no longer wait.
+        let waiting: i64 = db
+            .read(|c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(*) FROM calendar_events WHERE chosen_reminders IS NOT NULL",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(waiting, 0);
     }
 }

@@ -23,7 +23,6 @@ use std::future::Future;
 use chrono::TimeZone;
 
 use crate::Core;
-use crate::caldav::task::{QueuedReminders, REMINDERS_KIND};
 use crate::calendar::alarms::{self, Alarm, EventAlarms, MAX_LEAD_MINUTES};
 use crate::db::repo::{
     self,
@@ -361,23 +360,16 @@ impl Core {
         let account_id = row.event.account_id;
         // An event its calendar's server has or will have; an invitation
         // only goes up to a CalDAV server (see `crate::caldav::route`).
+        // Others reach their server when it brings its own copy, and the
+        // choice follows them there (`repo::calendar::upsert_remote`).
         let reaches_server = row.caldav_href.is_some()
             || kind
                 .is_some_and(|kind| row.event.is_local || kind == CalendarConnectionKind::Generic);
-        let payload = serde_json::to_value(QueuedReminders { event_id })?;
         self.calendar_db
             .write(move |conn| {
                 repo::event_reminders::choose(conn, event_id, &minutes)?;
                 if reaches_server {
-                    repo::actions::enqueue(
-                        conn,
-                        account_id,
-                        REMINDERS_KIND,
-                        None,
-                        None,
-                        &payload,
-                        None,
-                    )?;
+                    repo::event_reminders::send_choice(conn, account_id, event_id)?;
                 }
                 Ok(())
             })

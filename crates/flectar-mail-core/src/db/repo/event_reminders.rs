@@ -252,6 +252,22 @@ pub fn chosen_reached_server(
     Ok(())
 }
 
+/// Give an event's calendar server the reminders chosen for it: the
+/// calendar cycle carries this out ([`crate::caldav::task::REMINDERS_KIND`]).
+pub fn send_choice(conn: &Connection, account_id: i64, event_id: i64) -> Result<()> {
+    let payload = serde_json::to_value(crate::caldav::task::QueuedReminders { event_id })?;
+    super::actions::enqueue(
+        conn,
+        account_id,
+        crate::caldav::task::REMINDERS_KIND,
+        None,
+        None,
+        &payload,
+        None,
+    )?;
+    Ok(())
+}
+
 /// The meeting link of an event, as it is now.
 pub fn join_url(conn: &Connection, event_id: i64) -> Result<Option<String>> {
     Ok(conn

@@ -672,10 +672,10 @@ impl Cycle<'_> {
         let Some(minutes) = row.chosen_reminders.clone().filter(|_| !row.deleted) else {
             return Ok(false);
         };
+        // A new event takes the choice along when it first goes up, which
+        // leaves nothing to do here (see `PendingPush::carried_choice`).
         let Some(href) = row.caldav_href.as_deref() else {
-            return Err(CoreError::Other(
-                "the event isn't on its calendar's server yet".into(),
-            ));
+            return Ok(false);
         };
         let Some((_, session, _)) = work
             .iter()
