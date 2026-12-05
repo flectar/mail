@@ -137,10 +137,10 @@ export component EmailTemplates inherits Rectangle {
                 }
 
                 IconButton {
-                    x: parent.width - 48px;
-                    y: 8px;
-                    width: 40px;
-                    height: 40px;
+                    x: parent.width - self.width - 8px;
+                    y: 8px + (40px - self.height) / 2;
+                    width: LayoutMetrics.desktop-icon-button-size;
+                    height: LayoutMetrics.desktop-icon-button-size;
                     icon: @image-url("../icons/lucide/outline/x.svg");
                     icon-color: root.muted-color;
                     hover-background: root.hover-color;

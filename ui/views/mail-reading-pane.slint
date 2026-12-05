@@ -1608,12 +1608,12 @@ export component MailReadingPane inherits FocusScope {
                                     spacing: 0px;
 
                                     HorizontalBox {
-                                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.control-height; padding: 0px; spacing: 4px; cross-axis-alignment: center;
+                                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size; padding: 0px; spacing: 4px; cross-axis-alignment: center;
                                         ZoomControls { compact: root.compact; available: EmailReader.available; zoom: EmailReader.zoom; revision: EmailReader.zoom-revision; fitting: EmailReader.auto-fit; command(action) => { EmailReader.command(action); } }
                                         Rectangle { horizontal-stretch: 1; }
                                         if root.attachment-menu-mode && MailAttachments.rows.length > 0 : Rectangle {
-                                            width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.control-height;
-                                            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.control-height;
+                                            width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
+                                            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
                                             ToolbarIconButton {
                                                 compact: root.compact; icon: @image-url("../icons/lucide/outline/paperclip.svg");
                                                 icon-color: root.secondary-text; tooltip-text: @tr("Attachments");
