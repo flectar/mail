@@ -127,6 +127,7 @@ pub(crate) mod cost {
     pub(super) const MESSAGES_MODIFY: u32 = 5;
     pub(super) const MESSAGES_BATCH_MODIFY: u32 = 50;
     pub(super) const MESSAGES_TRASH: u32 = 20;
+    pub(super) const MESSAGES_UNTRASH: u32 = 5;
     pub(super) const MESSAGES_DELETE: u32 = 10;
     pub(super) const MESSAGES_BATCH_DELETE: u32 = 50;
     pub(super) const MESSAGES_SEND: u32 = 100;
@@ -692,6 +693,17 @@ impl GmailApi {
                 &format!("{GMAIL_API}/messages/{}/trash", urlencode(message_id)),
                 &json!({}),
                 cost::MESSAGES_TRASH,
+            )
+            .await,
+        )
+    }
+
+    async fn untrash_message(&self, message_id: &str) -> Result<()> {
+        ignore_not_found(
+            self.post_json(
+                &format!("{GMAIL_API}/messages/{}/untrash", urlencode(message_id)),
+                &json!({}),
+                cost::MESSAGES_UNTRASH,
             )
             .await,
         )
@@ -4917,8 +4929,14 @@ async fn apply_action(
                 }
                 _ => {
                     add.extend(label_to_add(target_provider, is_draft));
-                    if let Some(provider_id) = source_provider {
-                        remove.push(provider_id);
+                    match source_provider {
+                        // Gmail takes no label changes on a draft, and
+                        // messages.untrash is its way out of Trash.
+                        Some(source) if is_draft && source == "TRASH" => {
+                            api.untrash_message(&provider_message_id).await?;
+                        }
+                        Some(source) => remove.push(source),
+                        None => {}
                     }
                 }
             }

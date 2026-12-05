@@ -104,6 +104,10 @@ impl Gmail {
                 self.change(id, &["TRASH"], &[]);
                 json!({})
             }
+            ("POST", ["messages", id, "untrash"]) => {
+                self.change(id, &[], &["TRASH"]);
+                json!({})
+            }
             ("POST", ["messages", id, "modify"]) => {
                 let body: Value = serde_json::from_str(body).unwrap();
                 let labels = |key: &str| {
