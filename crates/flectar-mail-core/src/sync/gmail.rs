@@ -4203,37 +4203,53 @@ async fn in_drafts(ctx: &SyncCtx, draft_id: i64) -> Result<bool> {
 
 /// Whether someone changed or threw away an agent's draft in another app, and
 /// sync did not get that yet. Each edit of a draft gives it a new message, so
-/// the message that this device knows is then gone, or in Trash or Spam.
+/// the draft then holds another message, or none once sent or discarded. An
+/// earlier save whose answer from Gmail was lost looks the same. Its edit is
+/// on Gmail then, and the draft stays as it is there.
 async fn agent_draft_replaced(
     ctx: &SyncCtx,
     api: &GmailApi,
     base: &str,
     draft_id: i64,
 ) -> Result<bool> {
-    let known: Option<String> = ctx
+    let known: Option<(String, Option<String>)> = ctx
         .db
         .read(move |conn| {
             Ok(conn
                 .query_row(
-                    "SELECT m.gm_msgid
+                    "SELECT m.gm_msgid, m.gmail_draft_id
                      FROM agent_drafts d JOIN messages m ON m.id = d.draft_id
                      WHERE d.draft_id = ?1 AND m.gm_msgid IS NOT NULL",
                     params![draft_id],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?)
         })
         .await?;
-    let Some(message_id) = known else {
+    let Some((message_id, gmail_draft_id)) = known else {
         return Ok(false);
     };
-    let url = format!("{base}/messages/{}?format=minimal", urlencode(&message_id));
-    match api.get_json(&url, cost::MESSAGES_GET).await {
-        Ok(message) => Ok(message["labelIds"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|label| matches!(label.as_str(), Some("TRASH" | "SPAM")))),
+    let current = match gmail_draft_id {
+        Some(gmail_draft_id) => {
+            let url = format!(
+                "{base}/drafts/{}?format=minimal",
+                urlencode(&gmail_draft_id)
+            );
+            let draft = api.get_json(&url, cost::DRAFTS_GET).await;
+            draft.map(|mut draft| draft["message"].take())
+        }
+        None => {
+            let url = format!("{base}/messages/{}?format=minimal", urlencode(&message_id));
+            api.get_json(&url, cost::MESSAGES_GET).await
+        }
+    };
+    match current {
+        Ok(message) => Ok(message["id"].as_str() != Some(message_id.as_str())
+            || message["labelIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|label| matches!(label.as_str(), Some("TRASH" | "SPAM")))),
         Err(CoreError::NotFound(_)) => Ok(true),
         Err(error) => Err(error),
     }
@@ -6029,20 +6045,31 @@ mod tests {
         let (_dir, ctx, config) = super::label_list_tests::signed_in().await;
         let api = GmailApi::new(ctx.clone(), config).unwrap();
         let (base, _) = super::search_tests::stand_in_answering(|(_, target, _)| {
-            let (status, label) = match target.as_str() {
-                "/messages/kept?format=minimal" => (200, "DRAFT"),
-                "/messages/trashed?format=minimal" => (200, "TRASH"),
-                "/messages/busy?format=minimal" => (500, ""),
-                _ => (404, ""),
+            // The draft holds message M1, unless another app changed it.
+            let (status, id, labels) = match target.as_str() {
+                "/drafts/kept?format=minimal" => (200, "M1", vec!["DRAFT"]),
+                "/drafts/edited?format=minimal" => (200, "M2", vec!["DRAFT"]),
+                "/drafts/trashed?format=minimal" => (200, "M1", vec!["DRAFT", "TRASH"]),
+                "/drafts/busy?format=minimal" => (500, "", vec![]),
+                "/messages/M1?format=minimal" => (200, "M1", vec!["DRAFT"]),
+                _ => (404, "", vec![]),
             };
-            let body = json!({ "labelIds": [label] }).to_string();
-            (status, "application/json".into(), body)
+            let message = json!({ "id": id, "labelIds": labels });
+            let body = if target.starts_with("/drafts/") {
+                json!({ "message": message })
+            } else {
+                message
+            };
+            (status, "application/json".into(), body.to_string())
         })
         .await;
-        let replaced = async |message: &'static str| {
+        let replaced = async |draft: Option<&'static str>, message: &'static str| {
             ctx.db
                 .write(move |conn| {
-                    conn.execute("UPDATE messages SET gm_msgid = ?1", [message])?;
+                    conn.execute(
+                        "UPDATE messages SET gmail_draft_id = ?1, gm_msgid = ?2",
+                        params![draft, message],
+                    )?;
                     Ok(())
                 })
                 .await
@@ -6060,16 +6087,20 @@ mod tests {
             .await
             .unwrap();
         // The draft of the user is uploaded as it is.
-        assert!(!replaced("edited").await.unwrap());
+        assert!(!replaced(Some("edited"), "M1").await.unwrap());
         ctx.db
             .write(|conn| repo::agent_drafts::record(conn, 1, "Test agent"))
             .await
             .unwrap();
-        assert!(!replaced("kept").await.unwrap());
-        assert!(replaced("trashed").await.unwrap());
-        assert!(replaced("edited").await.unwrap());
+        assert!(!replaced(Some("kept"), "M1").await.unwrap());
+        assert!(replaced(Some("edited"), "M1").await.unwrap());
+        assert!(replaced(Some("trashed"), "M1").await.unwrap());
+        assert!(replaced(Some("discarded"), "M1").await.unwrap());
+        // Without the id of its draft, the check asks for its message.
+        assert!(!replaced(None, "M1").await.unwrap());
+        assert!(replaced(None, "M2").await.unwrap());
         // Without an answer from Gmail, the save tries again later.
-        assert!(replaced("busy").await.is_err());
+        assert!(replaced(Some("busy"), "M1").await.is_err());
     }
 
     #[tokio::test]

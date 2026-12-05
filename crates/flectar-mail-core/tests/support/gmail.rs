@@ -170,6 +170,12 @@ impl Gmail {
                     .map(|(id, draft)| json!({"id": id, "message": {"id": draft.message}}))
                     .collect::<Vec<_>>()
             }),
+            ("GET", ["drafts", _]) => {
+                let found = &self.drafts[&draft];
+                let message =
+                    json!({"id": found.message, "threadId": draft, "labelIds": found.labels});
+                json!({"id": draft, "message": message})
+            }
             ("POST", ["drafts"]) | ("PUT", ["drafts", _]) => {
                 let body: Value = serde_json::from_str(body).unwrap();
                 let raw = body["message"]["raw"].as_str().unwrap();
