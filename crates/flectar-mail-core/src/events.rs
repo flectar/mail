@@ -141,11 +141,11 @@ pub enum CoreEvent {
         account_id: i64,
         events: Vec<NewEventInfo>,
     },
-    /// A meeting starts within the reminder window.
-    EventReminder {
-        event: Box<crate::models::CalendarEvent>,
-        occurrence_start: i64,
-    },
+    /// What reminds of events may have changed here: an event was made,
+    /// changed, answered or deleted, a reminder snoozed or dismissed, or the
+    /// reminder settings changed. Changes a sync brings come as
+    /// [`Self::CalendarUpdated`].
+    RemindersChanged,
     /// A local edit lost against the server (kept as a conflict copy).
     CalendarConflict {
         event_id: i64,
