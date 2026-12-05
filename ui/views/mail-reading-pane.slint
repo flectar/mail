@@ -24,6 +24,7 @@ import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { Shortcuts } from "../shortcuts.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { Unsubscribe } from "../unsubscribe.slint";
+import { ScrollFade } from "../components/scroll-fade.slint";
 import { ReadReceipts, ReceiptRequestBar, ReturnedReceiptList } from "../read-receipts.slint";
 import { Translation, TranslationBar } from "../translation.slint";
 import { AiSummary, SummaryCard } from "../ai-summary.slint";
@@ -336,10 +337,11 @@ component ThreadMessageHeader inherits Rectangle {
         image-fit: contain;
         accessible-role: none;
     }
+    // Inside the card it meets the card's border on both sides.
     if root.shown-open : Rectangle {
-        x: 10px;
+        x: 1px;
         y: parent.height - 1px;
-        width: max(0px, parent.width - 20px);
+        width: max(0px, parent.width - 2px);
         height: 1px;
         background: root.border.transparentize(0.35);
     }
@@ -624,6 +626,9 @@ export component MailReadingPane inherits FocusScope {
     private property <length> message-actions-height: root.toolbar-button + 2 * root.message-actions-padding
         + root.waiting-line-height;
     private property <length> message-bottom-padding: root.compact ? 10px : 12px;
+    // The scroll content ends this far below the last card, so the card's
+    // border shows at the end while the viewport runs to the window edge.
+    private property <length> scroll-end-gap: root.compact ? 10px : 12px;
     // Header lines keep their 12px design and grow with the platform font.
     private property <length> thread-sender-height: max(23px, thread-sender-probe.preferred-height);
     private property <length> thread-detail-height: max(24px, thread-detail-probe.preferred-height);
@@ -1416,6 +1421,7 @@ export component MailReadingPane inherits FocusScope {
                                             + max(0, root.accordion-message-count - 1) * root.thread-item-gap
                                             + root.expanded-message-height
                                             + root.kept-open-total
+                                            + root.scroll-end-gap
                                     );
                                     content-y <=> root.accordion-scroll-y;
                                     horizontal-scrollbar-policy: !root.alternate-body-active && EmailReader.width-ratio > 1.01 ? as-needed : always-off;
@@ -2443,12 +2449,22 @@ export component MailReadingPane inherits FocusScope {
                                 }
                             }
 
+                            // The same edge fade as the folder and message lists.
+                            ScrollFade {
+                                x: email-scroll.x;
+                                y: email-scroll.y;
+                                width: email-scroll.visible-width;
+                                height: email-scroll.visible-height;
+                                surface-color: root.surface-raised;
+                                content-y: email-scroll.content-y;
+                                content-height: email-scroll.content-height;
+                                visible-height: email-scroll.visible-height;
+                            }
                         }
                         Text {
                             height: EmailReader.destination == "" ? 0px : 20px;
                             text: EmailReader.destination; overflow: elide; color: root.secondary-text; font-size: TypeScale.caption;
                         }
-                        Rectangle { height: root.compact ? 10px : 12px; }
 
                     }
                 }
