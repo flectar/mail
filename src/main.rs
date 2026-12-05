@@ -4546,10 +4546,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             app.set_render_status(message.clone());
             app.set_sync_status(message);
         }
+        // Moves and copies to another account can't be undone, so the
+        // notice tells how they went, and a failure stays until it's read.
         if let Some(report) = pending.transfers
             && let Some(app) = mail_update_app.upgrade()
         {
-            app.set_render_status(move_picker::transfer_message(&report));
+            let message = move_picker::transfer_message(&report);
+            if report.failed > 0 {
+                undo::warn(&app, message);
+            } else {
+                undo::tell(&app, message);
+            }
         }
         if pending.calendar_changed
             && let Some(app) = mail_update_app.upgrade()

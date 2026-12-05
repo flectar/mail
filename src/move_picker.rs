@@ -451,10 +451,13 @@ pub(super) fn attach(
             return;
         };
         if targets.is_empty() {
-            reader.app().set_render_status(match mode {
-                PickerMode::Move => UiMessage::plain("No other folder to move this mail to."),
-                PickerMode::Copy => UiMessage::plain("No folder to copy this mail to."),
-            });
+            crate::undo::tell(
+                reader.app(),
+                match mode {
+                    PickerMode::Move => UiMessage::plain("No other folder to move this mail to."),
+                    PickerMode::Copy => UiMessage::plain("No folder to copy this mail to."),
+                },
+            );
             return;
         }
         // Search matches the names shown, and standard mailboxes show
@@ -549,10 +552,13 @@ pub(super) fn attach(
                 crate::reader_host::conversation_left(reader.key());
             }
             Ok(()) => {}
-            Err(error) => reader.app().set_render_status(match mode {
-                PickerMode::Move => UiMessage::detail("Could not move mail: {}", error),
-                PickerMode::Copy => UiMessage::detail("Could not copy mail: {}", error),
-            }),
+            Err(error) => crate::undo::warn(
+                reader.app(),
+                match mode {
+                    PickerMode::Move => UiMessage::detail("Could not move mail: {}", error),
+                    PickerMode::Copy => UiMessage::detail("Could not copy mail: {}", error),
+                },
+            ),
         }
     });
 }
