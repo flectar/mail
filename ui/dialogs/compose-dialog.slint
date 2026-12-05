@@ -25,6 +25,14 @@ export component ComposeDialog inherits Rectangle {
     private property <bool> minimized: !root.compact && ComposerUi.minimized;
     private property <bool> maximized: !root.compact && ComposerUi.maximized;
 
+    // A window narrowed to a phone's layout shows the whole message, which
+    // keeps its keys again.
+    changed compact => {
+        if root.compact {
+            ComposerUi.minimized = false;
+        }
+    }
+
     changed minimized => {
         if root.minimized {
             // Keyboard focus follows the message down to its bar.
