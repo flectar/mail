@@ -545,6 +545,7 @@ pub(super) fn refresh_connected_accounts(app: &AppWindow, state: &Rc<RefCell<Inb
     );
     let ui = app.global::<LocalMailUi>();
     ui.set_can_send(!state.connected_accounts.is_empty());
+    ui.set_can_start(cfg!(desktop));
     ui.set_account_id(
         state
             .local_mail
