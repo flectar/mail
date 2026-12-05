@@ -189,19 +189,49 @@ pub struct OH_UdsPlainText {
     _private: [u8; 0],
 }
 
+/// Opaque observer of pasteboard changes.
+#[repr(C)]
+pub struct OH_PasteboardObserver {
+    _private: [u8; 0],
+}
+
+/// `Pasteboard_NotifyType`: another device on the network copied something.
+pub const NOTIFY_REMOTE_DATA_CHANGE: c_int = 2;
+
+/// `Pasteboard_Notify`: called on a pasteboard IPC thread.
+pub type Pasteboard_Notify = Option<unsafe extern "C" fn(context: *mut c_void, kind: c_int)>;
+/// `Pasteboard_Finalize`: releases the observer's context.
+pub type Pasteboard_Finalize = Option<unsafe extern "C" fn(context: *mut c_void)>;
+
 // The pasteboard client builds on the UDMF data model; both live in the OHOS
 // NDK (`libpasteboard.so`, `libudmf.so`).
 #[link(name = "pasteboard", kind = "dylib")]
 unsafe extern "C" {
     pub fn OH_Pasteboard_Create() -> *mut OH_Pasteboard;
     pub fn OH_Pasteboard_Destroy(pasteboard: *mut OH_Pasteboard);
-    /// Reading requires `ohos.permission.READ_PASTEBOARD`; the returned data is
-    /// owned by the caller and must be destroyed with `OH_UdmfData_Destroy`.
-    pub fn OH_Pasteboard_GetData(
-        pasteboard: *mut OH_Pasteboard,
-        status: *mut c_int,
-    ) -> *mut OH_UdmfData;
     pub fn OH_Pasteboard_SetData(pasteboard: *mut OH_Pasteboard, data: *mut OH_UdmfData) -> c_int;
+    /// Whether the pasteboard holds data of `type_` (`"text/plain"`,
+    /// `"text/html"`, ...). Needs no permission (API 13).
+    pub fn OH_Pasteboard_HasType(pasteboard: *mut OH_Pasteboard, type_: *const c_char) -> bool;
+    /// How often the pasteboard was written, 0 when unknown. Clearing and
+    /// expiry do not count, and the count starts again from 0 when the
+    /// pasteboard service restarts, which the system may make it do while it
+    /// holds no data. Needs no permission (API 18).
+    pub fn OH_Pasteboard_GetChangeCount(pasteboard: *mut OH_Pasteboard) -> u32;
+    /// Calls `observer` on changes of `type_` (`NOTIFY_*`) while `pasteboard`
+    /// lives. Needs no permission (API 13).
+    pub fn OH_Pasteboard_Subscribe(
+        pasteboard: *mut OH_Pasteboard,
+        type_: c_int,
+        observer: *const OH_PasteboardObserver,
+    ) -> c_int;
+    pub fn OH_PasteboardObserver_Create() -> *mut OH_PasteboardObserver;
+    pub fn OH_PasteboardObserver_SetData(
+        observer: *mut OH_PasteboardObserver,
+        context: *mut c_void,
+        callback: Pasteboard_Notify,
+        finalize: Pasteboard_Finalize,
+    ) -> c_int;
 }
 
 #[link(name = "udmf", kind = "dylib")]
@@ -209,11 +239,6 @@ unsafe extern "C" {
     pub fn OH_UdmfData_Create() -> *mut OH_UdmfData;
     pub fn OH_UdmfData_Destroy(data: *mut OH_UdmfData);
     pub fn OH_UdmfData_AddRecord(data: *mut OH_UdmfData, record: *mut OH_UdmfRecord) -> c_int;
-    /// Fills `plain_text` with the primary plain-text entry of `data`.
-    pub fn OH_UdmfData_GetPrimaryPlainText(
-        data: *mut OH_UdmfData,
-        plain_text: *mut OH_UdsPlainText,
-    ) -> c_int;
     pub fn OH_UdmfRecord_Create() -> *mut OH_UdmfRecord;
     pub fn OH_UdmfRecord_Destroy(record: *mut OH_UdmfRecord);
     /// The record copies the plain-text structure; the caller still owns and
@@ -228,8 +253,6 @@ unsafe extern "C" {
         plain_text: *mut OH_UdsPlainText,
         content: *const c_char,
     ) -> c_int;
-    /// Returns a pointer into the structure; valid until it is destroyed.
-    pub fn OH_UdsPlainText_GetContent(plain_text: *mut OH_UdsPlainText) -> *const c_char;
 }
 
 // ---------------------------------------------------------------------------
@@ -332,6 +355,9 @@ pub const KEY_0: i32 = 2000;
 /// `KEY_9` is 2009; digits are offset by this base.
 pub const KEY_DIGIT_BASE: i32 = KEY_0;
 pub const KEY_A: i32 = 2017;
+pub const KEY_C: i32 = 2019;
+pub const KEY_V: i32 = 2038;
+pub const KEY_X: i32 = 2040;
 pub const KEY_Z: i32 = 2042;
 pub const KEY_COMMA: i32 = 2043;
 pub const KEY_PERIOD: i32 = 2044;
@@ -365,6 +391,7 @@ pub const KEY_META_LEFT: i32 = 2076;
 pub const KEY_META_RIGHT: i32 = 2077;
 pub const KEY_MOVE_HOME: i32 = 2081;
 pub const KEY_MOVE_END: i32 = 2082;
+pub const KEY_INSERT: i32 = 2083;
 pub const KEY_DPAD_UP: i32 = 2012;
 pub const KEY_DPAD_DOWN: i32 = 2013;
 pub const KEY_DPAD_LEFT: i32 = 2014;
