@@ -205,7 +205,7 @@ component DeviceRow inherits Rectangle {
         }
         if !root.device.this-device : Button {
             width: max(110px, self.content-width);
-            height: 32px;
+            height: LayoutMetrics.small-control-height;
             y: (parent.height - self.height) / 2;
             text: @tr("Remove");
             icon: @image-url("icons/lucide/outline/trash.svg");
@@ -442,7 +442,7 @@ component PricingCard inherits Rectangle {
         }
         Rectangle { height: 4px; }
         Button {
-            height: 36px;
+            height: LayoutMetrics.medium-control-height;
             text: @tr("Subscribe");
             primary: true;
             enabled: !root.busy;
@@ -522,7 +522,7 @@ component SubscriptionOffer inherits Rectangle {
             alignment: center;
             Button {
                 width: max(130px, self.content-width);
-                height: 32px;
+                height: LayoutMetrics.small-control-height;
                 text: @tr("Redeem a code");
                 enabled: !SyncUi.busy;
                 clicked => { SyncUi.dialog = "redeem"; }
@@ -695,10 +695,10 @@ export component SyncSettingsPage inherits VerticalBox {
         faint-text: root.faint-text;
         if root.compact : VerticalLayout {
             spacing: 8px;
-            Button { height: 32px; text: @tr("Enter code"); enabled: !SyncUi.busy; clicked => { root.open-join("code"); } }
-            if SyncUi.can-scan : Button { height: 32px; text: @tr("Scan QR code"); enabled: !SyncUi.busy; clicked => { root.open-join("scan"); } }
-            if SyncUi.qr-pairing && !SyncUi.can-scan : Button { height: 32px; text: @tr("Show QR code"); enabled: !SyncUi.busy; clicked => { root.open-join("qr"); } }
-            Button { height: 32px; text: @tr("Recovery code"); enabled: !SyncUi.busy; clicked => { root.open-join("recovery"); } }
+            Button { height: LayoutMetrics.small-control-height; text: @tr("Enter code"); enabled: !SyncUi.busy; clicked => { root.open-join("code"); } }
+            if SyncUi.can-scan : Button { height: LayoutMetrics.small-control-height; text: @tr("Scan QR code"); enabled: !SyncUi.busy; clicked => { root.open-join("scan"); } }
+            if SyncUi.qr-pairing && !SyncUi.can-scan : Button { height: LayoutMetrics.small-control-height; text: @tr("Show QR code"); enabled: !SyncUi.busy; clicked => { root.open-join("qr"); } }
+            Button { height: LayoutMetrics.small-control-height; text: @tr("Recovery code"); enabled: !SyncUi.busy; clicked => { root.open-join("recovery"); } }
         }
         if !root.compact : Button { text: @tr("Enter code"); enabled: !SyncUi.busy; clicked => { root.open-join("code"); } }
         if !root.compact && SyncUi.can-scan : Button { text: @tr("Scan QR code"); enabled: !SyncUi.busy; clicked => { root.open-join("scan"); } }
@@ -721,7 +721,7 @@ export component SyncSettingsPage inherits VerticalBox {
             x: 20px;
             y: server-card.content-y + 12px;
             width: parent.width - 40px;
-            height: 36px;
+            height: LayoutMetrics.medium-control-height;
             placeholder-text: "https://mail-sync.flectar.com";
             input-label: @tr("Sync server");
             text <=> SyncUi.server;
@@ -827,7 +827,7 @@ export component SyncSettingsPage inherits VerticalBox {
             x: parent.width - self.width - 20px;
             y: 17px;
             width: max(150px, self.content-width);
-            height: 32px;
+            height: LayoutMetrics.small-control-height;
             text: @tr("Add a device");
             icon: @image-url("icons/lucide/outline/plus.svg");
             has-icon: true;
@@ -857,7 +857,7 @@ export component SyncSettingsPage inherits VerticalBox {
             x: 20px;
             y: devices-list.y + devices-list.height + 16px;
             width: parent.width - 40px;
-            height: 32px;
+            height: LayoutMetrics.small-control-height;
             text: @tr("Add a device");
             icon: @image-url("icons/lucide/outline/plus.svg");
             has-icon: true;
@@ -1164,14 +1164,14 @@ export component RedeemCodeDialog inherits SyncModal {
         alignment: end;
         Button {
             width: max(110px, self.content-width);
-            height: 32px;
+            height: LayoutMetrics.small-control-height;
             text: root.redeemed ? @tr("Done") : @tr("Cancel");
             primary: root.redeemed;
             clicked => { root.closed(); }
         }
         if !root.redeemed : Button {
             width: max(120px, self.content-width);
-            height: 32px;
+            height: LayoutMetrics.small-control-height;
             text: @tr("Redeem");
             primary: true;
             enabled: !SyncUi.busy && root.code != "";
@@ -1221,7 +1221,7 @@ export component RecoveryWordsDialog inherits SyncModal {
             alignment: start;
             Button {
                 width: max(110px, self.content-width);
-                height: 32px;
+                height: LayoutMetrics.small-control-height;
                 text: root.copied ? @tr("Copied") : @tr("Copy");
                 icon: root.copied ? @image-url("icons/lucide/outline/check.svg") : @image-url("icons/lucide/outline/copy.svg");
                 has-icon: true;
@@ -1237,7 +1237,7 @@ export component RecoveryWordsDialog inherits SyncModal {
             }
             Button {
                 width: max(130px, self.content-width);
-                height: 32px;
+                height: LayoutMetrics.small-control-height;
                 text: SyncUi.recovery-saved ? @tr("Saved") : @tr("Save as file");
                 icon: SyncUi.recovery-saved ? @image-url("icons/lucide/outline/check.svg") : @image-url("icons/lucide/outline/download.svg");
                 has-icon: true;
@@ -1264,7 +1264,7 @@ export component RecoveryWordsDialog inherits SyncModal {
         alignment: end;
         Button {
             width: max(130px, self.content-width);
-            height: 32px;
+            height: LayoutMetrics.small-control-height;
             text: @tr("I saved it");
             primary: true;
             clicked => { root.done(); }
@@ -1362,7 +1362,7 @@ export component InviteDeviceDialog inherits SyncModal {
         spacing: 8px;
         if SyncUi.can-scan : Button {
             horizontal-stretch: 1;
-            height: 32px;
+            height: LayoutMetrics.small-control-height;
             text: @tr("Scan QR code");
             clicked => {
                 root.with-code = false;
@@ -1371,7 +1371,7 @@ export component InviteDeviceDialog inherits SyncModal {
         }
         if SyncUi.qr-pairing : Button {
             horizontal-stretch: 1;
-            height: 32px;
+            height: LayoutMetrics.small-control-height;
             text: root.with-code ? @tr("Show QR code") : @tr("Use a code");
             clicked => {
                 root.with-code = !root.with-code;
@@ -1384,7 +1384,7 @@ export component InviteDeviceDialog inherits SyncModal {
         alignment: end;
         if !root.compact && SyncUi.pairing-stage == "code" && SyncUi.can-scan : Button {
             width: max(130px, self.content-width);
-            height: 32px;
+            height: LayoutMetrics.small-control-height;
             text: @tr("Scan QR code");
             clicked => {
                 root.with-code = false;
@@ -1393,7 +1393,7 @@ export component InviteDeviceDialog inherits SyncModal {
         }
         if !root.compact && SyncUi.pairing-stage == "code" && SyncUi.qr-pairing : Button {
             width: max(130px, self.content-width);
-            height: 32px;
+            height: LayoutMetrics.small-control-height;
             text: root.with-code ? @tr("Show QR code") : @tr("Use a code");
             clicked => {
                 root.with-code = !root.with-code;
@@ -1402,20 +1402,20 @@ export component InviteDeviceDialog inherits SyncModal {
         }
         if SyncUi.pairing-stage == "request" : Button {
             width: max(110px, self.content-width);
-            height: 32px;
+            height: LayoutMetrics.small-control-height;
             text: @tr("Decline");
             clicked => { SyncUi.decline(); }
         }
         if SyncUi.pairing-stage == "request" : Button {
             width: max(130px, self.content-width);
-            height: 32px;
+            height: LayoutMetrics.small-control-height;
             text: @tr("Add device");
             primary: true;
             clicked => { SyncUi.accept(); }
         }
         if SyncUi.pairing-stage != "request" : Button {
             width: max(110px, self.content-width);
-            height: 32px;
+            height: LayoutMetrics.small-control-height;
             text: SyncUi.pairing-stage == "added" || root.ended ? @tr("Close") : @tr("Cancel");
             primary: SyncUi.pairing-stage == "added";
             clicked => { root.closed(); }
@@ -1535,14 +1535,14 @@ export component JoinDeviceDialog inherits SyncModal {
         alignment: end;
         Button {
             width: max(110px, self.content-width);
-            height: 32px;
+            height: LayoutMetrics.small-control-height;
             text: SyncUi.pairing-stage == "joined" ? @tr("Done") : @tr("Cancel");
             primary: SyncUi.pairing-stage == "joined";
             clicked => { root.closed(); }
         }
         if root.typing && root.method == "code" : Button {
             width: max(120px, self.content-width);
-            height: 32px;
+            height: LayoutMetrics.small-control-height;
             text: @tr("Connect");
             primary: true;
             enabled: !SyncUi.busy && root.code != "";
@@ -1550,7 +1550,7 @@ export component JoinDeviceDialog inherits SyncModal {
         }
         if root.typing && root.method == "recovery" : Button {
             width: max(120px, self.content-width);
-            height: 32px;
+            height: LayoutMetrics.small-control-height;
             text: @tr("Connect");
             primary: true;
             enabled: !SyncUi.busy && root.words != "";

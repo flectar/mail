@@ -3301,7 +3301,7 @@ export component AppWindow inherits Window {
                 }
                 Rectangle { vertical-stretch: 1; }
                 Button {
-                    height: root.content-height < 420px ? 44px : 48px;
+                    height: root.compact-layout ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                     text: @tr("Retry");
                     primary: true;
                     clicked => {
@@ -3309,7 +3309,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 Button {
-                    height: root.content-height < 420px ? 44px : 48px;
+                    height: root.compact-layout ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                     text: @tr("Copy diagnostics");
                     clicked => {
                         diagnostic-copy.text = root.diagnostics_text;
