@@ -141,8 +141,9 @@ Agents can't send. Only works when the user lets agents write drafts.",
     Tool {
         name: "update_draft",
         title: "Change a draft",
-        description: "Changes a draft an agent wrote, while the user hasn't changed it. Only the \
-fields given change.",
+        description: "Changes a draft an agent wrote, while the user hasn't changed it or moved \
+it to Trash or Spam. If the user changed or discarded it in another app, the change can still be \
+dropped. Only the fields given change.",
         input_schema: update_draft,
         effect: Effect {
             read_only: false,
