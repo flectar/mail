@@ -60,7 +60,7 @@ fn turned_off(what: &str) -> String {
 const ON_DEVICE_CANT_SEND: &str = "Mail on this device is answered from an email account. \
 Pass the account_id of one agents can read.";
 const NOT_AGENTS_DRAFT: &str = "Agents can change only their own drafts, and only until the \
-user changes them. Write a new draft instead.";
+user changes them or moves them to Trash or Spam. Write a new draft instead.";
 const NOT_SHARED: &str = "That isn't available to agents. The user chooses what agents can read in Flectar Mail's \
      Settings.";
 
@@ -1195,8 +1195,8 @@ async fn update_draft(
         return Err(Failure::Refused(DRAFTS_OFF.to_owned()));
     }
     let draft_id = arguments.required_integer("draft_id")?;
-    // The user's own drafts, and an agent's the user has edited since, stay
-    // as they are.
+    // The user's own drafts, and an agent's the user has edited or thrown
+    // away since, stay as they are.
     if !core.agent_draft_unchanged(draft_id).await? {
         return Err(Failure::Refused(NOT_AGENTS_DRAFT.to_owned()));
     }

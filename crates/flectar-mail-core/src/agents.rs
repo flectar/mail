@@ -135,12 +135,14 @@ impl Core {
 
     /// Saves a draft an agent wrote, remembering it as the agent's until
     /// someone else saves it. Saving over a draft that isn't the agent's, or
-    /// that changed since the agent's last save, fails with `NotFound`.
+    /// that changed or went to Trash or Spam since the agent's last save,
+    /// fails with `NotFound`.
     pub async fn save_agent_draft(&self, args: SaveDraftArgs, agent: String) -> Result<i64> {
         self.save_draft_as(args, Some(agent)).await
     }
 
-    /// Whether `draft_id` is a draft an agent wrote that nobody saved since.
+    /// Whether `draft_id` is a draft an agent wrote that nobody saved or
+    /// threw away since.
     pub async fn agent_draft_unchanged(&self, draft_id: i64) -> Result<bool> {
         self.db
             .read(move |conn| repo::agent_drafts::unchanged(conn, draft_id))
@@ -750,6 +752,30 @@ mod tests {
         assert_eq!(again, id, "saved in place");
         assert!(core.agent_draft_unchanged(id).await.unwrap());
         assert_eq!(core.get_draft(id).await.unwrap().body_text, "Second");
+
+        // The user throws it away, and the agent cannot change it then.
+        core.db
+            .write(move |conn| {
+                conn.execute_batch(&format!(
+                    "INSERT INTO folders (id, account_id, path, role) VALUES (9, 1, 'Trash', 'trash');
+                     INSERT INTO message_folders (message_id, folder_id) VALUES ({id}, 9);"
+                ))?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let thrown = core
+            .save_agent_draft(draft(Some(id), "Kept"), "Test agent".into())
+            .await;
+        assert!(matches!(thrown, Err(CoreError::NotFound(_))), "{thrown:?}");
+        assert_eq!(core.get_draft(id).await.unwrap().body_text, "Second");
+        core.db
+            .write(|conn| {
+                conn.execute("DELETE FROM message_folders WHERE folder_id = 9", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
 
         // The user saves it from the composer: from now on it's theirs, even
         // for a save the agent started before.

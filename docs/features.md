@@ -1211,7 +1211,8 @@ withheld, and passwords, sign-in tokens and keys never reach an agent.
 
 With Write drafts on, agents can also save plain-text drafts, new messages or
 replies, in Drafts for you to check and send yourself. An agent can change its
-own draft until you edit it, and never anyone else's.
+own draft until you edit it or move it to Trash or Spam, and never anyone
+else's.
 
 Three more switches let agents mark messages read or flagged, move them to the
 archive, to Trash or to another folder, and add or take off your labels. They
