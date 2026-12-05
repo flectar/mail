@@ -15,6 +15,7 @@ use crate::error::{CoreError, Result};
 use crate::models::{Account, CalendarConnectionKind, CardDavKind, Provider, Settings};
 use crate::net::proxy::Owner;
 use crate::oauth;
+use rand::Rng;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -33,10 +34,10 @@ fn err(message: &str) -> CoreError {
 
 /// `length` random letters and digits.
 fn random_token(length: usize) -> String {
-    use rand::Rng;
-    let mut rng = rand::rng();
+    use rand::thread_rng;
+    let mut rng = thread_rng();
     (0..length)
-        .map(|_| char::from(PASSWORD_CHARACTERS[rng.random_range(0..PASSWORD_CHARACTERS.len())]))
+        .map(|_| char::from(PASSWORD_CHARACTERS[rng.gen_range(0..PASSWORD_CHARACTERS.len())]))
         .collect()
 }
 

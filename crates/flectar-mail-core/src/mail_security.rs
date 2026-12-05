@@ -2,16 +2,33 @@
 //! stay with gpg-agent; account settings contain only public fingerprints.
 use crate::{
     Core,
+    accounts::credentials::Slot::Password,
     db::{Db, repo},
     error::{CoreError, Result},
+    files::service::Output::Status,
     models::Address,
+    prefetch,
 };
+
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf, process::Stdio, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use pgp::{
+    composed::{
+        EncryptionCaps, KeyType, Message, MessageBuilder, SecretKeyParams, SecretKeyParamsBuilder,
+        SignedPublicKey, SignedSecretKey, SubkeyParams, SubkeyParamsBuilder,
+    },
+    crypto::{hash::HashAlgorithm, sym::SymmetricKeyAlgorithm},
+    types::{CompressionAlgorithm, KeyVersion},
+};
+
+use rand::thread_rng;
+use smallvec::{ToSmallVec, smallvec};
+
 const MAX_CRYPTO_BYTES: usize = 100 * 1024 * 1024;
 const MAX_STATUS_BYTES: usize = 1024 * 1024;
+const MAX_RECIPIENTS: usize = 500;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -28,7 +45,7 @@ impl MailSecurity {
     }
     pub fn validate(&mut self) -> Result<()> {
         self.signing_fingerprint = fingerprint(&self.signing_fingerprint, !self.enabled())?;
-        if self.recipient_keys.len() > 500 {
+        if self.recipient_keys.len() > MAX_RECIPIENTS {
             return Err(error("Too many recipient keys"));
         }
         let mut keys = BTreeMap::new();
@@ -56,6 +73,136 @@ fn fingerprint(value: &str, allow_empty: bool) -> Result<String> {
         Ok(value.to_ascii_uppercase())
     } else {
         Err(error("Use the full 40- or 64-digit key fingerprint"))
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct OpenPGPKey {
+    secret_key: Option<SignedSecretKey>,
+    // Test key
+    test_key: Option<PathBuf>,
+}
+
+impl OpenPGPKey {
+    fn validate_signing_key_type(key_type: &KeyType) -> Result<()> {
+        if key_type.can_sign() {
+            Ok(())
+        } else {
+            Err(error("Key type does not support signing"))
+        }
+    }
+
+    fn validate_encryption_key_type(key_type: &KeyType) -> Result<()> {
+        if key_type.can_encrypt() {
+            return Ok(());
+        } else {
+            Err(error("Key type does not support encryption"))
+        }
+    }
+
+    fn validate_user_id(user_id: &str) -> Result<()> {
+        if user_id.parse::<lettre::Address>().is_err() {
+            Err(error("Invalid user ID"))
+        } else {
+            return Ok(());
+        }
+    }
+
+    fn validate_key_version(version: KeyVersion) -> Result<()> {
+        match version {
+            KeyVersion::V4 => Ok(()),
+            KeyVersion::V6 => Ok(()),
+            _ => Err(error("Only OpenPGP V4 and V6 keys are supported")),
+        }
+    }
+
+    // TODO: Add more validation for key parameters, such as checking for weak
+    // algorithms or key sizes and that KeyTypes match the version.
+
+    pub fn make_subkey_params(
+        key_type: &KeyType,
+        can_encrypt: EncryptionCaps,
+    ) -> Result<SubkeyParams> {
+        if can_encrypt == EncryptionCaps::None {
+            // If it cannot encrypt, it must be a signing key.
+            Self::validate_signing_key_type(key_type)?;
+        } else {
+            // If it can encrypt, it must be an encryption key.
+            Self::validate_encryption_key_type(key_type)?;
+        }
+
+        SubkeyParamsBuilder::default()
+            .key_type(key_type.clone())
+            .can_encrypt(can_encrypt)
+            .build()
+            .map_err(|e: pgp::composed::SubkeyParamsBuilderError| {
+                error(&format!("Failed to build subkey params: {}", e))
+            })
+    }
+
+    pub fn make_secret_key_params(
+        key_type: &KeyType,
+        can_certify: &bool,
+        can_sign: bool,
+        primary_user_id: &str,
+        version: &KeyVersion,
+        preferred_symmetric_algorithms: Vec<SymmetricKeyAlgorithm>,
+        preferred_hash_algorithms: Vec<HashAlgorithm>,
+        preferred_compression_algorithms: Vec<CompressionAlgorithm>,
+        subkey_params: Option<SubkeyParams>,
+        passphrase: Option<String>,
+    ) -> Result<SecretKeyParams> {
+        // Make sure the key types are valid for their intended purposes before generating the key.
+        Self::validate_signing_key_type(key_type)?;
+        // Make sure the primary user ID is a valid email address before generating the key.
+        Self::validate_user_id(primary_user_id)?;
+        // Make sure the key version is supported before generating the key.
+        Self::validate_key_version(version.clone())?;
+
+        if subkey_params == None {
+            SecretKeyParamsBuilder::default()
+                .key_type(key_type.clone())
+                .can_certify(can_certify.clone())
+                .can_sign(can_sign)
+                .version(version.clone())
+                .primary_user_id(primary_user_id.into())
+                .preferred_symmetric_algorithms(preferred_symmetric_algorithms.to_smallvec())
+                .preferred_hash_algorithms(preferred_hash_algorithms.to_smallvec())
+                .preferred_compression_algorithms(preferred_compression_algorithms.to_smallvec())
+                .passphrase(passphrase)
+                .build()
+                .map_err(|e: pgp::composed::SecretKeyParamsBuilderError| {
+                    error(&format!("Failed to build secret key params: {}", e))
+                })
+        } else {
+            SecretKeyParamsBuilder::default()
+                .key_type(key_type.clone())
+                .can_certify(can_certify.clone())
+                .can_sign(can_sign)
+                .version(version.clone())
+                .primary_user_id(primary_user_id.into())
+                .preferred_symmetric_algorithms(preferred_symmetric_algorithms.to_smallvec())
+                .preferred_hash_algorithms(preferred_hash_algorithms.to_smallvec())
+                .preferred_compression_algorithms(preferred_compression_algorithms.to_smallvec())
+                .passphrase(passphrase)
+                .subkey(subkey_params.unwrap())
+                .build()
+                .map_err(|e: pgp::composed::SecretKeyParamsBuilderError| {
+                    error(&format!("Failed to build secret key params: {}", e))
+                })
+        }
+    }
+
+    fn generate_secret_key(key_params: SecretKeyParams) -> Result<SignedSecretKey> {
+        let mut rng = thread_rng();
+
+        key_params
+            .generate(&mut rng)
+            .map_err(|e| error(&format!("Failed to generate secret key: {}", e)))
+    }
+
+    pub fn get_public_key(self) -> Option<SignedPublicKey> {
+        Some(self.secret_key?.to_public_key())
     }
 }
 
