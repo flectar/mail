@@ -4178,13 +4178,51 @@ async fn save_remote_draft(
     Ok(())
 }
 
-/// Whether Gmail's answer to drafts.create or drafts.update has the draft's
-/// message in `label`.
+/// Whether Gmail's answer to drafts.create, drafts.update or drafts.get has
+/// the draft's message in `label`.
 fn draft_has_label(draft: &Value, label: &str) -> bool {
     draft
         .pointer("/message/labelIds")
         .and_then(Value::as_array)
         .is_some_and(|labels| labels.iter().any(|id| id.as_str() == Some(label)))
+}
+
+/// Send `draft`, as Gmail gave it, whose Message-ID is `message_id`. A draft
+/// in Trash leaves it first: Google doesn't say whether the sent copy of a
+/// draft in Trash stays there, and a message that went out belongs in Sent.
+/// An answer lost on the way may hide a send that went through, which the
+/// Message-ID finds.
+async fn send_out(
+    api: &GmailApi,
+    draft: &Value,
+    provider_draft_id: &str,
+    message_id: &str,
+) -> Result<Value> {
+    let message = draft.pointer("/message/id").and_then(Value::as_str);
+    if let Some(message) = message
+        && draft_has_label(draft, "TRASH")
+    {
+        api.untrash_message(message).await?;
+    }
+    match api.send_draft(provider_draft_id).await {
+        Ok(sent) => Ok(sent),
+        Err(error) => {
+            let ambiguous = matches!(
+                &error,
+                CoreError::Offline
+                    | CoreError::Network(_)
+                    | CoreError::ResponseTooLarge { .. }
+                    | CoreError::NotFound(_)
+            );
+            if !ambiguous {
+                return Err(error);
+            }
+            match api.find_sent_by_message_id(message_id).await? {
+                Some(sent) => Ok(sent),
+                None => Err(error),
+            }
+        }
+    }
 }
 
 /// Whether the local draft `draft_id` is in Drafts.
@@ -4407,28 +4445,7 @@ async fn send_remote_draft(
         api.delete_draft(&provider_draft_id).await?;
         return Err(CoreError::NotFound("local Gmail draft was deleted".into()));
     }
-
-    let sent = match api.send_draft(&provider_draft_id).await {
-        Ok(sent) => sent,
-        Err(error) => {
-            let ambiguous = matches!(
-                &error,
-                CoreError::Offline
-                    | CoreError::Network(_)
-                    | CoreError::ResponseTooLarge { .. }
-                    | CoreError::NotFound(_)
-            );
-            if ambiguous {
-                if let Some(sent) = api.find_sent_by_message_id(&prepared.message_id).await? {
-                    sent
-                } else {
-                    return Err(error);
-                }
-            } else {
-                return Err(error);
-            }
-        }
-    };
+    let sent = send_out(api, &draft, &provider_draft_id, &prepared.message_id).await?;
     finalize_sent_draft(ctx, config, draft_id, sent, &prepared.message_id).await
 }
 
@@ -4488,25 +4505,7 @@ async fn send_draft_as_is(
         Err(error) => return Err(error),
     };
     shared_version(&draft, shared.as_deref())?;
-    let sent = match api.send_draft(&provider_draft_id).await {
-        Ok(sent) => sent,
-        Err(error) => {
-            let ambiguous = matches!(
-                &error,
-                CoreError::Offline
-                    | CoreError::Network(_)
-                    | CoreError::ResponseTooLarge { .. }
-                    | CoreError::NotFound(_)
-            );
-            if !ambiguous {
-                return Err(error);
-            }
-            match api.find_sent_by_message_id(&message_id).await? {
-                Some(sent) => sent,
-                None => return Err(error),
-            }
-        }
-    };
+    let sent = send_out(api, &draft, &provider_draft_id, &message_id).await?;
     finalize_sent_draft(ctx, config, draft_id, sent, &message_id).await
 }
 

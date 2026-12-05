@@ -45,9 +45,16 @@ pub struct Draft {
     pub labels: BTreeSet<String>,
 }
 
-/// The drafts on Gmail, by id, which is also the id of their thread; the
-/// drafts that changed, in order; the changes the account asked for; and a
-/// draft that another app discards right after the account next reads it.
+impl Draft {
+    fn unsent(&self) -> bool {
+        self.labels.contains("DRAFT")
+    }
+}
+
+/// The drafts on Gmail, and the messages sent from them, by id, which is also
+/// the id of their thread; the drafts that changed, in order; the changes the
+/// account asked for; and a draft that another app discards right after the
+/// account next reads it.
 #[derive(Default)]
 pub struct Gmail {
     pub drafts: BTreeMap<String, Draft>,
@@ -112,12 +119,14 @@ impl Gmail {
         })
     }
 
-    /// The drafts a list with `query` shows, with their ids. Gmail leaves out
-    /// those in Spam and Trash unless the list asks for them.
-    fn listed(&self, query: &str) -> impl Iterator<Item = (&String, &Draft)> {
+    /// The messages a list with `query` shows, with their ids, or only the
+    /// drafts. Gmail leaves out those in Spam and Trash unless the list asks
+    /// for them.
+    fn listed(&self, query: &str, drafts: bool) -> impl Iterator<Item = (&String, &Draft)> {
         let all = query.split('&').any(|pair| pair == "includeSpamTrash=true");
         self.drafts.iter().filter(move |(_, draft)| {
-            all || !(draft.labels.contains("SPAM") || draft.labels.contains("TRASH"))
+            (all || !(draft.labels.contains("SPAM") || draft.labels.contains("TRASH")))
+                && (!drafts || draft.unsent())
         })
     }
 
@@ -140,7 +149,10 @@ impl Gmail {
                 Some(id) => id,
                 None => return missing,
             },
-            ["threads" | "drafts", id] if !self.drafts.contains_key(*id) => return missing,
+            ["drafts", "send"] => String::new(),
+            // A draft that went out is a draft no more.
+            ["drafts", id] if !self.drafts.get(*id).is_some_and(Draft::unsent) => return missing,
+            ["threads", id] if !self.drafts.contains_key(*id) => return missing,
             ["threads" | "drafts", id] => (*id).to_owned(),
             _ => String::new(),
         };
@@ -161,14 +173,14 @@ impl Gmail {
             }),
             ("GET", ["settings", "vacation"]) => json!({}),
             ("GET", ["messages"]) => json!({
-                "messages": self.listed(query)
+                "messages": self.listed(query, false)
                     .map(|(id, draft)| json!({"id": draft.message, "threadId": id}))
                     .collect::<Vec<_>>()
             }),
             ("GET", ["messages", _]) => self.message(&draft),
             ("GET", ["threads", id]) => json!({"id": id, "messages": [self.message(id)]}),
             ("GET", ["drafts"]) => json!({
-                "drafts": self.listed(query)
+                "drafts": self.listed(query, true)
                     .map(|(id, draft)| json!({"id": id, "message": {"id": draft.message}}))
                     .collect::<Vec<_>>()
             }),
@@ -197,6 +209,22 @@ impl Gmail {
                     "id": id,
                     "message": {"id": draft.message, "threadId": id, "labelIds": draft.labels},
                 })
+            }
+            // drafts.send sends a draft as a new message. Google doesn't say
+            // whether one in Trash leaves its sent copy there, so here it does.
+            ("POST", ["drafts", "send"]) => {
+                let body: Value = serde_json::from_str(body).unwrap();
+                let id = body["id"].as_str().unwrap().to_owned();
+                let Some(draft) = self.drafts.get_mut(&id) else {
+                    return missing;
+                };
+                draft.message = format!("{id}-sent");
+                draft.labels.remove("DRAFT");
+                draft.labels.insert("SENT".to_owned());
+                let sent = json!({"id": draft.message, "threadId": id, "labelIds": draft.labels});
+                self.calls.push(format!("send {id}"));
+                self.history.push(id);
+                sent
             }
             ("GET", ["history"]) => {
                 let start = query
