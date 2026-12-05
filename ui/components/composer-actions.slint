@@ -934,7 +934,7 @@ export component ComposerFooter inherits Rectangle {
                 x: root.compact ? 8px : 12px;
                 y: 10px;
                 width: max(root.compact ? 96px : 106px, self.content-width);
-                height: 34px;
+                height: LayoutMetrics.medium-control-height;
                 text: @tr("Save signature");
                 primary: true;
                 enabled: !root.sending;
@@ -945,7 +945,7 @@ export component ComposerFooter inherits Rectangle {
                 x: parent.width - (root.compact ? 8px : 12px) - self.width;
                 y: 11px;
                 width: max(root.compact ? 88px : 96px, self.content-width);
-                height: 32px;
+                height: LayoutMetrics.small-control-height;
                 text: @tr("Cancel");
                 clicked => { root.request-close(); }
             }
@@ -956,7 +956,7 @@ export component ComposerFooter inherits Rectangle {
                 y: 10px;
                 // Phones keep room for Schedule send and Attach beside it.
                 width: max(root.compact ? 84px : 106px, self.content-width);
-                height: 34px;
+                height: LayoutMetrics.medium-control-height;
                 text: root.sending ? @tr("Sending…") : @tr("Send");
                 icon: @image-url("../icons/lucide/filled/paper-airplane.svg");
                 has-icon: true;
@@ -1023,7 +1023,7 @@ export component ComposerFooter inherits Rectangle {
                 x: more-area.x - (root.compact ? 6px : 12px) - self.width;
                 y: 11px;
                 width: max(root.compact ? 0px : 112px, self.content-width);
-                height: 32px;
+                height: LayoutMetrics.small-control-height;
                 text: @tr("Save draft");
                 enabled: root.has-content && !root.shrinking-photos && !root.attaching-files;
                 clicked => { root.submit(false); }
@@ -1385,7 +1385,7 @@ export component ImageAltEditor inherits Rectangle {
             x: 20px;
             y: alt-note.y + alt-note.height + 10px;
             width: parent.width - 40px;
-            height: 38px;
+            height: LayoutMetrics.medium-control-height;
             border-radius: LayoutMetrics.corner-base * 0.7;
             border-width: 1px;
             border-color: alt-input.has-focus ? root.accent-color : root.frame-border-color;
@@ -1432,7 +1432,7 @@ export component ImageAltEditor inherits Rectangle {
             x: alt-apply.x - self.width - 8px;
             y: alt-apply.y;
             width: max(78px, self.content-width);
-            height: 34px;
+            height: LayoutMetrics.medium-control-height;
             text: @tr("Cancel");
             clicked => { root.cancel(); }
         }
@@ -1441,7 +1441,7 @@ export component ImageAltEditor inherits Rectangle {
             x: parent.width - self.width - 20px;
             y: alt-field.y + 68px;
             width: max(82px, self.content-width);
-            height: 34px;
+            height: LayoutMetrics.medium-control-height;
             text: @tr("Apply");
             primary: true;
             clicked => { root.apply(root.alt); }
@@ -1610,7 +1610,7 @@ export component LinkEditor inherits Rectangle {
             x: 20px;
             y: link-note.y + link-note.height + 10px;
             width: parent.width - 40px;
-            height: 38px;
+            height: LayoutMetrics.medium-control-height;
             border-radius: LayoutMetrics.corner-base * 0.7;
             border-width: 1px;
             border-color: link-input.has-focus ? root.accent-color : root.frame-border-color;
@@ -1656,7 +1656,7 @@ export component LinkEditor inherits Rectangle {
             x: 20px;
             y: link-field.y + 68px;
             width: max(104px, self.content-width);
-            height: 34px;
+            height: LayoutMetrics.medium-control-height;
             text: @tr("Remove link");
             clicked => { root.remove(); }
         }
@@ -1665,7 +1665,7 @@ export component LinkEditor inherits Rectangle {
             x: link-apply.x - self.width - 8px;
             y: link-apply.y;
             width: max(78px, self.content-width);
-            height: 34px;
+            height: LayoutMetrics.medium-control-height;
             text: @tr("Cancel");
             clicked => { root.cancel(); }
         }
@@ -1674,7 +1674,7 @@ export component LinkEditor inherits Rectangle {
             x: parent.width - self.width - 20px;
             y: link-field.y + 68px;
             width: max(82px, self.content-width);
-            height: 34px;
+            height: LayoutMetrics.medium-control-height;
             text: @tr("Apply");
             primary: true;
             enabled: root.url != "";
@@ -1776,7 +1776,7 @@ export component TranslateEditor inherits Rectangle {
             x: translate-apply.x - self.width - 8px;
             y: translate-apply.y;
             width: max(78px, self.content-width);
-            height: 34px;
+            height: LayoutMetrics.medium-control-height;
             text: @tr("Cancel");
             clicked => { root.cancel(); }
         }
@@ -1785,7 +1785,7 @@ export component TranslateEditor inherits Rectangle {
             x: parent.width - self.width - 20px;
             y: translate-error.y + translate-error.height + 16px;
             width: max(96px, self.content-width);
-            height: 34px;
+            height: LayoutMetrics.medium-control-height;
             text: root.busy ? @tr("Translating…") : @tr("Translate");
             primary: true;
             enabled: !root.busy && root.choices.length > 0;
@@ -1848,7 +1848,7 @@ export component DiscardConfirmation inherits Rectangle {
                 x: discard-button.x - self.width - 8px;
                 y: discard-button.y;
                 width: max(78px, self.content-width);
-                height: 34px;
+                height: LayoutMetrics.medium-control-height;
                 text: @tr("Keep");
                 clicked => { root.keep(); }
             }
@@ -1857,7 +1857,7 @@ export component DiscardConfirmation inherits Rectangle {
                 x: parent.width - self.width - 20px;
                 y: discard-message.y + discard-message.height + 19px;
                 width: max(86px, self.content-width);
-                height: 34px;
+                height: LayoutMetrics.medium-control-height;
                 text: @tr("Discard");
                 primary: true;
                 clicked => {

@@ -159,7 +159,7 @@ export component EmailTemplates inherits Rectangle {
                     x: 16px;
                     y: 14px;
                     width: 144px;
-                    height: 34px;
+                    height: LayoutMetrics.medium-control-height;
                     text: @tr("New template");
                     icon: @image-url("../icons/lucide/outline/plus.svg");
                     has-icon: true;
@@ -249,7 +249,7 @@ export component EmailTemplates inherits Rectangle {
                             x: parent.width - 136px;
                             y: 15px;
                             width: 68px;
-                            height: 34px;
+                            height: LayoutMetrics.medium-control-height;
                             text: @tr("Insert");
                             clicked => {
                                 if root.use-template(template.id) { root.close-dialog(); }
@@ -292,19 +292,19 @@ export component EmailTemplates inherits Rectangle {
                 spacing: 8px;
 
                 LineEdit {
-                    height: 36px;
+                    height: LayoutMetrics.medium-control-height;
                     text <=> root.edit-name;
                     input-label: @tr("Template name");
                     placeholder-text: @tr("Template name");
                 }
                 LineEdit {
-                    height: 36px;
+                    height: LayoutMetrics.medium-control-height;
                     text <=> root.edit-shortcut;
                     input-label: @tr("Shortcut (optional)");
                     placeholder-text: @tr("Shortcut (optional)");
                 }
                 LineEdit {
-                    height: 36px;
+                    height: LayoutMetrics.medium-control-height;
                     text <=> root.edit-subject;
                     input-label: @tr("Subject (optional)");
                     placeholder-text: @tr("Subject (optional)");
@@ -371,7 +371,7 @@ export component EmailTemplates inherits Rectangle {
                 }
 
                 HorizontalLayout {
-                    height: 34px;
+                    height: LayoutMetrics.medium-control-height;
                     spacing: 8px;
                     Rectangle { horizontal-stretch: 1; }
                     Button {

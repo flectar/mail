@@ -614,7 +614,7 @@ export component MailReadingPane inherits FocusScope {
     // The read receipts that came back for a message the user sent follow
     // its attachments, one line each and a button past three.
     private property <length> returned-row-height: max(root.compact ? 32px : 26px, returned-row-probe.preferred-height + 8px);
-    private property <length> returned-button-height: root.compact ? 36px : 26px;
+    private property <length> returned-button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
     private property <length> returned-section-height: ReadReceipts.returned.length > 0
         ? 8px + root.attachment-heading-line + ReadReceipts.returned.length * root.returned-row-height
             + (ReadReceipts.more-returned > 0 ? root.returned-button-height + 8px : 0px)
@@ -1169,7 +1169,7 @@ export component MailReadingPane inherits FocusScope {
                                             }
 
                                             label-search-field := LineEdit {
-                                                height: 36px;
+                                                height: LayoutMetrics.medium-control-height;
                                                 text <=> root.label-search-query;
                                                 placeholder-text: @tr("Search labels");
                                                 show-leading-icon: true;
@@ -1298,7 +1298,7 @@ export component MailReadingPane inherits FocusScope {
                                             Rectangle { height: 1px; background: root.border-subtle; }
 
                                             Button {
-                                                height: 34px;
+                                                height: LayoutMetrics.medium-control-height;
                                                 text: @tr("Create label…");
                                                 has-icon: true;
                                                 icon: @image-url("../icons/lucide/outline/plus.svg");
@@ -1749,7 +1749,7 @@ export component MailReadingPane inherits FocusScope {
                                                 overflow: elide;
                                             }
                                             Button {
-                                                height: 26px;
+                                                height: LayoutMetrics.small-control-height;
                                                 text: @tr("Load images");
                                                 clicked => { root.load-remote-images-for-message(); }
                                             }
@@ -1929,7 +1929,7 @@ export component MailReadingPane inherits FocusScope {
                                         x: 16px;
                                         y: 16px;
                                         width: parent.width - 32px;
-                                        height: 30px;
+                                        height: LayoutMetrics.medium-control-height;
                                         text: @tr("Show rendered email");
                                         clicked => { root.text_mode = false; }
                                     }
@@ -1960,7 +1960,7 @@ export component MailReadingPane inherits FocusScope {
                                             overflow: elide;
                                         }
                                         Button {
-                                            height: 30px;
+                                            height: LayoutMetrics.small-control-height;
                                             text: @tr("Copy source");
                                             clicked => {
                                                 source-editor.select-all();
@@ -1969,7 +1969,7 @@ export component MailReadingPane inherits FocusScope {
                                             }
                                         }
                                         Button {
-                                            height: 30px;
+                                            height: LayoutMetrics.small-control-height;
                                             text: @tr("Show email");
                                             clicked => { root.source_mode = false; }
                                         }
@@ -1995,7 +1995,7 @@ export component MailReadingPane inherits FocusScope {
                                                 overflow: elide;
                                             }
                                             Button {
-                                                height: 30px;
+                                                height: LayoutMetrics.small-control-height;
                                                 min-width: max(64px, self.content-width);
                                                 text: @tr("Copy");
                                                 enabled: !MessageSource.loading && MessageSource.text != "";
@@ -2006,14 +2006,14 @@ export component MailReadingPane inherits FocusScope {
                                                 }
                                             }
                                             Button {
-                                                height: 30px;
+                                                height: LayoutMetrics.small-control-height;
                                                 min-width: max(64px, self.content-width);
                                                 text: @tr("Save…");
                                                 enabled: !MessageSource.loading && MessageSource.error == "";
                                                 clicked => { MessageSource.save(); }
                                             }
                                             Button {
-                                                height: 30px;
+                                                height: LayoutMetrics.small-control-height;
                                                 min-width: max(64px, self.content-width);
                                                 text: @tr("Show email");
                                                 clicked => { MessageSource.shown = false; }
@@ -2597,7 +2597,7 @@ export component MailReadingPane inherits FocusScope {
                                 checked <=> root.label-editor-is-global;
                             }
                             HorizontalBox {
-                                height: 34px;
+                                height: LayoutMetrics.medium-control-height;
                                 spacing: 8px;
                                 alignment: end;
                                 Button {
