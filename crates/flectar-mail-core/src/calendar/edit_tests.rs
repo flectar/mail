@@ -1,0 +1,408 @@
+use std::borrow::Cow;
+
+use super::*;
+
+const MADRID: &str = "BEGIN:VTIMEZONE\r\nTZID:Europe/Madrid\r\n\
+    BEGIN:DAYLIGHT\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nDTSTART:19700329T020000\r\n\
+    RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nEND:DAYLIGHT\r\n\
+    BEGIN:STANDARD\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nDTSTART:19701025T030000\r\n\
+    RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n";
+
+/// A server's calendar with Madrid's time zone and an event of `lines`,
+/// followed by `rest`, such as occurrences changed apart from the series.
+fn calendar(lines: &str, rest: &str) -> String {
+    format!(
+        "BEGIN:VCALENDAR\r\nPRODID:-//Example Corp//Calendar//EN\r\nVERSION:2.0\r\n{MADRID}\
+         BEGIN:VEVENT\r\nUID:a@example.com\r\n{lines}END:VEVENT\r\n{rest}END:VCALENDAR\r\n"
+    )
+}
+
+fn at(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> i64 {
+    Utc.with_ymd_and_hms(year, month, day, hour, minute, 0)
+        .unwrap()
+        .timestamp_millis()
+}
+
+/// An edit of `event` that changes nothing: its fields as they read.
+fn unchanged(event: &IcsEvent) -> EventEdit<'_> {
+    EventEdit {
+        uid: &event.uid,
+        sequence: event.sequence,
+        stamp_ms: at(2026, 12, 1, 0, 0),
+        starts_at: event.starts_at_ms,
+        ends_at: event.ends_at_ms,
+        all_day: event.all_day,
+        summary: event.summary.as_deref(),
+        location: event.location.as_deref(),
+        description: event.description.as_deref(),
+        url: event.url.as_deref(),
+        join_url: event.join_url.as_deref(),
+        status: event.status.as_deref(),
+        rrule: event.rrule.as_deref(),
+        organizer: event.organizer.as_deref(),
+        client_schedules: false,
+        attendees: event
+            .attendees
+            .iter()
+            .map(|attendee| EditAttendee {
+                email: &attendee.email,
+                name: attendee.name.as_deref(),
+                partstat: attendee.partstat.as_deref(),
+            })
+            .collect(),
+    }
+}
+
+fn event_of(raw: &str) -> IcsEvent {
+    parse_ics(raw)
+        .into_iter()
+        .find(|event| event.recurrence_id_ms.is_none())
+        .unwrap()
+}
+
+/// The content lines of a calendar, unfolded.
+fn lines(calendar: &str) -> Vec<String> {
+    crate::calendar::unfold(calendar)
+        .into_iter()
+        .map(Cow::into_owned)
+        .collect()
+}
+
+/// The lines only `a` has, in its order.
+fn only_in<'a>(a: &'a [String], b: &[String]) -> Vec<&'a str> {
+    a.iter()
+        .filter(|line| !b.contains(line))
+        .map(String::as_str)
+        .collect()
+}
+
+#[test]
+fn an_edit_rewrites_only_what_changed() {
+    let raw = calendar(
+        "DTSTAMP:20261101T080000Z\r\nSEQUENCE:2\r\n\
+         DTSTART;TZID=Europe/Madrid:20261102T100000\r\nDTEND;TZID=Europe/Madrid:20261102T110000\r\n\
+         SUMMARY;LANGUAGE=es:Revisión\r\nCATEGORIES:Work,Planning\r\nCLASS:PRIVATE\r\n\
+         X-MOZ-GENERATION:3\r\nORGANIZER;CN=Alice:mailto:alice@example.com\r\n\
+         ATTENDEE;CN=\"Doe, Bob\";ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;RSVP=TRUE:mailto:bob@example.com\r\n\
+         BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Soon\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n",
+        "",
+    );
+    let event = event_of(&raw);
+
+    let same = edited(&raw, &unchanged(&event)).unwrap();
+    assert_eq!(
+        only_in(&lines(&raw), &lines(&same)),
+        ["DTSTAMP:20261101T080000Z"]
+    );
+    assert_eq!(
+        only_in(&lines(&same), &lines(&raw)),
+        ["DTSTAMP:20261201T000000Z"]
+    );
+
+    let mut edit = unchanged(&event);
+    edit.sequence = 3;
+    edit.location = Some("Room 4");
+    let out = edited(&raw, &edit).unwrap();
+    assert_eq!(
+        only_in(&lines(&raw), &lines(&out)),
+        ["DTSTAMP:20261101T080000Z", "SEQUENCE:2"]
+    );
+    // A new property comes before the alarms.
+    assert_eq!(
+        only_in(&lines(&out), &lines(&raw)),
+        ["DTSTAMP:20261201T000000Z", "SEQUENCE:3", "LOCATION:Room 4"]
+    );
+    let out = lines(&out);
+    let location = out.iter().position(|line| line == "LOCATION:Room 4");
+    let alarm = out.iter().position(|line| line == "BEGIN:VALARM");
+    assert!(location < alarm, "{out:?}");
+}
+
+#[test]
+fn a_moved_event_stays_in_its_time_zone() {
+    let raw = calendar(
+        "DTSTART;TZID=Europe/Madrid:20261102T100000\r\nDTEND;TZID=Europe/Madrid:20261102T110000\r\n",
+        "",
+    );
+    let event = event_of(&raw);
+    // Madrid is an hour ahead of UTC in winter and two in summer.
+    for (starts_at, ends_at, start, end) in [
+        (
+            at(2026, 11, 3, 8, 0),
+            at(2026, 11, 3, 9, 30),
+            "DTSTART;TZID=Europe/Madrid:20261103T090000",
+            "DTEND;TZID=Europe/Madrid:20261103T103000",
+        ),
+        (
+            at(2026, 7, 6, 8, 30),
+            at(2026, 7, 6, 10, 0),
+            "DTSTART;TZID=Europe/Madrid:20260706T103000",
+            "DTEND;TZID=Europe/Madrid:20260706T120000",
+        ),
+    ] {
+        let mut edit = unchanged(&event);
+        edit.starts_at = starts_at;
+        edit.ends_at = Some(ends_at);
+        let out = edited(&raw, &edit).unwrap();
+        let written = lines(&out);
+        assert!(written.iter().any(|line| line == start), "{out}");
+        assert!(written.iter().any(|line| line == end), "{out}");
+        let back = event_of(&out);
+        assert_eq!(
+            (back.starts_at_ms, back.ends_at_ms),
+            (starts_at, Some(ends_at))
+        );
+    }
+}
+
+#[test]
+fn a_time_the_calendar_cannot_place_is_written_in_utc() {
+    // UTC stays UTC, and a zone the calendar doesn't define becomes it.
+    for start in [
+        "DTSTART:20261102T090000Z",
+        "DTSTART;TZID=Mars/Olympus:20261102T100000",
+    ] {
+        let raw = calendar(&format!("{start}\r\n"), "");
+        let event = event_of(&raw);
+        let mut edit = unchanged(&event);
+        edit.starts_at = at(2026, 12, 7, 11, 0);
+        let out = lines(&edited(&raw, &edit).unwrap());
+        assert!(
+            out.iter().any(|line| line == "DTSTART:20261207T110000Z"),
+            "{out:?}"
+        );
+        assert!(!out.iter().any(|line| line.contains("Mars")), "{out:?}");
+    }
+}
+
+#[test]
+fn a_length_given_as_a_duration_stays_one() {
+    let raw = calendar("DTSTART:20261102T090000Z\r\nDURATION:PT1H\r\n", "");
+    let event = event_of(&raw);
+
+    // Moved, as long as before.
+    let mut edit = unchanged(&event);
+    edit.starts_at = at(2026, 11, 2, 11, 0);
+    edit.ends_at = Some(at(2026, 11, 2, 12, 0));
+    let out = lines(&edited(&raw, &edit).unwrap());
+    assert!(out.iter().any(|line| line == "DURATION:PT1H"), "{out:?}");
+    assert!(!out.iter().any(|line| line.starts_with("DTEND")), "{out:?}");
+
+    // Longer.
+    edit.ends_at = Some(at(2026, 11, 2, 12, 30));
+    let out = edited(&raw, &edit).unwrap();
+    assert!(
+        lines(&out).iter().any(|line| line == "DURATION:PT1H30M"),
+        "{out}"
+    );
+    assert_eq!(event_of(&out).ends_at_ms, edit.ends_at);
+}
+
+#[test]
+fn an_end_the_copy_lacked_is_written_like_its_start() {
+    let raw = calendar("DTSTART;TZID=Europe/Madrid:20261102T100000\r\n", "");
+    let event = event_of(&raw);
+    let same = lines(&edited(&raw, &unchanged(&event)).unwrap());
+    assert!(
+        !same.iter().any(|line| line.starts_with("DTEND")),
+        "{same:?}"
+    );
+
+    let mut edit = unchanged(&event);
+    edit.ends_at = Some(event.starts_at_ms + 3_600_000);
+    let out = lines(&edited(&raw, &edit).unwrap());
+    assert!(
+        out.iter()
+            .any(|line| line == "DTEND;TZID=Europe/Madrid:20261102T110000"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn an_all_day_event_is_written_in_dates() {
+    let timed = calendar(
+        "DTSTART;TZID=Europe/Madrid:20261102T100000\r\nDTEND;TZID=Europe/Madrid:20261102T110000\r\n",
+        "",
+    );
+    let event = event_of(&timed);
+    let mut edit = unchanged(&event);
+    edit.all_day = true;
+    edit.starts_at = at(2026, 11, 2, 0, 0);
+    edit.ends_at = Some(at(2026, 11, 3, 0, 0));
+    let out = lines(&edited(&timed, &edit).unwrap());
+    for line in ["DTSTART;VALUE=DATE:20261102", "DTEND;VALUE=DATE:20261103"] {
+        assert!(out.iter().any(|written| written == line), "{out:?}");
+    }
+
+    let all_day = calendar(
+        "DTSTART;VALUE=DATE:20261102\r\nDTEND;VALUE=DATE:20261103\r\n",
+        "",
+    );
+    let event = event_of(&all_day);
+    let mut edit = unchanged(&event);
+    edit.all_day = false;
+    edit.starts_at = at(2026, 11, 2, 9, 0);
+    edit.ends_at = Some(at(2026, 11, 2, 10, 0));
+    let out = lines(&edited(&all_day, &edit).unwrap());
+    for line in ["DTSTART:20261102T090000Z", "DTEND:20261102T100000Z"] {
+        assert!(out.iter().any(|written| written == line), "{out:?}");
+    }
+}
+
+#[test]
+fn attendees_keep_what_the_server_wrote_about_them() {
+    let raw = calendar(
+        "DTSTART:20261102T090000Z\r\nRRULE:FREQ=WEEKLY\r\n\
+         ORGANIZER;CN=Alice;SCHEDULE-AGENT=SERVER:mailto:alice@example.com\r\n\
+         ATTENDEE;CN=\"Doe, Bob\";ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.com\r\n\
+         ATTENDEE;PARTSTAT=ACCEPTED:mailto:carol@example.com\r\n\
+         ATTENDEE;CUTYPE=ROOM:Room 4\r\n",
+        "BEGIN:VEVENT\r\nUID:a@example.com\r\nRECURRENCE-ID:20261109T090000Z\r\n\
+         DTSTART:20261109T100000Z\r\nORGANIZER;CN=Alice:mailto:alice@example.com\r\n\
+         END:VEVENT\r\n",
+    );
+    let event = event_of(&raw);
+    let mut edit = unchanged(&event);
+    // The copy of an invitation, answered, with Carol taken off and Dave
+    // added.
+    edit.client_schedules = true;
+    edit.attendees = vec![
+        EditAttendee {
+            email: "bob@example.com",
+            name: Some("Doe, Bob"),
+            partstat: Some("ACCEPTED"),
+        },
+        EditAttendee {
+            email: "dave@example.com",
+            name: Some("Dave"),
+            partstat: None,
+        },
+    ];
+    let out = lines(&edited(&raw, &edit).unwrap());
+    let agent = "ORGANIZER;CN=Alice;SCHEDULE-AGENT=CLIENT:mailto:alice@example.com";
+    assert_eq!(
+        out.iter().filter(|line| *line == agent).count(),
+        2,
+        "{out:?}"
+    );
+    for line in [
+        "ATTENDEE;CN=\"Doe, Bob\";ROLE=REQ-PARTICIPANT;RSVP=TRUE;PARTSTAT=ACCEPTED:mailto:bob@example.com",
+        "ATTENDEE;CUTYPE=ROOM:Room 4",
+        "ATTENDEE;CN=Dave;PARTSTAT=NEEDS-ACTION:mailto:dave@example.com",
+        "RECURRENCE-ID:20261109T090000Z",
+        "DTSTART:20261109T100000Z",
+    ] {
+        assert!(
+            out.iter().any(|written| written == line),
+            "{line} in {out:?}"
+        );
+    }
+    assert!(!out.iter().any(|line| line.contains("carol")), "{out:?}");
+}
+
+#[test]
+fn a_changed_text_takes_its_other_forms_along() {
+    let raw = calendar(
+        "DTSTART:20261102T090000Z\r\nDESCRIPTION:Agenda\r\n\
+         X-ALT-DESC;FMTTYPE=text/html:<p>Agenda</p>\r\nLOCATION:Room 4\r\nGEO:40.4;-3.7\r\n\
+         X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-TITLE=Room 4:geo:40.4,-3.7\r\n",
+        "",
+    );
+    let event = event_of(&raw);
+
+    let mut edit = unchanged(&event);
+    edit.description = Some("One, two\nthree");
+    let out = lines(&edited(&raw, &edit).unwrap());
+    assert!(
+        out.iter()
+            .any(|line| line == "DESCRIPTION:One\\, two\\nthree"),
+        "{out:?}"
+    );
+    assert!(
+        !out.iter().any(|line| line.starts_with("X-ALT-DESC")),
+        "{out:?}"
+    );
+    assert!(out.iter().any(|line| line.starts_with("GEO")), "{out:?}");
+
+    let mut edit = unchanged(&event);
+    edit.location = Some("Room 5");
+    let out = lines(&edited(&raw, &edit).unwrap());
+    assert!(out.iter().any(|line| line == "LOCATION:Room 5"), "{out:?}");
+    assert!(
+        out.iter().any(|line| line.starts_with("X-ALT-DESC")),
+        "{out:?}"
+    );
+    assert!(
+        !out.iter()
+            .any(|line| line.starts_with("GEO") || line.starts_with("X-APPLE")),
+        "{out:?}"
+    );
+
+    let mut edit = unchanged(&event);
+    edit.location = None;
+    let out = lines(&edited(&raw, &edit).unwrap());
+    assert!(
+        !out.iter().any(|line| line.starts_with("LOCATION")),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn only_the_event_itself_is_edited() {
+    let raw = calendar(
+        "DTSTART:20261102T090000Z\r\nRRULE:FREQ=WEEKLY\r\nSUMMARY:Weekly\r\n",
+        "BEGIN:VEVENT\r\nUID:a@example.com\r\nRECURRENCE-ID:20261109T090000Z\r\n\
+         DTSTART:20261109T100000Z\r\nSUMMARY:Weekly (moved)\r\nEND:VEVENT\r\n",
+    );
+    let event = event_of(&raw);
+    let mut edit = unchanged(&event);
+    edit.summary = Some("Planning");
+    let out = lines(&edited(&raw, &edit).unwrap());
+    for line in ["SUMMARY:Planning", "SUMMARY:Weekly (moved)"] {
+        assert!(out.iter().any(|written| written == line), "{out:?}");
+    }
+    assert!(!out.iter().any(|line| line == "SUMMARY:Weekly"), "{out:?}");
+}
+
+#[test]
+fn the_copy_on_the_server_is_no_scheduling_message() {
+    let raw = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:a@example.com\r\n\
+               DTSTART:20261102T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let out = lines(&edited(raw, &unchanged(&event_of(raw))).unwrap());
+    assert_eq!(
+        out[..3],
+        [
+            "BEGIN:VCALENDAR",
+            "PRODID:-//FlectarMail//FlectarMail Calendar//EN",
+            "VERSION:2.0"
+        ]
+    );
+    assert!(
+        !out.iter().any(|line| line.starts_with("METHOD")),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_copy_without_the_event_is_left_alone() {
+    let occurrence = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a@example.com\r\n\
+                      RECURRENCE-ID:20261109T090000Z\r\nDTSTART:20261109T100000Z\r\n\
+                      END:VEVENT\r\nEND:VCALENDAR\r\n";
+    let event = parse_ics(occurrence).remove(0);
+    assert!(edited(occurrence, &unchanged(&event)).is_none());
+
+    let raw = calendar("DTSTART:20261102T090000Z\r\n", "");
+    let event = event_of(&raw);
+    let mut edit = unchanged(&event);
+    edit.uid = "b@example.com";
+    assert!(edited(&raw, &edit).is_none());
+    assert!(edited("not a calendar", &unchanged(&event)).is_none());
+}
+
+#[test]
+fn durations_are_written_in_exact_units() {
+    assert_eq!(duration_value(5_400_000, false), "PT1H30M");
+    assert_eq!(duration_value(3_605_000, false), "PT1H5S");
+    assert_eq!(duration_value(0, false), "PT0S");
+    assert_eq!(duration_value(2 * DAY_MS, true), "P2D");
+}

@@ -1158,6 +1158,9 @@ fn long_quoted_conversations_paint_with_the_software_renderer() {
                  <p>We moved the pickup to Thursday morning because the carrier could not make \
                  Wednesday. If that does not work for your team, tell us which day does and we \
                  will rebook it.</p>\
+                 <p>The driver will call the front desk about an hour before arrival. Please keep \
+                 the side gate open and make sure someone can sign for the pallets, since the \
+                 carrier will not leave them without a signature.</p>\
                  <p>Regards,<br>Annie Example<br>Operations Lead<br>Example Logistics<br>\
                  +49 30 1234567<br>Example Street 1, 10115 Berlin</p>\
                  <p style='color:#777'>This message and its attachments are confidential and \

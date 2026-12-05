@@ -12,7 +12,7 @@
 
 use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
-use crate::calendar::{IcsAttendee, IcsEvent};
+use crate::calendar::{IcsAttendee, IcsEvent, meeting_link_in};
 use crate::db::Db;
 use crate::db::repo;
 use crate::error::{CoreError, Result};
@@ -376,7 +376,13 @@ fn ics_event(ev: &graph::DeltaEvent) -> IcsEvent {
                 ..Default::default()
             })
             .collect(),
-        join_url: ev.join_url.clone(),
+        // Graph gives a Teams meeting's link; another service's is in the
+        // text.
+        join_url: ev
+            .join_url
+            .clone()
+            .or_else(|| meeting_link_in(ev.location.as_deref(), ev.body_preview.as_deref())),
+        url: None,
         sequence: 0,
         rrule: None,
         tzid: None,
@@ -392,6 +398,7 @@ fn ics_event(ev: &graph::DeltaEvent) -> IcsEvent {
             }
             .to_string(),
         ),
+        reminder_minutes: ev.reminder_minutes,
     }
 }
 

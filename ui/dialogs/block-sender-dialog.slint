@@ -115,7 +115,7 @@ export component BlockSenderDialog inherits Rectangle {
                     Button {
                         row: root.narrow ? 1 : 0;
                         col: 0;
-                        height: 34px;
+                        height: LayoutMetrics.medium-control-height;
                         enabled: !root.working;
                         text: @tr("Cancel");
                         clicked => { BlockSender.close(); }
@@ -123,7 +123,7 @@ export component BlockSenderDialog inherits Rectangle {
                     Button {
                         row: 0;
                         col: root.narrow ? 0 : 1;
-                        height: 34px;
+                        height: LayoutMetrics.medium-control-height;
                         primary: true;
                         enabled: !root.working;
                         text: root.working ? @tr("Blocking…") : @tr("Block");

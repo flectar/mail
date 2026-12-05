@@ -75,6 +75,9 @@ options, which looks pushed in. A button is 36 px tall, 32 px in a dense row and
 **Icon button** (`controls.slint`) is ghost by default, with no fill until the
 pointer is on it, for toolbar actions such as Previous and Next. `primary` fills
 it, as for the floating New email button. Every icon button has a tooltip.
+It is a 36 px square, as tall as a control (`LayoutMetrics.desktop-icon-button-size`,
+shadcn's `icon` size), so a toolbar's buttons and fields share one height, and
+44 px on a phone.
 
 **Tabs** (`tabs.slint`) switch between views or sections, such as Week, Month
 and Agenda, or the sections of an account's settings. The chosen tab is raised
@@ -101,8 +104,9 @@ in `controls.slint`) take typed text. A text area is at least 80 px tall.
 
 **Search fields** are text fields with `filled`: a soft `fill-subtle` with no
 edge at rest, which becomes an outlined field while it has the focus, as the
-search fields of macOS, Android and GNOME do. The list's search is 36 px in its
-toolbar, with the filter button inside it; a sidebar's is 32 px.
+search fields of macOS, Android and GNOME do. The list's search is 36 px, as
+tall as the icon buttons beside it, with the filter button inside it; a
+sidebar's is 32 px. A toolbar's 40 px row centers them.
 
 **Menu** (`PopupMenu` in `popup-menu.slint`) is the app's one menu, for a
 button's menu and a right-click menu alike. The app draws it, so it looks the

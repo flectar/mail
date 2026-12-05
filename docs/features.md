@@ -13,6 +13,7 @@ A closer look at what the [README](../README.md) summarizes.
 - [Sender addresses](#sender-addresses)
 - [Automatic Cc and Bcc](#automatic-cc-and-bcc)
 - [New-mail notifications](#new-mail-notifications)
+- [Event reminders](#event-reminders)
 - [Profiles and account colors](#profiles-and-account-colors)
 - [Appearance](#appearance)
 - [Frameless window](#frameless-window)
@@ -464,6 +465,34 @@ tray** on, the tray icon shows the count too on Windows and Linux, so it stays
 in sight while the window is closed. Pointing at the tray icon shows the number
 as well, except in GNOME, whose top bar has no tooltips.
 
+## Event reminders
+
+On Windows, macOS and Linux, Flectar Mail reminds you of events before they
+start while it's running, with a notification that says when the event is and
+where. **Join** opens the event's online meeting, when it has one, **Snooze**
+shows the reminder again a few minutes later, and **Dismiss** takes it away.
+Click the reminder to see the event in the calendar. A reminder goes away by
+itself once the event ends, is moved, cancelled or deleted, or you decline it.
+When Flectar Mail starts after a reminder was due, it still shows it until the
+event ends.
+
+Events from Google, Microsoft and CalDAV calendars remind you when their
+calendar says, so the reminders you set in their own apps work here too, and a
+reminder another app has already dismissed stays dismissed where the calendar
+keeps track of that. Events you make in Flectar Mail, and invitations from mail
+that only Flectar Mail keeps, use the **Default reminders** in Settings →
+Notifications: 15 minutes before the event unless you change them, and none for
+all-day events.
+
+**Snooze for** sets how long a snoozed reminder waits, 5 minutes by default.
+Reminders play a sound, once when several show together, which **Reminder
+sound** turns off, and **Event reminders** turns them all off. On Windows and
+most Linux desktops a reminder stays on screen until you answer it. On macOS it
+does when Flectar Mail's notifications use the **Alerts** style in System
+Settings → Notifications. To get reminders with the window closed, turn on
+**Keep running in system tray** in Settings → General, or **Keep running in the
+background** in the Flatpak.
+
 ## Profiles and account colors
 
 Group related accounts into named profiles such as Work or Personal, then give
@@ -572,14 +601,17 @@ in view while you write.
 
 Mail, calendars, and contacts sit side by side, synced over Google, Microsoft,
 CalDAV, and CardDAV. Mailbox and calendar data are stored locally, so synced
-data stays useful without a connection. The Files view browses JMAP and WebDAV
-storage, searches mail attachments, keeps files offline, and previews PDFs,
-images and text. [Contacts and CardDAV](carddav-contacts.md) describes how
-contacts are stored and synced. To sync an account's contacts with a CardDAV
-server, open its card in Settings → Accounts and choose **Connect** under
-Contacts. A Gmail account that signs in with Google can sync its Google
-Contacts instead. Choose **Connect Google Contacts** there and allow contacts
-access when Google asks in the browser.
+data stays useful without a connection. Saving an event on a Google or CalDAV
+calendar changes only what you edited, so its time zone, its guests' details,
+its alarms and what other calendar apps keep in it stay as they were. The Files
+view browses JMAP and WebDAV storage, searches mail attachments, keeps files
+offline, and previews PDFs, images and text.
+[Contacts and CardDAV](carddav-contacts.md) describes how contacts are stored
+and synced. To sync an account's contacts with a CardDAV server, open its card
+in Settings → Accounts and choose **Connect** under Contacts. A Gmail account
+that signs in with Google can sync its Google Contacts instead. Choose
+**Connect Google Contacts** there and allow contacts access when Google asks in
+the browser.
 
 To bring contacts from another address book, a phone or Google Contacts,
 export them there as a vCard file and choose **Import contacts…** in the menu
@@ -1082,6 +1114,13 @@ declined or cancelled events are faded with their title struck through. An
 invitation reminds you of itself only once you accept it or answer **Maybe**,
 so one you haven't answered, such as calendar spam, stays quiet.
 
+An event's details show its location and description as they were written,
+with web and email addresses as links. Click one, or reach it with Tab and
+press Enter. **Join meeting** opens the event's online meeting, which comes
+from the conference link its calendar gives or from a link to a meeting
+service such as Zoom, Google Meet, Microsoft Teams, Webex or Yandex Telemost.
+An event's own web page shows under **Link**.
+
 ## Translation
 
 Flectar Mail translates messages in other languages through a service you
@@ -1208,8 +1247,9 @@ phones with the system's scanner, neither of which needs the app to have camera
 access. An iPhone asks for camera access the first time it scans. A device can
 also join with your recovery code. Each device keeps its own mail checking, how
 much mail history it downloads and what it downloads ahead of time, which
-folders of an IMAP account it syncs, its proxy and server timeout, and settings
-that belong to the device itself, such as reduced motion and text size.
+folders of an IMAP account it syncs, its proxy and server timeout, its
+notifications and event reminders, and settings that belong to the device
+itself, such as reduced motion and text size.
 
 Accounts arrive with their passwords, so they work on a new device at once.
 Google and Microsoft sign-ins go only to devices of the same kind. A
@@ -1223,6 +1263,22 @@ all of this on or off for every device.
 Flectar Mail Sync is a paid service, with a free trial, that pays for the
 servers it runs on. Each contribution to Flectar Mail earns a free year of it,
 see [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+## Mail on this device
+
+Mail can also be kept on this device alone, outside every account, as an
+archive of your own or to free up space on a mail server. On a computer,
+**Move to** and **Copy to** list **On this device** with **New folder…**, which
+creates a folder there and puts the mail in it, and **New folder** in the
+sidebar can put a folder **On this device** instead of in the account. Its
+folders then show under **On this device** in the sidebar, where you can add,
+rename and delete them like any others.
+
+Mail moved there is stored on this device before the original goes. It exists
+nowhere else, so deleting one of its folders can't be undone. Settings →
+Storage shows how much there is, exports it as mbox files, one per folder, or
+deletes it, and database snapshots include it. Phones don't offer it until mail
+has been imported there, since mail kept only on a phone is easily lost.
 
 ## Storage and backups
 

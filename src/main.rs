@@ -84,8 +84,9 @@ pub use notifications::engine::{
     window_starting,
 };
 pub use notifications::{
-    Act, Alert, AlertId, Availability, Badge, Controls, Failure, FixedWords, HostFuture,
-    NewMailNotification, NotificationHost, Response, Route, parse_payload, payload, respond,
+    Act, Alert, AlertId, Availability, Badge, Controls, EventRoute, Failure, FixedWords,
+    HostFuture, NewMailNotification, NotificationHost, Response, Route, parse_payload, payload,
+    respond,
 };
 mod app_language;
 mod automatic_copies;
@@ -144,6 +145,7 @@ mod sync_controller;
 mod tabs;
 #[cfg(test)]
 mod tall_surface_tests;
+mod text_links;
 mod text_size;
 mod theme;
 mod translation;
@@ -538,6 +540,8 @@ fn folder_tree_ids(mailboxes: &[MailboxEntry], folder_id: i64) -> Vec<i64> {
 
 struct FolderMutationUpdate {
     message: UiMessage,
+    /// The change failed, and `message` says why.
+    failed: bool,
     metadata: Option<mail::MailMetadata>,
     reveal_parent_id: Option<i64>,
     /// Mailbox shown when the change was made. The result moves the list to
@@ -799,8 +803,7 @@ struct InboxState {
     /// How each account's checks are going, for its sidebar heading.
     account_activity: account_status::AccountActivity,
     account_configs: Vec<AccountConfig>,
-    /// Mail imported into folders on this device, which belongs to no
-    /// account.
+    /// Mail kept in folders on this device, which belongs to no account.
     local_mail: Option<flectar_mail_core::models::LocalMail>,
     /// Counts reloads of `local_mail`, so an earlier one never lands after a
     /// later one.
@@ -3253,6 +3256,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // Counts group their digits the way the UI language does.
     app.global::<Numbers>()
         .on_count(|value| number_format::count(u64::try_from(value).unwrap_or(0)).into());
+    // Addresses in event locations and descriptions open.
+    text_links::install(&app);
 
     let app_weak = app.as_weak();
     let state_for_dates = Rc::clone(&state);
@@ -3956,6 +3961,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 }
             }
             if !update.message.is_empty() {
+                // The sync status shows only in Settings: the notice tells
+                // what became of the change, and a failure stays until it's
+                // read.
+                if update.failed {
+                    undo::warn(&app, update.message.clone());
+                } else {
+                    undo::tell(&app, update.message.clone());
+                }
                 app.set_sync_status(update.message);
             }
         }
@@ -4008,29 +4021,31 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         refresh_sidebar(&folder_filter_state);
     });
 
+    // A folder goes in an account, in a parent folder or at the top, or at
+    // the top of the mail kept on this device (`None`).
     let create_folder_state = Rc::clone(&state);
     let create_folder_runtime = runtime.clone();
     let create_folder_updates = folder_tx.clone();
-    app.on_create_folder(move |account_id, parent_id, name| {
+    let create_folder = Rc::new(move |place: Option<(i64, Option<i64>)>, name: String| {
         let Some(core) = create_folder_state.borrow().core.clone() else {
             return;
         };
         let scope = create_folder_state.borrow().scope;
         let updates = create_folder_updates.clone();
-        let name = name.to_string();
+        let parent_id = place.and_then(|(_, parent_id)| parent_id);
         create_folder_runtime.spawn(async move {
-            let result = core
-                .create_folder(
-                    i64::from(account_id),
-                    (parent_id >= 0).then_some(i64::from(parent_id)),
-                    name,
-                )
-                .await;
+            let result = match place {
+                Some((account_id, parent_id)) => {
+                    core.create_folder(account_id, parent_id, name).await
+                }
+                None => core.create_device_folder(name).await.map(|_| ()),
+            };
             let metadata = if result.is_ok() {
                 core.load_mail_metadata(scope).await.ok()
             } else {
                 None
             };
+            let failed = result.is_err();
             let message = match result {
                 Ok(()) => UiMessage::plain("Folder created."),
                 Err(error) => UiMessage::detail("Could not create folder: {}", error),
@@ -4038,13 +4053,45 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let _ = updates
                 .send(FolderMutationUpdate {
                     message,
+                    failed,
                     metadata,
-                    reveal_parent_id: (parent_id >= 0).then_some(i64::from(parent_id)),
+                    reveal_parent_id: parent_id,
                     issued_scope: scope,
                     removed_folders: Vec::new(),
                 })
                 .await;
         });
+    });
+    let create_in_account = Rc::clone(&create_folder);
+    app.on_create_folder(move |account_id, parent_id, name| {
+        create_in_account(
+            Some((
+                i64::from(account_id),
+                (parent_id >= 0).then_some(i64::from(parent_id)),
+            )),
+            name.to_string(),
+        );
+    });
+    app.on_create_device_folder(move |name| create_folder(None, name.to_string()));
+
+    let device_folder_state = Rc::clone(&state);
+    app.on_folder_on_device(move |folder_id| {
+        let state = device_folder_state.borrow();
+        let folder_id = i64::from(folder_id);
+        state
+            .mailboxes
+            .iter()
+            .find(|mailbox| !mailbox.is_account && mailbox.folder_id == folder_id)
+            .is_some_and(|folder| {
+                state
+                    .local_mail
+                    .is_some_and(|local| local.account_id == folder.account_id)
+                    || state.connected_accounts.iter().any(|account| {
+                        account.id == folder.account_id
+                            && account.mail_protocol
+                                == flectar_mail_core::models::MailProtocol::Pop3
+                    })
+            })
     });
 
     let rename_folder_state = Rc::clone(&state);
@@ -4064,6 +4111,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             } else {
                 None
             };
+            let failed = result.is_err();
             let message = match result {
                 Ok(()) => UiMessage::plain("Folder renamed."),
                 Err(error) => UiMessage::detail("Could not rename folder: {}", error),
@@ -4071,6 +4119,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let _ = updates
                 .send(FolderMutationUpdate {
                     message,
+                    failed,
                     metadata,
                     reveal_parent_id: None,
                     issued_scope: scope,
@@ -4109,6 +4158,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             } else {
                 None
             };
+            let failed = result.is_err();
             let message = match result {
                 Ok(()) => UiMessage::plain("Folder deleted."),
                 Err(error) => UiMessage::detail("Could not delete folder: {}", error),
@@ -4116,6 +4166,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let _ = updates
                 .send(FolderMutationUpdate {
                     message,
+                    failed,
                     metadata,
                     reveal_parent_id: None,
                     issued_scope: current_scope,
@@ -4151,6 +4202,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             } else {
                 None
             };
+            let failed = result.is_err();
             let message = match result {
                 Ok(()) => UiMessage::plain("Folder hidden. Show it again in Settings → Accounts."),
                 Err(error) => UiMessage::detail("Could not hide folder: {}", error),
@@ -4158,6 +4210,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let _ = updates
                 .send(FolderMutationUpdate {
                     message,
+                    failed,
                     metadata,
                     reveal_parent_id: None,
                     issued_scope: current_scope,
@@ -4192,6 +4245,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             } else {
                 None
             };
+            let failed = result.is_err();
             let message = match (result, listed) {
                 (Ok(()), true) => UiMessage::plain("Label shown."),
                 (Ok(()), false) => UiMessage::plain("Label hidden. It's under More."),
@@ -4201,6 +4255,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let _ = updates
                 .send(FolderMutationUpdate {
                     message,
+                    failed,
                     metadata,
                     reveal_parent_id: None,
                     issued_scope: scope,
@@ -4357,7 +4412,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         continue;
                     }
                     let mut state = mail_metadata_state.borrow_mut();
-                    // An import created local mail, or its mail was deleted.
+                    // An import or a new folder created local mail, or its mail was
+                    // deleted.
                     let local_mail = metadata.local_mail;
                     let local_mail_changed =
                         local_mail != state.local_mail.map(|local| local.account_id);
@@ -4526,10 +4582,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             app.set_render_status(message.clone());
             app.set_sync_status(message);
         }
+        // Moves and copies to another account can't be undone, so the
+        // notice tells how they went, and a failure stays until it's read.
         if let Some(report) = pending.transfers
             && let Some(app) = mail_update_app.upgrade()
         {
-            app.set_render_status(move_picker::transfer_message(&report));
+            let message = move_picker::transfer_message(&report);
+            if report.failed > 0 {
+                undo::warn(&app, message);
+            } else {
+                undo::tell(&app, message);
+            }
         }
         if pending.calendar_changed
             && let Some(app) = mail_update_app.upgrade()
@@ -6893,7 +6956,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     invitation::install(&app, &state, &calendar_state, &runtime);
     #[cfg(target_os = "macos")]
     mailto_links::receive_from_macos(&app);
-    notifications::ui::attach(&app, &state, &runtime, platform.notifications.clone());
+    notifications::ui::attach(
+        &app,
+        &state,
+        &calendar_state,
+        &runtime,
+        platform.notifications.clone(),
+    );
 
     when_picker::register(&app, &state, &runtime);
     #[cfg(desktop)]

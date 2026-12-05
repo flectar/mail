@@ -90,7 +90,7 @@ export component OAuthSetupDialog inherits Rectangle {
                         }
                         Text { text: @tr("Client ID"); color: AppTheme.heading; font-size: TypeScale.body; }
                         if root.google : LineEdit {
-                            height: 40px;
+                            height: LayoutMetrics.medium-control-height;
                             enabled: !root.saving;
                             input-label: @tr("Google client ID");
                             text <=> root.draft-google-id;
@@ -100,7 +100,7 @@ export component OAuthSetupDialog inherits Rectangle {
                             edited(value) => { root.save-error = ""; }
                         }
                         if !root.google : LineEdit {
-                            height: 40px;
+                            height: LayoutMetrics.medium-control-height;
                             enabled: !root.saving;
                             input-label: @tr("Microsoft client ID");
                             text <=> root.draft-ms-id;
@@ -110,7 +110,7 @@ export component OAuthSetupDialog inherits Rectangle {
                         // Android and iOS clients have no secret.
                         if root.google && !root.phone : Text { text: @tr("Client secret (if provided)"); color: AppTheme.heading; font-size: TypeScale.body; }
                         if root.google && !root.phone : LineEdit {
-                            height: 40px;
+                            height: LayoutMetrics.medium-control-height;
                             enabled: !root.saving;
                             input-label: @tr("Google client secret");
                             input-type: password;

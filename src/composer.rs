@@ -406,7 +406,13 @@ pub(super) fn edit_signature(app: &AppWindow, account_id: i64, signature: Option
 #[cfg(desktop)]
 pub(super) fn files_hovered(hovering: bool) {
     with_composers(|composers| match composers.in_app() {
-        Some(session) => session.files_hovered(hovering),
+        Some(session) => {
+            // A minimized message comes back up to show where they'll go.
+            if hovering {
+                session.restore();
+            }
+            session.files_hovered(hovering)
+        }
         None => composers.new_message_hint(hovering),
     });
 }
@@ -773,6 +779,17 @@ impl Composers {
                 app.set_render_status(UiMessage::plain("Sending message…"));
                 return None;
             }
+            // A minimized message waited while the user went on with the
+            // app. It goes to Drafts rather than away.
+            if previous.is_minimized() && !previous.is_blank() {
+                previous.save_to_drafts();
+                if !previous.disposed.get() {
+                    // Saving said why it couldn't, such as a missing
+                    // account, in the message itself.
+                    previous.restore();
+                    return None;
+                }
+            }
             previous.dispose();
         }
         self.start_session(app, Host::Main(app.as_weak()))
@@ -922,6 +939,7 @@ impl Composers {
         if !self.writes_in_windows(app)
             && let Some(open) = self.in_app()
         {
+            open.restore();
             return Some(open);
         }
         // Only local mail is here: nothing could send it.
@@ -1519,9 +1537,40 @@ impl ComposeSession {
         matches!(*self.host.borrow(), Host::Main(_))
     }
 
+    /// Whether this message waits minimized at the bottom of the main window.
+    fn is_minimized(&self) -> bool {
+        matches!(self.host(), Some(host @ HostRef::Main(_)) if host.ui().get_minimized())
+    }
+
+    /// A message minimized in the main window comes back up as it was.
+    fn restore(&self) {
+        if let Some(host @ HostRef::Main(_)) = self.host() {
+            host.ui().set_minimized(false);
+        }
+    }
+
+    /// Keep the message in Drafts, which closes it once saved.
+    fn save_to_drafts(self: &Rc<Self>) {
+        let Some(host) = self.host() else {
+            return;
+        };
+        let ui = host.ui();
+        self.save(
+            ui.get_account_id(),
+            &ui.get_to(),
+            &ui.get_cc(),
+            &ui.get_bcc(),
+            &ui.get_subject(),
+            &ui.get_body(),
+            false,
+        );
+    }
+
     /// Put this message in front: its own window raised and focused. The
-    /// main window's composer is a dialog, already in front of the mail.
+    /// main window's composer is a dialog in front of the mail, brought back
+    /// up when minimized.
     fn bring_forward(&self) {
+        self.restore();
         #[cfg(desktop)]
         if let Some(HostRef::Window(window)) = self.host() {
             let native = window.window();
@@ -1770,6 +1819,11 @@ impl ComposeSession {
             ui.set_body(document.text().into());
             apply_rich_compose_state(&ui, &document, document.selection());
         }
+        // Every message starts in full view at its usual size. Set here, not
+        // when the last one closed: closing and opening in one go never
+        // reaches a change callback.
+        ui.set_minimized(false);
+        ui.set_maximized(false);
         // Opening last focuses the first field and lays the editor out.
         ui.set_open(true);
         self.apply_document(&host);

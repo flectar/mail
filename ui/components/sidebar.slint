@@ -141,7 +141,9 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
     callback toggle-folder(int, bool);
     callback toggle-section(string, bool);
     callback filter-folders(string);
-    callback request-create-folder(int, int, string);
+    // The account, the parent folder (-1 at the top) and its name, and the
+    // account's name.
+    callback request-create-folder(int, int, string, string);
     callback request-create-label(int, string, int, string);
     callback request-rename-folder(int, string);
     callback request-delete-folder(int, string);
@@ -707,7 +709,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         }
                         toggled(folder-id, expanded) => { root.toggle-folder(folder-id, expanded); }
                         new-subfolder(account-id, folder-id, name) => {
-                            root.request-create-folder(account-id, folder-id, name);
+                            root.request-create-folder(account-id, folder-id, name, "");
                         }
                         rename-folder(folder-id, name) => { root.request-rename-folder(folder-id, name); }
                         delete-folder(folder-id, name) => { root.request-delete-folder(folder-id, name); }
@@ -822,7 +824,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         body-color: root.body-color;
                         muted-color: root.muted-color;
                         icon-color: root.muted-color;
-                        clicked(scope) => { root.request-create-folder(entry.mailbox.account_id, -1, ""); }
+                        clicked(scope) => { root.request-create-folder(entry.mailbox.account_id, -1, "", entry.mailbox.context); }
                     }
 
                     if entry.kind == SidebarRowKind.new-label: SidebarItem {

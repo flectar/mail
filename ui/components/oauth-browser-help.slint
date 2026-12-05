@@ -85,7 +85,7 @@ export component OAuthBrowserHelp inherits VerticalBox {
             color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
         }
         LineEdit {
-            height: 36px;
+            height: LayoutMetrics.medium-control-height;
             input-label: @tr("Final browser address");
             placeholder-text: @tr("Final localhost address");
             text <=> root.redirect-address;
@@ -97,7 +97,7 @@ export component OAuthBrowserHelp inherits VerticalBox {
             }
         }
         Button {
-            height: 32px;
+            height: LayoutMetrics.small-control-height;
             text: @tr("Finish sign-in");
             primary: root.redirect-address != "";
             enabled: root.redirect-address != "";

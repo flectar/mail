@@ -8,6 +8,9 @@ use crate::models::Address;
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc, Weekday};
 use std::{borrow::Cow, collections::HashMap};
 
+pub mod alarms;
+pub(crate) mod edit;
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct IcsAttendee {
     pub email: String,
@@ -37,9 +40,13 @@ pub struct IcsEvent {
     pub dtstamp_ms: Option<i64>,
     pub description: Option<String>,
     pub attendees: Vec<IcsAttendee>,
-    /// Video-call link: explicit URL/X-GOOGLE-CONFERENCE property, or the
-    /// first meeting-service URL found in location/description.
+    /// The link that joins the event's video call: from its CONFERENCE
+    /// property (RFC 7986 §5.11) or a meeting service's own property, else
+    /// the first link to a meeting found in its URL, location or
+    /// description.
     pub join_url: Option<String>,
+    /// The event's web page (URL, RFC 5545 §3.8.4.6), when it is one.
+    pub url: Option<String>,
     pub sequence: i64,
     /// Raw RRULE value (e.g. "FREQ=WEEKLY;BYDAY=MO"); None = one-off event.
     pub rrule: Option<String>,
@@ -52,6 +59,10 @@ pub struct IcsEvent {
     pub ends_at_ms: Option<i64>,
     pub all_day: bool,
     pub status: Option<String>,
+    /// The one reminder Microsoft Graph gives an event, in minutes before
+    /// it starts; `None` when it has none. iCalendar text keeps its
+    /// reminders in VALARMs instead (see [`alarms`]).
+    pub reminder_minutes: Option<i64>,
 }
 
 /// Unfold RFC 5545 folded lines (continuations start with space or tab).
@@ -464,34 +475,94 @@ fn unescape(v: &str) -> String {
     out
 }
 
-/// Hosts whose URLs are treated as video-call join links.
+/// Video-call services, by the host their meeting links are on, which also
+/// stands for its subdomains.
 const MEETING_HOSTS: &[&str] = &[
     "zoom.us",
+    "zoomgov.com",
     "meet.google.com",
     "teams.microsoft.com",
+    "teams.microsoft.us",
     "teams.live.com",
     "webex.com",
     "whereby.com",
     "meet.jit.si",
+    "meet.goto.com",
+    "gotomeeting.com",
+    "bluejeans.com",
+    "meetings.ringcentral.com",
+    "v.ringcentral.com",
+    "chime.aws",
+    "telemost.yandex.ru",
+    "telemost.yandex.com",
+    "telemost.360.yandex.ru",
+    "facetime.apple.com",
+    "8x8.vc",
 ];
 
-/// First meeting-service URL inside free text (location or description).
+/// `value` when it is a web address.
+fn web_address(value: &str) -> Option<&str> {
+    let value = value.trim();
+    let scheme = value.get(..8).unwrap_or(value).to_ascii_lowercase();
+    let rest = if scheme.starts_with("https://") {
+        &value[8..]
+    } else if scheme.starts_with("http://") {
+        &value[7..]
+    } else {
+        return None;
+    };
+    (!rest.is_empty()).then_some(value)
+}
+
+/// Whether `url` joins a video call: it is a web address on a meeting
+/// service that names something there, not the service's home page.
+pub fn is_meeting_link(url: &str) -> bool {
+    let Some(url) = web_address(url) else {
+        return false;
+    };
+    let rest = &url[url.find("://").map_or(0, |at| at + 3)..];
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = host.split_once(':').map_or(host, |(host, _)| host);
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let path = rest[end..].split(['?', '#']).next().unwrap_or_default();
+    !path.trim_matches('/').is_empty()
+        && MEETING_HOSTS.iter().any(|known| {
+            host.strip_suffix(*known)
+                .is_some_and(|subdomain| subdomain.is_empty() || subdomain.ends_with('.'))
+        })
+}
+
+/// The first meeting link written in `text`, such as an event's location or
+/// description.
 pub fn find_join_url(text: &str) -> Option<String> {
-    for (idx, _) in text.match_indices("https://") {
-        let rest = &text[idx..];
+    text.match_indices("http").find_map(|(at, _)| {
+        let rest = &text[at..];
         let end = rest
-            .find(|c: char| c.is_whitespace() || matches!(c, '>' | '"' | '\'' | ')' | ','))
+            .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | ')' | ','))
             .unwrap_or(rest.len());
-        let url = rest[..end].trim_end_matches(['.', ';']);
-        if MEETING_HOSTS.iter().any(|h| {
-            url.split('/')
-                .nth(2)
-                .is_some_and(|host| host == *h || host.ends_with(&format!(".{h}")))
-        }) {
-            return Some(url.to_string());
-        }
+        let url = rest[..end].trim_end_matches(['.', ';', ':', '!', '?']);
+        is_meeting_link(url).then(|| url.to_owned())
+    })
+}
+
+/// The first meeting link written in an event's location, else in its
+/// description.
+pub fn meeting_link_in(location: Option<&str>, description: Option<&str>) -> Option<String> {
+    location
+        .and_then(find_join_url)
+        .or_else(|| description.and_then(find_join_url))
+}
+
+/// Keep `url` as the event's meeting link unless a better one, of a lower
+/// `rank`, came first.
+fn offer_join_link(best: &mut Option<(u8, String)>, rank: u8, url: &str) {
+    if best.as_ref().is_none_or(|(kept, _)| rank < *kept) {
+        *best = Some((rank, url.to_owned()));
     }
-    None
 }
 
 pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
@@ -504,6 +575,9 @@ pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
     // properties are not the event's.
     let mut nested = 0usize;
     let mut duration_ms: Option<i64> = None;
+    // The best meeting link the event's properties give so far, and its
+    // rank: lower is better.
+    let mut join_link: Option<(u8, String)> = None;
 
     for line in &lines {
         let Some((key, params, value)) = split_prop(line) else {
@@ -514,6 +588,7 @@ pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
                 current = Some(IcsEvent::default());
                 nested = 0;
                 duration_ms = None;
+                join_link = None;
             }
             "BEGIN" if current.is_some() => nested += 1,
             "END" if current.is_some() && nested > 0 => nested -= 1,
@@ -525,13 +600,9 @@ pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
                     {
                         ev.ends_at_ms = ev.starts_at_ms.checked_add(duration);
                     }
-                    if ev.join_url.is_none() {
-                        ev.join_url = ev
-                            .location
-                            .as_deref()
-                            .and_then(find_join_url)
-                            .or_else(|| ev.description.as_deref().and_then(find_join_url));
-                    }
+                    ev.join_url = join_link.take().map(|(_, url)| url).or_else(|| {
+                        meeting_link_in(ev.location.as_deref(), ev.description.as_deref())
+                    });
                     // Answers and cancellations may name an event by its
                     // UID alone (RFC 5546 §3.2); anything else needs a start.
                     let names_only = matches!(
@@ -565,12 +636,40 @@ pub fn parse_ics(text: &str) -> Vec<IcsEvent> {
                         // Collected by the recurrence expander from the raw
                         // VCALENDAR; nothing to store on the master here.
                     }
-                    "URL" | "X-GOOGLE-CONFERENCE" => {
-                        if ev.join_url.is_none() {
-                            let v = value.trim();
-                            if v.starts_with("http") {
-                                ev.join_url = Some(v.to_string());
+                    "URL" => {
+                        if let Some(url) = web_address(value)
+                            && ev.url.is_none()
+                        {
+                            ev.url = Some(url.to_owned());
+                            if is_meeting_link(url) {
+                                offer_join_link(&mut join_link, 5, url);
                             }
+                        }
+                    }
+                    // RFC 7986 §5.11; it may come more than once, for
+                    // instance a video link and a dial-in.
+                    "CONFERENCE" => {
+                        if let Some(url) = web_address(value) {
+                            let video = param(&params, "FEATURE").is_some_and(|features| {
+                                features
+                                    .split(',')
+                                    .any(|feature| feature.trim().eq_ignore_ascii_case("VIDEO"))
+                            });
+                            offer_join_link(&mut join_link, if video { 0 } else { 1 }, url);
+                        }
+                    }
+                    // What Google and Exchange write the link in.
+                    "X-GOOGLE-CONFERENCE"
+                    | "X-MICROSOFT-SKYPETEAMSMEETINGURL"
+                    | "X-MICROSOFT-ONLINEMEETINGEXTERNALLINK" => {
+                        let value = unescape(value);
+                        if let Some(url) = web_address(&value) {
+                            let rank = match key.as_str() {
+                                "X-GOOGLE-CONFERENCE" => 2,
+                                "X-MICROSOFT-SKYPETEAMSMEETINGURL" => 3,
+                                _ => 4,
+                            };
+                            offer_join_link(&mut join_link, rank, url);
                         }
                     }
                     "ORGANIZER" => {
@@ -1747,6 +1846,115 @@ mod tests {
             Some("https://acme.zoom.us/j/123456?pwd=x")
         );
         assert_eq!(find_join_url("call me at https://example.com/x"), None);
+    }
+
+    #[test]
+    fn a_meeting_link_names_a_meeting_on_a_meeting_service() {
+        for link in [
+            "https://acme.zoom.us/j/123456?pwd=x",
+            "https://meet.google.com/abc-defg-hij",
+            "http://teams.microsoft.com/l/meetup-join/19%3ameeting",
+            "https://gov.teams.microsoft.us/l/meetup-join/1",
+            "HTTPS://Telemost.Yandex.RU/j/12345678901234",
+            "https://telemost.360.yandex.ru/j/1",
+            "https://facetime.apple.com/join#v=1&p=abc",
+            "https://pat@acme.webex.com:443/meet/pat",
+            "https://8x8.vc/acme/room",
+        ] {
+            assert!(is_meeting_link(link), "{link}");
+        }
+        for other in [
+            "https://zoom.us",
+            "https://zoom.us/",
+            "https://zoom.us/?pwd=x",
+            "https://meet.google.com#abc",
+            "https://example.com/zoom.us/j/1",
+            "https://notzoom.us/j/1",
+            "https://zoom.us.example.com/j/1",
+            "https://zoom.us@example.com/j/1",
+            "ftp://zoom.us/j/1",
+            "zoom.us/j/1",
+        ] {
+            assert!(!is_meeting_link(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn finds_the_first_meeting_link_in_text() {
+        assert_eq!(
+            find_join_url(
+                "Help: https://zoom.us/\nClick here to join<https://teams.microsoft.com/l/meetup-join/19%3a1>"
+            )
+            .as_deref(),
+            Some("https://teams.microsoft.com/l/meetup-join/19%3a1")
+        );
+        assert_eq!(
+            find_join_url("Telemost: https://telemost.yandex.ru/j/12345678901234.").as_deref(),
+            Some("https://telemost.yandex.ru/j/12345678901234")
+        );
+        assert_eq!(
+            meeting_link_in(
+                Some("Room 4"),
+                Some("Join (https://meet.google.com/abc-defg-hij), or call.")
+            )
+            .as_deref(),
+            Some("https://meet.google.com/abc-defg-hij")
+        );
+    }
+
+    #[test]
+    fn the_meeting_link_comes_first_from_properties_that_name_one() {
+        let event = |properties: &str| {
+            parse_ics(&format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:evt-7\r\nDTSTART:20260720T090000Z\r\n{properties}END:VEVENT\r\nEND:VCALENDAR"
+            ))
+            .remove(0)
+        };
+        // A video conference first, then any other on the web, then the
+        // vendors' own properties.
+        let ev = event(
+            "X-GOOGLE-CONFERENCE:https://meet.google.com/aaa-bbbb-ccc\r\n\
+             CONFERENCE;VALUE=URI;FEATURE=PHONE;LABEL=Dial-in:https://dial.example/1\r\n\
+             CONFERENCE;VALUE=URI;FEATURE=VIDEO:tel:+1-555-0100\r\n\
+             CONFERENCE;VALUE=URI;FEATURE=AUDIO,VIDEO:https://video.example/1\r\n",
+        );
+        assert_eq!(ev.join_url.as_deref(), Some("https://video.example/1"));
+        let ev = event(
+            "X-GOOGLE-CONFERENCE:https://meet.google.com/aaa-bbbb-ccc\r\n\
+             CONFERENCE;VALUE=URI;LABEL=Chat:https://chat.example/1\r\n",
+        );
+        assert_eq!(ev.join_url.as_deref(), Some("https://chat.example/1"));
+        // Exchange's, folded as it comes, ahead of a link in the text.
+        let ev = event(
+            "X-MICROSOFT-ONLINEMEETINGEXTERNALLINK:\r\n\
+             X-MICROSOFT-SKYPETEAMSMEETINGURL:https://teams.microsoft.com/l/meetup-join/19%3a\r\n \
+             meeting_1\r\n\
+             DESCRIPTION:https://acme.zoom.us/j/1\r\n",
+        );
+        assert_eq!(
+            ev.join_url.as_deref(),
+            Some("https://teams.microsoft.com/l/meetup-join/19%3ameeting_1")
+        );
+        // The event's web page joins a call only on a meeting service, and
+        // the event keeps it either way.
+        let ev = event(
+            "URL:https://example.com/launch\r\n\
+             LOCATION:Telemost https://telemost.yandex.ru/j/12345678901234\r\n",
+        );
+        assert_eq!(ev.url.as_deref(), Some("https://example.com/launch"));
+        assert_eq!(
+            ev.join_url.as_deref(),
+            Some("https://telemost.yandex.ru/j/12345678901234")
+        );
+        let ev = event(
+            "LOCATION:https://meet.google.com/aaa-bbbb-ccc\r\nURL:https://acme.zoom.us/j/1\r\n",
+        );
+        assert_eq!(ev.join_url.as_deref(), Some("https://acme.zoom.us/j/1"));
+        assert_eq!(ev.url, ev.join_url);
+        // Neither a mail address nor a phone number is a web page or a call
+        // to join on the web.
+        let ev = event("URL:mailto:pat@example.com\r\nCONFERENCE;VALUE=URI:tel:+1-555-0100\r\n");
+        assert_eq!((ev.url, ev.join_url), (None, None));
     }
 
     #[test]
