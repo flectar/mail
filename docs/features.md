@@ -919,6 +919,8 @@ a draft again. Moving a scheduled message, or a conversation with one, to
 Trash cancels the send, so Flectar Mail asks first. **Undo** brings the mail
 back, but not the schedule. Other moves of a conversation leave its scheduled
 message where it is, and a scheduled message on its own moves only to Trash.
+Deleting a scheduled message for good, also by emptying Trash, cancels its
+send. A message that is being sent can't be deleted until it has gone out.
 
 The device you scheduled a message on sends it at its time, as long as
 Flectar Mail runs there. With **Keep running in system tray** (**Keep running
@@ -1036,9 +1038,10 @@ made keep running beside them.
 
 Below the rules, **Clean up** empties Trash and Junk of mail that has been
 there for a week up to three months, as you choose. The time counts from when a
-message went into the folder, not from when it arrived, and starred mail stays.
-Flectar Mail deletes such mail for good while it's open. Gmail and Outlook.com
-already empty both folders after 30 days on their own.
+message went into the folder, not from when it arrived, and starred mail and
+scheduled messages stay. Flectar Mail deletes such mail for good while it's
+open. Gmail and Outlook.com already empty both folders after 30 days on their
+own.
 
 ## Importance
 

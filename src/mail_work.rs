@@ -122,9 +122,11 @@ impl Operation {
         }
     }
 
-    /// The move to another mailbox it makes, as the core names it: its
-    /// kind, and the folder of a move to one.
-    fn mail_move(&self) -> Option<(ActionKind, Option<i64>)> {
+    /// The action it takes as the core names it, where that action keeps
+    /// mail that waits to be sent out (a move, or a permanent deletion; see
+    /// `ActionKind::keeps_waiting_mail_out`): its kind, and the folder of a
+    /// move to one.
+    fn core_action(&self) -> Option<(ActionKind, Option<i64>)> {
         let action = match self {
             Self::Action(action) => action.as_str(),
             Self::Drop(MailDropDestination::Action(action)) => action,
@@ -134,7 +136,7 @@ impl Operation {
             _ => return None,
         };
         ActionKind::parse(action)
-            .filter(ActionKind::moves_mail)
+            .filter(ActionKind::keeps_waiting_mail_out)
             .map(|kind| (kind, None))
     }
 
@@ -225,17 +227,19 @@ enum Stopped {
 }
 
 /// What a batch does about its mail that waits to be sent, which its moves
-/// leave where it is, as its send files it.
+/// leave where it is, as its send files it, and its deletions leave, as its
+/// send needs it.
 #[derive(Debug, PartialEq, Eq)]
 enum Sends {
-    /// Nothing waits, or each move has other mail to move.
+    /// Nothing waits, or each move or deletion has other mail to act on.
     Go,
     /// Trash would cancel scheduled sends: the user is asked first.
     Ask(SendTrashQuestion),
-    /// The user said yes: these drafts' sends are cancelled, then the batch
-    /// goes.
+    /// The user said yes, or confirmed a deletion: these drafts' sends are
+    /// cancelled, then the batch goes.
     Cancel(Vec<i64>),
-    /// A move would move nothing but mail that waits, so nothing moves.
+    /// A move or deletion would act on nothing but mail that waits, so
+    /// nothing in the batch goes.
     Refuse(UiMessage),
 }
 
@@ -517,9 +521,10 @@ pub(super) fn register(
     });
 }
 
-/// Carry out a batch. Its moves leave mail that waits to be sent where it
-/// is, as its send files it: Trash asks first whether to cancel scheduled
-/// sends, and a move of nothing but such mail moves nothing in the batch.
+/// Carry out a batch. Its moves and deletions leave mail that waits to be
+/// sent where it is: Trash asks first whether to cancel scheduled sends, a
+/// deletion the user confirmed cancels them, and a move or deletion of
+/// nothing but such mail does nothing in the batch.
 async fn run(request: ActionRequest) -> ActionResult {
     let ActionRequest {
         core,
@@ -569,53 +574,79 @@ async fn run(request: ActionRequest) -> ActionResult {
     result
 }
 
-/// What the moves of a batch would leave where it is because it waits to be
-/// sent, and so what the batch does.
+/// What the moves and deletions of a batch would leave where it is because
+/// it waits to be sent, and so what the batch does.
 async fn check_sends(
     core: &CoreMailSource,
     operations: &[(i32, MailTarget, Operation)],
     cancels_sends: bool,
 ) -> Result<Sends, String> {
-    let moves: Vec<_> = operations
+    let actions: Vec<_> = operations
         .iter()
         .filter_map(|(_, target, operation)| {
             operation
-                .mail_move()
+                .core_action()
                 .map(|(kind, folder)| (kind, *target, folder))
         })
         .collect();
-    if moves.is_empty() {
+    let emptied: Vec<_> = operations
+        .iter()
+        .filter_map(|(_, _, operation)| match operation {
+            Operation::EmptyTrash(account_id) => Some(*account_id),
+            _ => None,
+        })
+        .collect();
+    if actions.is_empty() && emptied.is_empty() {
         return Ok(Sends::Go);
     }
-    let kept = core.kept_for_sending(moves.clone()).await?;
-    let moves: Vec<_> = moves
+    let kept = if actions.is_empty() {
+        Vec::new()
+    } else {
+        core.kept_for_sending(actions.clone()).await?
+    };
+    let mut moves: Vec<_> = actions
         .into_iter()
         .zip(kept)
         .map(|((kind, target, _), kept)| (kind, matches!(target, MailTarget::Thread(_)), kept))
         .collect();
+    // Emptying Trash deletes all it holds, so it keeps nothing back.
+    for account_id in emptied {
+        let waiting = core.waiting_in_trash(account_id).await?;
+        moves.push((ActionKind::DeletePermanently, true, waiting));
+    }
     Ok(sends_in(operations.len(), &moves, cancels_sends))
 }
 
-/// What a batch of `rows` does, from each of its moves' kind, whether it
-/// moves a whole conversation, and the mail it keeps back (see
-/// `Core::kept_for_sending`). Any move that would move nothing but mail
-/// that waits refuses the whole batch, so the rest doesn't go without Undo.
+/// What a batch of `rows` does, from each of its moves' and deletions'
+/// kind, whether it acts on a whole conversation, and the mail it keeps
+/// back (see `Core::kept_for_sending`). Any that would act on nothing but
+/// mail that waits refuses the whole batch, so the rest doesn't go without
+/// Undo. Permanent deletion is confirmed before it gets here, so it cancels
+/// the scheduled sends of what it deletes without asking. A send on its way
+/// out can't be cancelled, so a deletion that would leave one and delete
+/// nothing else is refused.
 fn sends_in(
     rows: usize,
     moves: &[(ActionKind, bool, Option<KeptForSending>)],
     cancels_sends: bool,
 ) -> Sends {
+    let mut asked: Vec<i64> = Vec::new();
     let mut cancels = Vec::new();
     let mut conversation = false;
     for (kind, whole, kept) in moves {
         let Some(kept) = kept else {
             continue;
         };
+        let deletes = *kind == ActionKind::DeletePermanently;
         if *kind == ActionKind::Trash && !kept.scheduled.is_empty() {
-            cancels.extend(&kept.scheduled);
+            asked.extend(&kept.scheduled);
             conversation |= *whole;
+        } else if deletes && (kept.moves_other_mail || kept.sending.is_empty()) {
+            cancels.extend(&kept.scheduled);
         } else if !kept.moves_other_mail {
-            return Sends::Refuse(if kept.scheduled.is_empty() {
+            return Sends::Refuse(if deletes {
+                UiMessage::plain("A message that is being sent can't be deleted.")
+            } else if kept.scheduled.is_empty() {
                 UiMessage::plain("A message that is being sent can't be moved.")
             } else {
                 UiMessage::plain(
@@ -624,14 +655,10 @@ fn sends_in(
             });
         }
     }
-    cancels.sort_unstable();
-    cancels.dedup();
-    if cancels.is_empty() {
-        Sends::Go
-    } else if cancels_sends {
-        Sends::Cancel(cancels)
-    } else {
-        Sends::Ask(SendTrashQuestion {
+    asked.sort_unstable();
+    asked.dedup();
+    if !asked.is_empty() && !cancels_sends {
+        return Sends::Ask(SendTrashQuestion {
             kind: if rows > 1 {
                 "several"
             } else if conversation {
@@ -639,8 +666,16 @@ fn sends_in(
             } else {
                 "message"
             },
-            count: cancels.len(),
-        })
+            count: asked.len(),
+        });
+    }
+    cancels.extend(asked);
+    cancels.sort_unstable();
+    cancels.dedup();
+    if cancels.is_empty() {
+        Sends::Go
+    } else {
+        Sends::Cancel(cancels)
     }
 }
 
@@ -701,8 +736,8 @@ fn report(app: &AppWindow, result: ActionResult) {
         Some(error) => {
             crate::undo::warn(app, UiMessage::detail("Message action failed: {}", error))
         }
-        // Trash cancelled the send here, and the user must know another
-        // device may still make it.
+        // Trash or a deletion cancelled the send here, and the user must
+        // know another device may still make it.
         None if result.may_still_go_out => crate::undo::warn(
             app,
             UiMessage::plain("Send cancelled here, but another of your devices may still send it."),
@@ -1170,20 +1205,25 @@ mod tests {
     }
 
     #[test]
-    fn moves_name_their_kind_and_folder_for_the_core() {
+    fn moves_and_deletions_name_their_kind_and_folder_for_the_core() {
         let trash = Operation::Action("trash".into());
-        assert_eq!(trash.mail_move(), Some((ActionKind::Trash, None)));
+        assert_eq!(trash.core_action(), Some((ActionKind::Trash, None)));
         let archive = Operation::Drop(MailDropDestination::Action("archive"));
-        assert_eq!(archive.mail_move(), Some((ActionKind::Archive, None)));
+        assert_eq!(archive.core_action(), Some((ActionKind::Archive, None)));
         let folder = Operation::Drop(MailDropDestination::Folder(9));
-        assert_eq!(folder.mail_move(), Some((ActionKind::Move, Some(9))));
+        assert_eq!(folder.core_action(), Some((ActionKind::Move, Some(9))));
+        let deletion = Operation::Action("delete_permanently".into());
+        assert_eq!(
+            deletion.core_action(),
+            Some((ActionKind::DeletePermanently, None))
+        );
         for other in [
             Operation::Action("star".into()),
-            Operation::Action("delete_permanently".into()),
+            Operation::EmptyTrash(None),
             Operation::Drop(MailDropDestination::Transfer(9)),
             Operation::Snooze(None),
         ] {
-            assert_eq!(other.mail_move(), None);
+            assert_eq!(other.core_action(), None);
         }
     }
 
@@ -1246,6 +1286,56 @@ mod tests {
             (trash, true, kept(&[], &[7], false)),
         ];
         assert_eq!(sends_in(2, &mixed, false), sending_refusal());
+    }
+
+    /// A permanent deletion is confirmed before it is made, so it cancels the
+    /// scheduled sends of what it deletes without asking. Mail on its way
+    /// out stays as the rest goes, and a deletion of nothing else is
+    /// refused, as is emptying a Trash that holds any.
+    #[test]
+    fn a_confirmed_deletion_cancels_scheduled_sends_and_leaves_mail_on_its_way_out() {
+        let kept = |scheduled: &[i64], sending: &[i64], moves_other_mail| {
+            Some(KeptForSending {
+                scheduled: scheduled.to_vec(),
+                sending: sending.to_vec(),
+                moves_other_mail,
+            })
+        };
+        let refusal = || {
+            Sends::Refuse(UiMessage::plain(
+                "A message that is being sent can't be deleted.",
+            ))
+        };
+        let delete = ActionKind::DeletePermanently;
+
+        assert_eq!(sends_in(1, &[(delete, true, None)], false), Sends::Go);
+        // Scheduled mail goes with its send cancelled, alone or with the rest.
+        let message = [(delete, false, kept(&[5], &[], false))];
+        assert_eq!(sends_in(1, &message, false), Sends::Cancel(vec![5]));
+        let conversation = [(delete, true, kept(&[6, 5], &[7], true))];
+        assert_eq!(sends_in(1, &conversation, false), Sends::Cancel(vec![5, 6]));
+        // Mail on its way out stays as the rest goes.
+        let sending = [(delete, true, kept(&[], &[7], true))];
+        assert_eq!(sends_in(1, &sending, false), Sends::Go);
+        // A deletion of nothing else is refused, and so is emptying Trash,
+        // which keeps nothing back.
+        let sending = [(delete, false, kept(&[], &[7], false))];
+        assert_eq!(sends_in(1, &sending, false), refusal());
+        let emptied = [(delete, true, kept(&[5], &[7], false))];
+        assert_eq!(sends_in(1, &emptied, false), refusal());
+        // Trash in the same batch still asks first, then both are cancelled.
+        let mixed = [
+            (ActionKind::Trash, false, kept(&[5], &[], false)),
+            (delete, false, kept(&[6], &[], false)),
+        ];
+        assert_eq!(
+            sends_in(2, &mixed, false),
+            Sends::Ask(SendTrashQuestion {
+                kind: "several",
+                count: 1
+            })
+        );
+        assert_eq!(sends_in(2, &mixed, true), Sends::Cancel(vec![5, 6]));
     }
 
     #[test]

@@ -6153,10 +6153,11 @@ impl Core {
         };
         let thread_ids = scopes.iter().map(|(id, _)| *id).collect::<Vec<_>>();
         // Mail that waits to be sent stays where it is as the rest moves, and
-        // its send files it. A move of nothing else is refused before
-        // anything changes, with what to do. A send on its way out cannot
-        // be cancelled, so it is not told to.
-        let waiting = if args.kind.moves_mail() {
+        // its send files it. Nor is it deleted for good, as its send needs
+        // it. A move or deletion of nothing else is refused before anything
+        // changes, with what to do. A send on its way out cannot be
+        // cancelled, so it is not told to.
+        let waiting = if args.kind.keeps_waiting_mail_out() {
             self.db
                 .read(|conn| repo::actions::threads_with_waiting_sends(conn))
                 .await?
@@ -6175,11 +6176,16 @@ impl Core {
                 .write(move |conn| kept_in(conn, &waiting, kind, &scopes, params.as_ref()))
                 .await?;
             if let Some(kept) = kept.filter(|kept| !kept.moves_other_mail) {
-                return Err(CoreError::Other(if kept.scheduled.is_empty() {
-                    "a message cannot move while it is being sent".into()
-                } else {
-                    "a scheduled message cannot move. Cancel send first".into()
-                }));
+                let deletes = kind == ActionKind::DeletePermanently;
+                return Err(CoreError::Other(
+                    match (kept.scheduled.is_empty(), deletes) {
+                        (true, false) => "a message cannot move while it is being sent",
+                        (false, false) => "a scheduled message cannot move. Cancel send first",
+                        (true, true) => "a message cannot be deleted while it is being sent",
+                        (false, true) => "a scheduled message cannot be deleted. Cancel send first",
+                    }
+                    .into(),
+                ));
             }
         }
         for (thread_id, messages) in scopes {
@@ -6219,9 +6225,10 @@ impl Core {
         Ok(ActionResult { action_ids })
     }
 
-    /// What each move would keep back, before anything changes: the drafts
-    /// of its mail that wait to be sent, which stay where they are (see
-    /// [`ActionKind::moves_mail`]). `None` where it keeps nothing back.
+    /// What each move or permanent deletion would keep back, before
+    /// anything changes: the drafts of its mail that wait to be sent, which
+    /// stay where they are (see [`ActionKind::keeps_waiting_mail_out`]).
+    /// `None` where it keeps nothing back.
     pub async fn kept_for_sending(
         &self,
         moves: Vec<(ActionKind, ActionTarget, Option<ActionParams>)>,
@@ -6342,7 +6349,9 @@ impl Core {
 
     /// Queue a provider-side purge of Trash for one account or all accounts.
     /// The provider enumerates the whole mailbox, including mail outside the
-    /// local history window and messages not loaded in the UI.
+    /// local history window and messages not loaded in the UI. So it can't
+    /// leave a draft that waits to be sent, whose send needs it, and is
+    /// refused while Trash holds one (see [`Core::waiting_in_trash`]).
     pub async fn empty_trash(&self, account_id: Option<i64>) -> Result<ActionResult> {
         let queued = self
             .db
@@ -6361,6 +6370,18 @@ impl Core {
                 if folders.is_empty() {
                     return Err(CoreError::NotFound(
                         "Trash folder is not available yet".into(),
+                    ));
+                }
+                let waiting = repo::actions::waiting_sends_in_trash(&tx, account_id)?;
+                if !waiting.is_empty() {
+                    let (_, sending) = repo::actions::split_waiting_sends(&tx, &waiting)?;
+                    return Err(CoreError::Other(
+                        if sending.is_empty() {
+                            "a scheduled message cannot be deleted. Cancel send first"
+                        } else {
+                            "a message cannot be deleted while it is being sent"
+                        }
+                        .into(),
                     ));
                 }
                 let mut queued = Vec::new();
@@ -6395,6 +6416,30 @@ impl Core {
         Ok(ActionResult {
             action_ids: queued.into_iter().map(|(id, _)| id).collect(),
         })
+    }
+
+    /// The drafts in Trash, of one account or of every account, that wait to
+    /// be sent, which keep [`Core::empty_trash`] from going: it deletes all
+    /// Trash holds, so it keeps nothing back, and `moves_other_mail` is
+    /// false. `None` where none wait.
+    pub async fn waiting_in_trash(
+        &self,
+        account_id: Option<i64>,
+    ) -> Result<Option<KeptForSending>> {
+        self.db
+            .read(move |conn| {
+                let waiting = repo::actions::waiting_sends_in_trash(conn, account_id)?;
+                if waiting.is_empty() {
+                    return Ok(None);
+                }
+                let (scheduled, sending) = repo::actions::split_waiting_sends(conn, &waiting)?;
+                Ok(Some(KeptForSending {
+                    scheduled,
+                    sending,
+                    moves_other_mail: false,
+                }))
+            })
+            .await
     }
 
     pub async fn undo_last(&self) -> Result<bool> {
@@ -13380,7 +13425,7 @@ fn kept_in(
     scopes: &[(i64, Option<Vec<i64>>)],
     params: Option<&ActionParams>,
 ) -> Result<Option<KeptForSending>> {
-    if !kind.moves_mail() {
+    if !kind.keeps_waiting_mail_out() {
         return Ok(None);
     }
     let mut found: Option<KeptForSending> = None;
@@ -13702,8 +13747,8 @@ pub(crate) fn apply_thread_action_in(
 struct Applied {
     /// The actions it queued, with their accounts.
     actions: Vec<(i64, i64)>,
-    /// The drafts it would have moved, which stay where they are because
-    /// they wait to be sent.
+    /// The drafts it would have moved or deleted, which stay where they are
+    /// because they wait to be sent.
     kept: Vec<i64>,
 }
 
@@ -13767,7 +13812,7 @@ fn apply_thread_action_keeping(
         if only.is_some_and(|only| !only.contains(&id)) {
             continue;
         }
-        if is_waiting && kind.moves_mail() {
+        if is_waiting && kind.keeps_waiting_mail_out() {
             waiting.insert(id);
         }
         msgs.push((id, folder, uid, is_read, is_starred, role));
@@ -13798,6 +13843,10 @@ fn apply_thread_action_keeping(
                         |row| row.get::<_, bool>(0),
                     )?;
                 if !thrown_away {
+                    continue;
+                }
+                if waiting.contains(id) {
+                    kept.push(*id);
                     continue;
                 }
                 let already_queued: bool = tx.query_row(
