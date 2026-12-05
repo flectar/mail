@@ -14,6 +14,9 @@
 //! rest: no notification for mail that lands in the list the user is looking
 //! at, one sound per burst and only for mail from a person, and the system's
 //! own sound and Do Not Disturb rather than audio played here.
+//!
+//! Reminders before events go through the same service, from a dispatcher
+//! of their own on the desktop (see `reminders`).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -168,21 +171,28 @@ impl Default for Controls {
 pub struct Alert {
     pub id: AlertId,
     /// How many new messages it tells of: one, or as many as a summary sums
-    /// up.
+    /// up. One for a reminder.
     pub count: u32,
-    /// The sender for new mail; "N new messages" for a summary.
+    /// The sender for new mail; "N new messages" for a summary; the event
+    /// for a reminder.
     pub title: String,
-    /// The subject for new mail; who wrote for a summary.
+    /// The subject for new mail; who wrote for a summary; when the event
+    /// takes place for a reminder.
     pub body: String,
-    /// The start of the message, when its body is already here.
+    /// The start of the message, when its body is already here; where a
+    /// reminder's event takes place.
     pub preview: Option<String>,
     /// The account's address, when there are several accounts.
     pub account: Option<String>,
     /// When the server received the message, or the newest one summed up,
-    /// in milliseconds.
+    /// in milliseconds; when a reminder was raised.
     pub received_at: i64,
-    /// Play the system's new-mail sound with it.
+    /// Play the system's sound with it: its new-mail sound, or its reminder
+    /// sound for a reminder.
     pub sound: bool,
+    /// When the system may let it go unseen, in milliseconds: a reminder's
+    /// once its event is over. `None` keeps it until taken back.
+    pub expires_at: Option<i64>,
     /// What a click on the notification opens.
     pub open: Route,
     /// Its buttons, in order, with their labels.
@@ -196,12 +206,21 @@ pub enum AlertId {
     Message { account_id: i64, message_id: i64 },
     /// An account's summary of new mail.
     Summary { account_id: i64 },
+    /// The reminder of an event's occurrence: the start the series gives it,
+    /// or 0 for an event that doesn't repeat.
+    Reminder {
+        account_id: i64,
+        event_id: i64,
+        occurrence: i64,
+    },
 }
 
 impl AlertId {
     pub fn account_id(self) -> i64 {
         match self {
-            Self::Message { account_id, .. } | Self::Summary { account_id } => account_id,
+            Self::Message { account_id, .. }
+            | Self::Summary { account_id }
+            | Self::Reminder { account_id, .. } => account_id,
         }
     }
 
@@ -214,16 +233,34 @@ impl AlertId {
                 message_id,
             } => format!("message-{account_id}-{message_id}"),
             Self::Summary { account_id } => format!("summary-{account_id}"),
+            Self::Reminder {
+                account_id,
+                event_id,
+                occurrence,
+            } => format!("reminder-{account_id}-{event_id}-{occurrence}"),
         }
     }
 }
 
-/// Where a notification leads: a conversation, or an account's Inbox.
+/// Where a notification leads: a conversation, an account's Inbox, or an
+/// event in the calendar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Route {
     pub account_id: i64,
     pub thread_id: Option<i64>,
     pub message_id: Option<i64>,
+    /// The occurrence a reminder is about.
+    pub event: Option<EventRoute>,
+}
+
+/// The occurrence of an event a reminder leads to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EventRoute {
+    pub event_id: i64,
+    /// The start the series gives it, or 0 for an event that doesn't repeat.
+    pub occurrence: i64,
+    /// When it starts, in milliseconds: the day the calendar opens on.
+    pub starts_at: i64,
 }
 
 /// What the user asked of a notification.
@@ -234,6 +271,12 @@ pub enum Act {
     MarkRead,
     Archive,
     Delete,
+    /// Open the meeting link of a reminder's event.
+    Join,
+    /// Take a reminder away and show it again a few minutes later.
+    Snooze,
+    /// Take a reminder away for good.
+    Dismiss,
 }
 
 impl Act {
@@ -243,6 +286,9 @@ impl Act {
             Self::MarkRead => "read",
             Self::Archive => "archive",
             Self::Delete => "delete",
+            Self::Join => "join",
+            Self::Snooze => "snooze",
+            Self::Dismiss => "dismiss",
         }
     }
 
@@ -252,8 +298,17 @@ impl Act {
             "read" => Self::MarkRead,
             "archive" => Self::Archive,
             "delete" => Self::Delete,
+            "join" => Self::Join,
+            "snooze" => Self::Snooze,
+            "dismiss" => Self::Dismiss,
             _ => return None,
         })
+    }
+
+    /// Whether it answers a reminder rather than acting on mail.
+    #[cfg(desktop)]
+    fn answers_reminder(self) -> bool {
+        matches!(self, Self::Join | Self::Snooze | Self::Dismiss)
     }
 }
 
@@ -295,16 +350,24 @@ pub struct Response {
 const PAYLOAD_PREFIX: &str = "flectar-mail-notification:1";
 
 /// The text a notification carries back to the app when clicked: what it
-/// leads to and what was asked. Systems hand it to the app unchanged.
+/// leads to and what was asked. Systems hand it to the app unchanged. A
+/// reminder's adds its event, occurrence and start.
 pub fn payload(route: Route, act: Act) -> String {
     let field = |value: Option<i64>| value.map_or_else(String::new, |value| value.to_string());
-    format!(
+    let mut payload = format!(
         "{PAYLOAD_PREFIX};{};{};{};{}",
         act.key(),
         route.account_id,
         field(route.thread_id),
         field(route.message_id),
-    )
+    );
+    if let Some(event) = route.event {
+        payload.push_str(&format!(
+            ";{};{};{}",
+            event.event_id, event.occurrence, event.starts_at
+        ));
+    }
+    payload
 }
 
 /// The route and request a [`payload`] encodes; `None` for anything else.
@@ -323,6 +386,14 @@ pub fn parse_payload(payload: &str) -> Option<(Route, Act)> {
     };
     let thread_id = optional(fields.next())?;
     let message_id = optional(fields.next())?;
+    let event = match fields.next() {
+        None => None,
+        Some(event_id) => Some(EventRoute {
+            event_id: event_id.parse().ok()?,
+            occurrence: fields.next()?.parse().ok()?,
+            starts_at: fields.next()?.parse().ok()?,
+        }),
+    };
     if fields.next().is_some() {
         return None;
     }
@@ -331,6 +402,7 @@ pub fn parse_payload(payload: &str) -> Option<(Route, Act)> {
             account_id,
             thread_id,
             message_id,
+            event,
         },
         act,
     ))
@@ -347,6 +419,10 @@ pub(crate) enum Request {
     /// End the app, as GNOME's Background Apps asks over D-Bus.
     #[cfg_attr(not(all(linux_desktop, feature = "flatpak")), allow(dead_code))]
     Quit,
+    /// Open a link from a notification, such as the meeting a reminder's
+    /// Join button joins, as the window opens links.
+    #[cfg_attr(not(desktop), allow(dead_code))]
+    OpenLink(String),
 }
 
 type RequestHandler = Arc<dyn Fn(Request) + Send + Sync>;
@@ -380,9 +456,18 @@ fn request(request: Request) {
 /// Report a click or button on a notification, from any thread. A click
 /// goes to the window; a button's action needs only the mail store.
 pub fn respond(response: Response) {
-    match response.act {
-        Act::Open => request(Request::Respond(response)),
-        act => {
+    match (response.act, response.route.event) {
+        (Act::Open, _) => request(Request::Respond(response)),
+        #[cfg(desktop)]
+        (act, Some(event)) if act.answers_reminder() => {
+            with_core(move |runtime, core| {
+                let core = Arc::clone(core);
+                runtime.spawn(async move {
+                    reminders::answer(&core, act, event).await;
+                });
+            });
+        }
+        (act, _) => {
             if let Some(message_id) = response.route.message_id {
                 with_core(move |runtime, core| {
                     let core = Arc::clone(core);
@@ -442,7 +527,7 @@ pub fn respond_then(response: Response, done: impl FnOnce() + Send + 'static) {
 /// Carry out a button's action on the message; the actions it queued.
 async fn act_on(core: &Core, act: Act, message_id: i64) -> Option<Vec<i64>> {
     let kind = match act {
-        Act::Open => return None,
+        Act::Open | Act::Join | Act::Snooze | Act::Dismiss => return None,
         Act::MarkRead => ActionKind::MarkRead,
         Act::Archive => ActionKind::Archive,
         Act::Delete => ActionKind::Trash,
@@ -696,10 +781,13 @@ pub(crate) fn recount() {
 }
 
 /// Accounts were removed: their notifications come down now, which also
-/// forgets what they said, rather than at the next daily pruning.
+/// forgets what they said, rather than at the next daily pruning. So do the
+/// reminders of their events.
 pub(crate) fn accounts_removed() {
     FLUSHES_ASKED.fetch_add(1, Ordering::AcqRel);
     FLUSH.notify_one();
+    #[cfg(desktop)]
+    reminders::look_again();
 }
 
 /// Whether the user wants anything a check in the background brings:
@@ -744,6 +832,12 @@ pub(crate) fn spawn_dispatcher(
     #[cfg(background_checks)]
     if FORGET_WHEN_THE_WINDOW_OPENS.swap(false, Ordering::Relaxed) {
         core.forget_missed();
+    }
+    // A phone's reminders need the system to raise them while the app
+    // isn't running, which this dispatcher can't.
+    #[cfg(desktop)]
+    if let Some(host) = &host {
+        reminders::spawn(runtime, Arc::clone(&core), Arc::clone(host), ui::Live);
     }
     dispatch_through(runtime, core, host, ui::Live);
 }
@@ -857,10 +951,11 @@ pub(crate) fn withdraw_before_exit(
     // window's loop has ended outside it.
     if host.withdraw_at_exit() {
         let _ = runtime.block_on(async {
-            tokio::time::timeout(
-                EXIT_WITHDRAW_LIMIT,
-                withdraw(&core, Some(host.as_ref()), Withdraw::All),
-            )
+            tokio::time::timeout(EXIT_WITHDRAW_LIMIT, async {
+                withdraw(&core, Some(host.as_ref()), Withdraw::All).await;
+                #[cfg(desktop)]
+                reminders::withdraw_all(&core, host.as_ref()).await;
+            })
             .await
         });
     }
@@ -1119,10 +1214,12 @@ async fn present(
                     account: newest.and_then(|mail| mail.account.clone()),
                     received_at: newest.map_or_else(now_ms, |mail| mail.received_at),
                     sound: indices.iter().any(|&index| batch.mail[index].sound),
+                    expires_at: None,
                     open: Route {
                         account_id,
                         thread_id: None,
                         message_id: None,
+                        event: None,
                     },
                     actions: Vec::new(),
                 });
@@ -1215,10 +1312,12 @@ fn message_alert(mail: &NewMailNotification, words: &FixedWords) -> Alert {
         account: mail.account.clone(),
         received_at: mail.received_at,
         sound: mail.sound,
+        expires_at: None,
         open: Route {
             account_id: mail.account_id,
             thread_id: Some(mail.thread_id),
             message_id: Some(mail.message_id),
+            event: None,
         },
         actions: vec![(Act::MarkRead, words.mark_read.clone()), delete],
     }
@@ -1273,12 +1372,21 @@ pub struct FixedWords {
     /// the new-mail sound, and the rest.
     pub new_mail_channel: String,
     pub quiet_mail_channel: String,
+    /// A reminder's buttons.
+    pub join: String,
+    pub snooze: String,
+    pub dismiss: String,
 }
 
 /// The window's side: what it shows, the words in its language, and opening
 /// conversations.
 #[path = "notifications/ui.rs"]
 pub(crate) mod ui;
+
+/// Reminders before events, which the app raises on the desktop.
+#[cfg(desktop)]
+#[path = "notifications/reminders.rs"]
+mod reminders;
 
 /// The words without the window, for a process that runs without it.
 #[cfg(any(test, background_engine))]
@@ -1301,6 +1409,7 @@ mod tests {
             account_id: 3,
             thread_id: Some(40),
             message_id: Some(512),
+            event: None,
         };
         for act in [Act::Open, Act::MarkRead, Act::Archive, Act::Delete] {
             assert_eq!(parse_payload(&payload(route, act)), Some((route, act)));
@@ -1309,10 +1418,31 @@ mod tests {
             account_id: 3,
             thread_id: None,
             message_id: None,
+            event: None,
         };
         assert_eq!(
             parse_payload(&payload(inbox, Act::Open)),
             Some((inbox, Act::Open))
+        );
+        let reminder = Route {
+            account_id: 3,
+            thread_id: None,
+            message_id: None,
+            event: Some(EventRoute {
+                event_id: 8,
+                occurrence: 1_764_064_800_000,
+                starts_at: 1_764_068_400_000,
+            }),
+        };
+        for act in [Act::Open, Act::Join, Act::Snooze, Act::Dismiss] {
+            assert_eq!(
+                parse_payload(&payload(reminder, act)),
+                Some((reminder, act))
+            );
+        }
+        assert_eq!(
+            payload(reminder, Act::Snooze),
+            "flectar-mail-notification:1;snooze;3;;;8;1764064800000;1764068400000"
         );
     }
 
@@ -1326,13 +1456,16 @@ mod tests {
             "flectar-mail-notification:1;open;x;;",
             "flectar-mail-notification:1;open;1;2",
             "flectar-mail-notification:1;open;1;2;3;4",
+            "flectar-mail-notification:1;join;1;;;8;0",
+            "flectar-mail-notification:1;join;1;;;8;0;x",
+            "flectar-mail-notification:1;join;1;;;8;0;5;6",
         ] {
             assert_eq!(parse_payload(text), None, "{text}");
         }
     }
 
     #[test]
-    fn alert_keys_name_the_message_or_the_account() {
+    fn alert_keys_name_the_message_the_account_or_the_occurrence() {
         assert_eq!(
             AlertId::Message {
                 account_id: 2,
@@ -1342,6 +1475,15 @@ mod tests {
             "message-2-9"
         );
         assert_eq!(AlertId::Summary { account_id: 2 }.key(), "summary-2");
+        assert_eq!(
+            AlertId::Reminder {
+                account_id: 2,
+                event_id: 9,
+                occurrence: 0
+            }
+            .key(),
+            "reminder-2-9-0"
+        );
     }
 
     #[test]
@@ -1751,7 +1893,8 @@ mod tests {
             Route {
                 account_id: 1,
                 thread_id: None,
-                message_id: None
+                message_id: None,
+                event: None,
             }
         );
         assert!(shown[0].actions.is_empty());
@@ -1867,7 +2010,8 @@ mod tests {
             Route {
                 account_id: 1,
                 thread_id: Some(5),
-                message_id: Some(7)
+                message_id: Some(7),
+                event: None,
             }
         );
     }

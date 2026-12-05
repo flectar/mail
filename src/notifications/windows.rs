@@ -68,6 +68,8 @@ const PACKAGED_ACTIVATOR: GUID = GUID::from_u128(0x6D5AB7B0_F5FC_4A63_B767_DB4CE
 const ACTIVATION_ARGUMENT: &str = "--toast-activated";
 /// The new-mail sound of the user's sound scheme.
 const MAIL_SOUND: &str = "ms-winsoundevent:Notification.Mail";
+/// The reminder sound of the user's sound scheme.
+const REMINDER_SOUND: &str = "ms-winsoundevent:Notification.Reminder";
 /// What reading the notification setting of an app without package identity
 /// fails with until the app has shown a notification: ERROR_NOT_FOUND.
 const SETTING_NOT_KEPT_YET: HRESULT = HRESULT(0x8007_0490_u32 as i32);
@@ -441,6 +443,16 @@ impl Toasts {
                     let (tag, group) = tag_and_group(alert.id);
                     toast.SetTag(&HSTRING::from(tag))?;
                     toast.SetGroup(&HSTRING::from(group))?;
+                    // The notification center drops it once it no longer
+                    // applies, also while the app isn't running.
+                    if let Some(expires_at) = alert
+                        .expires_at
+                        .filter(|&at| at > chrono::Utc::now().timestamp_millis())
+                    {
+                        let expires: IReference<DateTime> =
+                            PropertyValue::CreateDateTime(date_time(expires_at))?.cast()?;
+                        toast.SetExpirationTime(&expires)?;
+                    }
                     notifier.Show(&toast)
                 })();
                 shown.map_err(|error| Failure::Retry(error.message()))
@@ -479,29 +491,54 @@ fn system_badge(count: Option<u32>) -> windows::core::Result<()> {
 }
 
 /// A toast's tag and group, each under the 64 characters Windows allows: the
-/// group per account, as the notification center groups them.
+/// group per account for mail, as the notification center groups them, and
+/// one for reminders.
 fn tag_and_group(id: AlertId) -> (String, String) {
-    let tag = match id {
-        AlertId::Message { message_id, .. } => format!("message-{message_id}"),
-        AlertId::Summary { .. } => "summary".to_owned(),
-    };
-    (tag, format!("account-{}", id.account_id()))
+    match id {
+        AlertId::Message {
+            account_id,
+            message_id,
+        } => (
+            format!("message-{message_id}"),
+            format!("account-{account_id}"),
+        ),
+        AlertId::Summary { account_id } => ("summary".to_owned(), format!("account-{account_id}")),
+        AlertId::Reminder {
+            event_id,
+            occurrence,
+            ..
+        } => (
+            format!("reminder-{event_id}-{occurrence}"),
+            REMINDERS_GROUP.to_owned(),
+        ),
+    }
 }
 
+/// The group of reminders' toasts.
+const REMINDERS_GROUP: &str = "reminders";
+
 /// The toast's XML. Text goes in escaped, so nothing a sender wrote is read
-/// as markup.
+/// as markup. A reminder stays on screen until answered, as Windows'
+/// reminder scenario keeps it.
 fn toast_xml(alert: &Alert) -> String {
     let launch = payload(alert.open, Act::Open);
+    let reminder = matches!(alert.id, AlertId::Reminder { .. });
     let mut xml = format!(
-        r#"<toast launch="{}" displayTimestamp="{}">"#,
+        r#"<toast launch="{}" displayTimestamp="{}"{}>"#,
         xml_escape(&launch),
         timestamp(alert.received_at),
+        if reminder {
+            r#" scenario="reminder""#
+        } else {
+            ""
+        },
     );
     if let Some(account) = &alert.account {
         let inbox = super::Route {
             account_id: alert.id.account_id(),
             thread_id: None,
             message_id: None,
+            event: None,
         };
         xml.push_str(&format!(
             r#"<header id="account-{}" title="{}" arguments="{}"/>"#,
@@ -527,8 +564,14 @@ fn toast_xml(alert: &Alert) -> String {
     if !alert.actions.is_empty() {
         xml.push_str("<actions>");
         for (act, label) in &alert.actions {
+            // Joining opens a meeting, which may take the foreground.
+            let activation = if *act == Act::Join {
+                "foreground"
+            } else {
+                "background"
+            };
             xml.push_str(&format!(
-                r#"<action content="{}" arguments="{}" activationType="background"/>"#,
+                r#"<action content="{}" arguments="{}" activationType="{activation}"/>"#,
                 xml_escape(label),
                 xml_escape(&payload(alert.open, *act)),
             ));
@@ -536,7 +579,8 @@ fn toast_xml(alert: &Alert) -> String {
         xml.push_str("</actions>");
     }
     if alert.sound {
-        xml.push_str(&format!(r#"<audio src="{MAIL_SOUND}"/>"#));
+        let sound = if reminder { REMINDER_SOUND } else { MAIL_SOUND };
+        xml.push_str(&format!(r#"<audio src="{sound}"/>"#));
     } else {
         xml.push_str(r#"<audio silent="true"/>"#);
     }
@@ -746,10 +790,12 @@ mod tests {
             account: account.map(str::to_owned),
             received_at: 1_762_590_900_000,
             sound,
+            expires_at: None,
             open: super::super::Route {
                 account_id: 2,
                 thread_id: Some(7),
                 message_id: Some(70),
+                event: None,
             },
             actions: vec![(Act::MarkRead, "Mark as read".into())],
         }
@@ -766,6 +812,44 @@ mod tests {
         assert!(xml.contains(&format!(r#"<audio src="{MAIL_SOUND}"/>"#)));
         assert!(!xml.contains("<header"));
         assert!(xml.contains(r#"activationType="background""#));
+        assert!(!xml.contains("scenario"));
+    }
+
+    #[test]
+    fn reminders_stay_until_answered_with_the_reminder_sound() {
+        let reminder = Alert {
+            id: AlertId::Reminder {
+                account_id: 2,
+                event_id: 8,
+                occurrence: 0,
+            },
+            title: "Standup".into(),
+            body: "Today · 10:00 – 10:30".into(),
+            preview: Some("Room 4".into()),
+            expires_at: Some(1_762_594_500_000),
+            open: super::super::Route {
+                account_id: 2,
+                thread_id: None,
+                message_id: None,
+                event: Some(super::super::EventRoute {
+                    event_id: 8,
+                    occurrence: 0,
+                    starts_at: 1_762_592_400_000,
+                }),
+            },
+            actions: vec![(Act::Join, "Join".into()), (Act::Dismiss, "Dismiss".into())],
+            ..alert(None, true)
+        };
+        let xml = toast_xml(&reminder);
+        assert!(xml.contains(r#"scenario="reminder""#));
+        assert!(xml.contains(&format!(r#"<audio src="{REMINDER_SOUND}"/>"#)));
+        assert!(xml.contains(r#"<text>Room 4</text>"#));
+        assert!(xml.contains(r#"content="Join" arguments="flectar-mail-notification:1;join;2;;;8;0;1762592400000" activationType="foreground""#));
+        assert!(xml.contains(r#"content="Dismiss" arguments="flectar-mail-notification:1;dismiss;2;;;8;0;1762592400000" activationType="background""#));
+        assert_eq!(
+            tag_and_group(reminder.id),
+            ("reminder-8-0".into(), REMINDERS_GROUP.into())
+        );
     }
 
     #[test]
@@ -777,11 +861,20 @@ mod tests {
 
     #[test]
     fn tags_and_groups_fit_windows_limits() {
-        let (tag, group) = tag_and_group(AlertId::Message {
-            account_id: i64::MAX,
-            message_id: i64::MAX,
-        });
-        assert!(tag.len() <= 64 && group.len() <= 64);
+        for id in [
+            AlertId::Message {
+                account_id: i64::MAX,
+                message_id: i64::MAX,
+            },
+            AlertId::Reminder {
+                account_id: i64::MAX,
+                event_id: i64::MAX,
+                occurrence: i64::MIN,
+            },
+        ] {
+            let (tag, group) = tag_and_group(id);
+            assert!(tag.len() <= 64 && group.len() <= 64, "{tag} {group}");
+        }
         assert_eq!(
             tag_and_group(AlertId::Summary { account_id: 3 }),
             ("summary".into(), "account-3".into())
@@ -796,6 +889,11 @@ mod tests {
                 message_id: 1,
             },
             AlertId::Summary { account_id: 1 },
+            AlertId::Reminder {
+                account_id: 1,
+                event_id: 1,
+                occurrence: 0,
+            },
         ] {
             assert_ne!(tag_and_group(id).1, INTRODUCTION_GROUP);
         }
