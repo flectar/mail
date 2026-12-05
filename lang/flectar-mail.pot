@@ -10584,8 +10584,8 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:3930
 msgid ""
-"Mail you imported. It is kept only here, so export it to keep a copy "
-"elsewhere."
+"Mail you imported or moved to this device. It is kept only here, so export "
+"it to keep a copy elsewhere."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:3932 ui/dialogs/settings-dialog.slint:5506
@@ -10655,8 +10655,8 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:3979
 msgid ""
-"Imported mail and the mail of any POP3 account are stored only on this "
-"device. Nothing is deleted from Gmail, Outlook, or IMAP servers."
+"Mail on this device and the mail of any POP3 account are stored only here. "
+"Nothing is deleted from Gmail, Outlook, or IMAP servers."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:3979
@@ -11231,9 +11231,9 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:5464
 msgid ""
-"Imported mail and the mail of any POP3 account are stored only on this "
-"device and will be deleted. Mail and events on Gmail, Outlook, and IMAP "
-"servers will not be deleted."
+"Mail on this device and the mail of any POP3 account are stored only here "
+"and will be deleted. Mail and events on Gmail, Outlook, and IMAP servers "
+"will not be deleted."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:5466
@@ -11279,7 +11279,7 @@ msgid "Delete mail on this device?"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:5507
-msgid "Delete the mail you imported and its folders from this device."
+msgid "Delete this mail and its folders from this device."
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:5508
