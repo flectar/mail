@@ -601,14 +601,17 @@ in view while you write.
 
 Mail, calendars, and contacts sit side by side, synced over Google, Microsoft,
 CalDAV, and CardDAV. Mailbox and calendar data are stored locally, so synced
-data stays useful without a connection. The Files view browses JMAP and WebDAV
-storage, searches mail attachments, keeps files offline, and previews PDFs,
-images and text. [Contacts and CardDAV](carddav-contacts.md) describes how
-contacts are stored and synced. To sync an account's contacts with a CardDAV
-server, open its card in Settings → Accounts and choose **Connect** under
-Contacts. A Gmail account that signs in with Google can sync its Google
-Contacts instead. Choose **Connect Google Contacts** there and allow contacts
-access when Google asks in the browser.
+data stays useful without a connection. Saving an event on a Google or CalDAV
+calendar changes only what you edited, so its time zone, its guests' details,
+its alarms and what other calendar apps keep in it stay as they were. The Files
+view browses JMAP and WebDAV storage, searches mail attachments, keeps files
+offline, and previews PDFs, images and text.
+[Contacts and CardDAV](carddav-contacts.md) describes how contacts are stored
+and synced. To sync an account's contacts with a CardDAV server, open its card
+in Settings → Accounts and choose **Connect** under Contacts. A Gmail account
+that signs in with Google can sync its Google Contacts instead. Choose
+**Connect Google Contacts** there and allow contacts access when Google asks in
+the browser.
 
 To bring contacts from another address book, a phone or Google Contacts,
 export them there as a vCard file and choose **Import contacts…** in the menu
