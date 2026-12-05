@@ -2607,6 +2607,9 @@ async fn store_resources(
                             resource.headers.list_id,
                         ],
                     )?;
+                    // A draft changed in another app has a new Gmail message
+                    // id, thus this is still the draft as it was uploaded.
+                    repo::agent_drafts::redate(&tx, existing.id)?;
                     existing.id
                 } else {
                     let message = NewMessage {
@@ -5860,6 +5863,64 @@ mod tests {
             .await
             .unwrap();
         (dir, ctx, config)
+    }
+
+    /// Gmail dates a draft by its upload, some time after the local save.
+    #[tokio::test]
+    async fn an_agents_draft_stays_its_own_after_a_sync() {
+        let (_dir, ctx, config) = gmail_account().await;
+        ctx.db
+            .write(|conn| {
+                conn.execute_batch(
+                    "INSERT INTO folders (id, account_id, path, role)
+                       VALUES (6, 1, 'DRAFT', 'drafts');
+                     INSERT INTO gmail_labels (account_id, provider_id, name, folder_id)
+                       VALUES (1, 'DRAFT', 'DRAFT', 6);
+                     INSERT INTO threads (id, account_id, gm_thrid, subject_norm)
+                       VALUES (70, 1, 'thread-1', 'plans');
+                     INSERT INTO messages (id, thread_id, account_id, folder_id, gm_msgid,
+                         subject, date, is_draft, is_outgoing)
+                       VALUES (700, 70, 1, 6, 'uploaded', 'Plans', 1788265799532, 1, 1);",
+                )?;
+                repo::agent_drafts::record(conn, 700, "Test agent")
+            })
+            .await
+            .unwrap();
+        let uploaded = json!({
+            "id": "uploaded", "threadId": "thread-1",
+            "labelIds": ["DRAFT"], "internalDate": "1788265800000",
+            "sizeEstimate": 100, "snippet": "Hi",
+            "payload": {"headers": [
+                {"name": "From", "value": "me@test.dev"},
+                {"name": "Subject", "value": "Plans"},
+                {"name": "Date", "value": "Tue, 01 Sep 2026 12:30:00 +0000"},
+            ]}
+        });
+        store_resources(
+            &ctx,
+            &config,
+            &[uploaded],
+            None,
+            false,
+            false,
+            None,
+            Arrivals::None,
+        )
+        .await
+        .unwrap();
+        let (date, unchanged) = ctx
+            .db
+            .read(|conn| {
+                let date: i64 =
+                    conn.query_row("SELECT date FROM messages WHERE id = 700", [], |row| {
+                        row.get(0)
+                    })?;
+                Ok((date, repo::agent_drafts::unchanged(conn, 700)?))
+            })
+            .await
+            .unwrap();
+        assert_eq!(date, 1_788_265_800_000);
+        assert!(unchanged);
     }
 
     #[tokio::test]

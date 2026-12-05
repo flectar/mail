@@ -7045,6 +7045,14 @@ impl Core {
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
+                // An agent changes only its own draft, unchanged and not in
+                // Trash or Spam. The check is part of the save transaction.
+                if agent.is_some()
+                    && let Some(id) = in_place
+                    && !repo::agent_drafts::unchanged(&tx, id)?
+                {
+                    return Err(CoreError::NotFound("draft".into()));
+                }
 
                 let mail_protocol: MailProtocol = tx.query_row(
                     "SELECT mail_protocol FROM accounts WHERE id = ?1",
@@ -7106,10 +7114,8 @@ impl Core {
                         let updated = tx.execute(
                             "UPDATE messages SET subject = ?2, to_json = ?3, cc_json = ?4,
                                     bcc_json = ?5, date = ?6, from_name = ?7, from_addr = ?8,
-                                    receipt_to = ?11, importance = ?12
-                              WHERE id = ?1 AND account_id = ?9 AND is_draft = 1
-                                AND (?10 IS NULL OR date = (SELECT saved_at FROM agent_drafts
-                                                            WHERE draft_id = ?1))",
+                                    receipt_to = ?10, importance = ?11
+                              WHERE id = ?1 AND account_id = ?9 AND is_draft = 1",
                             rusqlite::params![
                                 id,
                                 args.subject,
@@ -7120,7 +7126,6 @@ impl Core {
                                 sender.name,
                                 sender.email,
                                 args.account_id,
-                                agent.as_deref(),
                                 (!receipt_to.is_empty())
                                     .then(|| serde_json::to_string(&receipt_to))
                                     .transpose()?,
