@@ -1,6 +1,6 @@
 import { AccountMailPreferences } from "account-mail-preferences.slint";
 import { SenderPicker } from "sender-picker.slint";
-import { ScrollView, VerticalBox } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { AccountRow, ComposeAttachment, ComposeLink, ComposeContact, ComposeEditorTile, EmailTemplateRow } from "../models.slint";
 import { ComposerFromRow, ComposerHeader, ComposerRecipients, ComposerSubject } from "composer-fields.slint";
 import { ComposerAttachments, ComposerFooter, ComposerNotice, ComposerPhotos, ComposerToolbar, DiscardConfirmation, ImageAltEditor, ImageBar, ImageResizeFrame, LayoutBar, LayoutHtmlEditor, LinkEditor, TranslateEditor } from "composer-actions.slint";
@@ -437,7 +437,7 @@ export component EmailComposer inherits Rectangle {
     drop-shadow-color: root.framed ? #00000035 : transparent;
     clip: true;
 
-    VerticalBox {
+    VerticalLayout {
         spacing: 0px;
 
         if !root.windowed : ComposerHeader {
