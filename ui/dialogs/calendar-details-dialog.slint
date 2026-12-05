@@ -5,6 +5,8 @@ import { TypeScale } from "../typography.slint";
 import { Badge } from "../components/badge.slint";
 import { FocusRing } from "../components/focus-ring.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
+import { ReminderRow } from "../components/reminder-row.slint";
+import { EventReminderChoice } from "../event-reminders.slint";
 import { TextLinks } from "../text-links.slint";
 
 component DetailField inherits Rectangle {
@@ -165,6 +167,91 @@ component JoinField inherits HorizontalLayout {
         font-size: TypeScale.secondary;
         vertical-alignment: center;
         overflow: elide;
+    }
+}
+
+// The event's reminders, each in its row with a button that removes it,
+// and a button that adds one.
+component ReminderRows inherits VerticalLayout {
+    in property <bool> compact;
+    spacing: 6px;
+
+    for lead[row] in EventReminderChoice.chosen : ReminderRow {
+        compact: root.compact;
+        choices: EventReminderChoice.choices;
+        lead: lead;
+        label: @tr("Reminder");
+        chosen(index) => { EventReminderChoice.change(row, index); }
+        remove => { EventReminderChoice.remove(row); }
+    }
+    if EventReminderChoice.chosen.length < EventReminderChoice.most : HorizontalLayout {
+        alignment: start;
+        Button {
+            width: max(64px, self.content-width);
+            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+            text: @tr("Add reminder");
+            has-icon: true;
+            icon: @image-url("../icons/lucide/outline/plus.svg");
+            clicked => { EventReminderChoice.add(); }
+        }
+    }
+}
+
+// The reminders before the event, which the user can change; in a calendar
+// they may only read, only what they are.
+component RemindersField inherits VerticalLayout {
+    in property <bool> compact;
+    // The event repeats, and its reminders are for every occurrence.
+    in property <bool> repeats;
+    in property <color> label-color;
+    in property <color> text-color;
+    spacing: 6px;
+    // As much as a detail's value leaves under its line.
+    padding-bottom: 9px;
+
+    Text {
+        text: @tr("REMINDERS");
+        color: root.label-color;
+        font-size: TypeScale.caption;
+        font-weight: 700;
+        letter-spacing: 0.4px;
+    }
+    // As Settings has them: a select row's select and the button beside
+    // it, or the whole width on a phone.
+    if EventReminderChoice.changeable && !root.compact : HorizontalLayout {
+        alignment: start;
+        ReminderRows {
+            width: 216px + LayoutMetrics.medium-control-height;
+        }
+    }
+    if EventReminderChoice.changeable && root.compact : ReminderRows {
+        compact: true;
+    }
+    if !EventReminderChoice.changeable : VerticalLayout {
+        for lead in EventReminderChoice.chosen : Text {
+            text: EventReminderChoice.choices[lead];
+            color: root.text-color;
+            font-size: TypeScale.secondary;
+            wrap: word-wrap;
+        }
+    }
+    if EventReminderChoice.defaults : Text {
+        text: @tr("Your default reminders, from Settings.");
+        color: root.label-color;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+    }
+    if EventReminderChoice.others && EventReminderChoice.changeable : Text {
+        text: @tr("It also has reminders set in another app, which stay as they are.");
+        color: root.label-color;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+    }
+    if root.repeats && EventReminderChoice.changeable : Text {
+        text: @tr("Reminders are for every event in the series.");
+        color: root.label-color;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
     }
 }
 
@@ -417,6 +504,14 @@ export component CalendarDetailsDialog inherits Rectangle {
                     compact: root.compact;
                     text-color: root.muted-text;
                     join => { root.open-link(root.join-url); }
+                }
+                // Not for a cancelled invitation, which reminds of nothing.
+                if root.kind == "event" && !root.removable
+                    && (EventReminderChoice.changeable || EventReminderChoice.chosen.length > 0) : RemindersField {
+                    compact: root.compact;
+                    repeats: root.recurrence != "";
+                    label-color: root.muted-text;
+                    text-color: root.title-color;
                 }
                 DetailField { label: @tr("CALENDAR"); value: root.calendar; label-color: root.muted-text; value-color: root.title-color; }
                 DetailField { label: @tr("ACCOUNT"); value: root.account; label-color: root.muted-text; value-color: root.title-color; }

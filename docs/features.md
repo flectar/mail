@@ -482,7 +482,15 @@ reminder another app has already dismissed stays dismissed where the calendar
 keeps track of that. Events you make in Flectar Mail, and invitations from mail
 that only Flectar Mail keeps, use the **Default reminders** in Settings →
 Notifications: 15 minutes before the event unless you change them, and none for
-all-day events.
+all-day events. An event you make in a Google, Microsoft or CalDAV calendar
+takes them along, so the calendar's other apps remind you too.
+
+To change an event's reminders, open it in the calendar and choose them under
+**Reminders**, up to five, or one in an Outlook calendar. They apply to every
+event of a repeating series, and an event on a calendar server keeps them
+there, so your other devices remind you at the same times. Reminders another
+app set for a fixed time or for when the event ends stay as they are, and
+events in a calendar you can only read keep theirs.
 
 **Snooze for** sets how long a snoozed reminder waits, 5 minutes by default.
 Reminders play a sound, once when several show together, which **Reminder

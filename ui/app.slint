@@ -32,7 +32,7 @@ export { MailRules, RuleActionRow, RuleConditionRow, RuleRow } from "rules.slint
 import { MailRules } from "rules.slint";
 export { Invitation } from "invitation.slint";
 export { InvitationSettings } from "invitation-settings.slint";
-export { EventReminders } from "event-reminders.slint";
+export { EventReminderChoice, EventReminders } from "event-reminders.slint";
 import { AppIcon, AppIconVariant } from "app-icon.slint";
 import { AgentAccess } from "agent-access.slint";
 import { WindowChrome, WindowControls, WindowDragArea } from "window-chrome.slint";
@@ -696,6 +696,8 @@ export global I18n {
         if (key == "Event deleted.") { return @tr("Event deleted."); }
         if (key == "Removed from your calendar.") { return @tr("Removed from your calendar."); }
         if (key == "Could not answer: {}") { return @tr("Could not answer: {}", argument); }
+        if (key == "Could not load the event's reminders: {}") { return @tr("Could not load the event's reminders: {}", argument); }
+        if (key == "Could not change the event's reminders: {}") { return @tr("Could not change the event's reminders: {}", argument); }
         if (key == "Could not remove the event: {}") { return @tr("Could not remove the event: {}", argument); }
         if (key == "Could not add the event: {}") { return @tr("Could not add the event: {}", argument); }
         if (key == "Calendar invitations preference saved.") { return @tr("Calendar invitations preference saved."); }

@@ -5,6 +5,7 @@ import { Button } from "button.slint";
 import { Tabs } from "tabs.slint";
 import { FloatingActionButton, IconButton, ToolbarIconButton } from "controls.slint";
 import { CalendarDetailsDialog } from "../dialogs/calendar-details-dialog.slint";
+import { EventReminderChoice } from "../event-reminders.slint";
 import { ConfirmationDialog } from "confirmation-dialog.slint";
 import { HorizontalBox, ListView, ScrollView, VerticalBox } from "std-widgets.slint";
 import { TypeScale } from "../typography.slint";
@@ -599,6 +600,7 @@ export component FunctionalCalendarView inherits Rectangle {
         root.detail-my-answer = event.rsvp-status;
         root.detail-repeats = event.recurrence != "" && event.recurrence-id != "";
         root.detail-recurrence-id = event.recurrence-id;
+        EventReminderChoice.load(event.id, event.recurrence-id);
         root.detail-open = true;
     }
 
