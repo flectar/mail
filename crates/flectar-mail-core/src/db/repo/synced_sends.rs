@@ -497,6 +497,20 @@ pub fn drop_shadow(conn: &Connection, sync_id: &str) -> Result<Option<i64>> {
     Ok(thread)
 }
 
+/// Keep the draft that stood for another device's message here as this
+/// device's own. No server has it, as with a draft written here, so it
+/// counts as one: moves of it end on this device, and a change of server
+/// keeps it.
+pub fn keep_shadow(conn: &Connection, sync_id: &str) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO drafts_meta (message_id)
+         SELECT m.id FROM synced_sends ss JOIN messages m ON m.id = ss.shadow_id
+         WHERE ss.sync_id = ?1 AND m.is_draft = 1",
+        params![sync_id],
+    )?;
+    set_shadow(conn, sync_id, None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

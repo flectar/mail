@@ -18,6 +18,23 @@ pub const CLAIM_MARGIN_MS: i64 = 60_000;
 /// and it never counts as not sent.
 pub const SEND_TAKEN: &str = "(json_extract(payload, '$.jmapSubmissionAccepted') IS 1)";
 
+/// SQL over `pending_actions` as `pa`: a send that still has its draft to
+/// send. It waits for its time or for the end of the undo-send window, is
+/// under way, or failed at a time the user chose and waits for them in
+/// Scheduled. One its mail server took went out, even if filing it failed
+/// (see [`SEND_TAKEN`]).
+pub const WAITING_SEND: &str = "(pa.kind = 'send'
+    AND (pa.state IN ('pending', 'inflight')
+         OR (pa.state = 'failed' AND json_extract(pa.payload, '$.scheduled') = 1
+             AND json_extract(pa.payload, '$.jmapSubmissionAccepted') IS NOT 1)))";
+
+/// SQL over a [`WAITING_SEND`] `pa`: one that Cancel send stops, as it waits
+/// for a time the user chose. Any other is on its way out: sending, in its
+/// undo-send window, or taken by its mail server.
+pub const SCHEDULED_WAITING_SEND: &str = "(pa.state IN ('pending', 'failed')
+    AND json_extract(pa.payload, '$.scheduled') = 1
+    AND json_extract(pa.payload, '$.jmapSubmissionAccepted') IS NOT 1)";
+
 #[derive(Debug, Clone)]
 pub struct PendingAction {
     pub id: i64,
@@ -254,6 +271,40 @@ pub fn scheduled_sends(conn: &Connection) -> Result<Vec<crate::models::Scheduled
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The conversations that hold a draft that waits to be sent (see
+/// [`WAITING_SEND`]).
+pub fn threads_with_waiting_sends(conn: &Connection) -> Result<std::collections::HashSet<i64>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT DISTINCT m.thread_id FROM pending_actions pa
+         JOIN messages m ON m.id = pa.message_id
+         WHERE {WAITING_SEND} AND m.is_draft = 1 AND m.thread_id IS NOT NULL"
+    ))?;
+    let threads = statement
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(threads)
+}
+
+/// Splits drafts that wait to be sent into those whose send waits for a
+/// time the user chose, which Cancel send stops, and those on their way out
+/// (see [`SCHEDULED_WAITING_SEND`]).
+pub fn split_waiting_sends(conn: &Connection, drafts: &[i64]) -> Result<(Vec<i64>, Vec<i64>)> {
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT NOT EXISTS(SELECT 1 FROM pending_actions pa
+                           WHERE pa.message_id = ?1 AND {WAITING_SEND}
+                             AND NOT {SCHEDULED_WAITING_SEND})"
+    ))?;
+    let (mut scheduled, mut sending) = (Vec::new(), Vec::new());
+    for &draft in drafts {
+        if statement.query_row(params![draft], |row| row.get::<_, bool>(0))? {
+            scheduled.push(draft);
+        } else {
+            sending.push(draft);
+        }
+    }
+    Ok((scheduled, sending))
 }
 
 /// Stop the draft's waiting or failed send. Returns the action it stopped.
