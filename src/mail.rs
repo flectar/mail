@@ -9,9 +9,9 @@ use flectar_mail_core::{
         Address, BlockOffer, BlockResult, CalendarConnection, CalendarEvent, CancelledSend,
         CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs, ContactRecordCursor,
         ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn, FolderInfo,
-        ForwardedMessage, Importance, InvitationCard, Label, ListOrder, ListOwner, MailGrouping,
-        MailHistory, MailProfile, MailProtocol, MailRule, MailboxBadgeCounts, MessageCursor,
-        MessageDetail, MessageSearchCursor, MessageSummary, PerformActionArgs,
+        ForwardedMessage, Importance, InvitationCard, KeptForSending, Label, ListOrder, ListOwner,
+        MailGrouping, MailHistory, MailProfile, MailProtocol, MailRule, MailboxBadgeCounts,
+        MessageCursor, MessageDetail, MessageSearchCursor, MessageSummary, PerformActionArgs,
         PortableAccountConfig, Provider, QueueSendArgs, QueueSendResult, RsvpEventArgs,
         SaveDraftArgs, ScheduledSend, SearchCursor, SenderIdentity, ServerRules, ServerRulesAnswer,
         ServerSearchCursor, Settings, Snippet, ThreadCursor, ThreadSummary, UnsubscribeOffer,
@@ -2855,6 +2855,38 @@ impl CoreMailSource {
             })
             .await
             .map(|result| result.action_ids)
+            .map_err(|error| error.to_string())
+    }
+
+    /// What each move would keep back because it waits to be sent: its
+    /// kind, the mail it moves and the folder of a move to one (see
+    /// `Core::kept_for_sending`).
+    pub async fn kept_for_sending(
+        &self,
+        moves: Vec<(ActionKind, MailTarget, Option<i64>)>,
+    ) -> Result<Vec<Option<KeptForSending>>, String> {
+        let moves = moves
+            .into_iter()
+            .map(|(kind, target, folder)| {
+                let params = folder.map(|folder| ActionParams {
+                    wake_at: None,
+                    target_folder_id: Some(folder),
+                    label_id: None,
+                });
+                (kind, target.action_target(), params)
+            })
+            .collect();
+        self.core
+            .kept_for_sending(moves)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Stop the scheduled send of a draft, which stays.
+    pub async fn cancel_scheduled_send(&self, draft_id: i64) -> Result<CancelledSend, String> {
+        self.core
+            .cancel_scheduled_send(draft_id)
+            .await
             .map_err(|error| error.to_string())
     }
 
