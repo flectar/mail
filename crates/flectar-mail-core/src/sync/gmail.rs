@@ -978,7 +978,10 @@ impl GmailApi {
         let mut page: Option<String> = None;
         let mut seen_page_tokens = HashSet::new();
         for _ in 0..MAX_DRAFT_PAGES {
-            let mut url = format!("{GMAIL_API}/drafts?maxResults=500");
+            // Drafts in Spam and Trash too, which Gmail leaves out unless
+            // asked. Without its draft id, an edit to a draft in Trash would
+            // make a second draft, and discarding it would leave it there.
+            let mut url = format!("{GMAIL_API}/drafts?maxResults=500&includeSpamTrash=true");
             if let Some(token) = page.as_deref() {
                 url.push_str("&pageToken=");
                 url.push_str(&urlencode(token));
