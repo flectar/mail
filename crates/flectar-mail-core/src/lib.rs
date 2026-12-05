@@ -14660,6 +14660,46 @@ mod move_action_validation_tests {
         );
     }
 
+    /// An IMAP account never uploads a draft, and its send leaves the draft
+    /// where it is: a draft made here stays this device's own while its send
+    /// waits, so a move queued before the send ends here too.
+    #[tokio::test]
+    async fn an_imap_draft_stays_local_while_its_send_waits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+        let draft_id = core
+            .db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                let (_, draft_id) = db::testutil::seed_message(conn, "me@test.dev", "Plans", false);
+                conn.execute(
+                    "UPDATE messages SET is_draft = 1, uid = NULL WHERE id = ?1",
+                    [draft_id],
+                )?;
+                conn.execute(
+                    "INSERT INTO drafts_meta (message_id) VALUES (?1)",
+                    [draft_id],
+                )?;
+                repo::actions::enqueue(
+                    conn,
+                    1,
+                    "send",
+                    Some(draft_id),
+                    None,
+                    &serde_json::json!({"draftId": draft_id, "scheduled": true}),
+                    Some(now_ms() + 3_600_000),
+                )?;
+                Ok(draft_id)
+            })
+            .await
+            .unwrap();
+        assert!(
+            sync::is_local_only_draft(&core.sync_ctx(), draft_id)
+                .await
+                .unwrap()
+        );
+    }
+
     #[test]
     fn permanent_delete_queues_only_trash_messages_and_keeps_them_until_confirmed() {
         let mut conn = db::testutil::conn();

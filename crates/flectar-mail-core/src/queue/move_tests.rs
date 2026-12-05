@@ -26,7 +26,8 @@ fn stored(uid: u32, message_id: &str, flags: &[&str]) -> Stored {
     }
 }
 
-/// Mailboxes by name: the next UID and the messages.
+/// Mailboxes by name: the next UID and the messages. A next UID of 0 makes
+/// the server refuse the mailbox for now.
 type Mailboxes = BTreeMap<String, (u32, Vec<Stored>)>;
 
 /// A server that moves and flags messages. Its SEARCH matches loosely, as
@@ -55,6 +56,18 @@ impl Server {
                         break;
                     }
                     let (tag, command) = line.trim_end().split_once(' ').unwrap();
+                    if let Some(name) = command.strip_prefix("SELECT ") {
+                        let refusal = match state.lock().unwrap().get(name.trim_matches('"')) {
+                            None => Some("[NONEXISTENT] Unknown Mailbox"),
+                            Some((0, _)) => Some("[UNAVAILABLE] Try again later"),
+                            Some(_) => None,
+                        };
+                        if let Some(refusal) = refusal {
+                            let reply = format!("{tag} NO {refusal}\r\n");
+                            stream.write_all(reply.as_bytes()).await.unwrap();
+                            continue;
+                        }
+                    }
                     let response = respond(&mut state.lock().unwrap(), &mut selected, command);
                     stream
                         .write_all(format!("{response}{tag} OK done\r\n").as_bytes())
@@ -101,6 +114,11 @@ fn respond(mailboxes: &mut Mailboxes, selected: &mut String, command: &str) -> S
         String::new()
     } else if command == "CAPABILITY" {
         "* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n".into()
+    } else if command.starts_with("LIST ") {
+        mailboxes
+            .keys()
+            .map(|name| format!("* LIST () \"/\" \"{name}\"\r\n"))
+            .collect()
     } else if let Some(name) = command.strip_prefix("SELECT ") {
         *selected = name.trim_matches('"').into();
         let (next, messages) = &mailboxes[selected.as_str()];
@@ -829,4 +847,136 @@ async fn a_draft_the_server_has_moves_to_trash_on_the_server() {
 
     let done = |kind: &str| (kind.to_string(), "done".to_string(), None);
     assert_eq!(queued_moves(&core).await, [done("trash"), done("move")]);
+}
+
+/// A draft made here with a Message-ID, in `folder_id`, and no UID: one
+/// another device's cancelled send left here, or one a JMAP account uploaded
+/// before it changed to IMAP. Returns its conversation and its id.
+async fn draft_with_message_id(
+    core: &Core,
+    message_id: &'static str,
+    folder_id: i64,
+) -> (i64, i64) {
+    core.db
+        .write(move |conn| {
+            let (thread_id, draft_id) =
+                testutil::seed_message(conn, "me@mail.example", "Plans", false);
+            conn.execute(
+                "UPDATE messages SET is_draft = 1, is_outgoing = 1, folder_id = ?2,
+                        uid = NULL, message_id = ?3
+                 WHERE id = ?1",
+                rusqlite::params![draft_id, folder_id, message_id],
+            )?;
+            conn.execute(
+                "INSERT INTO drafts_meta (message_id) VALUES (?1)",
+                [draft_id],
+            )?;
+            Ok((thread_id, draft_id))
+        })
+        .await
+        .unwrap()
+}
+
+/// Trash the conversation, run the queue, and return the state of the move
+/// and the draft's folder.
+async fn trash_and_run(
+    core: &Core,
+    config: &AccountConfig,
+    session: &mut Session,
+    (thread_id, draft_id): (i64, i64),
+) -> (String, Option<i64>) {
+    let trashed = core
+        .perform_action(PerformActionArgs {
+            kind: ActionKind::Trash,
+            target: ActionTarget::Threads(vec![thread_id]),
+            params: None,
+        })
+        .await
+        .unwrap()
+        .action_ids;
+    execute_due(&core.sync_ctx(), config, session)
+        .await
+        .unwrap();
+    core.db
+        .read(move |conn| {
+            let state = repo::actions::get(conn, trashed[0])?.unwrap().state;
+            let folder = repo::messages::get_row(conn, draft_id)?.unwrap().folder_id;
+            Ok((state, folder))
+        })
+        .await
+        .unwrap()
+}
+
+/// A draft with a Message-ID may have a copy on the server, which a sync has
+/// not linked yet: the copy moves to the server's Trash. Without a copy, the
+/// draft moves on this device only.
+#[tokio::test]
+async fn a_draft_with_a_message_id_moves_its_server_copy_if_there_is_one() {
+    let (_temp, core, config, server) = draft_account(BTreeMap::from([
+        (
+            "Drafts".into(),
+            (
+                7,
+                vec![
+                    stored(5, "other@mail.example", &[]),
+                    stored(6, "plans@mail.example", &["\\Draft"]),
+                ],
+            ),
+        ),
+        ("Trash".into(), (1, vec![])),
+    ]))
+    .await;
+    let uploaded = draft_with_message_id(&core, "plans@mail.example", 2).await;
+    let kept = draft_with_message_id(&core, "kept@mail.example", 2).await;
+    let mut session = server.connect().await;
+
+    assert_eq!(
+        trash_and_run(&core, &config, &mut session, uploaded).await,
+        ("done".into(), Some(3))
+    );
+    assert_eq!(
+        server.mailbox("Drafts"),
+        [stored(5, "other@mail.example", &[])]
+    );
+    assert_eq!(
+        server.mailbox("Trash"),
+        [stored(1, "plans@mail.example", &["\\Draft"])]
+    );
+
+    assert_eq!(
+        trash_and_run(&core, &config, &mut session, kept).await,
+        ("done".into(), Some(3))
+    );
+    assert_eq!(
+        server.mailbox("Drafts"),
+        [stored(5, "other@mail.example", &[])]
+    );
+    assert_eq!(server.mailbox("Trash").len(), 1);
+}
+
+/// The server's word on a draft's mailbox decides: one it doesn't have holds
+/// no copy, so the draft moves on this device only. One it refuses for now
+/// may hold one, so the move fails and the draft stays where it was.
+#[tokio::test]
+async fn a_draft_moves_on_this_device_only_if_the_server_has_no_mailbox_for_it() {
+    let (_temp, core, config, server) = draft_account(BTreeMap::from([
+        ("Drafts".into(), (0, vec![])),
+        ("Trash".into(), (1, vec![])),
+    ]))
+    .await;
+    let before = server.mailboxes.lock().unwrap().clone();
+    // Projects is a folder here that the server doesn't list.
+    let unlisted = draft_with_message_id(&core, "projects@mail.example", 5).await;
+    let refused = draft_with_message_id(&core, "plans@mail.example", 2).await;
+    let mut session = server.connect().await;
+
+    assert_eq!(
+        trash_and_run(&core, &config, &mut session, unlisted).await,
+        ("done".into(), Some(3))
+    );
+    assert_eq!(
+        trash_and_run(&core, &config, &mut session, refused).await,
+        ("failed".into(), Some(2))
+    );
+    assert_eq!(*server.mailboxes.lock().unwrap(), before);
 }
