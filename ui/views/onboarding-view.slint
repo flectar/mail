@@ -14,6 +14,8 @@ import { TypeScale } from "../typography.slint";
 import { SyncUi } from "../device-sync.slint";
 
 export component OnboardingView inherits Rectangle {
+    in property <bool> compact: false;
+    private property <length> button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
     in property <bool> google-available: false;
     in property <bool> microsoft-available: false;
     in property <bool> google-bundled: false;
@@ -233,7 +235,7 @@ export component OnboardingView inherits Rectangle {
                     wrap: word-wrap; height: self.preferred-height;
                 }
                 oauth-settings := Button {
-                    height: 40px;
+                    height: root.button-height;
                     text: @tr("Sign-in settings");
                     icon: @image-url("../icons/lucide/outline/gear.svg");
                     has-icon: true;
@@ -254,7 +256,7 @@ export component OnboardingView inherits Rectangle {
                 // run long. A phone scans the code its other device shows,
                 // and a computer shows one for a phone to scan.
                 if SyncUi.can-scan : Button {
-                    height: 40px;
+                    height: root.button-height;
                     text: @tr("Scan QR code");
                     icon: @image-url("../icons/lucide/outline/scan-qr.svg");
                     has-icon: true;
@@ -262,7 +264,7 @@ export component OnboardingView inherits Rectangle {
                     clicked => { root.join-sync("scan"); }
                 }
                 Button {
-                    height: 40px;
+                    height: root.button-height;
                     text: @tr("Enter code");
                     icon: @image-url("../icons/lucide/outline/link.svg");
                     has-icon: true;
@@ -270,7 +272,7 @@ export component OnboardingView inherits Rectangle {
                     clicked => { root.join-sync("code"); }
                 }
                 if SyncUi.qr-pairing && !SyncUi.can-scan : Button {
-                    height: 40px;
+                    height: root.button-height;
                     text: @tr("Show QR code");
                     icon: @image-url("../icons/lucide/outline/qr-code.svg");
                     has-icon: true;
@@ -278,7 +280,7 @@ export component OnboardingView inherits Rectangle {
                     clicked => { root.join-sync("qr"); }
                 }
                 Button {
-                    height: 40px;
+                    height: root.button-height;
                     text: @tr("Recovery code");
                     icon: @image-url("../icons/lucide/outline/key.svg");
                     has-icon: true;
@@ -294,7 +296,7 @@ export component OnboardingView inherits Rectangle {
                     wrap: word-wrap;
                 }
                 Button {
-                    height: 40px;
+                    height: root.button-height;
                     text: @tr("Import accounts and mail");
                     icon: @image-url("../icons/lucide/outline/download.svg");
                     has-icon: true;
@@ -308,7 +310,7 @@ export component OnboardingView inherits Rectangle {
                     submit-redirect(address) => { root.submit-oauth-redirect(address); }
                 }
                 if root.oauth-in-progress : Button {
-                    height: 40px;
+                    height: root.button-height;
                     text: @tr("Cancel sign-in");
                     clicked => { root.cancel-oauth(); }
                 }
@@ -364,12 +366,12 @@ export component OnboardingView inherits Rectangle {
                     placeholder: root.account-protocol == "jmap" ? @tr("Password, app password, or API token") : @tr("Password or app password");
                 }
                 HorizontalBox {
-                    height: 42px;
+                    height: root.button-height;
                     padding: 0px;
                     spacing: 8px;
                     Button {
                         horizontal-stretch: 1;
-                        height: 42px;
+                        height: root.button-height;
                         text: @tr("IMAP");
                         enabled: !root.account-setup-in-progress;
                         primary: root.account-protocol == "imap";
@@ -377,7 +379,7 @@ export component OnboardingView inherits Rectangle {
                     }
                     Button {
                         horizontal-stretch: 1;
-                        height: 42px;
+                        height: root.button-height;
                         text: @tr("POP3");
                         enabled: !root.account-setup-in-progress;
                         primary: root.account-protocol == "pop3";
@@ -385,7 +387,7 @@ export component OnboardingView inherits Rectangle {
                     }
                     Button {
                         horizontal-stretch: 1;
-                        height: 42px;
+                        height: root.button-height;
                         text: @tr("JMAP");
                         enabled: !root.account-setup-in-progress;
                         primary: root.account-protocol == "jmap";
@@ -393,7 +395,7 @@ export component OnboardingView inherits Rectangle {
                     }
                 }
                 if root.account-protocol == "jmap" : LineEdit {
-                    height: 42px;
+                    height: root.button-height;
                     text <=> root.jmap-url;
                     placeholder-text: @tr("Server address (optional)");
                 }
@@ -490,7 +492,7 @@ export component OnboardingView inherits Rectangle {
                     }
                 }
                 Button {
-                    height: 42px;
+                    height: root.button-height;
                     text: root.account-setup-in-progress ? @tr("Connecting…") : @tr("Connect account");
                     primary: true;
                     enabled: root.account-form-valid && !root.account-setup-in-progress;
@@ -510,7 +512,7 @@ export component OnboardingView inherits Rectangle {
                     }
                 }
                 Button {
-                    height: 40px;
+                    height: root.button-height;
                     text: @tr("Back");
                     enabled: !root.account-setup-in-progress;
                     clicked => { root.account-form-open = false; }

@@ -1,4 +1,5 @@
 import { Button } from "../components/button.slint";
+import { LineEdit } from "../components/controls.slint";
 import { Select } from "../components/select.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
@@ -29,11 +30,8 @@ export component FolderDialog inherits Rectangle {
     // already dims it.
     in property <brush> backdrop: AppTheme.scrim;
     in property <color> surface-color;
-    in property <color> raised-color;
     in property <color> ui-border-color;
-    in property <color> accent-color;
     in property <color> title-color;
-    in property <color> body-color;
     in property <color> muted-color;
     callback cancel;
     callback submit(string);
@@ -141,56 +139,28 @@ export component FolderDialog inherits Rectangle {
                 selected => { root.on-device = self.current-index == 1; }
             }
 
-            folder-name-frame := Rectangle {
+            folder-name-input := LineEdit {
                 visible: root.mode != "delete";
                 x: 22px;
                 y: folder-message.y + folder-message.height + 10px
                     + (root.offers-location ? LayoutMetrics.medium-control-height + 10px : 0px);
                 width: parent.width - 44px;
-                height: 40px;
-                border-radius: LayoutMetrics.small-radius;
-                border-width: 1px;
-                border-color: folder-name-input.has-focus ? root.accent-color : root.ui-border-color;
-                background: root.raised-color;
-                forward-focus: folder-name-input;
-
+                text <=> root.name;
+                enabled: root.mode != "delete";
                 // What the empty field is for, as the Files view's New folder
                 // says it, now that a location can come before it.
-                Text {
-                    x: 11px;
-                    width: parent.width - 22px;
-                    height: parent.height;
-                    visible: root.name == "";
-                    text: @tr("Name");
-                    color: root.muted-color;
-                    font-size: TypeScale.body;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    accessible-role: none;
-                }
-
-                folder-name-input := TextInput {
-                    x: 11px;
-                    width: parent.width - 22px;
-                    height: parent.height;
-                    text <=> root.name;
-                    enabled: root.mode != "delete";
-                    accessible-label: @tr("Name");
-                    color: root.body-color;
-                    font-size: TypeScale.body;
-                    single-line: true;
-                    vertical-alignment: center;
-                    accepted => {
-                        if self.text != "" && !root.busy {
-                            root.submit(self.text);
-                        }
+                placeholder-text: @tr("Name");
+                input-label: @tr("Name");
+                accepted(value) => {
+                    if value != "" && !root.busy {
+                        root.submit(value);
                     }
                 }
             }
 
             folder-error := Text {
                 x: 22px;
-                y: folder-name-frame.y + folder-name-frame.height + 8px;
+                y: folder-name-input.y + folder-name-input.height + 8px;
                 width: parent.width - 44px;
                 height: root.error == "" ? 0px : self.preferred-height;
                 text: root.error;
@@ -203,7 +173,7 @@ export component FolderDialog inherits Rectangle {
                 x: 22px;
                 y: parent.height - 54px;
                 width: parent.width - 44px;
-                height: 34px;
+                height: LayoutMetrics.medium-control-height;
                 spacing: 8px;
                 Rectangle { horizontal-stretch: 1; }
                 Button {

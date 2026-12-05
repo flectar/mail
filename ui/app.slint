@@ -1792,7 +1792,7 @@ export component AppWindow inherits Window {
         || SavedSearchUi.stage != ""
         || root.folder-dialog-open
         || (root.welcome-join && SyncUi.dialog == "join" && !(root.has-mail && root.settings-open))
-        || (!root.compact-layout && (ComposerUi.open || root.calendar-editor-shown || MailAttachments.open));
+        || (!root.compact-layout && (ComposerUi.modal || root.calendar-editor-shown || MailAttachments.open));
     // The views report where their own dialogs open. Only the view on screen
     // counts, since a view that goes away can't take its report back.
     private property <DialogArea> settings-dialog;
@@ -3147,11 +3147,8 @@ export component AppWindow inherits Window {
         on-device <=> root.folder-dialog-on-device;
         device-only: root.folder-dialog-device-only;
         surface-color: root.surface;
-        raised-color: root.control-bg;
         ui-border-color: root.border;
-        accent-color: root.accent;
         title-color: root.title-color;
-        body-color: root.body-text;
         muted-color: root.muted-text;
         cancel => { root.folder-dialog-open = false; }
         submit(name) => {
@@ -3192,6 +3189,7 @@ export component AppWindow inherits Window {
     // Slint conditional elements are instantiated lazily. The comparatively
     // large onboarding form is unnecessary on normal launches with an account.
     if root.startup_ready && !root.has-mail : OnboardingView {
+        compact: root.compact-layout;
         x: root.content-x;
         y: root.content-y;
         width: root.content-width;
@@ -3343,7 +3341,7 @@ export component AppWindow inherits Window {
                 }
                 Rectangle { vertical-stretch: 1; }
                 Button {
-                    height: root.content-height < 420px ? 44px : 48px;
+                    height: root.compact-layout ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                     text: @tr("Retry");
                     primary: true;
                     clicked => {
@@ -3351,7 +3349,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 Button {
-                    height: root.content-height < 420px ? 44px : 48px;
+                    height: root.compact-layout ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                     text: @tr("Copy diagnostics");
                     clicked => {
                         diagnostic-copy.text = root.diagnostics_text;

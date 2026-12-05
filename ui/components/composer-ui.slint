@@ -9,6 +9,13 @@ import { EmailComposer } from "email-composer.slint";
 // window drives the message moved into it.
 export global ComposerUi {
     in-out property <bool> open: false;
+    // On the desktop the message can wait at the bottom of the window,
+    // kept as it is, while the user goes on with the rest of the app.
+    in-out property <bool> minimized: false;
+    // Or it fills the window, past its usual 820 × 700 px.
+    in-out property <bool> maximized: false;
+    // Open and in the way: everything behind it waits.
+    out property <bool> modal: root.open && !root.minimized;
     in property <string> mode: "new";
     in-out property <string> to: "";
     in-out property <string> cc: "";

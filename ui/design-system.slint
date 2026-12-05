@@ -16,7 +16,9 @@ export global LayoutMetrics {
     out property <length> compact-navigation-height: 80px;
     out property <length> compact-header-height: 60px;
     out property <length> touch-target: 44px;
-    out property <length> desktop-icon-button-size: 40px;
+    // Icon buttons are as tall as a medium control, so a toolbar's buttons
+    // and fields line up (shadcn's `icon` size).
+    out property <length> desktop-icon-button-size: medium-control-height;
     out property <length> icon-size: 18px;
     out property <length> desktop-toolbar-icon-size: icon-size;
     out property <length> compact-toolbar-icon-size: icon-size;
@@ -38,9 +40,9 @@ export global LayoutMetrics {
     out property <length> compact-inset: 10px;
     // Controls: buttons, text fields, selects and tabs are one system, with
     // the sizes, corners and edges below (docs/design-system.md). A button,
-    // field, select or row of tabs is medium unless a dense row calls for
-    // small; search fields and toolbars use the large `control-height`, and
-    // phones the touch target.
+    // field, select, icon button or row of tabs is medium unless a dense row
+    // calls for small, and phones use the touch target. The large
+    // `control-height` is the row that holds a toolbar's controls.
     out property <length> small-control-height: 32px;
     out property <length> medium-control-height: 36px;
     out property <length> control-height: 40px;

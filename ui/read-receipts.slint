@@ -119,7 +119,7 @@ export component ReturnedReceiptList inherits VerticalLayout {
     // The reader sizes its document from these, as it does attachments.
     in property <length> heading-line: 20px;
     in property <length> row-height: 26px;
-    in property <length> button-height: 26px;
+    in property <length> button-height: LayoutMetrics.small-control-height;
 
     padding-top: 8px;
     accessible-role: list;

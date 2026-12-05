@@ -1,7 +1,7 @@
 import { HorizontalBox } from "std-widgets.slint";
 import { AccountRow, ComposeContact } from "../models.slint";
 import { Avatar } from "avatar.slint";
-import { IconButton } from "controls.slint";
+import { IconButton, ToolbarIconButton } from "controls.slint";
 import { ModeButton, RecipientRow } from "composer-controls.slint";
 import { ComposerContactMenu } from "composer-contact-menu.slint";
 import { TypeScale } from "../typography.slint";
@@ -26,6 +26,10 @@ export component ComposerHeader inherits Rectangle {
     in property <string> mode: "new";
     // On the desktop: move the message into a window of its own.
     in property <bool> can-pop-out: false;
+    // In the main window on the desktop: tuck the message away at the
+    // bottom, or let it fill the window.
+    in property <bool> can-resize: false;
+    in property <bool> maximized: false;
     in property <color> control-hover-color;
     in property <color> muted-color;
     in property <color> raised-color;
@@ -34,6 +38,8 @@ export component ComposerHeader inherits Rectangle {
     in property <color> title-color;
     callback request-close();
     callback pop-out();
+    callback minimize();
+    callback toggle-maximize();
 
             height: 52px;
             background: root.raised-color;
@@ -51,37 +57,59 @@ export component ComposerHeader inherits Rectangle {
 
             Text {
                 x: max(18px, header-clearance.leading);
-                width: parent.width - self.x - (root.can-pop-out ? 142px : 102px) - header-clearance.trailing;
+                width: max(0px, actions.x - self.x - 8px);
                 height: parent.height;
                 text: ComposerText.mode-title(root.mode);
                 color: root.title-color;
                 font-size: TypeScale.heading-small;
                 font-weight: 700;
+                overflow: elide;
                 vertical-alignment: center;
             }
 
-            if root.can-pop-out : IconButton {
-                x: parent.width - (root.compact ? 100px : 78px) - header-clearance.trailing;
-                y: root.compact ? 4px : 10px;
-                width: root.compact ? 44px : 32px;
-                height: root.compact ? 44px : 32px;
-                icon: @image-url("../icons/lucide/outline/external-link.svg");
-                icon-color: root.secondary-color;
-                hover-background: root.control-hover-color;
-                tooltip-text: @tr("Open in a new window");
-                clicked => { root.pop-out(); }
-            }
+            actions := HorizontalLayout {
+                x: parent.width - self.width - (root.compact ? 4px : 8px) - header-clearance.trailing;
+                y: (parent.height - self.height) / 2;
+                width: self.preferred-width;
+                height: self.preferred-height;
+                spacing: 0px;
 
-            IconButton {
-                x: parent.width - (root.compact ? 52px : 42px) - header-clearance.trailing;
-                y: root.compact ? 4px : 10px;
-                width: root.compact ? 44px : 32px;
-                height: root.compact ? 44px : 32px;
-                icon: @image-url("../icons/lucide/outline/x.svg");
-                icon-color: root.secondary-color;
-                hover-background: root.control-hover-color;
-                tooltip-text: @tr("Close");
-                clicked => { root.request-close(); }
+                if root.can-resize : ToolbarIconButton {
+                    compact: root.compact;
+                    icon: @image-url("../icons/lucide/outline/dash.svg");
+                    icon-color: root.secondary-color;
+                    hover-background: root.control-hover-color;
+                    tooltip-text: @tr("Minimize");
+                    accessible-id: "composer-minimize";
+                    clicked => { root.minimize(); }
+                }
+                if root.can-resize : ToolbarIconButton {
+                    compact: root.compact;
+                    icon: root.maximized
+                        ? @image-url("../icons/lucide/outline/screen-normal.svg")
+                        : @image-url("../icons/lucide/outline/screen-full.svg");
+                    icon-color: root.secondary-color;
+                    hover-background: root.control-hover-color;
+                    tooltip-text: root.maximized ? @tr("Restore size") : @tr("Maximize");
+                    accessible-id: "composer-maximize";
+                    clicked => { root.toggle-maximize(); }
+                }
+                if root.can-pop-out : ToolbarIconButton {
+                    compact: root.compact;
+                    icon: @image-url("../icons/lucide/outline/external-link.svg");
+                    icon-color: root.secondary-color;
+                    hover-background: root.control-hover-color;
+                    tooltip-text: @tr("Open in a new window");
+                    clicked => { root.pop-out(); }
+                }
+                ToolbarIconButton {
+                    compact: root.compact;
+                    icon: @image-url("../icons/lucide/outline/x.svg");
+                    icon-color: root.secondary-color;
+                    hover-background: root.control-hover-color;
+                    tooltip-text: @tr("Close");
+                    clicked => { root.request-close(); }
+                }
             }
 }
 
