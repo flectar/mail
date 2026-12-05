@@ -259,7 +259,7 @@ export component AccountCalendars inherits VerticalLayout {
             connect := Button {
                 y: (parent.height - self.height) / 2;
                 width: self.content-width;
-                height: 34px;
+                height: LayoutMetrics.medium-control-height;
                 text: root.provider-label;
                 enabled: root.provider-actions-enabled;
                 clicked => { root.connect-provider(); }
@@ -271,7 +271,7 @@ export component AccountCalendars inherits VerticalLayout {
             add := Button {
                 y: (parent.height - self.height) / 2;
                 width: self.content-width;
-                height: 34px;
+                height: LayoutMetrics.medium-control-height;
                 text: @tr("Add CalDAV calendar");
                 clicked => { root.add-caldav(); }
             }
@@ -298,13 +298,13 @@ export component AccountCalendars inherits VerticalLayout {
     }
 
     if root.compact && root.can-connect-provider : Button {
-        height: 44px;
+        height: LayoutMetrics.touch-target;
         text: root.provider-label;
         enabled: root.provider-actions-enabled;
         clicked => { root.connect-provider(); }
     }
     if root.compact : Button {
-        height: 44px;
+        height: LayoutMetrics.touch-target;
         text: @tr("Add CalDAV calendar");
         clicked => { root.add-caldav(); }
     }

@@ -2201,7 +2201,7 @@ export component SettingsDialog inherits Rectangle {
                                         make-default := Button {
                                             visible: DefaultEmailApp.status == "not-default";
                                             width: self.visible ? max(132px, self.content-width, remove-registration.visible ? remove-registration.content-width : 0px) : 0px;
-                                            height: self.visible ? 32px : 0px;
+                                            height: self.visible ? LayoutMetrics.small-control-height : 0px;
                                             text: @tr("Make default");
                                             enabled: !DefaultEmailApp.busy;
                                             clicked => { DefaultEmailApp.make-default(); }
@@ -2209,7 +2209,7 @@ export component SettingsDialog inherits Rectangle {
                                         remove-registration := Button {
                                             visible: DefaultEmailApp.removable;
                                             width: self.visible ? max(132px, self.content-width, make-default.visible ? make-default.content-width : 0px) : 0px;
-                                            height: self.visible ? 32px : 0px;
+                                            height: self.visible ? LayoutMetrics.small-control-height : 0px;
                                             text: @tr("Remove from Windows");
                                             enabled: !DefaultEmailApp.busy;
                                             clicked => { DefaultEmailApp.remove(); }
@@ -2952,7 +2952,7 @@ export component SettingsDialog inherits Rectangle {
                                 }
                                 if !root.compact : Button {
                                     x: parent.width - self.width - 20px; y: 14px;
-                                    width: max(126px, self.content-width); height: 32px;
+                                    width: max(126px, self.content-width); height: LayoutMetrics.small-control-height;
                                     text: @tr("Add profile");
                                     icon: @image-url("../icons/lucide/outline/plus.svg");
                                     has-icon: true;
@@ -3117,7 +3117,7 @@ export component SettingsDialog inherits Rectangle {
                                     ProviderButton { text: @tr("Add Gmail"); icon: @image-url("../icons/brand/gmail.svg"); enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.google_oauth_available; tooltip-text: root.google_oauth_available ? "" : @tr("Add app keys in Sign-in settings to enable this provider."); foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.start_oauth("gmail"); } }
                                     ProviderButton { text: @tr("Add Outlook"); icon: @image-url("../icons/brand/outlook.svg"); enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.microsoft_oauth_available; tooltip-text: root.microsoft_oauth_available ? "" : @tr("Add app keys in Sign-in settings to enable this provider."); foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.start_oauth("microsoft"); } }
                                     ProviderButton { text: @tr("Add mail account"); icon: @image-url("../icons/lucide/outline/mail.svg"); colorize-icon: true; enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.open_new_mail_account(); } }
-                                    if root.oauth_in_progress : Button { height: 44px; text: @tr("Cancel sign-in"); clicked => { root.cancel_oauth(); } }
+                                    if root.oauth_in_progress : Button { height: LayoutMetrics.touch-target; text: @tr("Cancel sign-in"); clicked => { root.cancel_oauth(); } }
                                 }
                             }
                             if root.oauth_in_progress && root.oauth_authorization_url != "" : OAuthBrowserHelp {
@@ -3570,7 +3570,7 @@ export component SettingsDialog inherits Rectangle {
                                                     x: parent.width - self.width;
                                                     y: drop-target.plain-control-y;
                                                     width: 136px;
-                                                    height: 34px;
+                                                    height: LayoutMetrics.medium-control-height;
                                                     text: @tr("Choose…");
                                                     clicked => { root.open-folder-roles(account, account-index); }
                                                 }
@@ -3647,7 +3647,7 @@ export component SettingsDialog inherits Rectangle {
                                                     x: parent.width - self.width;
                                                     y: drop-target.plain-control-y;
                                                     width: 136px;
-                                                    height: 34px;
+                                                    height: LayoutMetrics.medium-control-height;
                                                     text: @tr("Choose…");
                                                     clicked => { root.open-folders(account, account-index); }
                                                 }
@@ -3718,20 +3718,20 @@ export component SettingsDialog inherits Rectangle {
                                                     }
                                                     if !root.compact && contacts-row.asks-google : Button {
                                                         width: max(136px, self.content-width);
-                                                        height: 34px;
+                                                        height: LayoutMetrics.medium-control-height;
                                                         text: contacts-row.offers-google ? @tr("Connect Google Contacts") : @tr("Reconnect");
                                                         enabled: contacts-row.sign-in-free;
                                                         clicked => { root.connect_google_contacts(account.id); }
                                                     }
                                                     if !root.compact && contacts-row.google && !contacts-row.needs-sign-in : Button {
                                                         width: max(136px, self.content-width);
-                                                        height: 34px;
+                                                        height: LayoutMetrics.medium-control-height;
                                                         text: @tr("Disconnect");
                                                         clicked => { root.disconnect_carddav(account.id); }
                                                     }
                                                     if !root.compact && !contacts-row.google : Button {
                                                         width: max(136px, self.content-width);
-                                                        height: 34px;
+                                                        height: LayoutMetrics.medium-control-height;
                                                         text: contacts-row.offers-google ? @tr("Connect CardDAV")
                                                             : !account.carddav_connected ? @tr("Connect")
                                                             : account.carddav_status == "" ? @tr("Manage") : @tr("Fix CardDAV");
@@ -3756,18 +3756,18 @@ export component SettingsDialog inherits Rectangle {
                                                     height: self.preferred-height;
                                                     spacing: 8px;
                                                     if contacts-row.asks-google : Button {
-                                                        height: 44px;
+                                                        height: LayoutMetrics.touch-target;
                                                         text: contacts-row.offers-google ? @tr("Connect Google Contacts") : @tr("Reconnect");
                                                         enabled: contacts-row.sign-in-free;
                                                         clicked => { root.connect_google_contacts(account.id); }
                                                     }
                                                     if contacts-row.google && !contacts-row.needs-sign-in : Button {
-                                                        height: 44px;
+                                                        height: LayoutMetrics.touch-target;
                                                         text: @tr("Disconnect");
                                                         clicked => { root.disconnect_carddav(account.id); }
                                                     }
                                                     if !contacts-row.google : Button {
-                                                        height: 44px;
+                                                        height: LayoutMetrics.touch-target;
                                                         text: contacts-row.offers-google ? @tr("Connect CardDAV")
                                                             : !account.carddav_connected ? @tr("Connect")
                                                             : account.carddav_status == "" ? @tr("Manage") : @tr("Fix CardDAV");
@@ -3807,7 +3807,7 @@ export component SettingsDialog inherits Rectangle {
                                                     x: parent.width - self.width;
                                                     y: drop-target.plain-control-y;
                                                     width: 136px;
-                                                    height: 34px;
+                                                    height: LayoutMetrics.medium-control-height;
                                                     text: account.has_profile ? account.profile_name : @tr("No profile");
                                                     clicked => { root.open-account-profile-picker(account, account-index); }
                                                 }
@@ -3844,7 +3844,7 @@ export component SettingsDialog inherits Rectangle {
                             Rectangle {
                                 height: root.custom_oauth_open ? oauth-fields.y + oauth-fields.height + 8px : oauth-card.content-y + 60px;
                                 oauth-card := SettingsCard { title: @tr("OAuth app credentials"); description: root.phone-app ? (root.custom_oauth_configured ? @tr("Your own app keys are set up on this device.") : @tr("Advanced: use your own Gmail or Microsoft app registration on this device.")) : root.custom_oauth_configured ? @tr("Custom desktop app credentials are configured.") : @tr("Advanced: use your own Gmail or Microsoft desktop app registration."); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
-                                Button { x: parent.width - self.width - 20px; y: oauth-card.content-y + 12px; width: max(110px, self.content-width); height: 32px; enabled: !root.oauth_settings_saving; text: root.custom_oauth_open ? @tr("Hide") : @tr("Configure"); clicked => { root.configure-app-keys(); } }
+                                Button { x: parent.width - self.width - 20px; y: oauth-card.content-y + 12px; width: max(110px, self.content-width); height: LayoutMetrics.small-control-height; enabled: !root.oauth_settings_saving; text: root.custom_oauth_open ? @tr("Hide") : @tr("Configure"); clicked => { root.configure-app-keys(); } }
                                 oauth-fields := VerticalBox {
                                     x: 20px; y: oauth-card.content-y + 58px; width: parent.width - 40px; height: self.preferred-height; spacing: 8px;
                                     if root.custom_oauth_open && !root.compact : HorizontalBox { spacing: 8px; LineEdit { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text <=> root.google_client_id; placeholder-text: @tr("Gmail desktop client ID"); } LineEdit { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text <=> root.google_client_secret; input-type: password; placeholder-text: @tr("Gmail client secret (optional)"); } Button { enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; text: @tr("Save Gmail"); clicked => { root.save_oauth_app("gmail", root.google_client_id, root.google_client_secret); } } }
@@ -4033,7 +4033,7 @@ export component SettingsDialog inherits Rectangle {
                                         }
                                         if root.notifications-settings-offered : Button {
                                             width: max(132px, self.content-width);
-                                            height: 32px;
+                                            height: LayoutMetrics.small-control-height;
                                             text: @tr("Open system settings");
                                             clicked => { SystemNotifications.open-settings(); }
                                         }
@@ -4048,7 +4048,7 @@ export component SettingsDialog inherits Rectangle {
                                             wrap: word-wrap;
                                         }
                                         if root.notifications-settings-offered : Button {
-                                            height: 36px;
+                                            height: LayoutMetrics.medium-control-height;
                                             text: @tr("Open system settings");
                                             clicked => { SystemNotifications.open-settings(); }
                                         }
@@ -4071,7 +4071,7 @@ export component SettingsDialog inherits Rectangle {
                                         }
                                         if SystemNotifications.background-checks == "off" : Button {
                                             width: max(132px, self.content-width);
-                                            height: 32px;
+                                            height: LayoutMetrics.small-control-height;
                                             text: @tr("Open system settings");
                                             clicked => { SystemNotifications.open-app-settings(); }
                                         }
@@ -4086,7 +4086,7 @@ export component SettingsDialog inherits Rectangle {
                                             wrap: word-wrap;
                                         }
                                         if SystemNotifications.background-checks == "off" : Button {
-                                            height: 36px;
+                                            height: LayoutMetrics.medium-control-height;
                                             text: @tr("Open system settings");
                                             clicked => { SystemNotifications.open-app-settings(); }
                                         }
@@ -4469,14 +4469,14 @@ export component SettingsDialog inherits Rectangle {
                                         }
                                         if Updates.version != "" : Button {
                                             width: max(112px, self.content-width);
-                                            height: 32px;
+                                            height: LayoutMetrics.small-control-height;
                                             text: @tr("Download");
                                             primary: true;
                                             clicked => { Updates.open-release(); }
                                         }
                                         Button {
                                             width: max(112px, self.content-width);
-                                            height: 32px;
+                                            height: LayoutMetrics.small-control-height;
                                             text: @tr("Check now");
                                             enabled: !Updates.checking;
                                             clicked => { Updates.check-now(); }
@@ -4501,13 +4501,13 @@ export component SettingsDialog inherits Rectangle {
                                             wrap: word-wrap;
                                         }
                                         if Updates.version != "" : Button {
-                                            height: 36px;
+                                            height: LayoutMetrics.medium-control-height;
                                             text: @tr("Download");
                                             primary: true;
                                             clicked => { Updates.open-release(); }
                                         }
                                         Button {
-                                            height: 36px;
+                                            height: LayoutMetrics.medium-control-height;
                                             text: @tr("Check now");
                                             enabled: !Updates.checking;
                                             clicked => { Updates.check-now(); }
@@ -5174,11 +5174,11 @@ export component SettingsDialog inherits Rectangle {
                                 > account-panel.width - account-content.padding-left - account-content.padding-right;
                             spacing: 8px;
                             if !root.compact : Rectangle { row: 0; col: 0; horizontal-stretch: 1; }
-                            cancel-account := Button { row: 0; col: root.compact ? 0 : 1; height: root.compact ? 44px : 34px; label-overflow: elide; text: @tr("Cancel"); clicked => { root.account_form_open = false; } }
+                            cancel-account := Button { row: 0; col: root.compact ? 0 : 1; height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height; label-overflow: elide; text: @tr("Cancel"); clicked => { root.account_form_open = false; } }
                             save-account := Button {
                                 row: parent.stacked ? 1 : 0;
                                 col: parent.stacked ? 0 : root.compact ? 1 : 2;
-                                height: root.compact ? 44px : 34px;
+                                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                 label-overflow: elide;
                                 text: root.account_setup_in_progress ? @tr("Connecting…") : root.account_editing ? @tr("Save account") : @tr("Connect account");
                                 primary: true;
@@ -5288,7 +5288,7 @@ export component SettingsDialog inherits Rectangle {
                                 }
                             }
                             Button {
-                                height: 34px;
+                                height: LayoutMetrics.medium-control-height;
                                 text: @tr("Custom color…");
                                 selected: root.profile-editor-custom-color;
                                 clicked => { root.profile-editor-custom-color = true; }
@@ -5319,9 +5319,9 @@ export component SettingsDialog inherits Rectangle {
                             // A phone gives both actions the whole row, which
                             // their labels need at larger platform fonts.
                             if !root.compact : Rectangle { horizontal-stretch: 1; }
-                            Button { height: root.compact ? 44px : 34px; text: @tr("Cancel"); clicked => { root.close-profile-editor(); } }
+                            Button { height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height; text: @tr("Cancel"); clicked => { root.close-profile-editor(); } }
                             Button {
-                                height: root.compact ? 44px : 34px;
+                                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                 text: root.profile-editor-id == "" ? @tr("Create profile") : @tr("Save profile");
                                 primary: true;
                                 enabled: root.profile-editor-name != "";

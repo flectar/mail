@@ -530,7 +530,7 @@ export component FormField inherits VerticalBox {
     }
     field := LineEdit {
         enabled: root.enabled;
-        height: 36px;
+        height: LayoutMetrics.medium-control-height;
         text <=> root.value;
         placeholder-text: root.placeholder;
         input-type: root.input-type;

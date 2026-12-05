@@ -97,7 +97,7 @@ component RuleValue inherits HorizontalLayout {
     spacing: 8px;
     horizontal-stretch: 1;
     LineEdit {
-        height: 36px;
+        height: LayoutMetrics.medium-control-height;
         horizontal-stretch: 1;
         text <=> root.value;
         input-type: root.size ? InputType.number : InputType.text;
@@ -167,7 +167,7 @@ component RuleCondition inherits Rectangle {
             // A header condition names its header first, and compares on
             // the next line.
             if root.named-header : LineEdit {
-                height: 36px;
+                height: LayoutMetrics.medium-control-height;
                 horizontal-stretch: 1;
                 text <=> root.header;
                 placeholder-text: @tr("Header, such as X-Spam-Flag");
@@ -499,14 +499,14 @@ export component RuleEditor inherits Rectangle {
                     spacing: 8px;
                     padding-top: 2px;
                     Button {
-                        height: root.compact ? 44px : 34px;
+                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                         width: self.content-width;
                         text: @tr("Run on Inbox…");
                         enabled: !MailRules.busy;
                         clicked => { MailRules.run(); }
                     }
                     if MailRules.editing-id != 0 : Button {
-                        height: root.compact ? 44px : 34px;
+                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                         width: self.content-width;
                         text: @tr("Delete rule");
                         destructive: true;
@@ -515,13 +515,13 @@ export component RuleEditor inherits Rectangle {
                     }
                     Rectangle { horizontal-stretch: 1; }
                     Button {
-                        height: root.compact ? 44px : 34px;
+                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                         width: self.content-width;
                         text: @tr("Cancel");
                         clicked => { root.close(); }
                     }
                     Button {
-                        height: root.compact ? 44px : 34px;
+                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                         width: self.content-width;
                         text: @tr("Save rule");
                         primary: true;
