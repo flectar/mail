@@ -1769,7 +1769,7 @@ export component AppWindow inherits Window {
         || SavedSearchUi.stage != ""
         || root.folder-dialog-open
         || (root.welcome-join && SyncUi.dialog == "join" && !(root.has-mail && root.settings-open))
-        || (!root.compact-layout && (ComposerUi.open || root.calendar-editor-shown || MailAttachments.open));
+        || (!root.compact-layout && (ComposerUi.modal || root.calendar-editor-shown || MailAttachments.open));
     // The views report where their own dialogs open. Only the view on screen
     // counts, since a view that goes away can't take its report back.
     private property <DialogArea> settings-dialog;
@@ -2006,6 +2006,9 @@ export component AppWindow inherits Window {
     private property <bool> composer-open: ComposerUi.open;
     changed composer-open => {
         if (!root.composer-open) {
+            // The next message starts at its usual size.
+            ComposerUi.minimized = false;
+            ComposerUi.maximized = false;
             root.compose-back-request = 0;
             ComposerUi.editor-scroll-y = 0px;
             ComposerUi.editor-preedit-text = "";
