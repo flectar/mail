@@ -801,8 +801,7 @@ struct InboxState {
     /// How each account's checks are going, for its sidebar heading.
     account_activity: account_status::AccountActivity,
     account_configs: Vec<AccountConfig>,
-    /// Mail imported into folders on this device, which belongs to no
-    /// account.
+    /// Mail kept in folders on this device, which belongs to no account.
     local_mail: Option<flectar_mail_core::models::LocalMail>,
     /// Counts reloads of `local_mail`, so an earlier one never lands after a
     /// later one.
@@ -4018,24 +4017,25 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         refresh_sidebar(&folder_filter_state);
     });
 
+    // A folder goes in an account, in a parent folder or at the top, or at
+    // the top of the mail kept on this device (`None`).
     let create_folder_state = Rc::clone(&state);
     let create_folder_runtime = runtime.clone();
     let create_folder_updates = folder_tx.clone();
-    app.on_create_folder(move |account_id, parent_id, name| {
+    let create_folder = Rc::new(move |place: Option<(i64, Option<i64>)>, name: String| {
         let Some(core) = create_folder_state.borrow().core.clone() else {
             return;
         };
         let scope = create_folder_state.borrow().scope;
         let updates = create_folder_updates.clone();
-        let name = name.to_string();
+        let parent_id = place.and_then(|(_, parent_id)| parent_id);
         create_folder_runtime.spawn(async move {
-            let result = core
-                .create_folder(
-                    i64::from(account_id),
-                    (parent_id >= 0).then_some(i64::from(parent_id)),
-                    name,
-                )
-                .await;
+            let result = match place {
+                Some((account_id, parent_id)) => {
+                    core.create_folder(account_id, parent_id, name).await
+                }
+                None => core.create_device_folder(name).await.map(|_| ()),
+            };
             let metadata = if result.is_ok() {
                 core.load_mail_metadata(scope).await.ok()
             } else {
@@ -4051,13 +4051,24 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     message,
                     failed,
                     metadata,
-                    reveal_parent_id: (parent_id >= 0).then_some(i64::from(parent_id)),
+                    reveal_parent_id: parent_id,
                     issued_scope: scope,
                     removed_folders: Vec::new(),
                 })
                 .await;
         });
     });
+    let create_in_account = Rc::clone(&create_folder);
+    app.on_create_folder(move |account_id, parent_id, name| {
+        create_in_account(
+            Some((
+                i64::from(account_id),
+                (parent_id >= 0).then_some(i64::from(parent_id)),
+            )),
+            name.to_string(),
+        );
+    });
+    app.on_create_device_folder(move |name| create_folder(None, name.to_string()));
 
     let device_folder_state = Rc::clone(&state);
     app.on_folder_on_device(move |folder_id| {
@@ -4397,7 +4408,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         continue;
                     }
                     let mut state = mail_metadata_state.borrow_mut();
-                    // An import created local mail, or its mail was deleted.
+                    // An import or a new folder created local mail, or its mail was
+                    // deleted.
                     let local_mail = metadata.local_mail;
                     let local_mail_changed =
                         local_mail != state.local_mail.map(|local| local.account_id);

@@ -5,7 +5,9 @@
 //! and a move is carried out as that drop, so both always agree. A folder of
 //! another account gets a copy there, and a move removes the original once
 //! the copy is in place. A copy within an account is offered where a message
-//! can be in several folders: JMAP.
+//! can be in several folders: JMAP. On desktops, "New folder…" also files
+//! the mail in a new folder on this device, which starts the mail kept there
+//! when there's none yet (#590).
 use super::*;
 use flectar_mail_core::events::TransferReport;
 
@@ -48,6 +50,8 @@ pub(crate) enum PickerRow {
         /// indentation in the folder tree.
         located: bool,
     },
+    /// Names a new folder on this device to file the mail in.
+    NewDeviceFolder,
 }
 
 /// Where mail of `mail_accounts` can go, in sidebar order: for mail of
@@ -188,14 +192,30 @@ pub(crate) fn names_accounts(targets: &[MoveTarget], mail_accounts: &[i64]) -> b
     !matches!(mail_accounts, [own] if targets.iter().all(|target| target.account_id == *own))
 }
 
+/// Whether "New folder…" can file the mail of `mail_accounts` on this
+/// device: on desktops, for a move, or for a copy of mail that isn't kept
+/// there already, as local mail copies nothing within itself.
+pub(crate) fn offers_device_folder(
+    mode: PickerMode,
+    mail_accounts: &[i64],
+    local: Option<i64>,
+) -> bool {
+    cfg!(desktop)
+        && (mode == PickerMode::Move || local.is_none_or(|local| !mail_accounts.contains(&local)))
+}
+
 /// The picker's rows: with no search, the recent folders and then every
 /// folder as a tree, under its account's name where rows are `named`; with
-/// one, the folders whose name, location or account contains it.
+/// one, the folders whose name, location or account contains it. With no
+/// search, `new_device_folder` adds "New folder…" after the folders of local
+/// mail (`local`), or under their heading while none are listed.
 pub(crate) fn picker_rows(
     targets: &[MoveTarget],
     recent: &[i64],
     query: &str,
     named: bool,
+    new_device_folder: bool,
+    local: Option<i64>,
 ) -> Vec<PickerRow> {
     let query = query.trim().to_lowercase();
     if !query.is_empty() {
@@ -245,6 +265,19 @@ pub(crate) fn picker_rows(
             index,
             located: false,
         });
+    }
+    if new_device_folder {
+        let last_local = rows.iter().rposition(|row| match row {
+            PickerRow::Target {
+                index,
+                located: false,
+            } => Some(targets[*index].account_id) == local,
+            _ => false,
+        });
+        match last_local {
+            Some(position) => rows.insert(position + 1, PickerRow::NewDeviceFolder),
+            None => rows.extend([PickerRow::Heading("device"), PickerRow::NewDeviceFolder]),
+        }
     }
     rows
 }
@@ -310,6 +343,13 @@ fn slint_rows(
                     label_has_emoji: contains_emoji(&target.label),
                 })
             }
+            // Past every destination's key: the dialog asks for a name
+            // rather than choosing it.
+            PickerRow::NewDeviceFolder => Some(MoveTargetRow {
+                key: i32::try_from(targets.len()).ok()?,
+                kind: "new-folder".into(),
+                ..Default::default()
+            }),
         })
         .collect()
 }
@@ -348,6 +388,7 @@ struct MovePicker {
     recent: Vec<i64>,
     local: Option<i64>,
     named: bool,
+    new_device_folder: bool,
 }
 
 /// The mail the picker acts on: a list row and the rows checked along with
@@ -401,12 +442,16 @@ pub(super) fn attach(
     runtime: &tokio::runtime::Handle,
 ) {
     let picker = Rc::new(RefCell::new(MovePicker::default()));
+    // Counts the pickers opened, so a folder created for one never takes
+    // the mail of a later one.
+    let openings = Rc::new(Cell::new(0_u64));
     let ui = reader.global::<MovePickerUi>();
 
     let host = reader.host();
     let request_state = state.clone();
     let request_runtime = runtime.clone();
     let request_picker = picker.clone();
+    let request_openings = openings.clone();
     ui.on_request(move |mode, source, id| {
         let Some(reader) = host.upgrade() else {
             return;
@@ -421,7 +466,7 @@ pub(super) fn attach(
         }
         let mail = picker_rows_of(&request_state, reader.key(), &source, id);
         let from = crate::reader_host::scope(&request_state, reader.key());
-        let (targets, core, local, named) = {
+        let (targets, core, local, named, new_device_folder) = {
             let state = request_state.borrow();
             let mut account_ids = mail
                 .iter()
@@ -440,17 +485,19 @@ pub(super) fn attach(
             };
             let targets = move_targets(&state.mailboxes, &account_ids, from, mode, &jmap);
             let named = names_accounts(&targets, &account_ids);
+            let local = state.local_mail.map(|local| local.account_id);
             (
                 targets,
                 state.core.clone(),
-                state.local_mail.map(|local| local.account_id),
+                local,
                 named,
+                offers_device_folder(mode, &account_ids, local),
             )
         };
         let Some(core) = core else {
             return;
         };
-        if targets.is_empty() {
+        if targets.is_empty() && !new_device_folder {
             crate::undo::tell(
                 reader.app(),
                 match mode {
@@ -477,7 +524,7 @@ pub(super) fn attach(
             .unwrap_or_default();
         let rows = slint_rows(
             &targets,
-            picker_rows(&targets, &recent, "", named),
+            picker_rows(&targets, &recent, "", named, new_device_folder, local),
             local,
             named,
         );
@@ -489,12 +536,16 @@ pub(super) fn attach(
             recent,
             local,
             named,
+            new_device_folder,
         };
+        request_openings.set(request_openings.get() + 1);
         ui.set_mode(match mode {
             PickerMode::Move => "move".into(),
             PickerMode::Copy => "copy".into(),
         });
         ui.set_query(Default::default());
+        ui.set_folder_error(Default::default());
+        ui.set_creating(false);
         ui.set_rows(ModelRc::new(VecModel::from(rows)));
         ui.set_open(true);
     });
@@ -508,7 +559,14 @@ pub(super) fn attach(
         let picker = search_picker.borrow();
         let rows = slint_rows(
             &picker.targets,
-            picker_rows(&picker.targets, &picker.recent, &query, picker.named),
+            picker_rows(
+                &picker.targets,
+                &picker.recent,
+                &query,
+                picker.named,
+                picker.new_device_folder,
+                picker.local,
+            ),
             picker.local,
             picker.named,
         );
@@ -519,6 +577,7 @@ pub(super) fn attach(
 
     let host = reader.host();
     let choose_state = state.clone();
+    let choose_picker = picker.clone();
     ui.on_choose(move |key| {
         let Some(reader) = host.upgrade() else {
             return;
@@ -529,7 +588,7 @@ pub(super) fn attach(
             from,
             targets,
             ..
-        } = std::mem::take(&mut *picker.borrow_mut());
+        } = std::mem::take(&mut *choose_picker.borrow_mut());
         let Some(target) = usize::try_from(key)
             .ok()
             .and_then(|index| targets.into_iter().nth(index))
@@ -561,6 +620,112 @@ pub(super) fn attach(
             ),
         }
     });
+
+    // "New folder…": the dialog stays open while the folder is created, and
+    // says why it couldn't be.
+    let host = reader.host();
+    let create_state = state.clone();
+    let create_runtime = runtime.clone();
+    ui.on_create_folder(move |name| {
+        let Some(reader) = host.upgrade() else {
+            return;
+        };
+        let Some(core) = create_state.borrow().core.clone() else {
+            return;
+        };
+        let ui = reader.global::<MovePickerUi>();
+        ui.set_creating(true);
+        ui.set_folder_error(Default::default());
+        let opening = openings.get();
+        let name = name.to_string();
+        let request: documents::DocumentFuture<i64> =
+            Box::pin(async move { core.create_device_folder(name).await });
+        let host = reader.host();
+        let state = create_state.clone();
+        let picker = picker.clone();
+        let openings = openings.clone();
+        documents::run_request(&create_runtime, request, move |created| {
+            let Some(reader) = host.upgrade() else {
+                return;
+            };
+            let ui = reader.global::<MovePickerUi>();
+            ui.set_creating(false);
+            let folder_id = match created {
+                Ok(folder_id) => folder_id,
+                Err(error) => {
+                    let message = UiMessage::detail("Could not create folder: {}", error);
+                    ui.set_folder_error(translated(reader.app(), &message));
+                    return;
+                }
+            };
+            // Closed, or opened for other mail, since.
+            if !ui.get_open() || openings.get() != opening {
+                return;
+            }
+            ui.set_open(false);
+            let MovePicker {
+                mode, rows, local, ..
+            } = std::mem::take(&mut *picker.borrow_mut());
+            match file_in_device_folder(&state, &rows, mode, local, folder_id) {
+                Ok(()) if mode == PickerMode::Move => {
+                    crate::reader_host::conversation_left(reader.key());
+                }
+                Ok(()) => {}
+                Err(error) => crate::undo::warn(
+                    reader.app(),
+                    match mode {
+                        PickerMode::Move => UiMessage::detail("Could not move mail: {}", error),
+                        PickerMode::Copy => UiMessage::detail("Could not copy mail: {}", error),
+                    },
+                ),
+            }
+        });
+    });
+}
+
+/// Files the mail of `rows` in a folder just created on this device, which
+/// the sidebar may not list yet: a move goes there as a drop on it would,
+/// within local mail (`local`) or from another account, and a copy from
+/// another account.
+fn file_in_device_folder(
+    state: &Rc<RefCell<InboxState>>,
+    rows: &[MailMessage],
+    mode: PickerMode,
+    local: Option<i64>,
+    folder_id: i64,
+) -> Result<(), String> {
+    let (core, operations) = {
+        let state = state.borrow();
+        let operations = rows
+            .iter()
+            .map(|message| {
+                let mail = MailTarget::of(message)
+                    .ok_or_else(|| "message thread is unavailable".to_owned())?;
+                let other_account = Some(message.account_id) != local;
+                let operation = match mode {
+                    PickerMode::Move if other_account => {
+                        mail_work::Operation::Drop(MailDropDestination::Transfer(folder_id))
+                    }
+                    PickerMode::Move => {
+                        mail_work::Operation::Drop(MailDropDestination::Folder(folder_id))
+                    }
+                    PickerMode::Copy => mail_work::Operation::Copy {
+                        folder_id,
+                        other_account,
+                    },
+                };
+                Ok((message.id, mail, operation))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        (
+            state
+                .core
+                .clone()
+                .ok_or_else(|| "mail core is unavailable".to_owned())?,
+            operations,
+        )
+    };
+    mail_work::enqueue(state, core, operations)
 }
 
 /// Copies the mail to the target: to another folder of a JMAP account, or
@@ -624,7 +789,12 @@ mod tests {
             can_hide: false,
             label: label.into(),
             scope: Some(scope),
-            context: if account_id == 1 { "Work" } else { "Home" }.into(),
+            context: match account_id {
+                1 => "Work",
+                2 => "Home",
+                _ => "",
+            }
+            .into(),
             detail: String::new(),
             avatar: String::new(),
             is_account: false,
@@ -829,7 +999,7 @@ mod tests {
         };
 
         assert_eq!(
-            shown(picker_rows(&targets, &[], "", named)),
+            shown(picker_rows(&targets, &[], "", named, false, None)),
             [
                 "[account Work]",
                 "Archive",
@@ -846,7 +1016,14 @@ mod tests {
         // Recent folders that are no destination now are left out: the
         // inbox shown, a folder deleted since.
         assert_eq!(
-            shown(picker_rows(&targets, &[41, 23, 10, 99], "", named))[..4],
+            shown(picker_rows(
+                &targets,
+                &[41, 23, 10, 99],
+                "",
+                named,
+                false,
+                None
+            ))[..4],
             [
                 "[recent]",
                 "Travel (Home)",
@@ -856,21 +1033,21 @@ mod tests {
         );
         let many = [12, 13, 14, 21, 22, 23];
         assert_eq!(
-            picker_rows(&targets, &many, "", named)
+            picker_rows(&targets, &many, "", named, false, None)
                 .iter()
                 .take_while(|row| !matches!(row, PickerRow::Account(_)))
                 .count(),
             1 + RECENT_TARGETS
         );
         assert_eq!(
-            shown(picker_rows(&targets, &[], " 2024 ", named)),
+            shown(picker_rows(&targets, &[], " 2024 ", named, false, None)),
             ["2024 (Projects / Work · Work)", "2024 (Projects · Work)"]
         );
         assert_eq!(
-            shown(picker_rows(&targets, &[], "home", named)),
+            shown(picker_rows(&targets, &[], "home", named, false, None)),
             ["Inbox (Home)", "Travel (Home)"]
         );
-        assert!(picker_rows(&targets, &[], "nothing like it", named).is_empty());
+        assert!(picker_rows(&targets, &[], "nothing like it", named, false, None).is_empty());
 
         // One account's folders need no names, but a heading for the rest.
         let one = move_targets(
@@ -881,10 +1058,103 @@ mod tests {
             &not_jmap,
         );
         assert!(!names_accounts(&one, &[1]));
-        let rows = slint_rows(&one, picker_rows(&one, &[23], "", false), None, false);
+        let rows = slint_rows(
+            &one,
+            picker_rows(&one, &[23], "", false, false, None),
+            None,
+            false,
+        );
         assert_eq!(rows[0].kind, "recent");
         assert_eq!(rows[1].detail, "Projects");
         assert_eq!(rows[2].kind, "folders");
+    }
+
+    #[test]
+    fn a_new_folder_on_this_device_follows_its_folders_or_starts_them() {
+        // Desktops offer one for a move, and for a copy of mail that isn't
+        // kept on this device already.
+        assert_eq!(
+            offers_device_folder(PickerMode::Move, &[1, 3], Some(3)),
+            cfg!(desktop)
+        );
+        assert_eq!(
+            offers_device_folder(PickerMode::Copy, &[1], None),
+            cfg!(desktop)
+        );
+        assert_eq!(
+            offers_device_folder(PickerMode::Copy, &[1], Some(3)),
+            cfg!(desktop)
+        );
+        assert!(!offers_device_folder(PickerMode::Copy, &[1, 3], Some(3)));
+
+        let shown = |targets: &[MoveTarget], rows: Vec<PickerRow>| {
+            slint_rows(targets, rows, Some(3), true)
+                .into_iter()
+                .map(|row| match row.kind.as_str() {
+                    "new-folder" => "New folder…".to_owned(),
+                    kind if row.key < 0 => format!("[{kind}]"),
+                    _ => row.label.to_string(),
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // With nothing kept there yet, it starts a group of its own, last,
+        // and its key is past every destination's.
+        let targets = move_targets(
+            &sidebar(),
+            &[1],
+            account(1, StandardMailbox::Inbox),
+            PickerMode::Move,
+            &not_jmap,
+        );
+        let rows = shown(&targets, picker_rows(&targets, &[23], "", true, true, None));
+        assert_eq!(
+            rows[rows.len() - 4..],
+            ["Inbox", "Travel", "[device]", "New folder…"]
+        );
+        let last = slint_rows(
+            &targets,
+            picker_rows(&targets, &[], "", true, true, None),
+            None,
+            true,
+        )
+        .pop()
+        .unwrap();
+        assert_eq!(last.key, i32::try_from(targets.len()).unwrap());
+        // A search lists folders only.
+        assert!(
+            !picker_rows(&targets, &[], "2024", true, true, None)
+                .contains(&PickerRow::NewDeviceFolder)
+        );
+
+        // Then it follows the folders kept there: last for other mail,
+        // first for their own, and never among the recent ones.
+        let mut kept = sidebar();
+        kept.extend([
+            entry(3, Scope::Folder(51), 51, -1, 0, "Kept"),
+            entry(3, account(3, StandardMailbox::Trash), 52, -1, 0, "Trash"),
+        ]);
+        let targets = move_targets(
+            &kept,
+            &[1],
+            account(1, StandardMailbox::Inbox),
+            PickerMode::Move,
+            &not_jmap,
+        );
+        let rows = shown(
+            &targets,
+            picker_rows(&targets, &[51], "", true, true, Some(3)),
+        );
+        assert_eq!(rows[..2], ["[recent]", "Kept"]);
+        assert_eq!(
+            rows[rows.len() - 4..],
+            ["[device]", "Kept", "Trash", "New folder…"]
+        );
+        let own = move_targets(&kept, &[3], Scope::Folder(51), PickerMode::Move, &not_jmap);
+        assert_eq!(
+            shown(&own, picker_rows(&own, &[], "", true, true, Some(3)))[..4],
+            ["[device]", "Trash", "New folder…", "[account]"]
+        );
     }
 
     #[test]

@@ -1140,6 +1140,9 @@ export component AppWindow inherits Window {
     callback toggle_sidebar_section(string, bool);
     callback filter_folders(string);
     callback create_folder(int, int, string);
+    // Create a folder at the top of the mail kept on this device, which
+    // starts it when there's none yet (#590).
+    callback create_device_folder(string);
     callback rename_folder(int, string);
     callback delete_folder(int);
     // The folder's mail is kept only on this device: local mail's or a POP3
@@ -1831,9 +1834,12 @@ export component AppWindow inherits Window {
     private property <bool> folder-dialog-has-descendants: false;
     private property <string> folder-dialog-name: "";
     private property <color> folder-dialog-label-color: transparent;
+    private property <string> folder-dialog-account-name: "";
+    private property <bool> folder-dialog-offers-device: false;
+    private property <bool> folder-dialog-on-device: false;
     private property <bool> folder-dialog-device-only: false;
 
-    function open-folder-create(account-id: int, parent-id: int, parent-name: string) {
+    function open-folder-create(account-id: int, parent-id: int, parent-name: string, account-name: string) {
         root.folder-dialog-item-kind = "folder";
         root.folder-dialog-mode = "create";
         root.folder-dialog-account-id = account-id;
@@ -1843,6 +1849,12 @@ export component AppWindow inherits Window {
         root.folder-dialog-has-descendants = false;
         root.folder-dialog-parent-name = parent-name;
         root.folder-dialog-name = "";
+        // A folder at the top of an account's can go on this device instead.
+        root.folder-dialog-account-name = account-name;
+        root.folder-dialog-offers-device = LocalMailUi.can-start && parent-id < 0
+            && account-id != LocalMailUi.account-id;
+        root.folder-dialog-on-device = false;
+        root.folder-dialog-device-only = false;
         root.folder-dialog-open = true;
     }
 
@@ -2248,7 +2260,9 @@ export component AppWindow inherits Window {
             toggle_sidebar_section(key, open) => { root.toggle_sidebar_section(key, open); }
             toggle_folder(id, expanded) => { root.toggle_folder(id, expanded); }
             filter_folders(query) => { root.filter_folders(query); }
-            request_folder_create(account-id, parent-id, parent-name) => { root.open-folder-create(account-id, parent-id, parent-name); }
+            request_folder_create(account-id, parent-id, parent-name, account-name) => {
+                root.open-folder-create(account-id, parent-id, parent-name, account-name);
+            }
             request_label_create(account-id, account-name, parent-id, parent-path) => {
                 root.open-label-create(account-id, account-name, parent-id, parent-path);
             }
@@ -3110,6 +3124,9 @@ export component AppWindow inherits Window {
         name <=> root.folder-dialog-name;
         parent-name: root.folder-dialog-parent-name;
         has-descendants: root.folder-dialog-has-descendants;
+        account-name: root.folder-dialog-account-name;
+        offers-device: root.folder-dialog-offers-device;
+        on-device <=> root.folder-dialog-on-device;
         device-only: root.folder-dialog-device-only;
         surface-color: root.surface;
         raised-color: root.control-bg;
@@ -3136,6 +3153,8 @@ export component AppWindow inherits Window {
                         true,
                     );
                 }
+            } else if (root.folder-dialog-mode == "create" && root.folder-dialog-on-device) {
+                root.create-device-folder(name);
             } else if (root.folder-dialog-mode == "create") {
                 root.create-folder(root.folder-dialog-account-id, root.folder-dialog-parent-id, name);
             } else {
