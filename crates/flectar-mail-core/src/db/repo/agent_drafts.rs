@@ -21,14 +21,15 @@ pub fn record(conn: &Connection, draft_id: i64, agent: &str) -> Result<()> {
 }
 
 /// Keeps `draft_id` the agent's after sync gave the same message another
-/// date. The server dates a draft by its upload, not by the local save.
+/// date. The server dates a draft by its upload, not by the local save. Sync
+/// calls this for every draft it stores, so the statement stays prepared.
 pub fn redate(conn: &Connection, draft_id: i64) -> Result<()> {
-    conn.execute(
+    conn.prepare_cached(
         "UPDATE agent_drafts
          SET saved_at = (SELECT date FROM messages WHERE id = ?1)
          WHERE draft_id = ?1",
-        params![draft_id],
-    )?;
+    )?
+    .execute(params![draft_id])?;
     Ok(())
 }
 

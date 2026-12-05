@@ -2624,7 +2624,9 @@ async fn store_resources(
                     )?;
                     // A draft changed in another app has a new Gmail message
                     // id, thus this is still the draft as it was uploaded.
-                    repo::agent_drafts::redate(&tx, existing.id)?;
+                    if is_draft {
+                        repo::agent_drafts::redate(&tx, existing.id)?;
+                    }
                     existing.id
                 } else {
                     let message = NewMessage {
