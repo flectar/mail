@@ -1,7 +1,8 @@
 //! Drafts AI agents wrote through the local MCP server (#237), so an agent
 //! can change its own draft but never one the user wrote or edited since.
 //! `Core::save_draft_as` records and forgets them in its save transaction. The
-//! Gmail upload also forgets a draft that was changed or deleted in another app.
+//! Gmail upload also forgets a draft that was changed or thrown away in another
+//! app.
 //! `saved_at` is the date of the draft after the save of the agent, or after
 //! the last Gmail sync of the same Gmail message.
 use crate::error::Result;

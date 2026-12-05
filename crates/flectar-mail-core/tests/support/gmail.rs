@@ -46,12 +46,14 @@ pub struct Draft {
 }
 
 /// The drafts on Gmail, by id, which is also the id of their thread; the
-/// drafts that changed, in order; and the changes the account asked for.
+/// drafts that changed, in order; the changes the account asked for; and a
+/// draft that another app discards right after the account next reads it.
 #[derive(Default)]
 pub struct Gmail {
     pub drafts: BTreeMap<String, Draft>,
     history: Vec<String>,
     pub calls: Vec<String>,
+    pub discarding: Option<String>,
 }
 
 impl Gmail {
@@ -174,6 +176,10 @@ impl Gmail {
                 let found = &self.drafts[&draft];
                 let message =
                     json!({"id": found.message, "threadId": draft, "labelIds": found.labels});
+                if self.discarding.take_if(|id| *id == draft).is_some() {
+                    self.drafts.remove(&draft);
+                    self.history.push(draft.clone());
+                }
                 json!({"id": draft, "message": message})
             }
             ("POST", ["drafts"]) | ("PUT", ["drafts", _]) => {

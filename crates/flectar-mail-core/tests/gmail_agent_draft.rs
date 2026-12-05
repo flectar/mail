@@ -33,6 +33,18 @@ async fn save(core: &Core, draft_id: Option<i64>, subject: &str, text: &str) -> 
     core.save_agent_draft(args, "Test agent".into()).await
 }
 
+/// The text of message `id`, once it is fetched from Gmail.
+async fn text(core: &Core, id: i64) -> String {
+    for _ in 0..200 {
+        let body = core.get_body(id).await.unwrap();
+        if body.body_state == "cached" {
+            return body.text_body.unwrap_or_default().trim().to_owned();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("message {id} has no text");
+}
+
 #[test]
 fn an_agent_changes_its_gmail_draft_until_the_user_does() {
     trust_server();
@@ -66,11 +78,13 @@ fn an_agent_changes_its_gmail_draft_until_the_user_does() {
         gmail.lock().unwrap().write("holiday", edited);
         gmail.lock().unwrap().change("invoice", &["TRASH"], &[]);
         let trashed = mime("invoice");
+        let calls = gmail.lock().unwrap().calls.len();
         for (subject, draft) in [("holiday", holiday), ("invoice", invoice)] {
             let saved = save(&core, Some(draft), subject, "Second").await;
             assert_eq!(saved.unwrap(), draft);
         }
         sync(&core).await;
+        assert!(gmail.lock().unwrap().calls[calls..].is_empty());
         assert_eq!(mime("holiday"), edited);
         assert_eq!(mime("invoice"), trashed);
         let labels = gmail.lock().unwrap().drafts["invoice"].labels.clone();
@@ -78,7 +92,8 @@ fn an_agent_changes_its_gmail_draft_until_the_user_does() {
         assert_eq!(subjects(&core, View::Drafts).await, ["beach", "quote"]);
         assert_eq!(subjects(&core, View::Trash).await, ["invoice"]);
 
-        // From now on, the agent cannot change them.
+        // From now on, the agent cannot change them, and the draft in Trash
+        // has the text it has on Gmail here too.
         for (subject, draft) in [("holiday", holiday), ("invoice", invoice)] {
             assert!(!core.agent_draft_unchanged(draft).await.unwrap());
             let refused = save(&core, Some(draft), subject, "Third").await;
@@ -87,5 +102,22 @@ fn an_agent_changes_its_gmail_draft_until_the_user_does() {
                 "{refused:?}"
             );
         }
+        assert_eq!(text(&core, invoice).await, "First");
+
+        // The user discards a draft in another app just as the change of the
+        // agent goes out. It stays discarded.
+        gmail.lock().unwrap().discarding = Some("quote".into());
+        let calls = gmail.lock().unwrap().calls.len();
+        let saved = save(&core, Some(quote), "quote", "Third").await;
+        assert_eq!(saved.unwrap(), quote);
+        sync(&core).await;
+        assert!(gmail.lock().unwrap().calls[calls..].is_empty());
+        assert!(!gmail.lock().unwrap().drafts.contains_key("quote"));
+        assert_eq!(subjects(&core, View::Drafts).await, ["beach"]);
+        let refused = save(&core, Some(quote), "quote", "Fourth").await;
+        assert!(
+            matches!(refused, Err(CoreError::NotFound(_))),
+            "{refused:?}"
+        );
     });
 }
