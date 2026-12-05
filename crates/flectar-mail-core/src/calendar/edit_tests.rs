@@ -406,3 +406,190 @@ fn durations_are_written_in_exact_units() {
     assert_eq!(duration_value(0, false), "PT0S");
     assert_eq!(duration_value(2 * DAY_MS, true), "P2D");
 }
+
+/// The lead minutes of the alarms `raw`'s event reminds by, and how many
+/// other alarms it has.
+fn reminders_in(raw: &str) -> (Vec<i64>, usize) {
+    let alarms = crate::calendar::alarms::parse(raw)
+        .series
+        .unwrap_or_default();
+    let leads: Vec<i64> = alarms
+        .iter()
+        .filter_map(|alarm| alarm.lead_minutes())
+        .collect();
+    let others = alarms.len() - leads.len();
+    (leads, others)
+}
+
+/// The VALARMs of a calendar, each as its lines joined.
+fn alarm_blocks(raw: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut current: Option<Vec<String>> = None;
+    for line in lines(raw) {
+        if line == "BEGIN:VALARM" {
+            current = Some(Vec::new());
+        } else if line == "END:VALARM" {
+            blocks.extend(current.take().map(|block| block.join("|")));
+        } else if let Some(block) = current.as_mut() {
+            block.push(line);
+        }
+    }
+    blocks
+}
+
+const SERVER_ALARMS: &str = "BEGIN:VALARM\r\nUID:quarter\r\nACTION:DISPLAY\r\nDESCRIPTION:Soon\r\n\
+    TRIGGER:-PT15M\r\nACKNOWLEDGED:20261102T074600Z\r\nEND:VALARM\r\n\
+    BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT1H\r\nEND:VALARM\r\n\
+    BEGIN:VALARM\r\nACTION:EMAIL\r\nDESCRIPTION:Tomorrow\r\nSUMMARY:Tomorrow\r\n\
+    ATTENDEE:mailto:me@example.com\r\nTRIGGER:-P1D\r\nEND:VALARM\r\n\
+    BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Pack\r\n\
+    TRIGGER;VALUE=DATE-TIME:20261101T180000Z\r\nEND:VALARM\r\n\
+    BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Wrap up\r\nTRIGGER;RELATED=END:-PT5M\r\nEND:VALARM\r\n";
+
+#[test]
+fn chosen_reminders_take_the_place_of_the_ones_a_person_chooses() {
+    let raw = calendar(
+        &format!("DTSTART;TZID=Europe/Madrid:20261102T090000\r\nSUMMARY:Review\r\n{SERVER_ALARMS}"),
+        "",
+    );
+    let out = with_reminders(&raw, "a@example.com", &[15, 1440]).unwrap();
+    let (before, after) = (alarm_blocks(&raw), alarm_blocks(&out));
+    // The one still chosen stays as it was, dismissal and all; the ones
+    // that go by a set time, the end or mail stay; the hour before goes.
+    assert_eq!(
+        after[..4],
+        [&before[0], &before[2], &before[3], &before[4]].map(String::clone)
+    );
+    let added: Vec<&str> = after[4].split('|').collect();
+    assert_eq!(added.len(), 4, "{added:?}");
+    assert!(
+        added[0].starts_with("UID:") && added[0].ends_with("@flectar-mail"),
+        "{added:?}"
+    );
+    assert_eq!(
+        added[1..],
+        ["ACTION:DISPLAY", "DESCRIPTION:Reminder", "TRIGGER:-P1D"]
+    );
+    assert_eq!(after.len(), 5);
+    assert_eq!(reminders_in(&out), (vec![15, 1440], 2));
+    // Nothing else changed.
+    let without_alarms = |raw: &str| {
+        let mut depth = 0;
+        lines(raw)
+            .into_iter()
+            .filter(|line| {
+                if line == "BEGIN:VALARM" {
+                    depth += 1;
+                }
+                let outside = depth == 0;
+                if line == "END:VALARM" {
+                    depth -= 1;
+                }
+                outside
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(without_alarms(&out), without_alarms(&raw));
+}
+
+#[test]
+fn no_reminders_leaves_the_alarms_that_do_something_else() {
+    let raw = calendar(&format!("DTSTART:20261102T090000Z\r\n{SERVER_ALARMS}"), "");
+    let out = with_reminders(&raw, "a@example.com", &[]).unwrap();
+    assert_eq!(reminders_in(&out), (Vec::new(), 2));
+    assert_eq!(alarm_blocks(&out), alarm_blocks(&raw)[2..]);
+
+    let only_reminders = calendar(
+        "DTSTART:20261102T090000Z\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Soon\r\n\
+         TRIGGER:-PT10M\r\nEND:VALARM\r\n",
+        "",
+    );
+    let out = with_reminders(&only_reminders, "a@example.com", &[]).unwrap();
+    assert!(alarm_blocks(&out).is_empty(), "{out}");
+    assert_eq!(crate::calendar::alarms::parse(&out).series, None);
+}
+
+#[test]
+fn a_reminder_takes_the_place_of_none() {
+    let silenced = calendar(
+        "DTSTART:20261102T090000Z\r\nBEGIN:VALARM\r\nACTION:NONE\r\n\
+         TRIGGER;VALUE=DATE-TIME:19760401T005545Z\r\nEND:VALARM\r\n",
+        "",
+    );
+    assert_eq!(with_reminders(&silenced, "a@example.com", &[]), None);
+    let out = with_reminders(&silenced, "a@example.com", &[10]).unwrap();
+    assert_eq!(alarm_blocks(&out).len(), 1);
+    assert_eq!(reminders_in(&out), (vec![10], 0));
+    assert!(!out.contains("ACTION:NONE"), "{out}");
+}
+
+#[test]
+fn occurrences_changed_apart_get_the_reminders_too() {
+    let raw = calendar(
+        "DTSTART:20261102T090000Z\r\nRRULE:FREQ=WEEKLY\r\n",
+        "BEGIN:VEVENT\r\nUID:a@example.com\r\nRECURRENCE-ID:20261109T090000Z\r\n\
+         DTSTART:20261109T100000Z\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Soon\r\n\
+         TRIGGER:-PT30M\r\nEND:VALARM\r\nEND:VEVENT\r\n",
+    );
+    let out = with_reminders(&raw, "a@example.com", &[5]).unwrap();
+    let found = crate::calendar::alarms::parse(&out);
+    let leads = |alarms: &[crate::calendar::alarms::Alarm]| {
+        alarms
+            .iter()
+            .filter_map(|alarm| alarm.lead_minutes())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(leads(found.series.as_deref().unwrap()), [5]);
+    assert_eq!(found.occurrences.len(), 1);
+    assert_eq!(leads(&found.occurrences[0].1), [5]);
+}
+
+#[test]
+fn a_copy_that_reminds_so_already_is_left_alone() {
+    let raw = calendar(
+        "DTSTART:20261102T090000Z\r\nBEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT15M\r\n\
+         END:VALARM\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Now\r\n\
+         TRIGGER;VALUE=DURATION:-PT0S\r\nEND:VALARM\r\n",
+        "",
+    );
+    assert_eq!(with_reminders(&raw, "a@example.com", &[0, 15]), None);
+    assert_eq!(with_reminders(&raw, "b@example.com", &[30]), None);
+    assert_eq!(
+        with_reminders("not a calendar", "a@example.com", &[30]),
+        None
+    );
+}
+
+#[test]
+fn new_alarms_have_their_own_uids() {
+    let raw = calendar("DTSTART:20261102T090000Z\r\n", "");
+    let out = with_reminders(&raw, "a@example.com", &[5, 10, 60]).unwrap();
+    let uids: std::collections::HashSet<String> = lines(&out)
+        .into_iter()
+        .filter(|line| line.starts_with("UID:") && line != "UID:a@example.com")
+        .collect();
+    assert_eq!(uids.len(), 3, "{out}");
+    assert_eq!(reminders_in(&out), (vec![5, 10, 60], 0));
+}
+
+#[test]
+fn lead_triggers_are_written_in_the_largest_whole_unit() {
+    for (minutes, trigger) in [
+        (0, "PT0S"),
+        (5, "-PT5M"),
+        (60, "-PT1H"),
+        (90, "-PT90M"),
+        (120, "-PT2H"),
+        (1440, "-P1D"),
+        (2880, "-P2D"),
+        (10_080, "-P1W"),
+        (11_520, "-P8D"),
+    ] {
+        assert_eq!(lead_trigger(minutes), trigger);
+        assert_eq!(
+            parse_duration(trigger),
+            Some(-minutes * 60_000),
+            "{trigger}"
+        );
+    }
+}

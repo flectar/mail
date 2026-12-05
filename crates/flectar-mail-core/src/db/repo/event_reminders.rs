@@ -161,6 +161,12 @@ pub struct Source {
     pub reminder_minutes: Option<i64>,
     /// It is in an Outlook calendar, which says whether it reminds.
     pub microsoft: bool,
+    /// Its calendar's server has it, so its reminders are the ones there.
+    pub on_server: bool,
+    /// The reminders chosen for it here, in minutes before it starts, while
+    /// its calendar's server doesn't have them, or for good when it is on no
+    /// server.
+    pub chosen: Option<Vec<i64>>,
 }
 
 /// Where the reminders of these events come from.
@@ -170,7 +176,9 @@ pub fn sources(conn: &Connection, event_ids: &[i64]) -> Result<HashMap<i64, Sour
         "SELECT e.id, e.ical_raw, e.reminder_minutes,
                 EXISTS (SELECT 1 FROM calendars c
                         JOIN calendar_connections k ON k.id = c.connection_id
-                        WHERE c.id = e.calendar_id AND k.kind = 'microsoft')
+                        WHERE c.id = e.calendar_id AND k.kind = 'microsoft'),
+                e.calendar_id IS NOT NULL AND e.caldav_href IS NOT NULL,
+                e.chosen_reminders
          FROM calendar_events e
          WHERE e.id IN (SELECT value FROM json_each(?1))",
     )?;
@@ -182,11 +190,66 @@ pub fn sources(conn: &Connection, event_ids: &[i64]) -> Result<HashMap<i64, Sour
                     raw: row.get(1)?,
                     reminder_minutes: row.get(2)?,
                     microsoft: row.get(3)?,
+                    on_server: row.get(4)?,
+                    chosen: minutes_column(row.get(5)?),
                 },
             ))
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(rows)
+}
+
+/// The minutes a chosen-reminders column holds. One this app can't read
+/// counts as no choice, so the event's own reminders apply.
+pub(crate) fn minutes_column(text: Option<String>) -> Option<Vec<i64>> {
+    serde_json::from_str(&text?).ok()
+}
+
+/// The event `?1`, and the other occurrences of its series that the
+/// calendar has as events of their own, as Outlook gives them: reminders are
+/// the series'.
+const WITH_ITS_SERIES: &str = "(id = ?1
+    OR (series_master_id IS NOT NULL
+        AND (calendar_id, series_master_id) =
+            (SELECT calendar_id, series_master_id FROM calendar_events WHERE id = ?1)))";
+
+/// Choose the reminders of an event here, in minutes before it starts.
+pub fn choose(conn: &Connection, event_id: i64, minutes: &[i64]) -> Result<()> {
+    conn.execute(
+        &format!("UPDATE calendar_events SET chosen_reminders = ?2 WHERE {WITH_ITS_SERIES}"),
+        params![event_id, serde_json::to_string(minutes)?],
+    )?;
+    Ok(())
+}
+
+/// The calendar's server has the reminders `minutes` chosen for an event, so
+/// its own reminders apply again, unless another choice came since. An
+/// Outlook calendar's reminder is kept as Outlook gives it, the first.
+pub fn chosen_reached_server(
+    conn: &Connection,
+    event_id: i64,
+    minutes: &[i64],
+    outlook: bool,
+) -> Result<()> {
+    let minutes = serde_json::to_string(minutes)?;
+    if outlook {
+        conn.execute(
+            &format!(
+                "UPDATE calendar_events
+                 SET reminder_minutes = (SELECT value FROM json_each(?2) ORDER BY key LIMIT 1)
+                 WHERE {WITH_ITS_SERIES}"
+            ),
+            params![event_id, minutes],
+        )?;
+    }
+    conn.execute(
+        &format!(
+            "UPDATE calendar_events SET chosen_reminders = NULL
+             WHERE {WITH_ITS_SERIES} AND chosen_reminders = ?2"
+        ),
+        params![event_id, minutes],
+    )?;
+    Ok(())
 }
 
 /// The meeting link of an event, as it is now.

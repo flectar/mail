@@ -18,6 +18,13 @@ pub struct PendingPush {
     pub row: SyncRow,
     /// The calendar the event lives in, or the one a new event goes to.
     pub calendar: Calendar,
+    /// The reminders a new copy of the event goes up with, in minutes before
+    /// it starts: the ones chosen for it, or the default reminders when it
+    /// was made here or answered from mail and has a time, as other
+    /// calendars give theirs to the events they make or accept. Empty for a
+    /// copy the server has: its reminders change apart (see
+    /// [`super::task::REMINDERS_KIND`]).
+    pub reminders: Vec<i64>,
 }
 
 /// The account's pending changes, sorted by destination.
@@ -50,8 +57,9 @@ pub fn destination<'a>(
         .or(default)
 }
 
-/// Snapshot and route the account's pending changes.
-pub fn pending(conn: &Connection, account_id: i64) -> Result<Routes> {
+/// Snapshot and route the account's pending changes. `defaults` are the
+/// default reminders (see [`PendingPush::reminders`]).
+pub fn pending(conn: &Connection, account_id: i64, defaults: &[i64]) -> Result<Routes> {
     let rows = repo::calendar::dirty_rows(conn, account_id)?;
     if rows.is_empty() {
         return Ok(Routes::default());
@@ -80,11 +88,27 @@ pub fn pending(conn: &Connection, account_id: i64) -> Result<Routes> {
                 .or_default()
                 .push(PendingPush {
                     calendar: calendar.clone(),
+                    reminders: first_reminders(&row, defaults),
                     row,
                 });
         }
     }
     Ok(routes)
+}
+
+/// The reminders a new copy of `row`'s event goes up with (see
+/// [`PendingPush::reminders`]).
+fn first_reminders(row: &SyncRow, defaults: &[i64]) -> Vec<i64> {
+    if row.caldav_href.is_some() || row.deleted {
+        return Vec::new();
+    }
+    row.chosen_reminders.clone().unwrap_or_else(|| {
+        if crate::event_reminders::kept_here(&row.event) && !row.event.all_day {
+            defaults.to_vec()
+        } else {
+            Vec::new()
+        }
+    })
 }
 
 #[cfg(test)]
@@ -152,7 +176,7 @@ mod tests {
         .unwrap();
         insert(&c, "on-google", Some(primary), Some("/primary/g.ics"), 1, 0);
 
-        let routes = pending(&c, 1).unwrap();
+        let routes = pending(&c, 1, &[]).unwrap();
         assert_eq!(
             routed(&routes, google.id),
             vec![("mine".into(), primary), ("on-google".into(), primary)]
@@ -187,7 +211,7 @@ mod tests {
         insert(&c, "never-synced", Some(team), None, 0, 1);
         insert(&c, "clean", Some(mine), Some("/me/c.ics"), 0, 0);
 
-        let routes = pending(&c, 1).unwrap();
+        let routes = pending(&c, 1, &[]).unwrap();
         assert_eq!(
             routed(&routes, own.id),
             vec![
@@ -208,7 +232,7 @@ mod tests {
         // Without a writable calendar a new event simply stays pending.
         repo::caldav::set_calendar_enabled(&c, mine, false).unwrap();
         repo::caldav::set_calendar_enabled(&c, team, false).unwrap();
-        let routes = pending(&c, 1).unwrap();
+        let routes = pending(&c, 1, &[]).unwrap();
         assert!(routed(&routes, own.id).is_empty());
         assert_eq!(
             routed(&routes, shared.id),

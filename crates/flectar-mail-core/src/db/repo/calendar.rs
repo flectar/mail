@@ -24,7 +24,7 @@ macro_rules! sync_event_select {
             "SELECT id, account_id, message_id, summary, location, organizer, ",
             "description, attendees_json, join_url, url, rsvp_status, is_local, ",
             "calendar_id, rrule, starts_at, ends_at, all_day, status, method, ",
-            "ical_uid, sequence, caldav_href, etag, ical_raw, deleted ",
+            "ical_uid, sequence, caldav_href, etag, ical_raw, deleted, chosen_reminders ",
             "FROM calendar_events ",
             $tail
         )
@@ -72,6 +72,9 @@ pub struct SyncRow {
     pub etag: Option<String>,
     pub ical_raw: Option<String>,
     pub deleted: bool,
+    /// The reminders chosen for it here that its calendar's server doesn't
+    /// have yet (see [`super::event_reminders::choose`]).
+    pub chosen_reminders: Option<Vec<i64>>,
 }
 
 fn sync_row(row: &Row) -> rusqlite::Result<SyncRow> {
@@ -83,6 +86,7 @@ fn sync_row(row: &Row) -> rusqlite::Result<SyncRow> {
         etag: row.get("etag")?,
         ical_raw: row.get("ical_raw")?,
         deleted: row.get::<_, i64>("deleted")? != 0,
+        chosen_reminders: super::event_reminders::minutes_column(row.get("chosen_reminders")?),
     })
 }
 
@@ -880,6 +884,36 @@ pub fn clear_dirty_set_etag(
         params![event_id, calendar_id, href, etag, ical_raw],
     )?;
     Ok(())
+}
+
+/// The server's copy of an event after a change to it alone, such as its
+/// alarms: the event's fields stay as they are, and so does an edit still
+/// to go up, which goes over this version.
+pub fn set_server_copy(
+    conn: &Connection,
+    event_id: i64,
+    etag: Option<&str>,
+    ical_raw: &str,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE calendar_events SET etag = COALESCE(?2, etag), ical_raw = ?3 WHERE id = ?1",
+        params![event_id, etag, ical_raw],
+    )?;
+    Ok(())
+}
+
+/// The Graph id of the series an occurrence belongs to, when Outlook keeps
+/// the occurrences of a series as events of their own (see
+/// [`set_series_master`]).
+pub fn series_master_of(conn: &Connection, event_id: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT series_master_id FROM calendar_events WHERE id = ?1",
+            params![event_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
 }
 
 /// Rows with unsynced local changes (edits and tombstones) for one account.

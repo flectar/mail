@@ -600,3 +600,250 @@ fn the_default_reminders_are_kept_within_bounds() {
         .collect();
     assert_eq!(minutes, [0, 1, 2, 3, 4]);
 }
+
+/// The reminders actions waiting, by the event each is for.
+async fn queued_reminders(core: &Core) -> Vec<i64> {
+    core.calendar_db
+        .read(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT payload FROM pending_actions WHERE kind = 'cal_reminders' ORDER BY id",
+            )?;
+            let payloads = statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(payloads
+                .iter()
+                .map(|payload| {
+                    serde_json::from_str::<QueuedReminders>(payload)
+                        .unwrap()
+                        .event_id
+                })
+                .collect())
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn reminders_chosen_for_an_event_apply_at_once_and_wait_for_its_server() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let start = now + 3 * HOUR;
+    let id = from_server(
+        &core,
+        1,
+        "/cal/review.ics",
+        server_event(
+            "review@test",
+            start,
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT1H\r\nEND:VALARM\r\n\
+             BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;RELATED=END:-PT5M\r\nEND:VALARM\r\n",
+        ),
+    )
+    .await;
+    assert_eq!(
+        core.event_reminder_choice(id, None).await.unwrap(),
+        ReminderChoice {
+            minutes: vec![60],
+            defaults: false,
+            others: 1,
+            most: MAX_DEFAULT_REMINDERS,
+            changeable: true,
+        }
+    );
+
+    let chosen = core
+        .choose_event_reminders(id, None, vec![30, 10, 10, -5, MAX_LEAD_MINUTES + 1])
+        .await
+        .unwrap();
+    assert_eq!(chosen.minutes, [10, 30]);
+    assert_eq!((chosen.defaults, chosen.others), (false, 1));
+    assert_eq!(queued_reminders(&core).await, [id]);
+    // The choice reminds here before the server has it.
+    assert_eq!(shown_at(&core, now).await.1, Some(start - 30 * MINUTE));
+
+    // Once the server has them, its copy reminds again, as other devices
+    // change it.
+    let minutes = chosen.minutes.clone();
+    core.calendar_db
+        .write(move |conn| repo::event_reminders::chosen_reached_server(conn, id, &minutes, false))
+        .await
+        .unwrap();
+    assert_eq!(
+        core.event_reminder_choice(id, None).await.unwrap().minutes,
+        [60]
+    );
+}
+
+#[tokio::test]
+async fn a_newer_choice_waits_for_its_own_turn() {
+    let (_tmp, core) = core().await;
+    let start = now() + 3 * HOUR;
+    let id = from_server(&core, 1, "/cal/a.ics", server_event("a@test", start, "")).await;
+    core.choose_event_reminders(id, None, vec![10])
+        .await
+        .unwrap();
+    core.choose_event_reminders(id, None, vec![20])
+        .await
+        .unwrap();
+    core.calendar_db
+        .write(move |conn| repo::event_reminders::chosen_reached_server(conn, id, &[10], false))
+        .await
+        .unwrap();
+    assert_eq!(
+        core.event_reminder_choice(id, None).await.unwrap().minutes,
+        [20]
+    );
+}
+
+#[tokio::test]
+async fn an_event_made_here_has_the_default_reminders_until_it_is_on_a_server() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let start = now + 3 * HOUR;
+    let id = made_here(&core, "a@flectar-mail", start, &[]).await;
+    let choice = core.event_reminder_choice(id, None).await.unwrap();
+    assert_eq!((choice.minutes, choice.defaults), (vec![15], true));
+
+    // On a server, it reminds as the copy there says: it went up with the
+    // defaults, and nothing reminds when they were taken away elsewhere.
+    let raw = server_event("a@flectar-mail", start, "");
+    edit(
+        &core,
+        format!(
+            "UPDATE calendar_events SET calendar_id = 1, caldav_href = '/cal/a.ics',
+                 ical_raw = '{raw}' WHERE id = {id}"
+        ),
+    )
+    .await;
+    let choice = core.event_reminder_choice(id, None).await.unwrap();
+    assert_eq!((choice.minutes, choice.defaults), (Vec::new(), false));
+    assert_eq!(shown_at(&core, now).await.1, Some(now + LOOK_AGAIN_MS));
+}
+
+#[tokio::test]
+async fn choosing_for_an_event_on_no_server_keeps_it_here() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let start = now + 3 * HOUR;
+    let id = made_here(&core, "a@flectar-mail", start, &[]).await;
+    let chosen = core
+        .choose_event_reminders(id, None, Vec::new())
+        .await
+        .unwrap();
+    assert_eq!((chosen.minutes, chosen.defaults), (Vec::new(), false));
+    assert!(queued_reminders(&core).await.is_empty());
+    assert!(shown_at(&core, start - 15 * MINUTE).await.0.is_empty());
+
+    core.choose_event_reminders(id, None, vec![120])
+        .await
+        .unwrap();
+    assert_eq!(shown_at(&core, now).await.1, Some(start - 2 * HOUR));
+}
+
+#[tokio::test]
+async fn outlook_keeps_one_reminder_for_a_whole_series() {
+    let (_tmp, core) = core().await;
+    let start = now() + 3 * HOUR;
+    let occurrence = |uid: &str, at: i64| IcsEvent {
+        uid: uid.into(),
+        summary: Some("Weekly".into()),
+        starts_at_ms: at,
+        ends_at_ms: Some(at + HOUR),
+        reminder_minutes: Some(15),
+        ..Default::default()
+    };
+    let (first, second) = (
+        occurrence("week-1", start),
+        occurrence("week-2", start + 7 * 24 * HOUR),
+    );
+    let ids: Vec<i64> = core
+        .calendar_db
+        .write(move |conn| {
+            upsert_remote(conn, 1, 2, "graph-week-1", "e", "", &first)?;
+            upsert_remote(conn, 1, 2, "graph-week-2", "e", "", &second)?;
+            for href in ["graph-week-1", "graph-week-2"] {
+                repo::calendar::set_series_master(conn, 2, href, "graph-series", "series@x")?;
+            }
+            let mut statement =
+                conn.prepare("SELECT id FROM calendar_events ORDER BY caldav_href")?;
+            let ids = statement
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<i64>>>()?;
+            Ok(ids)
+        })
+        .await
+        .unwrap();
+    let choice = core.event_reminder_choice(ids[0], None).await.unwrap();
+    assert_eq!((choice.minutes, choice.most), (vec![15], 1));
+
+    let chosen = core
+        .choose_event_reminders(ids[0], None, vec![30, 10])
+        .await
+        .unwrap();
+    assert_eq!(chosen.minutes, [10]);
+    assert_eq!(
+        core.event_reminder_choice(ids[1], None)
+            .await
+            .unwrap()
+            .minutes,
+        [10],
+        "the series' other occurrence"
+    );
+    let first = ids[0];
+    core.calendar_db
+        .write(move |conn| repo::event_reminders::chosen_reached_server(conn, first, &[10], true))
+        .await
+        .unwrap();
+    for id in ids {
+        let source = core
+            .calendar_db
+            .read(move |conn| Ok(repo::event_reminders::sources(conn, &[id])?.remove(&id)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((source.reminder_minutes, source.chosen), (Some(10), None));
+    }
+}
+
+#[tokio::test]
+async fn a_calendar_the_user_may_only_read_keeps_its_reminders() {
+    let (_tmp, core) = core().await;
+    let start = now() + 3 * HOUR;
+    let id = from_server(&core, 1, "/cal/a.ics", server_event("a@test", start, "")).await;
+    edit(
+        &core,
+        "UPDATE calendars SET read_only = 1 WHERE id = 1".into(),
+    )
+    .await;
+    assert!(
+        !core
+            .event_reminder_choice(id, None)
+            .await
+            .unwrap()
+            .changeable
+    );
+    assert!(
+        core.choose_event_reminders(id, None, vec![10])
+            .await
+            .is_err()
+    );
+    assert!(queued_reminders(&core).await.is_empty());
+}
+
+#[test]
+fn chosen_minutes_are_kept_in_order_once_each() {
+    assert_eq!(
+        lead_minutes(
+            [60, 5, 5, -1, 0, MAX_LEAD_MINUTES, MAX_LEAD_MINUTES + 1],
+            10
+        ),
+        [0, 5, 60, MAX_LEAD_MINUTES]
+    );
+    assert_eq!(lead_minutes([60, 5, 30], 2), [5, 30]);
+    assert_eq!(most_reminders(None), None);
+    assert_eq!(
+        most_reminders(Some(CalendarConnectionKind::Microsoft)),
+        Some(1)
+    );
+}

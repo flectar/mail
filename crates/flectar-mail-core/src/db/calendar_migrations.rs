@@ -154,6 +154,7 @@ CREATE INDEX idx_calendar_actions_due
     Migration::Plain(include_str!("migrations/calendar_007_event_url.sql")),
     Migration::Rows(super::repo::calendar::reread_links),
     Migration::Plain(include_str!("migrations/calendar_008_event_reminders.sql")),
+    Migration::Plain(include_str!("migrations/calendar_009_chosen_reminders.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 

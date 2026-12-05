@@ -95,7 +95,7 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
     }
 
     let subject = row.event.summary.clone().unwrap_or_default();
-    let ev = graph_event(&subject, &row.event);
+    let mut ev = graph_event(&subject, &row.event);
     let calendar_id = push.calendar.id;
     let id = match &row.caldav_href {
         Some(href) => {
@@ -103,6 +103,8 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
             href.clone()
         }
         None => {
+            // Outlook keeps one reminder.
+            ev.reminder = Some(push.reminders.first().copied());
             let id =
                 graph::create_calendar_event(owner, token, Some(&push.calendar.url), &ev).await?;
             if id.is_empty() {
@@ -147,6 +149,7 @@ fn graph_event<'a>(
                 name: a.name.clone(),
             })
             .collect(),
+        reminder: None,
     }
 }
 

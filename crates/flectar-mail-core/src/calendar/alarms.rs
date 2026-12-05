@@ -9,6 +9,9 @@ use super::{param, parse_dt, parse_duration, parse_vtimezones, resolve_dt, split
 /// How many times an alarm may go off again after the first. RFC 5545 sets
 /// no limit; this keeps a malformed one from reminding all day.
 const MAX_REPEAT: u32 = 10;
+/// The furthest ahead of its event a reminder can be chosen, in minutes:
+/// four weeks, as Google Calendar allows.
+pub const MAX_LEAD_MINUTES: i64 = 4 * 7 * 24 * 60;
 
 /// When an alarm goes off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +70,50 @@ impl Alarm {
     pub fn acknowledged_after(&self, first: i64) -> bool {
         self.acknowledged.is_some_and(|at| at >= first)
     }
+
+    /// How many minutes before the start it goes off, when it is a
+    /// reminder as people choose them: by the start, at it or before, in
+    /// whole minutes, and no further ahead than [`MAX_LEAD_MINUTES`].
+    pub fn lead_minutes(&self) -> Option<i64> {
+        match self.trigger {
+            Trigger::Start(offset) if offset <= 0 && offset % 60_000 == 0 => {
+                Some(-offset / 60_000).filter(|&minutes| minutes <= MAX_LEAD_MINUTES)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// What one VALARM does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AlarmKind {
+    /// It reminds here (see [`parse`]).
+    Reminds(Alarm),
+    /// Nothing (ACTION:NONE): what Apple's calendars write for "None".
+    Nothing,
+    /// Something else, such as sending mail.
+    Other,
+}
+
+/// What the VALARM in `lines`, from its BEGIN to its END, does.
+pub(crate) fn kind_of(lines: &[String]) -> AlarmKind {
+    let mut draft = Draft::default();
+    let mut depth = 0usize;
+    for line in lines {
+        let Some((key, params, value)) = split_prop(line) else {
+            continue;
+        };
+        match key.as_str() {
+            "BEGIN" => depth += 1,
+            "END" => depth = depth.saturating_sub(1),
+            _ if depth == 1 => draft.read(&key, &params, value),
+            _ => {}
+        }
+    }
+    if draft.action.as_deref() == Some("NONE") {
+        return AlarmKind::Nothing;
+    }
+    draft.finish().map_or(AlarmKind::Other, AlarmKind::Reminds)
 }
 
 /// The alarms of an event's VEVENTs.
@@ -317,6 +364,56 @@ mod tests {
         assert!(!alarms[0].acknowledged_after(first + 2 * MINUTE));
         // A repeat without a gap between is no repeat.
         assert_eq!((alarms[1].repeat, alarms[1].every), (0, 0));
+    }
+
+    #[test]
+    fn tells_reminders_people_choose_from_other_alarms() {
+        let kind = |text: &str| {
+            kind_of(
+                &unfold(&format!("BEGIN:VALARM\r\n{text}END:VALARM\r\n"))
+                    .into_iter()
+                    .map(Cow::into_owned)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let lead = |text: &str| match kind(text) {
+            AlarmKind::Reminds(alarm) => alarm.lead_minutes(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(lead("ACTION:DISPLAY\r\nTRIGGER:-PT15M\r\n"), Some(15));
+        assert_eq!(lead("ACTION:AUDIO\r\nTRIGGER:PT0S\r\n"), Some(0));
+        assert_eq!(
+            lead("ACTION:DISPLAY\r\nTRIGGER:-P4W\r\n"),
+            Some(MAX_LEAD_MINUTES)
+        );
+        assert_eq!(lead("ACTION:DISPLAY\r\nTRIGGER:-P5W\r\n"), None);
+        assert_eq!(
+            lead("ACTION:DISPLAY\r\nTRIGGER:PT5M\r\n"),
+            None,
+            "after it starts"
+        );
+        assert_eq!(lead("ACTION:DISPLAY\r\nTRIGGER:-PT90S\r\n"), None);
+        assert_eq!(
+            lead("ACTION:DISPLAY\r\nTRIGGER;RELATED=END:-PT5M\r\n"),
+            None
+        );
+        assert_eq!(
+            lead("ACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20261209T170000Z\r\n"),
+            None
+        );
+        assert_eq!(
+            kind("ACTION:NONE\r\nTRIGGER;VALUE=DATE-TIME:19760401T005545Z\r\n"),
+            AlarmKind::Nothing
+        );
+        assert_eq!(kind("ACTION:EMAIL\r\nTRIGGER:-P1D\r\n"), AlarmKind::Other);
+        // A place it goes off at, inside, isn't its trigger.
+        assert_eq!(
+            kind(
+                "ACTION:DISPLAY\r\nTRIGGER:-PT1H\r\nBEGIN:VLOCATION\r\nUID:x\r\n\
+                 TRIGGER:-PT2H\r\nEND:VLOCATION\r\n"
+            ),
+            AlarmKind::Reminds(Alarm::before_start(60))
+        );
     }
 
     #[test]
