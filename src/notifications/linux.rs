@@ -10,6 +10,10 @@
 //! Both use the session bus connection ashpd keeps for the other portals, so
 //! notifications add no connection and no thread where a portal runs. So does
 //! the count on the app's icon.
+//!
+//! A reminder before an event is critical: GNOME and KDE keep it on screen
+//! until answered, as the notification spec asks of what the user will most
+//! likely want to know about.
 
 use super::{
     Alert, AlertId, Availability, Badge, Controls, Failure, FixedWords, HostFuture,
@@ -345,6 +349,11 @@ mod imp {
     const PATH: &str = "/org/freedesktop/Notifications";
     /// The freedesktop sound theme's name for new email.
     const SOUND: &str = "message-new-email";
+    /// Its name for an alarm going off, which calendars play for reminders.
+    const REMINDER_SOUND: &str = "alarm-clock-elapsed";
+    /// The spec's urgency levels.
+    const NORMAL: u8 = 1;
+    const CRITICAL: u8 = 2;
 
     pub(super) struct Service {
         proxy: zbus::Proxy<'static>,
@@ -477,16 +486,23 @@ mod imp {
                     actions.extend([act.key().to_owned(), label.clone()]);
                 }
             }
+            let reminder = matches!(alert.id, AlertId::Reminder { .. });
             let mut hints: HashMap<&str, zvariant::Value> = HashMap::from([
                 ("desktop-entry", APP_ID.into()),
-                ("category", "email.arrived".into()),
-                ("urgency", zvariant::Value::U8(1)),
+                (
+                    "urgency",
+                    zvariant::Value::U8(if reminder { CRITICAL } else { NORMAL }),
+                ),
             ]);
-            if alert.sound {
-                hints.insert("sound-name", SOUND.into());
-            } else {
-                hints.insert("suppress-sound", true.into());
+            // The spec has no category for calendars.
+            if !reminder {
+                hints.insert("category", "email.arrived".into());
             }
+            match (alert.sound, reminder) {
+                (true, false) => hints.insert("sound-name", SOUND.into()),
+                (true, true) => hints.insert("sound-name", REMINDER_SOUND.into()),
+                (false, _) => hints.insert("suppress-sound", true.into()),
+            };
             let arguments = (
                 "Flectar Mail",
                 replaces,
@@ -626,6 +642,7 @@ mod imp {
                 account_id: 1,
                 thread_id: Some(2),
                 message_id: Some(3),
+                event: None,
             };
             let mut shown = Shown {
                 server: OwnedUniqueName::try_from(":1.2").ok(),
@@ -645,6 +662,7 @@ mod imp {
                     account: None,
                     received_at: 0,
                     sound: false,
+                    expires_at: None,
                     open,
                     actions: Vec::new(),
                 },
@@ -738,9 +756,14 @@ mod imp {
             let action = format!("app.{ACTION}");
             let target = payload(alert.open, Act::Open);
             let body = body_text(alert);
+            // GNOME keeps an urgent one on screen until answered.
+            let priority = match alert.id {
+                AlertId::Reminder { .. } => Priority::Urgent,
+                AlertId::Message { .. } | AlertId::Summary { .. } => Priority::Normal,
+            };
             let mut notification = Notification::new(&alert.title)
                 .body(body.as_str())
-                .priority(Priority::Normal)
+                .priority(priority)
                 .default_action(action.as_str())
                 .default_action_target(target.as_str());
             for (act, label) in &alert.actions {

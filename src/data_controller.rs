@@ -775,6 +775,7 @@ pub(super) fn restore_account_backup(
     app.set_notifications_enabled(settings.notifications_enabled);
     app.set_notification_sound_enabled(settings.sound_enabled);
     app.set_unread_badge_enabled(settings.unread_badge_enabled);
+    crate::settings_controller::apply_event_reminders(app, &settings);
     app.global::<Updates>()
         .set_enabled(settings.check_for_updates);
     crate::updates::set_enabled(settings.check_for_updates);
@@ -1774,6 +1775,10 @@ pub(super) fn register_data_management_callbacks(
                     app.set_notifications_enabled(true);
                     app.set_notification_sound_enabled(true);
                     app.set_unread_badge_enabled(true);
+                    crate::settings_controller::apply_event_reminders(
+                        &app,
+                        &flectar_mail_core::models::Settings::default(),
+                    );
                     app.global::<Updates>().set_enabled(true);
                     crate::updates::set_enabled(true);
                     app.set_notification_scope("important".into());

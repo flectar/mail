@@ -2329,6 +2329,30 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Keep this device's reminder settings. Turning the sound back on
+    /// keeps a sound already chosen.
+    pub async fn set_event_reminders(
+        &self,
+        enabled: bool,
+        defaults: Vec<i64>,
+        snooze_minutes: i64,
+        sound: bool,
+    ) -> Result<(), String> {
+        let mut settings = self.load_settings().await?;
+        settings.event_reminders = enabled;
+        settings.default_reminders = defaults;
+        settings.reminder_snooze_minutes = snooze_minutes;
+        if !sound {
+            settings.reminder_sound = "none".into();
+        } else if settings.reminder_sound == "none" {
+            settings.reminder_sound.clear();
+        }
+        self.core
+            .set_settings(settings)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn set_custom_theme(&self, custom_theme: CustomTheme) -> Result<(), String> {
         let mut settings = self.load_settings().await?;
         settings.custom_theme = custom_theme;

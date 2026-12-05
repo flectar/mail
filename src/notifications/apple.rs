@@ -83,6 +83,10 @@ const ROUTE_KEY: &str = "route";
 /// the account can, and deletes otherwise.
 const ARCHIVE_CATEGORY: &str = "mail-archive";
 const DELETE_CATEGORY: &str = "mail-delete";
+/// The button sets of reminders: Join leads where the event has a meeting
+/// link.
+const REMINDER_CATEGORY: &str = "reminder";
+const REMINDER_JOIN_CATEGORY: &str = "reminder-join";
 
 thread_local! {
     /// The center keeps only a weak reference to its delegate.
@@ -313,6 +317,21 @@ impl NotificationHost for Host {
         let moves = UNNotificationActionOptions::empty();
         #[cfg(not(target_os = "macos"))]
         let moves = UNNotificationActionOptions::AuthenticationRequired;
+        let reminder = |identifier: &str, join: bool| {
+            let none = UNNotificationActionOptions::empty();
+            let mut actions = Vec::with_capacity(3);
+            if join {
+                actions.push(action(Act::Join, &words.join, none));
+            }
+            actions.push(action(Act::Snooze, &words.snooze, none));
+            actions.push(action(Act::Dismiss, &words.dismiss, none));
+            UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+                &NSString::from_str(identifier),
+                &NSArray::from_retained_slice(&actions),
+                &NSArray::new(),
+                UNNotificationCategoryOptions::empty(),
+            )
+        };
         let categories = NSSet::from_retained_slice(&[
             category(
                 ARCHIVE_CATEGORY,
@@ -326,6 +345,8 @@ impl NotificationHost for Host {
                     UNNotificationActionOptions::Destructive | moves,
                 ),
             ),
+            reminder(REMINDER_CATEGORY, false),
+            reminder(REMINDER_JOIN_CATEGORY, true),
         ]);
         // Replaces what was registered: the categories of notifications from
         // an earlier run keep their buttons, in the new language.
@@ -385,15 +406,31 @@ fn request(alert: &Alert) -> Retained<UNNotificationRequest> {
         }
         None => content.setBody(&NSString::from_str(&summary_body(alert))),
     }
-    // macOS groups a mail app's notifications by account.
-    content.setThreadIdentifier(&NSString::from_str(&format!(
-        "account-{}",
-        alert.id.account_id()
-    )));
-    if alert.actions.iter().any(|(act, _)| *act == Act::Archive) {
-        content.setCategoryIdentifier(&NSString::from_str(ARCHIVE_CATEGORY));
-    } else if !alert.actions.is_empty() {
-        content.setCategoryIdentifier(&NSString::from_str(DELETE_CATEGORY));
+    // macOS groups a mail app's notifications by account, and reminders
+    // apart from mail.
+    let (thread, category) = match alert.id {
+        AlertId::Reminder { .. } => (
+            "reminders".to_owned(),
+            Some(if alert.actions.iter().any(|(act, _)| *act == Act::Join) {
+                REMINDER_JOIN_CATEGORY
+            } else {
+                REMINDER_CATEGORY
+            }),
+        ),
+        AlertId::Message { account_id, .. } | AlertId::Summary { account_id } => (
+            format!("account-{account_id}"),
+            if alert.actions.iter().any(|(act, _)| *act == Act::Archive) {
+                Some(ARCHIVE_CATEGORY)
+            } else if !alert.actions.is_empty() {
+                Some(DELETE_CATEGORY)
+            } else {
+                None
+            },
+        ),
+    };
+    content.setThreadIdentifier(&NSString::from_str(&thread));
+    if let Some(category) = category {
+        content.setCategoryIdentifier(&NSString::from_str(category));
     }
     if alert.sound {
         content.setSound(Some(&UNNotificationSound::defaultSound()));

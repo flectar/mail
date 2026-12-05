@@ -1,0 +1,45 @@
+// Reminders before events, as Settings > Notifications sets them on this
+// device (src/settings_controller.rs).
+export global EventReminders {
+    // The app raises reminders on this system: the desktop, with a
+    // notification service.
+    in property <bool> supported;
+    in-out property <bool> enabled: true;
+    // The default reminders, as indexes into `lead-choices`: how long before
+    // an event made here, or an invitation answered from mail, it reminds.
+    in property <[int]> defaults: [3];
+    // At most this many default reminders.
+    in property <int> most-defaults: 5;
+    // How long Snooze puts a reminder off, as an index into `snooze-choices`.
+    in-out property <int> snooze-index: 0;
+    in-out property <bool> sound: true;
+
+    // In step with REMINDER_LEADS in src/settings_controller.rs.
+    out property <[string]> lead-choices: [
+        @tr("At the time of the event"),
+        @tr("{n} minute before" | "{n} minutes before" % 5),
+        @tr("{n} minute before" | "{n} minutes before" % 10),
+        @tr("{n} minute before" | "{n} minutes before" % 15),
+        @tr("{n} minute before" | "{n} minutes before" % 30),
+        @tr("{n} hour before" | "{n} hours before" % 1),
+        @tr("{n} hour before" | "{n} hours before" % 2),
+        @tr("{n} day before" | "{n} days before" % 1),
+        @tr("{n} day before" | "{n} days before" % 2),
+        @tr("{n} week before" | "{n} weeks before" % 1),
+    ];
+    // In step with SNOOZE_MINUTES in src/settings_controller.rs.
+    out property <[string]> snooze-choices: [
+        @tr("{n} minute" | "{n} minutes" % 5),
+        @tr("{n} minute" | "{n} minutes" % 10),
+        @tr("{n} minute" | "{n} minutes" % 15),
+        @tr("{n} minute" | "{n} minutes" % 30),
+        @tr("{n} hour" | "{n} hours" % 1),
+    ];
+
+    // Keep `enabled`, `snooze-index` and `sound` as they are now.
+    callback save();
+    callback add-default();
+    // Make the default reminder in this row the one at this index.
+    callback change-default(int, int);
+    callback remove-default(int);
+}

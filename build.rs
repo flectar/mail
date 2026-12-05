@@ -139,6 +139,12 @@ fn generate_notification_words() {
         ("", "Delete"),
         ("", "New mail"),
         ("", "New mail without sound"),
+        ("a button that opens an online meeting", "Join"),
+        (
+            "a reminder's button that shows it again a few minutes later",
+            "Snooze",
+        ),
+        ("a reminder's button that takes it away", "Dismiss"),
     ];
     const PLURALS: &[(&str, &str)] = &[
         ("", "{n} new message"),

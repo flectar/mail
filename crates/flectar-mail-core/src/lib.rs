@@ -16,6 +16,7 @@ pub mod db;
 pub mod device_sync;
 pub mod embed;
 pub mod error;
+mod event_reminders;
 pub mod events;
 mod file_io;
 pub mod files;
@@ -270,6 +271,9 @@ pub use crate::db::repo::notifications::{
     NewMailNotification, NotificationBatch, NotificationOutcome, ShownNotification, Withdrawal,
 };
 pub use crate::db::snapshot::DatabaseSnapshotManifest;
+pub use crate::event_reminders::{
+    EventReminder, MAX_DEFAULT_REMINDERS, ReminderOutcome, ShownReminder,
+};
 pub use crate::network::{AccountNetwork, NetworkCheck, NetworkSettings, ProxyPassword};
 
 /// Read the presentation state needed to lay out the first application frame.
@@ -3842,6 +3846,7 @@ impl Core {
             .write(|conn| {
                 conn.execute_batch(
                     "DELETE FROM pending_actions;
+                     DELETE FROM calendar_reminders;
                      DELETE FROM calendar_events;
                      DELETE FROM message_calendars;
                      DELETE FROM calendars;
@@ -8817,6 +8822,7 @@ impl Core {
             }
         }
 
+        self.bus.emit(CoreEvent::RemindersChanged);
         self.calendar_db
             .read(move |conn| repo::calendar::get(conn, event_id))
             .await?
@@ -9056,6 +9062,7 @@ impl Core {
             }
             AnswerRoute::Mail { store: false } => {}
         }
+        self.bus.emit(CoreEvent::RemindersChanged);
         self.calendar_db
             .read(move |conn| repo::calendar::get(conn, event_id))
             .await?
@@ -9169,6 +9176,7 @@ impl Core {
 
         self.enqueue_cal_push(event_id, existing.account_id, "cal_put")
             .await?;
+        self.bus.emit(CoreEvent::RemindersChanged);
         self.calendar_db
             .read(move |conn| repo::calendar::get(conn, event_id))
             .await?
@@ -9256,6 +9264,7 @@ impl Core {
                 .write(move |conn| repo::calendar::hard_delete(conn, event_id))
                 .await?;
         }
+        self.bus.emit(CoreEvent::RemindersChanged);
         Ok(())
     }
 
@@ -11600,13 +11609,22 @@ impl Core {
                 // App keys saved here go to this user's other devices.
                 let app_keys = device_sync::note_app_keys_saved(&tx, &previous, &settings)?;
                 tx.commit()?;
-                Ok(device_sync::synced_settings_changed(&previous, &settings) || app_keys)
+                let reminders = previous.event_reminders != settings.event_reminders
+                    || previous.default_reminders != settings.default_reminders;
+                Ok((
+                    device_sync::synced_settings_changed(&previous, &settings) || app_keys,
+                    reminders,
+                ))
             })
             .await?;
+        let (synced, reminders) = synced;
         // Keep the resolver in the same order as persisted writes.
         apply_oauth_settings(&oauth_settings);
         if synced {
             self.device_sync_now();
+        }
+        if reminders {
+            self.bus.emit(CoreEvent::RemindersChanged);
         }
         // Downloads that waited for an unmetered connection go on (#253).
         if self
