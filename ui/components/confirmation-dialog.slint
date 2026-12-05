@@ -125,15 +125,15 @@ export component ConfirmationDialog inherits Rectangle {
                 if root.subject != "" : Text { text: root.subject; color: root.body-color; font-size: TypeScale.secondary; font-weight: 600; wrap: char-wrap; }
                 Text { min-height: 42px; text: root.description; color: root.body-color; font-size: TypeScale.secondary; wrap: word-wrap; vertical-alignment: center; }
                 Text { min-height: 26px; text: root.detail; color: root.muted-color; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
-                if root.action-label != "" : Button { height: 34px; text: root.action-label; enabled: root.action-enabled; clicked => { root.action(); } }
+                if root.action-label != "" : Button { height: LayoutMetrics.medium-control-height; text: root.action-label; enabled: root.action-enabled; clicked => { root.action(); } }
                 if root.action-label != "" && root.action-status != "" : Text { text: root.action-status; color: root.body-color; font-size: TypeScale.caption; wrap: word-wrap; }
                 Rectangle { vertical-stretch: 1; }
 
                 GridLayout {
                     height: panel.width < 360px ? 76px : 34px;
                     spacing: 8px;
-                    Button { row: 0; col: 0; height: 34px; text: root.cancel-label; selected: !root.confirm-selected; clicked => { root.cancel(); } }
-                    Button { row: panel.width < 360px ? 1 : 0; col: panel.width < 360px ? 0 : 1; height: 34px; text: root.confirm-label; destructive: root.destructive; primary: !root.destructive; clicked => { root.confirm(); } }
+                    Button { row: 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.cancel-label; selected: !root.confirm-selected; clicked => { root.cancel(); } }
+                    Button { row: panel.width < 360px ? 1 : 0; col: panel.width < 360px ? 0 : 1; height: LayoutMetrics.medium-control-height; text: root.confirm-label; destructive: root.destructive; primary: !root.destructive; clicked => { root.confirm(); } }
                 }
             }
         }

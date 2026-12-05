@@ -234,6 +234,9 @@
     "screen-full.svg": {
       "source": "maximize"
     },
+    "screen-normal.svg": {
+      "source": "minimize"
+    },
     "search.svg": {
       "source": "search"
     },
@@ -604,6 +607,10 @@
     "maximize": {
       "path": "sources/maximize.svg",
       "sha256": "ec608f4e02fa0f9ec9da6b0b9b50b4796def96462d2095211ea2714b740db35b"
+    },
+    "minimize": {
+      "path": "sources/minimize.svg",
+      "sha256": "9a873133e7a6d9d0a2edfc48c995e8c4a23d07d9569706943a0343adae08cdbe"
     },
     "minus": {
       "path": "sources/minus.svg",

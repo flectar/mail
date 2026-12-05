@@ -459,8 +459,8 @@ export component IconButton inherits Rectangle {
     private property <bool> tooltip-shown: root.tooltip-text != ""
         && (ActionTooltip.keyboard ? keyboard.has-focus : hit-area.has-hover);
 
-    width: 32px;
-    height: 32px;
+    width: LayoutMetrics.small-control-height;
+    height: LayoutMetrics.small-control-height;
     border-radius: LayoutMetrics.corner-radius;
     private property <color> fill-color: root.primary
         ? (hit-area.pressed ? root.primary-pressed-background : hit-area.has-hover ? root.primary-hover-background : root.primary-background)
@@ -630,7 +630,7 @@ export component LineEdit inherits Rectangle {
         }
     }
 
-    height: 36px;
+    height: LayoutMetrics.medium-control-height;
     min-width: 80px;
     border-radius: LayoutMetrics.corner-radius;
 

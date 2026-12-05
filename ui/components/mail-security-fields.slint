@@ -91,7 +91,7 @@ export component MailSecurityFields inherits VerticalBox {
             spacing: 4px;
             Text { text: root.incoming-protocol == "pop3" ? @tr("POP3 encryption") : @tr("IMAP encryption"); color: AppTheme.secondary; font-size: TypeScale.caption; }
             incoming-encryption := Select {
-                height: 36px;
+                height: LayoutMetrics.medium-control-height;
                 min-width: 0px;
                 enabled: root.enabled;
                 model: ["SSL/TLS", "STARTTLS", @tr("None (unencrypted)")];
@@ -109,7 +109,7 @@ export component MailSecurityFields inherits VerticalBox {
             visible: root.sends-mail;
             Text { text: @tr("SMTP encryption"); color: AppTheme.secondary; font-size: TypeScale.caption; }
             smtp-encryption := Select {
-                height: 36px;
+                height: LayoutMetrics.medium-control-height;
                 min-width: 0px;
                 enabled: root.enabled;
                 model: ["SSL/TLS", "STARTTLS", @tr("None (unencrypted)")];
@@ -123,7 +123,7 @@ export component MailSecurityFields inherits VerticalBox {
         color: AppTheme.destructive; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
     }
     if root.uses-tls : Button {
-        height: 36px;
+        height: LayoutMetrics.medium-control-height;
         text: root.certificate-pem != "" ? @tr("Manage trusted certificate") : @tr("Custom server certificate…");
         label-overflow: elide;
         enabled: root.enabled;
@@ -136,10 +136,10 @@ export component MailSecurityFields inherits VerticalBox {
             text: @tr("For Proton Bridge, export its certificate from Bridge settings and import it here. Only trust certificates from your server administrator. Server names and expiry dates are still checked.");
             color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
         }
-        Button { height: 36px; text: @tr("Import certificate file"); label-overflow: elide; enabled: root.enabled; clicked => { root.import-certificate(); } }
+        Button { height: LayoutMetrics.medium-control-height; text: @tr("Import certificate file"); label-overflow: elide; enabled: root.enabled; clicked => { root.import-certificate(); } }
         TextEdit { height: 90px; enabled: root.enabled; text <=> root.certificate-pem; }
         Text { text: @tr("PEM certificate only. Do not paste a private key."); color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height; }
-        if root.certificate-pem != "" : Button { height: 36px; text: @tr("Remove certificate"); label-overflow: elide; enabled: root.enabled; clicked => { root.certificate-pem = ""; } }
+        if root.certificate-pem != "" : Button { height: LayoutMetrics.medium-control-height; text: @tr("Remove certificate"); label-overflow: elide; enabled: root.enabled; clicked => { root.certificate-pem = ""; } }
     }
     if root.uses-tls && root.certificate-pem != "" && !root.certificate-expanded : Text {
         text: @tr("Custom certificate added for this account."); color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
@@ -282,7 +282,7 @@ export component MailAdvancedFields inherits VerticalBox {
                 spacing: 4px;
                 Text { text: root.incoming-protocol == "pop3" ? @tr("POP3 sign-in") : @tr("IMAP sign-in"); color: AppTheme.secondary; font-size: TypeScale.caption; }
                 Select {
-                    height: 36px;
+                    height: LayoutMetrics.medium-control-height;
                     min-width: 0px;
                     enabled: root.enabled;
                     model: root.incoming-protocol == "pop3"
@@ -301,7 +301,7 @@ export component MailAdvancedFields inherits VerticalBox {
                 visible: root.sends-mail;
                 Text { text: @tr("SMTP sign-in"); color: AppTheme.secondary; font-size: TypeScale.caption; }
                 Select {
-                    height: 36px;
+                    height: LayoutMetrics.medium-control-height;
                     min-width: 0px;
                     enabled: root.enabled;
                     model: [@tr("Automatic"), "PLAIN", "LOGIN", @tr("No sign-in")];

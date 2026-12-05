@@ -1,6 +1,6 @@
 import { HorizontalBox } from "std-widgets.slint";
 import { IconButton } from "controls.slint";
-import { AppTheme } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
 
 // Error and status text stays selectable, while the explicit action makes
 // copying long protocol diagnostics practical on both pointer and touch UIs.
@@ -34,8 +34,8 @@ export component CopyableDiagnostic inherits Rectangle {
         }
 
         IconButton {
-            width: 28px;
-            height: 28px;
+            width: LayoutMetrics.small-control-height;
+            height: LayoutMetrics.small-control-height;
             icon: @image-url("../icons/lucide/outline/copy.svg");
             icon-color: root.text-color;
             idle-background: transparent;
