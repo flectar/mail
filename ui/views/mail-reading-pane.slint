@@ -1625,35 +1625,6 @@ export component MailReadingPane inherits FocusScope {
                                         ReaderControl { compact: root.compact; icon: @image-url("../icons/lucide/outline/chevron-down.svg"); tooltip-text: @tr("Next match"); clicked => { EmailReader.find(EmailReader.query, 1); } }
                                         ReaderControl { compact: root.compact; icon: @image-url("../icons/lucide/outline/x.svg"); tooltip-text: @tr("Close find"); clicked => { EmailReader.find-open = false; } }
                                     }
-                                    // RFC 2369 list mail: a way out, above the message as
-                                    // Apple Mail, Outlook and Fastmail put it.
-                                    if Unsubscribe.available && !LocalMailUi.selected : HorizontalBox {
-                                        // The padding leaves the button's height, so the
-                                        // text and icon center on it.
-                                        height: root.compact ? 44px : 32px; padding: 0px; spacing: 8px;
-                                        padding-top: root.compact ? 4px : 3px; padding-bottom: root.compact ? 4px : 3px;
-                                        accessible-role: groupbox;
-                                        accessible-label: @tr("This message is from a mailing list.");
-                                        Rectangle {
-                                            width: LayoutMetrics.icon-size;
-                                            Image {
-                                                y: (parent.height - self.height) / 2;
-                                                width: LayoutMetrics.icon-size; height: LayoutMetrics.icon-size;
-                                                source: @image-url("../icons/lucide/outline/mail-x.svg");
-                                                colorize: root.secondary-text;
-                                                image-fit: contain;
-                                                accessible-role: none;
-                                            }
-                                        }
-                                        Text { text: @tr("This message is from a mailing list."); overflow: elide; color: root.secondary-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        Button {
-                                            width: max(96px, self.content-width);
-                                            height: root.compact ? 36px : 26px;
-                                            text: @tr("Unsubscribe");
-                                            accessible-id: "message-unsubscribe";
-                                            clicked => { Unsubscribe.start(); }
-                                        }
-                                    }
                                     // A sender asked to be notified when the message is
                                     // read (RFC 8098), and Settings says to ask.
                                     if ReadReceipts.available && !LocalMailUi.selected : ReceiptRequestBar {
@@ -2431,6 +2402,19 @@ export component MailReadingPane inherits FocusScope {
                                         }
 
                                         Rectangle { horizontal-stretch: 1; }
+
+                                        // RFC 2369 list mail: a way out where the
+                                        // message ends, as newsletters put theirs.
+                                        if Unsubscribe.available && !LocalMailUi.selected : Button {
+                                            width: self.content-width;
+                                            height: root.compact ? 36px : 30px;
+                                            text: @tr("Unsubscribe");
+                                            has-icon: true;
+                                            icon: @image-url("../icons/lucide/outline/mail-x.svg");
+                                            accessible-description: @tr("This message is from a mailing list.");
+                                            accessible-id: "message-unsubscribe";
+                                            clicked => { Unsubscribe.start(); }
+                                        }
 
                                         if !root.compact && !root.selected_is_draft : ReaderControl {
                                             interactive: root.has_selected;
