@@ -3765,6 +3765,45 @@ async fn a_full_sync_leaves_left_out_folders_out_and_keeps_their_mail() {
     mock.task.abort();
 }
 
+/// The server dates a draft by its upload, some time after an agent saved
+/// it here. Sync takes that date, and the draft stays the agent's.
+#[tokio::test]
+async fn an_agents_draft_stays_its_own_after_a_sync() {
+    let uploaded = json!({
+        "id": "E1", "blobId": "blob-E1", "threadId": "T1",
+        "mailboxIds": {"drafts-remote": true}, "keywords": {"$draft": true, "$seen": true},
+        "size": 100, "receivedAt": "2026-10-08T12:00:00Z",
+        "messageId": ["plans@mail.example"],
+        "from": [{"name": "Reader", "email": "reader@mail.example"}],
+        "to": [{"name": "Alice", "email": "alice@mail.example"}],
+        "subject": "Plans", "hasAttachment": false, "attachments": [], "preview": "Plans"
+    });
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+        emails: vec![uploaded],
+        ..MockJmap::default()
+    })
+    .await;
+    ctx.db
+        .write(move |conn| repo::agent_drafts::record(conn, draft, "Test agent"))
+        .await
+        .unwrap();
+    run_sync(&ctx, &config, &mock.connected).await.unwrap();
+    let (date, unchanged) = ctx
+        .db
+        .read(move |conn| {
+            let date: i64 =
+                conn.query_row("SELECT date FROM messages WHERE id = ?1", [draft], |row| {
+                    row.get(0)
+                })?;
+            Ok((date, repo::agent_drafts::unchanged(conn, draft)?))
+        })
+        .await
+        .unwrap();
+    assert_eq!(date, 1_791_460_800_000);
+    assert!(unchanged);
+    mock.task.abort();
+}
+
 /// An agent's draft, `E1` on the server, and a save of the agent that waits
 /// to upload, with its id.
 async fn agents_draft(

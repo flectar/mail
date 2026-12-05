@@ -1660,7 +1660,11 @@ async fn persist_emails(
                 let size = i64::try_from(email.size()).map_err(|_| {
                     CoreError::Jmap(format!("Email {remote_id} size exceeds local limits"))
                 })?;
-                let existing = match repo::messages::by_jmap_id(&tx, account_id, &remote_id)? {
+                let linked = repo::messages::by_jmap_id(&tx, account_id, &remote_id)?;
+                // An Email never changes, so a message linked to it holds what
+                // the server has.
+                let same_email = linked.is_some();
+                let existing = match linked {
                     Some(row) => Some(row),
                     None => match message_id.as_deref() {
                         Some(message_id) => repo::messages::jmap_adoption_candidate(
@@ -1857,6 +1861,11 @@ async fn persist_emails(
                         &remote_id,
                         blob_id.as_deref(),
                     )?;
+                    // The server dates an agent's draft by its upload. Another
+                    // app that changes it writes a new Email.
+                    if same_email && is_draft {
+                        repo::agent_drafts::redate(&tx, local_id)?;
+                    }
                     // Another device sent or declined the read receipt.
                     if receipt_answered {
                         repo::messages::mark_receipt_handled(&tx, local_id)?;
