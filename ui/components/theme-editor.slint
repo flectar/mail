@@ -360,7 +360,7 @@ export component RuntimeColorPicker inherits Rectangle {
             }
             hex-field := LineEdit {
                 horizontal-stretch: 1;
-                height: 32px;
+                height: LayoutMetrics.small-control-height;
                 text <=> root.hex-value;
                 invalid: !root.hex-valid;
                 placeholder-text: "#RRGGBB";
