@@ -4098,6 +4098,13 @@ async fn save_remote_draft(
     api: &GmailApi,
     draft_id: i64,
 ) -> Result<()> {
+    if agent_draft_replaced(ctx, api, GMAIL_API, draft_id).await? {
+        // Sync gets the version of the user. The agent loses the draft.
+        return ctx
+            .db
+            .write(move |conn| repo::agent_drafts::forget(conn, draft_id))
+            .await;
+    }
     let prepared = prepare_draft(ctx, config, api, draft_id).await?;
     let value = match api
         .upsert_draft(
@@ -4144,6 +4151,44 @@ async fn save_remote_draft(
         api.delete_draft(&cleanup_draft_id).await?;
     }
     Ok(())
+}
+
+/// Whether someone changed or threw away an agent's draft in another app, and
+/// sync did not get that yet. Each edit of a draft gives it a new message, so
+/// the message that this device knows is then gone, or in Trash or Spam.
+async fn agent_draft_replaced(
+    ctx: &SyncCtx,
+    api: &GmailApi,
+    base: &str,
+    draft_id: i64,
+) -> Result<bool> {
+    let known: Option<String> = ctx
+        .db
+        .read(move |conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT m.gm_msgid
+                     FROM agent_drafts d JOIN messages m ON m.id = d.draft_id
+                     WHERE d.draft_id = ?1 AND m.gm_msgid IS NOT NULL",
+                    params![draft_id],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        })
+        .await?;
+    let Some(message_id) = known else {
+        return Ok(false);
+    };
+    let url = format!("{base}/messages/{}?format=minimal", urlencode(&message_id));
+    match api.get_json(&url, cost::MESSAGES_GET).await {
+        Ok(message) => Ok(message["labelIds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|label| matches!(label.as_str(), Some("TRASH" | "SPAM")))),
+        Err(CoreError::NotFound(_)) => Ok(true),
+        Err(error) => Err(error),
+    }
 }
 
 async fn persist_remote_draft_identity(
@@ -5923,6 +5968,56 @@ mod tests {
         assert!(unchanged);
     }
 
+    /// The save of an agent does not replace an edit that the user made in
+    /// another app, or bring back a draft that the user threw away there.
+    #[tokio::test]
+    async fn an_agents_save_keeps_a_change_made_in_another_app() {
+        let (_dir, ctx, config) = super::label_list_tests::signed_in().await;
+        let api = GmailApi::new(ctx.clone(), config).unwrap();
+        let (base, _) = super::search_tests::stand_in_answering(|(_, target, _)| {
+            let (status, label) = match target.as_str() {
+                "/messages/kept?format=minimal" => (200, "DRAFT"),
+                "/messages/trashed?format=minimal" => (200, "TRASH"),
+                "/messages/busy?format=minimal" => (500, ""),
+                _ => (404, ""),
+            };
+            let body = json!({ "labelIds": [label] }).to_string();
+            (status, "application/json".into(), body)
+        })
+        .await;
+        let replaced = async |message: &'static str| {
+            ctx.db
+                .write(move |conn| {
+                    conn.execute("UPDATE messages SET gm_msgid = ?1", [message])?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            agent_draft_replaced(&ctx, &api, &base, 1).await
+        };
+        ctx.db
+            .write(|conn| {
+                let (_, draft) =
+                    crate::db::testutil::seed_message(conn, "me@test.dev", "Plans", false);
+                assert_eq!(draft, 1);
+                conn.execute("UPDATE messages SET is_draft = 1", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        // The draft of the user is uploaded as it is.
+        assert!(!replaced("edited").await.unwrap());
+        ctx.db
+            .write(|conn| repo::agent_drafts::record(conn, 1, "Test agent"))
+            .await
+            .unwrap();
+        assert!(!replaced("kept").await.unwrap());
+        assert!(replaced("trashed").await.unwrap());
+        assert!(replaced("edited").await.unwrap());
+        // Without an answer from Gmail, the save tries again later.
+        assert!(replaced("busy").await.is_err());
+    }
+
     #[tokio::test]
     async fn a_blocked_senders_new_mail_goes_to_spam_unannounced() {
         let (_dir, ctx, config) = gmail_account().await;
@@ -7213,7 +7308,7 @@ mod label_list_tests {
     use super::*;
 
     /// A Gmail account signed in, as the stand-in needs no more.
-    async fn signed_in() -> (tempfile::TempDir, SyncCtx, AccountConfig) {
+    pub(super) async fn signed_in() -> (tempfile::TempDir, SyncCtx, AccountConfig) {
         let (dir, ctx, config) = gmail_account().await;
         ctx.tokens
             .store_initial(
