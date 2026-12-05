@@ -10,6 +10,9 @@ export component FolderDialog inherits Rectangle {
     in-out property <string> name: "";
     in property <string> parent-name: "";
     in property <bool> has-descendants: false;
+    // Its mail is kept only on this device, so deleting it can't be undone:
+    // a folder of local mail or of a POP3 account.
+    in property <bool> device-only: false;
     in property <color> surface-color;
     in property <color> raised-color;
     in property <color> ui-border-color;
@@ -73,7 +76,9 @@ export component FolderDialog inherits Rectangle {
                     ? root.has-descendants
                         ? @tr("Delete “{}” and all nested labels from “{}”? Messages will not be deleted.", root.name, root.parent-name)
                         : @tr("Delete “{}” from “{}”? Messages will not be deleted.", root.name, root.parent-name)
-                    : @tr("Delete “{}” and its contents from the mail server?", root.name)
+                    : root.device-only
+                        ? @tr("Delete “{}” and its contents from this device? This can't be undone.", root.name)
+                        : @tr("Delete “{}” and its contents from the mail server?", root.name)
                 : root.mode == "rename"
                     ? root.item-kind == "label"
                         ? @tr("Rename this label in “{}”.", root.parent-name)

@@ -1142,6 +1142,9 @@ export component AppWindow inherits Window {
     callback create_folder(int, int, string);
     callback rename_folder(int, string);
     callback delete_folder(int);
+    // The folder's mail is kept only on this device: local mail's or a POP3
+    // account's.
+    pure callback folder_on_device(int) -> bool;
     // Hide a folder from the sidebar and the Move to list (#253).
     callback hide_folder(int);
     // Show a Gmail label in Gmail's label list, or move it under More (#253).
@@ -1828,6 +1831,7 @@ export component AppWindow inherits Window {
     private property <bool> folder-dialog-has-descendants: false;
     private property <string> folder-dialog-name: "";
     private property <color> folder-dialog-label-color: transparent;
+    private property <bool> folder-dialog-device-only: false;
 
     function open-folder-create(account-id: int, parent-id: int, parent-name: string) {
         root.folder-dialog-item-kind = "folder";
@@ -1879,6 +1883,7 @@ export component AppWindow inherits Window {
         root.folder-dialog-has-descendants = false;
         root.folder-dialog-parent-name = "";
         root.folder-dialog-name = name;
+        root.folder-dialog-device-only = root.folder_on_device(folder-id);
         root.folder-dialog-open = true;
     }
 
@@ -3105,6 +3110,7 @@ export component AppWindow inherits Window {
         name <=> root.folder-dialog-name;
         parent-name: root.folder-dialog-parent-name;
         has-descendants: root.folder-dialog-has-descendants;
+        device-only: root.folder-dialog-device-only;
         surface-color: root.surface;
         raised-color: root.control-bg;
         ui-border-color: root.border;

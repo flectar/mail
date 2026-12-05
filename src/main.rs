@@ -4059,6 +4059,26 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         });
     });
 
+    let device_folder_state = Rc::clone(&state);
+    app.on_folder_on_device(move |folder_id| {
+        let state = device_folder_state.borrow();
+        let folder_id = i64::from(folder_id);
+        state
+            .mailboxes
+            .iter()
+            .find(|mailbox| !mailbox.is_account && mailbox.folder_id == folder_id)
+            .is_some_and(|folder| {
+                state
+                    .local_mail
+                    .is_some_and(|local| local.account_id == folder.account_id)
+                    || state.connected_accounts.iter().any(|account| {
+                        account.id == folder.account_id
+                            && account.mail_protocol
+                                == flectar_mail_core::models::MailProtocol::Pop3
+                    })
+            })
+    });
+
     let rename_folder_state = Rc::clone(&state);
     let rename_folder_runtime = runtime.clone();
     let rename_folder_updates = folder_tx.clone();

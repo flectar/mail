@@ -268,10 +268,10 @@ msgstr ""
 #: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653
 #: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653
 #: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653
-#: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653 ui/dialogs/folder-dialog.slint:138
-#: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653 ui/dialogs/folder-dialog.slint:138 ui/network.slint:326
-#: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653 ui/dialogs/folder-dialog.slint:138 ui/network.slint:326 ui/translation.slint:390 ui/views/files-view.slint:766
-#: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653 ui/dialogs/folder-dialog.slint:138 ui/network.slint:326 ui/translation.slint:390 ui/views/files-view.slint:766
+#: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653 ui/dialogs/folder-dialog.slint:143
+#: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653 ui/dialogs/folder-dialog.slint:143 ui/network.slint:326
+#: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653 ui/dialogs/folder-dialog.slint:143 ui/network.slint:326 ui/translation.slint:390 ui/views/files-view.slint:766
+#: ui/ai.slint:209 ui/components/account-mail-preferences.slint:653 ui/dialogs/folder-dialog.slint:143 ui/network.slint:326 ui/translation.slint:390 ui/views/files-view.slint:766
 msgid "Save"
 msgstr ""
 
@@ -753,8 +753,8 @@ msgstr ""
 msgid "New address-book entry"
 msgstr ""
 
-#: ui/app.slint:279 ui/app.slint:1626 ui/components/composer-fields.slint:95
-#: ui/app.slint:279 ui/app.slint:1626 ui/components/composer-fields.slint:95 ui/components/email-composer.slint:62
+#: ui/app.slint:279 ui/app.slint:1629 ui/components/composer-fields.slint:95
+#: ui/app.slint:279 ui/app.slint:1629 ui/components/composer-fields.slint:95 ui/components/email-composer.slint:62
 msgid "No connected account"
 msgstr ""
 
@@ -3495,149 +3495,149 @@ msgstr ""
 msgid "Flectar Mail"
 msgstr ""
 
-#: ui/app.slint:1892 ui/app.slint:1905
+#: ui/app.slint:1897 ui/app.slint:1910
 msgid "Global Labels (local only)"
 msgstr ""
 
-#: ui/app.slint:2881
+#: ui/app.slint:2886
 msgid "Drop to start a new message"
 msgstr ""
 
-#: ui/app.slint:2889 ui/components/email-composer.slint:1349
+#: ui/app.slint:2894 ui/components/email-composer.slint:1349
 msgid "Pictures go in the text, and other files are attached."
 msgstr ""
 
-#: ui/app.slint:2955
+#: ui/app.slint:2960
 msgid "Empty Trash?"
 msgstr ""
 
-#: ui/app.slint:2955 ui/reader-window.slint:155 ui/views/files-view.slint:684
+#: ui/app.slint:2960 ui/reader-window.slint:155 ui/views/files-view.slint:684
 msgid "Delete permanently?"
 msgstr ""
 
-#: ui/app.slint:2959
+#: ui/app.slint:2964
 msgid "Permanently delete all messages in Trash across every connected account?"
 msgstr ""
 
-#: ui/app.slint:2960
+#: ui/app.slint:2965
 msgid "Permanently delete all messages in this account’s Trash?"
 msgstr ""
 
-#: ui/app.slint:2962
+#: ui/app.slint:2967
 msgid "Permanently delete the selected conversations from Trash?"
 msgstr ""
 
-#: ui/app.slint:2963 ui/reader-window.slint:156
+#: ui/app.slint:2968 ui/reader-window.slint:156
 msgid "Permanently delete this conversation from Trash?"
 msgstr ""
 
-#: ui/app.slint:2964 ui/app.slint:2990 ui/components/calendar.slint:1292
-#: ui/app.slint:2964 ui/app.slint:2990 ui/components/calendar.slint:1292 ui/reader-window.slint:157
+#: ui/app.slint:2969 ui/app.slint:2995 ui/components/calendar.slint:1292
+#: ui/app.slint:2969 ui/app.slint:2995 ui/components/calendar.slint:1292 ui/reader-window.slint:157
 msgid "This action cannot be undone."
 msgstr ""
 
-#: ui/app.slint:2965 ui/dialogs/settings-dialog.slint:2876
+#: ui/app.slint:2970 ui/dialogs/settings-dialog.slint:2876
 msgid "Empty Trash"
 msgstr ""
 
-#: ui/app.slint:2965 ui/reader-window.slint:158 ui/views/files-view.slint:766
-#: ui/app.slint:2965 ui/reader-window.slint:158 ui/views/files-view.slint:766
+#: ui/app.slint:2970 ui/reader-window.slint:158 ui/views/files-view.slint:766
+#: ui/app.slint:2970 ui/reader-window.slint:158 ui/views/files-view.slint:766
 msgid "Delete permanently"
 msgstr ""
 
-#: ui/app.slint:2987
+#: ui/app.slint:2992
 msgid "Mark all as read?"
 msgstr ""
 
-#: ui/app.slint:2989
+#: ui/app.slint:2994
 msgid "All unread messages in {} will be marked as read."
 msgstr ""
 
-#: ui/app.slint:2991
+#: ui/app.slint:2996
 msgid "Mark all as read"
 msgstr ""
 
-#: ui/app.slint:3009
+#: ui/app.slint:3014
 msgid "Run this rule on the Inbox?"
 msgstr ""
 
-#: ui/app.slint:3011
+#: ui/app.slint:3016
 msgid "It matches one message there now."
 msgid_plural "It matches {n} messages there now."
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:3013
+#: ui/app.slint:3018
 msgid "One more can only be checked once its body is downloaded."
 msgid_plural "{n} more can only be checked once their bodies are downloaded."
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:3014
+#: ui/app.slint:3019
 msgid "Undo takes it back."
 msgstr ""
 
-#: ui/app.slint:3015
+#: ui/app.slint:3020
 msgid "Run rule"
 msgstr ""
 
-#: ui/app.slint:3034
+#: ui/app.slint:3039
 msgid "Replace changes made elsewhere?"
 msgstr ""
 
-#: ui/app.slint:3035
+#: ui/app.slint:3040
 msgid "Run replies before your filters?"
 msgstr ""
 
-#: ui/app.slint:3038
+#: ui/app.slint:3043
 msgid ""
 "The automatic replies script Flectar Mail keeps on your server was changed "
 "outside Flectar Mail."
 msgstr ""
 
-#: ui/app.slint:3039
+#: ui/app.slint:3044
 msgid ""
 "Your server runs this filter script of yours. Flectar Mail would run the "
 "automatic replies first, then your script, unchanged."
 msgstr ""
 
-#: ui/app.slint:3041
+#: ui/app.slint:3046
 msgid "Saving replaces those changes with what you set here."
 msgstr ""
 
-#: ui/app.slint:3042
+#: ui/app.slint:3047
 msgid "Your filters keep running, also once replies are off."
 msgstr ""
 
-#: ui/app.slint:3043
+#: ui/app.slint:3048
 msgid "Replace changes"
 msgstr ""
 
-#: ui/app.slint:3043
+#: ui/app.slint:3048
 msgid "Run both"
 msgstr ""
 
-#: ui/app.slint:3277
+#: ui/app.slint:3283
 msgid "Mailbox startup failed"
 msgstr ""
 
-#: ui/app.slint:3283
+#: ui/app.slint:3289
 msgid "Flectar Mail could not open local storage"
 msgstr ""
 
-#: ui/app.slint:3296
+#: ui/app.slint:3302
 msgid "Diagnostic ID: {}"
 msgstr ""
 
-#: ui/app.slint:3299
+#: ui/app.slint:3305
 msgid "Diagnostic ID {}"
 msgstr ""
 
-#: ui/app.slint:3304
+#: ui/app.slint:3310
 msgid "Retry"
 msgstr ""
 
-#: ui/app.slint:3312 ui/components/copyable-diagnostic.slint:43
+#: ui/app.slint:3318 ui/components/copyable-diagnostic.slint:43
 msgid "Copy diagnostics"
 msgstr ""
 
@@ -6617,8 +6617,8 @@ msgstr ""
 msgid "New subfolder"
 msgstr ""
 
-#: ui/components/sidebar-controls.slint:213 ui/dialogs/folder-dialog.slint:30
-#: ui/components/sidebar-controls.slint:213 ui/dialogs/folder-dialog.slint:30
+#: ui/components/sidebar-controls.slint:213 ui/dialogs/folder-dialog.slint:33
+#: ui/components/sidebar-controls.slint:213 ui/dialogs/folder-dialog.slint:33
 msgid "Rename folder"
 msgstr ""
 
@@ -6799,14 +6799,14 @@ msgstr ""
 msgid "Show more labels"
 msgstr ""
 
-#: ui/components/sidebar.slint:816 ui/dialogs/folder-dialog.slint:28
-#: ui/components/sidebar.slint:816 ui/dialogs/folder-dialog.slint:28 ui/views/files-view.slint:447
-#: ui/components/sidebar.slint:816 ui/dialogs/folder-dialog.slint:28 ui/views/files-view.slint:447 ui/views/files-view.slint:684
+#: ui/components/sidebar.slint:816 ui/dialogs/folder-dialog.slint:31
+#: ui/components/sidebar.slint:816 ui/dialogs/folder-dialog.slint:31 ui/views/files-view.slint:447
+#: ui/components/sidebar.slint:816 ui/dialogs/folder-dialog.slint:31 ui/views/files-view.slint:447 ui/views/files-view.slint:684
 msgid "New folder"
 msgstr ""
 
-#: ui/components/sidebar.slint:834 ui/dialogs/folder-dialog.slint:27
-#: ui/components/sidebar.slint:834 ui/dialogs/folder-dialog.slint:27
+#: ui/components/sidebar.slint:834 ui/dialogs/folder-dialog.slint:30
+#: ui/components/sidebar.slint:834 ui/dialogs/folder-dialog.slint:30
 msgid "New label"
 msgstr ""
 
@@ -8012,57 +8012,61 @@ msgstr ""
 msgid "Import"
 msgstr ""
 
-#: ui/dialogs/folder-dialog.slint:29 ui/dialogs/folder-dialog.slint:56
+#: ui/dialogs/folder-dialog.slint:32 ui/dialogs/folder-dialog.slint:59
 msgid "Rename label"
 msgstr ""
 
-#: ui/dialogs/folder-dialog.slint:31 ui/dialogs/folder-dialog.slint:58
+#: ui/dialogs/folder-dialog.slint:34 ui/dialogs/folder-dialog.slint:61
 msgid "Delete label?"
 msgstr ""
 
-#: ui/dialogs/folder-dialog.slint:32 ui/dialogs/folder-dialog.slint:59
+#: ui/dialogs/folder-dialog.slint:35 ui/dialogs/folder-dialog.slint:62
 msgid "Delete folder?"
 msgstr ""
 
-#: ui/dialogs/folder-dialog.slint:74
+#: ui/dialogs/folder-dialog.slint:77
 msgid ""
 "Delete “{}” and all nested labels from “{}”? Messages will not be "
 "deleted."
 msgstr ""
 
-#: ui/dialogs/folder-dialog.slint:75
+#: ui/dialogs/folder-dialog.slint:78
 msgid "Delete “{}” from “{}”? Messages will not be deleted."
 msgstr ""
 
-#: ui/dialogs/folder-dialog.slint:76
+#: ui/dialogs/folder-dialog.slint:80
+msgid "Delete “{}” and its contents from this device? This can't be undone."
+msgstr ""
+
+#: ui/dialogs/folder-dialog.slint:81
 msgid "Delete “{}” and its contents from the mail server?"
 msgstr ""
 
-#: ui/dialogs/folder-dialog.slint:79
+#: ui/dialogs/folder-dialog.slint:84
 msgid "Rename this label in “{}”."
 msgstr ""
 
-#: ui/dialogs/folder-dialog.slint:80
+#: ui/dialogs/folder-dialog.slint:85
 msgid "Enter a new name for this folder."
 msgstr ""
 
-#: ui/dialogs/folder-dialog.slint:82
+#: ui/dialogs/folder-dialog.slint:87
 msgid "Create a label in “{}”."
 msgstr ""
 
-#: ui/dialogs/folder-dialog.slint:84
+#: ui/dialogs/folder-dialog.slint:89
 msgid "Create at the top level"
 msgstr ""
 
-#: ui/dialogs/folder-dialog.slint:85
+#: ui/dialogs/folder-dialog.slint:90
 msgid "Inside “{}”"
 msgstr ""
 
-#: ui/dialogs/folder-dialog.slint:136 ui/views/mail-reading-pane.slint:2520
+#: ui/dialogs/folder-dialog.slint:141 ui/views/mail-reading-pane.slint:2520
 msgid "Create label"
 msgstr ""
 
-#: ui/dialogs/folder-dialog.slint:137
+#: ui/dialogs/folder-dialog.slint:142
 msgid "Create folder"
 msgstr ""
 
