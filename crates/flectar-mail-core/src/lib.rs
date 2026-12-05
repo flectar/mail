@@ -6152,6 +6152,36 @@ impl Core {
             }
         };
         let thread_ids = scopes.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+        // Mail that waits to be sent stays where it is as the rest moves, and
+        // its send files it. A move of nothing else is refused before
+        // anything changes, with what to do. A send on its way out cannot
+        // be cancelled, so it is not told to.
+        let waiting = if args.kind.moves_mail() {
+            self.db
+                .read(|conn| repo::actions::threads_with_waiting_sends(conn))
+                .await?
+        } else {
+            Default::default()
+        };
+        if scopes
+            .iter()
+            .any(|(thread_id, _)| waiting.contains(thread_id))
+        {
+            let kind = args.kind;
+            let params = args.params.clone();
+            let scopes = scopes.clone();
+            let kept = self
+                .db
+                .write(move |conn| kept_in(conn, &waiting, kind, &scopes, params.as_ref()))
+                .await?;
+            if let Some(kept) = kept.filter(|kept| !kept.moves_other_mail) {
+                return Err(CoreError::Other(if kept.scheduled.is_empty() {
+                    "a message cannot move while it is being sent".into()
+                } else {
+                    "a scheduled message cannot move. Cancel send first".into()
+                }));
+            }
+        }
         for (thread_id, messages) in scopes {
             let kind = args.kind;
             let params = args.params.clone();
@@ -6187,6 +6217,38 @@ impl Core {
                 .await;
         }
         Ok(ActionResult { action_ids })
+    }
+
+    /// What each move would keep back, before anything changes: the drafts
+    /// of its mail that wait to be sent, which stay where they are (see
+    /// [`ActionKind::moves_mail`]). `None` where it keeps nothing back.
+    pub async fn kept_for_sending(
+        &self,
+        moves: Vec<(ActionKind, ActionTarget, Option<ActionParams>)>,
+    ) -> Result<Vec<Option<KeptForSending>>> {
+        let waiting = self
+            .db
+            .read(|conn| repo::actions::threads_with_waiting_sends(conn))
+            .await?;
+        if waiting.is_empty() {
+            return Ok(vec![None; moves.len()]);
+        }
+        self.db
+            .write(move |conn| {
+                let mut kept = vec![None; moves.len()];
+                for ((kind, target, params), kept) in moves.iter().zip(&mut kept) {
+                    let scopes: Vec<(i64, Option<Vec<i64>>)> = match target {
+                        ActionTarget::Threads(ids) => ids.iter().map(|id| (*id, None)).collect(),
+                        ActionTarget::Messages(ids) => messages_by_thread(conn, ids)?
+                            .into_iter()
+                            .map(|(thread_id, messages)| (thread_id, Some(messages)))
+                            .collect(),
+                    };
+                    *kept = kept_in(conn, &waiting, *kind, &scopes, params.as_ref())?;
+                }
+                Ok(kept)
+            })
+            .await
     }
 
     /// Invitations follow their mail in and out of Spam. Mail moved there
@@ -13314,6 +13376,44 @@ fn messages_by_thread(
     Ok(scopes)
 }
 
+/// What `kind` would keep back in conversations, or in the chosen messages
+/// of them, because it waits to be sent: only a look, as what it would do
+/// is rolled back. `waiting` holds the conversations with such drafts
+/// (see [`repo::actions::threads_with_waiting_sends`]).
+fn kept_in(
+    conn: &mut rusqlite::Connection,
+    waiting: &std::collections::HashSet<i64>,
+    kind: ActionKind,
+    scopes: &[(i64, Option<Vec<i64>>)],
+    params: Option<&ActionParams>,
+) -> Result<Option<KeptForSending>> {
+    if !kind.moves_mail() {
+        return Ok(None);
+    }
+    let mut found: Option<KeptForSending> = None;
+    for (thread_id, messages) in scopes {
+        if !waiting.contains(thread_id) {
+            continue;
+        }
+        let tx = conn.transaction()?;
+        let applied =
+            apply_thread_action_keeping(&tx, *thread_id, messages.as_deref(), kind, params)?;
+        let (scheduled, sending) = repo::actions::split_waiting_sends(&tx, &applied.kept)?;
+        tx.rollback()?;
+        if applied.kept.is_empty() {
+            continue;
+        }
+        let found = found.get_or_insert_with(|| KeptForSending {
+            moves_other_mail: true,
+            ..KeptForSending::default()
+        });
+        found.scheduled.extend(scheduled);
+        found.sending.extend(sending);
+        found.moves_other_mail &= !applied.actions.is_empty();
+    }
+    Ok(found)
+}
+
 /// Whether any message of the conversation is still in an inbox.
 fn thread_in_inbox(tx: &rusqlite::Transaction, thread_id: i64) -> Result<bool> {
     Ok(tx.query_row(
@@ -13601,7 +13701,29 @@ pub(crate) fn apply_thread_action_in(
     kind: ActionKind,
     params: Option<&ActionParams>,
 ) -> Result<Vec<(i64, i64)>> {
+    Ok(apply_thread_action_keeping(tx, thread_id, only, kind, params)?.actions)
+}
+
+/// What an action did to a conversation.
+#[derive(Default)]
+struct Applied {
+    /// The actions it queued, with their accounts.
+    actions: Vec<(i64, i64)>,
+    /// The drafts it would have moved, which stay where they are because
+    /// they wait to be sent.
+    kept: Vec<i64>,
+}
+
+/// [`apply_thread_action_in`], which also says what it kept back.
+fn apply_thread_action_keeping(
+    tx: &rusqlite::Transaction,
+    thread_id: i64,
+    only: Option<&[i64]>,
+    kind: ActionKind,
+    params: Option<&ActionParams>,
+) -> Result<Applied> {
     let mut out: Vec<(i64, i64)> = Vec::new();
+    let mut kept: Vec<i64> = Vec::new();
 
     let (account_id, mail_protocol): (i64, MailProtocol) = tx.query_row(
         "SELECT t.account_id, a.mail_protocol
@@ -13621,14 +13743,17 @@ pub(crate) fn apply_thread_action_in(
             kind,
             ActionKind::Archive | ActionKind::Trash | ActionKind::DeletePermanently
         );
-    let mut stmt = tx.prepare(
-        "SELECT m.id, m.folder_id, m.uid, m.is_read, m.is_starred, COALESCE(f.role,'')
+    let mut stmt = tx.prepare(&format!(
+        "SELECT m.id, m.folder_id, m.uid, m.is_read, m.is_starred, COALESCE(f.role,''),
+                m.is_draft = 1 AND EXISTS(SELECT 1 FROM pending_actions pa
+                                          WHERE pa.message_id = m.id AND {})
          FROM messages m LEFT JOIN folders f ON f.id = m.folder_id
          WHERE m.thread_id = ?1 AND (m.is_draft = 0 OR ?2 = 1)",
-    )?;
+        repo::actions::WAITING_SEND
+    ))?;
     #[allow(clippy::type_complexity)]
-    let msgs: Vec<(i64, Option<i64>, Option<i64>, bool, bool, String)> = stmt
-        .query_map(rusqlite::params![thread_id, include_drafts as i64], |r| {
+    let rows: Vec<(i64, Option<i64>, Option<i64>, bool, bool, String, bool)> = stmt
+        .query_map(rusqlite::params![thread_id, include_drafts], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -13636,13 +13761,23 @@ pub(crate) fn apply_thread_action_in(
                 r.get::<_, i64>(3)? != 0,
                 r.get::<_, i64>(4)? != 0,
                 r.get(5)?,
+                r.get(6)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(stmt);
-    let mut msgs = msgs;
-    if let Some(only) = only {
-        msgs.retain(|message| only.contains(&message.0));
+    // A draft that waits to be sent stays where it is when the rest moves:
+    // its send files it.
+    let mut waiting = std::collections::HashSet::new();
+    let mut msgs = Vec::with_capacity(rows.len());
+    for (id, folder, uid, is_read, is_starred, role, is_waiting) in rows {
+        if only.is_some_and(|only| !only.contains(&id)) {
+            continue;
+        }
+        if is_waiting && kind.moves_mail() {
+            waiting.insert(id);
+        }
+        msgs.push((id, folder, uid, is_read, is_starred, role));
     }
     let message_only = only.is_some();
     let scoped = |mut payload: serde_json::Value| {
@@ -13735,7 +13870,7 @@ pub(crate) fn apply_thread_action_in(
             if let Some((id, _f, _u, _r, is_starred, _role)) = msgs.iter().max_by_key(|m| m.0) {
                 if *is_starred {
                     repo::threads::recompute(tx, thread_id)?;
-                    return Ok(out);
+                    return Ok(Applied { actions: out, kept });
                 }
                 repo::messages::set_starred(tx, *id, true)?;
                 let aid = repo::actions::enqueue(
@@ -13788,7 +13923,9 @@ pub(crate) fn apply_thread_action_in(
                     // own, moves too.
                     _ => role != target_role,
                 };
-                if movable && f.is_some() {
+                if movable && f.is_some() && waiting.contains(id) {
+                    kept.push(*id);
+                } else if movable && f.is_some() {
                     let aid = enqueue_move(
                         tx,
                         account_id,
@@ -13825,6 +13962,10 @@ pub(crate) fn apply_thread_action_in(
                 if (role == from_role || (kind == ActionKind::Unarchive && role == roles::ALL))
                     && f.is_some()
                 {
+                    if waiting.contains(id) {
+                        kept.push(*id);
+                        continue;
+                    }
                     let aid = enqueue_move(
                         tx,
                         account_id,
@@ -13854,6 +13995,10 @@ pub(crate) fn apply_thread_action_in(
             }
             for (id, f, u, _r, _s, _role) in &msgs {
                 if f.is_some() && *f != Some(target) {
+                    if waiting.contains(id) {
+                        kept.push(*id);
+                        continue;
+                    }
                     let aid = enqueue_move(
                         tx,
                         account_id,
@@ -13997,7 +14142,7 @@ pub(crate) fn apply_thread_action_in(
     }
 
     repo::threads::recompute(tx, thread_id)?;
-    Ok(out)
+    Ok(Applied { actions: out, kept })
 }
 
 #[cfg(test)]
@@ -14551,22 +14696,28 @@ mod move_action_validation_tests {
                 .await
                 .unwrap()
         );
-        core.db
-            .write(move |conn| {
-                repo::actions::enqueue(
-                    conn,
-                    1,
-                    "trash",
-                    Some(draft_id),
-                    None,
-                    &serde_json::json!({"srcUid": 42}),
-                    None,
-                )?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        assert!(!sync::is_local_only_draft(&ctx, draft_id).await.unwrap());
+        for kind in ["archive", "unarchive", "spam", "not_spam", "move", "trash"] {
+            core.db
+                .write(move |conn| {
+                    conn.execute("DELETE FROM pending_actions", [])?;
+                    repo::actions::enqueue(
+                        conn,
+                        1,
+                        kind,
+                        Some(draft_id),
+                        None,
+                        &serde_json::json!({"srcUid": 42}),
+                        None,
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert!(
+                !sync::is_local_only_draft(&ctx, draft_id).await.unwrap(),
+                "{kind}"
+            );
+        }
         sync::finish_permanent_delete(&ctx, Some(draft_id))
             .await
             .unwrap();
@@ -14577,6 +14728,46 @@ mod move_action_validation_tests {
                 .await
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    /// An IMAP account never uploads a draft, and its send leaves the draft
+    /// where it is: a draft made here stays this device's own while its send
+    /// waits, so a move queued before the send ends here too.
+    #[tokio::test]
+    async fn an_imap_draft_stays_local_while_its_send_waits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+        let draft_id = core
+            .db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                let (_, draft_id) = db::testutil::seed_message(conn, "me@test.dev", "Plans", false);
+                conn.execute(
+                    "UPDATE messages SET is_draft = 1, uid = NULL WHERE id = ?1",
+                    [draft_id],
+                )?;
+                conn.execute(
+                    "INSERT INTO drafts_meta (message_id) VALUES (?1)",
+                    [draft_id],
+                )?;
+                repo::actions::enqueue(
+                    conn,
+                    1,
+                    "send",
+                    Some(draft_id),
+                    None,
+                    &serde_json::json!({"draftId": draft_id, "scheduled": true}),
+                    Some(now_ms() + 3_600_000),
+                )?;
+                Ok(draft_id)
+            })
+            .await
+            .unwrap();
+        assert!(
+            sync::is_local_only_draft(&core.sync_ctx(), draft_id)
+                .await
+                .unwrap()
         );
     }
 
