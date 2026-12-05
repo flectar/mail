@@ -6582,7 +6582,7 @@ msgstr ""
 msgid "Leave out what matches"
 msgstr ""
 
-#: ui/components/search-tips.slint:48 ui/components/workspace-layout.slint:464
+#: ui/components/search-tips.slint:48 ui/components/workspace-layout.slint:466
 msgid "Search tips"
 msgstr ""
 
@@ -7036,15 +7036,15 @@ msgstr ""
 msgid "Save palette"
 msgstr ""
 
-#: ui/components/workspace-layout.slint:447
+#: ui/components/workspace-layout.slint:449
 msgid "Newest first"
 msgstr ""
 
-#: ui/components/workspace-layout.slint:456
+#: ui/components/workspace-layout.slint:458
 msgid "Oldest first"
 msgstr ""
 
-#: ui/components/workspace-layout.slint:463
+#: ui/components/workspace-layout.slint:465
 msgid "Save search…"
 msgstr ""
 
