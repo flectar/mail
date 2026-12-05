@@ -106,7 +106,7 @@ async fn push_row(
     {
         resp.etag = head.etag;
     }
-    let event_id = row.event.id;
+    let (event_id, sequence) = (row.event.id, row.sequence);
     let etag = resp.etag.clone();
     let href = href_path.clone();
     let carried = push.carried_choice().map(<[i64]>::to_vec);
@@ -114,6 +114,7 @@ async fn push_row(
         repo::calendar::clear_dirty_set_etag(
             conn,
             event_id,
+            sequence,
             calendar_id,
             &href,
             etag.as_deref(),
@@ -174,12 +175,14 @@ pub async fn put_partstat(
     {
         resp.etag = head.etag;
     }
-    let (event_id, calendar_id, href) = (row.event.id, calendar.id, href.to_string());
+    let (event_id, sequence) = (row.event.id, row.sequence);
+    let (calendar_id, href) = (calendar.id, href.to_string());
     let etag = resp.etag;
     db.write(move |conn| {
         repo::calendar::clear_dirty_set_etag(
             conn,
             event_id,
+            sequence,
             calendar_id,
             &href,
             etag.as_deref(),
@@ -317,7 +320,8 @@ async fn push_delete(db: &Db, t: &dyn Transport, row: &SyncRow, calendar: &Calen
             // locally, the next pull refreshes the row.
             db.write(move |conn| {
                 conn.execute(
-                    "UPDATE calendar_events SET deleted = 0, dirty = 0, status = NULL, etag = NULL
+                    "UPDATE calendar_events
+                     SET deleted = 0, dirty = 0, edited_fields = 0, status = NULL, etag = NULL
                      WHERE id = ?1",
                     rusqlite::params![event_id],
                 )?;
@@ -381,7 +385,8 @@ async fn resolve_conflict(
             let events = parse_ics(&ics);
             if let Some(master) = events.iter().find(|e| e.recurrence_id_ms.is_none()) {
                 tx.execute(
-                    "UPDATE calendar_events SET dirty = 0, deleted = 0 WHERE id = ?1",
+                    "UPDATE calendar_events SET dirty = 0, edited_fields = 0, deleted = 0
+                     WHERE id = ?1",
                     rusqlite::params![event_id],
                 )?;
                 repo::calendar::upsert_remote(

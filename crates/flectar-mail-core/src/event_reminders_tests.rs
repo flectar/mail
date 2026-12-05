@@ -51,6 +51,8 @@ async fn made_here(core: &Core, uid: &str, start: i64, guests: &[&str]) -> i64 {
             name: None,
             partstat: Some("NEEDS-ACTION".into()),
             answered_at: None,
+            role: None,
+            cutype: None,
         })
         .collect();
     core.calendar_db
