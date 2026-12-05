@@ -4140,6 +4140,7 @@ async fn save_remote_draft(
         .map(str::to_owned)
         .or(prepared.provider_thread_id);
     let cleanup_draft_id = provider_draft_id.clone();
+    let saved_message_id = provider_message_id.clone();
     let persisted = persist_remote_draft_identity(
         ctx,
         draft_id,
@@ -4154,8 +4155,40 @@ async fn save_remote_draft(
         // flight. Compensate immediately so the completed autosave cannot
         // resurrect an orphan draft in Gmail.
         api.delete_draft(&cleanup_draft_id).await?;
+    } else if draft_has_label(&value, "TRASH") && in_drafts(ctx, draft_id).await? {
+        // Google doesn't say whether the message that replaces a draft in
+        // Trash stays there. An edit takes such a draft back to Drafts, so it
+        // leaves Trash on Gmail too, unless the user has put it back since.
+        api.untrash_message(&saved_message_id).await?;
     }
     Ok(())
+}
+
+/// Whether Gmail's answer to drafts.create or drafts.update has the draft's
+/// message in `label`.
+fn draft_has_label(draft: &Value, label: &str) -> bool {
+    draft
+        .pointer("/message/labelIds")
+        .and_then(Value::as_array)
+        .is_some_and(|labels| labels.iter().any(|id| id.as_str() == Some(label)))
+}
+
+/// Whether the local draft `draft_id` is in Drafts.
+async fn in_drafts(ctx: &SyncCtx, draft_id: i64) -> Result<bool> {
+    ctx.db
+        .read(move |conn| {
+            let role: Option<String> = conn
+                .query_row(
+                    "SELECT f.role FROM messages m JOIN folders f ON f.id = m.folder_id
+                     WHERE m.id = ?1",
+                    params![draft_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            Ok(role.as_deref() == Some(roles::DRAFTS))
+        })
+        .await
 }
 
 async fn persist_remote_draft_identity(
