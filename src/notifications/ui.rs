@@ -1,12 +1,20 @@
-//! The window's side of new-mail notifications: what it shows, the words in
-//! its language, and opening conversations. Everything here runs on the
-//! window's thread.
+//! The window's side of notifications: what it shows, the words in its
+//! language, and opening conversations and events. Everything here runs on
+//! the window's thread.
 
-use super::{Act, Availability, FixedWords, NotificationHost, Request, Response, Route, Words};
+#[cfg(desktop)]
+use super::reminders;
+use super::{
+    Act, Availability, EventRoute, FixedWords, NotificationHost, Request, Response, Route, Words,
+};
 use crate::{
-    AppWindow, I18n, InboxState, SystemNotifications, WindowChrome,
+    AppWindow, EventReminders, I18n, InboxState, SystemNotifications, WindowChrome,
+    calendar::LocalCalendarState,
     mail_scope::{Scope, StandardMailbox},
 };
+use chrono::TimeZone;
+#[cfg(desktop)]
+use flectar_mail_core::EventReminder;
 use flectar_mail_core::models::MailGrouping;
 use slint::ComponentHandle;
 use std::{
@@ -20,6 +28,7 @@ use tokio::sync::oneshot;
 struct Window {
     app: slint::Weak<AppWindow>,
     state: Weak<RefCell<InboxState>>,
+    calendar: Weak<RefCell<LocalCalendarState>>,
     host: Option<Arc<dyn NotificationHost>>,
     runtime: tokio::runtime::Handle,
 }
@@ -36,6 +45,7 @@ thread_local! {
 pub(crate) fn attach(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
+    calendar: &Rc<RefCell<LocalCalendarState>>,
     runtime: &tokio::runtime::Handle,
     host: Option<Arc<dyn NotificationHost>>,
 ) {
@@ -57,10 +67,14 @@ pub(crate) fn attach(
             system.on_open_app_settings(crate::platform::open_app_settings);
         }
     }
+    // Only the desktop raises reminders (see super::reminders).
+    app.global::<EventReminders>()
+        .set_supported(cfg!(desktop) && host.is_some());
     WINDOW.with(|window| {
         *window.borrow_mut() = Some(Window {
             app: app.as_weak(),
             state: Rc::downgrade(state),
+            calendar: Rc::downgrade(calendar),
             host,
             runtime: runtime.clone(),
         });
@@ -74,6 +88,7 @@ pub(crate) fn attach(
                 crate::window_controller::activate(&app, activation_token);
             }
             Request::Quit => crate::window_controller::quit(&app),
+            Request::OpenLink(url) => app.invoke_open_email_link(url.into()),
         });
     });
 }
@@ -130,6 +145,43 @@ impl super::Window for Live {
         let _ = slint::invoke_from_event_loop(move || {
             crate::tray::show_unread(count, conversations);
         });
+    }
+}
+
+#[cfg(desktop)]
+impl reminders::Window for Live {
+    async fn words(&self, reminders: Vec<EventReminder>) -> Option<reminders::Words> {
+        with_window(move |app, _| {
+            let i18n = app.global::<I18n>();
+            let formats = crate::date_format::current();
+            let (today, tomorrow, all_day) = (
+                i18n.invoke_reminder_today(),
+                i18n.invoke_reminder_tomorrow(),
+                i18n.invoke_calendar_all_day(),
+            );
+            let days = reminders::Days {
+                today: &today,
+                tomorrow: &tomorrow,
+                all_day: &all_day,
+            };
+            let now = chrono::Local::now().date_naive();
+            let texts = reminders
+                .iter()
+                .map(|reminder| {
+                    let title = match reminder.summary.trim() {
+                        "" => i18n.invoke_untitled_event().into(),
+                        summary => summary.to_owned(),
+                    };
+                    let when = reminders::when(&chrono::Local, &formats, &days, reminder, now);
+                    (title, when)
+                })
+                .collect();
+            reminders::Words {
+                fixed: fixed_words(app),
+                texts,
+            }
+        })
+        .await
     }
 }
 
@@ -299,11 +351,14 @@ fn fixed_words(app: &AppWindow) -> FixedWords {
         delete: i18n.invoke_notification_delete().into(),
         new_mail_channel: i18n.invoke_notification_new_mail_channel().into(),
         quiet_mail_channel: i18n.invoke_notification_quiet_mail_channel().into(),
+        join: i18n.invoke_notification_join().into(),
+        snooze: i18n.invoke_notification_snooze().into(),
+        dismiss: i18n.invoke_notification_dismiss().into(),
     }
 }
 
 /// A click on a notification: bring the window up and open what it is
-/// about. Buttons don't come here; their actions need only the mail store.
+/// about. Buttons don't come here; their actions need only the stores.
 fn respond(app: &AppWindow, response: Response) {
     let Some(state) = WINDOW.with(|window| window.borrow().as_ref()?.state.upgrade()) else {
         return;
@@ -329,7 +384,39 @@ fn respond(app: &AppWindow, response: Response) {
         });
         return;
     }
-    reveal(app, &state, route);
+    match route.event {
+        Some(event) => show_event(app, event),
+        None => reveal(app, &state, route),
+    }
+}
+
+/// Open the calendar on a reminder's occurrence, with its details, as an
+/// invitation's Show in Calendar does.
+fn show_event(app: &AppWindow, event: EventRoute) {
+    let Some(calendar) = WINDOW.with(|window| window.borrow().as_ref()?.calendar.upgrade()) else {
+        return;
+    };
+    let date = chrono::Local
+        .timestamp_millis_opt(event.starts_at)
+        .earliest()
+        .map_or_else(
+            || chrono::Local::now().date_naive(),
+            |start| start.date_naive(),
+        );
+    calendar.borrow_mut().reveal = Some(event.event_id);
+    if app.get_active_view() == "calendar" {
+        // Already showing: no view change loads it, so the date does, and
+        // the event is revealed from what it loaded.
+        app.invoke_calendar_select_date(date.format("%Y-%m-%d").to_string().into());
+        crate::calendar::reveal_asked_event(app, &mut calendar.borrow_mut());
+    } else {
+        {
+            let mut calendar = calendar.borrow_mut();
+            calendar.selected_date = date;
+            calendar.visible_month = crate::calendar::first_of_month(date);
+        }
+        app.set_active_view("calendar".into());
+    }
 }
 
 /// The mail store opened: answer the clicks that came before it. They run

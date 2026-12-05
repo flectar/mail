@@ -19,7 +19,7 @@ struct Catalog {
 include!(concat!(env!("OUT_DIR"), "/notification_words.rs"));
 
 /// The phrases app.slint's I18n uses, in build.rs's order.
-const SINGLES: [&str; 8] = [
+const SINGLES: [&str; 11] = [
     "New message",
     "(No subject)",
     "Open",
@@ -28,6 +28,9 @@ const SINGLES: [&str; 8] = [
     "Delete",
     "New mail",
     "New mail without sound",
+    "Join",
+    "Snooze",
+    "Dismiss",
 ];
 const PLURALS: [[&str; 2]; 4] = [
     ["{n} new message", "{n} new messages"],
@@ -94,6 +97,9 @@ impl Speech {
             delete: self.single(5),
             new_mail_channel: self.single(6),
             quiet_mail_channel: self.single(7),
+            join: self.single(8),
+            snooze: self.single(9),
+            dismiss: self.single(10),
         }
     }
 
@@ -412,6 +418,19 @@ mod tests {
             assert_eq!(
                 fixed.quiet_mail_channel,
                 i18n.invoke_notification_quiet_mail_channel().as_str(),
+                "{language}"
+            );
+            assert_eq!(
+                (
+                    fixed.join.as_str(),
+                    fixed.snooze.as_str(),
+                    fixed.dismiss.as_str()
+                ),
+                (
+                    i18n.invoke_notification_join().as_str(),
+                    i18n.invoke_notification_snooze().as_str(),
+                    i18n.invoke_notification_dismiss().as_str()
+                ),
                 "{language}"
             );
             for count in (0..=250).chain([999, 1000, 1001, 12_345]) {

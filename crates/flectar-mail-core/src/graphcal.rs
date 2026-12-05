@@ -398,6 +398,7 @@ fn ics_event(ev: &graph::DeltaEvent) -> IcsEvent {
             }
             .to_string(),
         ),
+        reminder_minutes: ev.reminder_minutes,
     }
 }
 

@@ -13,6 +13,7 @@ A closer look at what the [README](../README.md) summarizes.
 - [Sender addresses](#sender-addresses)
 - [Automatic Cc and Bcc](#automatic-cc-and-bcc)
 - [New-mail notifications](#new-mail-notifications)
+- [Event reminders](#event-reminders)
 - [Profiles and account colors](#profiles-and-account-colors)
 - [Appearance](#appearance)
 - [Frameless window](#frameless-window)
@@ -463,6 +464,34 @@ and Dash to Dock, elementary OS's and Plank. With **Keep running in system
 tray** on, the tray icon shows the count too on Windows and Linux, so it stays
 in sight while the window is closed. Pointing at the tray icon shows the number
 as well, except in GNOME, whose top bar has no tooltips.
+
+## Event reminders
+
+On Windows, macOS and Linux, Flectar Mail reminds you of events before they
+start while it's running, with a notification that says when the event is and
+where. **Join** opens the event's online meeting, when it has one, **Snooze**
+shows the reminder again a few minutes later, and **Dismiss** takes it away.
+Click the reminder to see the event in the calendar. A reminder goes away by
+itself once the event ends, is moved, cancelled or deleted, or you decline it.
+When Flectar Mail starts after a reminder was due, it still shows it until the
+event ends.
+
+Events from Google, Microsoft and CalDAV calendars remind you when their
+calendar says, so the reminders you set in their own apps work here too, and a
+reminder another app has already dismissed stays dismissed where the calendar
+keeps track of that. Events you make in Flectar Mail, and invitations from mail
+that only Flectar Mail keeps, use the **Default reminders** in Settings →
+Notifications: 15 minutes before the event unless you change them, and none for
+all-day events.
+
+**Snooze for** sets how long a snoozed reminder waits, 5 minutes by default.
+Reminders play a sound, once when several show together, which **Reminder
+sound** turns off, and **Event reminders** turns them all off. On Windows and
+most Linux desktops a reminder stays on screen until you answer it. On macOS it
+does when Flectar Mail's notifications use the **Alerts** style in System
+Settings → Notifications. To get reminders with the window closed, turn on
+**Keep running in system tray** in Settings → General, or **Keep running in the
+background** in the Flatpak.
 
 ## Profiles and account colors
 
@@ -1214,8 +1243,9 @@ phones with the system's scanner, neither of which needs the app to have camera
 access. An iPhone asks for camera access the first time it scans. A device can
 also join with your recovery code. Each device keeps its own mail checking, how
 much mail history it downloads and what it downloads ahead of time, which
-folders of an IMAP account it syncs, its proxy and server timeout, and settings
-that belong to the device itself, such as reduced motion and text size.
+folders of an IMAP account it syncs, its proxy and server timeout, its
+notifications and event reminders, and settings that belong to the device
+itself, such as reduced motion and text size.
 
 Accounts arrive with their passwords, so they work on a new device at once.
 Google and Microsoft sign-ins go only to devices of the same kind. A

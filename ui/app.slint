@@ -32,6 +32,7 @@ export { MailRules, RuleActionRow, RuleConditionRow, RuleRow } from "rules.slint
 import { MailRules } from "rules.slint";
 export { Invitation } from "invitation.slint";
 export { InvitationSettings } from "invitation-settings.slint";
+export { EventReminders } from "event-reminders.slint";
 import { AppIcon, AppIconVariant } from "app-icon.slint";
 import { AgentAccess } from "agent-access.slint";
 import { WindowChrome, WindowControls, WindowDragArea } from "window-chrome.slint";
@@ -161,6 +162,13 @@ export global I18n {
     // or of conversations where the mail list shows those.
     pure callback notification-unread-count(int) -> string;
     pure callback notification-unread-conversations(int) -> string;
+    // A reminder's buttons, and the days its time names
+    // (src/notifications/reminders.rs).
+    pure callback notification-join() -> string;
+    pure callback notification-snooze() -> string;
+    pure callback notification-dismiss() -> string;
+    pure callback reminder-today() -> string;
+    pure callback reminder-tomorrow() -> string;
     // The line a desktop shows for the app while it runs with its window
     // closed (GNOME's Background Apps).
     pure callback background-status() -> string;
@@ -306,6 +314,13 @@ export global I18n {
     // notification settings list: mail that may play a sound, and the rest.
     notification-new-mail-channel() => { return @tr("New mail"); }
     notification-quiet-mail-channel() => { return @tr("New mail without sound"); }
+    notification-join() => { return @tr("a button that opens an online meeting" => "Join"); }
+    notification-snooze() => {
+        return @tr("a reminder's button that shows it again a few minutes later" => "Snooze");
+    }
+    notification-dismiss() => { return @tr("a reminder's button that takes it away" => "Dismiss"); }
+    reminder-today() => { return @tr("Today"); }
+    reminder-tomorrow() => { return @tr("Tomorrow"); }
     background-status() => { return @tr("Checking for new mail"); }
     last-contacted(date) => { return @tr("Last contacted {}", date); }
     loading-local-data() => { return @tr("Loading local data…"); }

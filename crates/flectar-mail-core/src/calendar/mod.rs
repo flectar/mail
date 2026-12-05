@@ -8,6 +8,8 @@ use crate::models::Address;
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc, Weekday};
 use std::{borrow::Cow, collections::HashMap};
 
+pub mod alarms;
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct IcsAttendee {
     pub email: String,
@@ -56,6 +58,10 @@ pub struct IcsEvent {
     pub ends_at_ms: Option<i64>,
     pub all_day: bool,
     pub status: Option<String>,
+    /// The one reminder Microsoft Graph gives an event, in minutes before
+    /// it starts; `None` when it has none. iCalendar text keeps its
+    /// reminders in VALARMs instead (see [`alarms`]).
+    pub reminder_minutes: Option<i64>,
 }
 
 /// Unfold RFC 5545 folded lines (continuations start with space or tab).

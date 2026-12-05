@@ -84,8 +84,9 @@ pub use notifications::engine::{
     window_starting,
 };
 pub use notifications::{
-    Act, Alert, AlertId, Availability, Badge, Controls, Failure, FixedWords, HostFuture,
-    NewMailNotification, NotificationHost, Response, Route, parse_payload, payload, respond,
+    Act, Alert, AlertId, Availability, Badge, Controls, EventRoute, Failure, FixedWords,
+    HostFuture, NewMailNotification, NotificationHost, Response, Route, parse_payload, payload,
+    respond,
 };
 mod app_language;
 mod automatic_copies;
@@ -6955,7 +6956,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     invitation::install(&app, &state, &calendar_state, &runtime);
     #[cfg(target_os = "macos")]
     mailto_links::receive_from_macos(&app);
-    notifications::ui::attach(&app, &state, &runtime, platform.notifications.clone());
+    notifications::ui::attach(
+        &app,
+        &state,
+        &calendar_state,
+        &runtime,
+        platform.notifications.clone(),
+    );
 
     when_picker::register(&app, &state, &runtime);
     #[cfg(desktop)]

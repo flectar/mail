@@ -1001,6 +1001,7 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     );
     app.global::<InvitationSettings>()
         .set_add(settings.add_invitations.as_str().into());
+    crate::settings_controller::apply_event_reminders(app, settings);
     refresh_oauth_availability(app);
     app.set_time_format(settings.time_format.as_str().into());
     crate::apply_language(app, &settings.language);

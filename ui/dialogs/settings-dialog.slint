@@ -55,6 +55,8 @@ import { BlockSender } from "../block-sender.slint";
 import { MailRules } from "../rules.slint";
 import { RuleEditor } from "../components/rule-editor.slint";
 import { Badge } from "../components/badge.slint";
+import { EventReminderSettings } from "../components/event-reminder-settings.slint";
+import { EventReminders } from "../event-reminders.slint";
 
 // Use the same focusable controls in both account-card layouts.
 component AccountActions inherits HorizontalLayout {
@@ -4129,6 +4131,14 @@ export component SettingsDialog inherits Rectangle {
                                         }
                                     }
                                 }
+                            }
+                            if EventReminders.supported : EventReminderSettings {
+                                compact: root.compact;
+                                surface: root.surface;
+                                border-subtle: root.border-subtle;
+                                heading: root.heading;
+                                body-text: root.body-text;
+                                faint-text: root.faint-text;
                             }
                         }
                     }

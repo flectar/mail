@@ -3621,9 +3621,22 @@ pub struct Settings {
     /// When the voice profile was last learned (ms epoch; 0 = never).
     #[serde(default)]
     pub voice_learned_at: i64,
-    /// Minutes before a meeting to fire a desktop reminder; 0 disables.
-    #[serde(default = "default_notify_lead")]
-    pub meeting_notify_lead_minutes: i64,
+    /// Remind of events before they start, on this device.
+    #[serde(default = "default_true")]
+    pub event_reminders: bool,
+    /// How many minutes before they start the events kept here remind of
+    /// them when they have no reminders of their own: the ones made here
+    /// and the invitations answered from mail. 0 reminds as one starts.
+    /// All-day events get none, as in other calendars.
+    #[serde(default = "default_event_reminder_minutes")]
+    pub default_reminders: Vec<i64>,
+    /// How many minutes a snoozed reminder waits to show again.
+    #[serde(default = "default_reminder_snooze_minutes")]
+    pub reminder_snooze_minutes: i64,
+    /// The sound reminders play: empty for the system's reminder sound, or
+    /// "none".
+    #[serde(default)]
+    pub reminder_sound: String,
     /// Which invitations found in mail join the calendar before an answer.
     #[serde(default)]
     pub add_invitations: AddInvitations,
@@ -3903,8 +3916,13 @@ fn default_true() -> bool {
     true
 }
 
-fn default_notify_lead() -> i64 {
-    10
+/// Fifteen minutes, as in most calendars.
+fn default_event_reminder_minutes() -> Vec<i64> {
+    vec![15]
+}
+
+fn default_reminder_snooze_minutes() -> i64 {
+    5
 }
 
 fn default_sync_interval_minutes() -> i64 {
@@ -4036,7 +4054,10 @@ impl Default for Settings {
             voice_drafting: false,
             voice_profile: String::new(),
             voice_learned_at: 0,
-            meeting_notify_lead_minutes: 10,
+            event_reminders: true,
+            default_reminders: default_event_reminder_minutes(),
+            reminder_snooze_minutes: default_reminder_snooze_minutes(),
+            reminder_sound: String::new(),
             add_invitations: AddInvitations::default(),
             notifications_enabled: true,
             sync_interval_minutes: default_sync_interval_minutes(),
