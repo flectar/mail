@@ -2038,9 +2038,6 @@ export component AppWindow inherits Window {
     private property <bool> composer-open: ComposerUi.open;
     changed composer-open => {
         if (!root.composer-open) {
-            // The next message starts at its usual size.
-            ComposerUi.minimized = false;
-            ComposerUi.maximized = false;
             root.compose-back-request = 0;
             ComposerUi.editor-scroll-y = 0px;
             ComposerUi.editor-preedit-text = "";

@@ -1819,6 +1819,11 @@ impl ComposeSession {
             ui.set_body(document.text().into());
             apply_rich_compose_state(&ui, &document, document.selection());
         }
+        // Every message starts in full view at its usual size. Set here, not
+        // when the last one closed: closing and opening in one go never
+        // reaches a change callback.
+        ui.set_minimized(false);
+        ui.set_maximized(false);
         // Opening last focuses the first field and lays the editor out.
         ui.set_open(true);
         self.apply_document(&host);
