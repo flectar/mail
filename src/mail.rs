@@ -364,7 +364,8 @@ pub struct MailMetadata {
     pub unified_mailboxes: Vec<MailboxEntry>,
     pub sidebar_badges: SidebarBadges,
     pub saved_searches: Vec<SavedSearchEntry>,
-    /// The account of local mail, which an import creates.
+    /// The account of local mail, which an import or its first folder
+    /// creates.
     pub local_mail: Option<i64>,
     /// Unread mail of `scope` older than the mail history this device
     /// keeps, which only the server has.
@@ -1840,6 +1841,15 @@ impl CoreMailSource {
     ) -> Result<(), String> {
         self.core
             .create_folder(account_id, parent_folder_id, name)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Create a folder at the top of the mail kept on this device, which
+    /// starts with it when there's none yet (#590). Returns the folder's id.
+    pub async fn create_device_folder(&self, name: String) -> Result<i64, String> {
+        self.core
+            .create_device_folder(name)
             .await
             .map_err(|error| error.to_string())
     }

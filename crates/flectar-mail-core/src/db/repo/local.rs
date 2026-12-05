@@ -1,6 +1,7 @@
 //! The account that holds mail kept only on this device: mail the user
-//! imported, in folders that exist nowhere else. It has no address, server,
-//! sign-in, or settings, so the rest of [`super::accounts`] leaves it out.
+//! imported or moved here, in folders that exist nowhere else. It has no
+//! address, server, sign-in, or settings, so the rest of
+//! [`super::accounts`] leaves it out.
 
 use super::folders;
 use crate::error::Result;

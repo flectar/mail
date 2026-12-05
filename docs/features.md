@@ -1260,6 +1260,22 @@ Flectar Mail Sync is a paid service, with a free trial, that pays for the
 servers it runs on. Each contribution to Flectar Mail earns a free year of it,
 see [CONTRIBUTING.md](../CONTRIBUTING.md).
 
+## Mail on this device
+
+Mail can also be kept on this device alone, outside every account, as an
+archive of your own or to free up space on a mail server. On a computer,
+**Move to** and **Copy to** list **On this device** with **New folder…**, which
+creates a folder there and puts the mail in it, and **New folder** in the
+sidebar can put a folder **On this device** instead of in the account. Its
+folders then show under **On this device** in the sidebar, where you can add,
+rename and delete them like any others.
+
+Mail moved there is stored on this device before the original goes. It exists
+nowhere else, so deleting one of its folders can't be undone. Settings →
+Storage shows how much there is, exports it as mbox files, one per folder, or
+deletes it, and database snapshots include it. Phones don't offer it until mail
+has been imported there, since mail kept only on a phone is easily lost.
+
 ## Storage and backups
 
 Settings → Storage shows how much space mail, attachments, offline files, and

@@ -1051,7 +1051,7 @@ pub fn clean_account_name(name: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// Mail imported into folders that exist only on this device. It belongs to
+/// Mail kept in folders that exist only on this device. It belongs to
 /// an account of protocol [`MailProtocol::Local`], which account lists leave
 /// out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
