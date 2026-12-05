@@ -38,7 +38,7 @@ jmap-client = { path = "crates/jmap-client" }
 
 [package]
 name = "flectar-mail"
-version = "0.1.0-alpha.7"
+version = "0.1.0-beta.1"
 description = "A native email client built with Rust, Slint, and Blitz"
 license = "AGPL-3.0-only"
 repository = "https://github.com/flectar/mail"

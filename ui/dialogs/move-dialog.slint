@@ -4,13 +4,16 @@ import { TypeScale } from "../typography.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { MailboxRole } from "../models.slint";
 import { LineEdit, ToolbarIconButton } from "../components/controls.slint";
+import { FolderDialog } from "folder-dialog.slint";
 
 // One destination in the Move to picker, or a heading above a group of them.
 export struct MoveTargetRow {
-    // What `MovePickerUi.choose` takes; -1 on headings.
+    // What `MovePickerUi.choose` takes; -1 on headings. On new-folder, past
+    // every destination's, as it asks for a name instead.
     key: int,
-    // inbox, archive, spam, trash or folder; on headings, recent, folders,
-    // or the account of the rows below: account, device or unified.
+    // inbox, archive, spam, trash or folder, or new-folder, which names a
+    // folder on this device for the mail; on headings, recent, folders, or
+    // the account of the rows below: account, device or unified.
     kind: string,
     // The name shown, which for standard mailboxes is translated; empty on
     // headings, which their kind names.
@@ -39,6 +42,12 @@ export global MovePickerUi {
     callback request(/* mode */ string, /* source */ string, /* email id */ int);
     callback search(string);
     callback choose(/* key */ int);
+    // Creates a folder on this device named so, and files the mail there
+    // once it exists. Until then the picker stays open, `creating`, and
+    // `folder-error` says why the folder could not be created.
+    callback create-folder(/* name */ string);
+    in-out property <string> folder-error: "";
+    in property <bool> creating: false;
 
     // What a row shows, which search matches too: a standard mailbox's or a
     // heading's translated name, or the folder's own.
@@ -51,6 +60,7 @@ export global MovePickerUi {
         if kind == "folders" { return @tr("All folders"); }
         if kind == "device" { return @tr("On this device"); }
         if kind == "unified" { return @tr("All accounts"); }
+        if kind == "new-folder" { return @tr("New folder…"); }
         label
     }
 }
@@ -69,6 +79,9 @@ export component MoveDialog inherits Rectangle {
     private property <int> opened-rows: 0;
     // Everything on the card but the rows.
     private property <length> chrome-height: root.compact ? 136px : 124px;
+    // "New folder…" asks for the folder's name in place of the list.
+    private property <bool> naming: false;
+    private property <string> folder-name: "";
 
     background: AppTheme.scrim;
     forward-focus: search-field;
@@ -123,6 +136,12 @@ export component MoveDialog inherits Rectangle {
         if root.highlighted < 0 || root.highlighted >= root.rows.length { return; }
         let key = root.rows[root.highlighted].key;
         if key < 0 { return; }
+        if root.rows[root.highlighted].kind == "new-folder" {
+            root.folder-name = "";
+            MovePickerUi.folder-error = "";
+            root.naming = true;
+            return;
+        }
         MovePickerUi.open = false;
         MovePickerUi.choose(key);
     }
@@ -140,6 +159,9 @@ export component MoveDialog inherits Rectangle {
     }
 
     card := Rectangle {
+        // Hidden, not removed, while a name is asked for: Cancel comes back
+        // to the list as it was.
+        visible: !root.naming;
         width: root.compact ? root.width - 24px : min(440px, root.width - 32px);
         height: min(root.height - (root.compact ? 48px : 64px),
             root.chrome-height + max(4, root.opened-rows) * root.row-height);
@@ -265,6 +287,8 @@ export component MoveDialog inherits Rectangle {
                             if row.key >= 0 : Rectangle {
                                 property <length> start: 10px + row.depth * root.indent;
 
+                                property <string> shown-name: MovePickerUi.display-name(row.kind, row.label);
+
                                 icon := Image {
                                     x: parent.start;
                                     y: (parent.height - self.height) / 2;
@@ -274,11 +298,13 @@ export component MoveDialog inherits Rectangle {
                                         : row.kind == "archive" ? @image-url("../icons/lucide/filled/archive.svg")
                                         : row.kind == "spam" ? @image-url("../icons/lucide/filled/alert.svg")
                                         : row.kind == "trash" ? @image-url("../icons/lucide/filled/trash.svg")
+                                        : row.kind == "new-folder" ? @image-url("../icons/lucide/outline/folder-add.svg")
                                         : @image-url("../icons/lucide/filled/file-directory.svg");
                                     colorize: row.kind == "inbox" ? MailIconPalette.inbox
                                         : row.kind == "archive" ? MailIconPalette.archive
                                         : row.kind == "spam" ? MailIconPalette.spam
                                         : row.kind == "trash" ? MailIconPalette.trash
+                                        : row.kind == "new-folder" ? AppTheme.secondary
                                         : MailIconPalette.folders;
                                     image-fit: contain;
                                     accessible-role: none;
@@ -287,7 +313,7 @@ export component MoveDialog inherits Rectangle {
                                     x: icon.x + icon.width + 10px;
                                     width: min(self.preferred-width, parent.width - self.x - 10px);
                                     height: parent.height;
-                                    text: row.label;
+                                    text: parent.shown-name;
                                     color: AppTheme.heading;
                                     font-size: TypeScale.body;
                                     font-weight: 500;
@@ -309,7 +335,7 @@ export component MoveDialog inherits Rectangle {
                                 }
                                 TouchArea {
                                     accessible-role: button;
-                                    accessible-label: row.detail == "" ? row.label : row.label + ", " + row.detail;
+                                    accessible-label: row.detail == "" ? parent.shown-name : parent.shown-name + ", " + row.detail;
                                     accessible-item-index: index;
                                     accessible-action-default => {
                                         root.highlighted = index;
@@ -340,5 +366,28 @@ export component MoveDialog inherits Rectangle {
                 }
             }
         }
+    }
+
+    // Names the new folder over the dimmed window, as the sidebar's New
+    // folder does. Cancel goes back to the list.
+    if root.naming : FolderDialog {
+        backdrop: transparent;
+        on-device: true;
+        name <=> root.folder-name;
+        error: MovePickerUi.folder-error;
+        busy: MovePickerUi.creating;
+        surface-color: AppTheme.surface;
+        raised-color: AppTheme.control-bg;
+        ui-border-color: AppTheme.border;
+        accent-color: AppTheme.accent;
+        title-color: AppTheme.title;
+        body-color: AppTheme.body;
+        muted-color: AppTheme.muted;
+        cancel => {
+            root.naming = false;
+            MovePickerUi.folder-error = "";
+            search-field.focus();
+        }
+        submit(name) => { MovePickerUi.create-folder(name); }
     }
 }

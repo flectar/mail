@@ -13,6 +13,7 @@ A closer look at what the [README](../README.md) summarizes.
 - [Sender addresses](#sender-addresses)
 - [Automatic Cc and Bcc](#automatic-cc-and-bcc)
 - [New-mail notifications](#new-mail-notifications)
+- [Event reminders](#event-reminders)
 - [Profiles and account colors](#profiles-and-account-colors)
 - [Appearance](#appearance)
 - [Frameless window](#frameless-window)
@@ -249,8 +250,9 @@ time can wait. With **Pause downloads** on in Settings → Network, accounts
 still check for new mail, and messages and attachments download when you open
 them until the connection isn't metered anymore. Each device keeps its own
 choice. Windows tells from the connection's data plan, macOS and iOS from
-cellular data, a hotspot or Low Data Mode, Android from mobile data or a
-network marked as metered, and Linux from the desktop portal or NetworkManager.
+cellular data, a hotspot or Low Data Mode, Android and HarmonyOS from mobile
+data or a network marked as metered, and Linux from the desktop portal or
+NetworkManager.
 
 A server can ask Flectar Mail to slow down, when an account has too many
 connections open or makes too many requests, or while another app is using a
@@ -380,6 +382,13 @@ menu's **Choose another address…** and Settings' **Default sender identity**
 open a picker that finds an address by its name or address as you type, and
 Settings lists 50 at a time with a search for the others.
 
+New messages start from the account whose mailbox, folder or label you're
+viewing. In a view across accounts, such as the unified Inbox or a profile, they
+start from the account you last wrote from while the view shows it. To start
+every new message from one account, choose it under **Send new messages from**
+in Settings → General, and each device keeps its own choice. Replies and
+forwards go from the address the message reached either way.
+
 ## Automatic Cc and Bcc
 
 Every message you write from an account can start with copies to the same
@@ -455,6 +464,34 @@ and Dash to Dock, elementary OS's and Plank. With **Keep running in system
 tray** on, the tray icon shows the count too on Windows and Linux, so it stays
 in sight while the window is closed. Pointing at the tray icon shows the number
 as well, except in GNOME, whose top bar has no tooltips.
+
+## Event reminders
+
+On Windows, macOS and Linux, Flectar Mail reminds you of events before they
+start while it's running, with a notification that says when the event is and
+where. **Join** opens the event's online meeting, when it has one, **Snooze**
+shows the reminder again a few minutes later, and **Dismiss** takes it away.
+Click the reminder to see the event in the calendar. A reminder goes away by
+itself once the event ends, is moved, cancelled or deleted, or you decline it.
+When Flectar Mail starts after a reminder was due, it still shows it until the
+event ends.
+
+Events from Google, Microsoft and CalDAV calendars remind you when their
+calendar says, so the reminders you set in their own apps work here too, and a
+reminder another app has already dismissed stays dismissed where the calendar
+keeps track of that. Events you make in Flectar Mail, and invitations from mail
+that only Flectar Mail keeps, use the **Default reminders** in Settings →
+Notifications: 15 minutes before the event unless you change them, and none for
+all-day events.
+
+**Snooze for** sets how long a snoozed reminder waits, 5 minutes by default.
+Reminders play a sound, once when several show together, which **Reminder
+sound** turns off, and **Event reminders** turns them all off. On Windows and
+most Linux desktops a reminder stays on screen until you answer it. On macOS it
+does when Flectar Mail's notifications use the **Alerts** style in System
+Settings → Notifications. To get reminders with the window closed, turn on
+**Keep running in system tray** in Settings → General, or **Keep running in the
+background** in the Flatpak.
 
 ## Profiles and account colors
 
@@ -564,14 +601,17 @@ in view while you write.
 
 Mail, calendars, and contacts sit side by side, synced over Google, Microsoft,
 CalDAV, and CardDAV. Mailbox and calendar data are stored locally, so synced
-data stays useful without a connection. The Files view browses JMAP and WebDAV
-storage, searches mail attachments, keeps files offline, and previews PDFs,
-images and text. [Contacts and CardDAV](carddav-contacts.md) describes how
-contacts are stored and synced. To sync an account's contacts with a CardDAV
-server, open its card in Settings → Accounts and choose **Connect** under
-Contacts. A Gmail account that signs in with Google can sync its Google
-Contacts instead. Choose **Connect Google Contacts** there and allow contacts
-access when Google asks in the browser.
+data stays useful without a connection. Saving an event on a Google or CalDAV
+calendar changes only what you edited, so its time zone, its guests' details,
+its alarms and what other calendar apps keep in it stay as they were. The Files
+view browses JMAP and WebDAV storage, searches mail attachments, keeps files
+offline, and previews PDFs, images and text.
+[Contacts and CardDAV](carddav-contacts.md) describes how contacts are stored
+and synced. To sync an account's contacts with a CardDAV server, open its card
+in Settings → Accounts and choose **Connect** under Contacts. A Gmail account
+that signs in with Google can sync its Google Contacts instead. Choose
+**Connect Google Contacts** there and allow contacts access when Google asks in
+the browser.
 
 To bring contacts from another address book, a phone or Google Contacts,
 export them there as a vCard file and choose **Import contacts…** in the menu
@@ -958,10 +998,30 @@ the automatic replies, and filters you made elsewhere keep running after them
 once you allow it. The server takes the rules from the top for as long as it
 can do what each one asks just as Flectar Mail does. A rule that looks for a
 pattern or for attachments stays in the app, and so do the rules after it,
-since the server sorts mail first. Each rule says where it runs, and its editor
-says why. Each device keeps its own rules. When the server already runs rules
-another device put there, Flectar Mail leaves them until you choose to replace
-them.
+since the server sorts mail first.
+
+Gmail and Outlook keep filters and inbox rules of their own. Once you allow it
+in Settings → Rules, Flectar Mail adds one there for each rule the server runs
+just as the app does, and never changes or deletes yours. Google and Microsoft
+document only some of their conditions precisely, so Gmail runs rules on the
+size of a message, and Outlook runs rules on a whole sender address, or a whole
+address in To or Cc, with one such condition or several of which any will do.
+Outlook runs them after your own rules, in Flectar Mail's order, each named
+"Flectar Mail:" and the rule's name. Microsoft also asks to let Flectar Mail
+read your mail's basic details, which it uses only to find the folders rules
+move mail into. Gmail runs every filter that matches, so a rule after one that
+moves mail away or stops the rules stays in the app. A Gmail filter of yours
+that does just what a rule does stands in for it, and stays yours. When your
+own filters or inbox rules move some mail out of the Inbox and let these run on
+it too, Gmail or Outlook would sort mail Flectar Mail never sees, so it asks
+before it puts its rules there.
+
+Each rule says where it runs, and its editor says why. Each device keeps its
+own rules. When the server already runs rules another device put there, or the
+ones Flectar Mail put there were changed elsewhere, Flectar Mail leaves them
+until you choose to replace them. Gmail filters have no names, so there
+Flectar Mail knows only the filters this device made, and those another device
+made keep running beside them.
 
 Below the rules, **Clean up** empties Trash and Junk of mail that has been
 there for a week up to three months, as you choose. The time counts from when a
@@ -1052,6 +1112,13 @@ In the calendar, an invitation waiting for your answer is outlined, and
 declined or cancelled events are faded with their title struck through. An
 invitation reminds you of itself only once you accept it or answer **Maybe**,
 so one you haven't answered, such as calendar spam, stays quiet.
+
+An event's details show its location and description as they were written,
+with web and email addresses as links. Click one, or reach it with Tab and
+press Enter. **Join meeting** opens the event's online meeting, which comes
+from the conference link its calendar gives or from a link to a meeting
+service such as Zoom, Google Meet, Microsoft Teams, Webex or Yandex Telemost.
+An event's own web page shows under **Link**.
 
 ## Translation
 
@@ -1179,8 +1246,9 @@ phones with the system's scanner, neither of which needs the app to have camera
 access. An iPhone asks for camera access the first time it scans. A device can
 also join with your recovery code. Each device keeps its own mail checking, how
 much mail history it downloads and what it downloads ahead of time, which
-folders of an IMAP account it syncs, its proxy and server timeout, and settings
-that belong to the device itself, such as reduced motion and text size.
+folders of an IMAP account it syncs, its proxy and server timeout, its
+notifications and event reminders, and settings that belong to the device
+itself, such as reduced motion and text size.
 
 Accounts arrive with their passwords, so they work on a new device at once.
 Google and Microsoft sign-ins go only to devices of the same kind. A
@@ -1194,6 +1262,22 @@ all of this on or off for every device.
 Flectar Mail Sync is a paid service, with a free trial, that pays for the
 servers it runs on. Each contribution to Flectar Mail earns a free year of it,
 see [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+## Mail on this device
+
+Mail can also be kept on this device alone, outside every account, as an
+archive of your own or to free up space on a mail server. On a computer,
+**Move to** and **Copy to** list **On this device** with **New folder…**, which
+creates a folder there and puts the mail in it, and **New folder** in the
+sidebar can put a folder **On this device** instead of in the account. Its
+folders then show under **On this device** in the sidebar, where you can add,
+rename and delete them like any others.
+
+Mail moved there is stored on this device before the original goes. It exists
+nowhere else, so deleting one of its folders can't be undone. Settings →
+Storage shows how much there is, exports it as mbox files, one per folder, or
+deletes it, and database snapshots include it. Phones don't offer it until mail
+has been imported there, since mail kept only on a phone is easily lost.
 
 ## Storage and backups
 

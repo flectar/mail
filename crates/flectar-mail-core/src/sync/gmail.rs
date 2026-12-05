@@ -149,6 +149,9 @@ pub(crate) mod cost {
     pub(super) const SEND_AS_GET: u32 = 1;
     pub(super) const GET_VACATION: u32 = 1;
     pub(super) const UPDATE_VACATION: u32 = 5;
+    pub(super) const FILTERS_LIST: u32 = 1;
+    pub(super) const FILTERS_CREATE: u32 = 5;
+    pub(super) const FILTERS_DELETE: u32 = 5;
 }
 
 #[derive(Clone)]
@@ -1891,6 +1894,74 @@ impl VacationResponder {
                 .await?,
         )?;
         Ok(saved.into())
+    }
+}
+
+/// The account's Gmail filters, which run the app's rules as mail arrives,
+/// also while Flectar Mail is closed (#238). Listing them needs mail access
+/// alone, making and deleting them Gmail's settings permission.
+pub(crate) struct Filters {
+    api: GmailApi,
+    base: String,
+}
+
+impl Filters {
+    pub(crate) fn new(ctx: SyncCtx, config: AccountConfig) -> Result<Self> {
+        Ok(Self {
+            api: GmailApi::new(ctx, config)?,
+            base: GMAIL_API.to_owned(),
+        })
+    }
+
+    /// Filters on a test server instead of Gmail.
+    #[cfg(test)]
+    pub(crate) fn with_base(ctx: SyncCtx, config: AccountConfig, origin: &str) -> Result<Self> {
+        Ok(Self {
+            api: GmailApi::new(ctx, config)?,
+            base: format!("{origin}/gmail/v1/users/me"),
+        })
+    }
+
+    /// Every filter, as Gmail gives them.
+    pub(crate) async fn list(&self) -> Result<Vec<Value>> {
+        let listed = self
+            .api
+            .get_json(
+                &format!("{}/settings/filters", self.base),
+                cost::FILTERS_LIST,
+            )
+            .await?;
+        Ok(listed
+            .get("filter")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Makes `filter`, and gives it as Gmail keeps it.
+    pub(crate) async fn create(&self, filter: &Value) -> Result<Value> {
+        self.api
+            .post_json(
+                &format!("{}/settings/filters", self.base),
+                filter,
+                cost::FILTERS_CREATE,
+            )
+            .await
+    }
+
+    /// Deletes filter `id`, which may be gone already.
+    pub(crate) async fn delete(&self, id: &str) -> Result<()> {
+        match self
+            .api
+            .delete_json(
+                &format!("{}/settings/filters/{}", self.base, urlencode(id)),
+                cost::FILTERS_DELETE,
+            )
+            .await
+        {
+            Ok(_) | Err(CoreError::NotFound(_)) => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 }
 

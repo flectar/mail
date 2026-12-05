@@ -259,3 +259,237 @@ async fn rules_wait_to_run_before_the_users_own_script() {
     assert_eq!(checked.state, ServerRulesState::Runs);
     assert_eq!(keeper.active().as_deref(), Some(script::NAME));
 }
+
+/// A Gmail or Microsoft server that refuses the app's token.
+struct Refusing;
+
+impl Remote for Refusing {
+    async fn held(&mut self, _ids: &[String], _pending: Option<&Value>) -> Result<Held> {
+        Err(CoreError::NeedsReauth)
+    }
+
+    async fn remove(&mut self, _id: &str) -> Result<()> {
+        unreachable!("nothing is held")
+    }
+
+    async fn add(&mut self, _item: &Value, _index: usize) -> Result<(String, bool)> {
+        unreachable!("nothing is written")
+    }
+}
+
+#[tokio::test]
+async fn a_refused_server_asks_the_user_to_allow_the_rules_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = core(&directory).await;
+    let ctx = core.sync_ctx();
+    let allowed = Mirror {
+        allowed: true,
+        ids: vec!["kept".into()],
+        ..Mirror::default()
+    };
+    save_mirror(&ctx, 1, &allowed).await.unwrap();
+    let wanted = || Wanted {
+        items: vec![serde_json::json!({ "criteria": {} })],
+        digest: Some("d".into()),
+        on_server: vec![7],
+        here: vec![],
+    };
+    let go = GoAhead::default();
+    let checked = put_wanted(&ctx, 1, Some(&mut Refusing), &allowed, wanted(), go)
+        .await
+        .unwrap();
+    assert_eq!(checked.state, ServerRulesState::Allow);
+    assert!(checked.on_server.is_empty());
+    // The app keeps asking for the permission when the user signs in again.
+    let mirror = core
+        .db
+        .read(|conn| repo::server_rules::mirror(conn, 1))
+        .await
+        .unwrap();
+    assert_eq!(mirror, allowed);
+
+    // What the app made there before keeps asking, though no rule needs it.
+    let none = Wanted {
+        here: vec![RuleHere {
+            rule_id: 7,
+            why: RuleHereWhy::Text,
+        }],
+        ..Wanted::default()
+    };
+    let checked = put_wanted(&ctx, 1, None::<&mut Refusing>, &mirror, none, go)
+        .await
+        .unwrap();
+    assert_eq!(checked.state, ServerRulesState::Allow);
+    let nothing = Mirror::default();
+    let checked = put_wanted(&ctx, 1, None::<&mut Refusing>, &nothing, wanted(), go)
+        .await
+        .unwrap();
+    assert_eq!(checked.state, ServerRulesState::Allow);
+    let checked = put_wanted(
+        &ctx,
+        1,
+        None::<&mut Refusing>,
+        &nothing,
+        Wanted::default(),
+        go,
+    )
+    .await
+    .unwrap();
+    assert_eq!(checked.state, ServerRulesState::Runs);
+}
+
+/// A server that keeps what the app puts there, in memory, and tells what
+/// the user's own do.
+#[derive(Default)]
+struct Kept {
+    items: Vec<(String, Value)>,
+    made: usize,
+    theirs_file_away: bool,
+    misordered: bool,
+    /// Fail the next add, after making the item.
+    lose_next: bool,
+}
+
+impl Remote for Kept {
+    async fn held(&mut self, ids: &[String], _pending: Option<&Value>) -> Result<Held> {
+        let held = self
+            .items
+            .iter()
+            .filter(|(id, _)| ids.contains(id))
+            .collect::<Vec<_>>();
+        Ok(Held {
+            ids: held.iter().map(|(id, _)| id.clone()).collect(),
+            kept: digest(&Value::Array(
+                held.iter().map(|(_, item)| item.clone()).collect(),
+            )),
+            theirs_file_away: self.theirs_file_away,
+            misordered: self.misordered,
+        })
+    }
+
+    async fn remove(&mut self, id: &str) -> Result<()> {
+        self.items.retain(|(kept, _)| kept != id);
+        Ok(())
+    }
+
+    async fn add(&mut self, item: &Value, _index: usize) -> Result<(String, bool)> {
+        self.made += 1;
+        let id = format!("K{}", self.made);
+        self.items.push((id.clone(), item.clone()));
+        if std::mem::take(&mut self.lose_next) {
+            return Err(CoreError::Network("lost".into()));
+        }
+        Ok((id, true))
+    }
+}
+
+#[tokio::test]
+async fn a_write_cut_short_is_finished_next_time() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = core(&directory).await;
+    let ctx = core.sync_ctx();
+    let mirror = || async {
+        core.db
+            .read(|conn| repo::server_rules::mirror(conn, 1))
+            .await
+            .unwrap()
+    };
+    let wanted = || Wanted {
+        items: vec![serde_json::json!({ "a": 1 }), serde_json::json!({ "b": 2 })],
+        digest: Some("two".into()),
+        on_server: vec![7],
+        here: vec![],
+    };
+    let mut server = Kept::default();
+    let allowed = Mirror {
+        allowed: true,
+        ..Mirror::default()
+    };
+    let go = GoAhead::default();
+    assert_eq!(
+        put(&ctx, 1, &mut server, &allowed, &wanted(), go)
+            .await
+            .unwrap(),
+        Put::Runs
+    );
+    assert_eq!(server.items.len(), 2);
+    // The same rules again, as replacing changes made elsewhere writes them,
+    // and the write stops halfway.
+    server.lose_next = true;
+    let written = Mirror {
+        writing: true,
+        ..mirror().await
+    };
+    assert!(
+        put(&ctx, 1, &mut server, &written, &wanted(), go)
+            .await
+            .is_err()
+    );
+    let cut_short = mirror().await;
+    assert!(cut_short.writing);
+    // The same rules once more: the write is finished, not taken for done.
+    assert_eq!(
+        put(&ctx, 1, &mut server, &cut_short, &wanted(), go)
+            .await
+            .unwrap(),
+        Put::Runs
+    );
+    let done = mirror().await;
+    assert!(!done.writing);
+    assert_eq!(done.ids.len(), 2);
+    assert!(
+        done.ids
+            .iter()
+            .all(|id| server.items.iter().any(|(kept, _)| kept == id))
+    );
+    // The one made without an answer stays on this stand-in, which has no
+    // way to find it, as Gmail's filters and Outlook's names do.
+    server.items.retain(|(id, _)| done.ids.contains(id));
+
+    // Rules out of their place are written again.
+    let before = server.made;
+    server.misordered = true;
+    put(&ctx, 1, &mut server, &done, &wanted(), go)
+        .await
+        .unwrap();
+    assert_eq!(server.made, before + 2);
+    server.misordered = false;
+
+    // Beside the user's own filters that file mail away, the app's step
+    // aside until the user says otherwise.
+    server.theirs_file_away = true;
+    let now = mirror().await;
+    assert_eq!(
+        put(&ctx, 1, &mut server, &now, &wanted(), go)
+            .await
+            .unwrap(),
+        Put::Alongside
+    );
+    assert!(server.items.is_empty());
+    let now = mirror().await;
+    assert_eq!(
+        put(&ctx, 1, &mut server, &now, &wanted(), go)
+            .await
+            .unwrap(),
+        Put::Alongside
+    );
+    let go_ahead = GoAhead {
+        alongside: true,
+        ..GoAhead::default()
+    };
+    assert_eq!(
+        put(&ctx, 1, &mut server, &now, &wanted(), go_ahead)
+            .await
+            .unwrap(),
+        Put::Runs
+    );
+    assert_eq!(server.items.len(), 2);
+    let now = mirror().await;
+    assert!(now.alongside);
+    assert_eq!(
+        put(&ctx, 1, &mut server, &now, &wanted(), go)
+            .await
+            .unwrap(),
+        Put::Runs
+    );
+}

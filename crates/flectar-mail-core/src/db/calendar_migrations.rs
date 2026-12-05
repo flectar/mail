@@ -10,6 +10,9 @@ enum Migration {
     /// Rebuilds a table that other tables reference; see
     /// [`super::migrations::rebuild_tables`].
     TableRebuild(&'static str),
+    /// Rewrites stored rows the way the code reads them now, in a single
+    /// transaction with foreign keys enforced.
+    Rows(fn(&Connection) -> Result<()>),
 }
 
 const MIGRATIONS: &[Migration] = &[
@@ -148,6 +151,9 @@ CREATE INDEX idx_calendar_actions_due
     Migration::Plain(include_str!(
         "migrations/calendar_006_message_calendars.sql"
     )),
+    Migration::Plain(include_str!("migrations/calendar_007_event_url.sql")),
+    Migration::Rows(super::repo::calendar::reread_links),
+    Migration::Plain(include_str!("migrations/calendar_008_event_reminders.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -181,6 +187,12 @@ fn upgrade_to(conn: &mut Connection, latest: i64) -> Result<()> {
                 super::migrations::rebuild_tables(conn, "calendar", target, |tx| {
                     Ok(tx.execute_batch(sql)?)
                 })?;
+            }
+            Migration::Rows(rewrite) => {
+                let tx = conn.transaction()?;
+                rewrite(&tx)?;
+                tx.pragma_update(None, "user_version", target)?;
+                tx.commit()?;
             }
         }
         tracing::info!("applied calendar db migration {target}");
@@ -236,6 +248,7 @@ mod tests {
         let expected = [
             "calendar_connections",
             "calendar_events",
+            "calendar_reminders",
             "calendar_secret_moves",
             "calendars",
             "message_calendars",
@@ -394,6 +407,74 @@ mod tests {
             .unwrap();
         conn.execute("DELETE FROM calendar_connections WHERE id = 2", [])
             .unwrap();
+    }
+
+    #[test]
+    fn stored_events_learn_their_web_page_and_meeting_link() {
+        let mut conn = staged(6);
+        conn.execute(
+            "INSERT INTO calendar_events (account_id, ical_uid, starts_at, join_url, ical_raw)
+             VALUES (1, 'page@test', 1000, 'https://example.com/launch', ?1)",
+            ["BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:page@test\r\n\
+              DTSTART:19700101T000001Z\r\nURL:https://example.com/launch\r\n\
+              LOCATION:https://telemost.yandex.ru/j/1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"],
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        let links: (Option<String>, Option<String>) = conn
+            .query_row("SELECT url, join_url FROM calendar_events", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(
+            links,
+            (
+                Some("https://example.com/launch".into()),
+                Some("https://telemost.yandex.ru/j/1".into())
+            )
+        );
+    }
+
+    #[test]
+    fn outlook_calendars_sync_again_to_learn_their_reminders() {
+        let mut conn = staged(8);
+        conn.execute_batch(
+            "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+             VALUES (1, 7, 'microsoft', 'https://graph.test/'),
+                    (2, 7, 'generic', 'https://dav.test/');
+             INSERT INTO calendars (id, account_id, connection_id, url, sync_token)
+             VALUES (1, 7, 1, 'graph-calendar', 'https://graph.test/delta?token=1'),
+                    (2, 7, 2, 'https://dav.test/cal/', 'dav-token');
+             INSERT INTO calendar_events (account_id, calendar_id, ical_uid, starts_at, notified_at)
+             VALUES (7, 1, 'graph-1', 1000, 900);",
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        let tokens: Vec<Option<String>> = conn
+            .prepare("SELECT sync_token FROM calendars ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(tokens, [None, Some("dav-token".to_owned())]);
+        let reminder: Option<i64> = conn
+            .query_row(
+                "SELECT reminder_minutes FROM calendar_events WHERE ical_uid = 'graph-1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(reminder, None);
+        assert!(
+            conn.prepare("SELECT notified_at FROM calendar_events")
+                .is_err()
+        );
+        assert!(!foreign_key_violations(&conn));
     }
 
     #[test]

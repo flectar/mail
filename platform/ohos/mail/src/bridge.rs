@@ -404,6 +404,10 @@ pub(super) fn notify(alert: &flectar_mail::Alert) -> Result<(), String> {
             (alert.open.thread_id.unwrap_or(0), message_id)
         }
         flectar_mail::AlertId::Summary { account_id } => (0, SUMMARY_IDS + account_id),
+        // The app raises reminders only on the desktop.
+        flectar_mail::AlertId::Reminder { .. } => {
+            return Err("reminders are not shown on this system".into());
+        }
     };
     call_closure(
         &NOTIFY,

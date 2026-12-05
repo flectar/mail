@@ -364,7 +364,8 @@ pub struct MailMetadata {
     pub unified_mailboxes: Vec<MailboxEntry>,
     pub sidebar_badges: SidebarBadges,
     pub saved_searches: Vec<SavedSearchEntry>,
-    /// The account of local mail, which an import creates.
+    /// The account of local mail, which an import or its first folder
+    /// creates.
     pub local_mail: Option<i64>,
     /// Unread mail of `scope` older than the mail history this device
     /// keeps, which only the server has.
@@ -449,6 +450,15 @@ pub fn display_preview(preview: &str) -> String {
     } else {
         preview.to_owned()
     }
+}
+
+/// What the reader shows of a message whose body hasn't arrived: its
+/// preview, which is the message's own text, so it goes in escaped.
+pub fn preview_document(preview: &str) -> String {
+    format!(
+        "<html><body style=\"font-family:Arial,sans-serif;padding:32px;line-height:1.6;color:#303348\"><p>{}</p></body></html>",
+        crate::email_document::escape(&display_preview(preview))
+    )
 }
 
 /// Thin native host adapter over the existing offline-first mail core.
@@ -1835,6 +1845,15 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Create a folder at the top of the mail kept on this device, which
+    /// starts with it when there's none yet (#590). Returns the folder's id.
+    pub async fn create_device_folder(&self, name: String) -> Result<i64, String> {
+        self.core
+            .create_device_folder(name)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     /// Hide a folder, with the folders in it, from the sidebar and the Move
     /// to list, or show it again (#253).
     pub async fn set_folder_hidden(&self, folder_id: i64, hidden: bool) -> Result<(), String> {
@@ -2320,6 +2339,30 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Keep this device's reminder settings. Turning the sound back on
+    /// keeps a sound already chosen.
+    pub async fn set_event_reminders(
+        &self,
+        enabled: bool,
+        defaults: Vec<i64>,
+        snooze_minutes: i64,
+        sound: bool,
+    ) -> Result<(), String> {
+        let mut settings = self.load_settings().await?;
+        settings.event_reminders = enabled;
+        settings.default_reminders = defaults;
+        settings.reminder_snooze_minutes = snooze_minutes;
+        if !sound {
+            settings.reminder_sound = "none".into();
+        } else if settings.reminder_sound == "none" {
+            settings.reminder_sound.clear();
+        }
+        self.core
+            .set_settings(settings)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn set_custom_theme(&self, custom_theme: CustomTheme) -> Result<(), String> {
         let mut settings = self.load_settings().await?;
         settings.custom_theme = custom_theme;
@@ -2410,6 +2453,17 @@ impl CoreMailSource {
     pub async fn set_compose_in_window(&self, enabled: bool) -> Result<(), String> {
         let mut settings = self.load_settings().await?;
         settings.compose_in_window = enabled;
+        self.core
+            .set_settings(settings)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Start new mail from `account` on this device, or from the account the mail view
+    /// shows when there is none (#571).
+    pub async fn set_new_mail_account(&self, account: Option<i64>) -> Result<(), String> {
+        let mut settings = self.load_settings().await?;
+        settings.new_mail_account = account;
         self.core
             .set_settings(settings)
             .await

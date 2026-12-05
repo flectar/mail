@@ -24,12 +24,20 @@ pub const MS_CALENDARS_SCOPE: &str = "https://graph.microsoft.com/Calendars.Read
 /// Reading and changing a Microsoft mailbox's settings, such as its automatic
 /// replies (#239). It needs no admin consent and works for personal accounts.
 pub const MS_MAILBOX_SETTINGS_SCOPE: &str = "https://graph.microsoft.com/MailboxSettings.ReadWrite";
+/// Reading a Microsoft mailbox's folders, but not its mail, so that inbox
+/// rules can file mail into them (#238). It needs no admin consent and works
+/// for personal accounts.
+pub const MS_MAIL_READ_BASIC_SCOPE: &str = "https://graph.microsoft.com/Mail.ReadBasic";
+/// What putting rules in a Microsoft mailbox needs: its inbox rules live in
+/// its settings, and the folders they file mail into are looked up by name.
+pub const MS_RULES_SCOPES: [&str; 2] = [MS_MAILBOX_SETTINGS_SCOPE, MS_MAIL_READ_BASIC_SCOPE];
 
 /// Incremental-consent scope for Google Drive, to send large files by link. It reaches only
 /// files the app made, and Google counts it as non-sensitive.
 pub const GOOGLE_DRIVE_FILE_SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
 /// Changing Gmail settings such as the vacation responder, for automatic
-/// replies (#239). Reading them needs only the mail scope.
+/// replies (#239), and its filters, for rules (#238). Reading them needs only
+/// the mail scope.
 pub const GMAIL_SETTINGS_SCOPE: &str = "https://www.googleapis.com/auth/gmail.settings.basic";
 
 /// Incremental-consent scope (Microsoft Graph) for OneDrive, to send large files by link.

@@ -1001,6 +1001,7 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     );
     app.global::<InvitationSettings>()
         .set_add(settings.add_invitations.as_str().into());
+    crate::settings_controller::apply_event_reminders(app, settings);
     refresh_oauth_availability(app);
     app.set_time_format(settings.time_format.as_str().into());
     crate::apply_language(app, &settings.language);
@@ -1028,6 +1029,7 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     app.set_undo_send_seconds(i32::try_from(settings.undo_send_seconds.clamp(0, 30)).unwrap_or(10));
     app.set_compose_font(settings.compose_font.as_str().into());
     app.set_compose_in_window(settings.compose_in_window);
+    crate::account_controller::apply_new_mail_account(app, settings.new_mail_account);
     app.set_compose_text_size(settings.compose_text_size.as_str().into());
     app.set_mark_read(settings.mark_read.as_str().into());
     app.set_collect_outgoing_contacts(settings.collect_outgoing_contacts);
