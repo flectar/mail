@@ -10,6 +10,9 @@ enum Migration {
     /// Rebuilds a table that other tables reference; see
     /// [`super::migrations::rebuild_tables`].
     TableRebuild(&'static str),
+    /// Rewrites stored rows the way the code reads them now, in a single
+    /// transaction with foreign keys enforced.
+    Rows(fn(&Connection) -> Result<()>),
 }
 
 const MIGRATIONS: &[Migration] = &[
@@ -148,6 +151,8 @@ CREATE INDEX idx_calendar_actions_due
     Migration::Plain(include_str!(
         "migrations/calendar_006_message_calendars.sql"
     )),
+    Migration::Plain(include_str!("migrations/calendar_007_event_url.sql")),
+    Migration::Rows(super::repo::calendar::reread_links),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -181,6 +186,12 @@ fn upgrade_to(conn: &mut Connection, latest: i64) -> Result<()> {
                 super::migrations::rebuild_tables(conn, "calendar", target, |tx| {
                     Ok(tx.execute_batch(sql)?)
                 })?;
+            }
+            Migration::Rows(rewrite) => {
+                let tx = conn.transaction()?;
+                rewrite(&tx)?;
+                tx.pragma_update(None, "user_version", target)?;
+                tx.commit()?;
             }
         }
         tracing::info!("applied calendar db migration {target}");
@@ -394,6 +405,34 @@ mod tests {
             .unwrap();
         conn.execute("DELETE FROM calendar_connections WHERE id = 2", [])
             .unwrap();
+    }
+
+    #[test]
+    fn stored_events_learn_their_web_page_and_meeting_link() {
+        let mut conn = staged(6);
+        conn.execute(
+            "INSERT INTO calendar_events (account_id, ical_uid, starts_at, join_url, ical_raw)
+             VALUES (1, 'page@test', 1000, 'https://example.com/launch', ?1)",
+            ["BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:page@test\r\n\
+              DTSTART:19700101T000001Z\r\nURL:https://example.com/launch\r\n\
+              LOCATION:https://telemost.yandex.ru/j/1\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"],
+        )
+        .unwrap();
+
+        run(&mut conn).unwrap();
+
+        let links: (Option<String>, Option<String>) = conn
+            .query_row("SELECT url, join_url FROM calendar_events", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(
+            links,
+            (
+                Some("https://example.com/launch".into()),
+                Some("https://telemost.yandex.ru/j/1".into())
+            )
+        );
     }
 
     #[test]

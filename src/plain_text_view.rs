@@ -9,7 +9,6 @@ use std::rc::Rc;
 
 use flectar_mail_core::mime::flowed::quote_marks;
 use flectar_mail_core::models::MessageView;
-use linkify::{LinkFinder, LinkKind};
 use slint::ComponentHandle;
 
 use crate::email_document::append_escaped;
@@ -110,34 +109,17 @@ fn close_quotes(html: &mut String, depth: &mut usize, level: usize) {
 /// address without a scheme links only when it starts with "www.", so names
 /// such as "file.txt" stay text.
 fn push_linked(html: &mut String, text: &str) {
-    let mut finder = LinkFinder::new();
-    finder.url_must_have_scheme(false);
     let mut copied = 0;
-    for link in finder.links(text) {
-        let Some(href) = href(link.as_str(), link.kind()) else {
-            continue;
-        };
-        append_escaped(html, &text[copied..link.start()]);
+    for (range, href) in crate::text_links::links(text) {
+        append_escaped(html, &text[copied..range.start]);
         html.push_str("<a href=\"");
         append_escaped(html, &href);
         html.push_str("\">");
-        append_escaped(html, link.as_str());
+        append_escaped(html, &text[range.clone()]);
         html.push_str("</a>");
-        copied = link.end();
+        copied = range.end;
     }
     append_escaped(html, &text[copied..]);
-}
-
-fn href(link: &str, kind: &LinkKind) -> Option<String> {
-    let lower = link.to_ascii_lowercase();
-    match kind {
-        LinkKind::Email => Some(format!("mailto:{link}")),
-        LinkKind::Url if lower.starts_with("https://") || lower.starts_with("http://") => {
-            Some(link.to_owned())
-        }
-        LinkKind::Url if lower.starts_with("www.") => Some(format!("https://{link}")),
-        _ => None,
-    }
 }
 
 struct Env {
