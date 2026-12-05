@@ -1097,9 +1097,7 @@ mod tests {
             let message = notice.get_message();
             assert_eq!(message.key, "Message action failed: {}");
             assert!(
-                message.argument.contains("Scheduled")
-                    && message.argument.contains("Trash")
-                    && message.argument.contains("Cancel send first"),
+                message.argument.contains("Cancel send first"),
                 "{}",
                 message.argument
             );

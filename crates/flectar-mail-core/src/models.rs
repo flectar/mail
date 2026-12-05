@@ -2496,6 +2496,19 @@ impl ActionKind {
             ActionKind::Send => "send",
         }
     }
+    /// Whether it moves mail to another mailbox. A draft that waits to be
+    /// sent stays where it is, as its send files it.
+    pub fn moves_mail(&self) -> bool {
+        matches!(
+            self,
+            ActionKind::Archive
+                | ActionKind::Unarchive
+                | ActionKind::Trash
+                | ActionKind::Spam
+                | ActionKind::NotSpam
+                | ActionKind::Move
+        )
+    }
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "mark_read" => ActionKind::MarkRead,
@@ -2677,6 +2690,20 @@ pub enum CancelledSend {
     /// still send it: it holds the send, may be sending it right now, or
     /// can't hear of the cancel yet.
     MayStillGoOut,
+}
+
+/// The drafts a move leaves where they are because they wait to be sent,
+/// of the mail it was asked to move (see `Core::kept_for_sending`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeptForSending {
+    /// Drafts that wait for a time the user chose. Cancel send stops them.
+    pub scheduled: Vec<i64>,
+    /// Drafts on their way out: being sent, in their undo-send window, or
+    /// taken by their mail server.
+    pub sending: Vec<i64>,
+    /// Whether the move moves other mail in every conversation it keeps a
+    /// draft of. Where it would move nothing else, it is refused.
+    pub moves_other_mail: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
