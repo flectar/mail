@@ -1142,6 +1142,9 @@ mod tests {
         assert!(!core_calendar_event(event.clone()).editable);
         event.editable = true;
         event.rrule = Some("FREQ=WEEKLY".into());
+        assert!(!core_calendar_event(event.clone()).editable);
+        event.rrule = None;
+        event.recurrence_id = Some(event.starts_at);
         assert!(!core_calendar_event(event).editable);
     }
 

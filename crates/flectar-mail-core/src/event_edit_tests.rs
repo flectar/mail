@@ -227,7 +227,7 @@ async fn invitations_and_unwritable_calendars_reject_edits_without_dirtying() {
         "UPDATE calendar_events SET organizer = NULL",
         "UPDATE calendars SET read_only = 1",
         "UPDATE calendars SET enabled = 0",
-        "UPDATE calendars SET account_id = 2",
+        "UPDATE calendar_connections SET kind = 'microsoft'",
         "UPDATE calendar_events SET calendar_id = NULL",
     ] {
         let (_temp, core, id) = core(EVENT).await;
@@ -278,4 +278,19 @@ async fn locally_created_events_remain_editable() {
         .unwrap();
     assert!(listed(&core, event.id).await.editable);
     core.update_event(edit(&event)).await.unwrap();
+}
+
+#[tokio::test]
+async fn detached_occurrence_is_not_rewritten_as_a_new_master() {
+    let raw = EVENT.replace("DTSTART:", "RECURRENCE-ID:20261210T090000Z\r\nDTSTART:");
+    let (_temp, core, id) = core(&raw).await;
+    let event = listed(&core, id).await;
+    assert!(core.update_event(edit(&event)).await.is_err());
+    core.calendar_db
+        .read(|conn| {
+            assert!(repo::calendar::dirty_rows(conn, 1)?.is_empty());
+            Ok(())
+        })
+        .await
+        .unwrap();
 }

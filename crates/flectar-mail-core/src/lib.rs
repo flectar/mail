@@ -9248,19 +9248,21 @@ impl Core {
             return Err(CoreError::Other("event must end after it starts".into()));
         }
         let event_id = args.event_id;
-        let (existing, calendar) = self
+        let (stored, calendar) = self
             .calendar_db
             .read(move |conn| {
-                let event = repo::calendar::get(conn, event_id)?
+                let row = repo::calendar::sync_row_for(conn, event_id)?
                     .ok_or_else(|| CoreError::NotFound("event".into()))?;
-                let calendar = event
+                let calendar = row
+                    .event
                     .calendar_id
                     .map(|id| repo::caldav::get_calendar(conn, id))
                     .transpose()?
                     .flatten();
-                Ok((event, calendar))
+                Ok((row, calendar))
             })
             .await?;
+        let existing = stored.event;
         let account_id = existing.account_id;
         let own = self
             .db
@@ -9269,6 +9271,19 @@ impl Core {
         if !event_edit::allowed(&existing, calendar.as_ref(), Some(&own)) {
             return Err(CoreError::Other(
                 "only events you organize can be edited".into(),
+            ));
+        }
+        if !existing.is_local
+            && stored.ical_raw.as_deref().is_none_or(|raw| {
+                !calendar::parse_ics(raw)
+                    .iter()
+                    .any(|event| event.uid == stored.ical_uid && event.recurrence_id_ms.is_none())
+            })
+        {
+            // The writer edits a master VEVENT. Never fall back to generating
+            // a new master over a resource containing only detached instances.
+            return Err(CoreError::Other(
+                "this event needs an occurrence-aware editor".into(),
             ));
         }
 
