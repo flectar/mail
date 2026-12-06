@@ -73,6 +73,26 @@ pub struct QueuedReminders {
     pub event_id: i64,
 }
 
+/// The kind of a queued dismissal or snooze of a reminder.
+pub const ACKNOWLEDGE_KIND: &str = "cal_acknowledge";
+
+/// A reminder dismissed or snoozed here, queued by
+/// [`crate::Core::dismiss_reminder`] and [`crate::Core::snooze_reminder`]
+/// for its event's calendar server, which tells the user's other devices.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedAcknowledgement {
+    pub event_id: i64,
+    /// The occurrence, by its RECURRENCE-ID; 0 for an event that doesn't
+    /// repeat.
+    pub occurrence: i64,
+    /// When the user dismissed or snoozed it.
+    pub at: i64,
+    /// When a snooze brings it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+}
+
 #[derive(Clone)]
 pub struct CalTaskHandle {
     pub account_id: i64,
@@ -311,6 +331,9 @@ impl Cycle<'_> {
         let (reminders, claimed): (Vec<_>, Vec<_>) = claimed
             .into_iter()
             .partition(|action| action.kind == REMINDERS_KIND);
+        let (acknowledgements, claimed): (Vec<_>, Vec<_>) = claimed
+            .into_iter()
+            .partition(|action| action.kind == ACKNOWLEDGE_KIND);
         let claimed: Vec<(i64, i64)> = claimed
             .into_iter()
             .map(|action| (action.id, action.attempts))
@@ -425,6 +448,22 @@ impl Cycle<'_> {
             reminded.push((action.id, action.attempts, Outcome::of(&outcome)));
         }
         settle(self.db, reminded).await?;
+
+        // Dismissals and snoozes go last, over the copies the pull and the
+        // reminders left.
+        let mut access = HashMap::new();
+        let mut acknowledged = Vec::new();
+        for action in &acknowledgements {
+            let outcome = self
+                .acknowledge(&work, action, &self_email, &mut access)
+                .await;
+            if let Err(error) = &outcome {
+                tracing::warn!("dismissal {} of a reminder failed: {error}", action.id);
+            }
+            changed |= outcome.as_ref().is_ok_and(|&told| told);
+            acknowledged.push((action.id, action.attempts, Outcome::of(&outcome)));
+        }
+        settle(self.db, acknowledged).await?;
 
         if changed || states_changed {
             self.bus.emit(CoreEvent::CalendarUpdated { account_id });
@@ -723,6 +762,81 @@ impl Cycle<'_> {
             })
             .await?;
         Ok(true)
+    }
+
+    /// Tell an event's calendar server that a reminder of it was dismissed
+    /// or snoozed here, for the user's other devices, where the server
+    /// keeps that for the user alone (see [`super::push::acknowledge`]).
+    /// Google keeps reminders apart from CalDAV and turns such changes
+    /// down, so dismissals stay on each device there. Whether its copy
+    /// changed.
+    async fn acknowledge(
+        &self,
+        work: &[(ConnectionConfig, Session, Vec<PendingPush>)],
+        action: &repo::actions::PendingAction,
+        self_email: &str,
+        access: &mut HashMap<i64, super::discovery::Access>,
+    ) -> Result<bool> {
+        let queued: QueuedAcknowledgement = serde_json::from_value(action.payload.clone())?;
+        let event_id = queued.event_id;
+        let (row, calendar) = self
+            .db
+            .read(move |conn| {
+                let row = repo::calendar::sync_row_for(conn, event_id)?;
+                let calendar = match row.as_ref().and_then(|row| row.event.calendar_id) {
+                    Some(id) => repo::caldav::get_calendar(conn, id)?,
+                    None => None,
+                };
+                Ok((row, calendar))
+            })
+            .await?;
+        let (Some(row), Some(calendar)) = (row, calendar) else {
+            return Ok(false);
+        };
+        if row.deleted || row.caldav_href.is_none() || calendar.read_only {
+            return Ok(false);
+        }
+        let Some((cfg, session, _)) = work
+            .iter()
+            .find(|(cfg, _, _)| cfg.id == calendar.connection_id)
+        else {
+            // Its calendar didn't sign in, and the cycle recorded why: the
+            // dismissal waits for it (see `Outcome::Waiting`).
+            return Err(CoreError::Offline);
+        };
+        let ack = crate::calendar::edit::Acknowledgement {
+            occurrence: (queued.occurrence != 0).then_some(queued.occurrence),
+            at: queued.at,
+            until: queued.until,
+        };
+        let Session::Dav {
+            transport,
+            google_token: None,
+        } = session
+        else {
+            return Ok(false);
+        };
+        let connection_id = cfg.id;
+        let scheduling = self
+            .db
+            .read(move |conn| repo::caldav::scheduling(conn, connection_id))
+            .await?;
+        let organizes_for_others = super::push::organizes_for_others(
+            &row.event,
+            self_email,
+            scheduling.as_ref().map(|(scheduling, _)| scheduling),
+        );
+        super::push::acknowledge(
+            self.db,
+            transport,
+            &row,
+            &calendar,
+            cfg.principal_url.as_deref(),
+            organizes_for_others,
+            access,
+            &ack,
+        )
+        .await
     }
 
     /// One connection's pushes and pull. Also reports whether a Google

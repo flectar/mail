@@ -146,6 +146,68 @@ pub async fn scheduling(
     })
 }
 
+/// What the user may do with a calendar's events (see [`access`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Access {
+    /// The user may change them (RFC 3744 §3.1: write, write-content or
+    /// all), or the server didn't say.
+    pub writable: bool,
+    /// The user's own calendar, shared with no one: what it keeps of an
+    /// event is the user's alone.
+    pub private: bool,
+}
+
+/// Ask what the user may do with the calendar at `calendar_url`: whose it
+/// is (RFC 3744 §5.1), the user's privileges (§5.4) and whether it's
+/// shared (see [`xml::DavItem::shared`]). The user is the principal the
+/// server names, else `principal_url`. A calendar whose owner the server
+/// doesn't name counts as another's.
+pub async fn access(
+    t: &dyn Transport,
+    calendar_url: &str,
+    principal_url: Option<&str>,
+) -> Result<Access> {
+    let ms = propfind(t, calendar_url, "0", xml::propfind_access()).await?;
+    let Some(item) = ms.items.first() else {
+        return Ok(Access::default());
+    };
+    let writable = item.privileges.as_ref().is_none_or(|privileges| {
+        privileges
+            .iter()
+            .any(|privilege| matches!(privilege.as_str(), "write" | "write-content" | "all"))
+    });
+    let user = item.current_user_principal.as_deref().or(principal_url);
+    let private = !item.shared
+        && item
+            .owner
+            .as_deref()
+            .zip(user)
+            .is_some_and(|(owner, user)| same_resource(calendar_url, owner, user));
+    Ok(Access { writable, private })
+}
+
+/// Whether `a` and `b`, hrefs from `base`, name the same resource: the same
+/// origin and path, however its characters are escaped, with or without a
+/// slash at the end.
+fn same_resource(base: &str, a: &str, b: &str) -> bool {
+    let key = |href: &str| {
+        let url = url::Url::parse(&resolve(base, href).ok()?).ok()?;
+        let path = percent_encoding::percent_decode_str(url.path())
+            .decode_utf8_lossy()
+            .trim_end_matches('/')
+            .to_owned();
+        Some((url.origin(), path))
+    };
+    key(a).is_some_and(|a| key(b).is_some_and(|b| a == b))
+}
+
+/// Whether the server keeps a Schedule-Tag for the event at `url` (RFC 6638
+/// §3.2.10): one that changes it only for what changes the meeting.
+pub async fn keeps_schedule_tag(t: &dyn Transport, url: &str) -> Result<bool> {
+    let ms = propfind(t, url, "0", xml::propfind_schedule_tag()).await?;
+    Ok(ms.items.iter().any(|item| item.schedule_tag.is_some()))
+}
+
 /// Full discovery from `base_url`. Connection test = this succeeding with at
 /// least one usable collection.
 pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
@@ -304,6 +366,131 @@ mod tests {
         let found = scheduling(&t, calendar, principal).await.unwrap();
         assert_eq!(found, Scheduling::default());
         assert!(!found.answers_for("me@example.com"));
+    }
+
+    #[tokio::test]
+    async fn asks_whose_a_calendar_is_and_what_the_user_may_do() {
+        let calendar = "https://dav.example.com/cal/me/work/";
+        let principal = Some("https://dav.example.com/principals/me/");
+        let answer = |props: &str| {
+            ms(&format!(
+                r#"<d:multistatus xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:response><d:href>/cal/me/work/</d:href><d:propstat><d:prop>{props}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#
+            ))
+        };
+        let owner = |href: &str| format!("<d:owner><d:href>{href}</d:href></d:owner>");
+        let user =
+            "<d:current-user-principal><d:href>/principals/me</d:href></d:current-user-principal>";
+        let may = |privileges: &[&str]| {
+            let privileges: String = privileges
+                .iter()
+                .map(|privilege| format!("<d:privilege><d:{privilege}/></d:privilege>"))
+                .collect();
+            format!("<d:current-user-privilege-set>{privileges}</d:current-user-privilege-set>")
+        };
+        let cases = [
+            // The user's, however the server spells the principal.
+            (
+                format!(
+                    "{}{user}{}",
+                    owner("/principals/%6De/"),
+                    may(&["read", "write"])
+                ),
+                Access {
+                    writable: true,
+                    private: true,
+                },
+            ),
+            // The principal found when the account was set up, and no
+            // word on privileges.
+            (
+                owner("/principals/me/"),
+                Access {
+                    writable: true,
+                    private: true,
+                },
+            ),
+            (
+                format!("{}{}", owner("/principals/me/"), may(&["all"])),
+                Access {
+                    writable: true,
+                    private: true,
+                },
+            ),
+            (
+                format!(
+                    "{}{}",
+                    owner("/principals/me/"),
+                    may(&["read", "write-content"])
+                ),
+                Access {
+                    writable: true,
+                    private: true,
+                },
+            ),
+            // Another's, or the user's shared, or owned by no one named.
+            (
+                format!("{}{user}", owner("/principals/them/")),
+                Access {
+                    writable: true,
+                    private: false,
+                },
+            ),
+            (
+                format!(
+                    "{}<d:resourcetype><d:collection/><cs:shared/></d:resourcetype>",
+                    owner("/principals/me/")
+                ),
+                Access {
+                    writable: true,
+                    private: false,
+                },
+            ),
+            (
+                user.to_owned(),
+                Access {
+                    writable: true,
+                    private: false,
+                },
+            ),
+            // Only to read.
+            (
+                format!("{}{}", owner("/principals/me/"), may(&["read", "read-acl"])),
+                Access {
+                    writable: false,
+                    private: true,
+                },
+            ),
+        ];
+        for (props, expected) in cases {
+            let t = MockTransport::new(vec![answer(&props)]);
+            assert_eq!(
+                access(&t, calendar, principal).await.unwrap(),
+                expected,
+                "{props}"
+            );
+            let seen = t.seen.lock().unwrap();
+            assert_eq!(seen[0].0, "PROPFIND");
+            assert_eq!(seen[0].1, calendar);
+        }
+        // Without a principal from anywhere, nothing is the user's.
+        let t = MockTransport::new(vec![answer(&owner("/principals/me/"))]);
+        assert!(!access(&t, calendar, None).await.unwrap().private);
+    }
+
+    #[tokio::test]
+    async fn asks_whether_an_event_keeps_a_schedule_tag() {
+        let event = "https://dav.example.com/cal/me/work/a.ics";
+        let answer = |props: &str| {
+            ms(&format!(
+                r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/cal/me/work/a.ics</d:href><d:propstat><d:prop>{props}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#
+            ))
+        };
+        let t = MockTransport::new(vec![
+            answer(r#"<d:getetag>"1"</d:getetag><c:schedule-tag>"7"</c:schedule-tag>"#),
+            answer(r#"<d:getetag>"1"</d:getetag>"#),
+        ]);
+        assert!(keeps_schedule_tag(&t, event).await.unwrap());
+        assert!(!keeps_schedule_tag(&t, event).await.unwrap());
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 
 use super::*;
-use crate::caldav::task::QueuedReminders;
+use crate::caldav::task::{QueuedAcknowledgement, QueuedReminders};
 use crate::calendar::{IcsEvent, fmt_utc, parse_ics};
 use crate::config::Paths;
 use crate::db::repo::calendar::{insert_local, upsert_remote};
@@ -902,4 +902,170 @@ fn chosen_minutes_are_kept_in_order_once_each() {
         most_reminders(Some(CalendarConnectionKind::Microsoft)),
         Some(1)
     );
+}
+
+/// The dismissals and snoozes queued for servers, with what became of each.
+async fn queued_acknowledgements(core: &Core) -> Vec<(QueuedAcknowledgement, String)> {
+    core.calendar_db
+        .read(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT payload, state FROM pending_actions
+                 WHERE kind = 'cal_acknowledge' ORDER BY id",
+            )?;
+            let rows = statement
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows
+                .into_iter()
+                .map(|(payload, state)| (serde_json::from_str(&payload).unwrap(), state))
+                .collect())
+        })
+        .await
+        .unwrap()
+}
+
+/// The server's copy of an event once it took a queued dismissal or snooze,
+/// as the calendar cycle keeps it (see
+/// `crate::caldav::push::put_acknowledgement`).
+async fn told_server(core: &Core, queued: QueuedAcknowledgement) {
+    core.calendar_db
+        .write(move |conn| {
+            let row = repo::calendar::sync_row_for(conn, queued.event_id)?.unwrap();
+            let ack = crate::calendar::edit::Acknowledgement {
+                occurrence: (queued.occurrence != 0).then_some(queued.occurrence),
+                at: queued.at,
+                until: queued.until,
+            };
+            let raw = crate::calendar::edit::acknowledged(
+                row.ical_raw.as_deref().unwrap(),
+                &row.ical_uid,
+                &ack,
+            )
+            .expect("the copy changes");
+            repo::calendar::set_server_copy(conn, queued.event_id, None, &raw)
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_reminder_dismissed_or_snoozed_here_goes_to_its_server_and_still_reminds_here() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let start = now + 15 * MINUTE;
+    let alarm = "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Soon\r\nTRIGGER:-PT15M\r\n\
+                 END:VALARM\r\n";
+    // Once, and every day: the snooze of an occurrence goes on the series.
+    for (uid, repeats) in [
+        ("once@test", ""),
+        ("daily@test", "RRULE:FREQ=DAILY;COUNT=3\r\n"),
+    ] {
+        let raw = server_event(uid, start, &format!("{repeats}{alarm}"));
+        let id = from_server(&core, 1, &format!("/cal/{uid}.ics"), raw).await;
+        let occurrence = if repeats.is_empty() { 0 } else { start };
+        assert_eq!(keys(&shown_at(&core, now).await.0), [(id, occurrence)]);
+        let shown = ShownReminder {
+            account_id: 1,
+            event_id: id,
+            occurrence,
+        };
+
+        // Snoozed: it goes to the server, whose copy brings it back here
+        // once, then.
+        core.snooze_reminder(id, occurrence).await.unwrap();
+        let (snooze, state) = queued_acknowledgements(&core).await.pop().unwrap();
+        assert_eq!(state, "pending", "{uid}");
+        assert_eq!((snooze.event_id, snooze.occurrence), (id, occurrence));
+        assert!((now..=now_ms()).contains(&snooze.at));
+        assert_eq!(snooze.until, Some(snooze.at + 5 * MINUTE));
+        assert_eq!(core.stale_reminders().await.unwrap(), [shown]);
+        core.reminders_withdrawn(&[shown]).await.unwrap();
+        told_server(&core, snooze.clone()).await;
+        let back = snooze.until.unwrap() / 1000 * 1000;
+        assert_eq!(
+            shown_at(&core, now + MINUTE).await,
+            (Vec::new(), Some(back)),
+            "{uid}"
+        );
+        assert_eq!(keys(&shown_at(&core, back).await.0), [(id, occurrence)]);
+
+        // Dismissed: in place of the snooze still waiting, and for good.
+        core.dismiss_reminder(id, occurrence).await.unwrap();
+        let queued = queued_acknowledgements(&core).await;
+        let [.., (_, replaced), (dismissal, state)] = &queued[..] else {
+            panic!("{queued:?}");
+        };
+        assert_eq!(
+            (replaced.as_str(), state.as_str()),
+            ("cancelled", "pending")
+        );
+        assert_eq!((dismissal.event_id, dismissal.until), (id, None));
+        told_server(&core, dismissal.clone()).await;
+        assert_eq!(core.stale_reminders().await.unwrap(), [shown]);
+        core.reminders_withdrawn(&[shown]).await.unwrap();
+        assert!(shown_at(&core, back + MINUTE).await.0.is_empty(), "{uid}");
+    }
+}
+
+#[tokio::test]
+async fn only_calendar_servers_that_keep_it_are_told() {
+    let (_tmp, core) = core().await;
+    edit(
+        &core,
+        "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+         VALUES (3, 1, 'google', 'https://google.test/');
+         INSERT INTO calendars (id, account_id, connection_id, url, read_only)
+         VALUES (3, 1, 3, 'https://google.test/cal/', 0), (4, 1, 1, 'https://dav.test/b/', 1);"
+            .into(),
+    )
+    .await;
+    let now = now();
+    let start = now + 15 * MINUTE;
+    let alarm = "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n";
+    let google = from_server(
+        &core,
+        3,
+        "/google/a.ics",
+        server_event("a@test", start, alarm),
+    )
+    .await;
+    let read_only = from_server(&core, 4, "/b/b.ics", server_event("b@test", start, alarm)).await;
+    let here = made_here(&core, "c@flectar-mail", start, &[]).await;
+    let outlook_event = IcsEvent {
+        uid: "d@test".into(),
+        summary: Some("Sync".into()),
+        starts_at_ms: start,
+        ends_at_ms: Some(start + HOUR),
+        reminder_minutes: Some(15),
+        ..Default::default()
+    };
+    let outlook = core
+        .calendar_db
+        .write(move |conn| {
+            upsert_remote(conn, 1, 2, "graph-d", "e", "", &outlook_event)?;
+            Ok(conn.query_row(
+                "SELECT id FROM calendar_events WHERE caldav_href = 'graph-d'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    let mut shown = keys(&shown_at(&core, now).await.0);
+    shown.sort_unstable();
+    assert_eq!(
+        shown,
+        [(google, 0), (read_only, 0), (here, 0), (outlook, 0)]
+    );
+    for id in [google, read_only, here, outlook] {
+        core.dismiss_reminder(id, 0).await.unwrap();
+    }
+    let told: Vec<i64> = queued_acknowledgements(&core)
+        .await
+        .into_iter()
+        .map(|(queued, _)| queued.event_id)
+        .collect();
+    assert_eq!(told, [outlook]);
 }

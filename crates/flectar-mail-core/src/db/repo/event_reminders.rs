@@ -268,6 +268,37 @@ pub fn send_choice(conn: &Connection, account_id: i64, event_id: i64) -> Result<
     Ok(())
 }
 
+/// Tell an event's calendar server that its reminder of `occurrence` was
+/// dismissed at `at`, or snoozed until `until`, for the user's other
+/// devices: the calendar cycle carries this out
+/// ([`crate::caldav::task::ACKNOWLEDGE_KIND`]). It takes the place of one
+/// for the same occurrence still waiting.
+pub fn send_acknowledgement(
+    conn: &Connection,
+    account_id: i64,
+    event_id: i64,
+    occurrence: i64,
+    at: i64,
+    until: Option<i64>,
+) -> Result<()> {
+    let kind = crate::caldav::task::ACKNOWLEDGE_KIND;
+    conn.execute(
+        "UPDATE pending_actions SET state = 'cancelled'
+         WHERE kind = ?1 AND state = 'pending'
+           AND json_extract(payload, '$.eventId') = ?2
+           AND json_extract(payload, '$.occurrence') = ?3",
+        params![kind, event_id, occurrence],
+    )?;
+    let payload = serde_json::to_value(crate::caldav::task::QueuedAcknowledgement {
+        event_id,
+        occurrence,
+        at,
+        until,
+    })?;
+    super::actions::enqueue(conn, account_id, kind, None, None, &payload, None)?;
+    Ok(())
+}
+
 /// The meeting link of an event, as it is now.
 pub fn join_url(conn: &Connection, event_id: i64) -> Result<Option<String>> {
     Ok(conn

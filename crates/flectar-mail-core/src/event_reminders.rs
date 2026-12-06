@@ -247,12 +247,21 @@ impl Core {
             .clamp(1, 24 * 60);
         let now = now_ms();
         let until = now + minutes * MINUTE_MS;
-        self.calendar_db
+        let account = self
+            .calendar_db
             .write(move |conn| {
-                repo::event_reminders::snooze(conn, event_id, occurrence, now, until)
+                let tx = conn.transaction()?;
+                let account =
+                    if repo::event_reminders::snooze(&tx, event_id, occurrence, now, until)? {
+                        send_acknowledgement(&tx, event_id, occurrence, now, Some(until))?
+                    } else {
+                        None
+                    };
+                tx.commit()?;
+                Ok(account)
             })
             .await?;
-        self.bus.emit(CoreEvent::RemindersChanged);
+        self.reminder_acknowledged(account).await;
         Ok(())
     }
 
@@ -260,10 +269,11 @@ impl Core {
     /// its occurrence still to go off.
     pub async fn dismiss_reminder(&self, event_id: i64, occurrence: i64) -> Result<()> {
         let now = now_ms();
-        self.calendar_db
-            .write(move |conn| repo::event_reminders::dismiss(conn, event_id, occurrence, now))
+        let account = self
+            .calendar_db
+            .write(move |conn| dismissed(conn, event_id, occurrence, now))
             .await?;
-        self.bus.emit(CoreEvent::RemindersChanged);
+        self.reminder_acknowledged(account).await;
         Ok(())
     }
 
@@ -275,15 +285,25 @@ impl Core {
         occurrence: i64,
     ) -> Result<Option<String>> {
         let now = now_ms();
-        let join_url = self
+        let (account, join_url) = self
             .calendar_db
             .write(move |conn| {
-                repo::event_reminders::dismiss(conn, event_id, occurrence, now)?;
-                repo::event_reminders::join_url(conn, event_id)
+                let account = dismissed(conn, event_id, occurrence, now)?;
+                Ok((account, repo::event_reminders::join_url(conn, event_id)?))
             })
             .await?;
-        self.bus.emit(CoreEvent::RemindersChanged);
+        self.reminder_acknowledged(account).await;
         Ok(join_url)
+    }
+
+    /// After a reminder was dismissed or snoozed: the reminders on screen
+    /// follow, and the calendar of `account` tells the server when it has
+    /// that to do.
+    async fn reminder_acknowledged(&self, account: Option<i64>) {
+        if account.is_some() {
+            self.nudge_cal(account).await;
+        }
+        self.bus.emit(CoreEvent::RemindersChanged);
     }
 
     /// The reminders of an event, or of one occurrence of it (its
@@ -538,6 +558,63 @@ fn plan(
         }
     }
     plan
+}
+
+/// Dismiss the reminder of `occurrence` of event `event_id` at `now` (see
+/// [`repo::event_reminders::dismiss`]), and tell its calendar's server (see
+/// [`send_acknowledgement`]).
+fn dismissed(
+    conn: &mut rusqlite::Connection,
+    event_id: i64,
+    occurrence: i64,
+    now: i64,
+) -> Result<Option<i64>> {
+    let tx = conn.transaction()?;
+    let account = if repo::event_reminders::dismiss(&tx, event_id, occurrence, now)? {
+        send_acknowledgement(&tx, event_id, occurrence, now, None)?
+    } else {
+        None
+    };
+    tx.commit()?;
+    Ok(account)
+}
+
+/// Queue a reminder of `occurrence` of event `event_id`, dismissed at `at`
+/// or snoozed until `until`, for its calendar's server, which tells the
+/// user's other devices (see [`crate::caldav::task::QueuedAcknowledgement`]):
+/// when the event is on a server, in a calendar the user may change, other
+/// than a Google one, whose reminders stay on each device. The account
+/// whose calendars then have that to do.
+fn send_acknowledgement(
+    conn: &rusqlite::Connection,
+    event_id: i64,
+    occurrence: i64,
+    at: i64,
+    until: Option<i64>,
+) -> Result<Option<i64>> {
+    let Some(row) = repo::calendar::sync_row_for(conn, event_id)? else {
+        return Ok(None);
+    };
+    if row.deleted || row.caldav_href.is_none() {
+        return Ok(None);
+    }
+    let calendar = match row.event.calendar_id {
+        Some(id) => repo::caldav::get_calendar(conn, id)?,
+        None => None,
+    };
+    let reaches = calendar.is_some_and(|calendar| {
+        !calendar.read_only
+            && matches!(
+                calendar.kind,
+                CalendarConnectionKind::Generic | CalendarConnectionKind::Microsoft
+            )
+    });
+    if !reaches {
+        return Ok(None);
+    }
+    let account_id = row.event.account_id;
+    repo::event_reminders::send_acknowledgement(conn, account_id, event_id, occurrence, at, until)?;
+    Ok(Some(account_id))
 }
 
 /// What a reminder's state becomes once the app tried to show it.
