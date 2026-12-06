@@ -579,6 +579,18 @@ fn restore_preferences(
         settings.close_to_tray = enabled;
     }
     if let Some(enabled) = preferences
+        .get("showTrayIcon")
+        .and_then(|value| value.as_bool())
+    {
+        settings.show_tray_icon = enabled;
+    }
+    if let Some(enabled) = preferences
+        .get("startMinimized")
+        .and_then(|value| value.as_bool())
+    {
+        settings.start_minimized = Some(enabled);
+    }
+    if let Some(enabled) = preferences
         .get("showAccountMarkers")
         .and_then(|value| value.as_bool())
     {
@@ -794,7 +806,7 @@ pub(super) fn restore_account_backup(
     state.borrow_mut().mark_read = settings.mark_read;
     crate::startup::apply_reading(app, &settings);
     app.set_remote_images_enabled(settings.load_remote_images && cfg!(feature = "remote-content"));
-    app.set_close_to_tray(settings.close_to_tray && !cfg!(mobile));
+    crate::startup::apply_tray(app, &settings);
     Ok(restore)
 }
 
@@ -1450,6 +1462,8 @@ pub(super) fn register_data_management_callbacks(
                     "soundEnabled": settings.sound_enabled,
                     "syncIntervalMinutes": settings.sync_interval_minutes,
                     "closeToTray": settings.close_to_tray,
+                    "showTrayIcon": settings.show_tray_icon,
+                    "startMinimized": settings.starts_minimized(),
                     "windowFrame": settings.window_frame,
                     "showAccountMarkers": settings.show_account_badges,
                     "accountColors": account_colors,
@@ -1610,7 +1624,7 @@ pub(super) fn register_data_management_callbacks(
                             clear_account_form: false,
                             finishes_account_setup: false,
                             finishes_oauth: false,
-                            close_to_tray: None,
+                            tray: None,
                         })
                         .await;
                 });
@@ -1790,6 +1804,8 @@ pub(super) fn register_data_management_callbacks(
                     app.set_mark_read("immediately".into());
                     app.set_remote_images_enabled(false);
                     app.set_close_to_tray(false);
+                    app.set_show_tray_icon(false);
+                    app.set_start_minimized(false);
                     crate::window_chrome::apply_preference(
                         &app,
                         crate::window_chrome::WindowFrame::default(),

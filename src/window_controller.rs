@@ -53,20 +53,31 @@ pub(super) fn create_and_register_window_lifecycle(
     let tray: Option<FlectarTray> = None;
 
     #[cfg(mobile)]
-    app.set_close_to_tray(false);
+    {
+        app.set_close_to_tray(false);
+        app.set_show_tray_icon(false);
+        app.set_start_minimized(false);
+        app.set_integrations_available(false);
+    }
     // The Flatpak has no tray icon: closing keeps it running in the
     // background, and Settings says so.
     #[cfg(feature = "flatpak")]
     app.set_tray_supported(false);
 
     if let Some(tray) = tray.as_ref() {
-        tray.set_enabled(app.get_close_to_tray());
+        tray.set_enabled(app.get_show_tray_icon());
         crate::tray::attach(app, tray, runtime);
 
         let app_for_tray = app.as_weak();
         tray.on_show_window(move || {
             if let Some(app) = app_for_tray.upgrade() {
                 activate(&app, None);
+            }
+        });
+        let app_for_tray_click = app.as_weak();
+        tray.on_toggle_window(move || {
+            if let Some(app) = app_for_tray_click.upgrade() {
+                toggle_from_tray(&app);
             }
         });
         let app_for_tray_quit = app.as_weak();
@@ -218,6 +229,22 @@ fn restore_window_state(app: &AppWindow, maximized: bool, fullscreen: bool) {
     }
     #[cfg(mobile)]
     let _ = (app, maximized, fullscreen);
+}
+
+/// A click on the tray icon. The window the user is looking at goes to the
+/// tray, as closing it does with close-to-tray on; a hidden, minimized or
+/// covered window comes to them instead.
+fn toggle_from_tray(app: &AppWindow) {
+    let window = app.window();
+    if window.is_visible() && !window.is_minimized() && crate::window_chrome::recently_focused(app)
+    {
+        prepare_for_tray(app);
+        if let Err(error) = app.hide() {
+            eprintln!("could not hide window: {error}");
+        }
+    } else {
+        activate(app, None);
+    }
 }
 
 /// Bring the window to the user from the tray or another launch: show it if
@@ -421,61 +448,137 @@ pub(super) fn register_window_preference_callbacks(
         }
     });
 
-    let app_weak = app.as_weak();
-    let tray_for_close_setting = tray.map(FlectarTray::as_weak);
-    let state_for_close_setting = Rc::clone(state);
-    let runtime_for_close_setting = runtime.clone();
-    let ui_task_tx_for_close_setting = ui_task_tx.clone();
-    app.on_set_close_to_tray(move |enabled| {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
-        if cfg!(mobile) {
-            app.set_close_to_tray(false);
-            app.set_sync_status(UiMessage::plain(
-                "System tray behavior is unavailable in this package.",
-            ));
-            return;
-        }
-        app.set_close_to_tray(enabled);
-        if let Some(tray) = tray_for_close_setting
-            .as_ref()
-            .and_then(slint::Weak::upgrade)
-        {
-            tray.set_enabled(enabled);
-        }
-
-        let core = state_for_close_setting.borrow().core.clone();
-        app.set_sync_status(UiMessage::plain("Saving close behavior…"));
-        let updates = ui_task_tx_for_close_setting.clone();
-        runtime_for_close_setting.spawn(async move {
-            // The Flatpak may run with its window closed only while the
-            // desktop allows it; a refusal turns the switch back off.
-            #[cfg(feature = "flatpak")]
-            if enabled && let Some(message) = background_refusal().await {
-                let _ = updates
-                    .send(close_behavior_update(message, Some(false)))
-                    .await;
+    let tray = tray.map(FlectarTray::as_weak);
+    let state = Rc::clone(state);
+    let runtime = runtime.clone();
+    let updates = ui_task_tx.clone();
+    let apply = Rc::new(
+        move |app: &AppWindow, next: TrayPreferences, saved: UiMessage| {
+            let previous = TrayPreferences::shown(app);
+            if cfg!(mobile) {
+                TrayPreferences::default().show(app);
+                app.set_sync_status(UiMessage::plain(
+                    "System tray behavior is unavailable in this package.",
+                ));
                 return;
             }
-            let update = match core {
-                None => close_behavior_update(
-                    UiMessage::plain("Close-to-tray is active for this session."),
-                    None,
-                ),
-                Some(core) => match core.set_close_to_tray(enabled).await {
-                    Ok(()) => close_behavior_update(close_behavior_saved(enabled), None),
-                    // Restore both the setting and tray visibility if the
-                    // preference could not be persisted.
-                    Err(error) => close_behavior_update(
-                        UiMessage::detail("Could not save close behavior: {}", error),
-                        Some(!enabled),
+            next.show(app);
+            if let Some(tray) = tray.as_ref().and_then(slint::Weak::upgrade) {
+                tray.set_enabled(next.show_icon);
+            }
+
+            let core = state.borrow().core.clone();
+            app.set_sync_status(UiMessage::plain("Saving close behavior…"));
+            let updates = updates.clone();
+            runtime.spawn(async move {
+                // The Flatpak may run with its window closed only while the
+                // desktop allows it; a refusal turns the switch back off.
+                #[cfg(feature = "flatpak")]
+                if next.close_to_tray
+                    && !previous.close_to_tray
+                    && let Some(message) = background_refusal().await
+                {
+                    let _ = updates.send(tray_update(message, Some(previous))).await;
+                    return;
+                }
+                let update = match core {
+                    None => tray_update(
+                        UiMessage::plain("Close-to-tray is active for this session."),
+                        None,
                     ),
-                },
-            };
-            let _ = updates.send(update).await;
-        });
+                    Some(core) => match core
+                        .set_tray_settings(next.show_icon, next.close_to_tray, next.start_minimized)
+                        .await
+                    {
+                        Ok(()) => tray_update(saved, None),
+                        // Show the choices that are still saved.
+                        Err(error) => tray_update(
+                            UiMessage::detail("Could not save close behavior: {}", error),
+                            Some(previous),
+                        ),
+                    },
+                };
+                let _ = updates.send(update).await;
+            });
+        },
+    );
+
+    let app_weak = app.as_weak();
+    let apply_icon = Rc::clone(&apply);
+    app.on_set_show_tray_icon(move |enabled| {
+        if let Some(app) = app_weak.upgrade() {
+            let next = TrayPreferences::shown(&app).with_icon(enabled);
+            apply_icon(&app, next, UiMessage::plain("Tray icon preference saved."));
+        }
     });
+
+    let app_weak = app.as_weak();
+    let apply_close = Rc::clone(&apply);
+    app.on_set_close_to_tray(move |enabled| {
+        if let Some(app) = app_weak.upgrade() {
+            let next = TrayPreferences::shown(&app).with_close_to_tray(enabled);
+            apply_close(&app, next, close_behavior_saved(enabled));
+        }
+    });
+
+    let app_weak = app.as_weak();
+    app.on_set_start_minimized(move |enabled| {
+        if let Some(app) = app_weak.upgrade() {
+            let next = TrayPreferences::shown(&app).with_start_minimized(enabled);
+            apply(&app, next, UiMessage::plain("Startup preference saved."));
+        }
+    });
+}
+
+/// The tray choices in Settings. Closing to the tray and starting in it both
+/// need the icon, to bring the window back: turning either on shows the
+/// icon, and hiding the icon turns both off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct TrayPreferences {
+    pub(super) show_icon: bool,
+    pub(super) close_to_tray: bool,
+    pub(super) start_minimized: bool,
+}
+
+impl TrayPreferences {
+    /// The choices as Settings shows them.
+    fn shown(app: &AppWindow) -> Self {
+        Self {
+            show_icon: app.get_show_tray_icon(),
+            close_to_tray: app.get_close_to_tray(),
+            start_minimized: app.get_start_minimized(),
+        }
+    }
+
+    pub(super) fn show(self, app: &AppWindow) {
+        app.set_show_tray_icon(self.show_icon);
+        app.set_close_to_tray(self.close_to_tray);
+        app.set_start_minimized(self.start_minimized);
+    }
+
+    fn with_icon(self, show_icon: bool) -> Self {
+        Self {
+            show_icon,
+            close_to_tray: show_icon && self.close_to_tray,
+            start_minimized: show_icon && self.start_minimized,
+        }
+    }
+
+    fn with_close_to_tray(self, close_to_tray: bool) -> Self {
+        Self {
+            show_icon: self.show_icon || close_to_tray,
+            close_to_tray,
+            ..self
+        }
+    }
+
+    fn with_start_minimized(self, start_minimized: bool) -> Self {
+        Self {
+            show_icon: self.show_icon || start_minimized,
+            start_minimized,
+            ..self
+        }
+    }
 }
 
 /// Ask the desktop to let the Flatpak run with its window closed; what to
@@ -509,9 +612,9 @@ fn close_behavior_saved(enabled: bool) -> UiMessage {
     }
 }
 
-/// A close-behavior result for the window: what to tell the user, and the
-/// switch to restore when the change did not take.
-fn close_behavior_update(message: UiMessage, close_to_tray: Option<bool>) -> UiTaskUpdate {
+/// A tray-choice result for the window: what to tell the user, and the
+/// switches to restore when the change did not take.
+fn tray_update(message: UiMessage, tray: Option<TrayPreferences>) -> UiTaskUpdate {
     UiTaskUpdate {
         message,
         accounts: None,
@@ -522,7 +625,7 @@ fn close_behavior_update(message: UiMessage, close_to_tray: Option<bool>) -> UiT
         clear_account_form: false,
         finishes_oauth: false,
         finishes_account_setup: false,
-        close_to_tray,
+        tray,
     }
 }
 
@@ -627,5 +730,33 @@ impl LaunchAtLogin {
                 });
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TrayPreferences;
+
+    const OFF: TrayPreferences = TrayPreferences {
+        show_icon: false,
+        close_to_tray: false,
+        start_minimized: false,
+    };
+
+    #[test]
+    fn closing_or_starting_in_the_tray_shows_its_icon() {
+        let closing = OFF.with_close_to_tray(true);
+        assert!(closing.show_icon && closing.close_to_tray && !closing.start_minimized);
+        let starting = OFF.with_start_minimized(true);
+        assert!(starting.show_icon && starting.start_minimized && !starting.close_to_tray);
+        // Turning them off again leaves the icon as the user set it.
+        assert!(closing.with_close_to_tray(false).show_icon);
+    }
+
+    #[test]
+    fn hiding_the_icon_turns_off_what_needs_it() {
+        let all = OFF.with_close_to_tray(true).with_start_minimized(true);
+        assert_eq!(all.with_icon(false), OFF);
+        assert_eq!(OFF.with_icon(true), TrayPreferences { show_icon: true, ..OFF });
     }
 }
