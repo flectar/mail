@@ -81,8 +81,8 @@ mod notifications;
 /// What Android asks of the app without its window.
 #[cfg(background_engine)]
 pub use notifications::engine::{
-    EngineServices, check_for_mail, respond_in_background, stop_check, window_ended,
-    window_starting,
+    EngineServices, check_for_mail, join_meeting, remind, respond_in_background, stop_check,
+    window_ended, window_starting,
 };
 pub use notifications::{
     Act, Alert, AlertId, Availability, Badge, Controls, EventRoute, Failure, FixedWords,

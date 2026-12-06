@@ -9,14 +9,23 @@
 //! deleted, moved, cancelled, declined or hidden, or reminders turned off.
 //!
 //! On the desktop the dispatcher runs while the app does, with or without
-//! its window. A phone needs the system to raise reminders while the app
-//! isn't running, which it can't.
+//! its window. On Android it runs in whichever mail store is open, the
+//! window's or one opened without it, and keeps the system's alarm set for
+//! the next reminder: the alarm starts the app for it, and the reminder
+//! shows even while the app isn't running (see `engine::remind`).
 
-use std::{future::Future, time::Duration};
+use std::{
+    future::Future,
+    sync::{
+        LazyLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use chrono::{NaiveDate, TimeZone, Timelike};
 use flectar_mail_core::{Core, EventReminder, ReminderOutcome, ShownReminder, models::now_ms};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 use super::{
     Act, Alert, AlertId, Availability, EventRoute, Failure, FixedWords, NotificationHost, Request,
@@ -34,8 +43,20 @@ const SETTLE: Duration = Duration::from_secs(2);
 /// How long the dispatcher waits to try again after core failed.
 const RETRY_AFTER_MS: i64 = 60_000;
 
-/// Wakes the dispatcher for [`look_again`].
+/// How long [`look_now`]'s callers wait for the look, within the time
+/// Android gives a receiver.
+#[cfg_attr(not(background_engine), allow(dead_code))]
+pub(super) const LOOK_LIMIT: Duration = Duration::from_secs(5);
+
+/// Wakes the dispatcher for [`look_again`] and [`look_now`].
 static LOOK_AGAIN: Notify = Notify::const_new();
+/// How many looks were asked for, and up to which one the dispatcher's
+/// passes have served: a pass serves those asked before it started.
+static LOOKS_ASKED: AtomicU64 = AtomicU64::new(0);
+static LOOKS_SERVED: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
+/// The system's alarm may be gone or wrong: the next pass sets it again,
+/// even for the time it was set for.
+static ALARM_LOST: AtomicBool = AtomicBool::new(false);
 
 /// Look at the reminders again now, as after accounts were removed, which
 /// tells no event of its own.
@@ -43,8 +64,30 @@ pub(super) fn look_again() {
     LOOK_AGAIN.notify_one();
 }
 
+/// The system's alarm went off, or what cancels or moves it happened: have
+/// the next look set it again. A look that finds the same time leaves the
+/// alarm alone otherwise, and that one may be spent, or not yet exact.
+#[cfg(any(test, background_engine))]
+pub(super) fn alarm_lost() {
+    ALARM_LOST.store(true, Ordering::Release);
+}
+
+/// Have the dispatcher show the reminders due, take back the stale ones and
+/// set the system's alarm for the next, and wait until it has: the system
+/// may end the app soon after.
+#[cfg_attr(not(background_engine), allow(dead_code))]
+pub(super) async fn look_now() {
+    let ticket = LOOKS_ASKED.fetch_add(1, Ordering::AcqRel) + 1;
+    LOOK_AGAIN.notify_one();
+    let _ = LOOKS_SERVED
+        .subscribe()
+        .wait_for(|&served| served >= ticket)
+        .await;
+}
+
 /// Show reminders through `host` as they come due, and take them back once
-/// they no longer apply, asking `window` for their words.
+/// they no longer apply, asking `window` for their words. The host hears
+/// when the next one is due ([`NotificationHost::wake_for_reminders`]).
 pub(super) fn spawn(
     runtime: &tokio::runtime::Handle,
     core: std::sync::Arc<Core>,
@@ -53,9 +96,25 @@ pub(super) fn spawn(
 ) {
     let mut events = core.bus.subscribe();
     runtime.spawn(async move {
+        let mut told = None;
         loop {
+            let asked = LOOKS_ASKED.load(Ordering::Acquire);
+            // After `asked`: a look asked for once the alarm was lost
+            // finds it lost.
+            let lost = ALARM_LOST.swap(false, Ordering::AcqRel);
             withdraw_stale(&core, host.as_ref()).await;
             let next_at = dispatch(&core, host.as_ref(), &window).await;
+            if lost || told != Some(next_at) {
+                host.wake_for_reminders(next_at);
+                told = Some(next_at);
+            }
+            LOOKS_SERVED.send_if_modified(|served| {
+                let newer = asked > *served;
+                if newer {
+                    *served = asked;
+                }
+                newer
+            });
             tokio::select! {
                 changed = next_change(&mut events) => {
                     if !changed {
@@ -228,6 +287,7 @@ async fn withdraw_stale(core: &Core, host: &dyn NotificationHost) {
 
 /// Take back every reminder shown, as the app exits where nothing would
 /// start it for a button.
+#[cfg(desktop)]
 pub(super) async fn withdraw_all(core: &Core, host: &dyn NotificationHost) {
     match core.shown_reminders().await {
         Ok(shown) => take_back(core, host, shown).await,
@@ -262,19 +322,37 @@ pub(super) async fn answer(core: &Core, act: Act, event: EventRoute) {
         ..
     } = event;
     let answered = match act {
-        Act::Join => core
-            .join_from_reminder(event_id, occurrence)
-            .await
-            .map(|link| match link {
-                Some(url) => request(Request::OpenLink(url)),
-                None => tracing::info!("reminders: the event has no meeting link any more"),
-            }),
+        Act::Join => {
+            if let Some(url) = join(core, event).await {
+                request(Request::OpenLink(url));
+            }
+            Ok(())
+        }
         Act::Snooze => core.snooze_reminder(event_id, occurrence).await,
         Act::Dismiss => core.dismiss_reminder(event_id, occurrence).await,
         Act::Open | Act::MarkRead | Act::Archive | Act::Delete => Ok(()),
     };
     if let Err(error) = answered {
         tracing::warn!(%error, "reminders: could not answer a reminder");
+    }
+}
+
+/// Join the meeting of a reminder's event: the reminder is dismissed, and
+/// the meeting link the event has now comes back, if it still has one.
+pub(super) async fn join(core: &Core, event: EventRoute) -> Option<String> {
+    match core
+        .join_from_reminder(event.event_id, event.occurrence)
+        .await
+    {
+        Ok(Some(url)) => Some(url),
+        Ok(None) => {
+            tracing::info!("reminders: the event has no meeting link any more");
+            None
+        }
+        Err(error) => {
+            tracing::warn!(%error, "reminders: could not answer a reminder");
+            None
+        }
     }
 }
 
@@ -386,13 +464,15 @@ mod tests {
     use crate::date_format::HourCycle;
     use std::sync::{Arc, Mutex};
 
-    /// A notification service that records what it shows and takes back.
+    /// A notification service that records what it shows and takes back,
+    /// and when it was asked to wake the app.
     struct FakeHost {
         availability: Availability,
         answer: Result<(), Failure>,
         shown: Mutex<Vec<Alert>>,
         withdrawn: Mutex<Vec<AlertId>>,
         asked: std::sync::atomic::AtomicBool,
+        wakes: Mutex<Vec<Option<i64>>>,
     }
 
     impl FakeHost {
@@ -403,11 +483,16 @@ mod tests {
                 shown: Mutex::new(Vec::new()),
                 withdrawn: Mutex::new(Vec::new()),
                 asked: std::sync::atomic::AtomicBool::new(false),
+                wakes: Mutex::new(Vec::new()),
             }
         }
 
         fn shown(&self) -> Vec<Alert> {
             self.shown.lock().unwrap().clone()
+        }
+
+        fn wakes(&self) -> Vec<Option<i64>> {
+            self.wakes.lock().unwrap().clone()
         }
     }
 
@@ -430,6 +515,10 @@ mod tests {
         fn request_permission(&self) -> super::super::HostFuture<Availability> {
             self.asked.store(true, std::sync::atomic::Ordering::SeqCst);
             Box::pin(std::future::pending())
+        }
+
+        fn wake_for_reminders(&self, at: Option<i64>) {
+            self.wakes.lock().unwrap().push(at);
         }
     }
 
@@ -626,7 +715,9 @@ mod tests {
     }
 
     /// The whole round on a real store: a meeting made here reminds a
-    /// quarter of an hour ahead, and comes down once dismissed.
+    /// quarter of an hour ahead, and comes down once dismissed. The host
+    /// hears when to wake the app, and a look asked for waits for the pass
+    /// that serves it, as Android's alarm does.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_meeting_reminds_and_comes_down_once_dismissed() {
         let profile = tempfile::tempdir().unwrap();
@@ -665,17 +756,19 @@ mod tests {
             event_id: event.id,
             occurrence: 0,
         };
-        let waited = tokio::time::timeout(Duration::from_secs(20), async {
-            while host.shown().is_empty() {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await;
-        assert!(waited.is_ok(), "the reminder showed");
+        let looked = tokio::time::timeout(Duration::from_secs(20), look_now()).await;
+        assert!(looked.is_ok(), "the dispatcher looked");
         let shown = host.shown();
-        assert_eq!(shown.len(), 1);
+        assert_eq!(shown.len(), 1, "the reminder showed");
         assert_eq!(shown[0].id, id);
         assert_eq!(shown[0].title, "Standup");
+        // Until it comes down as the meeting ends.
+        assert_eq!(host.wakes(), [Some(starts_at + 30 * minute)]);
+        // An alarm that went off, or that a restart cancelled, is set again.
+        alarm_lost();
+        let looked = tokio::time::timeout(Duration::from_secs(20), look_now()).await;
+        assert!(looked.is_ok(), "the dispatcher looked for the lost alarm");
+        assert_eq!(host.wakes(), [Some(starts_at + 30 * minute); 2]);
 
         answer(
             &core,
@@ -691,5 +784,17 @@ mod tests {
         .await;
         assert!(waited.is_ok(), "the dismissed reminder came down");
         assert_eq!(host.shown().len(), 1, "and stays down");
+        let looked = tokio::time::timeout(Duration::from_secs(20), look_now()).await;
+        assert!(looked.is_ok(), "the dispatcher looked again");
+        // Nothing is due any more: only the look a few hours on, which each
+        // pass moves along.
+        let wakes = host.wakes();
+        assert!(wakes.len() >= 3, "{wakes:?}");
+        assert!(
+            wakes[2..]
+                .iter()
+                .all(|wake| wake.is_some_and(|at| at > starts_at + 30 * minute)),
+            "{wakes:?}"
+        );
     }
 }

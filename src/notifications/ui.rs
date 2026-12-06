@@ -2,7 +2,7 @@
 //! language, and opening conversations and events. Everything here runs on
 //! the window's thread.
 
-#[cfg(desktop)]
+#[cfg(any(desktop, background_engine))]
 use super::reminders;
 use super::{
     Act, Availability, EventRoute, FixedWords, NotificationHost, Request, Response, Route, Words,
@@ -13,7 +13,7 @@ use crate::{
     mail_scope::{Scope, StandardMailbox},
 };
 use chrono::TimeZone;
-#[cfg(desktop)]
+#[cfg(any(desktop, background_engine))]
 use flectar_mail_core::EventReminder;
 use flectar_mail_core::models::MailGrouping;
 use slint::ComponentHandle;
@@ -67,9 +67,10 @@ pub(crate) fn attach(
             system.on_open_app_settings(crate::platform::open_app_settings);
         }
     }
-    // Only the desktop raises reminders (see super::reminders).
+    // The desktop raises reminders while the app runs, and Android also
+    // while it doesn't (see super::reminders).
     app.global::<EventReminders>()
-        .set_supported(cfg!(desktop) && host.is_some());
+        .set_supported(cfg!(any(desktop, background_engine)) && host.is_some());
     WINDOW.with(|window| {
         *window.borrow_mut() = Some(Window {
             app: app.as_weak(),
@@ -148,7 +149,7 @@ impl super::Window for Live {
     }
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, background_engine))]
 impl reminders::Window for Live {
     async fn words(&self, reminders: Vec<EventReminder>) -> Option<reminders::Words> {
         with_window(move |app, _| {

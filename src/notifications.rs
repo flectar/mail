@@ -16,7 +16,7 @@
 //! own sound and Do Not Disturb rather than audio played here.
 //!
 //! Reminders before events go through the same service, from a dispatcher
-//! of their own on the desktop (see `reminders`).
+//! of their own on the desktop and on Android (see `reminders`).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -133,6 +133,10 @@ pub trait NotificationHost: Send + Sync + 'static {
     /// changes: notifications, or the count on the app icon. Hosts that ask
     /// the system for such checks schedule or stop them here.
     fn checks_wanted(&self, _wanted: bool) {}
+    /// When the next reminder is due, in milliseconds, or `None` once none
+    /// is. Hosts whose system starts the app for its reminders (Android)
+    /// set the system's alarm for it here; each call replaces the last.
+    fn wake_for_reminders(&self, _at: Option<i64>) {}
 }
 
 /// The count of unread mail on the app icon.
@@ -306,7 +310,7 @@ impl Act {
     }
 
     /// Whether it answers a reminder rather than acting on mail.
-    #[cfg(desktop)]
+    #[cfg(any(desktop, background_engine))]
     fn answers_reminder(self) -> bool {
         matches!(self, Self::Join | Self::Snooze | Self::Dismiss)
     }
@@ -421,7 +425,7 @@ pub(crate) enum Request {
     Quit,
     /// Open a link from a notification, such as the meeting a reminder's
     /// Join button joins, as the window opens links.
-    #[cfg_attr(not(desktop), allow(dead_code))]
+    #[cfg_attr(not(any(desktop, background_engine)), allow(dead_code))]
     OpenLink(String),
 }
 
@@ -493,6 +497,24 @@ const ACT_LIMIT: Duration = Duration::from_secs(25);
 /// ([`ACT_LIMIT`]).
 #[cfg(background_checks)]
 pub fn respond_then(response: Response, done: impl FnOnce() + Send + 'static) {
+    #[cfg(background_engine)]
+    if let Some(event) = response.route.event
+        && response.act.answers_reminder()
+    {
+        let act = response.act;
+        with_core(move |runtime, core| {
+            let core = Arc::clone(core);
+            runtime.spawn(async move {
+                reminders::answer(&core, act, event).await;
+                // A snoozed reminder needs the system's alarm before the
+                // system ends the app. Its answer reaches the calendar's
+                // server with the next check.
+                let _ = tokio::time::timeout(reminders::LOOK_LIMIT, reminders::look_now()).await;
+                done();
+            });
+        });
+        return;
+    }
     match (response.act, response.route.message_id) {
         (Act::Open, _) | (_, None) => {
             respond(response);
@@ -786,7 +808,7 @@ pub(crate) fn recount() {
 pub(crate) fn accounts_removed() {
     FLUSHES_ASKED.fetch_add(1, Ordering::AcqRel);
     FLUSH.notify_one();
-    #[cfg(desktop)]
+    #[cfg(any(desktop, background_engine))]
     reminders::look_again();
 }
 
@@ -833,9 +855,9 @@ pub(crate) fn spawn_dispatcher(
     if FORGET_WHEN_THE_WINDOW_OPENS.swap(false, Ordering::Relaxed) {
         core.forget_missed();
     }
-    // A phone's reminders need the system to raise them while the app
-    // isn't running, which this dispatcher can't.
-    #[cfg(desktop)]
+    // Android's alarm starts the app for the reminders due while it isn't
+    // running; iOS can't yet.
+    #[cfg(any(desktop, background_engine))]
     if let Some(host) = &host {
         reminders::spawn(runtime, Arc::clone(&core), Arc::clone(host), ui::Live);
     }
@@ -1387,8 +1409,9 @@ pub struct FixedWords {
 #[path = "notifications/ui.rs"]
 pub(crate) mod ui;
 
-/// Reminders before events, which the app raises on the desktop.
-#[cfg(desktop)]
+/// Reminders before events, which the app raises on the desktop, and on
+/// Android with the system's alarm.
+#[cfg(any(desktop, background_engine))]
 #[path = "notifications/reminders.rs"]
 mod reminders;
 
