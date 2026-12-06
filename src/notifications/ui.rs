@@ -69,8 +69,9 @@ pub(crate) fn attach(
     }
     // The desktop raises reminders while the app runs, and Android also
     // while it doesn't (see super::reminders).
-    app.global::<EventReminders>()
-        .set_supported(cfg!(any(desktop, background_engine)) && host.is_some());
+    let reminders = app.global::<EventReminders>();
+    reminders.set_supported(cfg!(any(desktop, background_engine)) && host.is_some());
+    reminders.set_while_closed(cfg!(background_engine));
     WINDOW.with(|window| {
         *window.borrow_mut() = Some(Window {
             app: app.as_weak(),

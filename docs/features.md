@@ -468,11 +468,12 @@ as well, except in GNOME, whose top bar has no tooltips.
 ## Event reminders
 
 On Windows, macOS and Linux, Flectar Mail reminds you of events before they
-start while it's running, with a notification that says when the event is and
-where. **Join** opens the event's online meeting, when it has one, **Snooze**
-shows the reminder again a few minutes later, and **Dismiss** takes it away.
-Click the reminder to see the event in the calendar. A reminder goes away by
-itself once the event ends, is moved, cancelled or deleted, or you decline it.
+start while it's running, and on Android even when it isn't, with a
+notification that says when the event is and where. **Join** opens the event's
+online meeting, when it has one, **Snooze** shows the reminder again a few
+minutes later, and **Dismiss** takes it away. Click the reminder to see the
+event in the calendar. A reminder goes away by itself once the event ends, is
+moved, cancelled or deleted, or you decline it.
 When Flectar Mail starts after a reminder was due, it still shows it until the
 event ends.
 
@@ -497,9 +498,13 @@ Reminders play a sound, once when several show together, which **Reminder
 sound** turns off, and **Event reminders** turns them all off. On Windows and
 most Linux desktops a reminder stays on screen until you answer it. On macOS it
 does when Flectar Mail's notifications use the **Alerts** style in System
-Settings → Notifications. To get reminders with the window closed, turn on
-**Keep running in system tray** in Settings → General, or **Keep running in the
-background** in the Flatpak.
+Settings → Notifications. On Android it pops up at the top of the screen, in
+the **Event reminders** channel when it may play the sound and in **Event
+reminders without sound** otherwise, which you can each change in Android's
+settings. While Android restricts Flectar Mail in the background, reminders
+come only while the app is open. To get reminders on a computer with the window
+closed, turn on **Keep running in system tray** in Settings → General, or
+**Keep running in the background** in the Flatpak.
 
 ## Profiles and account colors
 

@@ -56,7 +56,11 @@ export component EventReminderSettings inherits Rectangle {
         SettingsSwitchRow {
             compact: root.compact;
             title: @tr("Event reminders");
-            description: @tr("Remind me before events start, while Flectar Mail is running.");
+            // Android's alarm starts the app for a reminder, unless the app
+            // is restricted in the background.
+            description: EventReminders.while-closed && SystemNotifications.background-checks != "off"
+                ? @tr("Remind me before events start.")
+                : @tr("Remind me before events start, while Flectar Mail is running.");
             checked <=> EventReminders.enabled;
             title-color: root.heading;
             description-color: root.faint-text;
