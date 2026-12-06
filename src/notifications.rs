@@ -138,8 +138,9 @@ pub trait NotificationHost: Send + Sync + 'static {
     /// set the system's alarm for it here; each call replaces the last.
     fn wake_for_reminders(&self, _at: Option<i64>) {}
     /// Whether the system shows reminders handed to it ahead, each at its
-    /// time, by itself, while the app may not be running (iOS): the app
-    /// then hands it the ones still to come ([`Self::schedule_reminders`]).
+    /// time, by itself, while the app may not be running (iOS, macOS and
+    /// Windows): the app then hands it the ones still to come
+    /// ([`Self::schedule_reminders`]).
     fn schedules_reminders(&self) -> bool {
         false
     }

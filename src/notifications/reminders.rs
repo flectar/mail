@@ -15,9 +15,11 @@
 //! shows even while the app isn't running (see `engine::remind`). On iOS,
 //! which starts no app at a set time, it hands the system the reminders
 //! still to come, and the system shows each at its time by itself
-//! ([`hand_ahead`]). The checks in the background sync the calendars
-//! ([`sync_calendars`]), so what changed on other devices reminds as it
-//! now is.
+//! ([`hand_ahead`]). macOS and Windows are handed them too, so they show
+//! after the app quits; Windows drops one whose time passed while the
+//! computer was off, and the app shows that one itself once it runs. The
+//! checks in the background sync the calendars ([`sync_calendars`]), so
+//! what changed on other devices reminds as it now is.
 
 use std::{
     future::Future,
@@ -51,7 +53,7 @@ const SETTLE: Duration = Duration::from_secs(2);
 const RETRY_AFTER_MS: i64 = 60_000;
 /// The most reminders handed to the system at once. iOS keeps 64 scheduled
 /// notifications of an app and drops the rest without a word, so some room
-/// stays.
+/// stays; macOS and Windows are handed as many.
 const MOST_AHEAD: usize = 56;
 
 /// How long [`look_now`]'s callers wait for the look, within the time
