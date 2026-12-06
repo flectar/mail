@@ -21,7 +21,7 @@ and the desktop GPU path.
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.0 archive, revision
-`e436f546f71481d786cbc2a74316b1be1ef678c1`, plus three patches, which are
+`e436f546f71481d786cbc2a74316b1be1ef678c1`, plus four patches, which are
 ours. `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
 usual while motion is reduced. What stays reduced is the decoration around it.
 An axis dragged past its edge goes back at once instead of springing, while the
@@ -38,6 +38,12 @@ declares but does not import, so `cargo machete` can scan the crate.
 `max_texture_dimension_2d`. `render_layer()` then returns `None` for a larger
 layer instead of asking the backend for it, and logs that once. The renderer
 draws none of that item's children, which is still better than ending the app.
+
+`0004-box-shadow-texture-limit.patch` applies the same limit to cached box
+shadow textures. A drop shadow is otherwise rendered into a texture as large as
+the element, so a read-only text view showing a long message could still abort
+the app after the layer guard. An oversized shadow is skipped and logged once;
+the element and its text remain visible.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
