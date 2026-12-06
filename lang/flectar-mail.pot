@@ -871,7 +871,7 @@ msgid "Tomorrow"
 msgstr ""
 
 #. Android's notification channels for reminders, with and without sound.
-#: ui/app.slint:327 ui/components/event-reminder-settings.slint:58
+#: ui/app.slint:327 ui/components/event-reminder-settings.slint:59
 msgid "Event reminders"
 msgstr ""
 
@@ -5759,53 +5759,53 @@ msgstr ""
 msgid "Delete this template from this device?"
 msgstr ""
 
-#: ui/components/event-reminder-settings.slint:17
+#: ui/components/event-reminder-settings.slint:18
 msgid "Default reminder"
 msgstr ""
 
-#: ui/components/event-reminder-settings.slint:26
-#: ui/components/event-reminder-settings.slint:26
+#: ui/components/event-reminder-settings.slint:27
+#: ui/components/event-reminder-settings.slint:27
 msgid "Add reminder"
 msgstr ""
 
-#: ui/components/event-reminder-settings.slint:62
+#: ui/components/event-reminder-settings.slint:65
 msgid "Remind me before events start."
 msgstr ""
 
-#: ui/components/event-reminder-settings.slint:63
+#: ui/components/event-reminder-settings.slint:66
 msgid "Remind me before events start, while Flectar Mail is running."
 msgstr ""
 
-#: ui/components/event-reminder-settings.slint:80
-#: ui/components/event-reminder-settings.slint:80
+#: ui/components/event-reminder-settings.slint:83
+#: ui/components/event-reminder-settings.slint:83
 msgid "Default reminders"
 msgstr ""
 
-#: ui/components/event-reminder-settings.slint:88
-#: ui/components/event-reminder-settings.slint:88
+#: ui/components/event-reminder-settings.slint:91
+#: ui/components/event-reminder-settings.slint:91
 msgid ""
 "For events you make here and invitations you answer from mail. Events from a "
 "calendar server keep the reminders set there."
 msgstr ""
 
-#: ui/components/event-reminder-settings.slint:121
+#: ui/components/event-reminder-settings.slint:124
 msgid "Snooze for"
 msgstr ""
 
-#: ui/components/event-reminder-settings.slint:122
+#: ui/components/event-reminder-settings.slint:125
 msgid "How long a snoozed reminder waits before it shows again."
 msgstr ""
 
-#: ui/components/event-reminder-settings.slint:132
+#: ui/components/event-reminder-settings.slint:135
 msgid "Reminder sound"
 msgstr ""
 
-#: ui/components/event-reminder-settings.slint:134
-#: ui/components/event-reminder-settings.slint:134
+#: ui/components/event-reminder-settings.slint:137
+#: ui/components/event-reminder-settings.slint:137
 msgid "Your desktop decides whether notifications play a sound."
 msgstr ""
 
-#: ui/components/event-reminder-settings.slint:135
+#: ui/components/event-reminder-settings.slint:138
 msgid "Play a sound with reminders."
 msgstr ""
 
