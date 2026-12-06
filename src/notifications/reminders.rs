@@ -299,6 +299,29 @@ pub(crate) struct Days<'a> {
     pub(crate) all_day: &'a str,
 }
 
+/// The title and body of each reminder, in order: its event's title, or
+/// `untitled` for an event without one, and when it takes place where the
+/// user is ([`when`]).
+pub(crate) fn texts(
+    reminders: &[EventReminder],
+    formats: &DateFormats,
+    days: &Days,
+    untitled: &str,
+) -> Vec<(String, String)> {
+    let today = chrono::Local::now().date_naive();
+    reminders
+        .iter()
+        .map(|reminder| {
+            let title = match reminder.summary.trim() {
+                "" => untitled.to_owned(),
+                summary => summary.to_owned(),
+            };
+            let when = when(&chrono::Local, formats, days, reminder, today);
+            (title, when)
+        })
+        .collect()
+}
+
 /// When the occurrence takes place, as the calendar puts it, in `zone`: its
 /// day, named Today or Tomorrow when it is, and its times or All day.
 pub(crate) fn when<Tz: TimeZone>(
@@ -572,6 +595,34 @@ mod tests {
             say(at(22, 0, 0), at(25, 0, 0), true),
             "All day · October 22 – 24, 2026"
         );
+    }
+
+    #[test]
+    fn an_event_without_a_title_has_one_in_its_reminder() {
+        let formats = DateFormats::english(HourCycle::TwentyFour);
+        let days = Days {
+            today: "Today",
+            tomorrow: "Tomorrow",
+            all_day: "All day",
+        };
+        let untitled = EventReminder {
+            summary: " \n".into(),
+            ..reminder(1, None)
+        };
+        let texts = texts(
+            &[reminder(2, None), untitled],
+            &formats,
+            &days,
+            "(untitled event)",
+        );
+        assert_eq!(
+            texts
+                .iter()
+                .map(|(title, _)| title.as_str())
+                .collect::<Vec<_>>(),
+            ["Event 2", "(untitled event)"]
+        );
+        assert!(texts.iter().all(|(_, when)| !when.is_empty()));
     }
 
     /// The whole round on a real store: a meeting made here reminds a

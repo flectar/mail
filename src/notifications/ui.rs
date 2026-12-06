@@ -153,7 +153,6 @@ impl reminders::Window for Live {
     async fn words(&self, reminders: Vec<EventReminder>) -> Option<reminders::Words> {
         with_window(move |app, _| {
             let i18n = app.global::<I18n>();
-            let formats = crate::date_format::current();
             let (today, tomorrow, all_day) = (
                 i18n.invoke_reminder_today(),
                 i18n.invoke_reminder_tomorrow(),
@@ -164,21 +163,14 @@ impl reminders::Window for Live {
                 tomorrow: &tomorrow,
                 all_day: &all_day,
             };
-            let now = chrono::Local::now().date_naive();
-            let texts = reminders
-                .iter()
-                .map(|reminder| {
-                    let title = match reminder.summary.trim() {
-                        "" => i18n.invoke_untitled_event().into(),
-                        summary => summary.to_owned(),
-                    };
-                    let when = reminders::when(&chrono::Local, &formats, &days, reminder, now);
-                    (title, when)
-                })
-                .collect();
             reminders::Words {
                 fixed: fixed_words(app),
-                texts,
+                texts: reminders::texts(
+                    &reminders,
+                    &crate::date_format::current(),
+                    &days,
+                    &i18n.invoke_untitled_event(),
+                ),
             }
         })
         .await
@@ -354,6 +346,8 @@ fn fixed_words(app: &AppWindow) -> FixedWords {
         join: i18n.invoke_notification_join().into(),
         snooze: i18n.invoke_notification_snooze().into(),
         dismiss: i18n.invoke_notification_dismiss().into(),
+        reminder_channel: i18n.invoke_notification_reminder_channel().into(),
+        quiet_reminder_channel: i18n.invoke_notification_quiet_reminder_channel().into(),
     }
 }
 

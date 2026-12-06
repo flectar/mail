@@ -1376,6 +1376,10 @@ pub struct FixedWords {
     pub join: String,
     pub snooze: String,
     pub dismiss: String,
+    /// The names of Android's two notification channels for reminders:
+    /// those that may play the sound, and the rest.
+    pub reminder_channel: String,
+    pub quiet_reminder_channel: String,
 }
 
 /// The window's side: what it shows, the words in its language, and opening

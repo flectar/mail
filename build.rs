@@ -120,16 +120,41 @@ fn main() {
     slint_build::compile_with_config("ui/app.slint", config).expect("failed to compile Slint UI");
 }
 
-/// The words of new-mail notifications from every bundled catalog, for a
-/// process that shows them without the window (src/notifications/words.rs).
-/// Slint bundles the same catalogs (`with_bundled_translations`); this reads
-/// them the way it does, so the words come out the same.
+/// The words of notifications and of the dates reminders give from every
+/// bundled catalog, for a process that shows them without the window
+/// (src/notifications/words.rs). Slint bundles the same catalogs
+/// (`with_bundled_translations`); this reads them the way it does, so the
+/// words come out the same.
 fn generate_notification_words() {
     use rspolib::TranslatedEntry;
     use std::fmt::Write;
 
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    const WEEKDAYS: [&str; 7] = [
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+    ];
+
     // As app.slint's I18n asks for them: context, message, plural message.
-    // Keep in step with WORDS in src/notifications/words.rs.
+    // Keep in step with SINGLES in src/notifications/words.rs.
     const SINGLES: &[(&str, &str)] = &[
         ("", "New message"),
         ("", "(No subject)"),
@@ -145,6 +170,12 @@ fn generate_notification_words() {
             "Snooze",
         ),
         ("a reminder's button that takes it away", "Dismiss"),
+        ("", "Event reminders"),
+        ("", "Event reminders without sound"),
+        ("", "Today"),
+        ("", "Tomorrow"),
+        ("", "All day"),
+        ("", "(untitled event)"),
     ];
     const PLURALS: &[(&str, &str)] = &[
         ("", "{n} new message"),
@@ -155,6 +186,76 @@ fn generate_notification_words() {
         ("", "{n} unread message"),
         ("", "{n} unread conversation"),
     ];
+    // The date vocabulary of I18n's date callbacks, in the order
+    // src/notifications/words.rs reads it: months abbreviated, in a date and
+    // on their own, weekdays and their abbreviations from Monday, AM and PM,
+    // Yesterday, the patterns in date_format's PatternKey order, and the
+    // range and date-and-time templates.
+    let mut dates = Vec::new();
+    for (context, months) in [
+        (
+            "abbreviated month in a date",
+            [
+                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+            ],
+        ),
+        ("month in a date", MONTHS),
+        ("month on its own", MONTHS),
+    ] {
+        dates.extend(months.map(|month| (context, month)));
+    }
+    dates.extend(WEEKDAYS.map(|weekday| ("", weekday)));
+    dates.extend(WEEKDAYS.map(|weekday| ("", &weekday[..3])));
+    dates.extend([
+        ("time of day", "AM"),
+        ("time of day", "PM"),
+        ("", "Yesterday"),
+        (
+            "date pattern (CLDR): day and month of recent mail in lists",
+            "MMM d",
+        ),
+        (
+            "date pattern (CLDR): date of older mail in lists, keep it short",
+            "MMM d, y",
+        ),
+        ("date pattern (CLDR): a date on its own", "MMM d, y"),
+        (
+            "date pattern (CLDR): a date with its weekday",
+            "EEE, MMM d, y",
+        ),
+        (
+            "date pattern (CLDR): day heading in the agenda",
+            "EEEE, MMMM d",
+        ),
+        (
+            "date pattern (CLDR): month heading, LLLL is the month name on its own",
+            "LLLL y",
+        ),
+        (
+            "date pattern (CLDR): first date of a range within one month",
+            "MMMM d",
+        ),
+        (
+            "date pattern (CLDR): last date of a range within one month",
+            "d, y",
+        ),
+        (
+            "date pattern (CLDR): first date of a range within one year",
+            "MMM d",
+        ),
+        (
+            "date pattern (CLDR): last date of a range within one year",
+            "MMM d, y",
+        ),
+        ("time pattern (CLDR): 24-hour clock", "HH:mm"),
+        (
+            "time pattern (CLDR): 12-hour clock, a is AM or PM",
+            "h:mm a",
+        ),
+        ("time pattern (CLDR): whole hour on a 12-hour clock", "h a"),
+        ("date range", "{0} – {1}"),
+        ("date and time", "{0} at {1}"),
+    ]);
 
     let mut languages = std::fs::read_dir("lang")
         .expect("reading lang/")
@@ -189,6 +290,13 @@ fn generate_notification_words() {
         };
         write!(out, "    Catalog {{\n        language: {language:?},\n        plural: {rule:?},\n        singles: &[").unwrap();
         for (context, message) in SINGLES {
+            match find(context, message).and_then(|entry| entry.msgstr) {
+                Some(text) => write!(out, "Some({text:?}), ").unwrap(),
+                None => out.push_str("None, "),
+            }
+        }
+        out.push_str("],\n        dates: &[");
+        for (context, message) in &dates {
             match find(context, message).and_then(|entry| entry.msgstr) {
                 Some(text) => write!(out, "Some({text:?}), ").unwrap(),
                 None => out.push_str("None, "),
