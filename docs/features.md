@@ -477,13 +477,17 @@ When Flectar Mail starts after a reminder was due, it still shows it until the
 event ends.
 
 Events from Google, Microsoft and CalDAV calendars remind you when their
-calendar says, so the reminders you set in their own apps work here too, and a
-reminder another app has already dismissed stays dismissed where the calendar
-keeps track of that. Events you make in Flectar Mail, and invitations from mail
-that only Flectar Mail keeps, use the **Default reminders** in Settings →
-Notifications: 15 minutes before the event unless you change them, and none for
-all-day events. An event you make in a Google, Microsoft or CalDAV calendar
-takes them along, so the calendar's other apps remind you too.
+calendar says, so the reminders you set in their own apps work here too. In
+your own Outlook and CalDAV calendars, a reminder you dismiss or snooze is
+dismissed or snoozed on your other devices and in the calendar's other apps
+too, and one dismissed or snoozed in another app follows here where the
+calendar keeps track of that. In Google calendars, and in calendars someone
+shares with you, each device keeps its own. Events you make in Flectar Mail,
+and invitations from mail that only Flectar Mail keeps, use the **Default
+reminders** in Settings → Notifications: 15 minutes before the event unless you
+change them, and none for all-day events. An event you make in a Google,
+Microsoft or CalDAV calendar takes them along, so the calendar's other apps
+remind you too.
 
 To change an event's reminders, open it in the calendar and choose them under
 **Reminders**, up to five, or one in an Outlook calendar. They apply to every
