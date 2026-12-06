@@ -739,7 +739,7 @@ pub(crate) fn register(
                     if download {
                         let dialog = crate::documents::download_dialog_for(&core).await;
                         documents
-                            .export_with(
+                            .export_attachment_with(
                                 path.into(),
                                 crate::documents::safe_name(
                                     selected.filename.as_deref().unwrap_or("attachment"),

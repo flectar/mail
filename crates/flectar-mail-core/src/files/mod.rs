@@ -419,6 +419,16 @@ pub(crate) async fn save_response(
 /// Attachment downloads use the existing single-flight cache, then copy via a
 /// sibling temporary file so cancellation cannot leave a partial destination.
 pub async fn save_cached_file(source: &Path, destination: &Path) -> Result<()> {
+    save_cached_file_with(source, destination, |_| Ok(())).await
+}
+
+/// Sets export metadata on the staging file before it becomes visible at the
+/// destination. If preparation fails, the staging file is discarded.
+pub async fn save_cached_file_with(
+    source: &Path,
+    destination: &Path,
+    prepare: impl FnOnce(&Path) -> std::io::Result<()> + Send,
+) -> Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let metadata = tokio::fs::metadata(source).await?;
     if !metadata.is_file() {
@@ -451,6 +461,7 @@ pub async fn save_cached_file(source: &Path, destination: &Path) -> Result<()> {
         return Err(err("File exceeds the download limit."));
     }
     file.flush().await?;
+    prepare(temp.path())?;
     file.sync_all().await?;
     drop(file);
     persist_new(temp, destination)
@@ -506,6 +517,23 @@ mod tests {
         assert!(save_cached_file(&replacement, &path).await.is_err());
         assert_eq!(std::fs::read(path).unwrap(), b"original");
     }
+    #[tokio::test]
+    async fn save_discards_the_staging_file_when_preparation_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        let destination = dir.path().join("destination");
+        std::fs::write(&source, b"attachment").unwrap();
+        let result = save_cached_file_with(&source, &destination, |staging| {
+            assert_ne!(staging, destination);
+            assert_eq!(std::fs::read(staging).unwrap(), b"attachment");
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        })
+        .await;
+        assert!(result.is_err());
+        assert!(!destination.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
     // A finished temporary file whose no-clobber move failed the way a hard
     // link does through Flatpak's document portal.
     fn refused_move(dir: &Path) -> std::result::Result<std::fs::File, tempfile::PersistError> {
