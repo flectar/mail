@@ -1,7 +1,7 @@
 use crate::favicon::domain_from_address;
 use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
 use flectar_mail_core::{
-    Core,
+    Core, ReminderChoice,
     config::Paths,
     events::CoreEvent,
     models::{
@@ -9,9 +9,9 @@ use flectar_mail_core::{
         Address, BlockOffer, BlockResult, CalendarConnection, CalendarEvent, CancelledSend,
         CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs, ContactRecordCursor,
         ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn, FolderInfo,
-        ForwardedMessage, Importance, InvitationCard, Label, ListOrder, ListOwner, MailGrouping,
-        MailHistory, MailProfile, MailProtocol, MailRule, MailboxBadgeCounts, MessageCursor,
-        MessageDetail, MessageSearchCursor, MessageSummary, PerformActionArgs,
+        ForwardedMessage, Importance, InvitationCard, KeptForSending, Label, ListOrder, ListOwner,
+        MailGrouping, MailHistory, MailProfile, MailProtocol, MailRule, MailboxBadgeCounts,
+        MessageCursor, MessageDetail, MessageSearchCursor, MessageSummary, PerformActionArgs,
         PortableAccountConfig, Provider, QueueSendArgs, QueueSendResult, RsvpEventArgs,
         SaveDraftArgs, ScheduledSend, SearchCursor, SenderIdentity, ServerRules, ServerRulesAnswer,
         ServerSearchCursor, Settings, Snippet, ThreadCursor, ThreadSummary, UnsubscribeOffer,
@@ -2858,6 +2858,38 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// What each move would keep back because it waits to be sent: its
+    /// kind, the mail it moves and the folder of a move to one (see
+    /// `Core::kept_for_sending`).
+    pub async fn kept_for_sending(
+        &self,
+        moves: Vec<(ActionKind, MailTarget, Option<i64>)>,
+    ) -> Result<Vec<Option<KeptForSending>>, String> {
+        let moves = moves
+            .into_iter()
+            .map(|(kind, target, folder)| {
+                let params = folder.map(|folder| ActionParams {
+                    wake_at: None,
+                    target_folder_id: Some(folder),
+                    label_id: None,
+                });
+                (kind, target.action_target(), params)
+            })
+            .collect();
+        self.core
+            .kept_for_sending(moves)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Stop the scheduled send of a draft, which stays.
+    pub async fn cancel_scheduled_send(&self, draft_id: i64) -> Result<CancelledSend, String> {
+        self.core
+            .cancel_scheduled_send(draft_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     /// The message a row leaves its mailing list from: the message itself,
     /// or the newest of a conversation's that names a way to.
     pub async fn unsubscribe_message_of(&self, target: MailTarget) -> Result<Option<i64>, String> {
@@ -3392,6 +3424,34 @@ impl CoreMailSource {
             })
             .await
             .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    /// The reminders of an event, or of `occurrence` (a RECURRENCE-ID) of
+    /// it, and whether the user can change them.
+    pub async fn event_reminder_choice(
+        &self,
+        event_id: i64,
+        occurrence: Option<i64>,
+    ) -> Result<ReminderChoice, String> {
+        self.core
+            .event_reminder_choice(event_id, occurrence)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Choose an event's reminders, in minutes before it starts, for every
+    /// occurrence of it; the core sends them to its calendar's server. What
+    /// it, or `occurrence` of it, has then comes back.
+    pub async fn choose_event_reminders(
+        &self,
+        event_id: i64,
+        occurrence: Option<i64>,
+        minutes: Vec<i64>,
+    ) -> Result<ReminderChoice, String> {
+        self.core
+            .choose_event_reminders(event_id, occurrence, minutes)
+            .await
             .map_err(|error| error.to_string())
     }
 

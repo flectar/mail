@@ -351,15 +351,29 @@ const AUTO_BUCKET: &str = "(SELECT m.is_automated FROM messages m
         WHERE m.thread_id = t.id AND m.is_draft = 0 AND m.is_outgoing = 0
         ORDER BY m.date DESC, m.id DESC LIMIT 1) = 1";
 
-/// The WHERE clause for one mail-list scope. Conversations match when any of
-/// their messages does; messages match on their own folders, flags and labels.
-/// Snooze and tab routing belong to the conversation in both groupings, so a
-/// message list joins each message's thread as `t`.
 /// A send queued for a time the user chose, not just the undo-send window:
 /// waiting, under way, or failed and waiting for the user.
 const SCHEDULED_SEND: &str = "pa.kind = 'send' AND pa.state IN ('pending', 'inflight', 'failed')
     AND json_extract(pa.payload, '$.scheduled') = 1";
 
+/// Message `m` is a draft in Drafts. Its own folder decides, not its Gmail
+/// labels: Gmail keeps the DRAFT label of a draft in Trash. A scheduled draft
+/// waits in Scheduled instead, as in Gmail.
+pub(super) fn in_drafts() -> String {
+    format!(
+        "m.is_draft = 1
+         AND EXISTS (SELECT 1 FROM folders home
+                     WHERE home.id = m.folder_id AND home.role = '{}')
+         AND NOT EXISTS (SELECT 1 FROM pending_actions pa
+                         WHERE pa.message_id = m.id AND {SCHEDULED_SEND})",
+        roles::DRAFTS
+    )
+}
+
+/// The WHERE clause for one mail-list scope. Conversations match when any of
+/// their messages does; messages match on their own folders, flags and labels.
+/// Snooze and tab routing belong to the conversation in both groupings, so a
+/// message list joins each message's thread as `t`.
 fn build_filter(
     args: &ListArgs,
     grouping: MailGrouping,
@@ -432,33 +446,11 @@ fn build_filter(
             let c = role_exists(roles::SENT, &mut bind);
             where_clauses.push(c);
         }
-        // A scheduled draft waits in Scheduled instead, as in Gmail.
-        View::Drafts if messages => {
-            let c = role_exists(roles::DRAFTS, &mut bind);
-            where_clauses.push(format!(
-                "m.is_draft = 1 AND {c} AND NOT EXISTS (SELECT 1 FROM pending_actions pa
-                   WHERE pa.message_id = m.id AND {SCHEDULED_SEND})"
-            ));
-        }
-        View::Drafts => {
-            bind.push(Box::new(roles::DRAFTS.to_string()));
-            where_clauses.push(format!(
-                "(EXISTS (SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id
-                          WHERE m.thread_id = t.id AND m.is_draft = 1 AND f.role = ?{0}
-                            AND NOT EXISTS (SELECT 1 FROM pending_actions pa
-                                  WHERE pa.message_id = m.id AND {SCHEDULED_SEND}))
-                  OR EXISTS (
-                       SELECT 1 FROM messages m
-                       JOIN accounts ma ON ma.id = m.account_id AND ma.provider = 'gmail'
-                       JOIN message_folders mf ON mf.message_id = m.id
-                       JOIN folders f ON f.id = mf.folder_id
-                       WHERE m.thread_id = t.id AND m.is_draft = 1 AND f.role = ?{0}
-                         AND NOT EXISTS (SELECT 1 FROM pending_actions pa
-                               WHERE pa.message_id = m.id AND {SCHEDULED_SEND})
-                  ))",
-                bind.len()
-            ));
-        }
+        View::Drafts if messages => where_clauses.push(in_drafts()),
+        View::Drafts => where_clauses.push(format!(
+            "EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND {})",
+            in_drafts()
+        )),
         View::Done => {
             let c = role_exists(roles::ARCHIVE, &mut bind);
             let inbox = role_exists(roles::INBOX, &mut bind);

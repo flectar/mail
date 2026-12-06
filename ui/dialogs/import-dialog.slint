@@ -295,7 +295,7 @@ component MailRow inherits Rectangle {
                 horizontal-stretch: 1;
                 min-width: 120px;
                 max-width: root.compact ? 100000px : 280px;
-                height: 32px;
+                height: LayoutMetrics.small-control-height;
                 model: AccountImport.destinations;
                 current-index: root.entry.destination;
                 accessible-label: @tr("Where to import {}", root.entry.name);
@@ -938,7 +938,7 @@ export component ImportActivity inherits Rectangle {
             horizontal-stretch: 0;
             alignment: center;
             Button {
-                height: 28px;
+                height: LayoutMetrics.small-control-height;
                 width: max(64px, self.content-width);
                 text: @tr("Show");
                 clicked => { AccountImport.open = true; }

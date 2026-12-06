@@ -482,7 +482,15 @@ reminder another app has already dismissed stays dismissed where the calendar
 keeps track of that. Events you make in Flectar Mail, and invitations from mail
 that only Flectar Mail keeps, use the **Default reminders** in Settings →
 Notifications: 15 minutes before the event unless you change them, and none for
-all-day events.
+all-day events. An event you make in a Google, Microsoft or CalDAV calendar
+takes them along, so the calendar's other apps remind you too.
+
+To change an event's reminders, open it in the calendar and choose them under
+**Reminders**, up to five, or one in an Outlook calendar. They apply to every
+event of a repeating series, and an event on a calendar server keeps them
+there, so your other devices remind you at the same times. Reminders another
+app set for a fixed time or for when the event ends stay as they are, and
+events in a calendar you can only read keep theirs.
 
 **Snooze for** sets how long a snoozed reminder waits, 5 minutes by default.
 Reminders play a sound, once when several show together, which **Reminder
@@ -601,11 +609,11 @@ in view while you write.
 
 Mail, calendars, and contacts sit side by side, synced over Google, Microsoft,
 CalDAV, and CardDAV. Mailbox and calendar data are stored locally, so synced
-data stays useful without a connection. Saving an event on a Google or CalDAV
-calendar changes only what you edited, so its time zone, its guests' details,
-its alarms and what other calendar apps keep in it stay as they were. The Files
-view browses JMAP and WebDAV storage, searches mail attachments, keeps files
-offline, and previews PDFs, images and text.
+data stays useful without a connection. Saving an event on a Google, Microsoft
+or CalDAV calendar changes only what you edited, so its time zone, its guests'
+details, its alarms and what other calendar apps keep in it stay as they were.
+The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
+files offline, and previews PDFs, images and text.
 [Contacts and CardDAV](carddav-contacts.md) describes how contacts are stored
 and synced. To sync an account's contacts with a CardDAV server, open its card
 in Settings → Accounts and choose **Connect** under Contacts. A Gmail account
@@ -907,7 +915,10 @@ The clock beside **Send** in the composer schedules the message for
 **Tomorrow morning**, **Tomorrow afternoon**, **Monday morning**, or a date and
 time of your own. Scheduled messages wait in **Scheduled** in the sidebar.
 Open one to send it now, pick another time, or **Cancel send**, which makes it
-a draft again.
+a draft again. Moving a scheduled message, or a conversation with one, to
+Trash cancels the send, so Flectar Mail asks first. **Undo** brings the mail
+back, but not the schedule. Other moves of a conversation leave its scheduled
+message where it is, and a scheduled message on its own moves only to Trash.
 
 The device you scheduled a message on sends it at its time, as long as
 Flectar Mail runs there. With **Keep running in system tray** (**Keep running
@@ -1203,7 +1214,8 @@ withheld, and passwords, sign-in tokens and keys never reach an agent.
 
 With Write drafts on, agents can also save plain-text drafts, new messages or
 replies, in Drafts for you to check and send yourself. An agent can change its
-own draft until you edit it, and never anyone else's.
+own draft until you edit it or move it to Trash or Spam, and never anyone
+else's.
 
 Three more switches let agents mark messages read or flagged, move them to the
 archive, to Trash or to another folder, and add or take off your labels. They

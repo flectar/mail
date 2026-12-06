@@ -75,7 +75,7 @@ component Field inherits VerticalLayout {
         wrap: word-wrap;
     }
     LineEdit {
-        height: 36px;
+        height: LayoutMetrics.medium-control-height;
         text <=> root.text;
         input-label: root.label;
         placeholder-text: root.placeholder;
@@ -162,7 +162,7 @@ export component AiPage inherits VerticalLayout {
                     }
                     if Ai.models.length == 0 : LineEdit {
                         horizontal-stretch: 1;
-                        height: 36px;
+                        height: LayoutMetrics.medium-control-height;
                         text <=> Ai.model;
                         input-label: @tr("Model");
                         placeholder-text: @tr("The model's name on the server");
@@ -170,7 +170,7 @@ export component AiPage inherits VerticalLayout {
                     }
                     Button {
                         width: max(110px, self.content-width);
-                        height: 36px;
+                        height: LayoutMetrics.medium-control-height;
                         text: @tr("List models");
                         enabled: Ai.url != "" && Ai.state != "checking";
                         clicked => { Ai.list-models(); }

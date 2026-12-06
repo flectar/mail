@@ -24,6 +24,7 @@ import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { Shortcuts } from "../shortcuts.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { Unsubscribe } from "../unsubscribe.slint";
+import { ScrollFade } from "../components/scroll-fade.slint";
 import { ReadReceipts, ReceiptRequestBar, ReturnedReceiptList } from "../read-receipts.slint";
 import { Translation, TranslationBar } from "../translation.slint";
 import { AiSummary, SummaryCard } from "../ai-summary.slint";
@@ -267,7 +268,7 @@ component ThreadMessageHeader inherits Rectangle {
 
     Avatar {
         visible: root.show-avatar;
-        x: 8px;
+        x: 16px;
         y: (parent.height - self.height) / 2;
         size: 38px;
         source: root.favicon;
@@ -281,11 +282,11 @@ component ThreadMessageHeader inherits Rectangle {
         avatar-border-color: root.border;
     }
 
-    private property <length> content-x: root.show-avatar ? 56px : 10px;
+    private property <length> content-x: root.show-avatar ? 64px : 16px;
     sender-label := Text {
         x: root.content-x;
         y: 7px;
-        width: max(0px, parent.width - self.x - (root.sender-verification != "" ? 112px : 92px) - root.collapse-room);
+        width: max(0px, parent.width - self.x - (root.sender-verification != "" ? 116px : 96px) - root.collapse-room);
         height: root.sender-height;
         text: root.outgoing ? @tr("You") : root.sender;
         color: root.heading;
@@ -295,7 +296,7 @@ component ThreadMessageHeader inherits Rectangle {
         vertical-alignment: center;
     }
     if root.sender-verification != "" : Image {
-        x: min(sender-label.x + sender-label.preferred-width + 6px, parent.width - 122px - root.collapse-room);
+        x: min(sender-label.x + sender-label.preferred-width + 6px, parent.width - 126px - root.collapse-room);
         y: sender-label.y + (sender-label.height - self.height) / 2;
         width: 17px;
         height: 17px;
@@ -311,7 +312,7 @@ component ThreadMessageHeader inherits Rectangle {
                     : @tr("Sender domain authenticated with DMARC and DKIM");
     }
     Text {
-        x: parent.width - 82px - root.collapse-room;
+        x: parent.width - 86px - root.collapse-room;
         y: 7px;
         width: 70px;
         height: root.sender-height;
@@ -328,7 +329,7 @@ component ThreadMessageHeader inherits Rectangle {
         // The open message leaves room for the chevron of its details.
         width: root.selected
             ? min(self.preferred-width, max(0px, parent.width - self.x - 34px - root.collapse-room))
-            : max(0px, parent.width - self.x - 12px - root.collapse-room);
+            : max(0px, parent.width - self.x - 16px - root.collapse-room);
         height: root.detail-height;
         text: root.shown-open
             ? root.address + (root.to == "" ? "" : " · " + @tr("to {}", root.to))
@@ -348,10 +349,11 @@ component ThreadMessageHeader inherits Rectangle {
         image-fit: contain;
         accessible-role: none;
     }
+    // Inside the card it meets the card's border on both sides.
     if root.shown-open : Rectangle {
-        x: 10px;
+        x: 1px;
         y: parent.height - 1px;
-        width: max(0px, parent.width - 20px);
+        width: max(0px, parent.width - 2px);
         height: 1px;
         background: root.border.transparentize(0.35);
     }
@@ -591,7 +593,16 @@ export component MailReadingPane inherits FocusScope {
     in-out property <length> email-scroll-y: 0px;
     private property <length> accordion-scroll-y: 0px;
     private property <bool> syncing-accordion-scroll: false;
-    private property <length> message-card-inset: 6px;
+    // The reader's page margin. The message scroll spans the pane, so its
+    // scrollbar stays off the card, and the card lines up with the subject.
+    private property <length> page-padding: root.compact ? 12px : 24px;
+    private property <length> message-card-inset: root.page-padding;
+    // Everything inside a card starts 16px from its outer edge: the avatar,
+    // notice text, toolbar glyphs and attachments.
+    private property <length> card-padding: 15px;
+    // Icon buttons hold their glyph centred, so their row is inset less.
+    private property <length> card-toolbar-padding: root.card-padding - (root.toolbar-button - LayoutMetrics.icon-size) / 2;
+    private property <length> card-notice-padding: root.card-padding - root.card-toolbar-padding;
     private property <length> message-card-border-width: 1px;
     private property <length> thread-item-gap: 6px;
     private property <bool> alternate-body-active: root.text_mode || root.source_mode || EmailReader.reader-mode || MessageSource.shown;
@@ -615,7 +626,7 @@ export component MailReadingPane inherits FocusScope {
     // The read receipts that came back for a message the user sent follow
     // its attachments, one line each and a button past three.
     private property <length> returned-row-height: max(root.compact ? 32px : 26px, returned-row-probe.preferred-height + 8px);
-    private property <length> returned-button-height: root.compact ? 36px : 26px;
+    private property <length> returned-button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
     private property <length> returned-section-height: ReadReceipts.returned.length > 0
         ? 8px + root.attachment-heading-line + ReadReceipts.returned.length * root.returned-row-height
             + (ReadReceipts.more-returned > 0 ? root.returned-button-height + 8px : 0px)
@@ -623,19 +634,22 @@ export component MailReadingPane inherits FocusScope {
     private property <length> returned-section-y: root.attachment-flow-y + root.attachment-section-height
         + (MailAttachments.rows.length > 0 ? 12px : 0px);
     // Normal HTML uses its intrinsic rendered height. Alternate surfaces own
-    // their scrolling. Fit their body and footer in the outer viewport when
-    // possible so a short reader view cannot scroll its header away.
+    // their scrolling. Fit their body, footer and the scroll's end gap in the
+    // outer viewport when possible so a short reader view cannot scroll its
+    // header away.
     private property <length> message-body-content-height: root.alternate-body-active
-        ? max(40px, root.email-viewport-height - root.attachment-section-height
+        ? max(40px, root.email-viewport-height - root.scroll-end-gap - root.attachment-section-height
             - (MailAttachments.rows.length > 0 ? 12px : 0px)
             - root.returned-section-height - (ReadReceipts.returned.length > 0 ? 12px : 0px)
-            - root.message-actions-height - root.message-bottom-padding)
+            - root.message-actions-height)
         : root.rendered-email-height;
     private property <length> attachment-flow-y: root.message-body-content-height;
-    private property <length> message-actions-padding: root.compact ? 4px : 5px;
+    private property <length> message-actions-padding: 4px;
     private property <length> message-actions-height: root.toolbar-button + 2 * root.message-actions-padding
         + root.waiting-line-height;
-    private property <length> message-bottom-padding: root.compact ? 10px : 12px;
+    // The scroll content ends this far below the last card, so the card's
+    // border shows at the end while the viewport runs to the window edge.
+    private property <length> scroll-end-gap: root.compact ? 10px : 12px;
     // Header lines keep their 12px design and grow with the platform font.
     private property <length> thread-sender-height: max(23px, thread-sender-probe.preferred-height);
     private property <length> thread-detail-height: max(24px, thread-detail-probe.preferred-height);
@@ -671,12 +685,11 @@ export component MailReadingPane inherits FocusScope {
     private property <length> message-actions-y: root.message-body-y + root.message-document-height;
     private property <length> expanded-message-height: root.renderer-controls-height
         + root.message-document-height
-        + root.message-actions-height
-        + root.message-bottom-padding;
+        + root.message-actions-height;
     // Height from the selected message body through its footer. Keyboard
     // navigation uses the active surface's height, including attachments.
     out property <length> email-scroll-document-height: root.message-document-height
-        + root.message-actions-height + root.message-bottom-padding;
+        + root.message-actions-height;
     animate selected-header-y { duration: 240ms; easing: spring(0); enabled: MotionSettings.movement; }
     in property <color> accent;
     in property <color> accent-soft;
@@ -1169,7 +1182,7 @@ export component MailReadingPane inherits FocusScope {
                                             }
 
                                             label-search-field := LineEdit {
-                                                height: 36px;
+                                                height: LayoutMetrics.medium-control-height;
                                                 text <=> root.label-search-query;
                                                 placeholder-text: @tr("Search labels");
                                                 show-leading-icon: true;
@@ -1298,7 +1311,7 @@ export component MailReadingPane inherits FocusScope {
                                             Rectangle { height: 1px; background: root.border-subtle; }
 
                                             Button {
-                                                height: 34px;
+                                                height: LayoutMetrics.medium-control-height;
                                                 text: @tr("Create label…");
                                                 has-icon: true;
                                                 icon: @image-url("../icons/lucide/outline/plus.svg");
@@ -1343,9 +1356,9 @@ export component MailReadingPane inherits FocusScope {
                     message-content := VerticalBox {
                         vertical-stretch: 1;
                         padding-top: root.compact ? 14px : 20px;
-                        padding-right: root.compact ? 12px : 24px;
+                        padding-right: 0px;
                         padding-bottom: 0px;
-                        padding-left: root.compact ? 12px : 24px;
+                        padding-left: 0px;
                         spacing: 0px;
                         opacity: 0.28 + root.content-reveal * 0.72;
                         animate opacity {
@@ -1354,24 +1367,28 @@ export component MailReadingPane inherits FocusScope {
                             enabled: MotionSettings.enabled && root.content-reveal > 0;
                         }
 
-                        // Selectable and copyable, like the message body.
-                        SelectableText {
-                            // The two navigation panes and separators occupy
-                            // 622px; the reading pane adds 24px padding on
-                            // each side. Referencing the window avoids a
-                            // preferred-size loop while still giving wrapping
-                            // a real width to measure against.
-                            width: root.compact ? max(0px, root.window-width - 24px)
-                                : root.full-width ? max(0px, root.window-width - 48px)
-                                : max(0px, root.window-width - 734px);
-                            height: self.preferred-height;
-                            // Up to three lines, as Thunderbird clamps it.
-                            max-lines: 3;
-                            text: root.display-subject;
-                            color: root.title-color;
-                            font-size: root.compact ? TypeScale.title-small : TypeScale.title;
-                            font-weight: 600;
-                            letter-spacing: -0.3px;
+                        HorizontalLayout {
+                            padding-left: root.page-padding;
+                            padding-right: root.page-padding;
+                            // Selectable and copyable, like the message body.
+                            SelectableText {
+                                // The two navigation panes and separators occupy
+                                // 622px; the reading pane adds 24px padding on
+                                // each side. Referencing the window avoids a
+                                // preferred-size loop while still giving wrapping
+                                // a real width to measure against.
+                                width: root.compact ? max(0px, root.window-width - 24px)
+                                    : root.full-width ? max(0px, root.window-width - 48px)
+                                    : max(0px, root.window-width - 734px);
+                                height: self.preferred-height;
+                                // Up to three lines, as Thunderbird clamps it.
+                                max-lines: 3;
+                                text: root.display-subject;
+                                color: root.title-color;
+                                font-size: root.compact ? TypeScale.title-small : TypeScale.title;
+                                font-weight: 600;
+                                letter-spacing: -0.3px;
+                            }
                         }
 
                         Rectangle { height: 8px; }
@@ -1379,6 +1396,8 @@ export component MailReadingPane inherits FocusScope {
                         if root.selected-label-count > 0 : HorizontalBox {
                             height: 24px;
                             padding: 0px;
+                            padding-left: root.page-padding;
+                            padding-right: root.page-padding;
                             spacing: 6px;
                             alignment: start;
                             for label in root.mail_labels : LabelChip {
@@ -1396,14 +1415,18 @@ export component MailReadingPane inherits FocusScope {
 
                         Rectangle { height: 12px; }
                         // The conversation's summary, when asked for (#241).
-                        if AiSummary.state != "" : SummaryCard {
-                            compact: root.compact;
-                            surface: root.surface;
-                            border: root.border-subtle;
-                            heading: root.heading;
-                            body-text: root.heading;
-                            secondary-text: root.secondary-text;
-                            error-color: #d04a43;
+                        if AiSummary.state != "" : HorizontalLayout {
+                            padding-left: root.page-padding;
+                            padding-right: root.page-padding;
+                            SummaryCard {
+                                compact: root.compact;
+                                surface: root.surface;
+                                border: root.border-subtle;
+                                heading: root.heading;
+                                body-text: root.heading;
+                                secondary-text: root.secondary-text;
+                                error-color: #d04a43;
+                            }
                         }
                         if AiSummary.state != "" : Rectangle { height: 12px; }
                         email-surface := Rectangle {
@@ -1428,6 +1451,7 @@ export component MailReadingPane inherits FocusScope {
                                             + max(0, root.accordion-message-count - 1) * root.thread-item-gap
                                             + root.expanded-message-height
                                             + root.kept-open-total
+                                            + root.scroll-end-gap
                                     );
                                     content-y <=> root.accordion-scroll-y;
                                     horizontal-scrollbar-policy: !root.alternate-body-active && EmailReader.width-ratio > 1.01 ? as-needed : always-off;
@@ -1610,18 +1634,18 @@ export component MailReadingPane inherits FocusScope {
                                     width: root.email-viewport-width;
                                     height: self.preferred-height;
                                     padding-top: 4px;
-                                    padding-right: 10px;
+                                    padding-right: root.card-toolbar-padding;
                                     padding-bottom: 4px;
-                                    padding-left: 10px;
+                                    padding-left: root.card-toolbar-padding;
                                     spacing: 0px;
 
                                     HorizontalBox {
-                                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.control-height; padding: 0px; spacing: 4px; cross-axis-alignment: center;
+                                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size; padding: 0px; spacing: 4px; cross-axis-alignment: center;
                                         ZoomControls { compact: root.compact; available: EmailReader.available; zoom: EmailReader.zoom; revision: EmailReader.zoom-revision; fitting: EmailReader.auto-fit; command(action) => { EmailReader.command(action); } }
                                         Rectangle { horizontal-stretch: 1; }
                                         if root.attachment-menu-mode && MailAttachments.rows.length > 0 : Rectangle {
-                                            width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.control-height;
-                                            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.control-height;
+                                            width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
+                                            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
                                             ToolbarIconButton {
                                                 compact: root.compact; icon: @image-url("../icons/lucide/outline/paperclip.svg");
                                                 icon-color: root.secondary-text; tooltip-text: @tr("Attachments");
@@ -1643,80 +1667,63 @@ export component MailReadingPane inherits FocusScope {
                                     }
                                     HorizontalBox {
                                         visible: EmailReader.find-open;
-                                        height: EmailReader.find-open ? (root.compact ? 44px : 32px) : 0px; padding: 0px; spacing: 4px;
+                                        height: EmailReader.find-open ? (root.compact ? 44px : 32px) : 0px; padding: 0px; padding-left: root.card-notice-padding; spacing: 4px;
                                         find-input := LineEdit { enabled: EmailReader.find-open; text <=> EmailReader.query; placeholder-text: @tr("Find in message"); edited => { EmailReader.find(EmailReader.query, 0); } accepted => { EmailReader.find(EmailReader.query, 1); } }
                                         Text { text: EmailReader.find-status; color: root.secondary-text; vertical-alignment: center; }
                                         ReaderControl { compact: root.compact; icon: @image-url("../icons/lucide/outline/chevron-up.svg"); tooltip-text: @tr("Previous match"); clicked => { EmailReader.find(EmailReader.query, -1); } }
                                         ReaderControl { compact: root.compact; icon: @image-url("../icons/lucide/outline/chevron-down.svg"); tooltip-text: @tr("Next match"); clicked => { EmailReader.find(EmailReader.query, 1); } }
                                         ReaderControl { compact: root.compact; icon: @image-url("../icons/lucide/outline/x.svg"); tooltip-text: @tr("Close find"); clicked => { EmailReader.find-open = false; } }
                                     }
-                                    // RFC 2369 list mail: a way out, above the message as
-                                    // Apple Mail, Outlook and Fastmail put it.
-                                    if Unsubscribe.available && !LocalMailUi.selected : HorizontalBox {
-                                        // The padding leaves the button's height, so the
-                                        // text and icon center on it.
-                                        height: root.compact ? 44px : 32px; padding: 0px; spacing: 8px;
-                                        padding-top: root.compact ? 4px : 3px; padding-bottom: root.compact ? 4px : 3px;
-                                        accessible-role: groupbox;
-                                        accessible-label: @tr("This message is from a mailing list.");
-                                        Rectangle {
-                                            width: LayoutMetrics.icon-size;
-                                            Image {
-                                                y: (parent.height - self.height) / 2;
-                                                width: LayoutMetrics.icon-size; height: LayoutMetrics.icon-size;
-                                                source: @image-url("../icons/lucide/outline/mail-x.svg");
-                                                colorize: root.secondary-text;
-                                                image-fit: contain;
-                                                accessible-role: none;
-                                            }
-                                        }
-                                        Text { text: @tr("This message is from a mailing list."); overflow: elide; color: root.secondary-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        Button {
-                                            width: max(96px, self.content-width);
-                                            height: root.compact ? 36px : 26px;
-                                            text: @tr("Unsubscribe");
-                                            accessible-id: "message-unsubscribe";
-                                            clicked => { Unsubscribe.start(); }
-                                        }
-                                    }
                                     // A sender asked to be notified when the message is
                                     // read (RFC 8098), and Settings says to ask.
-                                    if ReadReceipts.available && !LocalMailUi.selected : ReceiptRequestBar {
-                                        compact: root.compact;
-                                        text-color: root.secondary-text;
+                                    if ReadReceipts.available && !LocalMailUi.selected : HorizontalLayout {
+                                        padding-left: root.card-notice-padding;
+                                        padding-right: root.card-notice-padding;
+                                        ReceiptRequestBar {
+                                            compact: root.compact;
+                                            text-color: root.secondary-text;
+                                        }
                                     }
                                     // A message in a language the user doesn't read, or
                                     // its translation (#240).
-                                    if Translation.state != "" : TranslationBar {
-                                        compact: root.compact;
-                                        text-color: root.secondary-text;
-                                        error-color: #d04a43;
+                                    if Translation.state != "" : HorizontalLayout {
+                                        padding-left: root.card-notice-padding;
+                                        padding-right: root.card-notice-padding;
+                                        TranslationBar {
+                                            compact: root.compact;
+                                            text-color: root.secondary-text;
+                                            error-color: #d04a43;
+                                        }
                                     }
                                     // A calendar the message carries (#228), above the
                                     // message as Outlook, Apple Mail and Gmail put theirs.
                                     if Invitation.available : Rectangle {
                                         height: invitation-card.preferred-height + 8px;
                                         invitation-card := InvitationCard {
-                                            x: 0px;
+                                            x: root.card-notice-padding;
                                             y: 4px;
-                                            width: min(parent.width, 600px);
+                                            width: min(parent.width - 2 * root.card-notice-padding, 600px);
                                             compact: root.compact;
                                         }
                                     }
                                     if EmailReader.failed-images > 0 && !root.remote-images-blocked && !root.alternate-body-active : HorizontalBox {
-                                        height: root.compact ? 44px : 32px; padding: 0px; spacing: 6px;
+                                        height: root.compact ? 44px : 32px; padding: 0px; padding-left: root.card-notice-padding; spacing: 6px;
                                         Text { text: @tr("Some images could not be loaded."); overflow: elide; color: root.secondary-text; vertical-alignment: center; horizontal-stretch: 1; }
                                         ReaderControl { compact: root.compact; icon: @image-url("../icons/lucide/outline/sync.svg"); tooltip-text: @tr("Retry images"); clicked => { EmailReader.retry-images(); } }
                                     }
                                     if EmailReader.body-pending : HorizontalBox {
-                                        height: root.compact ? 44px : 32px; padding: 0px; spacing: 8px;
+                                        height: root.compact ? 44px : 32px; padding: 0px; padding-left: root.card-notice-padding; spacing: 8px;
                                         Text { text: @tr("Loading message…"); color: root.secondary-text; vertical-alignment: center; horizontal-stretch: 1; }
                                         ReaderControl { compact: root.compact; interactive: true; icon: @image-url("../icons/lucide/outline/sync.svg"); tooltip-text: @tr("Reload message"); clicked => { EmailReader.ensure-body(EmailReader.message-id); } }
                                     }
-                                    if EmailReader.notice != "" : Text {
-                                        height: self.preferred-height;
-                                        text: EmailReader.notice; wrap: word-wrap; color: root.secondary-text; font-size: TypeScale.secondary;
-                                        accessible-role: text;
+                                    if EmailReader.notice != "" : HorizontalLayout {
+                                        padding-left: root.card-notice-padding;
+                                        padding-right: root.card-notice-padding;
+                                        Text {
+                                            height: self.preferred-height;
+                                            text: EmailReader.notice; wrap: word-wrap; color: root.secondary-text; font-size: TypeScale.secondary;
+                                            accessible-role: text;
+                                        }
                                     }
                                 }
 
@@ -1752,9 +1759,9 @@ export component MailReadingPane inherits FocusScope {
                                     // while a wide message scrolls sideways, so
                                     // its button stays in view.
                                     if root.remote-images-blocked && !root.alternate-body-active : Rectangle {
-                                        x: -email-scroll.content-x + 12px;
+                                        x: -email-scroll.content-x + root.card-padding;
                                         y: 12px;
-                                        width: root.email-viewport-width - 24px;
+                                        width: root.email-viewport-width - 2 * root.card-padding;
                                         height: 36px;
                                         background: root.control-bg;
                                         border-radius: LayoutMetrics.small-radius;
@@ -1774,7 +1781,7 @@ export component MailReadingPane inherits FocusScope {
                                                 overflow: elide;
                                             }
                                             Button {
-                                                height: 26px;
+                                                height: LayoutMetrics.small-control-height;
                                                 text: @tr("Load images");
                                                 clicked => { root.load-remote-images-for-message(); }
                                             }
@@ -1955,7 +1962,7 @@ export component MailReadingPane inherits FocusScope {
                                         x: 16px;
                                         y: 16px;
                                         width: parent.width - 32px;
-                                        height: 30px;
+                                        height: LayoutMetrics.medium-control-height;
                                         text: @tr("Show rendered email");
                                         clicked => { root.text_mode = false; }
                                     }
@@ -1987,7 +1994,7 @@ export component MailReadingPane inherits FocusScope {
                                             overflow: elide;
                                         }
                                         Button {
-                                            height: 30px;
+                                            height: LayoutMetrics.small-control-height;
                                             text: @tr("Copy source");
                                             clicked => {
                                                 source-editor.select-all();
@@ -1996,7 +2003,7 @@ export component MailReadingPane inherits FocusScope {
                                             }
                                         }
                                         Button {
-                                            height: 30px;
+                                            height: LayoutMetrics.small-control-height;
                                             text: @tr("Show email");
                                             clicked => { root.source_mode = false; }
                                         }
@@ -2022,7 +2029,7 @@ export component MailReadingPane inherits FocusScope {
                                                 overflow: elide;
                                             }
                                             Button {
-                                                height: 30px;
+                                                height: LayoutMetrics.small-control-height;
                                                 min-width: max(64px, self.content-width);
                                                 text: @tr("Copy");
                                                 enabled: !MessageSource.loading && MessageSource.text != "";
@@ -2033,14 +2040,14 @@ export component MailReadingPane inherits FocusScope {
                                                 }
                                             }
                                             Button {
-                                                height: 30px;
+                                                height: LayoutMetrics.small-control-height;
                                                 min-width: max(64px, self.content-width);
                                                 text: @tr("Save…");
                                                 enabled: !MessageSource.loading && MessageSource.error == "";
                                                 clicked => { MessageSource.save(); }
                                             }
                                             Button {
-                                                height: 30px;
+                                                height: LayoutMetrics.small-control-height;
                                                 min-width: max(64px, self.content-width);
                                                 text: @tr("Show email");
                                                 clicked => { MessageSource.shown = false; }
@@ -2142,9 +2149,9 @@ export component MailReadingPane inherits FocusScope {
                                 // share its vertical scroll and appear only after
                                 // the rendered body has passed through the viewport.
                                 if MailAttachments.rows.length > 0 : VerticalBox {
-                                    x: -email-scroll.content-x + root.message-card-inset + 12px;
+                                    x: -email-scroll.content-x + root.message-card-inset + root.message-card-border-width + root.card-padding;
                                     y: root.message-body-y + root.attachment-flow-y;
-                                    width: max(0px, email-scroll.visible-width - 24px);
+                                    width: max(0px, root.email-viewport-width - 2 * root.card-padding);
                                     height: root.attachment-section-height;
                                     padding: 0px;
                                     padding-top: 8px;
@@ -2258,9 +2265,9 @@ export component MailReadingPane inherits FocusScope {
                                 // Then the read receipts that came back for a message
                                 // the user sent, lined up with the attachments.
                                 if ReadReceipts.returned.length > 0 : ReturnedReceiptList {
-                                    x: -email-scroll.content-x + root.message-card-inset + root.message-card-border-width + 12px;
+                                    x: -email-scroll.content-x + root.message-card-inset + root.message-card-border-width + root.card-padding;
                                     y: root.message-body-y + root.returned-section-y;
-                                    width: max(0px, root.email-viewport-width - 24px);
+                                    width: max(0px, root.email-viewport-width - 2 * root.card-padding);
                                     height: root.returned-section-height;
                                     compact: root.compact;
                                     heading-color: root.heading;
@@ -2335,14 +2342,14 @@ export component MailReadingPane inherits FocusScope {
 
                                 // These actions are the natural end of the selected
                                 // message, after its body and attachments. The
-                                // ScrollView content height above includes this row
-                                // and a small reveal margin beneath it.
+                                // ScrollView content height above includes this row.
                                 message-actions := Rectangle {
                                     x: -email-scroll.content-x + root.message-card-inset + root.message-card-border-width;
                                     y: root.message-actions-y;
                                     width: root.email-viewport-width;
                                     height: root.message-actions-height;
-                                    background: root.surface;
+                                    // The card paints the surface; a fill here would
+                                    // hide its bottom border and rounded corners.
 
                                     Rectangle {
                                         y: 0px;
@@ -2352,9 +2359,9 @@ export component MailReadingPane inherits FocusScope {
                                     }
 
                                     if root.waiting-line : Text {
-                                        x: 14px;
+                                        x: root.card-padding;
                                         y: 9px;
-                                        width: parent.width - 28px;
+                                        width: parent.width - 2 * root.card-padding;
                                         height: root.waiting-line-height - 9px;
                                         text: root.waiting-text;
                                         color: root.waiting-color;
@@ -2368,11 +2375,10 @@ export component MailReadingPane inherits FocusScope {
                                         y: root.waiting-line-height;
                                         height: parent.height - root.waiting-line-height;
                                         padding-top: root.message-actions-padding;
-                                        padding-right: 10px;
+                                        padding-right: root.card-toolbar-padding;
                                         padding-bottom: root.message-actions-padding;
-                                        padding-left: 10px;
+                                        padding-left: root.card-toolbar-padding;
                                         spacing: 4px;
-                                        alignment: start;
                                         cross-axis-alignment: center;
 
                                         if !root.selected_is_draft : ReaderControl {
@@ -2426,7 +2432,7 @@ export component MailReadingPane inherits FocusScope {
                                         // closing the message.
                                         if root.scheduled : Button {
                                             width: self.content-width;
-                                            height: root.compact ? 36px : 30px;
+                                            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                             text: @tr("Cancel send");
                                             enabled: root.has_selected;
                                             clicked => { SendLaterUi.cancel(); }
@@ -2443,7 +2449,7 @@ export component MailReadingPane inherits FocusScope {
                                         // or back because nobody replied.
                                         if root.reminding : Button {
                                             width: self.content-width;
-                                            height: root.compact ? 36px : 30px;
+                                            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                                             text: ReminderUi.open-due ? @tr("Dismiss") : @tr("Cancel reminder");
                                             enabled: root.has_selected;
                                             clicked => { ReminderUi.dismiss(); }
@@ -2459,6 +2465,19 @@ export component MailReadingPane inherits FocusScope {
                                         }
 
                                         Rectangle { horizontal-stretch: 1; }
+
+                                        // RFC 2369 list mail: a way out where the
+                                        // message ends, as newsletters put theirs.
+                                        if Unsubscribe.available && !LocalMailUi.selected : Button {
+                                            width: self.content-width;
+                                            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                                            text: @tr("Unsubscribe");
+                                            has-icon: true;
+                                            icon: @image-url("../icons/lucide/outline/mail-x.svg");
+                                            accessible-description: @tr("This message is from a mailing list.");
+                                            accessible-id: "message-unsubscribe";
+                                            clicked => { Unsubscribe.start(); }
+                                        }
 
                                         if !root.compact && !root.selected_is_draft : ReaderControl {
                                             interactive: root.has_selected;
@@ -2477,12 +2496,26 @@ export component MailReadingPane inherits FocusScope {
                                 }
                             }
 
+                            // The same edge fade as the folder and message lists.
+                            ScrollFade {
+                                x: email-scroll.x;
+                                y: email-scroll.y;
+                                width: email-scroll.visible-width;
+                                height: email-scroll.visible-height;
+                                surface-color: root.surface-raised;
+                                content-y: email-scroll.content-y;
+                                content-height: email-scroll.content-height;
+                                visible-height: email-scroll.visible-height;
+                            }
                         }
-                        Text {
-                            height: EmailReader.destination == "" ? 0px : 20px;
-                            text: EmailReader.destination; overflow: elide; color: root.secondary-text; font-size: TypeScale.caption;
+                        HorizontalLayout {
+                            padding-left: root.page-padding;
+                            padding-right: root.page-padding;
+                            Text {
+                                height: EmailReader.destination == "" ? 0px : 20px;
+                                text: EmailReader.destination; overflow: elide; color: root.secondary-text; font-size: TypeScale.caption;
+                            }
                         }
-                        Rectangle { height: root.compact ? 10px : 12px; }
 
                     }
                 }
@@ -2599,7 +2632,7 @@ export component MailReadingPane inherits FocusScope {
                                 checked <=> root.label-editor-is-global;
                             }
                             HorizontalBox {
-                                height: 34px;
+                                height: LayoutMetrics.medium-control-height;
                                 spacing: 8px;
                                 alignment: end;
                                 Button {

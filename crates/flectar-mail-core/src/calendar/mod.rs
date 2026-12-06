@@ -4,7 +4,7 @@
 //! calendar-level METHOD, and building REQUEST (new invite) / REPLY (RSVP)
 //! calendars for outbound mail.
 
-use crate::models::Address;
+use crate::models::{Address, EventAttendee};
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc, Weekday};
 use std::{borrow::Cow, collections::HashMap};
 
@@ -24,6 +24,27 @@ pub struct IcsAttendee {
     pub role: Option<String>,
     /// INDIVIDUAL, GROUP, RESOURCE, ROOM or UNKNOWN.
     pub cutype: Option<String>,
+}
+
+impl From<&IcsAttendee> for EventAttendee {
+    /// The guest as the calendar keeps them. A role and type that are RFC
+    /// 5545's defaults, REQ-PARTICIPANT and INDIVIDUAL, are left out.
+    fn from(attendee: &IcsAttendee) -> Self {
+        Self {
+            email: attendee.email.clone(),
+            name: attendee.name.clone(),
+            partstat: attendee.partstat.clone(),
+            answered_at: None,
+            role: attendee
+                .role
+                .clone()
+                .filter(|role| !role.eq_ignore_ascii_case("REQ-PARTICIPANT")),
+            cutype: attendee
+                .cutype
+                .clone()
+                .filter(|cutype| !cutype.eq_ignore_ascii_case("INDIVIDUAL")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]

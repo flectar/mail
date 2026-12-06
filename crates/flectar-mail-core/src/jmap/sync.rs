@@ -1660,7 +1660,11 @@ async fn persist_emails(
                 let size = i64::try_from(email.size()).map_err(|_| {
                     CoreError::Jmap(format!("Email {remote_id} size exceeds local limits"))
                 })?;
-                let existing = match repo::messages::by_jmap_id(&tx, account_id, &remote_id)? {
+                let linked = repo::messages::by_jmap_id(&tx, account_id, &remote_id)?;
+                // An Email never changes, so a message linked to it holds what
+                // the server has.
+                let same_email = linked.is_some();
+                let existing = match linked {
                     Some(row) => Some(row),
                     None => match message_id.as_deref() {
                         Some(message_id) => repo::messages::jmap_adoption_candidate(
@@ -1857,6 +1861,11 @@ async fn persist_emails(
                         &remote_id,
                         blob_id.as_deref(),
                     )?;
+                    // The server dates an agent's draft by its upload. Another
+                    // app that changes it writes a new Email.
+                    if same_email && is_draft {
+                        repo::agent_drafts::redate(&tx, local_id)?;
+                    }
                     // Another device sent or declined the read receipt.
                     if receipt_answered {
                         repo::messages::mark_receipt_handled(&tx, local_id)?;
@@ -3077,6 +3086,12 @@ async fn execute_action(
         // A move and a copy both leave the Email in the mailboxes it is in
         // here.
         "archive" | "unarchive" | "trash" | "spam" | "not_spam" | "move" | "copy" => {
+            // The server has no copy of the draft: the local move is all.
+            if let Some(message_id) = action.message_id
+                && crate::sync::is_local_only_draft(ctx, message_id).await?
+            {
+                return Ok(());
+            }
             let Some(remote_id) = linked_or_retry(&remote_id)? else {
                 return Ok(());
             };
@@ -3240,11 +3255,52 @@ async fn apply_message_mutation<T>(
 }
 
 async fn destroy_email_if_present(c: &ConnectedClient, remote_id: &str) -> Result<()> {
+    destroy_email(c, remote_id).await.map(|_| ())
+}
+
+/// Destroy Email `remote_id`, and say whether it was still there.
+async fn destroy_email(c: &ConnectedClient, remote_id: &str) -> Result<bool> {
     match c.email_destroy(remote_id).await {
-        Ok(()) => Ok(()),
-        Err(jmap_client::Error::Set(error)) if error.type_ == SetErrorType::NotFound => Ok(()),
+        Ok(()) => Ok(true),
+        Err(jmap_client::Error::Set(error)) if error.type_ == SetErrorType::NotFound => Ok(false),
         Err(error) => Err(client::map_error(error)),
     }
+}
+
+/// The Email of draft `draft_id` while the draft is an agent's.
+async fn agent_upload(ctx: &SyncCtx, draft_id: i64) -> Result<Option<String>> {
+    ctx.db
+        .read(move |conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT m.jmap_id
+                     FROM agent_drafts d JOIN messages m ON m.id = d.draft_id
+                     WHERE d.draft_id = ?1 AND m.jmap_id IS NOT NULL",
+                    params![draft_id],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        })
+        .await
+}
+
+/// Whether Email `email_id` is in Drafts, `drafts`, still. Another app that
+/// changes a draft writes a new Email, and one that sends it files it.
+async fn in_drafts(c: &ConnectedClient, email_id: &str, drafts: &str) -> Result<bool> {
+    let mut request = c.request();
+    request
+        .get_email()
+        .account_id(&c.account_id)
+        .ids([email_id])
+        .properties([jmap_client::email::Property::MailboxIds]);
+    let mut response = c
+        .send_single::<jmap_client::core::response::EmailGetResponse>(request)
+        .await
+        .map_err(client::map_error)?;
+    Ok(response
+        .take_list()
+        .first()
+        .is_some_and(|email| email.mailbox_ids().contains(&drafts)))
 }
 
 async fn query_draft_by_message_id(
@@ -3288,11 +3344,15 @@ async fn persist_remote_draft(
                     CoreError::Jmap("local Drafts mailbox projection is missing".into())
                 })?;
             repo::messages::set_jmap_remote(&tx, draft_id, &remote, blob.as_deref())?;
-            tx.execute(
-                "UPDATE messages SET folder_id=?2 WHERE id=?1 AND is_draft=1",
-                params![draft_id, draft_folder_id],
-            )?;
-            repo::gmail::set_message_folders(&tx, draft_id, &[draft_folder_id])?;
+            // A move that waits takes the Email out of Drafts next.
+            let (_, moving) = repo::actions::jmap_reconciliation_guards(&tx, draft_id)?;
+            if !moving {
+                tx.execute(
+                    "UPDATE messages SET folder_id=?2 WHERE id=?1 AND is_draft=1",
+                    params![draft_id, draft_folder_id],
+                )?;
+                repo::gmail::set_message_folders(&tx, draft_id, &[draft_folder_id])?;
+            }
             if let Some(thread) = thread {
                 tx.execute(
                     "UPDATE threads SET jmap_id=COALESCE(jmap_id,?2)
@@ -3514,6 +3574,7 @@ async fn save_draft_action(
         .read(move |conn| Ok(repo::messages::get_row(conn, draft_id)?.and_then(|row| row.jmap_id)))
         .await?;
     let discovered = query_draft_by_message_id(c, &draft_mailbox, &message_id).await?;
+    let saving = action.kind == "save_draft";
     if let Some(discovered) = discovered
         && existing_remote.as_deref() != Some(discovered.as_str())
     {
@@ -3521,7 +3582,22 @@ async fn save_draft_action(
             destroy_email_if_present(c, &discovered).await?;
             return Ok(());
         }
+        // Another app saved the draft, or an earlier upload's answer was
+        // lost. Either way, the server's version stays, not an agent's.
+        if saving {
+            crate::sync::drop_agent_save(ctx, draft_id).await?;
+        }
         persist_remote_draft(ctx, draft_id, discovered, None, None).await?;
+        return Ok(());
+    }
+    // An agent changes only its own draft. Another app that changed it wrote
+    // a new Email, and one that sent, discarded or moved it took it out of
+    // Drafts: the user's version stays.
+    if saving
+        && let Some(known) = agent_upload(ctx, draft_id).await?
+        && !in_drafts(c, &known, &draft_mailbox).await?
+    {
+        crate::sync::drop_agent_save(ctx, draft_id).await?;
         return Ok(());
     }
 
@@ -3542,8 +3618,13 @@ async fn save_draft_action(
             if action.kind == "send" {
                 return Ok(());
             }
-        } else {
-            destroy_email_if_present(c, &existing).await?;
+        } else if !destroy_email(c, &existing).await?
+            && saving
+            && crate::sync::drop_agent_save(ctx, draft_id).await?
+        {
+            // Gone since the check above: the user sent or discarded the
+            // agent's draft in another app.
+            return Ok(());
         }
     }
     if !action_is_inflight(ctx, action.id).await? {

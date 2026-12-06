@@ -675,6 +675,53 @@ async fn resolve_source(
     Ok((folder, uid))
 }
 
+/// The server's copy of a draft that looks like it was only ever here. Only
+/// one with a Message-ID can have one: a draft uploaded before its account
+/// changed servers, and found there by it until a sync links it again. A
+/// source mailbox the server doesn't list has no copy either, but one it
+/// only refuses for now may.
+async fn local_draft_copy(
+    ctx: &SyncCtx,
+    session: &mut Session,
+    action: &repo::actions::PendingAction,
+    message_id: i64,
+) -> Result<Option<u32>> {
+    let source = action.payload["srcFolderId"].as_i64();
+    let (has_message_id, path) = ctx
+        .db
+        .read(move |conn| {
+            let has_message_id = repo::messages::get_row(conn, message_id)?
+                .is_some_and(|row| row.message_id.is_some_and(|id| !id.is_empty()));
+            let path = match source {
+                Some(folder) => repo::folders::get(conn, folder)?.map(|folder| folder.path),
+                None => None,
+            };
+            Ok((has_message_id, path))
+        })
+        .await?;
+    if !has_message_id {
+        return Ok(None);
+    }
+    match resolve_source(ctx, session, action, message_id).await {
+        Ok((_, uid)) => Ok(Some(uid)),
+        Err(CoreError::NotFound(_)) => Ok(None),
+        Err(CoreError::ImapRefused(reply)) => {
+            let listed = imap::list_folders(session).await?;
+            // A LIST without folders can only be a server fault.
+            if !listed.is_empty()
+                && listed
+                    .iter()
+                    .all(|remote| Some(&remote.name) != path.as_ref())
+            {
+                Ok(None)
+            } else {
+                Err(CoreError::ImapRefused(reply))
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn valid_uid(uid: Option<i64>) -> Option<u32> {
     uid.and_then(|uid| u32::try_from(uid).ok())
         .filter(|uid| *uid > 0)
@@ -845,7 +892,16 @@ async fn move_action(
     let message_id = action
         .message_id
         .ok_or_else(|| CoreError::NotFound("message for queued move".into()))?;
-    let (_src, uid) = resolve_source(ctx, session, action, message_id).await?;
+    // The server has no copy of a draft written here, nor always its mailbox:
+    // the local move is all.
+    let uid = if crate::sync::is_local_only_draft(ctx, message_id).await? {
+        match local_draft_copy(ctx, session, action, message_id).await? {
+            Some(uid) => uid,
+            None => return Ok(()),
+        }
+    } else {
+        resolve_source(ctx, session, action, message_id).await?.1
+    };
     let tfid = action.payload["targetFolderId"]
         .as_i64()
         .ok_or_else(|| CoreError::NotFound("target mailbox for queued move".into()))?;

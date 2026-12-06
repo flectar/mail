@@ -853,9 +853,9 @@ impl Tabs {
             return;
         };
         // Tabs can be turned off; the composer and the calendar editor keep
-        // their keys.
+        // their keys. A minimized composer leaves them to the tabs.
         if !app.global::<TabsUi>().get_enabled()
-            || app.global::<ComposerUi>().get_open()
+            || app.global::<ComposerUi>().get_modal()
             || app.get_calendar_editor_shown()
         {
             return;
