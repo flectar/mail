@@ -1151,7 +1151,10 @@ with web and email addresses as links. Click one, or reach it with Tab and
 press Enter. **Join meeting** opens the event's online meeting, which comes
 from the conference link its calendar gives or from a link to a meeting
 service such as Zoom, Google Meet, Microsoft Teams, Webex or Yandex Telemost.
-An event's own web page shows under **Link**.
+An event's own web page shows under **Link**. One meeting of a repeating series
+changed on its own, such as one moved to another room or given another meeting
+link, shows its own title, place and link in its details and its reminder, and
+**Join** opens that link.
 
 ## Translation
 
