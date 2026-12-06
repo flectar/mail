@@ -1,7 +1,7 @@
 //! What became of the reminder of each occurrence, in the calendar store
 //! (see [`crate::Core::dispatch_reminders`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -99,6 +99,19 @@ pub fn record(conn: &Connection, state: &ReminderState) -> Result<()> {
     Ok(())
 }
 
+/// Keep `state` as the reminder of its occurrence, unless the reminder
+/// changed since it was `seen`, as an answer to it meanwhile changes it.
+pub fn record_unless_changed(
+    conn: &Connection,
+    seen: Option<&ReminderState>,
+    state: &ReminderState,
+) -> Result<()> {
+    if get(conn, state.event_id, state.occurrence)?.as_ref() == seen {
+        record(conn, state)?;
+    }
+    Ok(())
+}
+
 /// Take the reminder down now and show it again at `until`. Returns
 /// whether there was one.
 pub fn snooze(
@@ -143,13 +156,54 @@ pub fn mark_withdrawn(conn: &Connection, reminders: &[(i64, i64)], now: i64) -> 
 const KEEP_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Forget the reminders of occurrences over for a day, unless the system
-/// may still show them.
+/// may still show them, and the ones handed to it for those occurrences.
 pub fn prune(conn: &Connection, now: i64) -> Result<usize> {
-    Ok(conn.execute(
+    let forgotten = conn.execute(
         "DELETE FROM calendar_reminders
          WHERE ends_at < ?1 AND (shown_at IS NULL OR withdrawn_at IS NOT NULL)",
         params![now - KEEP_MS],
-    )?)
+    )?;
+    conn.execute(
+        "DELETE FROM calendar_handed_reminders WHERE ends_at < ?1",
+        params![now - KEEP_MS],
+    )?;
+    Ok(forgotten)
+}
+
+/// The reminders handed to the system to show at their time by itself, by
+/// event, occurrence and that time (see [`hand`]).
+pub fn handed(conn: &Connection) -> Result<HashSet<(i64, i64, i64)>> {
+    let mut statement =
+        conn.prepare("SELECT event_id, occurrence, at FROM calendar_handed_reminders")?;
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// One reminder the system holds: its event, occurrence, the time it shows
+/// at, and when its occurrence ends.
+pub type Handed = (i64, i64, i64, i64);
+
+/// Keep `held` as the reminders the system holds to show after `now`: the
+/// others handed to it to show after then were taken back. The ones it
+/// showed by now stay until their occurrence is over.
+pub fn hand(conn: &mut Connection, held: &[Handed], now: i64) -> Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute(
+        "DELETE FROM calendar_handed_reminders WHERE at > ?1",
+        params![now],
+    )?;
+    {
+        let mut insert = tx.prepare(
+            "INSERT OR REPLACE INTO calendar_handed_reminders (event_id, occurrence, at, ends_at)
+             VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        for &(event_id, occurrence, at, ends_at) in held {
+            insert.execute(params![event_id, occurrence, at, ends_at])?;
+        }
+    }
+    prune(&tx, now)?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// Where the reminders of an event come from.

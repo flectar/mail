@@ -14,6 +14,12 @@
 //! requires, so the click that launched the app reaches it. The system asks
 //! the user to allow notifications the first time the app asks, which it does
 //! when there is mail to show or when they are turned on.
+//!
+//! On iOS, which starts no app at a set time, reminders still to come are
+//! handed to the system ahead, and it shows each at its time by itself. It
+//! keeps 64 such requests of an app at most, and drops the ones added first
+//! without a word beyond that, so the app hands it fewer (see
+//! `super::reminders`), the soonest last.
 
 use super::{
     Act, Alert, AlertId, Availability, Badge, Controls, Failure, FixedWords, HostFuture,
@@ -32,6 +38,10 @@ use objc2_app_kit::{NSApplication, NSWorkspace};
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSSet, NSString};
 #[cfg(target_os = "macos")]
 use objc2_foundation::{NSBundle, NSURL};
+#[cfg(not(target_os = "macos"))]
+use objc2_foundation::{
+    NSCalendar, NSCalendarIdentifierGregorian, NSDateComponents, NSInteger, NSTimeZone,
+};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNAuthorizationStatus, UNErrorCode, UNErrorDomain,
     UNMutableNotificationContent, UNNotification, UNNotificationAction,
@@ -40,6 +50,10 @@ use objc2_user_notifications::{
     UNNotificationRequest, UNNotificationResponse, UNNotificationSettings, UNNotificationSound,
     UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
+#[cfg(not(target_os = "macos"))]
+use objc2_user_notifications::{UNCalendarNotificationTrigger, UNNotificationContent};
+#[cfg(not(target_os = "macos"))]
+use std::collections::{HashMap, HashSet};
 use std::{
     cell::OnceCell,
     future::Future,
@@ -87,6 +101,11 @@ const DELETE_CATEGORY: &str = "mail-delete";
 /// link.
 const REMINDER_CATEGORY: &str = "reminder";
 const REMINDER_JOIN_CATEGORY: &str = "reminder-join";
+/// What follows a reminder's key in the identifier of one handed to the
+/// system ahead, before the time it shows at: an occurrence may wait with
+/// several of its alarms.
+#[cfg(not(target_os = "macos"))]
+const AT_MARK: char = '@';
 
 thread_local! {
     /// The center keeps only a weak reference to its delegate.
@@ -152,15 +171,47 @@ impl NotificationHost for Host {
     }
 
     fn withdraw(&self, ids: Vec<AlertId>) -> HostFuture<()> {
-        let identifiers = ids
-            .into_iter()
-            .map(|id| NSString::from_str(&id.key()))
+        let keys = ids.iter().map(|id| id.key()).collect::<Vec<_>>();
+        let identifiers = keys
+            .iter()
+            .map(|key| NSString::from_str(key))
             .collect::<Vec<_>>();
         UNUserNotificationCenter::currentNotificationCenter()
             .removeDeliveredNotificationsWithIdentifiers(&NSArray::from_retained_slice(
                 &identifiers,
             ));
+        // A reminder the system showed by itself goes by its key and time.
+        #[cfg(not(target_os = "macos"))]
+        if ids.iter().any(|id| matches!(id, AlertId::Reminder { .. })) {
+            return Box::pin(withdraw_handed(keys));
+        }
         Box::pin(std::future::ready(()))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn schedules_reminders(&self) -> bool {
+        true
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn schedule_reminders(
+        &self,
+        reminders: Vec<(Alert, i64)>,
+    ) -> HostFuture<Option<Vec<(AlertId, i64)>>> {
+        let pending = pending_handed();
+        Box::pin(async move {
+            let pending = pending.await?;
+            let (mut held, added) = hand(&reminders, &pending);
+            for (id, at, added) in added {
+                match added.await {
+                    None => held.push((id, at)),
+                    Some(error) => {
+                        tracing::info!(%error, "notifications: the system did not take a reminder");
+                    }
+                }
+            }
+            Some(held)
+        })
     }
 
     fn availability(&self) -> HostFuture<Availability> {
@@ -317,11 +368,17 @@ impl NotificationHost for Host {
         let moves = UNNotificationActionOptions::empty();
         #[cfg(not(target_os = "macos"))]
         let moves = UNNotificationActionOptions::AuthenticationRequired;
+        // An app in the background can't open a link on iOS, so joining
+        // brings it to the front.
+        #[cfg(target_os = "macos")]
+        let joins = UNNotificationActionOptions::empty();
+        #[cfg(not(target_os = "macos"))]
+        let joins = UNNotificationActionOptions::Foreground;
         let reminder = |identifier: &str, join: bool| {
             let none = UNNotificationActionOptions::empty();
             let mut actions = Vec::with_capacity(3);
             if join {
-                actions.push(action(Act::Join, &words.join, none));
+                actions.push(action(Act::Join, &words.join, joins));
             }
             actions.push(action(Act::Snooze, &words.snooze, none));
             actions.push(action(Act::Dismiss, &words.dismiss, none));
@@ -393,6 +450,16 @@ fn show(alert: &Alert) -> impl Future<Output = Result<(), Failure>> + Send {
 /// A notification request for `alert`, under its stable identifier so it can
 /// be replaced and taken back.
 fn request(alert: &Alert) -> Retained<UNNotificationRequest> {
+    UNNotificationRequest::requestWithIdentifier_content_trigger(
+        &NSString::from_str(&alert.id.key()),
+        &content(alert),
+        None,
+    )
+}
+
+/// What the notification of `alert` shows and plays, and where a click on it
+/// leads.
+fn content(alert: &Alert) -> Retained<UNMutableNotificationContent> {
     let content = UNMutableNotificationContent::new();
     content.setTitle(&NSString::from_str(&alert.title));
     match alert
@@ -444,11 +511,207 @@ fn request(alert: &Alert) -> Retained<UNNotificationRequest> {
     unsafe {
         content.setUserInfo(&Retained::cast_unchecked::<NSDictionary>(route));
     }
-    UNNotificationRequest::requestWithIdentifier_content_trigger(
-        &NSString::from_str(&alert.id.key()),
-        &content,
-        None,
+    content
+}
+
+/// The identifier of a reminder handed to the system to show at `at`.
+#[cfg(not(target_os = "macos"))]
+fn handed_identifier(id: AlertId, at: i64) -> String {
+    format!("{}{AT_MARK}{at}", id.key())
+}
+
+/// Whether `identifier` is a reminder's handed to the system ahead.
+#[cfg(not(target_os = "macos"))]
+fn is_handed(identifier: &str) -> bool {
+    identifier.starts_with("reminder-") && identifier.contains(AT_MARK)
+}
+
+/// Whether `identifier` is of a reminder handed ahead under one of `keys`.
+#[cfg(not(target_os = "macos"))]
+fn handed_under(identifier: &str, keys: &[String]) -> bool {
+    keys.iter().any(|key| {
+        identifier
+            .strip_prefix(key.as_str())
+            .is_some_and(|rest| rest.starts_with(AT_MARK))
+    })
+}
+
+/// What a notification shows, plays and leads to: a request handed before
+/// that looks the same stays as it is.
+#[cfg(not(target_os = "macos"))]
+#[derive(Debug, PartialEq, Eq)]
+struct Look {
+    title: String,
+    subtitle: String,
+    body: String,
+    category: String,
+    thread: String,
+    sound: bool,
+    route: Option<String>,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl Look {
+    fn of(content: &UNNotificationContent) -> Self {
+        let route = content
+            .userInfo()
+            .objectForKey(&NSString::from_str(ROUTE_KEY))
+            .and_then(|value| value.downcast::<NSString>().ok())
+            .map(|route| route.to_string());
+        Self {
+            title: content.title().to_string(),
+            subtitle: content.subtitle().to_string(),
+            body: content.body().to_string(),
+            category: content.categoryIdentifier().to_string(),
+            thread: content.threadIdentifier().to_string(),
+            sound: content.sound().is_some(),
+            route,
+        }
+    }
+}
+
+/// The reminders the system holds to show ahead, by identifier.
+#[cfg(not(target_os = "macos"))]
+fn pending_handed() -> impl Future<Output = Option<HashMap<String, Look>>> + Send {
+    answer(None, |done| {
+        let block = RcBlock::new(move |requests: NonNull<NSArray<UNNotificationRequest>>| {
+            // SAFETY: the framework passes a valid array for the block's call.
+            let requests = unsafe { requests.as_ref() };
+            let mut handed = HashMap::new();
+            for request in requests.to_vec() {
+                let identifier = request.identifier().to_string();
+                if is_handed(&identifier) {
+                    handed.insert(identifier, Look::of(&request.content()));
+                }
+            }
+            done(Some(handed));
+        });
+        UNUserNotificationCenter::currentNotificationCenter()
+            .getPendingNotificationRequestsWithCompletionHandler(&block);
+    })
+}
+
+/// A reminder being handed to the system, and its answer: `None` once it
+/// took it, else why not.
+#[cfg(not(target_os = "macos"))]
+type Adding = (
+    AlertId,
+    i64,
+    std::pin::Pin<Box<dyn Future<Output = Option<String>> + Send>>,
+);
+
+/// Hand the system `reminders` in place of the `pending` ones: the ones not
+/// among them are taken back, the ones that look the same stay, and the
+/// rest are added, the soonest last. The ones it holds already, and the ones
+/// being added.
+#[cfg(not(target_os = "macos"))]
+fn hand(
+    reminders: &[(Alert, i64)],
+    pending: &HashMap<String, Look>,
+) -> (Vec<(AlertId, i64)>, Vec<Adding>) {
+    let center = UNUserNotificationCenter::currentNotificationCenter();
+    let wanted: HashSet<String> = reminders
+        .iter()
+        .map(|(alert, at)| handed_identifier(alert.id, *at))
+        .collect();
+    let gone = pending
+        .keys()
+        .filter(|identifier| !wanted.contains(*identifier))
+        .map(|identifier| NSString::from_str(identifier))
+        .collect::<Vec<_>>();
+    if !gone.is_empty() {
+        center
+            .removePendingNotificationRequestsWithIdentifiers(&NSArray::from_retained_slice(&gone));
+    }
+    let mut held = Vec::new();
+    let mut added: Vec<Adding> = Vec::new();
+    for (alert, at) in reminders.iter().rev() {
+        let identifier = handed_identifier(alert.id, *at);
+        let content = content(alert);
+        if pending.get(&identifier) == Some(&Look::of(&content)) {
+            held.push((alert.id, *at));
+            continue;
+        }
+        let Some(trigger) = trigger_at(*at) else {
+            continue;
+        };
+        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+            &NSString::from_str(&identifier),
+            &content,
+            Some(&**trigger),
+        );
+        let answered = answer(
+            Some("the notification center did not answer".to_owned()),
+            move |done| {
+                let block = RcBlock::new(move |error: *mut NSError| {
+                    // SAFETY: a non-null error is a valid NSError for the call.
+                    done(
+                        unsafe { error.as_ref() }
+                            .map(|error| error.localizedDescription().to_string()),
+                    );
+                });
+                UNUserNotificationCenter::currentNotificationCenter()
+                    .addNotificationRequest_withCompletionHandler(&request, Some(&block));
+            },
+        );
+        added.push((alert.id, *at, Box::pin(answered)));
+    }
+    (held, added)
+}
+
+/// A trigger at `at`, in milliseconds: that moment on the Gregorian
+/// calendar in UTC, which neither a change of time zone nor the calendar the
+/// user picked moves.
+#[cfg(not(target_os = "macos"))]
+fn trigger_at(at: i64) -> Option<Retained<UNCalendarNotificationTrigger>> {
+    use chrono::{Datelike, Timelike};
+    let moment = chrono::DateTime::from_timestamp_millis(at)?;
+    let field = |value: u32| NSInteger::try_from(value).ok();
+    // SAFETY: the framework's own constant, set when it loads.
+    let calendar = NSCalendar::calendarWithIdentifier(unsafe { NSCalendarIdentifierGregorian })?;
+    let utc = NSTimeZone::timeZoneForSecondsFromGMT(0);
+    calendar.setTimeZone(&utc);
+    let components = NSDateComponents::new();
+    components.setCalendar(Some(&calendar));
+    components.setTimeZone(Some(&utc));
+    components.setYear(NSInteger::try_from(moment.year()).ok()?);
+    components.setMonth(field(moment.month())?);
+    components.setDay(field(moment.day())?);
+    components.setHour(field(moment.hour())?);
+    components.setMinute(field(moment.minute())?);
+    components.setSecond(field(moment.second())?);
+    Some(
+        UNCalendarNotificationTrigger::triggerWithDateMatchingComponents_repeats(
+            &components,
+            false,
+        ),
     )
+}
+
+/// Take back the reminders under `keys` that the system showed by itself.
+#[cfg(not(target_os = "macos"))]
+fn withdraw_handed(keys: Vec<String>) -> impl Future<Output = ()> + Send {
+    answer((), move |done| {
+        let block = RcBlock::new(move |notifications: NonNull<NSArray<UNNotification>>| {
+            // SAFETY: the framework passes a valid array for the block's call.
+            let notifications = unsafe { notifications.as_ref() };
+            let handed = notifications
+                .to_vec()
+                .into_iter()
+                .map(|notification| notification.request().identifier())
+                .filter(|identifier| handed_under(&identifier.to_string(), &keys))
+                .collect::<Vec<_>>();
+            if !handed.is_empty() {
+                UNUserNotificationCenter::currentNotificationCenter()
+                    .removeDeliveredNotificationsWithIdentifiers(&NSArray::from_retained_slice(
+                        &handed,
+                    ));
+            }
+            done(());
+        });
+        UNUserNotificationCenter::currentNotificationCenter()
+            .getDeliveredNotificationsWithCompletionHandler(&block);
+    })
 }
 
 /// A summary names the account it sums up when there are several.

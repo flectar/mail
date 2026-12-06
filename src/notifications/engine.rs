@@ -413,7 +413,7 @@ impl Window for Headless {
 }
 
 impl reminders::Window for Headless {
-    async fn words(&self, reminders: Vec<EventReminder>) -> Option<reminders::Words> {
+    async fn words(&self, reminders: Vec<(EventReminder, i64)>) -> Option<reminders::Words> {
         let words = self.speech.reminder_words();
         let days = reminders::Days {
             today: &words.today,

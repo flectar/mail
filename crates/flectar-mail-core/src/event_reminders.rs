@@ -15,7 +15,10 @@
 //! snoozed, dismissed, taken back. One whose alarm went off while the app
 //! wasn't running shows late while the occurrence isn't over, as in other
 //! calendars, and an occurrence that moves reminds again. The app shows them
-//! through the system's notifications (see [`Core::dispatch_reminders`]).
+//! through the system's notifications (see [`Core::dispatch_reminders`]),
+//! and hands the ones still to come to a system that shows them at their
+//! time by itself, so they come while the app isn't running (see
+//! [`Core::reminders_ahead`]).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
@@ -49,6 +52,9 @@ const RETRY_MS: i64 = MINUTE_MS;
 /// The most default reminders an event gets, and the most it can be given
 /// where its calendar's server keeps no number: Google Calendar keeps five.
 pub const MAX_DEFAULT_REMINDERS: usize = 5;
+/// How far ahead a reminder must be to be handed to the system: the app,
+/// running as it hands them, shows one due sooner itself.
+const HAND_AFTER_MS: i64 = 5_000;
 
 /// One reminder for the app to show. The fields are raw values: the app
 /// words the time and the buttons itself.
@@ -69,6 +75,15 @@ pub struct EventReminder {
     pub starts_at: i64,
     pub ends_at: i64,
     pub all_day: bool,
+}
+
+/// A reminder for the system to show by itself at its time, while the app
+/// may not be running (see [`Core::reminders_ahead`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReminderAhead {
+    pub reminder: EventReminder,
+    /// When the system shows it, in milliseconds.
+    pub at: i64,
 }
 
 /// A reminder the system shows, by the ids the app raised it with.
@@ -148,27 +163,41 @@ impl Core {
         let mut next_at = plan.next_at;
         if !plan.due.is_empty() {
             let count = plan.due.len();
-            let outcomes = if settings.event_reminders {
-                publish(plan.due.iter().map(|due| due.reminder.clone()).collect()).await
+            // The system showed the ones handed to it as they came due.
+            let (handed, due): (Vec<Due>, Vec<Due>) = plan
+                .due
+                .into_iter()
+                .partition(|due| due.handed && settings.event_reminders);
+            let outcomes = if due.is_empty() {
+                Vec::new()
+            } else if settings.event_reminders {
+                publish(due.iter().map(|due| due.reminder.clone()).collect()).await
             } else {
-                vec![ReminderOutcome::Unavailable("reminders are off".into()); count]
+                vec![ReminderOutcome::Unavailable("reminders are off".into()); due.len()]
             };
             let mut outcomes = outcomes.into_iter();
             let mut states = Vec::with_capacity(count);
-            for due in plan.due {
+            for due in due {
                 let outcome = outcomes.next().unwrap_or_else(|| {
                     ReminderOutcome::Retry("the notification service gave no answer".into())
                 });
                 if matches!(outcome, ReminderOutcome::Retry(_)) {
                     soonest(&mut next_at, now + RETRY_MS);
                 }
-                states.push(settled(due, outcome, now));
+                states.push((due.previous.clone(), settled(due, outcome, now)));
             }
+            states.extend(handed.into_iter().map(|due| {
+                (
+                    due.previous.clone(),
+                    settled(due, ReminderOutcome::Shown, now),
+                )
+            }));
             self.calendar_db
                 .write(move |conn| {
                     let tx = conn.transaction()?;
-                    for state in &states {
-                        repo::event_reminders::record(&tx, state)?;
+                    // One answered meanwhile is as the answer left it.
+                    for (seen, state) in &states {
+                        repo::event_reminders::record_unless_changed(&tx, seen.as_ref(), state)?;
                     }
                     repo::event_reminders::prune(&tx, now)?;
                     tx.commit()?;
@@ -179,6 +208,96 @@ impl Core {
         Ok(Some(next_at.map_or(now + LOOK_AGAIN_MS, |at| {
             at.min(now + LOOK_AGAIN_MS)
         })))
+    }
+
+    /// The reminders still to come, the soonest `most`, for a system that
+    /// shows each by itself at its time, as iOS shows the notifications an
+    /// app schedules: each alarm yet to go off, and each snoozed reminder's
+    /// return. None while reminders are off. The app hands them to the
+    /// system in place of the ones it handed before, and tells which the
+    /// system took ([`Self::reminders_handed`]); those count as shown once
+    /// they come due, so the app doesn't show them again.
+    pub async fn reminders_ahead(&self, most: usize) -> Result<Vec<ReminderAhead>> {
+        self.reminders_ahead_at(now_ms(), most).await
+    }
+
+    async fn reminders_ahead_at(&self, now: i64, most: usize) -> Result<Vec<ReminderAhead>> {
+        if !self.has_calendar_store() {
+            return Ok(Vec::new());
+        }
+        let settings = self.get_settings().await?;
+        if !settings.event_reminders {
+            return Ok(Vec::new());
+        }
+        let mut ahead = self.plan_reminders(&settings, now).await?.ahead;
+        ahead.retain(|ahead| ahead.at > now + HAND_AFTER_MS);
+        let order =
+            |ahead: &ReminderAhead| (ahead.at, ahead.reminder.event_id, ahead.reminder.occurrence);
+        ahead.sort_by_key(order);
+        ahead.dedup_by_key(|ahead| order(ahead));
+        ahead.truncate(most);
+        Ok(ahead)
+    }
+
+    /// Record which of the reminders handed to the system it holds to show
+    /// at their time ([`Self::reminders_ahead`]): the others it held for
+    /// times still to come were taken back.
+    pub async fn reminders_handed(&self, held: &[ReminderAhead]) -> Result<()> {
+        self.reminders_handed_at(now_ms(), held).await
+    }
+
+    async fn reminders_handed_at(&self, now: i64, held: &[ReminderAhead]) -> Result<()> {
+        if !self.has_calendar_store() {
+            return Ok(());
+        }
+        let held: Vec<repo::event_reminders::Handed> = held
+            .iter()
+            .map(|ahead| {
+                (
+                    ahead.reminder.event_id,
+                    ahead.reminder.occurrence,
+                    ahead.at,
+                    ahead.reminder.ends_at,
+                )
+            })
+            .collect();
+        self.calendar_db
+            .write(move |conn| repo::event_reminders::hand(conn, &held, now))
+            .await
+    }
+
+    /// The reminder of `occurrence` of event `event_id`, when the system
+    /// showed it by itself as it was handed to and the app hasn't kept that
+    /// yet: an answer from the system's notification can come before the app
+    /// looks, and then applies to it as shown.
+    async fn shown_by_system(
+        &self,
+        event_id: i64,
+        occurrence: i64,
+        now: i64,
+    ) -> Result<Option<Shown>> {
+        if !self.has_calendar_store() {
+            return Ok(None);
+        }
+        let settings = self.get_settings().await?;
+        if !settings.event_reminders {
+            return Ok(None);
+        }
+        let plan = self.plan_reminders(&settings, now).await?;
+        Ok(plan
+            .due
+            .into_iter()
+            .find(|due| {
+                due.handed
+                    && due.reminder.event_id == event_id
+                    && due.reminder.occurrence == occurrence
+            })
+            .map(|due| {
+                (
+                    due.previous.clone(),
+                    settled(due, ReminderOutcome::Shown, now),
+                )
+            }))
     }
 
     /// The reminders on screen that should come down: dismissed or snoozed,
@@ -247,10 +366,12 @@ impl Core {
             .clamp(1, 24 * 60);
         let now = now_ms();
         let until = now + minutes * MINUTE_MS;
+        let shown = self.shown_by_system(event_id, occurrence, now).await?;
         let account = self
             .calendar_db
             .write(move |conn| {
                 let tx = conn.transaction()?;
+                record_shown(&tx, shown.as_ref())?;
                 let account =
                     if repo::event_reminders::snooze(&tx, event_id, occurrence, now, until)? {
                         send_acknowledgement(&tx, event_id, occurrence, now, Some(until))?
@@ -269,9 +390,10 @@ impl Core {
     /// its occurrence still to go off.
     pub async fn dismiss_reminder(&self, event_id: i64, occurrence: i64) -> Result<()> {
         let now = now_ms();
+        let shown = self.shown_by_system(event_id, occurrence, now).await?;
         let account = self
             .calendar_db
-            .write(move |conn| dismissed(conn, event_id, occurrence, now))
+            .write(move |conn| dismissed(conn, shown.as_ref(), event_id, occurrence, now))
             .await?;
         self.reminder_acknowledged(account).await;
         Ok(())
@@ -285,10 +407,11 @@ impl Core {
         occurrence: i64,
     ) -> Result<Option<String>> {
         let now = now_ms();
+        let shown = self.shown_by_system(event_id, occurrence, now).await?;
         let (account, join_url) = self
             .calendar_db
             .write(move |conn| {
-                let account = dismissed(conn, event_id, occurrence, now)?;
+                let account = dismissed(conn, shown.as_ref(), event_id, occurrence, now)?;
                 Ok((account, repo::event_reminders::join_url(conn, event_id)?))
             })
             .await?;
@@ -430,12 +553,13 @@ impl Core {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let (sources, states) = self
+        let (sources, states, handed) = self
             .calendar_db
             .read(move |conn| {
                 Ok((
                     repo::event_reminders::sources(conn, &ids)?,
                     repo::event_reminders::all(conn)?,
+                    repo::event_reminders::handed(conn)?,
                 ))
             })
             .await?;
@@ -443,6 +567,7 @@ impl Core {
             &events,
             &sources,
             &states,
+            &handed,
             &default_alarms(settings),
             now,
         ))
@@ -459,6 +584,9 @@ struct Plan {
     current: HashMap<(i64, i64), i64>,
     /// The next time something falls due.
     next_at: Option<i64>,
+    /// The times reminders show at from now on, while their occurrence is
+    /// on: each alarm yet to go off, and each snoozed reminder's return.
+    ahead: Vec<ReminderAhead>,
 }
 
 #[derive(Debug)]
@@ -470,14 +598,19 @@ struct Due {
     again_at: Option<i64>,
     /// What became of the occurrence's reminder so far.
     previous: Option<ReminderState>,
+    /// The system was handed it to show at the time it came due, and
+    /// showed it then by itself.
+    handed: bool,
 }
 
 /// The reminders of `events`, given where their alarms come from, what
-/// became of each occurrence's reminder so far, and the default reminders.
+/// became of each occurrence's reminder so far, the reminders handed to
+/// the system by event, occurrence and time, and the default reminders.
 fn plan(
     events: &[CalendarEvent],
     sources: &HashMap<i64, Source>,
     states: &HashMap<(i64, i64), ReminderState>,
+    handed: &HashSet<(i64, i64, i64)>,
     defaults: &[Alarm],
     now: i64,
 ) -> Plan {
@@ -496,6 +629,29 @@ fn plan(
             continue;
         }
         let (alarms, _) = alarms_for(event, sources.get(&event.id), defaults, &mut parsed);
+        let reminder = || EventReminder {
+            account_id: event.account_id,
+            event_id: event.id,
+            occurrence: key.1,
+            summary: event.summary.clone().unwrap_or_default(),
+            location: event
+                .location
+                .clone()
+                .filter(|location| !location.trim().is_empty()),
+            join_url: event.join_url.clone().filter(|url| !url.is_empty()),
+            starts_at: start,
+            ends_at: end,
+            all_day: event.all_day,
+        };
+        // A reminder that would show once its occurrence is over doesn't.
+        let mut ahead = |at: i64| {
+            if at < end {
+                plan.ahead.push(ReminderAhead {
+                    reminder: reminder(),
+                    at,
+                });
+            }
+        };
         let mut latest: Option<(i64, Alarm)> = None;
         for alarm in alarms {
             let first = alarm.first(start, end);
@@ -504,6 +660,7 @@ fn plan(
             }
             if first > now {
                 soonest(&mut plan.next_at, first);
+                ahead(first);
             } else if latest.is_none_or(|(at, _)| first > at) {
                 latest = Some((first, alarm));
             }
@@ -513,41 +670,32 @@ fn plan(
         };
         plan.current.insert(key, due_at);
         let previous = states.get(&key);
-        let due = match previous {
+        // When it came due: as its alarm went off, or as it was to show
+        // again.
+        let came_due = match previous {
             Some(state) if state.due_at == due_at => match state.next_at {
-                Some(next) if next <= now => true,
+                Some(next) if next <= now => Some(next),
                 Some(next) => {
                     soonest(&mut plan.next_at, next);
-                    false
+                    ahead(next);
+                    None
                 }
-                None => false,
+                None => None,
             },
-            _ => true,
+            _ => Some(due_at),
         };
-        if due {
+        if let Some(came_due) = came_due {
             let again_at = alarm.again_after(due_at, now);
             if let Some(again) = again_at {
                 soonest(&mut plan.next_at, again);
             }
             soonest(&mut plan.next_at, end);
             plan.due.push(Due {
-                reminder: EventReminder {
-                    account_id: event.account_id,
-                    event_id: event.id,
-                    occurrence: key.1,
-                    summary: event.summary.clone().unwrap_or_default(),
-                    location: event
-                        .location
-                        .clone()
-                        .filter(|location| !location.trim().is_empty()),
-                    join_url: event.join_url.clone().filter(|url| !url.is_empty()),
-                    starts_at: start,
-                    ends_at: end,
-                    all_day: event.all_day,
-                },
+                reminder: reminder(),
                 due_at,
                 again_at,
                 previous: previous.cloned(),
+                handed: handed.contains(&(event.id, key.1, came_due)),
             });
         }
     }
@@ -563,13 +711,30 @@ fn plan(
 /// Dismiss the reminder of `occurrence` of event `event_id` at `now` (see
 /// [`repo::event_reminders::dismiss`]), and tell its calendar's server (see
 /// [`send_acknowledgement`]).
+/// A reminder the system showed by itself, as it was handed to, before the
+/// app kept that: what the app knew of it then, and its state as shown.
+type Shown = (Option<ReminderState>, ReminderState);
+
+/// Keep a reminder the system showed by itself as shown, so an answer to it
+/// applies to it.
+fn record_shown(conn: &rusqlite::Connection, shown: Option<&Shown>) -> Result<()> {
+    match shown {
+        Some((seen, state)) => {
+            repo::event_reminders::record_unless_changed(conn, seen.as_ref(), state)
+        }
+        None => Ok(()),
+    }
+}
+
 fn dismissed(
     conn: &mut rusqlite::Connection,
+    shown: Option<&Shown>,
     event_id: i64,
     occurrence: i64,
     now: i64,
 ) -> Result<Option<i64>> {
     let tx = conn.transaction()?;
+    record_shown(&tx, shown)?;
     let account = if repo::event_reminders::dismiss(&tx, event_id, occurrence, now)? {
         send_acknowledgement(&tx, event_id, occurrence, now, None)?
     } else {

@@ -137,6 +137,22 @@ pub trait NotificationHost: Send + Sync + 'static {
     /// is. Hosts whose system starts the app for its reminders (Android)
     /// set the system's alarm for it here; each call replaces the last.
     fn wake_for_reminders(&self, _at: Option<i64>) {}
+    /// Whether the system shows reminders handed to it ahead, each at its
+    /// time, by itself, while the app may not be running (iOS): the app
+    /// then hands it the ones still to come ([`Self::schedule_reminders`]).
+    fn schedules_reminders(&self) -> bool {
+        false
+    }
+    /// Have the system show these reminders, each at its time in
+    /// milliseconds, in place of the ones handed to it before. Answers with
+    /// the ones it holds now, by id and time, or `None` when it didn't say
+    /// which it held, and nothing changed.
+    fn schedule_reminders(
+        &self,
+        _reminders: Vec<(Alert, i64)>,
+    ) -> HostFuture<Option<Vec<(AlertId, i64)>>> {
+        Box::pin(std::future::ready(None))
+    }
 }
 
 /// The count of unread mail on the app icon.
@@ -310,7 +326,7 @@ impl Act {
     }
 
     /// Whether it answers a reminder rather than acting on mail.
-    #[cfg(any(desktop, background_engine))]
+    #[cfg(any(desktop, background_checks))]
     fn answers_reminder(self) -> bool {
         matches!(self, Self::Join | Self::Snooze | Self::Dismiss)
     }
@@ -425,7 +441,7 @@ pub(crate) enum Request {
     Quit,
     /// Open a link from a notification, such as the meeting a reminder's
     /// Join button joins, as the window opens links.
-    #[cfg_attr(not(any(desktop, background_engine)), allow(dead_code))]
+    #[cfg_attr(not(any(desktop, background_checks)), allow(dead_code))]
     OpenLink(String),
 }
 
@@ -497,20 +513,37 @@ const ACT_LIMIT: Duration = Duration::from_secs(25);
 /// ([`ACT_LIMIT`]).
 #[cfg(background_checks)]
 pub fn respond_then(response: Response, done: impl FnOnce() + Send + 'static) {
-    #[cfg(background_engine)]
     if let Some(event) = response.route.event
         && response.act.answers_reminder()
     {
         let act = response.act;
+        // iOS starts no check for the answer, as Android does: the app stays
+        // awake for it to reach the calendar's server.
+        #[cfg(not(background_engine))]
+        let awake = crate::platform::stay_awake();
         with_core(move |runtime, core| {
             let core = Arc::clone(core);
             runtime.spawn(async move {
                 reminders::answer(&core, act, event).await;
-                // A snoozed reminder needs the system's alarm before the
-                // system ends the app. Its answer reaches the calendar's
-                // server with the next check.
+                // A snoozed reminder needs the system's alarm, or on iOS
+                // its notification handed ahead, before the system ends the
+                // app.
                 let _ = tokio::time::timeout(reminders::LOOK_LIMIT, reminders::look_now()).await;
                 done();
+                #[cfg(not(background_engine))]
+                {
+                    let sent = tokio::time::timeout(ACT_LIMIT, async {
+                        core.start_accounts_now().await;
+                        core.sync_calendars_now().await;
+                    })
+                    .await;
+                    if sent.is_err() {
+                        tracing::info!(
+                            "reminders: the answer goes to the calendar on the next run"
+                        );
+                    }
+                    drop(awake);
+                }
             });
         });
         return;
@@ -691,13 +724,13 @@ pub(crate) fn check_in_background(done: impl FnOnce(bool) + Send + 'static) -> B
 #[cfg_attr(not(background_checks), allow(dead_code))]
 async fn check_accounts(core: Arc<Core>) -> bool {
     core.start_accounts_now().await;
-    // On Android, where reminders come while the app is closed, the
+    // On the phones, where reminders come while the app is closed, the
     // calendars sync alongside the mail: an event moved or cancelled on
     // another device reminds as it now is, and a reminder answered here
     // reaches its calendar.
-    #[cfg(background_engine)]
+    #[cfg(background_checks)]
     let calendars = reminders::sync_calendars(&core);
-    #[cfg(not(background_engine))]
+    #[cfg(not(background_checks))]
     let calendars = std::future::ready(());
     let (every, ()) = tokio::join!(check_mail(&core), calendars);
     every
@@ -824,7 +857,7 @@ pub(crate) fn recount() {
 pub(crate) fn accounts_removed() {
     FLUSHES_ASKED.fetch_add(1, Ordering::AcqRel);
     FLUSH.notify_one();
-    #[cfg(any(desktop, background_engine))]
+    #[cfg(any(desktop, background_checks))]
     reminders::look_again();
 }
 
@@ -873,8 +906,8 @@ pub(crate) fn spawn_dispatcher(
         core.forget_missed();
     }
     // Android's alarm starts the app for the reminders due while it isn't
-    // running; iOS can't yet.
-    #[cfg(any(desktop, background_engine))]
+    // running, and iOS shows the ones handed to it ahead by itself.
+    #[cfg(any(desktop, background_checks))]
     if let Some(host) = &host {
         reminders::spawn(runtime, Arc::clone(&core), Arc::clone(host), ui::Live);
     }
@@ -933,7 +966,7 @@ fn dispatch_through(
             let wanted = host.is_some()
                 && (enabled
                     || counting
-                    || reminders_want_checks(&core, cfg!(background_engine)).await);
+                    || reminders_want_checks(&core, cfg!(background_checks)).await);
             BACKGROUND_CHECKS_WANTED.store(wanted, Ordering::Relaxed);
             if let Some(host) = host.as_deref()
                 && told_wanted != Some(wanted)
@@ -1441,9 +1474,10 @@ pub struct FixedWords {
 #[path = "notifications/ui.rs"]
 pub(crate) mod ui;
 
-/// Reminders before events, which the app raises on the desktop, and on
-/// Android with the system's alarm.
-#[cfg(any(desktop, background_engine))]
+/// Reminders before events, which the app raises on the desktop, on Android
+/// with the system's alarm, and on iOS through notifications scheduled
+/// ahead.
+#[cfg(any(desktop, background_checks))]
 #[path = "notifications/reminders.rs"]
 mod reminders;
 

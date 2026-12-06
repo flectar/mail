@@ -272,7 +272,8 @@ pub use crate::db::repo::notifications::{
 };
 pub use crate::db::snapshot::DatabaseSnapshotManifest;
 pub use crate::event_reminders::{
-    EventReminder, MAX_DEFAULT_REMINDERS, ReminderChoice, ReminderOutcome, ShownReminder,
+    EventReminder, MAX_DEFAULT_REMINDERS, ReminderAhead, ReminderChoice, ReminderOutcome,
+    ShownReminder,
 };
 pub use crate::network::{AccountNetwork, NetworkCheck, NetworkSettings, ProxyPassword};
 
