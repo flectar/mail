@@ -18,7 +18,7 @@ use html5ever::tokenizer::{
 use std::{cell::RefCell, ops::Range, sync::Arc};
 
 /// Clipboard HTML larger than this pastes as plain text: reading it would hold up typing.
-const MAX_HTML_BYTES: usize = 4 << 20;
+pub const MAX_HTML_BYTES: usize = 4 << 20;
 /// The size of normal text in CSS pixels, which `font-size` keywords and `<font size>` scale.
 const NORMAL_PX: f32 = 16.0;
 

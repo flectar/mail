@@ -197,6 +197,10 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
                 bridge::ime_function as ffi::napi_callback,
             ),
             (
+                &b"imeExtendAction\0"[..],
+                bridge::ime_extend_action as ffi::napi_callback,
+            ),
+            (
                 &b"setColorScheme\0"[..],
                 bridge::set_color_scheme as ffi::napi_callback,
             ),
@@ -213,8 +217,8 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
                 bridge::reduce_motion as ffi::napi_callback,
             ),
             (
-                &b"setClipboardText\0"[..],
-                bridge::set_clipboard_text as ffi::napi_callback,
+                &b"clipboardResult\0"[..],
+                bridge::clipboard_result as ffi::napi_callback,
             ),
             (
                 &b"setNotificationAvailability\0"[..],
@@ -338,8 +342,11 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
         Arc::new(documents::OhosDocuments);
     // Soft-keyboard control for Slint's editable fields.
     slint_ohos_backend::ime::set_hooks(bridge::show_ime, bridge::hide_ime, bridge::update_cursor);
-    // A denied paste asks for the pasteboard ACL permission once (see clipboard.rs).
-    slint_ohos_backend::clipboard::set_permission_hook(bridge::request_pasteboard);
+    // A paste of what another app copied asks the page to read the clipboard
+    // (see the backend's clipboard.rs), and a formatted paste takes the HTML
+    // from the same read.
+    slint_ohos_backend::clipboard::set_read_hook(bridge::read_clipboard);
+    flectar_mail::platform::configure_clipboard_html(slint_ohos_backend::clipboard::html);
     let mut platform =
         flectar_mail::PlatformContext::app_private(internal, cache, documents, credentials, oauth);
     platform.external_urls = flectar_mail::ExternalUrlOpener::new(bridge::open_url);

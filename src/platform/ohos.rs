@@ -134,6 +134,19 @@ pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     EMAIL_FONTS.get()
 }
 
+/// Reads the clipboard's HTML when the user pastes.
+static CLIPBOARD_HTML: OnceLock<fn() -> Option<String>> = OnceLock::new();
+
+/// Supply the host's reader of the clipboard's HTML, before the application
+/// starts. The host reads only when it is called, which is on a paste.
+pub fn configure_clipboard_html(reader: fn() -> Option<String>) {
+    let _ = CLIPBOARD_HTML.set(reader);
+}
+
+pub(crate) fn clipboard_html() -> Option<String> {
+    CLIPBOARD_HTML.get().and_then(|reader| reader())
+}
+
 /// Whether this build may send people to the web checkout for Flectar Mail Sync.
 /// HarmonyOS apps ship only through AppGallery, which requires Huawei's
 /// in-app purchases, so this build only shows what the group pays.
