@@ -299,6 +299,119 @@ pub fn send_acknowledgement(
     Ok(())
 }
 
+/// Follow what the calendar's server says became of a reminder seen as
+/// `seen`: dismissed at `now`, or snoozed until `until`. Not when it
+/// changed here since, so a dismissal or snooze here, which the server
+/// doesn't have yet, stays. Whether it followed.
+pub fn follow(
+    conn: &Connection,
+    seen: &ReminderState,
+    now: i64,
+    until: Option<i64>,
+) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE calendar_reminders SET dismissed_at = ?6, next_at = ?7
+         WHERE event_id = ?1 AND occurrence = ?2 AND due_at = ?3
+           AND dismissed_at IS ?4 AND next_at IS ?5",
+        params![
+            seen.event_id,
+            seen.occurrence,
+            seen.due_at,
+            seen.dismissed_at,
+            seen.next_at,
+            now,
+            until,
+        ],
+    )? > 0)
+}
+
+/// When the reminder of the next occurrence of the Outlook series of event
+/// `e` goes off, as far as the calendar here has the series: Outlook keeps
+/// one reminder for a whole series, which goes on to that occurrence once
+/// the reminder before is dismissed (MS-OXORMDR 3.1.4.6.2).
+const NEXT_IN_SERIES: &str = "(SELECT MIN(n.starts_at - n.reminder_minutes * 60000)
+     FROM calendar_events n
+     WHERE n.calendar_id = e.calendar_id AND n.series_master_id = e.series_master_id
+       AND n.starts_at > e.starts_at AND n.deleted = 0 AND n.reminder_minutes IS NOT NULL
+       AND COALESCE(n.status, '') <> 'CANCELLED')";
+
+/// When the reminder of the next occurrence of the Outlook series of event
+/// `event_id` goes off (see [`NEXT_IN_SERIES`]).
+pub fn next_in_series(conn: &Connection, event_id: i64) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {NEXT_IN_SERIES} FROM calendar_events e WHERE e.id = ?1"),
+            params![event_id],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// A reminder here of an event in an Outlook calendar, with what Outlook is
+/// asked about it by (see [`crate::graphcal::follow_reminders`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutlookReminder {
+    pub state: ReminderState,
+    pub connection_id: i64,
+    /// Its calendar, here and in Graph.
+    pub calendar_id: i64,
+    pub calendar: String,
+    /// The event in Graph, and its series when it is an occurrence of one:
+    /// Outlook keeps a series' reminder on its master.
+    pub event: String,
+    pub series: Option<String>,
+    /// When the reminder of the series' next occurrence goes off (see
+    /// [`NEXT_IN_SERIES`]).
+    pub next_in_series: Option<i64>,
+}
+
+/// The reminders here of account `account_id` that Outlook may have
+/// dismissed or snoozed elsewhere: of events in its Outlook calendars, on
+/// screen or snoozed, until their occurrence ends. Not of an all-day event,
+/// whose reminder Outlook times in a zone the app doesn't know, nor of one
+/// whose dismissal or snooze here Outlook doesn't have yet.
+pub fn outlook_reminders(
+    conn: &Connection,
+    account_id: i64,
+    now: i64,
+) -> Result<Vec<OutlookReminder>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT r.event_id, r.occurrence, r.account_id, r.due_at, r.ends_at, r.shown_at,
+                r.next_at, r.dismissed_at, r.withdrawn_at, c.connection_id, c.id, c.url,
+                e.caldav_href, e.series_master_id, {NEXT_IN_SERIES}
+         FROM calendar_reminders r
+         JOIN calendar_events e ON e.id = r.event_id
+         JOIN calendars c ON c.id = e.calendar_id
+         JOIN calendar_connections k ON k.id = c.connection_id
+         WHERE r.account_id = ?1 AND k.kind = 'microsoft' AND r.ends_at > ?2
+           AND e.deleted = 0 AND e.all_day = 0 AND e.caldav_href IS NOT NULL
+           AND ((r.shown_at IS NOT NULL AND r.withdrawn_at IS NULL AND r.dismissed_at IS NULL)
+                OR (r.dismissed_at IS NOT NULL AND r.next_at > ?2))
+           AND NOT EXISTS (SELECT 1 FROM pending_actions a
+                           WHERE a.kind = ?3 AND a.state IN ('pending', 'inflight')
+                             AND json_extract(a.payload, '$.eventId') = r.event_id)
+         ORDER BY r.event_id, r.occurrence"
+    ))?;
+    let rows = statement
+        .query_map(
+            params![account_id, now, crate::caldav::task::ACKNOWLEDGE_KIND],
+            |row| {
+                Ok(OutlookReminder {
+                    state: from_row(row)?,
+                    connection_id: row.get(9)?,
+                    calendar_id: row.get(10)?,
+                    calendar: row.get(11)?,
+                    event: row.get(12)?,
+                    series: row.get(13)?,
+                    next_in_series: row.get(14)?,
+                })
+            },
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
 /// The meeting link of an event, as it is now.
 pub fn join_url(conn: &Connection, event_id: i64) -> Result<Option<String>> {
     Ok(conn

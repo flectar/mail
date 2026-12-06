@@ -452,10 +452,11 @@ impl Cycle<'_> {
         // Dismissals and snoozes go last, over the copies the pull and the
         // reminders left.
         let mut access = HashMap::new();
+        let mut owned = HashMap::new();
         let mut acknowledged = Vec::new();
         for action in &acknowledgements {
             let outcome = self
-                .acknowledge(&work, action, &self_email, &mut access)
+                .acknowledge(&work, action, &self_email, &mut access, &mut owned)
                 .await;
             if let Err(error) = &outcome {
                 tracing::warn!("dismissal {} of a reminder failed: {error}", action.id);
@@ -464,6 +465,24 @@ impl Cycle<'_> {
             acknowledged.push((action.id, action.attempts, Outcome::of(&outcome)));
         }
         settle(self.db, acknowledged).await?;
+
+        // Then the reminders here follow those Outlook dismissed or snoozed
+        // elsewhere, which the pull doesn't bring.
+        let outlook: Vec<(i64, &str)> = work
+            .iter()
+            .filter_map(|(cfg, session, _)| match session {
+                Session::Graph { token } => Some((cfg.id, token.as_str())),
+                Session::Dav { .. } => None,
+            })
+            .collect();
+        if !outlook.is_empty() {
+            match crate::graphcal::follow_reminders(self.db, &outlook, account_id, &mut owned).await
+            {
+                Ok(true) => self.bus.emit(CoreEvent::RemindersChanged),
+                Ok(false) => {}
+                Err(error) => tracing::warn!("reminders could not follow Outlook: {error}"),
+            }
+        }
 
         if changed || states_changed {
             self.bus.emit(CoreEvent::CalendarUpdated { account_id });
@@ -766,16 +785,18 @@ impl Cycle<'_> {
 
     /// Tell an event's calendar server that a reminder of it was dismissed
     /// or snoozed here, for the user's other devices, where the server
-    /// keeps that for the user alone (see [`super::push::acknowledge`]).
-    /// Google keeps reminders apart from CalDAV and turns such changes
-    /// down, so dismissals stay on each device there. Whether its copy
-    /// changed.
+    /// keeps that for the user alone: Outlook through Graph (see
+    /// [`crate::graphcal::tell_reminder`]), another CalDAV server in the
+    /// event's copy (see [`super::push::acknowledge`]). Google keeps
+    /// reminders apart from CalDAV and turns such changes down, so
+    /// dismissals stay on each device there. Whether its copy changed.
     async fn acknowledge(
         &self,
         work: &[(ConnectionConfig, Session, Vec<PendingPush>)],
         action: &repo::actions::PendingAction,
         self_email: &str,
         access: &mut HashMap<i64, super::discovery::Access>,
+        owned: &mut HashMap<i64, bool>,
     ) -> Result<bool> {
         let queued: QueuedAcknowledgement = serde_json::from_value(action.payload.clone())?;
         let event_id = queued.event_id;
@@ -804,17 +825,33 @@ impl Cycle<'_> {
             // dismissal waits for it (see `Outcome::Waiting`).
             return Err(CoreError::Offline);
         };
+        let transport = match session {
+            Session::Graph { token } => {
+                crate::graphcal::tell_reminder(
+                    self.db,
+                    token,
+                    self.account_id,
+                    &row,
+                    &calendar,
+                    &queued,
+                    owned,
+                )
+                .await?;
+                return Ok(false);
+            }
+            Session::Dav {
+                google_token: Some(_),
+                ..
+            } => return Ok(false),
+            Session::Dav {
+                transport,
+                google_token: None,
+            } => transport,
+        };
         let ack = crate::calendar::edit::Acknowledgement {
             occurrence: (queued.occurrence != 0).then_some(queued.occurrence),
             at: queued.at,
             until: queued.until,
-        };
-        let Session::Dav {
-            transport,
-            google_token: None,
-        } = session
-        else {
-            return Ok(false);
         };
         let connection_id = cfg.id;
         let scheduling = self

@@ -1069,3 +1069,151 @@ async fn only_calendar_servers_that_keep_it_are_told() {
         .collect();
     assert_eq!(told, [outlook]);
 }
+
+#[tokio::test]
+async fn outlook_is_asked_only_of_reminders_it_may_have_dismissed_or_snoozed_elsewhere() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let start = now + 10 * MINUTE;
+    let week = 7 * 24 * HOUR;
+    let event = |uid: &str, at: i64, all_day: bool| IcsEvent {
+        uid: uid.into(),
+        summary: Some("Sync".into()),
+        starts_at_ms: at,
+        ends_at_ms: Some(at + HOUR),
+        all_day,
+        reminder_minutes: Some(15),
+        ..Default::default()
+    };
+    let events = [
+        ("graph-week-1", event("week-1", start, false)),
+        ("graph-week-2", event("week-2", start + week, false)),
+        ("graph-lunch", event("lunch", start, false)),
+        ("graph-holiday", event("holiday", start, true)),
+    ];
+    let ids: HashMap<String, i64> = core
+        .calendar_db
+        .write(move |conn| {
+            for (href, event) in &events {
+                upsert_remote(conn, 1, 2, href, "e", "", event)?;
+            }
+            for href in ["graph-week-1", "graph-week-2"] {
+                repo::calendar::set_series_master(conn, 2, href, "graph-series", "series@x")?;
+            }
+            let mut statement = conn.prepare("SELECT caldav_href, id FROM calendar_events")?;
+            let ids = statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(ids)
+        })
+        .await
+        .unwrap();
+    let alarm = "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n";
+    let dav = from_server(&core, 1, "/cal/a.ics", server_event("a@test", start, alarm)).await;
+    let (week_1, lunch, holiday) = (
+        ids["graph-week-1"],
+        ids["graph-lunch"],
+        ids["graph-holiday"],
+    );
+    let on_screen = move |event_id: i64| ReminderState {
+        event_id,
+        occurrence: 0,
+        account_id: 1,
+        due_at: start - 15 * MINUTE,
+        ends_at: start + HOUR,
+        shown_at: Some(now - 5 * MINUTE),
+        next_at: None,
+        dismissed_at: None,
+        withdrawn_at: None,
+    };
+    core.calendar_db
+        .write(move |conn| {
+            for id in [week_1, lunch, holiday, dav] {
+                repo::event_reminders::record(conn, &on_screen(id))?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let asked = |account_id: i64| {
+        core.calendar_db
+            .read(move |conn| repo::event_reminders::outlook_reminders(conn, account_id, now_ms()))
+    };
+
+    let reminders = asked(1).await.unwrap();
+    let expected = [
+        repo::event_reminders::OutlookReminder {
+            state: on_screen(week_1),
+            connection_id: 2,
+            calendar_id: 2,
+            calendar: "graph-calendar".into(),
+            event: "graph-week-1".into(),
+            series: Some("graph-series".into()),
+            next_in_series: Some(start + week - 15 * MINUTE),
+        },
+        repo::event_reminders::OutlookReminder {
+            state: on_screen(lunch),
+            connection_id: 2,
+            calendar_id: 2,
+            calendar: "graph-calendar".into(),
+            event: "graph-lunch".into(),
+            series: None,
+            next_in_series: None,
+        },
+    ];
+    assert_eq!(reminders, expected, "not all-day, CalDAV or another's");
+    assert!(asked(2).await.unwrap().is_empty());
+
+    // Snoozed here, which Outlook doesn't have yet, and then has.
+    core.snooze_reminder(lunch, 0).await.unwrap();
+    let events: Vec<i64> = asked(1)
+        .await
+        .unwrap()
+        .iter()
+        .map(|reminder| reminder.state.event_id)
+        .collect();
+    assert_eq!(events, [week_1]);
+    edit(
+        &core,
+        "UPDATE pending_actions SET state = 'done' WHERE kind = 'cal_acknowledge'".into(),
+    )
+    .await;
+    let snoozed = asked(1)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|reminder| reminder.state.event_id == lunch)
+        .unwrap();
+    assert!(snoozed.state.dismissed_at.is_some() && snoozed.state.next_at > Some(now_ms()));
+
+    // Dismissed elsewhere: it comes down here, unless it changed here since.
+    let seen = on_screen(week_1);
+    let followed = core
+        .calendar_db
+        .write(move |conn| {
+            Ok((
+                repo::event_reminders::follow(conn, &seen, now, None)?,
+                repo::event_reminders::follow(conn, &seen, now, Some(now + HOUR))?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(followed, (true, false));
+    assert!(
+        core.stale_reminders()
+            .await
+            .unwrap()
+            .contains(&ShownReminder {
+                account_id: 1,
+                event_id: week_1,
+                occurrence: 0,
+            })
+    );
+    let events: Vec<i64> = asked(1)
+        .await
+        .unwrap()
+        .iter()
+        .map(|reminder| reminder.state.event_id)
+        .collect();
+    assert_eq!(events, [lunch]);
+}
