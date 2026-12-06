@@ -876,17 +876,18 @@ pub fn draft_upload_waiting(conn: &Connection, draft_id: i64) -> Result<bool> {
 
 /// Whether local intent may recreate or submit an Email that disappeared
 /// remotely. Ordinary flag/move actions cannot resurrect a destroyed Email and
-/// therefore must not keep a stale local row alive.
+/// therefore must not keep a stale local row alive. Gmail and JMAP sync ask
+/// for each message they update, so the statement stays prepared.
 pub fn has_pending_remote_creation(conn: &Connection, message_id: i64) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS(
-           SELECT 1 FROM pending_actions
-           WHERE message_id=?1 AND state IN ('pending','inflight')
-             AND kind IN ('save_draft','send','append_sent')
-         )",
-        params![message_id],
-        |row| row.get(0),
-    )?)
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS(
+               SELECT 1 FROM pending_actions
+               WHERE message_id=?1 AND state IN ('pending','inflight')
+                 AND kind IN ('save_draft','send','append_sent')
+             )",
+        )?
+        .query_row(params![message_id], |row| row.get(0))?)
 }
 
 /// Fields whose optimistic JMAP values must win while the corresponding
