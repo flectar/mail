@@ -988,6 +988,18 @@ pub(crate) fn apply_reading(app: &AppWindow, settings: &Settings) {
     crate::plain_text_view::apply_settings(settings.message_view, settings.plain_text_fixed_width);
 }
 
+/// Closing to the tray and starting in it need the icon, so either shows it.
+pub(crate) fn apply_tray(app: &AppWindow, settings: &Settings) {
+    let desktop = !cfg!(mobile);
+    let start_minimized = settings.starts_minimized();
+    app.set_close_to_tray(settings.close_to_tray && desktop);
+    app.set_start_minimized(start_minimized && desktop);
+    app.set_show_tray_icon(
+        (settings.show_tray_icon || settings.close_to_tray || start_minimized) && desktop,
+    );
+    app.set_integrations_available(desktop);
+}
+
 pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     app.global::<MessageColors>()
         .set_preference(settings.message_appearance.as_str().into());
@@ -1041,7 +1053,7 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     );
     crate::spelling::apply_to_window(app);
     app.set_suggest_learned_contacts(settings.suggest_learned_contacts);
-    app.set_close_to_tray(settings.close_to_tray && !cfg!(mobile));
+    apply_tray(app, settings);
     crate::window_chrome::apply_preference(
         app,
         crate::window_chrome::WindowFrame::parse(&settings.window_frame),

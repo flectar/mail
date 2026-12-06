@@ -3689,6 +3689,15 @@ pub struct Settings {
     /// closed. Disabled by default so close retains normal desktop semantics.
     #[serde(default)]
     pub close_to_tray: bool,
+    /// Show the tray icon while the window is open. Closing to the tray
+    /// always keeps the icon, whatever this says.
+    #[serde(default)]
+    pub show_tray_icon: bool,
+    /// Start in the tray, without the window, when launched at sign-in.
+    /// Unset in settings saved before it existed, where closing to the tray
+    /// decided it: see [`Settings::starts_minimized`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_minimized: Option<bool>,
     /// After archiving from a conversation, open the next thread (vs. back to list).
     #[serde(default = "default_true")]
     pub auto_advance: bool,
@@ -4023,9 +4032,12 @@ pub fn normalized_window_frame(frame: &str) -> &'static str {
 pub struct StartupPresentation {
     pub workspace_list_pane_width: Option<i64>,
     pub window_frame: Option<String>,
-    /// Whether a background launch may stay in the system tray without
-    /// first showing the window.
+    /// Whether a launch for a notification may stay in the system tray
+    /// without first showing the window.
     pub close_to_tray: bool,
+    /// Whether a launch at sign-in stays in the system tray without first
+    /// showing the window.
+    pub start_minimized: bool,
     pub app_icon: AppIcon,
     /// Whether the first mail list, and the cached one shown before it,
     /// group conversations.
@@ -4037,6 +4049,14 @@ fn default_theme_preset() -> String {
 
 fn default_preview_lines() -> u8 {
     1
+}
+
+impl Settings {
+    /// Whether a launch at sign-in starts in the tray. Settings saved before
+    /// the choice existed started there whenever closing to the tray was on.
+    pub fn starts_minimized(&self) -> bool {
+        self.start_minimized.unwrap_or(self.close_to_tray)
+    }
 }
 
 impl Default for Settings {
@@ -4098,6 +4118,8 @@ impl Default for Settings {
             sync_interval_minutes: default_sync_interval_minutes(),
             sound_enabled: true,
             close_to_tray: false,
+            show_tray_icon: false,
+            start_minimized: None,
             auto_advance: true,
             select_advance: true,
             auto_labels_enabled: true,

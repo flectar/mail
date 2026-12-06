@@ -2585,9 +2585,16 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    pub async fn set_close_to_tray(&self, enabled: bool) -> Result<(), String> {
+    pub async fn set_tray_settings(
+        &self,
+        show_icon: bool,
+        close_to_tray: bool,
+        start_minimized: bool,
+    ) -> Result<(), String> {
         let mut settings = self.load_settings().await?;
-        settings.close_to_tray = enabled;
+        settings.show_tray_icon = show_icon;
+        settings.close_to_tray = close_to_tray;
+        settings.start_minimized = Some(start_minimized);
         self.core
             .set_settings(settings)
             .await

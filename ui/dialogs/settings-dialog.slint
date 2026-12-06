@@ -516,6 +516,10 @@ export component SettingsDialog inherits Rectangle {
     in-out property <bool> suggest_learned_contacts: true;
     in-out property <bool> remote-images-enabled: false;
     in-out property <bool> close_to_tray: false;
+    in-out property <bool> show_tray_icon: false;
+    in-out property <bool> start_minimized: false;
+    // False where there is no system integration to set (phones).
+    in property <bool> integrations_available: true;
     in-out property <bool> launch_at_login: false;
     in property <bool> launch_at_login_available: false;
     // False where closing to the background shows no tray icon (the Flatpak):
@@ -658,6 +662,8 @@ export component SettingsDialog inherits Rectangle {
     callback save_contact_discovery_settings(bool, bool, bool, bool);
     callback clear_contact_suggestions() -> bool;
     callback set_close_to_tray(bool);
+    callback set_show_tray_icon(bool);
+    callback set_start_minimized(bool);
     callback set_launch_at_login(bool);
     callback sync_mail();
     callback sync_account(int);
@@ -998,6 +1004,7 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("send new messages from account sender address")
                 + " " + @tr("message list density compact comfortable rows preview lines")
                 + " " + @tr("mark read opened delay receipts")
+                + " " + @tr("system integration tray icon notification area close window minimized start automatically default email app mailto links")
             : section == "Accounts"
             ? @tr("accounts profiles personal work colors providers gmail outlook imap pop3 jmap caldav carddav mail history server oauth security signatures")
             : section == "Sync"
@@ -2102,124 +2109,130 @@ export component SettingsDialog inherits Rectangle {
                                 }
                             }
 
-                            Rectangle {
-                                visible: !root.compact;
-                                height: root.compact ? 0px : 51px + tray-title.height + tray-description.height + tray-note.height;
+                            if root.integrations_available : Rectangle {
+                                height: self.preferred-height;
                                 background: root.surface;
                                 border-radius: LayoutMetrics.corner-radius;
                                 border-width: 1px;
                                 border-color: root.border-subtle;
-                                HorizontalBox {
+                                VerticalBox {
                                     padding-top: 18px;
                                     padding-right: 20px;
                                     padding-bottom: 18px;
                                     padding-left: 20px;
-                                    spacing: 16px;
-                                    VerticalBox {
-                                        spacing: 5px;
-                                        tray-title := Text { height: max(20px, self.preferred-height); text: root.tray_supported ? @tr("Keep running in system tray") : @tr("Keep running in the background"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; }
-                                        tray-description := Text { height: max(17px, self.preferred-height); text: @tr("Closing the window hides Flectar Mail while mail continues syncing."); color: root.faint-text; font-size: TypeScale.secondary; wrap: word-wrap; }
-                                        tray-note := Text { height: max(16px, self.preferred-height); text: root.tray_supported ? @tr("Disabled by default; Quit from the tray menu stops the app.") : @tr("Disabled by default; open Flectar Mail again to bring its window back."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
+                                    spacing: 7px;
+                                    Text { text: @tr("System integration"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
+                                    // The Flatpak has no tray icon.
+                                    if root.tray_supported : VerticalLayout {
+                                        spacing: 7px;
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Show tray icon");
+                                            description: @tr("Keeps a Flectar Mail icon in the system tray with the unread count.");
+                                            // Two-way, so the app can correct the switch after a toggle.
+                                            checked <=> root.show_tray_icon;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => { root.set_show_tray_icon(checked); }
+                                        }
+                                        Rectangle { height: 1px; background: root.border-subtle; }
                                     }
-                                    Rectangle { horizontal-stretch: 1; }
-                                    Switch {
-                                        // Two-way, so the app can correct the switch after a toggle.
+                                    SettingsSwitchRow {
+                                        compact: root.compact;
+                                        title: root.tray_supported ? @tr("Minimize to tray on close") : @tr("Keep running in the background");
+                                        description: @tr("Closing the window hides Flectar Mail while mail continues syncing.") + " "
+                                            + (root.tray_supported ? @tr("Disabled by default; Quit from the tray menu stops the app.") : @tr("Disabled by default; open Flectar Mail again to bring its window back."));
                                         checked <=> root.close_to_tray;
-                                        toggled => { root.set_close_to_tray(self.checked); }
+                                        title-color: root.body-text;
+                                        description-color: root.faint-text;
+                                        toggled(checked) => { root.set_close_to_tray(checked); }
                                     }
-                                }
-                            }
-
-                            Rectangle {
-                                visible: !root.compact && root.launch_at_login_available;
-                                height: self.visible ? 51px + login-title.height + login-description.height + login-note.height : 0px;
-                                background: root.surface;
-                                border-radius: LayoutMetrics.corner-radius;
-                                border-width: 1px;
-                                border-color: root.border-subtle;
-                                HorizontalBox {
-                                    padding-top: 18px;
-                                    padding-right: 20px;
-                                    padding-bottom: 18px;
-                                    padding-left: 20px;
-                                    spacing: 16px;
-                                    VerticalBox {
-                                        spacing: 5px;
-                                        login-title := Text { height: max(20px, self.preferred-height); text: @tr("Start automatically"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; }
-                                        login-description := Text { height: max(17px, self.preferred-height); text: !root.close_to_tray ? @tr("Opens Flectar Mail when you sign in.") : root.tray_supported ? @tr("Starts Flectar Mail in the system tray when you sign in.") : @tr("Starts Flectar Mail in the background when you sign in."); color: root.faint-text; font-size: TypeScale.secondary; wrap: word-wrap; }
-                                        login-note := Text { height: max(16px, self.preferred-height); text: @tr("Disabled by default; also listed in your system's startup apps."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
-                                    }
-                                    Rectangle { horizontal-stretch: 1; }
-                                    Switch {
-                                        // Two-way, so the app can correct the switch after a toggle.
-                                        checked <=> root.launch_at_login;
-                                        toggled => { root.set_launch_at_login(self.checked); }
-                                    }
-                                }
-                            }
-
-                            Rectangle {
-                                visible: !root.compact && DefaultEmailApp.status != "";
-                                height: self.visible ? 51px + mailto-title.height + mailto-description.height + mailto-note.height : 0px;
-                                background: root.surface;
-                                border-radius: LayoutMetrics.corner-radius;
-                                border-width: 1px;
-                                border-color: root.border-subtle;
-                                HorizontalBox {
-                                    padding-top: 18px;
-                                    padding-right: 20px;
-                                    padding-bottom: 18px;
-                                    padding-left: 20px;
-                                    spacing: 16px;
-                                    VerticalBox {
-                                        spacing: 5px;
-                                        mailto-title := Text { height: max(20px, self.preferred-height); text: @tr("Default email app"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; }
-                                        mailto-description := Text {
-                                            height: max(17px, self.preferred-height);
-                                            text: DefaultEmailApp.status == "default" ? @tr("Email links in browsers and other apps open in Flectar Mail.")
-                                                : DefaultEmailApp.status == "system-settings" ? @tr("To open email links from browsers and other apps here, choose Flectar Mail for email in your system's default apps.")
-                                                : DefaultEmailApp.status == "not-installed" ? @tr("Add Flectar Mail to your applications menu to open email links from browsers and other apps here.")
-                                                : @tr("Open email links from browsers and other apps in Flectar Mail.");
-                                            color: root.faint-text;
-                                            font-size: TypeScale.secondary;
-                                            wrap: word-wrap;
+                                    if root.launch_at_login_available : VerticalLayout {
+                                        spacing: 7px;
+                                        Rectangle { height: 1px; background: root.border-subtle; }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Start automatically");
+                                            description: (!root.start_minimized ? @tr("Opens Flectar Mail when you sign in.") : root.tray_supported ? @tr("Starts Flectar Mail in the system tray when you sign in.") : @tr("Starts Flectar Mail in the background when you sign in.")) + " "
+                                                + @tr("Disabled by default; also listed in your system's startup apps.");
+                                            checked <=> root.launch_at_login;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => { root.set_launch_at_login(checked); }
                                         }
-                                        mailto-note := Text {
-                                            height: max(16px, self.preferred-height);
-                                            text: DefaultEmailApp.status == "not-default" && AppIcon.platform == "windows" ? @tr("Opens Default apps in Windows Settings, where you choose Flectar Mail.")
-                                                : DefaultEmailApp.status == "not-default" && AppIcon.platform == "macos" ? @tr("macOS asks you to confirm the change.")
-                                                : DefaultEmailApp.status == "not-installed" ? @tr("Run the AppImage with --integrate, or add it with your AppImage manager.")
-                                                : @tr("Links fill in a new message for you to review; files are never attached from them.");
-                                            color: root.faint-text;
-                                            font-size: TypeScale.caption;
-                                            wrap: word-wrap;
+                                        Rectangle { height: 1px; background: root.border-subtle; }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: root.tray_supported ? @tr("Start minimized to tray") : @tr("Start in the background");
+                                            description: @tr("When Flectar Mail starts automatically, its window stays closed while mail syncs.") + " "
+                                                + (root.tray_supported ? @tr("Opening Flectar Mail from the applications menu always shows its window.") : @tr("Open Flectar Mail again to bring its window back."));
+                                            checked <=> root.start_minimized;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => { root.set_start_minimized(checked); }
                                         }
                                     }
-                                    Rectangle { horizontal-stretch: 1; }
-                                    // The buttons share the width of the wider one.
-                                    VerticalLayout {
-                                        alignment: center;
-                                        spacing: make-default.visible && remove-registration.visible ? 8px : 0px;
-                                        make-default := Button {
-                                            visible: DefaultEmailApp.status == "not-default";
-                                            width: self.visible ? max(132px, self.content-width, remove-registration.visible ? remove-registration.content-width : 0px) : 0px;
-                                            height: self.visible ? LayoutMetrics.small-control-height : 0px;
-                                            text: @tr("Make default");
-                                            enabled: !DefaultEmailApp.busy;
-                                            clicked => { DefaultEmailApp.make-default(); }
-                                        }
-                                        remove-registration := Button {
-                                            visible: DefaultEmailApp.removable;
-                                            width: self.visible ? max(132px, self.content-width, make-default.visible ? make-default.content-width : 0px) : 0px;
-                                            height: self.visible ? LayoutMetrics.small-control-height : 0px;
-                                            text: @tr("Remove from Windows");
-                                            enabled: !DefaultEmailApp.busy;
-                                            clicked => { DefaultEmailApp.remove(); }
+                                    if DefaultEmailApp.status != "" : VerticalLayout {
+                                        spacing: 7px;
+                                        Rectangle { height: 1px; background: root.border-subtle; }
+                                        // Laid out as the switch rows are, with buttons for the switch.
+                                        HorizontalBox {
+                                            padding-top: 16px;
+                                            padding-left: 16px;
+                                            padding-bottom: 4px;
+                                            spacing: 16px;
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                spacing: 2px;
+                                                Text {
+                                                    height: max(17px, self.preferred-height);
+                                                    text: @tr("Default email app");
+                                                    color: root.body-text;
+                                                    font-size: TypeScale.body;
+                                                    font-weight: 600;
+                                                    wrap: word-wrap;
+                                                }
+                                                Text {
+                                                    height: max(17px, self.preferred-height);
+                                                    text: (DefaultEmailApp.status == "default" ? @tr("Email links in browsers and other apps open in Flectar Mail.")
+                                                        : DefaultEmailApp.status == "system-settings" ? @tr("To open email links from browsers and other apps here, choose Flectar Mail for email in your system's default apps.")
+                                                        : DefaultEmailApp.status == "not-installed" ? @tr("Add Flectar Mail to your applications menu to open email links from browsers and other apps here.")
+                                                        : @tr("Open email links from browsers and other apps in Flectar Mail.")) + " "
+                                                        + (DefaultEmailApp.status == "not-default" && AppIcon.platform == "windows" ? @tr("Opens Default apps in Windows Settings, where you choose Flectar Mail.")
+                                                        : DefaultEmailApp.status == "not-default" && AppIcon.platform == "macos" ? @tr("macOS asks you to confirm the change.")
+                                                        : DefaultEmailApp.status == "not-installed" ? @tr("Run the AppImage with --integrate, or add it with your AppImage manager.")
+                                                        : @tr("Links fill in a new message for you to review; files are never attached from them."));
+                                                    color: root.faint-text;
+                                                    font-size: TypeScale.caption;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                            // The buttons share the width of the wider one.
+                                            VerticalLayout {
+                                                alignment: center;
+                                                spacing: make-default.visible && remove-registration.visible ? 8px : 0px;
+                                                make-default := Button {
+                                                    visible: DefaultEmailApp.status == "not-default";
+                                                    width: self.visible ? max(132px, self.content-width, remove-registration.visible ? remove-registration.content-width : 0px) : 0px;
+                                                    height: self.visible ? LayoutMetrics.small-control-height : 0px;
+                                                    text: @tr("Make default");
+                                                    enabled: !DefaultEmailApp.busy;
+                                                    clicked => { DefaultEmailApp.make-default(); }
+                                                }
+                                                remove-registration := Button {
+                                                    visible: DefaultEmailApp.removable;
+                                                    width: self.visible ? max(132px, self.content-width, make-default.visible ? make-default.content-width : 0px) : 0px;
+                                                    height: self.visible ? LayoutMetrics.small-control-height : 0px;
+                                                    text: @tr("Remove from Windows");
+                                                    enabled: !DefaultEmailApp.busy;
+                                                    clicked => { DefaultEmailApp.remove(); }
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
-
 
                             Rectangle {
                                 // Without notifications on this platform, their row and its separator go.
