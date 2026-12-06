@@ -12,7 +12,9 @@
 //! its window. On Android it runs in whichever mail store is open, the
 //! window's or one opened without it, and keeps the system's alarm set for
 //! the next reminder: the alarm starts the app for it, and the reminder
-//! shows even while the app isn't running (see `engine::remind`).
+//! shows even while the app isn't running (see `engine::remind`). The
+//! checks in the background sync the calendars ([`sync_calendars`]), so
+//! what changed on other devices reminds as it now is.
 
 use std::{
     future::Future,
@@ -47,6 +49,10 @@ const RETRY_AFTER_MS: i64 = 60_000;
 /// Android gives a receiver.
 #[cfg_attr(not(background_engine), allow(dead_code))]
 pub(super) const LOOK_LIMIT: Duration = Duration::from_secs(5);
+/// How long a check in the background waits for the calendars, as long as
+/// for an account's mail.
+#[cfg_attr(not(background_engine), allow(dead_code))]
+const SYNC_LIMIT: Duration = Duration::from_secs(45);
 
 /// Wakes the dispatcher for [`look_again`] and [`look_now`].
 static LOOK_AGAIN: Notify = Notify::const_new();
@@ -83,6 +89,20 @@ pub(super) async fn look_now() {
         .subscribe()
         .wait_for(|&served| served >= ticket)
         .await;
+}
+
+/// Sync the calendars, then show the reminders due and set the system's
+/// alarm for the next, for a check in the background: the store closes soon
+/// after. The answers to reminders go to the calendars' servers in the sync.
+#[cfg_attr(not(background_engine), allow(dead_code))]
+pub(super) async fn sync_calendars(core: &Core) {
+    if tokio::time::timeout(SYNC_LIMIT, core.sync_calendars_now())
+        .await
+        .is_err()
+    {
+        tracing::info!("reminders: the calendars were still syncing as the check ended");
+    }
+    let _ = tokio::time::timeout(LOOK_LIMIT, look_now()).await;
 }
 
 /// Show reminders through `host` as they come due, and take them back once
@@ -768,6 +788,11 @@ mod tests {
         alarm_lost();
         let looked = tokio::time::timeout(Duration::from_secs(20), look_now()).await;
         assert!(looked.is_ok(), "the dispatcher looked for the lost alarm");
+        assert_eq!(host.wakes(), [Some(starts_at + 30 * minute); 2]);
+        // A check in the background looks once the calendars synced, here
+        // none, and leaves the alarm as it is.
+        let checked = tokio::time::timeout(Duration::from_secs(20), sync_calendars(&core)).await;
+        assert!(checked.is_ok(), "the check's look ended");
         assert_eq!(host.wakes(), [Some(starts_at + 30 * minute); 2]);
 
         answer(

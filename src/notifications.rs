@@ -691,6 +691,22 @@ pub(crate) fn check_in_background(done: impl FnOnce(bool) + Send + 'static) -> B
 #[cfg_attr(not(background_checks), allow(dead_code))]
 async fn check_accounts(core: Arc<Core>) -> bool {
     core.start_accounts_now().await;
+    // On Android, where reminders come while the app is closed, the
+    // calendars sync alongside the mail: an event moved or cancelled on
+    // another device reminds as it now is, and a reminder answered here
+    // reaches its calendar.
+    #[cfg(background_engine)]
+    let calendars = reminders::sync_calendars(&core);
+    #[cfg(not(background_engine))]
+    let calendars = std::future::ready(());
+    let (every, ()) = tokio::join!(check_mail(&core), calendars);
+    every
+}
+
+/// Check every account for new mail and tell of it: whether every account
+/// answered.
+#[cfg_attr(not(background_checks), allow(dead_code))]
+async fn check_mail(core: &Arc<Core>) -> bool {
     let accounts = match core.list_accounts().await {
         Ok(accounts) => accounts,
         Err(error) => {
@@ -702,7 +718,7 @@ async fn check_accounts(core: Arc<Core>) -> bool {
     // the check before a slow server answers. Dropping the set stops them.
     let mut checks = tokio::task::JoinSet::new();
     for account in accounts {
-        let core = Arc::clone(&core);
+        let core = Arc::clone(core);
         checks.spawn(async move {
             let checked = core.sync_accounts(Some(&[account.id])).await;
             if let Err(error) = &checked {
@@ -813,7 +829,8 @@ pub(crate) fn accounts_removed() {
 }
 
 /// Whether the user wants anything a check in the background brings:
-/// notifications, or the count on the app icon. Kept by the dispatcher.
+/// notifications, the count on the app icon, or on Android reminders of
+/// events on a calendar that syncs. Kept by the dispatcher.
 static BACKGROUND_CHECKS_WANTED: AtomicBool = AtomicBool::new(false);
 
 /// Whether to ask the system to wake the app now and then to check for new
@@ -913,7 +930,10 @@ fn dispatch_through(
                     }
                 }
             }
-            let wanted = host.is_some() && (enabled || counting);
+            let wanted = host.is_some()
+                && (enabled
+                    || counting
+                    || reminders_want_checks(&core, cfg!(background_engine)).await);
             BACKGROUND_CHECKS_WANTED.store(wanted, Ordering::Relaxed);
             if let Some(host) = host.as_deref()
                 && told_wanted != Some(wanted)
@@ -1027,6 +1047,18 @@ async fn notifications_enabled(core: &Core) -> bool {
     core.get_settings()
         .await
         .is_ok_and(|settings| settings.notifications_enabled)
+}
+
+/// Whether reminders need the checks in the background: where they come
+/// while the app is closed, while they are on and a calendar syncs with a
+/// server, so that what changed on other devices reminds as it now is.
+async fn reminders_want_checks(core: &Core, remind_while_closed: bool) -> bool {
+    remind_while_closed
+        && core
+            .get_settings()
+            .await
+            .is_ok_and(|settings| settings.event_reminders)
+        && core.syncs_calendars().await
 }
 
 /// Show what is due. Returns how long to wait before the next look.
@@ -1720,6 +1752,50 @@ mod tests {
             }
         );
         assert_eq!(shown[0].title, "Ana");
+    }
+
+    /// Reminders keep the checks in the background going, for the events
+    /// changed on other devices, only where they come while the app is
+    /// closed, while they are on and a calendar syncs with a server.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reminders_want_checks_while_a_calendar_syncs() {
+        let profile = tempfile::tempdir().unwrap();
+        let paths = flectar_mail_core::config::Paths::for_tests(profile.path());
+        let calendar_file = paths.calendar_db_file();
+        let core = Core::start_mail_ui_with_credentials(
+            paths,
+            Arc::new(
+                flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore::new(
+                    profile.path().join("credentials.json"),
+                ),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(!reminders_want_checks(&core, true).await, "no calendar");
+
+        flectar_mail_core::db::Db::open_calendar(&calendar_file)
+            .unwrap()
+            .write(|conn| {
+                conn.execute(
+                    "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+                     VALUES (1, 1, 'generic', 'https://dav.test/')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(reminders_want_checks(&core, true).await);
+        assert!(
+            !reminders_want_checks(&core, false).await,
+            "reminders that need the app running"
+        );
+
+        let mut settings = core.get_settings().await.unwrap();
+        settings.event_reminders = false;
+        core.set_settings(settings).await.unwrap();
+        assert!(!reminders_want_checks(&core, true).await, "reminders off");
     }
 
     /// A window showing these accounts' Inbox, or none at all.

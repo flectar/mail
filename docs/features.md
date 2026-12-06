@@ -505,10 +505,13 @@ does when Flectar Mail's notifications use the **Alerts** style in System
 Settings → Notifications. On Android it pops up at the top of the screen, in
 the **Event reminders** channel when it may play the sound and in **Event
 reminders without sound** otherwise, which you can each change in Android's
-settings. While Android restricts Flectar Mail in the background, reminders
-come only while the app is open. To get reminders on a computer with the window
-closed, turn on **Keep running in system tray** in Settings → General, or
-**Keep running in the background** in the Flatpak.
+settings. Flectar Mail checks your calendars in the background about every 15
+minutes, and less often while the phone is idle, so an event added, moved or
+cancelled on another device reminds you as it now is. While Android restricts
+Flectar Mail in the background, reminders come only while the app is open. To
+get reminders on a computer with the window closed, turn on **Keep running in
+system tray** in Settings → General, or **Keep running in the background** in
+the Flatpak.
 
 ## Profiles and account colors
 

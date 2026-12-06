@@ -235,10 +235,11 @@ pub fn window_ended() {
     }
 }
 
-/// Check every account for new mail and tell of it, as a job Android runs
-/// does: with the window's store, or one opened for the check. Returns once
-/// done, with whether every account answered: `false` when no store could
-/// open or the job was stopped.
+/// Check every account for new mail and tell of it, and sync the calendars
+/// for their reminders, as a job Android runs does: with the window's store,
+/// or one opened for the check. Returns once done, with whether every
+/// account's mail answered: `false` when no store could open or the job was
+/// stopped.
 pub fn check_for_mail(services: impl FnOnce() -> Result<EngineServices, String>, job: i32) -> bool {
     let hold = match open(services) {
         Ok(hold) => hold,

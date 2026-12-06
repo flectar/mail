@@ -37,6 +37,9 @@ public final class JoinActivity extends Activity {
         Context application = getApplicationContext();
         new Thread(() -> {
             String link = nativeJoin(application, request);
+            // The dismissal reaches the calendar's server with the next
+            // check, which this asks for as soon as there is a network.
+            MailChecks.checkSoon(application);
             runOnUiThread(() -> {
                 if (link != null) {
                     open(link);
