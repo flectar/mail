@@ -462,6 +462,8 @@ export component MailListPane inherits FocusScope {
     in property <bool> preview-on-navigation: !root.compact;
     in property <bool> show-avatars: true;
     in property <bool> dense: false;
+    // Dense rows name each message's account only when there is more than one.
+    in property <int> account-count: 2;
     // Tighter rows, and how many lines of each message's text they show:
     // none puts the chips beside the subject, more wraps the text.
     in property <bool> compact-rows: false;
@@ -1341,7 +1343,7 @@ export component MailListPane inherits FocusScope {
                                                 // time begin.
                                                 property <length> line-one-end: sender-indicators.width > 0px ? sender-indicators.x
                                                     : mail-data.message_count > 1 ? thread-count.x : sender-time.x;
-                                                property <length> dense-account-x: self.line-one-end - 54px;
+                                                property <length> dense-account-x: self.line-one-end - (root.account-count > 1 ? 54px : 0px);
                                                 property <length> dense-subject-x: min(190px, sender-time.x);
                                                 property <length> dense-subject-width: min(260px, max(0px, self.dense-account-x - self.dense-subject-x - 2px));
                                                 property <length> dense-detail-x: self.dense-subject-x + self.dense-subject-width + 12px;
@@ -1506,7 +1508,7 @@ export component MailListPane inherits FocusScope {
                                                     vertical-alignment: center;
                                                 }
                                                 Rectangle {
-                                                    visible: root.dense;
+                                                    visible: root.dense && root.account-count > 1;
                                                     x: message-content.dense-account-x;
                                                     y: 11px;
                                                     width: 48px;

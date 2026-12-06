@@ -384,6 +384,7 @@ export component MailView inherits FocusScope {
             }
 
             desktop-list-pane := MailListPane {
+                account-count: root.account_count;
                 restores-scroll: !root.single-pane;
                 width: root.effective-list-pane-width;
                 show-avatars: root.show-avatars;
@@ -579,6 +580,7 @@ export component MailView inherits FocusScope {
             }
 
             compact-list-pane := MailListPane {
+                account-count: root.account_count;
                 restores-scroll: root.single-pane;
                 loading: root.loading;
                 visible: root.compact-page == "list";
