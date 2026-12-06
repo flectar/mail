@@ -1952,7 +1952,6 @@ export component MailReadingPane inherits FocusScope {
                                         height: parent.height - 70px;
                                         text: EmailReader.authored-text != "" ? EmailReader.authored-text : root.selected_plain_text;
                                         read-only: true;
-                                        flat: true;
                                         text-color: MessageColors.foreground;
                                         background-color: MessageColors.background;
                                         font-size: TypeScale.body-large;
@@ -1975,7 +1974,6 @@ export component MailReadingPane inherits FocusScope {
                                         height: parent.height - 80px;
                                         text: root.selected_source;
                                         read-only: true;
-                                        flat: true;
                                         font-size: TypeScale.secondary;
                                     }
 
@@ -2060,7 +2058,6 @@ export component MailReadingPane inherits FocusScope {
                                             height: parent.height - 80px;
                                             text: MessageSource.text;
                                             read-only: true;
-                                            flat: true;
                                             font-size: TypeScale.secondary;
                                         }
                                     }
