@@ -86,6 +86,16 @@ pub struct IcsEvent {
     pub reminder_minutes: Option<i64>,
 }
 
+impl IcsEvent {
+    /// Whether this is the VEVENT of the occurrence that `original` names
+    /// (its RECURRENCE-ID), as one of a repeating event changed on its own
+    /// has. It describes that occurrence wholly (RFC 5545 section 3.8.4.4).
+    pub fn is_occurrence(&self, original: i64) -> bool {
+        self.recurrence_id_ms
+            .is_some_and(|id| (id - original).abs() < 60_000)
+    }
+}
+
 /// Unfold RFC 5545 folded lines (continuations start with space or tab).
 fn unfold(text: &str) -> Vec<Cow<'_, str>> {
     let mut out: Vec<Cow<'_, str>> = Vec::new();

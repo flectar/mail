@@ -8808,9 +8808,13 @@ impl Core {
                 continue; // unsupported rule: the master entry stands alone
             };
             events.retain(|e| e.id != m.event.id);
-            let guests = occurrence_guests(m.ical_raw.as_deref());
+            let vevents = m
+                .ical_raw
+                .as_deref()
+                .map(calendar::parse_ics)
+                .unwrap_or_default();
             for occ in occs {
-                events.push(occurrence_event(&m.event, occ, &guests, &own));
+                events.push(occurrence_event(&m.event, occ, &vevents, &own));
             }
         }
         events.sort_by_key(|e| e.starts_at);
@@ -13184,42 +13188,35 @@ pub(crate) async fn own_addresses_of<'a>(
     .await
 }
 
-/// The guest lists of a series' occurrences that have VEVENTs of their own,
-/// by their RECURRENCE-ID.
-pub(crate) fn occurrence_guests(ical_raw: Option<&str>) -> Vec<(i64, Vec<EventAttendee>)> {
-    ical_raw
-        .map(calendar::parse_ics)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|event| {
-            let original = event.recurrence_id_ms?;
-            let guests = event
-                .attendees
-                .iter()
-                .map(EventAttendee::from)
-                .collect::<Vec<_>>();
-            (!guests.is_empty()).then_some((original, guests))
-        })
-        .collect()
-}
-
 /// One occurrence of the repeating `series`, with its RECURRENCE-ID. One
-/// with a VEVENT of its own has that VEVENT's guest list, and the user's
-/// answer there, when they gave one, replaces the series' answer for it.
+/// changed on its own is as its VEVENT in the series' copy (`vevents`) has
+/// it: its title, place, description, links and status. So is its guest
+/// list when that VEVENT has one, and the user's answer there, when they
+/// gave one, replaces the series' answer for it.
 pub(crate) fn occurrence_event(
     series: &CalendarEvent,
     occurrence: caldav::rrule::Occurrence,
-    guests: &[(i64, Vec<EventAttendee>)],
+    vevents: &[calendar::IcsEvent],
     own: &HashMap<i64, repo::sender_identities::OwnAddresses>,
 ) -> CalendarEvent {
     let mut event = series.clone();
     event.starts_at = occurrence.start;
     event.ends_at = Some(occurrence.end);
     event.recurrence_id = Some(occurrence.original);
-    if let Some((_, guests)) = guests
+    let Some(copy) = vevents
         .iter()
-        .find(|(original, _)| (original - occurrence.original).abs() < 60_000)
-    {
+        .find(|copy| copy.is_occurrence(occurrence.original))
+    else {
+        return event;
+    };
+    event.summary = copy.summary.clone();
+    event.location = copy.location.clone();
+    event.description = copy.description.clone();
+    event.join_url = copy.join_url.clone();
+    event.url = copy.url.clone();
+    event.status = copy.status.clone();
+    let guests: Vec<EventAttendee> = copy.attendees.iter().map(EventAttendee::from).collect();
+    if !guests.is_empty() {
         let answer = own
             .get(&event.account_id)
             .and_then(|own| guests.iter().find(|guest| own.contains(&guest.email)))
@@ -13228,7 +13225,7 @@ pub(crate) fn occurrence_event(
         if answer.is_some() {
             event.rsvp_status = answer;
         }
-        event.attendees = guests.clone();
+        event.attendees = guests;
     }
     event
 }
@@ -19223,6 +19220,60 @@ mod invitation_tests {
             Some("TENTATIVE")
         );
         assert_eq!(card(&core, series).await.my_answer, None);
+    }
+
+    #[tokio::test]
+    async fn an_occurrence_changed_on_its_own_shows_as_its_vevent_has_it() {
+        let (core, _temp, _) = invited().await;
+        let series = weekly().replace(
+            "SUMMARY:Weekly sync\r\n",
+            "SUMMARY:Weekly sync\r\nLOCATION:Room 1\r\n\
+             X-GOOGLE-CONFERENCE:https://meet.google.com/aaa-bbbb-ccc\r\n",
+        );
+        another(&core, "alice@example.com", &series).await;
+        let moved = MOVED.replace(
+            "SUMMARY:Weekly sync, moved\r\n",
+            "SUMMARY:Weekly sync, moved\r\nLOCATION:Room 2\r\n\
+             X-GOOGLE-CONFERENCE:https://meet.google.com/ddd-eeee-fff\r\n",
+        );
+        another(&core, "alice@example.com", &moved).await;
+        let second = calendar::parse_dt("20261127T090000Z").unwrap().0;
+        let listed: Vec<_> = core
+            .list_events(1_795_000_000_000, 1_798_000_000_000)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.rrule.is_some())
+            .map(|event| {
+                (
+                    event.recurrence_id.unwrap_or_default(),
+                    event.summary,
+                    event.location,
+                    event.join_url,
+                )
+            })
+            .collect();
+        assert_eq!(listed.len(), 5);
+        for (original, summary, location, join_url) in listed {
+            let expected = if original == second {
+                (
+                    "Weekly sync, moved",
+                    "Room 2",
+                    "https://meet.google.com/ddd-eeee-fff",
+                )
+            } else {
+                (
+                    "Weekly sync",
+                    "Room 1",
+                    "https://meet.google.com/aaa-bbbb-ccc",
+                )
+            };
+            assert_eq!(
+                (summary.as_deref(), location.as_deref(), join_url.as_deref()),
+                (Some(expected.0), Some(expected.1), Some(expected.2)),
+                "{original}"
+            );
+        }
     }
 
     #[tokio::test]
