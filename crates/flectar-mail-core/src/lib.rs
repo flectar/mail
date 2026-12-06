@@ -18634,6 +18634,55 @@ mod invitation_tests {
     }
 
     #[tokio::test]
+    async fn a_series_that_began_shows_its_next_occurrence_as_changed_on_its_own() {
+        let (core, _temp, _) = invited().await;
+        let week = 7 * 24 * 60 * 60_000;
+        let first = 1_578_301_200_000; // 2020-01-06T09:00:00Z
+        // Whichever of this week's and next week's occurrences is next, it
+        // has a title, place and meeting link of its own.
+        let this_week = first + (now_ms() - first).div_euclid(week) * week;
+        let changed: String = [this_week, this_week + week]
+            .iter()
+            .map(|original| {
+                format!(
+                    "BEGIN:VEVENT\r\nUID:weekly@example.com\r\nRECURRENCE-ID:{at}\r\n\
+                     SEQUENCE:0\r\nDTSTAMP:20261101T080000Z\r\nDTSTART:{at}\r\nDTEND:{end}\r\n\
+                     SUMMARY:Weekly review in Room 2\r\nLOCATION:Room 2\r\n\
+                     X-GOOGLE-CONFERENCE:https://meet.google.com/ddd-eeee-fff\r\n\
+                     ORGANIZER;CN=Alice:mailto:alice@example.com\r\n\
+                     ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:me@test.dev\r\n\
+                     END:VEVENT\r\n",
+                    at = calendar::fmt_utc(*original),
+                    end = calendar::fmt_utc(original + 60 * 60_000),
+                )
+            })
+            .collect();
+        let weekly = INVITATION
+            .replace("UID:review-1@example.com", "UID:weekly@example.com")
+            .replace("DTSTART:20261120T090000Z", "DTSTART:20200106T090000Z")
+            .replace(
+                "DTEND:20261120T100000Z",
+                "DTEND:20200106T100000Z\r\nRRULE:FREQ=WEEKLY",
+            )
+            .replace("END:VCALENDAR\r\n", &format!("{changed}END:VCALENDAR\r\n"));
+        let id = another(&core, "alice@example.com", &weekly).await;
+        let shown = card(&core, id).await;
+        assert!([this_week, this_week + week].contains(&shown.starts_at));
+        assert_eq!(
+            (
+                shown.title.as_deref(),
+                shown.location.as_deref(),
+                shown.join_url.as_deref()
+            ),
+            (
+                Some("Weekly review in Room 2"),
+                Some("Room 2"),
+                Some("https://meet.google.com/ddd-eeee-fff")
+            )
+        );
+    }
+
+    #[tokio::test]
     async fn listed_invitations_are_the_users_to_answer() {
         let (core, _temp, _) = invited().await;
         // A calendar server's copy, whose guest list holds the answer.
