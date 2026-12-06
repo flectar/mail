@@ -1,8 +1,10 @@
-//! New-mail notifications on Android. Rust shows them through
-//! Notifications.java, takes the activity's taps and permission answers, and
-//! serves what Android asks of the app without its window: checks for new
-//! mail (MailCheckJob) and buttons on notifications
-//! (NotificationActionReceiver).
+//! New-mail notifications and reminders before events on Android. Rust shows
+//! them through Notifications.java, takes the activity's taps and permission
+//! answers, and serves what Android asks of the app without its window:
+//! checks for new mail (MailCheckJob), the alarm for the next reminder
+//! (ReminderReceiver, set through Reminders.java), and buttons on
+//! notifications (NotificationActionReceiver, and JoinActivity for a
+//! reminder's Join).
 
 use crate::{credentials::AndroidCredentialStore, oauth::AndroidOAuthBroker};
 use flectar_mail::{
@@ -11,8 +13,8 @@ use flectar_mail::{
 };
 use jni::{
     JNIEnv, JavaVM,
-    objects::{GlobalRef, JClass, JObject, JObjectArray, JString, JValue},
-    sys::{JNI_FALSE, JNI_TRUE, jboolean, jint},
+    objects::{GlobalRef, JBooleanArray, JClass, JObject, JObjectArray, JString, JValue},
+    sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jstring},
 };
 use std::{
     path::PathBuf,
@@ -38,6 +40,7 @@ static HOST: OnceLock<Arc<AndroidNotifications>> = OnceLock::new();
 
 const NOTIFICATIONS: &str = "com.flectar.mail.Notifications";
 const MAIL_CHECKS: &str = "com.flectar.mail.MailChecks";
+const REMINDERS: &str = "com.flectar.mail.Reminders";
 
 impl AndroidNotifications {
     /// The process's service, made from `context`, any Context of the app,
@@ -123,16 +126,20 @@ impl AndroidNotifications {
     }
 
     fn show_one(&self, alert: &Alert, new_message: &str) -> Result<(), Failure> {
-        // The lock screen leaves out who wrote and about what. A summary's
-        // title only counts the messages.
+        let reminder = matches!(alert.id, AlertId::Reminder { .. });
+        // The lock screen leaves out who wrote and about what, and hides a
+        // reminder altogether. A summary's title only counts the messages.
         let hidden = match alert.id {
             AlertId::Message { .. } => new_message,
-            AlertId::Summary { .. } | AlertId::Reminder { .. } => alert.title.as_str(),
+            AlertId::Summary { .. } => alert.title.as_str(),
+            AlertId::Reminder { .. } => "",
         };
         // A message's subject leads its expanded text, which adds the start
-        // of the message.
-        let details = match (alert.id, alert.preview.as_deref()) {
-            (AlertId::Message { .. }, Some(preview)) if !preview.is_empty() => {
+        // of the message; a reminder's time, which adds where it is.
+        let details = match alert.preview.as_deref() {
+            Some(preview)
+                if !preview.is_empty() && !matches!(alert.id, AlertId::Summary { .. }) =>
+            {
                 format!("{}\n{preview}", alert.body)
             }
             _ => String::new(),
@@ -142,6 +149,12 @@ impl AndroidNotifications {
             .iter()
             .map(|(act, label)| (label.as_str(), payload(alert.open, *act)))
             .unzip();
+        // Join opens the meeting, which only an activity may do.
+        let joins = alert
+            .actions
+            .iter()
+            .map(|(act, _)| jboolean::from(*act == Act::Join))
+            .collect::<Vec<_>>();
         let shown = self.call(NOTIFICATIONS, |env, class, context| {
             let tag = env.new_string(alert.id.key())?;
             let title = env.new_string(&alert.title)?;
@@ -151,26 +164,31 @@ impl AndroidNotifications {
             let open = env.new_string(payload(alert.open, Act::Open))?;
             let labels = strings(env, &labels)?;
             let requests = strings(env, &requests)?;
+            let joins = booleans(env, &joins)?;
             let hidden = env.new_string(hidden)?;
             env.call_static_method(
                 class,
                 "show",
-                "(Landroid/content/Context;Ljava/lang/String;ZLjava/lang/String;\
+                "(Landroid/content/Context;Ljava/lang/String;ZZLjava/lang/String;\
                  Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;\
-                 JILjava/lang/String;[Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Z",
+                 JJILjava/lang/String;[Ljava/lang/String;[Ljava/lang/String;[Z\
+                 Ljava/lang/String;)Z",
                 &[
                     JValue::Object(context),
                     JValue::Object(&tag),
+                    JValue::Bool(if reminder { JNI_TRUE } else { JNI_FALSE }),
                     JValue::Bool(if alert.sound { JNI_TRUE } else { JNI_FALSE }),
                     JValue::Object(&title),
                     JValue::Object(&text),
                     JValue::Object(&details),
                     JValue::Object(&account),
                     JValue::Long(alert.received_at),
+                    JValue::Long(alert.expires_at.unwrap_or(0)),
                     JValue::Int(i32::try_from(alert.count).unwrap_or(i32::MAX)),
                     JValue::Object(&open),
                     JValue::Object(&labels),
                     JValue::Object(&requests),
+                    JValue::Object(&joins),
                     JValue::Object(&hidden),
                 ],
             )?
@@ -200,6 +218,16 @@ fn strings<'local>(
         let value = env.new_string(value.as_ref())?;
         env.set_object_array_element(&array, i32::try_from(index).unwrap_or(i32::MAX), value)?;
     }
+    Ok(array)
+}
+
+/// A Java `boolean[]` of `values`.
+fn booleans<'local>(
+    env: &mut JNIEnv<'local>,
+    values: &[jboolean],
+) -> jni::errors::Result<JBooleanArray<'local>> {
+    let array = env.new_boolean_array(i32::try_from(values.len()).unwrap_or(i32::MAX))?;
+    env.set_boolean_array_region(&array, 0, values)?;
     Ok(array)
 }
 
@@ -273,20 +301,31 @@ impl NotificationHost for AndroidNotifications {
     /// their names in the UI's language.
     fn set_words(&self, words: &FixedWords) {
         *self.words.lock().unwrap_or_else(PoisonError::into_inner) = words.clone();
-        if words.new_mail_channel.is_empty() || words.quiet_mail_channel.is_empty() {
+        let names = [
+            &words.new_mail_channel,
+            &words.quiet_mail_channel,
+            &words.reminder_channel,
+            &words.quiet_reminder_channel,
+        ];
+        if names.iter().any(|name| name.is_empty()) {
             return;
         }
         let named = self.call(NOTIFICATIONS, |env, class, context| {
-            let new_mail = env.new_string(&words.new_mail_channel)?;
-            let quiet_mail = env.new_string(&words.quiet_mail_channel)?;
+            let new_mail = env.new_string(names[0])?;
+            let quiet_mail = env.new_string(names[1])?;
+            let reminders = env.new_string(names[2])?;
+            let quiet_reminders = env.new_string(names[3])?;
             env.call_static_method(
                 class,
                 "nameChannels",
-                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V",
+                "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;\
+                 Ljava/lang/String;Ljava/lang/String;)V",
                 &[
                     JValue::Object(context),
                     JValue::Object(&new_mail),
                     JValue::Object(&quiet_mail),
+                    JValue::Object(&reminders),
+                    JValue::Object(&quiet_reminders),
                 ],
             )?;
             Ok(())
@@ -325,6 +364,21 @@ impl NotificationHost for AndroidNotifications {
         });
         if let Err(error) = scheduled {
             tracing::warn!(%error, "notifications: could not schedule checks for new mail");
+        }
+    }
+
+    fn wake_for_reminders(&self, at: Option<i64>) {
+        let set = self.call(REMINDERS, |env, class, context| {
+            env.call_static_method(
+                class,
+                "wake",
+                "(Landroid/content/Context;J)V",
+                &[JValue::Object(context), JValue::Long(at.unwrap_or(0))],
+            )?;
+            Ok(())
+        });
+        if let Err(error) = set {
+            tracing::warn!(%error, "reminders: could not set the alarm for the next");
         }
     }
 }
@@ -506,6 +560,38 @@ pub extern "system" fn Java_com_flectar_mail_NotificationActionReceiver_nativeRe
         return;
     };
     flectar_mail::respond_in_background(|| background_services(&mut env, &context), &request);
+}
+
+/// The alarm for the next reminder went off, or what cancels or moves it
+/// happened: show what is due and set the alarm again. Returns once done.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_flectar_mail_ReminderReceiver_nativeRemind(
+    mut env: JNIEnv,
+    _class: JClass,
+    context: JObject,
+) {
+    flectar_mail::remind(|| background_services(&mut env, &context));
+}
+
+/// A reminder's Join: dismiss the reminder, and give back the meeting link
+/// to open, or null.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_flectar_mail_JoinActivity_nativeJoin(
+    mut env: JNIEnv,
+    _class: JClass,
+    context: JObject,
+    request: JString,
+) -> jstring {
+    let Ok(request) = env.get_string(&request).map(String::from) else {
+        return std::ptr::null_mut();
+    };
+    let Some(link) =
+        flectar_mail::join_meeting(|| background_services(&mut env, &context), &request)
+    else {
+        return std::ptr::null_mut();
+    };
+    env.new_string(link)
+        .map_or(std::ptr::null_mut(), JString::into_raw)
 }
 
 /// A check for new mail: returns once done.

@@ -27,9 +27,11 @@ NATIVE_METHODS = {
         "nativeNotificationPermissionAnswered",
     ),
     "GoogleAuthorization": ("nativeResult",),
+    "JoinActivity": ("nativeJoin",),
     "MailCheckJob": ("nativeCheck", "nativeStop"),
     "NotificationActionReceiver": ("nativeRespond",),
     "QrScanner": ("nativeResult",),
+    "ReminderReceiver": ("nativeRemind",),
 }
 
 REQUIRED_EXPORTS = {

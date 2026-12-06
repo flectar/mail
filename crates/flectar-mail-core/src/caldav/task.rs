@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::db::Db;
@@ -97,12 +97,31 @@ pub struct QueuedAcknowledgement {
 pub struct CalTaskHandle {
     pub account_id: i64,
     tx: mpsc::Sender<()>,
+    cycles: watch::Receiver<Cycles>,
+}
+
+/// How many cycles a calendar task has started, and how many it finished.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Cycles {
+    started: u64,
+    finished: u64,
 }
 
 impl CalTaskHandle {
     pub fn nudge(&self) {
         // Nudges are idempotent; one pending wake represents every newer one.
         let _ = self.tx.try_send(());
+    }
+
+    /// Nudge, and return once a cycle that started after the nudge has
+    /// finished, or the task has stopped.
+    pub async fn sync_now(&self) {
+        let mut cycles = self.cycles.clone();
+        // A cycle running now may have read the queue before the caller's
+        // change: wait for the one after it.
+        let next = cycles.borrow_and_update().started + 1;
+        self.nudge();
+        let _ = cycles.wait_for(|cycles| cycles.finished >= next).await;
     }
 }
 
@@ -115,7 +134,12 @@ pub fn spawn(
     account_id: i64,
 ) -> CalTaskHandle {
     let (tx, mut rx) = mpsc::channel::<()>(1);
-    let handle = CalTaskHandle { account_id, tx };
+    let (cycles, seen) = watch::channel(Cycles::default());
+    let handle = CalTaskHandle {
+        account_id,
+        tx,
+        cycles: seen,
+    };
     tokio::spawn(async move {
         // When each Google connection last refreshed its calendar list.
         let mut lists_refreshed: HashMap<i64, i64> = HashMap::new();
@@ -131,6 +155,7 @@ pub fn spawn(
             // Drain coalesced nudges.
             while rx.try_recv().is_ok() {}
 
+            cycles.send_modify(|cycles| cycles.started += 1);
             let cycle = Cycle {
                 db: &db,
                 mail_db: &mail_db,
@@ -142,6 +167,7 @@ pub fn spawn(
             if let Err(e) = cycle.run(&mut lists_refreshed).await {
                 tracing::warn!("calendar cycle for account {account_id} failed: {e}");
             }
+            cycles.send_modify(|cycles| cycles.finished += 1);
         }
         tracing::debug!("calendar task for account {account_id} stopped");
     });
@@ -1042,6 +1068,113 @@ mod tests {
                 .retain(|(id, _), _| *id != account_id);
             Ok(())
         }
+    }
+
+    fn handle() -> (CalTaskHandle, mpsc::Receiver<()>, watch::Sender<Cycles>) {
+        let (tx, rx) = mpsc::channel(1);
+        let (cycles, seen) = watch::channel(Cycles::default());
+        let handle = CalTaskHandle {
+            account_id: 1,
+            tx,
+            cycles: seen,
+        };
+        (handle, rx, cycles)
+    }
+
+    /// A cycle running as the sync is asked for may have read the queue
+    /// before the change the caller wants sent: the sync waits for the next.
+    #[tokio::test]
+    async fn a_sync_now_waits_for_a_cycle_that_starts_after_it() {
+        let (handle, mut nudges, cycles) = handle();
+        cycles.send_modify(|cycles| cycles.started += 1);
+        let mut sync = std::pin::pin!(handle.sync_now());
+        assert!(futures::poll!(sync.as_mut()).is_pending());
+        assert!(nudges.try_recv().is_ok(), "the task is nudged");
+
+        cycles.send_modify(|cycles| cycles.finished += 1);
+        assert!(futures::poll!(sync.as_mut()).is_pending());
+        cycles.send_modify(|cycles| cycles.started += 1);
+        assert!(futures::poll!(sync.as_mut()).is_pending());
+        cycles.send_modify(|cycles| cycles.finished += 1);
+        assert!(futures::poll!(sync.as_mut()).is_ready());
+    }
+
+    #[tokio::test]
+    async fn a_sync_now_ends_when_the_task_stops() {
+        let (handle, _nudges, cycles) = handle();
+        let mut sync = std::pin::pin!(handle.sync_now());
+        assert!(futures::poll!(sync.as_mut()).is_pending());
+        drop(cycles);
+        assert!(futures::poll!(sync.as_mut()).is_ready());
+    }
+
+    #[tokio::test]
+    async fn the_task_counts_the_cycles_a_sync_now_waits_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let mail_db = Db::open(&dir.path().join("mail.db")).unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        let credentials: CredentialStoreHandle = std::sync::Arc::new(MemoryStore::default());
+        let tokens = TokenProvider::new(
+            credentials.clone(),
+            std::sync::Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        let handle = spawn(db, mail_db, EventBus::new(), tokens, credentials, 1);
+        let limit = std::time::Duration::from_secs(10);
+        tokio::time::timeout(limit, handle.sync_now())
+            .await
+            .unwrap();
+        tokio::time::timeout(limit, handle.sync_now())
+            .await
+            .unwrap();
+        assert_eq!(
+            *handle.cycles.borrow(),
+            Cycles {
+                started: 2,
+                finished: 2
+            }
+        );
+    }
+
+    /// What a check in the background does before the store closes: the
+    /// accounts start with their calendar tasks, and a cycle has run once
+    /// the calendars synced, here finding the connection cannot sign in.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_check_in_the_background_syncs_the_calendars() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::config::Paths::for_tests(dir.path());
+        paths.ensure().unwrap();
+        // The store's start forgets the calendars of accounts it doesn't have.
+        Db::open(&paths.db_file())
+            .unwrap()
+            .write(|conn| {
+                crate::db::testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let connection = Db::open_calendar(&paths.calendar_db_file())
+            .unwrap()
+            .write(|conn| Ok(add_connection(conn, 1, CalendarConnectionKind::Generic).id))
+            .await
+            .unwrap();
+        let core = crate::Core::start_mail_ui_with_credentials(
+            paths,
+            std::sync::Arc::new(MemoryStore::default()),
+        )
+        .await
+        .unwrap();
+        core.start_accounts_now().await;
+        let limit = std::time::Duration::from_secs(20);
+        tokio::time::timeout(limit, core.sync_calendars_now())
+            .await
+            .unwrap();
+        let cfg = core
+            .calendar_db
+            .read(move |conn| repo::caldav::get_connection(conn, connection))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(cfg.last_error.is_some(), "the cycle ran");
     }
 
     #[tokio::test]

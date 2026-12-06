@@ -84,11 +84,11 @@ impl DateFormats {
         Self::from_vocabulary(&English, hour_cycle)
     }
 
-    fn load(i18n: &I18n<'_>, hour_cycle: HourCycle) -> Self {
+    pub(crate) fn load(i18n: &I18n<'_>, hour_cycle: HourCycle) -> Self {
         Self::from_vocabulary(&Catalog(i18n), hour_cycle)
     }
 
-    fn from_vocabulary(vocabulary: &impl Vocabulary, hour_cycle: HourCycle) -> Self {
+    pub(crate) fn from_vocabulary(vocabulary: &impl Vocabulary, hour_cycle: HourCycle) -> Self {
         let months = |form: MonthForm| -> [String; 12] {
             std::array::from_fn(|index| vocabulary.month(form, index as u32 + 1))
         };
@@ -407,7 +407,7 @@ fn time_locale() -> Option<String> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MonthForm {
+pub(crate) enum MonthForm {
     /// Abbreviated, as used inside a date.
     Abbreviated,
     /// Full, as used inside a date; some languages inflect it there.
@@ -429,7 +429,7 @@ impl MonthForm {
 /// The patterns translators provide; the discriminant indexes
 /// `DateFormats::patterns`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PatternKey {
+pub(crate) enum PatternKey {
     ShortDayMonth,
     ShortDate,
     Date,
@@ -482,7 +482,7 @@ impl PatternKey {
     }
 
     /// The source pattern, matching the message id in `ui/app.slint`.
-    fn english(self) -> &'static str {
+    pub(crate) fn english(self) -> &'static str {
         match self {
             Self::ShortDayMonth => "MMM d",
             Self::ShortDate => "MMM d, y",
@@ -502,13 +502,13 @@ impl PatternKey {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum JoinKey {
+pub(crate) enum JoinKey {
     Range,
     DateAtTime,
 }
 
 impl JoinKey {
-    fn english(self) -> &'static str {
+    pub(crate) fn english(self) -> &'static str {
         match self {
             Self::Range => "{0} – {1}",
             Self::DateAtTime => "{0} at {1}",
@@ -517,7 +517,7 @@ impl JoinKey {
 }
 
 /// Where the formats get their wording.
-trait Vocabulary {
+pub(crate) trait Vocabulary {
     fn month(&self, form: MonthForm, month: u32) -> String;
     fn weekday(&self, abbreviated: bool, days_from_monday: u32) -> String;
     fn day_period(&self, pm: bool) -> String;
@@ -564,7 +564,9 @@ impl Vocabulary for Catalog<'_> {
     }
 }
 
-struct English;
+/// The source phrases of `ui/app.slint`, as a language without a
+/// translation shows them.
+pub(crate) struct English;
 
 impl Vocabulary for English {
     fn month(&self, form: MonthForm, month: u32) -> String {
