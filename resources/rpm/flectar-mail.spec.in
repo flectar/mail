@@ -66,6 +66,20 @@ install -Dm0644 %{SOURCE11} %{buildroot}%{_docdir}/%{name}/google-sans-flex/READ
 mkdir -p %{buildroot}%{_licensedir}/%{name}/pdfium
 tar -xzf %{SOURCE2} -C %{buildroot}%{_licensedir}/%{name}/pdfium
 
+# rpm installs the desktop entry without rebuilding the freedesktop caches, so
+# a fresh install leaves x-scheme-handler/mailto without a handler until
+# something else refreshes them. Rebuild them here and on erase. Both tools
+# come from optional packages, so a system without them must still install.
+%post
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database -q %{_datadir}/applications || :
+fi
+
+%postun
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database -q %{_datadir}/applications || :
+fi
+
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/com.flectar.mail.desktop
 appstreamcli validate --no-net %{buildroot}%{_datadir}/metainfo/com.flectar.mail.metainfo.xml

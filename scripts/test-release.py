@@ -959,6 +959,26 @@ output.write_text(json.dumps({
                 }
                 self.assertTrue({"remote-content", "gpu-renderer"} <= enabled)
 
+    def test_rpm_spec_refreshes_the_desktop_cache(self):
+        # rpm installs the desktop entry without rebuilding the freedesktop
+        # caches, so a fresh install leaves x-scheme-handler/mailto without a
+        # handler. The spec has to rebuild them on install and on erase.
+        spec = (SCRIPTS.parent / "resources/rpm/flectar-mail.spec.in").read_text()
+        sections = {}
+        current = None
+        for line in spec.splitlines():
+            if line.startswith("%"):
+                current = line[1:].strip().split(" ", 1)[0]
+                sections[current] = []
+            elif current is not None:
+                sections[current].append(line)
+        for name in ("post", "postun"):
+            self.assertIn(name, sections, f"%{name} missing from the RPM spec")
+            body = "\n".join(sections[name])
+            self.assertIn("update-desktop-database", body, f"%{name} does not refresh the cache")
+            # The tool is optional, so the scriptlet must not fail without it.
+            self.assertIn("command -v update-desktop-database", body)
+
     def test_versions_and_tags(self):
         for version in ("0.1.0", "1.2.3-alpha.1", "1.2.3-beta.2", "1.2.3-rc.3"):
             with self.subTest(version=version):
