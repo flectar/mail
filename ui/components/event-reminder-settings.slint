@@ -4,6 +4,7 @@ import { TypeScale } from "../typography.slint";
 import { Button } from "button.slint";
 import { ReminderRow } from "reminder-row.slint";
 import { SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
+import { AppIcon } from "../app-icon.slint";
 import { EventReminders } from "../event-reminders.slint";
 import { SystemNotifications } from "../system-notifications.slint";
 
@@ -56,7 +57,13 @@ export component EventReminderSettings inherits Rectangle {
         SettingsSwitchRow {
             compact: root.compact;
             title: @tr("Event reminders");
-            description: @tr("Remind me before events start, while Flectar Mail is running.");
+            // Android's alarm starts the app for a reminder, unless the app
+            // is restricted in the background. iOS shows the reminders
+            // handed to it ahead by itself.
+            description: EventReminders.while-closed
+                && (AppIcon.platform != "android" || SystemNotifications.background-checks != "off")
+                ? @tr("Remind me before events start.")
+                : @tr("Remind me before events start, while Flectar Mail is running.");
             checked <=> EventReminders.enabled;
             title-color: root.heading;
             description-color: root.faint-text;

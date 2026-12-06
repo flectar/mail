@@ -1,6 +1,8 @@
 //! The reminders in an event's iCalendar text (VALARM, RFC 5545 §3.6.6):
 //! the alarms that show a message or play a sound, when each goes off, and
-//! the ones the user already dismissed on another device (RFC 9074 §6).
+//! what the user did with them on another device: dismissed (RFC 9074 §6)
+//! or snoozed (§7), or the same in Thunderbird, which keeps its own marks
+//! on the event (X-MOZ-LASTACK, X-MOZ-SNOOZE-TIME).
 
 use std::borrow::Cow;
 
@@ -36,6 +38,12 @@ pub struct Alarm {
     /// When it was last dismissed on a device that writes so
     /// (ACKNOWLEDGED): it is done for whatever went off by then.
     pub acknowledged: Option<i64>,
+    /// It brings back a reminder snoozed on another device (RFC 9074 §7),
+    /// so it is none of the reminders people choose.
+    pub snooze: bool,
+    /// When Thunderbird snoozed its occurrence until: it goes off no
+    /// earlier.
+    pub snoozed_until: Option<i64>,
 }
 
 impl Alarm {
@@ -46,16 +54,19 @@ impl Alarm {
             repeat: 0,
             every: 0,
             acknowledged: None,
+            snooze: false,
+            snoozed_until: None,
         }
     }
 
     /// When it first goes off for an occurrence from `start` to `end`.
     pub fn first(&self, start: i64, end: i64) -> i64 {
-        match self.trigger {
+        let at = match self.trigger {
             Trigger::Start(offset) => start.saturating_add(offset),
             Trigger::End(offset) => end.saturating_add(offset),
             Trigger::At(at) => at,
-        }
+        };
+        self.snoozed_until.map_or(at, |until| at.max(until))
     }
 
     /// When it goes off again after `after`, having first gone off at
@@ -127,6 +138,14 @@ pub struct EventAlarms {
     /// The alarms of each occurrence whose own VEVENT has a VALARM, by its
     /// RECURRENCE-ID.
     pub occurrences: Vec<(i64, Vec<Alarm>)>,
+    /// When Thunderbird last dismissed or snoozed a reminder of the event
+    /// (X-MOZ-LASTACK on the series): every alarm of every occurrence that
+    /// went off by then is done, as Thunderbird reads it.
+    last_ack: Option<i64>,
+    /// Until when Thunderbird snoozed the event's reminders: those of the
+    /// event that doesn't repeat (X-MOZ-SNOOZE-TIME), or of one occurrence,
+    /// by its RECURRENCE-ID (X-MOZ-SNOOZE-TIME-<microseconds>).
+    snoozes: Vec<(Option<i64>, i64)>,
 }
 
 impl EventAlarms {
@@ -139,25 +158,132 @@ impl EventAlarms {
     /// one occurrence don't all copy the alarms over, and a missed meeting
     /// costs more than one reminder too many. The series' alarms at a set
     /// time go off once, not for every occurrence, so occurrences leave
-    /// them out.
+    /// them out. What Thunderbird did with the reminders applies to each.
     pub fn of(&self, original: Option<i64>) -> Option<Vec<Alarm>> {
-        let Some(original) = original else {
-            return self.series.clone();
-        };
-        if let Some((_, alarms)) = self
-            .occurrences
-            .iter()
-            .find(|(at, _)| (at - original).abs() < 60_000)
-        {
-            return Some(alarms.clone());
-        }
-        self.series.as_ref().map(|alarms| {
-            alarms
+        let alarms = match original {
+            None => self.series.clone(),
+            Some(original) => match self
+                .occurrences
                 .iter()
-                .filter(|alarm| !matches!(alarm.trigger, Trigger::At(_)))
-                .copied()
+                .find(|(at, _)| same_occurrence(*at, original))
+            {
+                Some((_, alarms)) => Some(alarms.clone()),
+                None => self.series.as_ref().map(|alarms| {
+                    alarms
+                        .iter()
+                        .filter(|alarm| !matches!(alarm.trigger, Trigger::At(_)))
+                        .copied()
+                        .collect()
+                }),
+            },
+        };
+        let snoozed_until = self
+            .snoozes
+            .iter()
+            .find(|(at, _)| match (*at, original) {
+                (None, None) => true,
+                (Some(at), Some(original)) => same_occurrence(at, original),
+                _ => false,
+            })
+            .map(|&(_, until)| until);
+        alarms.map(|alarms| {
+            alarms
+                .into_iter()
+                .map(|alarm| Alarm {
+                    acknowledged: alarm.acknowledged.max(self.last_ack),
+                    snoozed_until,
+                    ..alarm
+                })
                 .collect()
         })
+    }
+}
+
+/// Whether two RECURRENCE-IDs name the same occurrence.
+fn same_occurrence(left: i64, right: i64) -> bool {
+    (left - right).abs() < 60_000
+}
+
+/// A VEVENT being read: its RECURRENCE-ID, its alarms once it has a VALARM,
+/// with the UIDs that tie each snooze to the alarm it snoozes, and
+/// Thunderbird's marks.
+#[derive(Default)]
+struct EventDraft {
+    recurrence_id: Option<i64>,
+    alarms: Option<Vec<Alarm>>,
+    ids: Vec<AlarmIds>,
+    last_ack: Option<i64>,
+    snoozes: Vec<(Option<i64>, i64)>,
+}
+
+/// An alarm's UID, and the UID of the alarm it snoozes, if it is a snooze.
+type AlarmIds = (Option<String>, Option<String>);
+
+impl EventDraft {
+    fn push(&mut self, alarm: Draft) {
+        let ids = (alarm.uid.clone(), alarm.snoozes.clone());
+        let alarms = self.alarms.get_or_insert_with(Vec::new);
+        if let Some(done) = alarm.finish() {
+            alarms.push(done);
+            self.ids.push(ids);
+        }
+    }
+
+    /// Thunderbird's snooze of the event (`suffix` empty) or of the
+    /// occurrence whose RECURRENCE-ID `suffix` gives in microseconds.
+    fn read_moz_snooze(&mut self, suffix: &str, value: &str) {
+        let Some((until, _)) = parse_dt(value) else {
+            return;
+        };
+        let occurrence = match suffix.strip_prefix('-') {
+            None if suffix.is_empty() => None,
+            Some(micros) => match micros.parse::<i64>() {
+                Ok(micros) => Some(micros / 1_000),
+                Err(_) => return,
+            },
+            None => return,
+        };
+        self.snoozes.push((occurrence, until));
+    }
+
+    /// Keep what was read. Thunderbird keeps its marks on the series' VEVENT
+    /// only, and reads them only there.
+    fn finish(mut self, found: &mut EventAlarms) {
+        if let Some(alarms) = self.alarms.as_mut() {
+            end_finished_snoozes(alarms, &self.ids);
+        }
+        match self.recurrence_id {
+            Some(original) => {
+                if let Some(alarms) = self.alarms {
+                    found.occurrences.push((original, alarms));
+                }
+            }
+            None if found.series.is_none() => {
+                found.series = self.alarms;
+                found.last_ack = self.last_ack;
+                found.snoozes = self.snoozes;
+            }
+            None => {}
+        }
+    }
+}
+
+/// A snooze is over once the alarm it snoozes was dismissed at or after it
+/// went off, as calendars that end a snooze by dismissing the original
+/// leave it (RFC 9074 §7).
+fn end_finished_snoozes(alarms: &mut [Alarm], ids: &[AlarmIds]) {
+    for index in 0..alarms.len() {
+        let (Some(snoozed), Trigger::At(at)) = (&ids[index].1, alarms[index].trigger) else {
+            continue;
+        };
+        let dismissed = ids
+            .iter()
+            .position(|(uid, _)| uid.as_deref() == Some(snoozed.as_str()))
+            .and_then(|original| alarms[original].acknowledged)
+            .filter(|&dismissed| dismissed >= at);
+        if dismissed.is_some() {
+            alarms[index].acknowledged = alarms[index].acknowledged.max(dismissed);
+        }
     }
 }
 
@@ -166,9 +292,7 @@ pub fn parse(calendar: &str) -> EventAlarms {
     let lines = unfold(calendar);
     let zones = parse_vtimezones(&lines);
     let mut found = EventAlarms::default();
-    // The VEVENT being read: its RECURRENCE-ID, and its alarms once it has
-    // a VALARM.
-    let mut event: Option<(Option<i64>, Option<Vec<Alarm>>)> = None;
+    let mut event: Option<EventDraft> = None;
     // How many components are open inside it: 1 inside a VALARM, more
     // inside one of its own, such as a place (RFC 9073).
     let mut depth = 0usize;
@@ -177,9 +301,9 @@ pub fn parse(calendar: &str) -> EventAlarms {
         let Some((key, params, value)) = split_prop(line) else {
             continue;
         };
-        let Some((recurrence_id, alarms)) = event.as_mut() else {
+        let Some(current) = event.as_mut() else {
             if key == "BEGIN" && value.trim().eq_ignore_ascii_case("VEVENT") {
-                event = Some((None, None));
+                event = Some(EventDraft::default());
                 depth = 0;
             }
             continue;
@@ -189,28 +313,20 @@ pub fn parse(calendar: &str) -> EventAlarms {
                 depth += 1;
                 if depth == 1 && value.trim().eq_ignore_ascii_case("VALARM") {
                     alarm = Some(Draft::default());
-                    alarms.get_or_insert_with(Vec::new);
+                    current.alarms.get_or_insert_with(Vec::new);
                 }
             }
             "END" if depth > 0 => {
                 if depth == 1
-                    && let Some(done) = alarm.take().and_then(Draft::finish)
+                    && let Some(done) = alarm.take()
                 {
-                    alarms.get_or_insert_with(Vec::new).push(done);
+                    current.push(done);
                 }
                 depth -= 1;
             }
             "END" => {
-                if let Some((recurrence_id, alarms)) = event.take() {
-                    match recurrence_id {
-                        Some(original) => {
-                            if let Some(alarms) = alarms {
-                                found.occurrences.push((original, alarms));
-                            }
-                        }
-                        None if found.series.is_none() => found.series = alarms,
-                        None => {}
-                    }
+                if let Some(done) = event.take() {
+                    done.finish(&mut found);
                 }
             }
             _ if depth == 1 => {
@@ -219,8 +335,16 @@ pub fn parse(calendar: &str) -> EventAlarms {
                 }
             }
             "RECURRENCE-ID" if depth == 0 => {
-                *recurrence_id =
+                current.recurrence_id =
                     resolve_dt(value, param(&params, "TZID"), &zones).map(|(at, _)| at);
+            }
+            "X-MOZ-LASTACK" if depth == 0 => {
+                current.last_ack = parse_dt(value).map(|(at, _)| at);
+            }
+            _ if depth == 0 => {
+                if let Some(suffix) = key.strip_prefix("X-MOZ-SNOOZE-TIME") {
+                    current.read_moz_snooze(suffix, value);
+                }
             }
             _ => {}
         }
@@ -237,12 +361,22 @@ struct Draft {
     every: Option<i64>,
     acknowledged: Option<i64>,
     proximity: bool,
+    uid: Option<String>,
+    /// The UID of the alarm it snoozes (RELATED-TO;RELTYPE=SNOOZE).
+    snoozes: Option<String>,
 }
 
 impl Draft {
     fn read(&mut self, key: &str, params: &[(String, Cow<'_, str>)], value: &str) {
         let value = value.trim();
         match key {
+            "UID" => self.uid = Some(value.to_owned()),
+            "RELATED-TO"
+                if param(params, "RELTYPE")
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("SNOOZE")) =>
+            {
+                self.snoozes = Some(value.to_owned());
+            }
             "ACTION" => self.action = Some(value.to_ascii_uppercase()),
             "TRIGGER" => {
                 let is = |name, expected: &str| {
@@ -281,6 +415,8 @@ impl Draft {
             repeat,
             every,
             acknowledged: self.acknowledged,
+            snooze: self.snoozes.is_some(),
+            snoozed_until: None,
         })
     }
 }
@@ -290,6 +426,7 @@ mod tests {
     use super::*;
 
     const MINUTE: i64 = 60_000;
+    const HOUR: i64 = 60 * MINUTE;
 
     fn calendar(events: &str) -> String {
         format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{events}END:VCALENDAR\r\n")
@@ -447,5 +584,81 @@ mod tests {
         // time.
         assert_eq!(triggers(Some(later)), [Trigger::Start(-15 * MINUTE)]);
         assert_eq!(triggers(None).len(), 2);
+    }
+
+    #[test]
+    fn a_snooze_from_another_device_reminds_until_its_alarm_is_dismissed() {
+        let dismissed_at = |dismissed: &str| {
+            parse(&calendar(&format!(
+                "BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261210T090000Z\r\n\
+                 BEGIN:VALARM\r\nUID:first\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\n\
+                 ACKNOWLEDGED:{dismissed}\r\nEND:VALARM\r\n\
+                 BEGIN:VALARM\r\nUID:again\r\nACTION:DISPLAY\r\n\
+                 TRIGGER;VALUE=DATE-TIME:20261210T085500Z\r\n\
+                 RELATED-TO;RELTYPE=SNOOZE:first\r\nEND:VALARM\r\n\
+                 BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20261210T080000Z\r\n\
+                 RELATED-TO:first\r\nEND:VALARM\r\n\
+                 END:VEVENT\r\n"
+            )))
+            .series
+            .unwrap()
+        };
+        let again = parse_dt("20261210T085500Z").unwrap().0;
+        let snoozed = dismissed_at("20261210T085000Z");
+        assert_eq!(
+            snoozed.iter().map(|alarm| alarm.snooze).collect::<Vec<_>>(),
+            [false, true, false],
+            "only a snooze relation makes a snooze"
+        );
+        assert!(!snoozed[1].acknowledged_after(again));
+        // Dismissed once it came back: the snooze is over too.
+        assert!(dismissed_at("20261210T085600Z")[1].acknowledged_after(again));
+    }
+
+    #[test]
+    fn reads_what_thunderbird_dismissed_and_snoozed() {
+        let day = |date: &str| parse_dt(&format!("{date}T090000Z")).unwrap().0;
+        let found = parse(&calendar(&format!(
+            "BEGIN:VEVENT\r\nUID:w\r\nDTSTART:20261207T090000Z\r\nRRULE:FREQ=DAILY\r\n\
+             X-MOZ-LASTACK:20261208T085000Z\r\n\
+             X-MOZ-SNOOZE-TIME-{}:20261208T085500Z\r\n\
+             BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\n\
+             BEGIN:VEVENT\r\nUID:w\r\nRECURRENCE-ID:20261209T090000Z\r\nDTSTART:20261209T100000Z\r\n\
+             X-MOZ-LASTACK:20261209T095000Z\r\n\
+             BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\n",
+            day("20261208") * 1_000,
+        )));
+        let reminds = |original: i64, start: i64| {
+            let alarm = found.of(Some(original)).unwrap()[0];
+            let first = alarm.first(start, start + HOUR);
+            (first, !alarm.acknowledged_after(first))
+        };
+        // Dismissed in Thunderbird after it went off.
+        assert_eq!(
+            reminds(day("20261207"), day("20261207")),
+            (day("20261207") - 15 * MINUTE, false)
+        );
+        // Snoozed there: it goes off again then.
+        assert_eq!(
+            reminds(day("20261208"), day("20261208")),
+            (day("20261208") - 5 * MINUTE, true)
+        );
+        // Thunderbird reads its marks on the series only.
+        let moved = day("20261209") + HOUR;
+        assert_eq!(reminds(day("20261209"), moved), (moved - 15 * MINUTE, true));
+        assert_eq!(
+            reminds(day("20261210"), day("20261210")),
+            (day("20261210") - 15 * MINUTE, true)
+        );
+
+        let single = parse(&calendar(
+            "BEGIN:VEVENT\r\nUID:n\r\nDTSTART:20261210T090000Z\r\n\
+             X-MOZ-LASTACK:20261210T084600Z\r\nX-MOZ-SNOOZE-TIME:20261210T085100Z\r\n\
+             BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\n",
+        ));
+        let alarm = single.of(None).unwrap()[0];
+        let first = alarm.first(day("20261210"), day("20261210"));
+        assert_eq!(first, day("20261210") - 9 * MINUTE);
+        assert!(!alarm.acknowledged_after(first));
     }
 }

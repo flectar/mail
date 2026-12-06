@@ -158,6 +158,7 @@ CREATE INDEX idx_calendar_actions_due
     Migration::Plain(include_str!(
         "migrations/calendar_010_outlook_event_data.sql"
     )),
+    Migration::Plain(include_str!("migrations/calendar_011_handed_reminders.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -252,6 +253,7 @@ mod tests {
         let expected = [
             "calendar_connections",
             "calendar_events",
+            "calendar_handed_reminders",
             "calendar_reminders",
             "calendar_secret_moves",
             "calendars",

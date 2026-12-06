@@ -2,8 +2,10 @@
 // device (src/settings_controller.rs).
 export global EventReminders {
     // The app raises reminders on this system: the desktop, with a
-    // notification service.
+    // notification service, and Android.
     in property <bool> supported;
+    // The system raises them while the app isn't running too (Android).
+    in property <bool> while-closed;
     in-out property <bool> enabled: true;
     // The default reminders, as indexes into `lead-choices`: how long before
     // an event made here, or an invitation answered from mail, it reminds.

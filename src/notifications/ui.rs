@@ -2,7 +2,7 @@
 //! language, and opening conversations and events. Everything here runs on
 //! the window's thread.
 
-#[cfg(desktop)]
+#[cfg(any(desktop, background_checks))]
 use super::reminders;
 use super::{
     Act, Availability, EventRoute, FixedWords, NotificationHost, Request, Response, Route, Words,
@@ -13,7 +13,7 @@ use crate::{
     mail_scope::{Scope, StandardMailbox},
 };
 use chrono::TimeZone;
-#[cfg(desktop)]
+#[cfg(any(desktop, background_checks))]
 use flectar_mail_core::EventReminder;
 use flectar_mail_core::models::MailGrouping;
 use slint::ComponentHandle;
@@ -67,9 +67,11 @@ pub(crate) fn attach(
             system.on_open_app_settings(crate::platform::open_app_settings);
         }
     }
-    // Only the desktop raises reminders (see super::reminders).
-    app.global::<EventReminders>()
-        .set_supported(cfg!(desktop) && host.is_some());
+    // The desktop raises reminders while the app runs, and the phones also
+    // while it doesn't (see super::reminders).
+    let reminders = app.global::<EventReminders>();
+    reminders.set_supported(cfg!(any(desktop, background_checks)) && host.is_some());
+    reminders.set_while_closed(cfg!(background_checks));
     WINDOW.with(|window| {
         *window.borrow_mut() = Some(Window {
             app: app.as_weak(),
@@ -148,12 +150,11 @@ impl super::Window for Live {
     }
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, background_checks))]
 impl reminders::Window for Live {
-    async fn words(&self, reminders: Vec<EventReminder>) -> Option<reminders::Words> {
+    async fn words(&self, reminders: Vec<(EventReminder, i64)>) -> Option<reminders::Words> {
         with_window(move |app, _| {
             let i18n = app.global::<I18n>();
-            let formats = crate::date_format::current();
             let (today, tomorrow, all_day) = (
                 i18n.invoke_reminder_today(),
                 i18n.invoke_reminder_tomorrow(),
@@ -164,21 +165,14 @@ impl reminders::Window for Live {
                 tomorrow: &tomorrow,
                 all_day: &all_day,
             };
-            let now = chrono::Local::now().date_naive();
-            let texts = reminders
-                .iter()
-                .map(|reminder| {
-                    let title = match reminder.summary.trim() {
-                        "" => i18n.invoke_untitled_event().into(),
-                        summary => summary.to_owned(),
-                    };
-                    let when = reminders::when(&chrono::Local, &formats, &days, reminder, now);
-                    (title, when)
-                })
-                .collect();
             reminders::Words {
                 fixed: fixed_words(app),
-                texts,
+                texts: reminders::texts(
+                    &reminders,
+                    &crate::date_format::current(),
+                    &days,
+                    &i18n.invoke_untitled_event(),
+                ),
             }
         })
         .await
@@ -354,6 +348,8 @@ fn fixed_words(app: &AppWindow) -> FixedWords {
         join: i18n.invoke_notification_join().into(),
         snooze: i18n.invoke_notification_snooze().into(),
         dismiss: i18n.invoke_notification_dismiss().into(),
+        reminder_channel: i18n.invoke_notification_reminder_channel().into(),
+        quiet_reminder_channel: i18n.invoke_notification_quiet_reminder_channel().into(),
     }
 }
 
