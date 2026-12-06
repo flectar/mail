@@ -338,6 +338,13 @@ impl Platform for OhosPlatform {
         self.start_time.elapsed()
     }
 
+    /// Slint's own messages, a `debug()` in a .slint file or a warning from
+    /// its runtime, would otherwise go to stderr, which the device doesn't
+    /// show.
+    fn debug_log(&self, arguments: core::fmt::Arguments) {
+        crate::log::info_private(&arguments.to_string());
+    }
+
     /// OpenHarmony has one system clipboard and no selection clipboard. Slint
     /// copies every selection to the latter, password fields included, so it
     /// must not reach the system clipboard.
