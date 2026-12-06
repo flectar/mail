@@ -338,6 +338,169 @@ async fn a_scheduled_draft_stays_out_of_moves_until_its_send_is_cancelled() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_draft_is_not_deleted_until_its_send_is_cancelled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = Paths::for_tests(tmp.path());
+    paths.ensure().unwrap();
+    let db = Db::open(&paths.db_file()).unwrap();
+    let account_id = seed(&db, dead_port()).await;
+    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+
+    // A scheduled draft thrown away elsewhere a year ago, in a conversation
+    // thrown away since.
+    let draft_id = draft(&core, account_id).await;
+    core.queue_send(QueueSendArgs {
+        draft_id,
+        send_at: Some(now_ms() + 3_600_000),
+        remind_at: None,
+    })
+    .await
+    .expect("schedule");
+    let thread_id = core.scheduled_sends().await.unwrap()[0].thread_id.unwrap();
+    let to_trash = async |id: i64| {
+        db.write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET folder_id =
+                   (SELECT f.id FROM folders f JOIN messages m ON m.account_id = f.account_id
+                    WHERE m.id = ?1 AND f.role = 'trash')
+                 WHERE id = ?1",
+                [id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    };
+    to_trash(draft_id).await;
+    let received = db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET folder_since = 0 WHERE id = ?1",
+                [draft_id],
+            )?;
+            conn.execute(
+                "INSERT INTO messages (thread_id, account_id, folder_id, uid, subject, from_addr, date)
+                 SELECT ?1, ?2, id, 1, 'Monday plans', 'alice@example.com', 1000
+                 FROM folders WHERE account_id = ?2 AND role = 'trash'",
+                [thread_id, account_id],
+            )?;
+            Ok(conn.last_insert_rowid())
+        })
+        .await
+        .unwrap();
+    let delete = async |target| {
+        core.perform_action(PerformActionArgs {
+            kind: ActionKind::DeletePermanently,
+            target,
+            params: None,
+        })
+        .await
+        .map(|result| result.action_ids.len())
+    };
+    let thread = || ActionTarget::Threads(vec![thread_id]);
+    let message = |id| ActionTarget::Messages(vec![id]);
+    let deletions = async |id: i64| -> i64 {
+        db.read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM pending_actions
+                 WHERE message_id = ?1 AND kind = 'delete_permanently'",
+                [id],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap()
+    };
+
+    // What a deletion keeps back is known before anything changes. Emptying
+    // Trash keeps nothing back.
+    let scheduled = |moves_other_mail| KeptForSending {
+        scheduled: vec![draft_id],
+        sending: vec![],
+        moves_other_mail,
+    };
+    assert_eq!(
+        core.kept_for_sending(vec![
+            (ActionKind::DeletePermanently, thread(), None),
+            (ActionKind::DeletePermanently, message(draft_id), None),
+        ])
+        .await
+        .unwrap(),
+        [Some(scheduled(true)), Some(scheduled(false))]
+    );
+    for account in [None, Some(account_id)] {
+        assert_eq!(
+            core.waiting_in_trash(account).await.unwrap(),
+            Some(scheduled(false))
+        );
+    }
+    assert_eq!(
+        core.waiting_in_trash(Some(account_id + 1)).await.unwrap(),
+        None
+    );
+
+    // Deleting the draft alone, or emptying Trash, is refused with what to
+    // do.
+    let refused = delete(message(draft_id)).await.unwrap_err().to_string();
+    assert!(refused.contains("Cancel send first"), "{refused}");
+    for account in [None, Some(account_id)] {
+        let refused = core.empty_trash(account).await.unwrap_err().to_string();
+        assert!(refused.contains("Cancel send first"), "{refused}");
+    }
+    // Trash empties itself of old mail without it.
+    core.set_folder_cleanup(30, 0).await.unwrap();
+    assert_eq!(core.empty_old_mail().await.unwrap(), 0);
+    assert_eq!(deletions(draft_id).await, 0);
+    // The rest of its conversation goes without it.
+    assert_eq!(delete(thread()).await.unwrap(), 1);
+    assert_eq!(deletions(received).await, 1);
+    assert_eq!(deletions(draft_id).await, 0);
+    assert_eq!(scheduled_threads(&core).await, 1);
+
+    // Cancelled, the draft is deleted like any other.
+    core.cancel_scheduled_send(draft_id).await.unwrap();
+    assert_eq!(core.waiting_in_trash(None).await.unwrap(), None);
+    assert_eq!(delete(message(draft_id)).await.unwrap(), 1);
+
+    // On its way out, as in the undo-send window, a send can't be cancelled.
+    let sending = draft(&core, account_id).await;
+    db.write(move |conn| {
+        repo::actions::enqueue(
+            conn,
+            account_id,
+            "send",
+            Some(sending),
+            None,
+            &serde_json::json!({ "draftId": sending, "scheduled": false }),
+            Some(now_ms() + 3_600_000),
+        )
+    })
+    .await
+    .unwrap();
+    to_trash(sending).await;
+    let on_its_way = KeptForSending {
+        scheduled: vec![],
+        sending: vec![sending],
+        moves_other_mail: false,
+    };
+    assert_eq!(
+        core.kept_for_sending(vec![(
+            ActionKind::DeletePermanently,
+            message(sending),
+            None
+        )])
+        .await
+        .unwrap(),
+        [Some(on_its_way.clone())]
+    );
+    assert_eq!(core.waiting_in_trash(None).await.unwrap(), Some(on_its_way));
+    let refused = delete(message(sending)).await.unwrap_err().to_string();
+    assert!(refused.contains("being sent"), "{refused}");
+    let refused = core.empty_trash(None).await.unwrap_err().to_string();
+    assert!(refused.contains("being sent"), "{refused}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_send_in_the_undo_window_is_not_scheduled() {
     let tmp = tempfile::tempdir().unwrap();
     let paths = Paths::for_tests(tmp.path());

@@ -287,6 +287,27 @@ pub fn threads_with_waiting_sends(conn: &Connection) -> Result<std::collections:
     Ok(threads)
 }
 
+/// The drafts in Trash, of one account or of every account, that wait to be
+/// sent (see [`WAITING_SEND`]).
+pub fn waiting_sends_in_trash(conn: &Connection, account_id: Option<i64>) -> Result<Vec<i64>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT DISTINCT m.id FROM pending_actions pa
+         JOIN messages m ON m.id = pa.message_id
+         WHERE {WAITING_SEND} AND m.is_draft = 1
+           AND (?1 IS NULL OR m.account_id = ?1)
+           AND (EXISTS (SELECT 1 FROM folders f
+                        WHERE f.id = m.folder_id AND f.role = 'trash')
+                OR EXISTS (SELECT 1 FROM message_folders mf
+                           JOIN folders f ON f.id = mf.folder_id
+                           WHERE mf.message_id = m.id AND f.role = 'trash'))
+         ORDER BY m.id"
+    ))?;
+    let drafts = statement
+        .query_map(params![account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(drafts)
+}
+
 /// Splits drafts that wait to be sent into those whose send waits for a
 /// time the user chose, which Cancel send stops, and those on their way out
 /// (see [`SCHEDULED_WAITING_SEND`]).
@@ -876,17 +897,18 @@ pub fn draft_upload_waiting(conn: &Connection, draft_id: i64) -> Result<bool> {
 
 /// Whether local intent may recreate or submit an Email that disappeared
 /// remotely. Ordinary flag/move actions cannot resurrect a destroyed Email and
-/// therefore must not keep a stale local row alive.
+/// therefore must not keep a stale local row alive. Gmail and JMAP sync ask
+/// for each message they update, so the statement stays prepared.
 pub fn has_pending_remote_creation(conn: &Connection, message_id: i64) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS(
-           SELECT 1 FROM pending_actions
-           WHERE message_id=?1 AND state IN ('pending','inflight')
-             AND kind IN ('save_draft','send','append_sent')
-         )",
-        params![message_id],
-        |row| row.get(0),
-    )?)
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS(
+               SELECT 1 FROM pending_actions
+               WHERE message_id=?1 AND state IN ('pending','inflight')
+                 AND kind IN ('save_draft','send','append_sent')
+             )",
+        )?
+        .query_row(params![message_id], |row| row.get(0))?)
 }
 
 /// Fields whose optimistic JMAP values must win while the corresponding

@@ -2486,6 +2486,26 @@ async fn store_resources(
             let mut old_threads = Vec::<i64>::new();
 
             for resource in parsed {
+                complete_by_thread
+                    .entry(resource.thread_id.clone())
+                    .or_default()
+                    .insert(resource.provider_id.clone());
+                let existing = repo::messages::by_gm_msgid(&tx, account_id, &resource.provider_id)?;
+                // A queued save or send owns the whole draft, as on JMAP. This
+                // message may be its previous upload, whose subject and
+                // recipients would otherwise go out with the newest text.
+                // Sync after the upload brings what Gmail has.
+                if let Some(existing) = &existing
+                    && repo::actions::has_pending_remote_creation(&tx, existing.id)?
+                {
+                    tx.execute(
+                        "UPDATE messages
+                         SET gmail_sync_generation = COALESCE(?2, gmail_sync_generation)
+                         WHERE id = ?1",
+                        params![existing.id, generation],
+                    )?;
+                    continue;
+                }
                 let thread_id =
                     match repo::threads::by_gm_thrid(&tx, account_id, &resource.thread_id)? {
                         Some(id) => id,
@@ -2496,10 +2516,6 @@ async fn store_resources(
                             &crate::mime::normalize_subject(&resource.headers.subject),
                         )?,
                     };
-                complete_by_thread
-                    .entry(resource.thread_id.clone())
-                    .or_default()
-                    .insert(resource.provider_id.clone());
 
                 let label_set = resource.labels.iter().cloned().collect::<HashSet<_>>();
                 let mut folder_ids = Vec::<i64>::new();
@@ -2558,7 +2574,6 @@ async fn store_resources(
                 let is_starred = label_set.contains("STARRED");
                 let is_draft = label_set.contains("DRAFT");
 
-                let existing = repo::messages::by_gm_msgid(&tx, account_id, &resource.provider_id)?;
                 // Mail the account received tells whether Gmail stamped it,
                 // and so whether the sender's verification can be trusted.
                 if existing.is_none() && !is_outgoing {
@@ -4178,13 +4193,51 @@ async fn save_remote_draft(
     Ok(())
 }
 
-/// Whether Gmail's answer to drafts.create or drafts.update has the draft's
-/// message in `label`.
+/// Whether Gmail's answer to drafts.create, drafts.update or drafts.get has
+/// the draft's message in `label`.
 fn draft_has_label(draft: &Value, label: &str) -> bool {
     draft
         .pointer("/message/labelIds")
         .and_then(Value::as_array)
         .is_some_and(|labels| labels.iter().any(|id| id.as_str() == Some(label)))
+}
+
+/// Send `draft`, as Gmail gave it, whose Message-ID is `message_id`. A draft
+/// in Trash leaves it first: Google doesn't say whether the sent copy of a
+/// draft in Trash stays there, and a message that went out belongs in Sent.
+/// An answer lost on the way may hide a send that went through, which the
+/// Message-ID finds.
+async fn send_out(
+    api: &GmailApi,
+    draft: &Value,
+    provider_draft_id: &str,
+    message_id: &str,
+) -> Result<Value> {
+    let message = draft.pointer("/message/id").and_then(Value::as_str);
+    if let Some(message) = message
+        && draft_has_label(draft, "TRASH")
+    {
+        api.untrash_message(message).await?;
+    }
+    match api.send_draft(provider_draft_id).await {
+        Ok(sent) => Ok(sent),
+        Err(error) => {
+            let ambiguous = matches!(
+                &error,
+                CoreError::Offline
+                    | CoreError::Network(_)
+                    | CoreError::ResponseTooLarge { .. }
+                    | CoreError::NotFound(_)
+            );
+            if !ambiguous {
+                return Err(error);
+            }
+            match api.find_sent_by_message_id(message_id).await? {
+                Some(sent) => Ok(sent),
+                None => Err(error),
+            }
+        }
+    }
 }
 
 /// Whether the local draft `draft_id` is in Drafts.
@@ -4371,28 +4424,7 @@ async fn send_remote_draft(
         api.delete_draft(&provider_draft_id).await?;
         return Err(CoreError::NotFound("local Gmail draft was deleted".into()));
     }
-
-    let sent = match api.send_draft(&provider_draft_id).await {
-        Ok(sent) => sent,
-        Err(error) => {
-            let ambiguous = matches!(
-                &error,
-                CoreError::Offline
-                    | CoreError::Network(_)
-                    | CoreError::ResponseTooLarge { .. }
-                    | CoreError::NotFound(_)
-            );
-            if ambiguous {
-                if let Some(sent) = api.find_sent_by_message_id(&prepared.message_id).await? {
-                    sent
-                } else {
-                    return Err(error);
-                }
-            } else {
-                return Err(error);
-            }
-        }
-    };
+    let sent = send_out(api, &draft, &provider_draft_id, &prepared.message_id).await?;
     finalize_sent_draft(ctx, config, draft_id, sent, &prepared.message_id).await
 }
 
@@ -4452,25 +4484,7 @@ async fn send_draft_as_is(
         Err(error) => return Err(error),
     };
     shared_version(&draft, shared.as_deref())?;
-    let sent = match api.send_draft(&provider_draft_id).await {
-        Ok(sent) => sent,
-        Err(error) => {
-            let ambiguous = matches!(
-                &error,
-                CoreError::Offline
-                    | CoreError::Network(_)
-                    | CoreError::ResponseTooLarge { .. }
-                    | CoreError::NotFound(_)
-            );
-            if !ambiguous {
-                return Err(error);
-            }
-            match api.find_sent_by_message_id(&message_id).await? {
-                Some(sent) => sent,
-                None => return Err(error),
-            }
-        }
-    };
+    let sent = send_out(api, &draft, &provider_draft_id, &message_id).await?;
     finalize_sent_draft(ctx, config, draft_id, sent, &message_id).await
 }
 
@@ -5982,6 +5996,87 @@ mod tests {
             .await
             .unwrap();
         (dir, ctx, config)
+    }
+
+    /// A draft whose save waits keeps its newest subject and recipients
+    /// through a sync of its previous upload, so they go out with its newest
+    /// text. Once no save waits, sync takes what Gmail has.
+    #[tokio::test]
+    async fn a_draft_keeps_its_edits_while_its_save_waits() {
+        let (_dir, ctx, config) = gmail_account().await;
+        let save = ctx
+            .db
+            .write(|conn| {
+                conn.execute_batch(
+                    r#"INSERT INTO folders (id, account_id, path, role)
+                         VALUES (6, 1, 'DRAFT', 'drafts');
+                       INSERT INTO gmail_labels (account_id, provider_id, name, folder_id)
+                         VALUES (1, 'DRAFT', 'DRAFT', 6);
+                       INSERT INTO threads (id, account_id, gm_thrid, subject_norm)
+                         VALUES (70, 1, 'thread-1', 'plans');
+                       INSERT INTO messages (id, thread_id, account_id, folder_id, gm_msgid,
+                           subject, to_json, date, is_draft, is_outgoing)
+                         VALUES (700, 70, 1, 6, 'uploaded', 'New plans',
+                           '[{"email":"bob@test.dev"}]', 1788265799532, 1, 1);"#,
+                )?;
+                let payload = json!({ "draftId": 700 });
+                repo::actions::enqueue(conn, 1, "save_draft", Some(700), Some(70), &payload, None)
+            })
+            .await
+            .unwrap();
+        let uploaded = json!({
+            "id": "uploaded", "threadId": "thread-1",
+            "labelIds": ["DRAFT"], "internalDate": "1788265800000",
+            "sizeEstimate": 100, "snippet": "Hi",
+            "payload": {"headers": [
+                {"name": "From", "value": "me@test.dev"},
+                {"name": "To", "value": "alice@test.dev"},
+                {"name": "Subject", "value": "Plans"},
+                {"name": "Date", "value": "Tue, 01 Sep 2026 12:30:00 +0000"},
+            ]}
+        });
+        let store = |generation: i64| {
+            store_resources(
+                &ctx,
+                &config,
+                std::slice::from_ref(&uploaded),
+                Some(generation),
+                false,
+                false,
+                None,
+                Arrivals::None,
+            )
+        };
+        let draft = || {
+            ctx.db.read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT subject, to_json, gmail_sync_generation
+                     FROM messages WHERE id = 700",
+                    [],
+                    |row| {
+                        let subject: String = row.get(0)?;
+                        let to: String = row.get(1)?;
+                        Ok((subject, to, row.get::<_, Option<i64>>(2)?))
+                    },
+                )?)
+            })
+        };
+        store(4).await.unwrap();
+        let (subject, to, generation) = draft().await.unwrap();
+        assert_eq!(subject, "New plans");
+        assert!(to.contains("bob@test.dev"), "{to}");
+        // A full sync still finds it on Gmail.
+        assert_eq!(generation, Some(4));
+
+        ctx.db
+            .write(move |conn| repo::actions::set_state(conn, save, "done", None))
+            .await
+            .unwrap();
+        store(5).await.unwrap();
+        let (subject, to, generation) = draft().await.unwrap();
+        assert_eq!(subject, "Plans");
+        assert!(to.contains("alice@test.dev"), "{to}");
+        assert_eq!(generation, Some(5));
     }
 
     /// Gmail dates a draft by its upload, some time after the local save.
