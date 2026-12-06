@@ -468,7 +468,7 @@ as well, except in GNOME, whose top bar has no tooltips.
 ## Event reminders
 
 On Windows, macOS and Linux, Flectar Mail reminds you of events before they
-start while it's running, and on Android even when it isn't, with a
+start while it's running, and on Android and iOS even when it isn't, with a
 notification that says when the event is and where. **Join** opens the event's
 online meeting, when it has one, **Snooze** shows the reminder again a few
 minutes later, and **Dismiss** takes it away. Click the reminder to see the
@@ -508,10 +508,17 @@ reminders without sound** otherwise, which you can each change in Android's
 settings. Flectar Mail checks your calendars in the background about every 15
 minutes, and less often while the phone is idle, so an event added, moved or
 cancelled on another device reminds you as it now is. While Android restricts
-Flectar Mail in the background, reminders come only while the app is open. To
-get reminders on a computer with the window closed, turn on **Keep running in
-system tray** in Settings → General, or **Keep running in the background** in
-the Flatpak.
+Flectar Mail in the background, reminders come only while the app is open. On
+iOS a reminder stays on screen when Flectar Mail's **Banner Style** is
+**Persistent** in iOS Settings → Notifications. Flectar Mail schedules its next
+56 reminders with iOS, which shows each at its time even while the app is
+closed. It checks your calendars when iOS lets it, as it checks for new mail, so
+an event added, moved or cancelled on another device reminds you as it now is
+once it has checked. While Low Power Mode is on or Background App Refresh is off
+for Flectar Mail, the reminders it scheduled still come, and the rest wait until
+you open the app. To get reminders on a computer with the window closed, turn on
+**Keep running in system tray** in Settings → General, or **Keep running in the
+background** in the Flatpak.
 
 ## Profiles and account colors
 
