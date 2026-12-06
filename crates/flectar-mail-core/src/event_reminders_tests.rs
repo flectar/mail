@@ -395,6 +395,59 @@ async fn server_events_remind_by_their_own_alarms_only() {
 }
 
 #[tokio::test]
+async fn a_reminder_snoozed_or_dismissed_on_another_device_follows_here() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let start = now + 15 * MINUTE;
+    let alarm = "BEGIN:VALARM\r\nUID:first\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\n";
+    let copy = |more: String| server_event("a@test", start, &format!("{alarm}{more}"));
+    let id = from_server(&core, 1, "/cal/a.ics", copy("END:VALARM\r\n".into())).await;
+    assert_eq!(keys(&shown_at(&core, now).await.0), [(id, 0)]);
+    let shown = ShownReminder {
+        account_id: 1,
+        event_id: id,
+        occurrence: 0,
+    };
+
+    // Snoozed there for five minutes: it comes down here, and back then.
+    let (snoozed, again) = (now + MINUTE, now + 6 * MINUTE);
+    from_server(
+        &core,
+        1,
+        "/cal/a.ics",
+        copy(format!(
+            "ACKNOWLEDGED:{}\r\nEND:VALARM\r\nBEGIN:VALARM\r\nUID:again\r\nACTION:DISPLAY\r\n\
+             DESCRIPTION:Reminder\r\nTRIGGER;VALUE=DATE-TIME:{}\r\n\
+             RELATED-TO;RELTYPE=SNOOZE:first\r\nEND:VALARM\r\n",
+            fmt_utc(snoozed),
+            fmt_utc(again),
+        )),
+    )
+    .await;
+    assert_eq!(core.stale_reminders().await.unwrap(), [shown]);
+    core.reminders_withdrawn(&[shown]).await.unwrap();
+    assert_eq!(shown_at(&core, snoozed).await, (Vec::new(), Some(again)));
+    // The snooze is none of the event's own alarms.
+    let choice = core.event_reminder_choice(id, None).await.unwrap();
+    assert_eq!((choice.minutes, choice.others), (vec![15], 0));
+    assert_eq!(keys(&shown_at(&core, again).await.0), [(id, 0)]);
+
+    // Dismissed there once it came back: it comes down here for good.
+    from_server(
+        &core,
+        1,
+        "/cal/a.ics",
+        copy(format!(
+            "ACKNOWLEDGED:{}\r\nEND:VALARM\r\n",
+            fmt_utc(again + MINUTE)
+        )),
+    )
+    .await;
+    assert_eq!(core.stale_reminders().await.unwrap(), [shown]);
+    assert!(shown_at(&core, again + 2 * MINUTE).await.0.is_empty());
+}
+
+#[tokio::test]
 async fn an_alarm_that_repeats_shows_again_until_dismissed() {
     let (_tmp, core) = core().await;
     let now = now();

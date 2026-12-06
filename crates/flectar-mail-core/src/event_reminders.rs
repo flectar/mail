@@ -314,7 +314,10 @@ impl Core {
         let (alarms, defaults) =
             alarms_for(&event, source.as_ref(), &defaults, &mut HashMap::new());
         let leads: Vec<i64> = alarms.iter().filter_map(Alarm::lead_minutes).collect();
-        let others = alarms.len() - leads.len();
+        let others = alarms
+            .iter()
+            .filter(|alarm| !alarm.snooze && alarm.lead_minutes().is_none())
+            .count();
         let minutes = lead_minutes(leads, usize::MAX);
         let kind = calendar.as_ref().map(|calendar| calendar.kind);
         Ok(ReminderChoice {
