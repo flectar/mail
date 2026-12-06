@@ -87,7 +87,7 @@ pub use notifications::engine::{
 pub use notifications::{
     Act, Alert, AlertId, Availability, Badge, Controls, EventRoute, Failure, FixedWords,
     HostFuture, NewMailNotification, NotificationHost, Response, Route, parse_payload, payload,
-    respond,
+    refresh_notification_availability, respond,
 };
 mod app_language;
 mod automatic_copies;
