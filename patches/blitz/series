@@ -39,3 +39,4 @@
 0040-tab-stops.patch
 0041-canvas-backgrounds.patch
 0042-x-height-and-cap-height-from-glyphs.patch
+0090-svg-images-load-nothing.patch

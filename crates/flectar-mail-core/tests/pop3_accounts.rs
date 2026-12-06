@@ -501,6 +501,32 @@ fn auth_plain(user: &str, password: &str) -> String {
     )
 }
 
+/// An account is added and its settings saved again once mail is kept on
+/// this device, whose account has no address (#609).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_is_added_and_edited_next_to_mail_kept_on_this_device() {
+    let (pop3_port, _) = pop3_server(Vec::new()).await;
+    let (smtp_port, _delivered) = smtp_server().await;
+    let temp = tempfile::tempdir().unwrap();
+    let credentials = Arc::new(DevelopmentFileCredentialStore::new(
+        temp.path().join("credentials.json"),
+    ));
+    let core = Core::start_mail_ui_with_credentials(Paths::for_tests(temp.path()), credentials)
+        .await
+        .unwrap();
+    core.create_device_folder("Saved".into()).await.unwrap();
+
+    let account = core
+        .add_account_password(pop3_args(pop3_port, smtp_port))
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
+    let edited = core
+        .add_account_password(pop3_args(pop3_port, smtp_port))
+        .await
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(edited.id, account.id);
+}
+
 /// An SMTP server can sign in with its own username and password, kept
 /// through edits that don't repeat the password, or take mail with no
 /// sign-in, and an account without one only receives mail (#252).

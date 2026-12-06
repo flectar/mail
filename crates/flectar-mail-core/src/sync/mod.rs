@@ -31,10 +31,12 @@ pub(crate) async fn complete_device_actions(ctx: &SyncCtx, account_id: i64) -> R
         .await
 }
 
-/// Only a composer-created draft with no provider identity can be removed
-/// locally once nothing can still create it remotely. A synced draft whose UID
-/// was invalidated has no `drafts_meta` row, while IMAP moves retain their
-/// source UID in the action log; neither can be mistaken for a local-only draft.
+/// Only a draft made here (`drafts_meta`), by the composer or kept from
+/// another device's cancelled send, with no provider identity can be moved
+/// or removed locally once nothing can still create it remotely. A synced draft
+/// whose UID was invalidated has no `drafts_meta` row, while IMAP moves retain
+/// their source UID in the action log; neither can be mistaken for a local-only
+/// draft.
 pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Result<bool> {
     ctx.db
         .read(move |conn| {
@@ -66,22 +68,25 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
                 params![message_id],
                 |row| row.get(0),
             )?;
-            if !is_draft
-                || !locally_created
-                || repo::actions::has_pending_remote_creation(conn, message_id)?
-            {
+            if !is_draft || !locally_created {
                 return Ok(false);
             }
+            let creating = || repo::actions::has_pending_remote_creation(conn, message_id);
             match protocol {
-                MailProtocol::Gmail => Ok(gm_msgid.is_none() && gmail_draft_id.is_none()),
-                MailProtocol::Jmap => Ok(jmap_id.is_none()),
+                MailProtocol::Gmail => {
+                    Ok(gm_msgid.is_none() && gmail_draft_id.is_none() && !creating()?)
+                }
+                MailProtocol::Jmap => Ok(jmap_id.is_none() && !creating()?),
+                // An IMAP account never uploads a draft, and its send leaves
+                // the draft where it is.
                 MailProtocol::Imap => {
                     if uid.is_some() {
                         return Ok(false);
                     }
                     let moved_from_server: bool = conn.query_row(
                         "SELECT EXISTS(SELECT 1 FROM pending_actions
-                         WHERE message_id = ?1 AND kind IN ('trash','move')
+                         WHERE message_id = ?1
+                           AND kind IN ('archive','unarchive','trash','spam','not_spam','move')
                            AND json_extract(payload, '$.srcUid') IS NOT NULL)",
                         params![message_id],
                         |row| row.get(0),
@@ -89,8 +94,44 @@ pub(crate) async fn is_local_only_draft(ctx: &SyncCtx, message_id: i64) -> Resul
                     Ok(!moved_from_server)
                 }
                 // Drafts never leave the device.
-                MailProtocol::Pop3 | MailProtocol::Local => Ok(true),
+                MailProtocol::Pop3 | MailProtocol::Local => Ok(!creating()?),
             }
+        })
+        .await
+}
+
+/// Drop the save of an agent whose draft was changed or thrown away in another
+/// app. The agent loses the draft, its saves not uploaded yet go too, and the
+/// text here waits for the one on the server. Whether the draft was still the
+/// agent's: a save of the user here since stands.
+pub(crate) async fn drop_agent_save(ctx: &SyncCtx, draft_id: i64) -> Result<bool> {
+    ctx.db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let agents = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM agent_drafts WHERE draft_id = ?1)",
+                params![draft_id],
+                |row| row.get(0),
+            )?;
+            if agents {
+                repo::agent_drafts::forget(&tx, draft_id)?;
+                tx.execute(
+                    "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2
+                     WHERE message_id = ?1 AND kind = 'save_draft' AND state = 'pending'",
+                    params![draft_id, now_ms()],
+                )?;
+                tx.execute(
+                    "DELETE FROM message_bodies WHERE message_id = ?1",
+                    params![draft_id],
+                )?;
+                tx.execute(
+                    "UPDATE messages SET body_state = 'none' WHERE id = ?1",
+                    params![draft_id],
+                )?;
+                repo::search::index_message(&tx, draft_id)?;
+            }
+            tx.commit()?;
+            Ok(agents)
         })
         .await
 }

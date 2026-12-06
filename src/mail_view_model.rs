@@ -606,6 +606,8 @@ pub(super) fn render_current(
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
     app.set_selected_scope(scope.into());
+    // New mail starts from the account the view shows (#571).
+    crate::account_controller::prefer_shown_compose_account(app, &state.borrow());
     app.set_search_query(query.clone().into());
     app.set_unified_count(sidebar_badge_text(inbox_count).into());
     app.set_search_filter(search_filter.into());
@@ -1630,6 +1632,8 @@ pub(super) fn refresh_list_metadata(app: &AppWindow, state: &Rc<RefCell<InboxSta
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
     app.set_selected_scope(scope.into());
+    // New mail starts from the account the view shows (#571).
+    crate::account_controller::prefer_shown_compose_account(app, &state.borrow());
     app.set_search_query(query.clone().into());
     app.set_unified_count(sidebar_badge_text(inbox_count).into());
     app.set_search_filter(search_filter.into());

@@ -1,0 +1,90 @@
+// Reminders before events, as Settings > Notifications sets them on this
+// device (src/settings_controller.rs).
+export global EventReminders {
+    // The app raises reminders on this system: the desktop, with a
+    // notification service.
+    in property <bool> supported;
+    in-out property <bool> enabled: true;
+    // The default reminders, as indexes into `lead-choices`: how long before
+    // an event made here, or an invitation answered from mail, it reminds.
+    in property <[int]> defaults: [3];
+    // At most this many default reminders.
+    in property <int> most-defaults: 5;
+    // How long Snooze puts a reminder off, as an index into `snooze-choices`.
+    in-out property <int> snooze-index: 0;
+    in-out property <bool> sound: true;
+
+    // In step with REMINDER_LEADS in src/settings_controller.rs.
+    out property <[string]> lead-choices: [
+        @tr("At the time of the event"),
+        @tr("{n} minute before" | "{n} minutes before" % 5),
+        @tr("{n} minute before" | "{n} minutes before" % 10),
+        @tr("{n} minute before" | "{n} minutes before" % 15),
+        @tr("{n} minute before" | "{n} minutes before" % 30),
+        @tr("{n} hour before" | "{n} hours before" % 1),
+        @tr("{n} hour before" | "{n} hours before" % 2),
+        @tr("{n} day before" | "{n} days before" % 1),
+        @tr("{n} day before" | "{n} days before" % 2),
+        @tr("{n} week before" | "{n} weeks before" % 1),
+    ];
+    // In step with SNOOZE_MINUTES in src/settings_controller.rs.
+    out property <[string]> snooze-choices: [
+        @tr("{n} minute" | "{n} minutes" % 5),
+        @tr("{n} minute" | "{n} minutes" % 10),
+        @tr("{n} minute" | "{n} minutes" % 15),
+        @tr("{n} minute" | "{n} minutes" % 30),
+        @tr("{n} hour" | "{n} hours" % 1),
+    ];
+
+    // Keep `enabled`, `snooze-index` and `sound` as they are now.
+    callback save();
+    callback add-default();
+    // Make the default reminder in this row the one at this index.
+    callback change-default(int, int);
+    callback remove-default(int);
+
+    // The words for a reminder `minutes` before an event, as
+    // `lead-choices` says them, in the largest unit that holds it whole.
+    public pure function lead-label(minutes: int) -> string {
+        if minutes <= 0 {
+            return @tr("At the time of the event");
+        }
+        if mod(minutes, 7 * 24 * 60) == 0 {
+            return @tr("{n} week before" | "{n} weeks before" % (minutes / (7 * 24 * 60)));
+        }
+        if mod(minutes, 24 * 60) == 0 {
+            return @tr("{n} day before" | "{n} days before" % (minutes / (24 * 60)));
+        }
+        if mod(minutes, 60) == 0 {
+            return @tr("{n} hour before" | "{n} hours before" % (minutes / 60));
+        }
+        return @tr("{n} minute before" | "{n} minutes before" % minutes);
+    }
+}
+
+// The reminders of the event whose details show
+// (src/event_reminder_choice.rs).
+export global EventReminderChoice {
+    // The reminders, as indexes into `choices`, the nearest to the start
+    // first.
+    in property <[int]> chosen;
+    // What a reminder can be: the ones Settings offers, and the event's
+    // own.
+    in property <[string]> choices;
+    // At most this many: Outlook keeps one, Google five.
+    in property <int> most: 5;
+    // They can be changed, not only read.
+    in property <bool> changeable;
+    // They are the default reminders.
+    in property <bool> defaults;
+    // The event has other reminders, set in another app.
+    in property <bool> others;
+
+    // Show the reminders of an event, or of one occurrence of it (its
+    // RECURRENCE-ID, else empty).
+    callback load(int, string);
+    callback add();
+    // Make the reminder in this row the choice at this index.
+    callback change(int, int);
+    callback remove(int);
+}

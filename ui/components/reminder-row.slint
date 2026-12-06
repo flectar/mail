@@ -1,0 +1,34 @@
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { IconButton } from "controls.slint";
+import { SettingsSelect } from "settings-components.slint";
+
+// One reminder: when it goes off, chosen from `choices`, and a button that
+// removes it.
+export component ReminderRow inherits HorizontalLayout {
+    in property <bool> compact;
+    in property <[string]> choices;
+    // The choice it is.
+    in property <int> lead;
+    in property <string> label;
+    callback chosen(int);
+    callback remove();
+
+    spacing: 6px;
+    SettingsSelect {
+        compact: root.compact;
+        choices: root.choices;
+        selected-index: root.lead;
+        accessible-label: root.label;
+        selection-changed(index, value) => { root.chosen(index); }
+    }
+    IconButton {
+        width: LayoutMetrics.medium-control-height;
+        height: LayoutMetrics.medium-control-height;
+        icon: @image-url("../icons/lucide/outline/x.svg");
+        icon-color: AppTheme.secondary;
+        ghost: true;
+        hover-background: AppTheme.muted-control-bg;
+        tooltip-text: @tr("Remove reminder");
+        clicked => { root.remove(); }
+    }
+}

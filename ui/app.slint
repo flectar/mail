@@ -32,6 +32,7 @@ export { MailRules, RuleActionRow, RuleConditionRow, RuleRow } from "rules.slint
 import { MailRules } from "rules.slint";
 export { Invitation } from "invitation.slint";
 export { InvitationSettings } from "invitation-settings.slint";
+export { EventReminderChoice, EventReminders } from "event-reminders.slint";
 import { AppIcon, AppIconVariant } from "app-icon.slint";
 import { AgentAccess } from "agent-access.slint";
 import { WindowChrome, WindowControls, WindowDragArea } from "window-chrome.slint";
@@ -96,6 +97,7 @@ export { SyncUi, SyncDeviceRow } from "device-sync.slint";
 export { SavedSearchUi } from "saved-searches.slint";
 export { ServerSearchUi } from "server-search.slint";
 export { Numbers } from "numbers.slint";
+export { TextLinks } from "text-links.slint";
 import { LocalMailUi } from "local-mail.slint";
 import { JoinDeviceDialog, SyncUi } from "device-sync.slint";
 export { AccountImport, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportMailRow, ImportProfileRow } from "dialogs/import-dialog.slint";
@@ -141,6 +143,9 @@ export global I18n {
     pure callback no-connected-account() -> string;
     // New mail's From when every account only receives mail.
     pure callback no-sending-account() -> string;
+    // Settings' choice to start new mail from the account the mail view
+    // shows (#571).
+    pure callback new-mail-from-view() -> string;
     pure callback interaction-count(int) -> string;
     // Words of new-mail notifications (src/notifications.rs).
     pure callback notification-new-message() -> string;
@@ -157,6 +162,13 @@ export global I18n {
     // or of conversations where the mail list shows those.
     pure callback notification-unread-count(int) -> string;
     pure callback notification-unread-conversations(int) -> string;
+    // A reminder's buttons, and the days its time names
+    // (src/notifications/reminders.rs).
+    pure callback notification-join() -> string;
+    pure callback notification-snooze() -> string;
+    pure callback notification-dismiss() -> string;
+    pure callback reminder-today() -> string;
+    pure callback reminder-tomorrow() -> string;
     // The line a desktop shows for the app while it runs with its window
     // closed (GNOME's Background Apps).
     pure callback background-status() -> string;
@@ -275,6 +287,7 @@ export global I18n {
     new-contact-entry() => { return @tr("New address-book entry"); }
     no-connected-account() => { return @tr("No connected account"); }
     no-sending-account() => { return @tr("No account sends mail"); }
+    new-mail-from-view() => { return @tr("Account you're viewing"); }
     interaction-count(count) => {
         return @tr("{n} interaction" | "{n} interactions" % count);
     }
@@ -301,6 +314,13 @@ export global I18n {
     // notification settings list: mail that may play a sound, and the rest.
     notification-new-mail-channel() => { return @tr("New mail"); }
     notification-quiet-mail-channel() => { return @tr("New mail without sound"); }
+    notification-join() => { return @tr("a button that opens an online meeting" => "Join"); }
+    notification-snooze() => {
+        return @tr("a reminder's button that shows it again a few minutes later" => "Snooze");
+    }
+    notification-dismiss() => { return @tr("a reminder's button that takes it away" => "Dismiss"); }
+    reminder-today() => { return @tr("Today"); }
+    reminder-tomorrow() => { return @tr("Tomorrow"); }
     background-status() => { return @tr("Checking for new mail"); }
     last-contacted(date) => { return @tr("Last contacted {}", date); }
     loading-local-data() => { return @tr("Loading local data…"); }
@@ -359,6 +379,8 @@ export global I18n {
         if (key == "Rule applied to {} messages.") { return @tr("Rule applied to one message." | "Rule applied to {0} messages." % round(argument.to-float()), argument); }
         if (key == "Cleanup preference saved.") { return @tr("Cleanup preference saved."); }
         if (key == "Could not save the cleanup preference: {}") { return @tr("Could not save the cleanup preference: {}", argument); }
+        if (key == "Allow Flectar Mail to change Outlook settings in your browser.") { return @tr("Allow Flectar Mail to change Outlook settings in your browser."); }
+        if (key == "Could not run the rules on the server: {}") { return @tr("Could not run the rules on the server: {}", argument); }
         if (key == "Notification preferences are active for this session.") { return @tr("Notification preferences are active for this session."); }
         if (key == "Notification preferences saved.") { return @tr("Notification preferences saved."); }
         if (key == "Update preference saved.") { return @tr("Update preference saved."); }
@@ -412,11 +434,13 @@ export global I18n {
         if (key == "Undo send preference saved.") { return @tr("Undo send preference saved."); }
         if (key == "Text style preference saved.") { return @tr("Text style preference saved."); }
         if (key == "Writing window preference saved.") { return @tr("Writing window preference saved."); }
+        if (key == "New message preference saved.") { return @tr("New message preference saved."); }
         if (key == "Could not save notifications: {}") { return @tr("Could not save notifications: {}", argument); }
         if (key == "Could not save the update preference: {}") { return @tr("Could not save the update preference: {}", argument); }
         if (key == "Could not save the undo send preference: {}") { return @tr("Could not save the undo send preference: {}", argument); }
         if (key == "Could not save the text style preference: {}") { return @tr("Could not save the text style preference: {}", argument); }
         if (key == "Could not save the writing window preference: {}") { return @tr("Could not save the writing window preference: {}", argument); }
+        if (key == "Could not save the new message preference: {}") { return @tr("Could not save the new message preference: {}", argument); }
         if (key == "Could not save the signature: {}") { return @tr("Could not save the signature: {}", argument); }
         if (key == "Sync interval is active for this session.") { return @tr("Sync interval is active for this session."); }
         if (key == "Sync interval set to {} minutes.") { return @tr("Sync interval set to {} minutes.", argument); }
@@ -672,6 +696,8 @@ export global I18n {
         if (key == "Event deleted.") { return @tr("Event deleted."); }
         if (key == "Removed from your calendar.") { return @tr("Removed from your calendar."); }
         if (key == "Could not answer: {}") { return @tr("Could not answer: {}", argument); }
+        if (key == "Could not load the event's reminders: {}") { return @tr("Could not load the event's reminders: {}", argument); }
+        if (key == "Could not change the event's reminders: {}") { return @tr("Could not change the event's reminders: {}", argument); }
         if (key == "Could not remove the event: {}") { return @tr("Could not remove the event: {}", argument); }
         if (key == "Could not add the event: {}") { return @tr("Could not add the event: {}", argument); }
         if (key == "Calendar invitations preference saved.") { return @tr("Calendar invitations preference saved."); }
@@ -799,6 +825,9 @@ export global I18n {
         if (key == "Send cancelled. The message is a draft again.") { return @tr("Send cancelled. The message is a draft again."); }
         if (key == "Send cancelled here, but another of your devices may still send it.") { return @tr("Send cancelled here, but another of your devices may still send it."); }
         if (key == "This message is no longer scheduled.") { return @tr("This message is no longer scheduled."); }
+        if (key == "A scheduled message stays where it is until it's sent. Cancel send to move it.") { return @tr("A scheduled message stays where it is until it's sent. Cancel send to move it."); }
+        if (key == "A message that is being sent can't be moved.") { return @tr("A message that is being sent can't be moved."); }
+        if (key == "A message that is being sent can't be deleted.") { return @tr("A message that is being sent can't be deleted."); }
         if (key == "Choose a reminder after the time the message goes out.") { return @tr("Choose a reminder after the time the message goes out."); }
         if (key == "Reminds you {} if nobody replies") { return @tr("Reminds you {} if nobody replies", argument); }
         if (key == "Could not set the reminder: {}") { return @tr("Could not set the reminder: {}", argument); }
@@ -1132,8 +1161,14 @@ export component AppWindow inherits Window {
     callback toggle_sidebar_section(string, bool);
     callback filter_folders(string);
     callback create_folder(int, int, string);
+    // Create a folder at the top of the mail kept on this device, which
+    // starts it when there's none yet (#590).
+    callback create_device_folder(string);
     callback rename_folder(int, string);
     callback delete_folder(int);
+    // The folder's mail is kept only on this device: local mail's or a POP3
+    // account's.
+    pure callback folder_on_device(int) -> bool;
     // Hide a folder from the sidebar and the Move to list (#253).
     callback hide_folder(int);
     // Show a Gmail label in Gmail's label list, or move it under More (#253).
@@ -1152,6 +1187,14 @@ export component AppWindow inherits Window {
     callback empty_trash(int);
     // Mark everything a mailbox lists as read, by its scope key (#234).
     callback mark_all_read(string);
+    // Trash asks first when it would cancel scheduled sends. The question
+    // names what moves ("message", "conversation" or "several") and counts
+    // the sends.
+    in-out property <bool> send-trash-open: false;
+    in property <string> send-trash-kind: "message";
+    in property <int> send-trash-count: 1;
+    callback send_trash_confirmed();
+    callback send_trash_cancelled();
     callback set_email_checked(int, bool);
     callback set_all_emails_checked(bool);
     callback toggle_mail_label(int, bool);
@@ -1202,6 +1245,8 @@ export component AppWindow inherits Window {
     callback save_undo_send(int);
     callback save_compose_text_style(string, string);
     callback save_compose_in_window(bool);
+    // The index of new_mail_account_choices new mail starts from (#571).
+    callback save_new_mail_account(int);
     callback save_mark_read(string);
     callback save_message_view(string);
     callback save_plain_text_fixed_width(bool);
@@ -1608,6 +1653,11 @@ export component AppWindow inherits Window {
     in-out property <bool> remote-images-enabled: false;
     // The account a new message is written from: one the mail view shows.
     in-out property <int> compose_account_id: -1;
+    // The account Settings starts new mail from, or -1 for the account the
+    // mail view shows (#571), and the choices Settings lists for it.
+    in-out property <int> new_mail_account: -1;
+    in-out property <[string]> new_mail_account_choices;
+    in-out property <int> new_mail_account_index: 0;
     in-out property <string> compose_from_label: @tr("No connected account");
     in-out property <string> account_email: "";
     in-out property <string> account_username: "";
@@ -1744,6 +1794,7 @@ export component AppWindow inherits Window {
         || BlockSender.stage != ""
         || ContactImport.stage != ""
         || root.trash-delete-open
+        || root.send-trash-open
         || root.mark-all-read-open
         || MailRules.run-open
         || AutoReplies.question-open
@@ -1753,7 +1804,7 @@ export component AppWindow inherits Window {
         || SavedSearchUi.stage != ""
         || root.folder-dialog-open
         || (root.welcome-join && SyncUi.dialog == "join" && !(root.has-mail && root.settings-open))
-        || (!root.compact-layout && (ComposerUi.open || root.calendar-editor-shown || MailAttachments.open));
+        || (!root.compact-layout && (ComposerUi.modal || root.calendar-editor-shown || MailAttachments.open));
     // The views report where their own dialogs open. Only the view on screen
     // counts, since a view that goes away can't take its report back.
     private property <DialogArea> settings-dialog;
@@ -1813,8 +1864,12 @@ export component AppWindow inherits Window {
     private property <bool> folder-dialog-has-descendants: false;
     private property <string> folder-dialog-name: "";
     private property <color> folder-dialog-label-color: transparent;
+    private property <string> folder-dialog-account-name: "";
+    private property <bool> folder-dialog-offers-device: false;
+    private property <bool> folder-dialog-on-device: false;
+    private property <bool> folder-dialog-device-only: false;
 
-    function open-folder-create(account-id: int, parent-id: int, parent-name: string) {
+    function open-folder-create(account-id: int, parent-id: int, parent-name: string, account-name: string) {
         root.folder-dialog-item-kind = "folder";
         root.folder-dialog-mode = "create";
         root.folder-dialog-account-id = account-id;
@@ -1824,6 +1879,12 @@ export component AppWindow inherits Window {
         root.folder-dialog-has-descendants = false;
         root.folder-dialog-parent-name = parent-name;
         root.folder-dialog-name = "";
+        // A folder at the top of an account's can go on this device instead.
+        root.folder-dialog-account-name = account-name;
+        root.folder-dialog-offers-device = LocalMailUi.can-start && parent-id < 0
+            && account-id != LocalMailUi.account-id;
+        root.folder-dialog-on-device = false;
+        root.folder-dialog-device-only = false;
         root.folder-dialog-open = true;
     }
 
@@ -1864,6 +1925,7 @@ export component AppWindow inherits Window {
         root.folder-dialog-has-descendants = false;
         root.folder-dialog-parent-name = "";
         root.folder-dialog-name = name;
+        root.folder-dialog-device-only = root.folder_on_device(folder-id);
         root.folder-dialog-open = true;
     }
 
@@ -1912,6 +1974,7 @@ export component AppWindow inherits Window {
         }
         if root.folder-dialog-open { return "folder-dialog"; }
         if root.trash-delete-open { return "trash-delete"; }
+        if root.send-trash-open { return "send-trash"; }
         if !root.compact-layout && !navigating { return ""; }
         if TabsUi.overview-open { return "tab-overview"; }
         if root.compact-layout && ComposerUi.open { return "composer"; }
@@ -1949,6 +2012,9 @@ export component AppWindow inherits Window {
             root.folder-dialog-open = false;
         } else if step == "trash-delete" {
             root.trash-delete-open = false;
+        } else if step == "send-trash" {
+            root.send-trash-open = false;
+            root.send_trash_cancelled();
         } else if step == "tab-overview" {
             TabsUi.overview-open = false;
         } else if step == "composer" {
@@ -2228,7 +2294,9 @@ export component AppWindow inherits Window {
             toggle_sidebar_section(key, open) => { root.toggle_sidebar_section(key, open); }
             toggle_folder(id, expanded) => { root.toggle_folder(id, expanded); }
             filter_folders(query) => { root.filter_folders(query); }
-            request_folder_create(account-id, parent-id, parent-name) => { root.open-folder-create(account-id, parent-id, parent-name); }
+            request_folder_create(account-id, parent-id, parent-name, account-name) => {
+                root.open-folder-create(account-id, parent-id, parent-name, account-name);
+            }
             request_label_create(account-id, account-name, parent-id, parent-path) => {
                 root.open-label-create(account-id, account-name, parent-id, parent-path);
             }
@@ -2571,6 +2639,8 @@ export component AppWindow inherits Window {
             undo_send_seconds <=> root.undo_send_seconds;
             compose_font <=> root.compose_font;
             compose_in_window <=> root.compose_in_window;
+            new_mail_account_choices: root.new_mail_account_choices;
+            new_mail_account_index <=> root.new_mail_account_index;
             compose_text_size <=> root.compose_text_size;
             mark_read <=> root.mark_read;
             message_view <=> root.message_view;
@@ -2689,6 +2759,7 @@ export component AppWindow inherits Window {
             save_undo_send(seconds) => { root.save_undo_send(seconds); }
             save_compose_text_style(font, size) => { root.save_compose_text_style(font, size); }
             save_compose_in_window(enabled) => { root.save_compose_in_window(enabled); }
+            save_new_mail_account(index) => { root.save_new_mail_account(index); }
             save_mark_read(choice) => { root.save_mark_read(choice); }
             save_message_view(choice) => { root.save_message_view(choice); }
             save_plain_text_fixed_width(on) => { root.save_plain_text_fixed_width(on); }
@@ -2959,6 +3030,32 @@ export component AppWindow inherits Window {
         }
     }
 
+    if root.send-trash-open : ConfirmationDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+        open <=> root.send-trash-open;
+        title: @tr("Move to Trash?");
+        subject: "";
+        description: root.send-trash-kind == "message"
+            ? @tr("This message is scheduled to send. Moving it to Trash cancels the send.")
+            : root.send-trash-kind == "conversation"
+                ? @tr("This conversation has a scheduled message. Moving it to Trash cancels the send." | "This conversation has {n} scheduled messages. Moving it to Trash cancels their sends." % root.send-trash-count)
+                : @tr("The selected mail has a scheduled message. Moving it to Trash cancels the send." | "The selected mail has {n} scheduled messages. Moving it to Trash cancels their sends." % root.send-trash-count);
+        detail: @tr("Undo brings the mail back, but the send stays cancelled." | "Undo brings the mail back, but the sends stay cancelled." % root.send-trash-count);
+        confirm-label: @tr("Move to Trash");
+        icon: @image-url("icons/lucide/outline/trash.svg");
+        surface: root.surface;
+        dialog-border-color: root.border;
+        title-color: root.title-color;
+        body-color: root.body-text;
+        muted-color: root.muted-text;
+        confirmed => { root.send_trash_confirmed(); }
+        cancelled => { root.send_trash_cancelled(); }
+    }
+
     if root.mark-all-read-open : ConfirmationDialog {
         x: root.content-x;
         y: root.content-y;
@@ -3087,12 +3184,13 @@ export component AppWindow inherits Window {
         name <=> root.folder-dialog-name;
         parent-name: root.folder-dialog-parent-name;
         has-descendants: root.folder-dialog-has-descendants;
+        account-name: root.folder-dialog-account-name;
+        offers-device: root.folder-dialog-offers-device;
+        on-device <=> root.folder-dialog-on-device;
+        device-only: root.folder-dialog-device-only;
         surface-color: root.surface;
-        raised-color: root.control-bg;
         ui-border-color: root.border;
-        accent-color: root.accent;
         title-color: root.title-color;
-        body-color: root.body-text;
         muted-color: root.muted-text;
         cancel => { root.folder-dialog-open = false; }
         submit(name) => {
@@ -3112,6 +3210,8 @@ export component AppWindow inherits Window {
                         true,
                     );
                 }
+            } else if (root.folder-dialog-mode == "create" && root.folder-dialog-on-device) {
+                root.create-device-folder(name);
             } else if (root.folder-dialog-mode == "create") {
                 root.create-folder(root.folder-dialog-account-id, root.folder-dialog-parent-id, name);
             } else {
@@ -3131,6 +3231,7 @@ export component AppWindow inherits Window {
     // Slint conditional elements are instantiated lazily. The comparatively
     // large onboarding form is unnecessary on normal launches with an account.
     if root.startup_ready && !root.has-mail : OnboardingView {
+        compact: root.compact-layout;
         x: root.content-x;
         y: root.content-y;
         width: root.content-width;
@@ -3282,7 +3383,7 @@ export component AppWindow inherits Window {
                 }
                 Rectangle { vertical-stretch: 1; }
                 Button {
-                    height: root.content-height < 420px ? 44px : 48px;
+                    height: root.compact-layout ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                     text: @tr("Retry");
                     primary: true;
                     clicked => {
@@ -3290,7 +3391,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 Button {
-                    height: root.content-height < 420px ? 44px : 48px;
+                    height: root.compact-layout ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                     text: @tr("Copy diagnostics");
                     clicked => {
                         diagnostic-copy.text = root.diagnostics_text;

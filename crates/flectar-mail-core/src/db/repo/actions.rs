@@ -18,6 +18,23 @@ pub const CLAIM_MARGIN_MS: i64 = 60_000;
 /// and it never counts as not sent.
 pub const SEND_TAKEN: &str = "(json_extract(payload, '$.jmapSubmissionAccepted') IS 1)";
 
+/// SQL over `pending_actions` as `pa`: a send that still has its draft to
+/// send. It waits for its time or for the end of the undo-send window, is
+/// under way, or failed at a time the user chose and waits for them in
+/// Scheduled. One its mail server took went out, even if filing it failed
+/// (see [`SEND_TAKEN`]).
+pub const WAITING_SEND: &str = "(pa.kind = 'send'
+    AND (pa.state IN ('pending', 'inflight')
+         OR (pa.state = 'failed' AND json_extract(pa.payload, '$.scheduled') = 1
+             AND json_extract(pa.payload, '$.jmapSubmissionAccepted') IS NOT 1)))";
+
+/// SQL over a [`WAITING_SEND`] `pa`: one that Cancel send stops, as it waits
+/// for a time the user chose. Any other is on its way out: sending, in its
+/// undo-send window, or taken by its mail server.
+pub const SCHEDULED_WAITING_SEND: &str = "(pa.state IN ('pending', 'failed')
+    AND json_extract(pa.payload, '$.scheduled') = 1
+    AND json_extract(pa.payload, '$.jmapSubmissionAccepted') IS NOT 1)";
+
 #[derive(Debug, Clone)]
 pub struct PendingAction {
     pub id: i64,
@@ -254,6 +271,61 @@ pub fn scheduled_sends(conn: &Connection) -> Result<Vec<crate::models::Scheduled
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The conversations that hold a draft that waits to be sent (see
+/// [`WAITING_SEND`]).
+pub fn threads_with_waiting_sends(conn: &Connection) -> Result<std::collections::HashSet<i64>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT DISTINCT m.thread_id FROM pending_actions pa
+         JOIN messages m ON m.id = pa.message_id
+         WHERE {WAITING_SEND} AND m.is_draft = 1 AND m.thread_id IS NOT NULL"
+    ))?;
+    let threads = statement
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(threads)
+}
+
+/// The drafts in Trash, of one account or of every account, that wait to be
+/// sent (see [`WAITING_SEND`]).
+pub fn waiting_sends_in_trash(conn: &Connection, account_id: Option<i64>) -> Result<Vec<i64>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT DISTINCT m.id FROM pending_actions pa
+         JOIN messages m ON m.id = pa.message_id
+         WHERE {WAITING_SEND} AND m.is_draft = 1
+           AND (?1 IS NULL OR m.account_id = ?1)
+           AND (EXISTS (SELECT 1 FROM folders f
+                        WHERE f.id = m.folder_id AND f.role = 'trash')
+                OR EXISTS (SELECT 1 FROM message_folders mf
+                           JOIN folders f ON f.id = mf.folder_id
+                           WHERE mf.message_id = m.id AND f.role = 'trash'))
+         ORDER BY m.id"
+    ))?;
+    let drafts = statement
+        .query_map(params![account_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(drafts)
+}
+
+/// Splits drafts that wait to be sent into those whose send waits for a
+/// time the user chose, which Cancel send stops, and those on their way out
+/// (see [`SCHEDULED_WAITING_SEND`]).
+pub fn split_waiting_sends(conn: &Connection, drafts: &[i64]) -> Result<(Vec<i64>, Vec<i64>)> {
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT NOT EXISTS(SELECT 1 FROM pending_actions pa
+                           WHERE pa.message_id = ?1 AND {WAITING_SEND}
+                             AND NOT {SCHEDULED_WAITING_SEND})"
+    ))?;
+    let (mut scheduled, mut sending) = (Vec::new(), Vec::new());
+    for &draft in drafts {
+        if statement.query_row(params![draft], |row| row.get::<_, bool>(0))? {
+            scheduled.push(draft);
+        } else {
+            sending.push(draft);
+        }
+    }
+    Ok((scheduled, sending))
 }
 
 /// Stop the draft's waiting or failed send. Returns the action it stopped.
@@ -825,17 +897,18 @@ pub fn draft_upload_waiting(conn: &Connection, draft_id: i64) -> Result<bool> {
 
 /// Whether local intent may recreate or submit an Email that disappeared
 /// remotely. Ordinary flag/move actions cannot resurrect a destroyed Email and
-/// therefore must not keep a stale local row alive.
+/// therefore must not keep a stale local row alive. Gmail and JMAP sync ask
+/// for each message they update, so the statement stays prepared.
 pub fn has_pending_remote_creation(conn: &Connection, message_id: i64) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS(
-           SELECT 1 FROM pending_actions
-           WHERE message_id=?1 AND state IN ('pending','inflight')
-             AND kind IN ('save_draft','send','append_sent')
-         )",
-        params![message_id],
-        |row| row.get(0),
-    )?)
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS(
+               SELECT 1 FROM pending_actions
+               WHERE message_id=?1 AND state IN ('pending','inflight')
+                 AND kind IN ('save_draft','send','append_sent')
+             )",
+        )?
+        .query_row(params![message_id], |row| row.get(0))?)
 }
 
 /// Fields whose optimistic JMAP values must win while the corresponding

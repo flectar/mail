@@ -18,6 +18,25 @@ pub struct PendingPush {
     pub row: SyncRow,
     /// The calendar the event lives in, or the one a new event goes to.
     pub calendar: Calendar,
+    /// The reminders a new copy of the event goes up with, in minutes before
+    /// it starts: the ones chosen for it, or the default reminders when it
+    /// was made here or answered from mail and has a time, as other
+    /// calendars give theirs to the events they make or accept. Empty for a
+    /// copy the server has: its reminders change apart (see
+    /// [`super::task::REMINDERS_KIND`]).
+    pub reminders: Vec<i64>,
+}
+
+impl PendingPush {
+    /// The reminders chosen for the event that its new copy takes along.
+    /// Once the copy is up they are its server's, so the choice no longer
+    /// waits ([`crate::db::repo::event_reminders::chosen_reached_server`]).
+    pub fn carried_choice(&self) -> Option<&[i64]> {
+        self.row
+            .chosen_reminders
+            .as_deref()
+            .filter(|chosen| self.row.caldav_href.is_none() && *chosen == self.reminders)
+    }
 }
 
 /// The account's pending changes, sorted by destination.
@@ -50,8 +69,9 @@ pub fn destination<'a>(
         .or(default)
 }
 
-/// Snapshot and route the account's pending changes.
-pub fn pending(conn: &Connection, account_id: i64) -> Result<Routes> {
+/// Snapshot and route the account's pending changes. `defaults` are the
+/// default reminders (see [`PendingPush::reminders`]).
+pub fn pending(conn: &Connection, account_id: i64, defaults: &[i64]) -> Result<Routes> {
     let rows = repo::calendar::dirty_rows(conn, account_id)?;
     if rows.is_empty() {
         return Ok(Routes::default());
@@ -80,11 +100,27 @@ pub fn pending(conn: &Connection, account_id: i64) -> Result<Routes> {
                 .or_default()
                 .push(PendingPush {
                     calendar: calendar.clone(),
+                    reminders: first_reminders(&row, defaults),
                     row,
                 });
         }
     }
     Ok(routes)
+}
+
+/// The reminders a new copy of `row`'s event goes up with (see
+/// [`PendingPush::reminders`]).
+fn first_reminders(row: &SyncRow, defaults: &[i64]) -> Vec<i64> {
+    if row.caldav_href.is_some() || row.deleted {
+        return Vec::new();
+    }
+    row.chosen_reminders.clone().unwrap_or_else(|| {
+        if crate::event_reminders::kept_here(&row.event) && !row.event.all_day {
+            defaults.to_vec()
+        } else {
+            Vec::new()
+        }
+    })
 }
 
 #[cfg(test)]
@@ -152,7 +188,7 @@ mod tests {
         .unwrap();
         insert(&c, "on-google", Some(primary), Some("/primary/g.ics"), 1, 0);
 
-        let routes = pending(&c, 1).unwrap();
+        let routes = pending(&c, 1, &[]).unwrap();
         assert_eq!(
             routed(&routes, google.id),
             vec![("mine".into(), primary), ("on-google".into(), primary)]
@@ -187,7 +223,7 @@ mod tests {
         insert(&c, "never-synced", Some(team), None, 0, 1);
         insert(&c, "clean", Some(mine), Some("/me/c.ics"), 0, 0);
 
-        let routes = pending(&c, 1).unwrap();
+        let routes = pending(&c, 1, &[]).unwrap();
         assert_eq!(
             routed(&routes, own.id),
             vec![
@@ -208,11 +244,39 @@ mod tests {
         // Without a writable calendar a new event simply stays pending.
         repo::caldav::set_calendar_enabled(&c, mine, false).unwrap();
         repo::caldav::set_calendar_enabled(&c, team, false).unwrap();
-        let routes = pending(&c, 1).unwrap();
+        let routes = pending(&c, 1, &[]).unwrap();
         assert!(routed(&routes, own.id).is_empty());
         assert_eq!(
             routed(&routes, shared.id),
             vec![("delete-team".into(), team), ("edit-team".into(), team)]
         );
+    }
+
+    #[test]
+    fn only_a_new_copy_takes_the_choice_along() {
+        let c = testutil::calendar_conn();
+        let own = add_connection(&c, 1, CalendarConnectionKind::Generic);
+        let mine =
+            repo::caldav::upsert_calendar(&c, &own, "https://a/me/", None, None, false).unwrap();
+        repo::caldav::set_default_calendar(&c, 1, mine).unwrap();
+        insert(&c, "new", None, None, 1, 0);
+        insert(&c, "on-server", Some(mine), Some("/me/s.ics"), 1, 0);
+        c.execute(
+            "UPDATE calendar_events SET is_local = 1, chosen_reminders = '[10,60]'",
+            [],
+        )
+        .unwrap();
+
+        let routes = pending(&c, 1, &[15]).unwrap();
+        let carried = |uid: &str| {
+            let push = routes.pushes[&own.id]
+                .iter()
+                .find(|push| push.row.ical_uid == uid)
+                .unwrap();
+            push.carried_choice().map(<[i64]>::to_vec)
+        };
+        assert_eq!(carried("new"), Some(vec![10, 60]));
+        // The server's copy gets the choice apart.
+        assert_eq!(carried("on-server"), None);
     }
 }

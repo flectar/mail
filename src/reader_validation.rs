@@ -667,6 +667,7 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     assert_eq!(renderer_settings.get_active(), "cpu");
     assert!(renderer_settings.get_restart_required());
     app.set_theme_mode("light".into());
+    let view_before_settings = app.get_active_view();
     app.set_settings_tab("General".into());
     app.invoke_open_settings();
     draw("renderer-settings-desktop", 1280, 900);
@@ -701,6 +702,14 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     assert!(renderer_settings.get_gpu_failed());
     assert_eq!(renderer_settings.get_preferred(), "gpu");
     assert_eq!(renderer_settings.get_active(), "cpu");
+    // Escape leaves Settings for the screen it was opened from.
+    key(slint::platform::Key::Escape.into(), true);
+    key(slint::platform::Key::Escape.into(), false);
+    assert_eq!(
+        app.get_active_view(),
+        view_before_settings,
+        "Escape must close Settings"
+    );
     app.invoke_close_settings();
     app.set_active_view("contacts".into());
     app.set_contacts(ModelRc::default());
@@ -1149,6 +1158,9 @@ fn long_quoted_conversations_paint_with_the_software_renderer() {
                  <p>We moved the pickup to Thursday morning because the carrier could not make \
                  Wednesday. If that does not work for your team, tell us which day does and we \
                  will rebook it.</p>\
+                 <p>The driver will call the front desk about an hour before arrival. Please keep \
+                 the side gate open and make sure someone can sign for the pallets, since the \
+                 carrier will not leave them without a signature.</p>\
                  <p>Regards,<br>Annie Example<br>Operations Lead<br>Example Logistics<br>\
                  +49 30 1234567<br>Example Street 1, 10115 Berlin</p>\
                  <p style='color:#777'>This message and its attachments are confidential and \

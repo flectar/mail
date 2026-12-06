@@ -47,7 +47,9 @@ async fn import(core: &crate::Core, source: &MailSource, destination: Destinatio
     .account_id
 }
 
-async fn accounts(directory: tempfile::TempDir) -> Accounts {
+/// A POP3 account with a read and starred receipt and an unread itinerary
+/// in its Inbox, and no local mail yet.
+async fn pop3_mail(directory: &tempfile::TempDir) -> (crate::Core, i64) {
     let core = crate::Core::start_mail_ui(Paths::for_tests(directory.path()))
         .await
         .unwrap();
@@ -91,6 +93,11 @@ async fn accounts(directory: tempfile::TempDir) -> Accounts {
         Destination::Account(pop3),
     )
     .await;
+    (core, pop3)
+}
+
+async fn accounts(directory: tempfile::TempDir) -> Accounts {
+    let (core, pop3) = pop3_mail(&directory).await;
     let local_files = tempfile::tempdir().unwrap();
     std::fs::write(
         local_files.path().join("Trips"),
@@ -238,6 +245,98 @@ async fn a_move_to_another_account_keeps_the_message_and_its_state() {
     );
     assert_eq!(accounts.transfers().await, 0);
     assert_eq!(accounts.transfer_files(), 0);
+}
+
+#[tokio::test]
+async fn mail_moves_to_a_folder_made_on_this_device_before_it_held_any() {
+    let directory = tempfile::tempdir().unwrap();
+    let (core, pop3) = pop3_mail(&directory).await;
+    assert_eq!(core.local_mail().await.unwrap(), None);
+
+    // A folder that can't be made leaves no local mail behind. Its Trash
+    // comes with it, so that name is taken.
+    for name in ["Trash", "  ", "Bills/2024"] {
+        assert!(
+            core.create_device_folder(name.into()).await.is_err(),
+            "{name:?} is refused"
+        );
+    }
+    assert_eq!(core.local_mail().await.unwrap(), None);
+
+    let kept = core.create_device_folder("Kept".into()).await.unwrap();
+    let local = core
+        .local_mail()
+        .await
+        .unwrap()
+        .expect("local mail started");
+    assert_eq!((local.messages, local.bytes), (0, 0));
+    core.create_device_folder("Receipts".into()).await.unwrap();
+    assert!(core.create_device_folder("Kept".into()).await.is_err());
+    let events = core.bus.subscribe();
+    let mut accounts = Accounts {
+        _directory: directory,
+        core,
+        pop3,
+        local: local.account_id,
+        events,
+    };
+    let folders = accounts
+        .core
+        .db
+        .read(move |conn| repo::folders::list(conn, Some(local.account_id)))
+        .await
+        .unwrap();
+    let mut paths = folders
+        .iter()
+        .map(|folder| folder.path.as_str())
+        .collect::<Vec<_>>();
+    paths.sort_unstable();
+    assert_eq!(paths, ["Kept", "Receipts", "Trash"]);
+
+    let receipt = accounts.message(accounts.pop3, "Receipt").await.unwrap();
+    accounts
+        .core
+        .transfer_mail(ActionTarget::Messages(vec![receipt]), kept, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        accounts.report().await,
+        TransferReport {
+            moved: 1,
+            ..TransferReport::default()
+        }
+    );
+    assert_eq!(
+        accounts.mail(accounts.local).await,
+        [("Kept".into(), "Receipt".into(), true, true, DATE)]
+    );
+    assert_eq!(
+        accounts.mail(accounts.pop3).await,
+        [("Inbox".into(), "Itinerary".into(), false, false, DATE)]
+    );
+
+    // Its worker runs as after an import: emptying its Trash finishes on
+    // this device.
+    let moved = accounts.message(accounts.local, "Receipt").await.unwrap();
+    accounts
+        .core
+        .perform_action(PerformActionArgs {
+            kind: ActionKind::Trash,
+            target: ActionTarget::Messages(vec![moved]),
+            params: None,
+        })
+        .await
+        .unwrap();
+    accounts
+        .core
+        .empty_trash(Some(accounts.local))
+        .await
+        .unwrap();
+    let deadline = now_ms() + 10_000;
+    while !accounts.mail(accounts.local).await.is_empty() && now_ms() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(accounts.mail(accounts.local).await.is_empty());
 }
 
 #[tokio::test]

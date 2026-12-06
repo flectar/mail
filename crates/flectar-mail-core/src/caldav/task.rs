@@ -26,6 +26,9 @@ use super::sync::{Synced, sync_connection};
 const COLLECTION_REFRESH_SECS: i64 = 6 * 60 * 60;
 const SCHEDULING_REFRESH_MS: i64 = 24 * 60 * 60 * 1_000;
 const MAX_ATTEMPTS: i64 = 8;
+/// How soon an action waiting for its calendar is looked at again: at the
+/// first cycle after.
+const WAITING_RETRY_MS: i64 = 60_000;
 
 /// The kind of a queued answer to an invitation.
 pub const ANSWER_KIND: &str = "cal_answer";
@@ -55,6 +58,39 @@ pub struct QueuedAnswer {
     /// whole event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occurrence: Option<i64>,
+}
+
+/// The kind of a queued change to the reminders of an event.
+pub const REMINDERS_KIND: &str = "cal_reminders";
+
+/// Reminders chosen for an event, queued by
+/// [`crate::Core::choose_event_reminders`] for its calendar's server. The
+/// choice itself waits on the event (see
+/// [`repo::event_reminders::choose`]), so the latest one goes up.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedReminders {
+    pub event_id: i64,
+}
+
+/// The kind of a queued dismissal or snooze of a reminder.
+pub const ACKNOWLEDGE_KIND: &str = "cal_acknowledge";
+
+/// A reminder dismissed or snoozed here, queued by
+/// [`crate::Core::dismiss_reminder`] and [`crate::Core::snooze_reminder`]
+/// for its event's calendar server, which tells the user's other devices.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedAcknowledgement {
+    pub event_id: i64,
+    /// The occurrence, by its RECURRENCE-ID; 0 for an event that doesn't
+    /// repeat.
+    pub occurrence: i64,
+    /// When the user dismissed or snoozed it.
+    pub at: i64,
+    /// When a snooze brings it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
 }
 
 #[derive(Clone)]
@@ -272,9 +308,9 @@ impl Cycle<'_> {
             return Ok(());
         }
 
-        // Claim due cal_% actions up front. Answers to invitations are carried
-        // out on their own below; the rest are nudges carrying intent, which
-        // the routed pushes perform.
+        // Claim due cal_% actions up front. Answers to invitations and
+        // reminders are carried out on their own below; the rest are nudges
+        // carrying intent, which the routed pushes perform.
         let now = now_ms();
         let claimed: Vec<repo::actions::PendingAction> = self
             .db
@@ -292,16 +328,27 @@ impl Cycle<'_> {
         let (answers, claimed): (Vec<_>, Vec<_>) = claimed
             .into_iter()
             .partition(|action| action.kind == ANSWER_KIND);
+        let (reminders, claimed): (Vec<_>, Vec<_>) = claimed
+            .into_iter()
+            .partition(|action| action.kind == REMINDERS_KIND);
+        let (acknowledgements, claimed): (Vec<_>, Vec<_>) = claimed
+            .into_iter()
+            .partition(|action| action.kind == ACKNOWLEDGE_KIND);
         let claimed: Vec<(i64, i64)> = claimed
             .into_iter()
             .map(|action| (action.id, action.attempts))
             .collect();
 
-        let self_email = self
+        let (self_email, default_reminders) = self
             .mail_db
-            .read(move |conn| Ok(repo::accounts::get(conn, account_id)?.map(|a| a.email)))
-            .await?
-            .unwrap_or_default();
+            .read(move |conn| {
+                Ok((
+                    repo::accounts::get(conn, account_id)?.map(|a| a.email),
+                    crate::event_reminders::default_minutes(&repo::settings::get(conn)?),
+                ))
+            })
+            .await?;
+        let self_email = self_email.unwrap_or_default();
 
         // A connection that cannot sign in records why and sits this cycle
         // out; the others go ahead. Settings shows each connection's state,
@@ -330,36 +377,14 @@ impl Cycle<'_> {
             if let Err(error) = &outcome {
                 tracing::warn!("answer {} to an invitation failed: {error}", action.id);
             }
-            answered.push((
-                action.id,
-                action.attempts,
-                outcome.err().map(|e| e.to_string()),
-            ));
+            answered.push((action.id, action.attempts, Outcome::of(&outcome)));
         }
-        if !answered.is_empty() {
-            self.db
-                .write(move |conn| {
-                    for (id, attempts, error) in &answered {
-                        match error {
-                            None => repo::actions::set_state(conn, *id, "done", None)?,
-                            Some(message) if *attempts + 1 >= MAX_ATTEMPTS => {
-                                repo::actions::set_state(conn, *id, "failed", Some(message))?
-                            }
-                            Some(message) => {
-                                let backoff = 60_000 * (1 << (*attempts).min(6));
-                                repo::actions::bump_attempt(conn, *id, now_ms() + backoff, message)?
-                            }
-                        }
-                    }
-                    Ok(())
-                })
-                .await?;
-        }
+        settle(self.db, answered).await?;
 
         // One snapshot routes every pending change to exactly one connection.
         let mut routes = self
             .db
-            .read(move |conn| super::route::pending(conn, account_id))
+            .read(move |conn| super::route::pending(conn, account_id, &default_reminders))
             .await?;
         if !routes.discard.is_empty() {
             let discard = std::mem::take(&mut routes.discard);
@@ -408,6 +433,54 @@ impl Cycle<'_> {
                     tracing::warn!("calendar connection {} failed: {error}", cfg.id);
                     states_changed |= self.record(cfg, Some(error_text(&error))).await?;
                 }
+            }
+        }
+
+        // Reminders go after the pushes, which put new events on the server
+        // with the reminders they have, so most find nothing left to do.
+        let mut reminded = Vec::new();
+        for action in &reminders {
+            let outcome = self.remind(&work, action).await;
+            if let Err(error) = &outcome {
+                tracing::warn!("reminders {} of an event failed: {error}", action.id);
+            }
+            changed |= outcome.as_ref().is_ok_and(|&reminded| reminded);
+            reminded.push((action.id, action.attempts, Outcome::of(&outcome)));
+        }
+        settle(self.db, reminded).await?;
+
+        // Dismissals and snoozes go last, over the copies the pull and the
+        // reminders left.
+        let mut access = HashMap::new();
+        let mut owned = HashMap::new();
+        let mut acknowledged = Vec::new();
+        for action in &acknowledgements {
+            let outcome = self
+                .acknowledge(&work, action, &self_email, &mut access, &mut owned)
+                .await;
+            if let Err(error) = &outcome {
+                tracing::warn!("dismissal {} of a reminder failed: {error}", action.id);
+            }
+            changed |= outcome.as_ref().is_ok_and(|&told| told);
+            acknowledged.push((action.id, action.attempts, Outcome::of(&outcome)));
+        }
+        settle(self.db, acknowledged).await?;
+
+        // Then the reminders here follow those Outlook dismissed or snoozed
+        // elsewhere, which the pull doesn't bring.
+        let outlook: Vec<(i64, &str)> = work
+            .iter()
+            .filter_map(|(cfg, session, _)| match session {
+                Session::Graph { token } => Some((cfg.id, token.as_str())),
+                Session::Dav { .. } => None,
+            })
+            .collect();
+        if !outlook.is_empty() {
+            match crate::graphcal::follow_reminders(self.db, &outlook, account_id, &mut owned).await
+            {
+                Ok(true) => self.bus.emit(CoreEvent::RemindersChanged),
+                Ok(false) => {}
+                Err(error) => tracing::warn!("reminders could not follow Outlook: {error}"),
             }
         }
 
@@ -521,9 +594,9 @@ impl Cycle<'_> {
             .iter()
             .find(|(cfg, _)| cfg.id == calendar.connection_id)
         else {
-            return Err(CoreError::Other(
-                "the calendar holding the invitation did not sign in".into(),
-            ));
+            // Its calendar didn't sign in, and the cycle recorded why: the
+            // answer waits for it (see `Outcome::Waiting`).
+            return Err(CoreError::Offline);
         };
         let comment = answer.comment.as_deref();
         match session {
@@ -624,6 +697,185 @@ impl Cycle<'_> {
         }
     }
 
+    /// Give an event's calendar server the reminders chosen for it, when
+    /// they still wait: Outlook keeps one, through Graph; Google's own API
+    /// sets them on the user's copy, even of a meeting someone else
+    /// organizes; another CalDAV server gets the copy with its alarms
+    /// changed. Whether there were any to give.
+    async fn remind(
+        &self,
+        work: &[(ConnectionConfig, Session, Vec<PendingPush>)],
+        action: &repo::actions::PendingAction,
+    ) -> Result<bool> {
+        let queued: QueuedReminders = serde_json::from_value(action.payload.clone())?;
+        let event_id = queued.event_id;
+        let (row, calendar, series) = self
+            .db
+            .read(move |conn| {
+                let row = repo::calendar::sync_row_for(conn, event_id)?;
+                let calendar = match row.as_ref().and_then(|row| row.event.calendar_id) {
+                    Some(id) => repo::caldav::get_calendar(conn, id)?,
+                    None => None,
+                };
+                Ok((
+                    row,
+                    calendar,
+                    repo::calendar::series_master_of(conn, event_id)?,
+                ))
+            })
+            .await?;
+        let (Some(row), Some(calendar)) = (row, calendar) else {
+            return Ok(false);
+        };
+        let Some(minutes) = row.chosen_reminders.clone().filter(|_| !row.deleted) else {
+            return Ok(false);
+        };
+        // A new event takes the choice along when it first goes up, which
+        // leaves nothing to do here (see `PendingPush::carried_choice`).
+        let Some(href) = row.caldav_href.as_deref() else {
+            return Ok(false);
+        };
+        let Some((_, session, _)) = work
+            .iter()
+            .find(|(cfg, _, _)| cfg.id == calendar.connection_id)
+        else {
+            // Its calendar didn't sign in, and the cycle recorded why: the
+            // choice waits for it (see `Outcome::Waiting`).
+            return Err(CoreError::Offline);
+        };
+        let owner = Owner::Account(self.account_id);
+        match session {
+            Session::Graph { token } => {
+                // A series' reminder is its master's.
+                let target = series.as_deref().unwrap_or(href);
+                crate::graph::set_event_reminder(owner, token, target, minutes.first().copied())
+                    .await?;
+            }
+            Session::Dav {
+                transport,
+                google_token: Some(token),
+            } => {
+                let calendar_id = super::google_calendar_id(&calendar.url)
+                    .ok_or_else(|| CoreError::Other("not a Google calendar".into()))?;
+                let copy =
+                    crate::googlecal::find_meeting(owner, token, &calendar_id, &row.ical_uid)
+                        .await?
+                        .ok_or_else(|| {
+                            CoreError::CalDav("Google Calendar doesn't have this event".into())
+                        })?;
+                crate::googlecal::set_reminders(owner, token, &calendar_id, &copy, &minutes)
+                    .await?;
+                super::push::reread_copy(self.db, transport, &row, &calendar).await?;
+            }
+            Session::Dav {
+                transport,
+                google_token: None,
+            } => {
+                super::push::put_reminders(self.db, transport, &row, &calendar, &minutes).await?;
+            }
+        }
+        let outlook = matches!(session, Session::Graph { .. });
+        self.db
+            .write(move |conn| {
+                repo::event_reminders::chosen_reached_server(conn, event_id, &minutes, outlook)
+            })
+            .await?;
+        Ok(true)
+    }
+
+    /// Tell an event's calendar server that a reminder of it was dismissed
+    /// or snoozed here, for the user's other devices, where the server
+    /// keeps that for the user alone: Outlook through Graph (see
+    /// [`crate::graphcal::tell_reminder`]), another CalDAV server in the
+    /// event's copy (see [`super::push::acknowledge`]). Google keeps
+    /// reminders apart from CalDAV and turns such changes down, so
+    /// dismissals stay on each device there. Whether its copy changed.
+    async fn acknowledge(
+        &self,
+        work: &[(ConnectionConfig, Session, Vec<PendingPush>)],
+        action: &repo::actions::PendingAction,
+        self_email: &str,
+        access: &mut HashMap<i64, super::discovery::Access>,
+        owned: &mut HashMap<i64, bool>,
+    ) -> Result<bool> {
+        let queued: QueuedAcknowledgement = serde_json::from_value(action.payload.clone())?;
+        let event_id = queued.event_id;
+        let (row, calendar) = self
+            .db
+            .read(move |conn| {
+                let row = repo::calendar::sync_row_for(conn, event_id)?;
+                let calendar = match row.as_ref().and_then(|row| row.event.calendar_id) {
+                    Some(id) => repo::caldav::get_calendar(conn, id)?,
+                    None => None,
+                };
+                Ok((row, calendar))
+            })
+            .await?;
+        let (Some(row), Some(calendar)) = (row, calendar) else {
+            return Ok(false);
+        };
+        if row.deleted || row.caldav_href.is_none() || calendar.read_only {
+            return Ok(false);
+        }
+        let Some((cfg, session, _)) = work
+            .iter()
+            .find(|(cfg, _, _)| cfg.id == calendar.connection_id)
+        else {
+            // Its calendar didn't sign in, and the cycle recorded why: the
+            // dismissal waits for it (see `Outcome::Waiting`).
+            return Err(CoreError::Offline);
+        };
+        let transport = match session {
+            Session::Graph { token } => {
+                crate::graphcal::tell_reminder(
+                    self.db,
+                    token,
+                    self.account_id,
+                    &row,
+                    &calendar,
+                    &queued,
+                    owned,
+                )
+                .await?;
+                return Ok(false);
+            }
+            Session::Dav {
+                google_token: Some(_),
+                ..
+            } => return Ok(false),
+            Session::Dav {
+                transport,
+                google_token: None,
+            } => transport,
+        };
+        let ack = crate::calendar::edit::Acknowledgement {
+            occurrence: (queued.occurrence != 0).then_some(queued.occurrence),
+            at: queued.at,
+            until: queued.until,
+        };
+        let connection_id = cfg.id;
+        let scheduling = self
+            .db
+            .read(move |conn| repo::caldav::scheduling(conn, connection_id))
+            .await?;
+        let organizes_for_others = super::push::organizes_for_others(
+            &row.event,
+            self_email,
+            scheduling.as_ref().map(|(scheduling, _)| scheduling),
+        );
+        super::push::acknowledge(
+            self.db,
+            transport,
+            &row,
+            &calendar,
+            cfg.principal_url.as_deref(),
+            organizes_for_others,
+            access,
+            &ack,
+        )
+        .await
+    }
+
     /// One connection's pushes and pull. Also reports whether a Google
     /// calendar list was refreshed.
     async fn sync_connection(
@@ -693,6 +945,62 @@ impl Cycle<'_> {
             .await?;
         Ok(true)
     }
+}
+
+/// What became of an action the cycle carries out on its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Outcome {
+    Done,
+    /// The server turned it down, or it failed some other way. It is tried
+    /// again later, until [`MAX_ATTEMPTS`].
+    Failed(String),
+    /// Its calendar couldn't be reached or didn't sign in, asked to wait,
+    /// or needs the user to sign in again. It waits for that without using
+    /// up a try, as the mail queue's actions wait for the network
+    /// ([`repo::actions::defer_offline`]).
+    Waiting(String),
+}
+
+impl Outcome {
+    fn of<T>(result: &Result<T>) -> Self {
+        match result {
+            Ok(_) => Self::Done,
+            Err(
+                error @ (CoreError::Offline
+                | CoreError::NeedsReauth
+                | CoreError::RateLimited { .. }),
+            ) => Self::Waiting(error.to_string()),
+            Err(error) => Self::Failed(error.to_string()),
+        }
+    }
+}
+
+/// Keep what became of actions the cycle carried out on their own: done,
+/// tried again later, each time later than the last, until
+/// [`MAX_ATTEMPTS`], or waiting for their calendar.
+async fn settle(db: &Db, outcomes: Vec<(i64, i64, Outcome)>) -> Result<()> {
+    if outcomes.is_empty() {
+        return Ok(());
+    }
+    db.write(move |conn| {
+        for (id, attempts, outcome) in &outcomes {
+            match outcome {
+                Outcome::Done => repo::actions::set_state(conn, *id, "done", None)?,
+                Outcome::Waiting(message) => {
+                    repo::actions::defer_offline(conn, *id, now_ms() + WAITING_RETRY_MS, message)?
+                }
+                Outcome::Failed(message) if *attempts + 1 >= MAX_ATTEMPTS => {
+                    repo::actions::set_state(conn, *id, "failed", Some(message))?
+                }
+                Outcome::Failed(message) => {
+                    let backoff = 60_000 * (1 << (*attempts).min(6));
+                    repo::actions::bump_attempt(conn, *id, now_ms() + backoff, message)?
+                }
+            }
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -787,6 +1095,76 @@ mod tests {
             .await
             .unwrap();
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn an_action_whose_calendar_was_not_reached_waits() {
+        let failed = |error| Outcome::of(&Err::<(), _>(error));
+        assert_eq!(Outcome::of(&Ok(())), Outcome::Done);
+        assert!(matches!(failed(CoreError::Offline), Outcome::Waiting(_)));
+        assert!(matches!(
+            failed(CoreError::NeedsReauth),
+            Outcome::Waiting(_)
+        ));
+        assert!(matches!(
+            failed(CoreError::RateLimited {
+                service: "graph.microsoft.com".into(),
+                kind: crate::error::LimitKind::Requests,
+                retry_after: None,
+                detail: "429".into(),
+            }),
+            Outcome::Waiting(_)
+        ));
+        // The server answered, and said no.
+        assert!(matches!(
+            failed(CoreError::CalDav("PUT: HTTP 500".into())),
+            Outcome::Failed(_)
+        ));
+        assert!(matches!(
+            failed(CoreError::Network(
+                "graph PATCH event failed (400): bad reminder".into()
+            )),
+            Outcome::Failed(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn waiting_uses_up_no_tries() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        let ids = db
+            .write(|conn| {
+                let payload = serde_json::json!({ "eventId": 1 });
+                (0..3)
+                    .map(|_| {
+                        repo::actions::enqueue(conn, 4, REMINDERS_KIND, None, None, &payload, None)
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })
+            .await
+            .unwrap();
+        // Seven tries gone: waiting leaves the last one, and failing once
+        // more ends it.
+        let outcomes = vec![
+            (ids[0], 7, Outcome::Waiting("offline".into())),
+            (ids[1], 7, Outcome::Failed("PUT: HTTP 500".into())),
+            (ids[2], 0, Outcome::Failed("PUT: HTTP 500".into())),
+        ];
+        settle(&db, outcomes).await.unwrap();
+        let actions = db
+            .read(move |conn| {
+                ids.iter()
+                    .map(|&id| repo::actions::get(conn, id))
+                    .collect::<Result<Vec<_>>>()
+            })
+            .await
+            .unwrap();
+        let states: Vec<(&str, i64)> = actions
+            .iter()
+            .flatten()
+            .map(|action| (action.state.as_str(), action.attempts))
+            .collect();
+        assert_eq!(states, [("pending", 0), ("failed", 0), ("pending", 1)]);
     }
 
     #[test]

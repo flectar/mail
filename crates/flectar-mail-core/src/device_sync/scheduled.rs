@@ -545,7 +545,7 @@ pub(crate) fn stop(
     synced_sends::set_state(conn, &send.sync_id, CANCELLED, None, now)?;
     // Another device's message kept here is the user's draft now: it stays
     // when the send is forgotten.
-    synced_sends::set_shadow(conn, &send.sync_id, None)?;
+    synced_sends::keep_shadow(conn, &send.sync_id)?;
     let may_go_out = match me {
         // No longer syncing: nothing reaches the other devices.
         None => true,
@@ -821,7 +821,7 @@ pub(crate) fn drive(
                         synced_sends::set_action(conn, &send.sync_id, None)?;
                         // Sent from here, or cancelled here: the message
                         // kept for another device is this device's own now.
-                        synced_sends::set_shadow(conn, &send.sync_id, None)?;
+                        synced_sends::keep_shadow(conn, &send.sync_id)?;
                     }
                     stop_sending(conn, &send, me, now)?;
                     driven.upload = true;
@@ -2844,6 +2844,56 @@ mod tests {
             )
             .unwrap();
         assert!(kept);
+    }
+
+    /// Another device's message that the user cancels here, with Cancel
+    /// send or as its send ends here otherwise, is a draft made here from
+    /// then on. No server has it, so its moves end on this device.
+    #[test]
+    fn a_draft_kept_for_another_device_counts_as_made_here_once_cancelled() {
+        for cancel_send in [true, false] {
+            let conn = imap_helper();
+            let sync_id = scheduled_elsewhere(&conn, Some("v1"));
+            synced_sends::put_mime(&conn, &sync_id, Some(MESSAGE)).unwrap();
+            drive(&conn, HELPER, AT - 10 * 60_000, Reach::Usable).unwrap();
+            let (draft, ..) = shadow(&conn, &sync_id).unwrap();
+            let made_here = || -> bool {
+                conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM drafts_meta WHERE message_id = ?1)",
+                    params![draft],
+                    |row| row.get(0),
+                )
+                .unwrap()
+            };
+            assert!(!made_here(), "a shadow is another device's message");
+            let action = synced_sends::get(&conn, &sync_id)
+                .unwrap()
+                .unwrap()
+                .action_id
+                .unwrap();
+            repo::actions::try_cancel(&conn, action).unwrap();
+            if cancel_send {
+                stop(
+                    &conn,
+                    action,
+                    Some(HELPER),
+                    Reach::Usable,
+                    true,
+                    AT - 9 * 60_000,
+                )
+                .unwrap();
+            } else {
+                drive(&conn, HELPER, AT - 9 * 60_000, Reach::Usable).unwrap();
+            }
+            assert_eq!(
+                synced_sends::get(&conn, &sync_id)
+                    .unwrap()
+                    .unwrap()
+                    .shadow_id,
+                None
+            );
+            assert!(made_here(), "Cancel send: {cancel_send}");
+        }
     }
 
     #[test]

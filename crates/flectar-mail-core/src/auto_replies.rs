@@ -202,7 +202,7 @@ impl Core {
 
     /// Asks Google, in the browser, to let the app change `account`'s Gmail
     /// settings, keeping every other permission it uses.
-    async fn grant_gmail_settings(
+    pub(crate) async fn grant_gmail_settings(
         &self,
         account: &Account,
         open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
@@ -271,4 +271,4 @@ pub(crate) async fn read_back_from_graph(ctx: &SyncCtx, account_id: i64) -> Resu
 
 #[cfg(test)]
 #[path = "auto_replies_tests.rs"]
-mod tests;
+pub(crate) mod tests;

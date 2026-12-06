@@ -114,7 +114,8 @@ pub fn get(conn: &Connection, id: i64) -> Result<Option<Account>> {
 pub fn find_by_mailbox(conn: &Connection, email: &str) -> Result<Option<Account>> {
     let email = email.trim();
     let key = mailbox_key(email);
-    let mut statement = conn.prepare("SELECT id, email FROM accounts ORDER BY id")?;
+    let mut statement =
+        conn.prepare("SELECT id, email FROM accounts WHERE mail_protocol <> 'local' ORDER BY id")?;
     let accounts = statement
         .query_map([], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
@@ -489,7 +490,8 @@ pub fn set_signed_in_address(conn: &Connection, id: i64, email: &str) -> Result<
             "{email} is a different mailbox than {previous}"
         )));
     }
-    let mut statement = conn.prepare("SELECT email FROM accounts WHERE id <> ?1")?;
+    let mut statement =
+        conn.prepare("SELECT email FROM accounts WHERE id <> ?1 AND mail_protocol <> 'local'")?;
     let others = statement
         .query_map(params![id], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1029,6 +1031,24 @@ mod tests {
             error.to_string(),
             "j.ohndoe@googlemail.com is already added as another account"
         );
+        assert_eq!(
+            get_config(&conn, id).unwrap().unwrap().email,
+            "john.doe@gmail.com"
+        );
+    }
+
+    /// Mail kept on this device has an account without an address, which
+    /// looking an address up passes over (#609).
+    #[test]
+    fn addresses_are_looked_up_past_mail_kept_on_this_device() {
+        let conn = crate::db::testutil::conn();
+        super::super::local::ensure(&conn).unwrap();
+        let find = |email: &str| find_by_mailbox(&conn, email).unwrap().map(|found| found.id);
+        assert_eq!(find("johndoe@gmail.com"), None);
+
+        let id = insert(&conn, &google("johndoe@gmail.com"), &settings()).unwrap();
+        assert_eq!(find("JohnDoe@gmail.com"), Some(id));
+        set_signed_in_address(&conn, id, "john.doe@gmail.com").unwrap();
         assert_eq!(
             get_config(&conn, id).unwrap().unwrap().email,
             "john.doe@gmail.com"

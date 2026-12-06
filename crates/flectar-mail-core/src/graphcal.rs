@@ -10,15 +10,20 @@
 //! kept in the calendar's `sync_token` column; a `410 Gone` restarts from a
 //! fresh window.
 
+use std::collections::HashMap;
+
 use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
-use crate::calendar::{IcsAttendee, IcsEvent};
+use crate::caldav::task::QueuedAcknowledgement;
+use crate::calendar::{IcsAttendee, IcsEvent, meeting_link_in};
 use crate::db::Db;
 use crate::db::repo;
+use crate::db::repo::calendar::{EditedFields, SyncRow};
+use crate::db::repo::event_reminders::OutlookReminder;
 use crate::error::{CoreError, Result};
 use crate::events::NewEventInfo;
-use crate::graph;
-use crate::models::now_ms;
+use crate::graph::{self, ReminderSignal};
+use crate::models::{Calendar, now_ms};
 use crate::net::proxy::Owner;
 
 /// Delta windows are fixed at first sync: 90 days back, ~13 months ahead.
@@ -67,9 +72,10 @@ pub async fn sync_connection(
 }
 
 /// Push the changes routed to this connection via Graph. Updates are
-/// unconditional PATCHes (Graph offers no If-Match on delegated events), so
-/// concurrent remote edits resolve last-writer-wins; the next pull
-/// reconciles the row.
+/// unconditional PATCHes (Graph offers no If-Match on delegated events) of
+/// the fields edited here, so a field changed in Outlook meanwhile keeps
+/// Outlook's change unless it was edited here too; the next pull reconciles
+/// the row.
 async fn push_routed(db: &Db, owner: Owner, token: &str, pushes: &[PendingPush]) -> Result<bool> {
     let mut any = false;
     for push in pushes {
@@ -94,15 +100,24 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
         return Ok(());
     }
 
-    let subject = row.event.summary.clone().unwrap_or_default();
-    let ev = graph_event(&subject, &row.event);
     let calendar_id = push.calendar.id;
     let id = match &row.caldav_href {
         Some(href) => {
-            graph::update_calendar_event(owner, token, href, &ev).await?;
+            // Only what was edited here, so Outlook keeps the rest as it has
+            // it, such as the body's formatting, the time zone or the room.
+            if !row.edited.is_empty() {
+                let ev = graph_event(&row.event, row.edited);
+                graph::update_calendar_event(owner, token, href, &ev).await?;
+            }
             href.clone()
         }
         None => {
+            let mut ev = graph_event(&row.event, EditedFields::ALL);
+            // A new event leaves out what it doesn't have.
+            ev.location = ev.location.filter(Option::is_some);
+            ev.body = ev.body.filter(|body| !body.is_empty());
+            // Outlook keeps one reminder.
+            ev.reminder = Some(push.reminders.first().copied());
             let id =
                 graph::create_calendar_event(owner, token, Some(&push.calendar.url), &ev).await?;
             if id.is_empty() {
@@ -111,43 +126,95 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
             id
         }
     };
+    let sequence = row.sequence;
+    let carried = push.carried_choice().map(<[i64]>::to_vec);
     db.write(move |conn| {
-        repo::calendar::clear_dirty_set_etag(conn, event_id, calendar_id, &id, None, "")
+        repo::calendar::clear_dirty_set_etag(conn, event_id, sequence, calendar_id, &id, None, "")?;
+        if let Some(chosen) = &carried {
+            repo::event_reminders::chosen_reached_server(conn, event_id, chosen, true)?;
+        }
+        Ok(())
     })
     .await?;
     Ok(())
 }
 
-fn graph_event<'a>(
-    subject: &'a str,
-    ev: &'a crate::models::CalendarEvent,
-) -> graph::GraphEvent<'a> {
-    // Fold the join link into the body so it survives in Outlook/Teams.
-    let body_html = match (&ev.description, &ev.join_url) {
-        (d, Some(url)) => Some(format!(
-            "{}<p><a href=\"{}\">Join the meeting</a></p>",
-            d.as_deref().unwrap_or(""),
-            url
-        )),
-        (Some(d), None) if !d.trim().is_empty() => Some(d.clone()),
-        _ => None,
-    };
+/// The `fields` of `ev` as Outlook takes them. A field emptied here empties
+/// Outlook's.
+fn graph_event(ev: &crate::models::CalendarEvent, fields: EditedFields) -> graph::GraphEvent<'_> {
     graph::GraphEvent {
-        subject,
-        body_html,
-        location: ev.location.as_deref(),
-        start_ms: ev.starts_at,
-        end_ms: ev.ends_at.unwrap_or(ev.starts_at + 1_800_000),
-        all_day: ev.all_day,
-        attendees: ev
-            .attendees
-            .iter()
-            .map(|a| graph::GraphAttendee {
-                email: a.email.clone(),
-                name: a.name.clone(),
-            })
-            .collect(),
+        subject: fields
+            .any(EditedFields::SUMMARY)
+            .then(|| ev.summary.as_deref().unwrap_or_default()),
+        body: fields
+            .any(EditedFields::DESCRIPTION | EditedFields::JOIN_URL)
+            .then(|| event_body(ev.description.as_deref(), ev.join_url.as_deref())),
+        location: fields.any(EditedFields::LOCATION).then(|| {
+            ev.location
+                .as_deref()
+                .filter(|location| !location.is_empty())
+        }),
+        times: fields.any(EditedFields::TIMES).then(|| graph::GraphTimes {
+            start_ms: ev.starts_at,
+            end_ms: ev.ends_at.unwrap_or(ev.starts_at + 1_800_000),
+            all_day: ev.all_day,
+        }),
+        attendees: fields.any(EditedFields::ATTENDEES).then(|| {
+            ev.attendees
+                .iter()
+                .map(|a| graph::GraphAttendee {
+                    email: a.email.clone(),
+                    name: a.name.clone(),
+                    kind: graph_attendee_kind(a),
+                })
+                .collect()
+        }),
+        reminder: None,
     }
+}
+
+/// How Outlook invites a guest: rooms and equipment as resources, and
+/// people as required guests unless they are optional.
+fn graph_attendee_kind(guest: &crate::models::EventAttendee) -> &'static str {
+    let is = |value: &Option<String>, name: &str| {
+        value
+            .as_deref()
+            .is_some_and(|value| value.eq_ignore_ascii_case(name))
+    };
+    if is(&guest.cutype, "RESOURCE") || is(&guest.cutype, "ROOM") {
+        "resource"
+    } else if is(&guest.role, "OPT-PARTICIPANT") {
+        "optional"
+    } else {
+        "required"
+    }
+}
+
+/// The body an event made here has in Outlook, as plain text: its
+/// description, then its meeting link on a line of its own, as its
+/// invitations have it, unless the description has the link already.
+/// Outlook has no field of its own for a meeting link it didn't make, so
+/// the link shows in Outlook and Teams this way, and comes back as the
+/// event's meeting link ([`description_from_body`]).
+pub(crate) fn event_body(description: Option<&str>, join_url: Option<&str>) -> String {
+    let description = description.unwrap_or_default().trim_end();
+    match join_url.filter(|url| !url.is_empty() && !description.contains(url)) {
+        Some(url) if description.is_empty() => url.to_owned(),
+        Some(url) => format!("{description}\n\n{url}"),
+        None => description.to_owned(),
+    }
+}
+
+/// An event's description from its body in Outlook: the text, without the
+/// meeting link on the last line that [`event_body`] puts there, which is
+/// the event's meeting link, `join_url`.
+fn description_from_body(body: &str, join_url: Option<&str>) -> Option<String> {
+    let text = body.trim_end();
+    let text = join_url
+        .and_then(|url| text.strip_suffix(url))
+        .filter(|before| before.is_empty() || before.ends_with('\n'))
+        .map_or(text, str::trim_end);
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 async fn sync_calendar(
@@ -357,6 +424,13 @@ fn ics_event(ev: &graph::DeltaEvent) -> IcsEvent {
             .unwrap_or_else(|| ev.id.clone()),
         _ => ev.id.clone(),
     };
+    // The whole body, which the preview cuts short at 255 characters.
+    let body = ev.body.as_deref().or(ev.body_preview.as_deref());
+    // Graph gives a Teams meeting's link; another service's is in the text.
+    let join_url = ev
+        .join_url
+        .clone()
+        .or_else(|| meeting_link_in(ev.location.as_deref(), body));
     IcsEvent {
         uid,
         method: None,
@@ -365,18 +439,28 @@ fn ics_event(ev: &graph::DeltaEvent) -> IcsEvent {
         organizer: ev.organizer_email.clone(),
         organizer_name: None,
         dtstamp_ms: None,
-        description: ev.body_preview.clone(),
+        description: body.and_then(|body| description_from_body(body, join_url.as_deref())),
         attendees: ev
             .attendees
             .iter()
-            .map(|(email, name, partstat)| IcsAttendee {
-                email: email.clone(),
-                name: name.clone(),
-                partstat: partstat.clone(),
-                ..Default::default()
+            .map(|a| {
+                let (role, cutype) = match a.kind.as_deref() {
+                    Some("optional") => (Some("OPT-PARTICIPANT"), None),
+                    Some("resource") => (None, Some("RESOURCE")),
+                    _ => (None, None),
+                };
+                IcsAttendee {
+                    email: a.email.clone(),
+                    name: a.name.clone(),
+                    partstat: a.partstat.clone(),
+                    role: role.map(str::to_owned),
+                    cutype: cutype.map(str::to_owned),
+                    ..Default::default()
+                }
             })
             .collect(),
-        join_url: ev.join_url.clone(),
+        join_url,
+        url: None,
         sequence: 0,
         rrule: None,
         tzid: None,
@@ -392,12 +476,354 @@ fn ics_event(ev: &graph::DeltaEvent) -> IcsEvent {
             }
             .to_string(),
         ),
+        reminder_minutes: ev.reminder_minutes,
     }
+}
+
+/// How far apart two times of a reminder may be and still be the same one:
+/// Graph keeps whole seconds, and the clocks of devices differ a little.
+const SLACK_MS: i64 = 60_000;
+
+/// Tell Outlook that the reminder of an occurrence was dismissed, or
+/// snoozed, here (`ack`), for the user's other devices and apps. Only in
+/// the user's own calendars: Exchange keeps a reminder for the mailbox
+/// whose calendar has the event, and a calendar shared with the user is
+/// another's. Outlook keeps one reminder for a whole series, on its master,
+/// which a dismissal moves on to the next occurrence (MS-OXORMDR
+/// 3.1.4.6.2), so an occurrence's dismissal or snooze goes only while
+/// Outlook reminds of that one. Nor where Outlook dismissed the reminder
+/// already. The event's copy here doesn't change.
+pub async fn tell_reminder(
+    db: &Db,
+    token: &str,
+    account_id: i64,
+    row: &SyncRow,
+    calendar: &Calendar,
+    ack: &QueuedAcknowledgement,
+    owned: &mut HashMap<i64, bool>,
+) -> Result<()> {
+    let now = now_ms();
+    let Some(href) = row.caldav_href.as_deref() else {
+        return Ok(());
+    };
+    if ack.until.is_some_and(|until| until <= now) {
+        return Ok(());
+    }
+    let owner = Owner::Account(account_id);
+    if !owns(owner, token, calendar.id, &calendar.url, owned).await? {
+        return Ok(());
+    }
+    let (event_id, occurrence) = (ack.event_id, ack.occurrence);
+    let (series, state, next) = db
+        .read(move |conn| {
+            Ok((
+                repo::calendar::series_master_of(conn, event_id)?,
+                repo::event_reminders::get(conn, event_id, occurrence)?,
+                repo::event_reminders::next_in_series(conn, event_id)?,
+            ))
+        })
+        .await?;
+    let over = state.is_none_or(|state| state.ends_at <= now);
+    let told = match (series, ack.until) {
+        (None, None) => graph::dismiss_reminder(owner, token, href).await,
+        (None, Some(_)) if over => Ok(false),
+        (None, Some(until)) => match graph::reminder_signal(owner, token, href).await {
+            Ok(ReminderSignal::At(_)) => graph::snooze_reminder(owner, token, href, until).await,
+            other => other.map(|_| false),
+        },
+        // Which occurrence Outlook reminds of goes by the time it keeps,
+        // which is of another zone for an all-day event (MS-OXOCAL
+        // 3.1.5.5), and nothing is left to remind of once it ended.
+        (Some(_), _) if row.event.all_day || over => Ok(false),
+        (Some(series), until) => match graph::reminder_signal(owner, token, &series).await {
+            Ok(signal) if reminds_now(signal, next, now) => match until {
+                None => graph::dismiss_reminder(owner, token, &series).await,
+                // No later than the next occurrence's reminder (MS-OXORMDR
+                // 3.1.4.7.2).
+                Some(until) => {
+                    let until = next.map_or(until, |next| until.min(next));
+                    graph::snooze_reminder(owner, token, &series, until).await
+                }
+            },
+            other => other.map(|_| false),
+        },
+    };
+    match told {
+        // Turned down: the dismissal stays on this device.
+        Ok(_) | Err(CoreError::NeedsReauth) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Follow what Outlook keeps of the reminders here that it may have
+/// dismissed or snoozed elsewhere (see
+/// [`repo::event_reminders::outlook_reminders`]), in the user's own
+/// calendars (see [`tell_reminder`]). Graph's changes to an event don't
+/// carry when its reminder goes off next, so Outlook is asked for that of
+/// each. `tokens` signs in to each Outlook connection of account
+/// `account_id`, by its id. Whether a reminder here changed.
+pub async fn follow_reminders(
+    db: &Db,
+    tokens: &[(i64, &str)],
+    account_id: i64,
+    owned: &mut HashMap<i64, bool>,
+) -> Result<bool> {
+    let now = now_ms();
+    let reminders = db
+        .read(move |conn| repo::event_reminders::outlook_reminders(conn, account_id, now))
+        .await?;
+    let owner = Owner::Account(account_id);
+    let mut signals: HashMap<String, ReminderSignal> = HashMap::new();
+    let mut follow = Vec::new();
+    for reminder in reminders {
+        let Some(&(_, token)) = tokens.iter().find(|(id, _)| *id == reminder.connection_id) else {
+            continue;
+        };
+        if !owns(
+            owner,
+            token,
+            reminder.calendar_id,
+            &reminder.calendar,
+            owned,
+        )
+        .await?
+        {
+            continue;
+        }
+        // A series' reminder is its master's.
+        let target = reminder.series.as_deref().unwrap_or(&reminder.event);
+        let signal = match signals.get(target) {
+            Some(&signal) => signal,
+            None => {
+                let signal = match graph::reminder_signal(owner, token, target).await {
+                    Ok(signal) => signal,
+                    Err(error @ (CoreError::Offline | CoreError::RateLimited { .. })) => {
+                        return Err(error);
+                    }
+                    Err(error) => {
+                        tracing::info!("the reminder of an Outlook event is unknown: {error}");
+                        ReminderSignal::Unknown
+                    }
+                };
+                signals.insert(target.to_owned(), signal);
+                signal
+            }
+        };
+        if let Some(followed) = followed(signal, &reminder, now) {
+            follow.push((reminder.state, followed));
+        }
+    }
+    if follow.is_empty() {
+        return Ok(false);
+    }
+    db.write(move |conn| {
+        let mut changed = false;
+        for (seen, followed) in &follow {
+            let until = match followed {
+                Followed::Dismissed => None,
+                Followed::Snoozed(until) => Some(*until),
+            };
+            changed |= repo::event_reminders::follow(conn, seen, now, until)?;
+        }
+        Ok(changed)
+    })
+    .await
+}
+
+/// Whether calendar `calendar_id` (`url` in Graph) is the user's own (see
+/// [`graph::owns_calendar`]), asked once a cycle. One Graph won't say of
+/// isn't.
+async fn owns(
+    owner: Owner,
+    token: &str,
+    calendar_id: i64,
+    url: &str,
+    owned: &mut HashMap<i64, bool>,
+) -> Result<bool> {
+    if let Some(&known) = owned.get(&calendar_id) {
+        return Ok(known);
+    }
+    let mine = match graph::owns_calendar(owner, token, url).await {
+        Ok(mine) => mine,
+        Err(error @ (CoreError::Offline | CoreError::RateLimited { .. })) => return Err(error),
+        Err(error) => {
+            tracing::info!("whose an Outlook calendar is remains unknown: {error}");
+            false
+        }
+    };
+    owned.insert(calendar_id, mine);
+    Ok(mine)
+}
+
+/// Whether Outlook reminds of an occurrence now by the time `signal` it
+/// keeps for the occurrence's series, while the next occurrence's reminder
+/// goes off at `next`: Outlook's reminder is of the latest occurrence whose
+/// own reminder goes off by that time (MS-OXORMDR 3.1.4.5.3), so this one
+/// while it is due and the next one's isn't.
+fn reminds_now(signal: ReminderSignal, next: Option<i64>, now: i64) -> bool {
+    matches!(signal, ReminderSignal::At(at) if at <= now + SLACK_MS)
+        && next.is_none_or(|next| next > now + SLACK_MS)
+}
+
+/// What became of a reminder here elsewhere, by Outlook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Followed {
+    Dismissed,
+    Snoozed(i64),
+}
+
+/// What became of `reminder` elsewhere by what Outlook keeps of it,
+/// `signal`, if anything: turned off, as a dismissal leaves an event that
+/// doesn't repeat (MS-OXORMDR 3.1.4.6.1); gone on to the series' next
+/// occurrence, as a dismissal leaves a series; or put off to a later time
+/// than it went off at, which a snooze does, unless that is the snooze it
+/// has here. A reminder put off past its occurrence's end is over.
+fn followed(signal: ReminderSignal, reminder: &OutlookReminder, now: i64) -> Option<Followed> {
+    let at = match signal {
+        ReminderSignal::Unknown => return None,
+        ReminderSignal::Off => return Some(Followed::Dismissed),
+        ReminderSignal::At(at) => at,
+    };
+    let state = &reminder.state;
+    if at >= state.ends_at
+        || reminder
+            .next_in_series
+            .is_some_and(|next| at >= next - SLACK_MS)
+    {
+        return Some(Followed::Dismissed);
+    }
+    let snoozed_here = state.dismissed_at.and(state.next_at);
+    let snoozed = at > now
+        && at > state.due_at + SLACK_MS
+        && snoozed_here.is_none_or(|until| (at - until).abs() >= SLACK_MS);
+    snoozed.then_some(Followed::Snoozed(at))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MINUTE: i64 = 60_000;
+
+    /// A reminder on screen here of an Outlook event that went off at
+    /// `due_at` and ends at `ends_at`.
+    fn outlook_reminder(due_at: i64, ends_at: i64) -> OutlookReminder {
+        OutlookReminder {
+            state: repo::event_reminders::ReminderState {
+                event_id: 7,
+                occurrence: 0,
+                account_id: 1,
+                due_at,
+                ends_at,
+                shown_at: Some(due_at),
+                next_at: None,
+                dismissed_at: None,
+                withdrawn_at: None,
+            },
+            connection_id: 2,
+            calendar_id: 3,
+            calendar: "AAMkCal".into(),
+            event: "AAMkEvent".into(),
+            series: None,
+            next_in_series: None,
+        }
+    }
+
+    #[test]
+    fn a_reminder_follows_what_outlook_says_became_of_it() {
+        let now = 1_800_000_000_000;
+        let due = now - 2 * MINUTE;
+        let reminder = outlook_reminder(due, now + 45 * MINUTE);
+        let at = ReminderSignal::At;
+        // As it went off, or snoozed elsewhere and back again.
+        for signal in [at(due), at(now - MINUTE), at(now), ReminderSignal::Unknown] {
+            assert_eq!(followed(signal, &reminder, now), None, "{signal:?}");
+        }
+        assert_eq!(
+            followed(at(now + 10 * MINUTE), &reminder, now),
+            Some(Followed::Snoozed(now + 10 * MINUTE))
+        );
+        for over in [ReminderSignal::Off, at(now + 45 * MINUTE)] {
+            assert_eq!(
+                followed(over, &reminder, now),
+                Some(Followed::Dismissed),
+                "{over:?}"
+            );
+        }
+        // Not yet due by a clock a little ahead of Outlook's.
+        let early = outlook_reminder(now + 20_000, now + 45 * MINUTE);
+        assert_eq!(followed(at(now + 20_000), &early, now), None);
+
+        // Snoozed here already, which Outlook has, to the second.
+        let mut snoozed = reminder.clone();
+        snoozed.state.dismissed_at = Some(now - MINUTE);
+        snoozed.state.next_at = Some(now + 4 * MINUTE + 500);
+        assert_eq!(followed(at(now + 4 * MINUTE), &snoozed, now), None);
+        assert_eq!(
+            followed(at(now + 9 * MINUTE), &snoozed, now),
+            Some(Followed::Snoozed(now + 9 * MINUTE))
+        );
+        assert_eq!(
+            followed(ReminderSignal::Off, &snoozed, now),
+            Some(Followed::Dismissed)
+        );
+        // Outlook's own snooze ran out, and the one here waits.
+        assert_eq!(followed(at(now - MINUTE), &snoozed, now), None);
+    }
+
+    #[test]
+    fn an_occurrences_reminder_follows_the_one_outlook_keeps_for_its_series() {
+        let now = 1_800_000_000_000;
+        let due = now - 2 * MINUTE;
+        let mut reminder = outlook_reminder(due, now + 45 * MINUTE);
+        reminder.series = Some("AAMkSeries".into());
+        let next = due + 24 * 60 * MINUTE;
+        reminder.next_in_series = Some(next);
+        let at = ReminderSignal::At;
+        assert_eq!(followed(at(due), &reminder, now), None);
+        assert_eq!(
+            followed(at(now + 5 * MINUTE), &reminder, now),
+            Some(Followed::Snoozed(now + 5 * MINUTE))
+        );
+        // Dismissed: on to the next occurrence's, or none left.
+        let none_left = chrono::NaiveDate::from_ymd_opt(4501, 1, 1)
+            .and_then(|day| day.and_hms_opt(0, 0, 0))
+            .unwrap()
+            .and_utc()
+            .timestamp_millis();
+        for dismissed in [next, none_left] {
+            assert_eq!(
+                followed(at(dismissed), &reminder, now),
+                Some(Followed::Dismissed)
+            );
+        }
+        // Daily, with a reminder a day ahead: the next occurrence's comes
+        // before this one ends.
+        reminder.state.ends_at = now + 3 * 24 * 60 * MINUTE;
+        reminder.next_in_series = Some(now + 60 * MINUTE);
+        assert_eq!(
+            followed(at(now + 60 * MINUTE), &reminder, now),
+            Some(Followed::Dismissed)
+        );
+        assert_eq!(
+            followed(at(now + 10 * MINUTE), &reminder, now),
+            Some(Followed::Snoozed(now + 10 * MINUTE))
+        );
+    }
+
+    #[test]
+    fn outlook_is_told_of_a_series_occurrence_only_while_it_reminds_of_that_one() {
+        let now = 1_800_000_000_000;
+        let at = ReminderSignal::At;
+        assert!(reminds_now(at(now - 5 * MINUTE), None, now));
+        assert!(reminds_now(at(now + 30_000), Some(now + 60 * MINUTE), now));
+        // Dismissed or snoozed elsewhere, on to a later occurrence, or off.
+        assert!(!reminds_now(at(now + 10 * MINUTE), None, now));
+        assert!(!reminds_now(ReminderSignal::Off, None, now));
+        assert!(!reminds_now(ReminderSignal::Unknown, None, now));
+        // The next occurrence's reminder is out too, so Outlook's is of that.
+        assert!(!reminds_now(at(now - 5 * MINUTE), Some(now - MINUTE), now));
+    }
 
     /// A GlobalObjectId as Exchange builds it, in hex, around `data`.
     fn global_object_id(data: &[u8]) -> String {
@@ -414,6 +840,214 @@ mod tests {
         bytes.extend((data.len() as u32).to_le_bytes());
         bytes.extend(data);
         bytes.iter().map(|byte| format!("{byte:02X}")).collect()
+    }
+
+    #[test]
+    fn the_meeting_link_goes_up_in_the_body_and_comes_back_apart() {
+        let link = "https://meet.google.com/abc-defg-hij";
+        let body = event_body(Some("Agenda\n- budget\n"), Some(link));
+        assert_eq!(body, format!("Agenda\n- budget\n\n{link}"));
+        assert_eq!(event_body(None, Some(link)), link);
+        assert_eq!(event_body(Some("Agenda"), None), "Agenda");
+        assert_eq!(event_body(None, None), "");
+        // A description that has the link already keeps it where it is.
+        let written = format!("Call at {link} sharp");
+        assert_eq!(event_body(Some(&written), Some(link)), written);
+
+        // Outlook gives the body back with its own line ends.
+        let back = format!("Agenda\n- budget\n\n{link}\n");
+        assert_eq!(
+            description_from_body(&back, Some(link)).as_deref(),
+            Some("Agenda\n- budget")
+        );
+        assert_eq!(description_from_body(link, Some(link)), None);
+        assert_eq!(
+            description_from_body(&written, Some(link)).as_deref(),
+            Some(written.as_str()),
+            "a link inside the text stays"
+        );
+        assert_eq!(
+            description_from_body(&format!("Join:{link}"), Some(link)).as_deref(),
+            Some(format!("Join:{link}").as_str())
+        );
+        assert_eq!(
+            description_from_body("Agenda\n", None).as_deref(),
+            Some("Agenda")
+        );
+    }
+
+    fn delta_event() -> graph::DeltaEvent {
+        graph::DeltaEvent {
+            id: "AAMkAD1".into(),
+            removed: false,
+            ical_uid: Some("plan@example.com".into()),
+            event_type: Some("singleInstance".into()),
+            series_master_id: None,
+            etag: None,
+            subject: Some("Planning".into()),
+            body: None,
+            body_preview: None,
+            location: None,
+            organizer_email: None,
+            attendees: Vec::new(),
+            join_url: None,
+            start_ms: 1_000,
+            end_ms: Some(2_000),
+            all_day: false,
+            cancelled: false,
+            reminder_minutes: None,
+        }
+    }
+
+    #[test]
+    fn an_event_comes_down_with_its_whole_description() {
+        let link = "https://acme.zoom.us/j/123";
+        let mut delta = graph::DeltaEvent {
+            body: Some(format!("{}\n\n{link}", "Notes. ".repeat(60).trim_end())),
+            body_preview: Some("Notes. Notes.".into()),
+            ..delta_event()
+        };
+        let ev = ics_event(&delta);
+        assert_eq!(ev.join_url.as_deref(), Some(link));
+        assert_eq!(
+            ev.description.as_deref(),
+            Some("Notes. ".repeat(60).trim_end())
+        );
+
+        // Without the body, the preview it had before.
+        delta.body = None;
+        let ev = ics_event(&delta);
+        assert_eq!(ev.description.as_deref(), Some("Notes. Notes."));
+        assert_eq!(ev.join_url, None);
+    }
+
+    #[test]
+    fn guests_keep_how_outlook_invites_them() {
+        let guest = |email: &str, kind: Option<&str>| graph::DeltaAttendee {
+            email: email.into(),
+            name: None,
+            partstat: Some("NEEDS-ACTION".into()),
+            kind: kind.map(Into::into),
+        };
+        let delta = graph::DeltaEvent {
+            attendees: vec![
+                guest("ana@example.com", Some("required")),
+                guest("bo@example.com", Some("optional")),
+                guest("room-1@example.com", Some("resource")),
+                guest("cy@example.com", None),
+            ],
+            ..delta_event()
+        };
+        let stored: Vec<crate::models::EventAttendee> = ics_event(&delta)
+            .attendees
+            .iter()
+            .map(crate::models::EventAttendee::from)
+            .collect();
+        let kept = |guests: &[crate::models::EventAttendee]| {
+            guests
+                .iter()
+                .map(|g| (g.role.clone(), g.cutype.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            kept(&stored),
+            [
+                (None, None),
+                (Some("OPT-PARTICIPANT".into()), None),
+                (None, Some("RESOURCE".into())),
+                (None, None),
+            ]
+        );
+        assert_eq!(
+            stored.iter().map(graph_attendee_kind).collect::<Vec<_>>(),
+            ["required", "optional", "resource", "required"]
+        );
+
+        // A guest from an invitation, as iCalendar names them. Its defaults
+        // are left out.
+        let invited = |role: &str, cutype: &str| IcsAttendee {
+            email: "dee@example.com".into(),
+            role: Some(role.into()),
+            cutype: Some(cutype.into()),
+            ..IcsAttendee::default()
+        };
+        let guests: Vec<crate::models::EventAttendee> = [
+            invited("REQ-PARTICIPANT", "INDIVIDUAL"),
+            invited("CHAIR", "INDIVIDUAL"),
+            invited("REQ-PARTICIPANT", "ROOM"),
+        ]
+        .iter()
+        .map(crate::models::EventAttendee::from)
+        .collect();
+        assert_eq!(
+            kept(&guests),
+            [
+                (None, None),
+                (Some("CHAIR".into()), None),
+                (None, Some("ROOM".into())),
+            ]
+        );
+        assert_eq!(
+            guests.iter().map(graph_attendee_kind).collect::<Vec<_>>(),
+            ["required", "required", "resource"]
+        );
+    }
+
+    #[test]
+    fn an_update_sends_only_what_was_edited() {
+        let event = crate::models::CalendarEvent {
+            id: 1,
+            account_id: 1,
+            message_id: None,
+            summary: Some("Planning".into()),
+            location: None,
+            organizer: Some("me@example.com".into()),
+            description: Some("Agenda".into()),
+            attendees: vec![crate::models::EventAttendee {
+                email: "ana@example.com".into(),
+                name: None,
+                partstat: None,
+                answered_at: None,
+                role: None,
+                cutype: None,
+            }],
+            join_url: Some("https://meet.google.com/abc-defg-hij".into()),
+            url: None,
+            rsvp_status: None,
+            is_local: true,
+            calendar_id: Some(1),
+            rrule: None,
+            starts_at: 1_000,
+            ends_at: Some(2_000),
+            all_day: false,
+            status: None,
+            method: None,
+            invited: false,
+            recurrence_id: None,
+        };
+        let ev = graph_event(&event, EditedFields::LOCATION);
+        assert_eq!(
+            ev.location,
+            Some(None),
+            "an emptied location empties Outlook's"
+        );
+        assert!(ev.subject.is_none() && ev.body.is_none() && ev.times.is_none());
+        assert!(ev.attendees.is_none() && ev.reminder.is_none());
+
+        let ev = graph_event(&event, EditedFields::JOIN_URL);
+        assert_eq!(
+            ev.body.as_deref(),
+            Some("Agenda\n\nhttps://meet.google.com/abc-defg-hij")
+        );
+        assert!(ev.location.is_none());
+
+        let ev = graph_event(&event, EditedFields::ALL);
+        assert_eq!(ev.subject, Some("Planning"));
+        assert_eq!(
+            ev.times.map(|t| (t.start_ms, t.end_ms)),
+            Some((1_000, 2_000))
+        );
+        assert_eq!(ev.attendees.map(|a| a.len()), Some(1));
     }
 
     #[test]

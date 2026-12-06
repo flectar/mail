@@ -1,0 +1,139 @@
+import { HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { Button } from "button.slint";
+import { ReminderRow } from "reminder-row.slint";
+import { SettingsSelectRow, SettingsSwitchRow } from "settings-components.slint";
+import { EventReminders } from "../event-reminders.slint";
+import { SystemNotifications } from "../system-notifications.slint";
+
+// The default reminders, each in its row, and a button that adds one. The
+// selects take the width the column leaves beside their buttons.
+component DefaultReminders inherits VerticalLayout {
+    spacing: 6px;
+    for lead[row] in EventReminders.defaults : ReminderRow {
+        choices: EventReminders.lead-choices;
+        lead: lead;
+        label: @tr("Default reminder");
+        chosen(index) => { EventReminders.change-default(row, index); }
+        remove => { EventReminders.remove-default(row); }
+    }
+    if EventReminders.defaults.length < EventReminders.most-defaults : HorizontalLayout {
+        alignment: start;
+        Button {
+            width: max(64px, self.content-width);
+            height: LayoutMetrics.small-control-height;
+            text: @tr("Add reminder");
+            has-icon: true;
+            icon: @image-url("../icons/lucide/outline/plus.svg");
+            clicked => { EventReminders.add-default(); }
+        }
+    }
+}
+
+// Settings > Notifications' card for reminders before events.
+export component EventReminderSettings inherits Rectangle {
+    in property <bool> compact;
+    in property <color> surface;
+    in property <color> border-subtle;
+    in property <color> heading;
+    in property <color> body-text;
+    in property <color> faint-text;
+
+    height: max(root.compact ? 120px : 96px, self.preferred-height);
+    vertical-stretch: 0;
+    background: root.surface;
+    border-radius: LayoutMetrics.corner-radius;
+    border-width: 1px;
+    border-color: root.border-subtle;
+
+    VerticalBox {
+        padding-top: 14px;
+        padding-right: 18px;
+        padding-bottom: 14px;
+        padding-left: 18px;
+        spacing: 4px;
+        SettingsSwitchRow {
+            compact: root.compact;
+            title: @tr("Event reminders");
+            description: @tr("Remind me before events start, while Flectar Mail is running.");
+            checked <=> EventReminders.enabled;
+            title-color: root.heading;
+            description-color: root.faint-text;
+            toggled(checked) => { EventReminders.save(); }
+        }
+        if EventReminders.enabled : Rectangle { height: 1px; background: root.border-subtle; }
+        // The texts beside the reminders, as a select row has them.
+        if EventReminders.enabled && !root.compact : HorizontalBox {
+            spacing: 20px;
+            VerticalBox {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                spacing: 2px;
+                alignment: start;
+                Text {
+                    height: max(18px, self.preferred-height);
+                    text: @tr("Default reminders");
+                    color: root.heading;
+                    font-size: TypeScale.body;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                Text {
+                    height: max(17px, self.preferred-height);
+                    text: @tr("For events you make here and invitations you answer from mail. Events from a calendar server keep the reminders set there.");
+                    color: root.faint-text;
+                    font-size: TypeScale.caption;
+                    wrap: word-wrap;
+                }
+            }
+            // A select row's 210px select, and the button beside it.
+            DefaultReminders {
+                width: 216px + LayoutMetrics.medium-control-height;
+            }
+        }
+        if EventReminders.enabled && root.compact : VerticalBox {
+            padding: 8px;
+            spacing: 7px;
+            Text {
+                height: max(20px, self.preferred-height);
+                text: @tr("Default reminders");
+                color: root.heading;
+                font-size: TypeScale.body;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            Text {
+                text: @tr("For events you make here and invitations you answer from mail. Events from a calendar server keep the reminders set there.");
+                color: root.faint-text;
+                font-size: TypeScale.caption;
+                wrap: word-wrap;
+            }
+            DefaultReminders { }
+        }
+        if EventReminders.enabled : Rectangle { height: 1px; background: root.border-subtle; }
+        if EventReminders.enabled : SettingsSelectRow {
+            compact: root.compact;
+            title: @tr("Snooze for");
+            description: @tr("How long a snoozed reminder waits before it shows again.");
+            choices: EventReminders.snooze-choices;
+            selected-index <=> EventReminders.snooze-index;
+            title-color: root.heading;
+            description-color: root.faint-text;
+            selected(index, value) => { EventReminders.save(); }
+        }
+        if EventReminders.enabled : Rectangle { height: 1px; background: root.border-subtle; }
+        if EventReminders.enabled : SettingsSwitchRow {
+            compact: root.compact;
+            title: @tr("Reminder sound");
+            description: SystemNotifications.sound-fixed
+                ? @tr("Your desktop decides whether notifications play a sound.")
+                : @tr("Play a sound with reminders.");
+            checked <=> EventReminders.sound;
+            enabled: !SystemNotifications.sound-fixed;
+            title-color: root.heading;
+            description-color: root.faint-text;
+            toggled(checked) => { EventReminders.save(); }
+        }
+    }
+}

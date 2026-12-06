@@ -552,6 +552,12 @@ fn inline_style_sheets(html: &str) -> Option<String> {
     if html.len() > MAX_INLINED_HTML_BYTES || !contains_ascii_case_insensitive(html, b"<style") {
         return None;
     }
+    // css-inline writes its result out with a call per nested element, on
+    // the thread the composer opens on. Markup the reader shows as text, such
+    // as thousands of nested elements, would overflow that thread's stack.
+    if scan(html, false, false).excessive {
+        return None;
+    }
     css_inline::CSSInliner::options()
         // Only the message's own sheets: linked ones are never fetched.
         .load_remote_stylesheets(false)
@@ -726,6 +732,20 @@ mod tests {
             quoted_body("<body style=\"margin:0\"><p>Light</p></body>"),
             "<p>Light</p>"
         );
+    }
+    #[test]
+    fn deeply_nested_quotes_keep_their_sheets_out() {
+        // css-inline would write each level out with another call and
+        // overflow the stack.
+        let depth = 50_000;
+        let html = format!(
+            "<style>p {{ color: red }}</style>{}<p>Deep</p>{}",
+            "<div>".repeat(depth),
+            "</div>".repeat(depth)
+        );
+        let quoted = quoted_body(&html);
+        assert!(quoted.contains("<p>Deep</p>"));
+        assert!(!quoted.contains("color"));
     }
     #[test]
     fn style_sheets_of_very_large_messages_are_left_out_of_quotes() {

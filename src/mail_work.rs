@@ -1,5 +1,6 @@
 //! Bounded database work for interactive mail navigation and mutations.
 use super::*;
+use flectar_mail_core::models::{ActionKind, CancelledSend, KeptForSending};
 
 #[derive(Clone)]
 struct PageRequest {
@@ -47,6 +48,15 @@ pub(super) struct MailWork {
     opened_at_row: bool,
     moved: HashSet<i32>,
     pending: HashSet<i32>,
+    /// A batch that waits for the user to say whether Trash cancels the
+    /// scheduled sends of its mail.
+    asking: Option<Asking>,
+}
+
+/// A batch of message actions kept for the user's answer to a question.
+struct Asking {
+    core: CoreMailSource,
+    operations: Vec<(i32, MailTarget, Operation)>,
 }
 
 #[derive(Clone)]
@@ -111,6 +121,25 @@ impl Operation {
             _ => false,
         }
     }
+
+    /// The action it takes as the core names it, where that action keeps
+    /// mail that waits to be sent out (a move, or a permanent deletion; see
+    /// `ActionKind::keeps_waiting_mail_out`): its kind, and the folder of a
+    /// move to one.
+    fn core_action(&self) -> Option<(ActionKind, Option<i64>)> {
+        let action = match self {
+            Self::Action(action) => action.as_str(),
+            Self::Drop(MailDropDestination::Action(action)) => action,
+            Self::Drop(MailDropDestination::Folder(id)) => {
+                return Some((ActionKind::Move, Some(*id)));
+            }
+            _ => return None,
+        };
+        ActionKind::parse(action)
+            .filter(ActionKind::keeps_waiting_mail_out)
+            .map(|kind| (kind, None))
+    }
+
     /// What the notice that offers Undo calls it. Permanent deletion,
     /// labels, copies and moves to another account have none.
     fn undo_kind(&self) -> Option<&'static str> {
@@ -168,7 +197,52 @@ struct ActionRequest {
     core: CoreMailSource,
     epoch: u64,
     operations: Vec<(i32, MailTarget, Operation)>,
+    /// The user agreed that Trash cancels the scheduled sends of the mail
+    /// it moves.
+    cancels_sends: bool,
 }
+
+/// Trash would cancel scheduled sends, so it asks first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SendTrashQuestion {
+    /// What the question says moves: "message", "conversation" or
+    /// "several" (a selection of rows).
+    kind: &'static str,
+    /// The scheduled messages whose sends it cancels.
+    count: usize,
+}
+
+/// Why nothing in a batch was done.
+enum Stopped {
+    /// Trash would cancel scheduled sends: the batch waits for the user's
+    /// answer.
+    Asks {
+        question: SendTrashQuestion,
+        core: CoreMailSource,
+        operations: Vec<(i32, MailTarget, Operation)>,
+    },
+    /// The notice tells why, such as a move of nothing but mail that waits
+    /// to be sent.
+    Tells(UiMessage),
+}
+
+/// What a batch does about its mail that waits to be sent, which its moves
+/// leave where it is, as its send files it, and its deletions leave, as its
+/// send needs it.
+#[derive(Debug, PartialEq, Eq)]
+enum Sends {
+    /// Nothing waits, or each move or deletion has other mail to act on.
+    Go,
+    /// Trash would cancel scheduled sends: the user is asked first.
+    Ask(SendTrashQuestion),
+    /// The user said yes, or confirmed a deletion: these drafts' sends are
+    /// cancelled, then the batch goes.
+    Cancel(Vec<i64>),
+    /// A move or deletion would act on nothing but mail that waits, so
+    /// nothing in the batch goes.
+    Refuse(UiMessage),
+}
+
 /// A batch Undo can take back, as its notice tells of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct UndoableBatch {
@@ -197,6 +271,31 @@ struct ActionResult {
     /// Every action said what it does when it was asked for, as a snooze
     /// says when its mail comes back: the status line keeps that.
     reported: bool,
+    /// Nothing in the batch was done.
+    stopped: Option<Stopped>,
+    /// It cancelled a send that another of the user's devices may still
+    /// make.
+    may_still_go_out: bool,
+}
+
+impl ActionResult {
+    /// A batch of the rows `ids` of which nothing was done.
+    fn stopped(epoch: u64, ids: Vec<i32>, stopped: Stopped) -> Self {
+        Self {
+            epoch,
+            ids,
+            completed: vec![],
+            moved: vec![],
+            action_ids: vec![],
+            undoable: None,
+            error: None,
+            deletion_queued: false,
+            transfer_started: None,
+            reported: false,
+            stopped: Some(stopped),
+            may_still_go_out: false,
+        }
+    }
 }
 
 pub(super) fn register(
@@ -243,17 +342,7 @@ pub(super) fn register(
     );
     runtime.spawn(async move {
         while let Some(request) = action_rx.recv().await {
-            let core = request.core;
-            let result = collect_results(
-                request.epoch,
-                request.operations,
-                move |target, operation| {
-                    let core = core.clone();
-                    async move { operation.perform(&core, target).await }
-                },
-            )
-            .await;
-            if updates.send(result).await.is_err() {
+            if updates.send(run(request).await).await.is_err() {
                 break;
             }
         }
@@ -268,7 +357,9 @@ pub(super) fn register(
         opened_at_row: false,
         moved: HashSet::new(),
         pending: HashSet::new(),
+        asking: None,
     });
+    answer_send_trash(app, state);
     let weak = app.as_weak();
     let page_state = state.clone();
     let page_runtime = runtime.clone();
@@ -383,7 +474,7 @@ pub(super) fn register(
         let Some(app) = weak.upgrade() else {
             return;
         };
-        while let Ok(result) = action_results.try_recv() {
+        while let Ok(mut result) = action_results.try_recv() {
             let same_view = {
                 let mut state = action_state.borrow_mut();
                 let work = state.mail_work.as_mut().unwrap();
@@ -409,31 +500,265 @@ pub(super) fn register(
                 app.set_render_status(UiMessage::detail("Mail refresh failed: {}", error));
                 continue;
             }
-            match result.error {
-                Some(error) => {
-                    app.set_render_status(UiMessage::detail("Message action failed: {}", error))
-                }
-                // What became of it is told once the other account has it.
-                None if result.transfer_started == Some(true) => {
-                    app.set_render_status(UiMessage::plain("Moving mail to the other account…"))
-                }
-                None if result.transfer_started == Some(false) => {
-                    app.set_render_status(UiMessage::plain("Copying mail to the other account…"))
-                }
-                None if result.deletion_queued => app.set_render_status(UiMessage::plain(
-                    "Permanent deletion queued. Mail will disappear after the server confirms.",
-                )),
-                None if result.reported => {}
-                None => match result.undoable {
-                    // Something Undo can take back: its notice tells of it.
-                    Some(batch) => crate::undo::gesture(&app, result.action_ids, batch),
-                    None => app.set_render_status(UiMessage::plain("Message action completed.")),
-                },
+            if let Some(Stopped::Asks {
+                question,
+                core,
+                operations,
+            }) = result
+                .stopped
+                .take_if(|stopped| matches!(stopped, Stopped::Asks { .. }))
+            {
+                // The question shows in the main window, which comes forward
+                // when a conversation's own window asked.
+                crate::window_controller::activate(&app, None);
+                ask(&app, &action_state, question, core, operations);
+                continue;
             }
+            report(&app, result);
         }
         // Core events accumulated during a batch need only one metadata/list refresh.
         app.invoke_drain_core_updates();
     });
+}
+
+/// Carry out a batch. Its moves and deletions leave mail that waits to be
+/// sent where it is: Trash asks first whether to cancel scheduled sends, a
+/// deletion the user confirmed cancels them, and a move or deletion of
+/// nothing but such mail does nothing in the batch.
+async fn run(request: ActionRequest) -> ActionResult {
+    let ActionRequest {
+        core,
+        epoch,
+        operations,
+        cancels_sends,
+    } = request;
+    let ids = || operations.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
+    let mut may_still_go_out = false;
+    match check_sends(&core, &operations, cancels_sends).await {
+        Ok(Sends::Go) => {}
+        Ok(Sends::Ask(question)) => {
+            let ids = ids();
+            let asks = Stopped::Asks {
+                question,
+                core,
+                operations,
+            };
+            return ActionResult::stopped(epoch, ids, asks);
+        }
+        Ok(Sends::Refuse(message)) => {
+            return ActionResult::stopped(epoch, ids(), Stopped::Tells(message));
+        }
+        Ok(Sends::Cancel(drafts)) => {
+            for draft in drafts {
+                match core.cancel_scheduled_send(draft).await {
+                    Ok(CancelledSend::NotScheduled | CancelledSend::Cancelled) => {}
+                    Ok(CancelledSend::MayStillGoOut) => may_still_go_out = true,
+                    Err(error) => {
+                        let message = UiMessage::detail("Could not cancel the send: {}", error);
+                        return ActionResult::stopped(epoch, ids(), Stopped::Tells(message));
+                    }
+                }
+            }
+        }
+        Err(error) => {
+            let message = UiMessage::detail("Message action failed: {}", error);
+            return ActionResult::stopped(epoch, ids(), Stopped::Tells(message));
+        }
+    }
+    let mut result = collect_results(epoch, operations, move |target, operation| {
+        let core = core.clone();
+        async move { operation.perform(&core, target).await }
+    })
+    .await;
+    result.may_still_go_out = may_still_go_out;
+    result
+}
+
+/// What the moves and deletions of a batch would leave where it is because
+/// it waits to be sent, and so what the batch does.
+async fn check_sends(
+    core: &CoreMailSource,
+    operations: &[(i32, MailTarget, Operation)],
+    cancels_sends: bool,
+) -> Result<Sends, String> {
+    let actions: Vec<_> = operations
+        .iter()
+        .filter_map(|(_, target, operation)| {
+            operation
+                .core_action()
+                .map(|(kind, folder)| (kind, *target, folder))
+        })
+        .collect();
+    let emptied: Vec<_> = operations
+        .iter()
+        .filter_map(|(_, _, operation)| match operation {
+            Operation::EmptyTrash(account_id) => Some(*account_id),
+            _ => None,
+        })
+        .collect();
+    if actions.is_empty() && emptied.is_empty() {
+        return Ok(Sends::Go);
+    }
+    let kept = if actions.is_empty() {
+        Vec::new()
+    } else {
+        core.kept_for_sending(actions.clone()).await?
+    };
+    let mut moves: Vec<_> = actions
+        .into_iter()
+        .zip(kept)
+        .map(|((kind, target, _), kept)| (kind, matches!(target, MailTarget::Thread(_)), kept))
+        .collect();
+    // Emptying Trash deletes all it holds, so it keeps nothing back.
+    for account_id in emptied {
+        let waiting = core.waiting_in_trash(account_id).await?;
+        moves.push((ActionKind::DeletePermanently, true, waiting));
+    }
+    Ok(sends_in(operations.len(), &moves, cancels_sends))
+}
+
+/// What a batch of `rows` does, from each of its moves' and deletions'
+/// kind, whether it acts on a whole conversation, and the mail it keeps
+/// back (see `Core::kept_for_sending`). Any that would act on nothing but
+/// mail that waits refuses the whole batch, so the rest doesn't go without
+/// Undo. Permanent deletion is confirmed before it gets here, so it cancels
+/// the scheduled sends of what it deletes without asking. A send on its way
+/// out can't be cancelled, so a deletion that would leave one and delete
+/// nothing else is refused.
+fn sends_in(
+    rows: usize,
+    moves: &[(ActionKind, bool, Option<KeptForSending>)],
+    cancels_sends: bool,
+) -> Sends {
+    let mut asked: Vec<i64> = Vec::new();
+    let mut cancels = Vec::new();
+    let mut conversation = false;
+    for (kind, whole, kept) in moves {
+        let Some(kept) = kept else {
+            continue;
+        };
+        let deletes = *kind == ActionKind::DeletePermanently;
+        if *kind == ActionKind::Trash && !kept.scheduled.is_empty() {
+            asked.extend(&kept.scheduled);
+            conversation |= *whole;
+        } else if deletes && (kept.moves_other_mail || kept.sending.is_empty()) {
+            cancels.extend(&kept.scheduled);
+        } else if !kept.moves_other_mail {
+            return Sends::Refuse(if deletes {
+                UiMessage::plain("A message that is being sent can't be deleted.")
+            } else if kept.scheduled.is_empty() {
+                UiMessage::plain("A message that is being sent can't be moved.")
+            } else {
+                UiMessage::plain(
+                    "A scheduled message stays where it is until it's sent. Cancel send to move it.",
+                )
+            });
+        }
+    }
+    asked.sort_unstable();
+    asked.dedup();
+    if !asked.is_empty() && !cancels_sends {
+        return Sends::Ask(SendTrashQuestion {
+            kind: if rows > 1 {
+                "several"
+            } else if conversation {
+                "conversation"
+            } else {
+                "message"
+            },
+            count: asked.len(),
+        });
+    }
+    cancels.extend(asked);
+    cancels.sort_unstable();
+    cancels.dedup();
+    if cancels.is_empty() {
+        Sends::Go
+    } else {
+        Sends::Cancel(cancels)
+    }
+}
+
+/// The answers to whether Trash may cancel scheduled sends: yes queues the
+/// batch that asked, to cancel them and move its mail; no forgets it.
+fn answer_send_trash(app: &AppWindow, state: &Rc<RefCell<InboxState>>) {
+    let weak = app.as_weak();
+    let answer_state = state.clone();
+    app.on_send_trash_confirmed(move || {
+        let Some(app) = weak.upgrade() else {
+            return;
+        };
+        let asked = answer_state
+            .borrow_mut()
+            .mail_work
+            .as_mut()
+            .and_then(|work| work.asking.take());
+        if let Some(Asking { core, operations }) = asked
+            && let Err(error) = enqueue_request(&answer_state, core, operations, true)
+        {
+            crate::undo::warn(&app, UiMessage::detail("Message action failed: {}", error));
+        }
+    });
+    let answer_state = state.clone();
+    app.on_send_trash_cancelled(move || {
+        if let Some(work) = answer_state.borrow_mut().mail_work.as_mut() {
+            work.asking = None;
+        }
+    });
+}
+
+/// Ask whether Trash may cancel scheduled sends, and keep the batch for the
+/// answer.
+fn ask(
+    app: &AppWindow,
+    state: &Rc<RefCell<InboxState>>,
+    question: SendTrashQuestion,
+    core: CoreMailSource,
+    operations: Vec<(i32, MailTarget, Operation)>,
+) {
+    if let Some(work) = state.borrow_mut().mail_work.as_mut() {
+        work.asking = Some(Asking { core, operations });
+    }
+    app.set_send_trash_kind(question.kind.into());
+    app.set_send_trash_count(i32::try_from(question.count).unwrap_or(i32::MAX));
+    app.set_send_trash_open(true);
+}
+
+/// Tell the user what became of a batch of message actions.
+fn report(app: &AppWindow, result: ActionResult) {
+    if let Some(Stopped::Tells(message)) = result.stopped {
+        crate::undo::warn(app, message);
+        return;
+    }
+    match result.error {
+        // A batch with an error offers no Undo, so the notice is free for
+        // the reason the rows stayed in the list.
+        Some(error) => {
+            crate::undo::warn(app, UiMessage::detail("Message action failed: {}", error))
+        }
+        // Trash or a deletion cancelled the send here, and the user must
+        // know another device may still make it.
+        None if result.may_still_go_out => crate::undo::warn(
+            app,
+            UiMessage::plain("Send cancelled here, but another of your devices may still send it."),
+        ),
+        // What became of it is told once the other account has it.
+        None if result.transfer_started == Some(true) => {
+            app.set_render_status(UiMessage::plain("Moving mail to the other account…"))
+        }
+        None if result.transfer_started == Some(false) => {
+            app.set_render_status(UiMessage::plain("Copying mail to the other account…"))
+        }
+        None if result.deletion_queued => app.set_render_status(UiMessage::plain(
+            "Permanent deletion queued. Mail will disappear after the server confirms.",
+        )),
+        None if result.reported => {}
+        None => match result.undoable {
+            // Something Undo can take back: its notice tells of it.
+            Some(batch) => crate::undo::gesture(app, result.action_ids, batch),
+            None => app.set_render_status(UiMessage::plain("Message action completed.")),
+        },
+    }
 }
 
 pub(super) fn refresh(
@@ -559,6 +884,15 @@ pub(super) fn enqueue(
     core: CoreMailSource,
     operations: Vec<(i32, MailTarget, Operation)>,
 ) -> Result<(), String> {
+    enqueue_request(state, core, operations, false)
+}
+
+fn enqueue_request(
+    state: &Rc<RefCell<InboxState>>,
+    core: CoreMailSource,
+    operations: Vec<(i32, MailTarget, Operation)>,
+    cancels_sends: bool,
+) -> Result<(), String> {
     if operations.is_empty() {
         return Err("no message is selected".into());
     }
@@ -587,6 +921,7 @@ pub(super) fn enqueue(
             core,
             epoch: work.epoch,
             operations,
+            cancels_sends,
         },
     )
 }
@@ -657,6 +992,8 @@ where
         deletion_queued: false,
         transfer_started: None,
         reported: true,
+        stopped: None,
+        may_still_go_out: false,
     };
     for (id, target, operation) in operations {
         result.reported &= operation.reports_itself();
@@ -865,6 +1202,442 @@ mod tests {
         )
         .await;
         assert_eq!(deleted.undoable, None);
+    }
+
+    #[test]
+    fn moves_and_deletions_name_their_kind_and_folder_for_the_core() {
+        let trash = Operation::Action("trash".into());
+        assert_eq!(trash.core_action(), Some((ActionKind::Trash, None)));
+        let archive = Operation::Drop(MailDropDestination::Action("archive"));
+        assert_eq!(archive.core_action(), Some((ActionKind::Archive, None)));
+        let folder = Operation::Drop(MailDropDestination::Folder(9));
+        assert_eq!(folder.core_action(), Some((ActionKind::Move, Some(9))));
+        let deletion = Operation::Action("delete_permanently".into());
+        assert_eq!(
+            deletion.core_action(),
+            Some((ActionKind::DeletePermanently, None))
+        );
+        for other in [
+            Operation::Action("star".into()),
+            Operation::EmptyTrash(None),
+            Operation::Drop(MailDropDestination::Transfer(9)),
+            Operation::Snooze(None),
+        ] {
+            assert_eq!(other.core_action(), None);
+        }
+    }
+
+    /// What each move of a batch keeps back because it waits to be sent
+    /// decides whether the batch goes, asks first, or is refused.
+    #[test]
+    fn trash_asks_before_it_cancels_a_send_and_other_moves_of_only_waiting_mail_are_refused() {
+        let kept = |scheduled: &[i64], sending: &[i64], moves_other_mail| {
+            Some(KeptForSending {
+                scheduled: scheduled.to_vec(),
+                sending: sending.to_vec(),
+                moves_other_mail,
+            })
+        };
+        let ask = |kind, count| Sends::Ask(SendTrashQuestion { kind, count });
+        let scheduled_refusal = || {
+            Sends::Refuse(UiMessage::plain(
+                "A scheduled message stays where it is until it's sent. Cancel send to move it.",
+            ))
+        };
+        let sending_refusal = || {
+            Sends::Refuse(UiMessage::plain(
+                "A message that is being sent can't be moved.",
+            ))
+        };
+        let trash = ActionKind::Trash;
+
+        // Nothing waits.
+        assert_eq!(sends_in(1, &[(trash, true, None)], false), Sends::Go);
+        // Trash asks first, about a message, a conversation or a selection.
+        let message = [(trash, false, kept(&[5], &[], false))];
+        assert_eq!(sends_in(1, &message, false), ask("message", 1));
+        let conversation = [(trash, true, kept(&[5, 6], &[], true))];
+        assert_eq!(sends_in(1, &conversation, false), ask("conversation", 2));
+        let selection = [
+            (trash, true, kept(&[5], &[], false)),
+            (trash, true, None),
+            (trash, true, kept(&[6], &[7], true)),
+        ];
+        assert_eq!(sends_in(3, &selection, false), ask("several", 2));
+        // Once the user agrees, it cancels those sends first.
+        let agreed = [(trash, true, kept(&[6, 5], &[7], false))];
+        assert_eq!(sends_in(1, &agreed, true), Sends::Cancel(vec![5, 6]));
+        // Other moves leave such mail where it is and move the rest.
+        let archive = [(ActionKind::Archive, true, kept(&[5], &[], true))];
+        assert_eq!(sends_in(1, &archive, false), Sends::Go);
+        let sending = [(trash, true, kept(&[], &[7], true))];
+        assert_eq!(sends_in(1, &sending, false), Sends::Go);
+        // A move of nothing else is refused, and says what to do.
+        let archive = [(ActionKind::Archive, false, kept(&[5], &[], false))];
+        assert_eq!(sends_in(1, &archive, false), scheduled_refusal());
+        let moved = [(ActionKind::Move, false, kept(&[5], &[7], false))];
+        assert_eq!(sends_in(1, &moved, true), scheduled_refusal());
+        // A send on its way out can't be cancelled, so Trash doesn't offer to.
+        let sending = [(trash, false, kept(&[], &[7], false))];
+        assert_eq!(sends_in(1, &sending, false), sending_refusal());
+        // A refusal stops the whole batch: nothing in it goes without Undo.
+        let mixed = [
+            (trash, true, kept(&[5], &[], false)),
+            (trash, true, kept(&[], &[7], false)),
+        ];
+        assert_eq!(sends_in(2, &mixed, false), sending_refusal());
+    }
+
+    /// A permanent deletion is confirmed before it is made, so it cancels the
+    /// scheduled sends of what it deletes without asking. Mail on its way
+    /// out stays as the rest goes, and a deletion of nothing else is
+    /// refused, as is emptying a Trash that holds any.
+    #[test]
+    fn a_confirmed_deletion_cancels_scheduled_sends_and_leaves_mail_on_its_way_out() {
+        let kept = |scheduled: &[i64], sending: &[i64], moves_other_mail| {
+            Some(KeptForSending {
+                scheduled: scheduled.to_vec(),
+                sending: sending.to_vec(),
+                moves_other_mail,
+            })
+        };
+        let refusal = || {
+            Sends::Refuse(UiMessage::plain(
+                "A message that is being sent can't be deleted.",
+            ))
+        };
+        let delete = ActionKind::DeletePermanently;
+
+        assert_eq!(sends_in(1, &[(delete, true, None)], false), Sends::Go);
+        // Scheduled mail goes with its send cancelled, alone or with the rest.
+        let message = [(delete, false, kept(&[5], &[], false))];
+        assert_eq!(sends_in(1, &message, false), Sends::Cancel(vec![5]));
+        let conversation = [(delete, true, kept(&[6, 5], &[7], true))];
+        assert_eq!(sends_in(1, &conversation, false), Sends::Cancel(vec![5, 6]));
+        // Mail on its way out stays as the rest goes.
+        let sending = [(delete, true, kept(&[], &[7], true))];
+        assert_eq!(sends_in(1, &sending, false), Sends::Go);
+        // A deletion of nothing else is refused, and so is emptying Trash,
+        // which keeps nothing back.
+        let sending = [(delete, false, kept(&[], &[7], false))];
+        assert_eq!(sends_in(1, &sending, false), refusal());
+        let emptied = [(delete, true, kept(&[5], &[7], false))];
+        assert_eq!(sends_in(1, &emptied, false), refusal());
+        // Trash in the same batch still asks first, then both are cancelled.
+        let mixed = [
+            (ActionKind::Trash, false, kept(&[5], &[], false)),
+            (delete, false, kept(&[6], &[], false)),
+        ];
+        assert_eq!(
+            sends_in(2, &mixed, false),
+            Sends::Ask(SendTrashQuestion {
+                kind: "several",
+                count: 1
+            })
+        );
+        assert_eq!(sends_in(2, &mixed, true), Sends::Cancel(vec![5, 6]));
+    }
+
+    #[test]
+    fn a_refused_move_tells_why_until_the_user_closes_the_notice() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        struct Headless(Rc<MinimalSoftwareWindow>);
+        impl slint::platform::Platform for Headless {
+            fn create_window_adapter(
+                &self,
+            ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (favicons, _) = bounded_ui_channel();
+        let (avatars, _) = bounded_ui_channel();
+        let state = Rc::new(RefCell::new(InboxState::empty(
+            None,
+            UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+            None,
+            UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+            false,
+            false,
+            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        )));
+        crate::undo::install(&app, &state, runtime.handle());
+        let notice = app.global::<Notice>();
+
+        for message in [
+            UiMessage::plain(
+                "A scheduled message stays where it is until it's sent. Cancel send to move it.",
+            ),
+            UiMessage::plain("A message that is being sent can't be moved."),
+        ] {
+            let refusal = message.key();
+            report(
+                &app,
+                ActionResult::stopped(0, vec![1], Stopped::Tells(message)),
+            );
+            assert!(notice.get_shown());
+            assert_eq!(notice.get_message().key, refusal);
+            // Nothing moved, so there is nothing to take back.
+            assert_eq!(notice.get_action(), "");
+        }
+
+        // A failure the core reports stays too.
+        let operations = vec![(
+            1,
+            MailTarget::Thread(101),
+            Operation::Action("archive".into()),
+        )];
+        let result = runtime.block_on(collect_results(0, operations, |_, _| async {
+            Err("database busy".to_owned())
+        }));
+        report(&app, result);
+        let message = notice.get_message();
+        assert_eq!(message.key, "Message action failed: {}");
+        assert_eq!(message.argument, "database busy");
+        assert_eq!(notice.get_action(), "");
+    }
+
+    /// The user moves a draft that waits in Scheduled on an IMAP account.
+    /// Archive leaves it where it is and says what to do. Move to trash
+    /// asks first, since it cancels the send: No leaves everything as it
+    /// was, and Yes cancels the send and moves the draft, which Undo in the
+    /// notice puts back in Drafts, no longer scheduled.
+    #[test]
+    fn trash_asks_before_it_cancels_a_scheduled_send() {
+        use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
+        use flectar_mail_core::db::repo;
+        use flectar_mail_core::models::{
+            AccountSettings, Address, AuthKind, ConnectionSecurity, MailConnectionSettings,
+            MailProtocol, Provider, QueueSendArgs, SaveDraftArgs, roles,
+        };
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        struct Headless(Rc<MinimalSoftwareWindow>);
+        impl slint::platform::Platform for Headless {
+            fn create_window_adapter(
+                &self,
+            ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+
+        // An IMAP account whose server does not answer: nothing is sent.
+        let dead_port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let source = runtime
+            .block_on(CoreMailSource::start(
+                flectar_mail_core::config::Paths::for_tests(dir.path()),
+                Arc::new(DevelopmentFileCredentialStore::new(
+                    dir.path().join("credentials.json"),
+                )),
+                Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+            ))
+            .unwrap();
+        let core = source.file_core();
+        let account_id = runtime
+            .block_on(core.db.write(move |conn| {
+                let account_id = repo::accounts::insert(
+                    conn,
+                    &repo::accounts::NewAccount {
+                        email: "later@example.com",
+                        display_name: Some("Later User"),
+                        avatar_url: None,
+                        provider: Provider::Generic,
+                        auth_kind: AuthKind::Password,
+                        mail_protocol: MailProtocol::Imap,
+                        username: "later",
+                        jmap_url: "",
+                        jmap_account_id: None,
+                        incoming_host: "127.0.0.1",
+                        incoming_port: dead_port,
+                        smtp_host: "127.0.0.1",
+                        smtp_port: dead_port,
+                    },
+                    &AccountSettings::new(MailConnectionSettings::new(
+                        ConnectionSecurity::Tls,
+                        ConnectionSecurity::Tls,
+                    )),
+                )?;
+                for (path, role) in [
+                    ("INBOX", roles::INBOX),
+                    ("Sent", roles::SENT),
+                    ("Drafts", roles::DRAFTS),
+                    ("Archive", roles::ARCHIVE),
+                    ("Trash", roles::TRASH),
+                ] {
+                    repo::folders::upsert(conn, account_id, path, None, Some(role))?;
+                }
+                Ok(account_id)
+            }))
+            .unwrap();
+
+        // A new draft from the composer, scheduled for one hour later.
+        let draft_id = runtime
+            .block_on(source.save_draft(SaveDraftArgs {
+                draft_id: None,
+                account_id,
+                from: None,
+                to: vec![Address {
+                    name: Some("Alice Chen".into()),
+                    email: "alice@example.com".into(),
+                }],
+                cc: vec![],
+                bcc: vec![],
+                subject: "Monday plans".into(),
+                body_text: "See you on Monday.".into(),
+                body_html: None,
+                mode: "new".into(),
+                in_reply_to_message_id: None,
+                in_reply_to_header: None,
+                attachments: vec![],
+                request_read_receipt: false,
+                importance: Default::default(),
+            }))
+            .unwrap();
+        runtime
+            .block_on(source.queue_send(QueueSendArgs {
+                draft_id,
+                send_at: Some(chrono::Utc::now().timestamp_millis() + 3_600_000),
+                remind_at: None,
+            }))
+            .unwrap();
+        let thread_id = runtime.block_on(core.scheduled_sends()).unwrap()[0]
+            .thread_id
+            .unwrap();
+        let folder_role = || {
+            runtime
+                .block_on(core.db.read(move |conn| {
+                    Ok(conn.query_row(
+                        "SELECT f.role FROM messages m JOIN folders f ON f.id = m.folder_id
+                         WHERE m.id = ?1",
+                        [draft_id],
+                        |row| row.get::<_, String>(0),
+                    )?)
+                }))
+                .unwrap()
+        };
+        let scheduled = || runtime.block_on(core.scheduled_sends()).unwrap().len();
+
+        let (favicons, _) = bounded_ui_channel();
+        let (avatars, _) = bounded_ui_channel();
+        let state = Rc::new(RefCell::new(InboxState::empty(
+            None,
+            UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+            None,
+            UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+            false,
+            false,
+            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        )));
+        state.borrow_mut().core = Some(source.clone());
+        // The action queue, whose batches the test runs as its worker would.
+        let (actions, mut requests) = tokio::sync::mpsc::channel(8);
+        let (pages, _) = tokio::sync::watch::channel(None);
+        state.borrow_mut().mail_work = Some(MailWork {
+            pages,
+            actions,
+            generation: 0,
+            epoch: 0,
+            loading: false,
+            replace: false,
+            opened_at_row: false,
+            moved: HashSet::new(),
+            pending: HashSet::new(),
+            asking: None,
+        });
+        crate::undo::install(&app, &state, runtime.handle());
+        answer_send_trash(&app, &state);
+        let notice = app.global::<Notice>();
+        let thread = MailTarget::Thread(thread_id);
+        let draft = MailTarget::Message {
+            id: draft_id,
+            thread_id,
+        };
+        // A batch as the user starts it.
+        let start = |target, action: &str| {
+            runtime.block_on(run(ActionRequest {
+                core: source.clone(),
+                epoch: 0,
+                operations: vec![(1, target, Operation::Action(action.into()))],
+                cancels_sends: false,
+            }))
+        };
+
+        // Archive leaves the draft where it is, and the notice says what to
+        // do.
+        report(&app, start(draft, "archive"));
+        assert!(notice.get_shown());
+        assert_eq!(
+            notice.get_message().key,
+            "A scheduled message stays where it is until it's sent. Cancel send to move it."
+        );
+        assert_eq!(folder_role(), roles::DRAFTS);
+        assert_eq!(scheduled(), 1);
+
+        // Move to trash asks first, for the conversation (the default
+        // grouping) and for the message (the grouping by messages).
+        for (target, kind) in [(thread, "conversation"), (draft, "message")] {
+            let result = start(target, "trash");
+            assert!(result.completed.is_empty());
+            let Some(Stopped::Asks {
+                question,
+                core: asked,
+                operations,
+            }) = result.stopped
+            else {
+                panic!("Trash of a scheduled draft asks first");
+            };
+            assert_eq!(question, SendTrashQuestion { kind, count: 1 });
+            ask(&app, &state, question, asked, operations);
+            assert!(app.get_send_trash_open());
+            assert_eq!(app.get_send_trash_kind(), kind);
+            assert_eq!(app.get_send_trash_count(), 1);
+            assert_eq!(folder_role(), roles::DRAFTS);
+            assert_eq!(scheduled(), 1);
+            if kind == "conversation" {
+                // No: the dialog closes, and nothing changes.
+                app.set_send_trash_open(false);
+                app.invoke_send_trash_cancelled();
+                let inbox = state.borrow();
+                assert!(inbox.mail_work.as_ref().unwrap().asking.is_none());
+                assert!(requests.try_recv().is_err());
+            }
+        }
+
+        // Yes cancels the send and moves the draft.
+        app.set_send_trash_open(false);
+        app.invoke_send_trash_confirmed();
+        let request = requests.try_recv().unwrap();
+        assert!(request.cancels_sends);
+        report(&app, runtime.block_on(run(request)));
+        assert_eq!(folder_role(), roles::TRASH);
+        assert_eq!(scheduled(), 0);
+        let message = notice.get_message();
+        assert_eq!(message.key, "{} messages moved to Trash.");
+        assert_eq!(message.argument, "1");
+        assert_eq!(notice.get_action(), "undo");
+
+        // Undo puts the draft back in Drafts, and its send stays cancelled.
+        notice.invoke_act();
+        assert!(!notice.get_shown());
+        assert_eq!(folder_role(), roles::DRAFTS);
+        assert_eq!(scheduled(), 0);
     }
 
     #[tokio::test]

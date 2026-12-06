@@ -84,6 +84,11 @@ const EMAIL_USER_AGENT_STYLE: &str = r#"
   /* Beta.3 follows natural replaced-element sizing. Keep large images fitted
      by default; authored max-width rules still override this reader default. */
   img { max-width: 100%; }
+  /* The fonts of a message that names none. As user-agent rules, any font
+     the sender names wins, as it does in a browser. */
+  html, body {
+    font-family: Arial, "Liberation Sans", "Noto Sans", sans-serif;
+  }
 "#;
 
 /// Blitz's default sheet followed by ours, each parsed once. Documents with the
@@ -98,14 +103,6 @@ pub(crate) fn render_timings_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("FLECTAR_RENDER_TIMINGS").is_some())
 }
-
-const EMAIL_FONT_FALLBACK_STYLE: &str = r#"
-<style data-flectar-mail="font-fallback">
-  html, body {
-    font-family: Arial, "Liberation Sans", "Noto Sans", sans-serif;
-  }
-</style>
-"#;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EmailLink {
@@ -2260,7 +2257,7 @@ fn prepare_email_html_at_with_font_ctx(
 ) -> Result<PreparedEmail, String> {
     let started = render_timings_enabled().then(Instant::now);
     let (html, notice) = crate::email_document::bounded_html(html);
-    let html = html_parser_input(&with_email_font_fallback(&html));
+    let html = html_parser_input(&html);
     struct PreparationAbort(Option<blitz_traits::net::AbortController>);
     impl Drop for PreparationAbort {
         fn drop(&mut self) {
@@ -2339,57 +2336,16 @@ pub fn has_remote_images(html: &str) -> bool {
     crate::email_document::has_remote_images(html)
 }
 
-/// Put the reader's fallback fonts first in the document's head: the email's
-/// own `font-family` rules come after them and win, as they would over a
-/// browser's defaults.
 /// Mail is `text/html`, which browsers parse as HTML whatever its doctype.
 /// Blitz parses a document as XML when it starts with an XHTML doctype, an XML
 /// declaration or an XHTML `<html>`, and there a `<br>` or `<img>` without a
-/// closing slash swallows the content after it. An HTML doctype on a line of
+/// closing slash swallows the content after it and a stylesheet's text
+/// becomes markup. An HTML doctype on a line of
 /// its own in front keeps it HTML (the check reads the first line), and the
 /// HTML parser ignores the message's own doctype after it.
 fn html_parser_input(html: &str) -> String {
     let html = html.strip_prefix('\u{feff}').unwrap_or(html);
     format!("<!DOCTYPE html>\n{html}")
-}
-
-fn with_email_font_fallback(html: &str) -> String {
-    let lower = html.to_ascii_lowercase();
-    // The end of the `<head>` start tag, not of a `<header>`.
-    let head_start_end = lower.match_indices("<head").find_map(|(start, tag)| {
-        let after = start + tag.len();
-        let rest = &lower[after..];
-        if !rest.starts_with(|c: char| c == '>' || c == '/' || c.is_ascii_whitespace()) {
-            return None;
-        }
-        rest.find('>').map(|end| after + end + 1)
-    });
-    if let Some(head_start_end) = head_start_end {
-        let mut output = String::with_capacity(html.len() + EMAIL_FONT_FALLBACK_STYLE.len());
-        output.push_str(&html[..head_start_end]);
-        output.push_str(EMAIL_FONT_FALLBACK_STYLE);
-        output.push_str(&html[head_start_end..]);
-        output
-    } else if let Some(open_end) = lower.find("<body") {
-        let mut output = String::with_capacity(html.len() + EMAIL_FONT_FALLBACK_STYLE.len());
-        output.push_str(&html[..open_end]);
-        output.push_str("<head>");
-        output.push_str(EMAIL_FONT_FALLBACK_STYLE);
-        output.push_str("</head>");
-        output.push_str(&html[open_end..]);
-        output
-    } else if let Some(open_end) = lower
-        .find("<html")
-        .and_then(|start| lower[start..].find('>').map(|end| start + end + 1))
-    {
-        let mut output = String::with_capacity(html.len() + EMAIL_FONT_FALLBACK_STYLE.len());
-        output.push_str(&html[..open_end]);
-        output.push_str(EMAIL_FONT_FALLBACK_STYLE);
-        output.push_str(&html[open_end..]);
-        output
-    } else {
-        format!("<html><head>{EMAIL_FONT_FALLBACK_STYLE}</head><body>{html}</body></html>")
-    }
 }
 
 fn browser_url(href: &str) -> Option<String> {
@@ -2586,20 +2542,26 @@ mod tests {
     use crate::mail::fixtures;
 
     #[test]
-    fn email_font_rules_come_after_the_fallback_fonts() {
-        // The reader's fallback fonts are a default: the email's own rules for
-        // the same elements come later in the cascade and win.
+    fn email_font_rules_override_the_fallback_fonts() {
+        // The reader's fallback fonts are user-agent rules, so a message's own
+        // fonts win, as they do over a browser's defaults.
+        let family = |html: &str| {
+            let mut prepared = prepare_email_html(html).unwrap();
+            prepared.document.resolve(0.0);
+            let node_id = prepared.document.query_selector("#x").unwrap().unwrap();
+            let node = prepared.document.get_node(node_id).unwrap();
+            format!("{:?}", node.primary_styles().unwrap().get_font().font_family)
+        };
+        let fallback = family(r#"<p id="x">x</p>"#);
+        assert!(fallback.contains("Arial"), "{fallback}");
         for html in [
-            "<html><head><style>body{font-family:Georgia}</style></head><body>x</body></html>",
-            "<html><HEAD lang='en'><style>body{font-family:Georgia}</style></HEAD></html>",
+            r#"<html><head><style>body{font-family:Georgia}</style></head><body><p id="x">x</p></body></html>"#,
+            r#"<html><HEAD lang='en'><style>p{font-family:Georgia}</style></HEAD><body><p id="x">x</p></body></html>"#,
+            r#"<body><header>h</header><p id="x" style="font-family: Georgia">x</p></body>"#,
         ] {
-            let html = super::with_email_font_fallback(html);
-            let fallback = html.find("data-flectar-mail=\"font-fallback\"").unwrap();
-            assert!(fallback < html.find("Georgia").unwrap(), "{html}");
+            let family = family(html);
+            assert!(family.contains("Georgia") && !family.contains("Arial"), "{html}: {family}");
         }
-        // A <header> isn't the head.
-        let html = super::with_email_font_fallback("<body><header>x</header></body>");
-        assert!(html.starts_with("<head>"), "{html}");
     }
 
     #[test]

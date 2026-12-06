@@ -59,6 +59,12 @@ class FakePlay(http.server.BaseHTTPRequestHandler):
             return self.respond(404, {"error": {"message": "unknown"}})
         rest = path[2:]
         if path[1] in ("edit-1:validate", "edit-1:commit") and self.command == "POST":
+            # As Play does, a draft app's release that isn't a draft is
+            # accepted on its track and refused when the edit is checked.
+            releases = [release for track in state["tracks"].values() for release in track["releases"]]
+            if state.get("draft_app") and any(release["status"] != "draft" for release in releases):
+                return self.respond(400, {"error": {
+                    "message": "Only releases with status draft may be created on draft app."}})
             return self.respond(200, {"id": "edit-1"})
         if not rest and self.command == "DELETE":
             return self.respond(200, {})
@@ -87,9 +93,6 @@ class FakePlay(http.server.BaseHTTPRequestHandler):
             return self.respond(200, {"versionCode": 1001001, "sha256": hashlib.sha256(body).hexdigest()})
         if len(rest) == 2 and rest[0] == "tracks" and self.command == "PUT":
             track = json.loads(body)
-            if state.get("draft_app") and any(item["status"] != "draft" for item in track["releases"]):
-                return self.respond(400, {"error": {
-                    "message": "Only releases with status draft may be created on draft app."}})
             state["tracks"][rest[1]] = track
             return self.respond(200, state["tracks"][rest[1]])
         return self.respond(404, {"error": {"message": f"unexpected {self.command} {url.path}"}})
@@ -219,7 +222,10 @@ class GooglePlayTests(unittest.TestCase):
         self.assertEqual(status, 0, output)
         self.assertIn("roll out in Play Console", output)
         self.assertEqual(self.server.state["tracks"]["beta"]["releases"][0]["status"], "draft")
-        self.assertEqual(self.calls()[-1], ("POST", "/edit-1:commit", {"changesInReviewBehavior": "ERROR_IF_IN_REVIEW"}))
+        calls = [(method, path) for method, path, query in self.calls()]
+        self.assertEqual(calls[-4:], [("POST", "/edit-1:validate"), ("PUT", "/edit-1/tracks/beta"),
+                                      ("POST", "/edit-1:validate"), ("POST", "/edit-1:commit")],
+                         "the refused release is put again as a draft before the edit is committed")
 
     def test_api_errors_discard_the_edit_and_fail(self):
         self.server.state["failures"][("GET", APP + "/edits/edit-1/listings")] = 403

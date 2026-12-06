@@ -37,29 +37,47 @@ pub struct OnlineMeeting {
 pub struct GraphAttendee {
     pub email: String,
     pub name: Option<String>,
+    /// "required", "optional" or "resource", a room or equipment.
+    pub kind: &'static str,
 }
 
-/// A calendar event to create in the user's Microsoft 365 calendar.
+/// A calendar event to create in the user's Microsoft 365 calendar, or the
+/// fields of one to change there. A field left `None` keeps what Outlook
+/// has, so an update sends only what changed (`PATCH` leaves the rest).
+#[derive(Default)]
 pub struct GraphEvent<'a> {
-    pub subject: &'a str,
-    pub body_html: Option<String>,
-    pub location: Option<&'a str>,
+    pub subject: Option<&'a str>,
+    /// Plain text, which Outlook turns into its own formatted body. Empty
+    /// takes the body away.
+    pub body: Option<String>,
+    /// `Some(None)` takes the location away.
+    pub location: Option<Option<&'a str>>,
+    pub times: Option<GraphTimes>,
+    pub attendees: Option<Vec<GraphAttendee>>,
+    /// The one reminder Outlook keeps for it, in minutes before it starts:
+    /// `Some(None)` for none.
+    pub reminder: Option<Option<i64>>,
+}
+
+/// When an event takes place, sent in UTC.
+pub struct GraphTimes {
     pub start_ms: i64,
     pub end_ms: i64,
     pub all_day: bool,
-    pub attendees: Vec<GraphAttendee>,
 }
 
 /// Send a JSON request to Graph. `path_or_url` is either a v1.0 path
 /// (`/me/events`) or an absolute URL (delta/next links come back absolute).
-/// `401`/`403` map to `NeedsReauth` so callers can trigger consent. Returns
-/// the HTTP status and raw body so callers can react to e.g. `410 Gone`.
+/// `prefer` is a `Prefer` header, such as [`BODY_AS_TEXT`]. `401`/`403` map
+/// to `NeedsReauth` so callers can trigger consent. Returns the HTTP status
+/// and raw body so callers can react to e.g. `410 Gone`.
 async fn request_raw(
     owner: Owner,
     method: reqwest::Method,
     access_token: &str,
     path_or_url: &str,
     body: Option<&serde_json::Value>,
+    prefer: Option<&str>,
 ) -> Result<(u16, String)> {
     let url = validated_graph_url(path_or_url)?;
     // reqwest is built without the `json` feature here, so set the body/headers
@@ -67,15 +85,15 @@ async fn request_raw(
     let mut req = graph_http_client(owner)?
         .request(method, url)
         .bearer_auth(access_token);
+    if let Some(prefer) = prefer {
+        req = req.header("Prefer", prefer);
+    }
     if let Some(body) = body {
         req = req
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body.to_string());
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| CoreError::Network(format!("graph request failed: {e}")))?;
+    let resp = req.send().await.map_err(send_error)?;
 
     let status = resp.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
@@ -123,7 +141,7 @@ async fn request_json(
     body: Option<&serde_json::Value>,
 ) -> Result<serde_json::Value> {
     let m = method.clone();
-    let (status, text) = request_raw(owner, method, access_token, path_or_url, body).await?;
+    let (status, text) = request_raw(owner, method, access_token, path_or_url, body, None).await?;
     if !(200..300).contains(&status) {
         return Err(CoreError::Network(format!(
             "graph {m} request failed ({status}): {}",
@@ -131,6 +149,17 @@ async fn request_json(
         )));
     }
     serde_json::from_str(&text).map_err(|e| CoreError::Other(format!("graph response parse: {e}")))
+}
+
+/// A request that never got an answer. Unreachable is offline, as for the
+/// other calendar servers, so calendar sync and its queued changes wait for
+/// the network instead of failing.
+fn send_error(error: reqwest::Error) -> CoreError {
+    if error.is_connect() || error.is_timeout() {
+        CoreError::Offline
+    } else {
+        CoreError::Network(format!("graph request failed: {error}"))
+    }
 }
 
 fn validated_graph_url(path_or_url: &str) -> Result<url::Url> {
@@ -220,31 +249,294 @@ pub async fn create_online_meeting(
 }
 
 fn event_payload(ev: &GraphEvent<'_>) -> Result<serde_json::Value> {
-    let attendees: Vec<serde_json::Value> = ev
-        .attendees
-        .iter()
-        .map(|a| {
-            serde_json::json!({
-                "emailAddress": { "address": a.email, "name": a.name },
-                "type": "required",
+    let mut payload = serde_json::Map::new();
+    if let Some(subject) = ev.subject {
+        payload.insert("subject".into(), subject.into());
+    }
+    if let Some(text) = &ev.body {
+        payload.insert(
+            "body".into(),
+            serde_json::json!({ "contentType": "text", "content": text }),
+        );
+    }
+    if let Some(location) = ev.location {
+        let location = match location {
+            Some(name) => serde_json::json!({ "displayName": name }),
+            None => serde_json::Value::Null,
+        };
+        payload.insert("location".into(), location);
+    }
+    if let Some(times) = &ev.times {
+        let at = |ms| -> Result<serde_json::Value> {
+            Ok(serde_json::json!({
+                "dateTime": graph_datetime(ms, times.all_day)?,
+                "timeZone": "UTC",
+            }))
+        };
+        payload.insert("isAllDay".into(), times.all_day.into());
+        payload.insert("start".into(), at(times.start_ms)?);
+        payload.insert("end".into(), at(times.end_ms)?);
+    }
+    if let Some(attendees) = &ev.attendees {
+        let attendees = attendees
+            .iter()
+            .map(|a| {
+                serde_json::json!({
+                    "emailAddress": { "address": a.email, "name": a.name },
+                    "type": a.kind,
+                })
             })
-        })
-        .collect();
+            .collect();
+        payload.insert("attendees".into(), serde_json::Value::Array(attendees));
+    }
+    if let Some(minutes) = ev.reminder
+        && let serde_json::Value::Object(reminder) = reminder_payload(minutes)
+    {
+        payload.extend(reminder);
+    }
+    Ok(serde_json::Value::Object(payload))
+}
 
-    let mut payload = serde_json::json!({
-        "subject": ev.subject,
-        "isAllDay": ev.all_day,
-        "start": { "dateTime": graph_datetime(ev.start_ms, ev.all_day)?, "timeZone": "UTC" },
-        "end": { "dateTime": graph_datetime(ev.end_ms, ev.all_day)?, "timeZone": "UTC" },
-        "attendees": attendees,
+/// The fields of an event that hold its one reminder: `minutes` before it
+/// starts, or none.
+fn reminder_payload(minutes: Option<i64>) -> serde_json::Value {
+    match minutes {
+        Some(minutes) => serde_json::json!({
+            "isReminderOn": true,
+            "reminderMinutesBeforeStart": minutes,
+        }),
+        None => serde_json::json!({ "isReminderOn": false }),
+    }
+}
+
+/// Set the one reminder Outlook keeps for an event (`PATCH
+/// /me/events/{id}`): `minutes` before it starts, or none. A meeting the user
+/// was invited to has its own reminder in their calendar, and changing it
+/// tells nobody.
+pub async fn set_event_reminder(
+    owner: Owner,
+    access_token: &str,
+    event_id: &str,
+    minutes: Option<i64>,
+) -> Result<()> {
+    let url = graph_resource_url(&["me", "events", event_id])?;
+    request_json(
+        owner,
+        reqwest::Method::PATCH,
+        access_token,
+        url.as_str(),
+        Some(&reminder_payload(minutes)),
+    )
+    .await
+    .map(|_| ())
+}
+
+/// What Outlook keeps of an event's reminder (MS-OXORMDR 2.2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReminderSignal {
+    /// None is set, or one that went off was dismissed: Exchange turns the
+    /// reminder of an event that doesn't repeat off then.
+    Off,
+    /// When it goes off next (PidLidReminderSignalTime), which a snooze on
+    /// any device moves, and a dismissal of a series' reminder too: to its
+    /// next occurrence's, or to 4501-01-01 when none is left. A series
+    /// keeps one, on its master.
+    At(i64),
+    /// Graph didn't say.
+    Unknown,
+}
+
+/// The MAPI property Outlook keeps a reminder's next time in, by the name
+/// Graph gives extended properties: PidLidReminderSignalTime (MS-OXPROPS
+/// 2.223).
+const REMINDER_SIGNAL_TIME: &str = "SystemTime {00062008-0000-0000-C000-000000000046} Id 0x8560";
+
+/// Read what Outlook keeps of the reminder of event `event_id`: `GET
+/// /me/events/{id}` with the signal time as an extended property, the only
+/// way Graph gives it.
+pub async fn reminder_signal(
+    owner: Owner,
+    access_token: &str,
+    event_id: &str,
+) -> Result<ReminderSignal> {
+    let mut url = graph_resource_url(&["me", "events", event_id])?;
+    url.query_pairs_mut()
+        .append_pair("$select", "id,isReminderOn")
+        .append_pair(
+            "$expand",
+            &format!("singleValueExtendedProperties($filter=id eq '{REMINDER_SIGNAL_TIME}')"),
+        );
+    let event = request_json(
+        owner,
+        reqwest::Method::GET,
+        access_token,
+        url.as_str(),
+        None,
+    )
+    .await?;
+    Ok(reminder_signal_of(&event))
+}
+
+/// What an event, as Graph gives it from [`reminder_signal`], says of its
+/// reminder.
+fn reminder_signal_of(event: &serde_json::Value) -> ReminderSignal {
+    match event
+        .get("isReminderOn")
+        .and_then(serde_json::Value::as_bool)
+    {
+        Some(false) => return ReminderSignal::Off,
+        Some(true) => {}
+        None => return ReminderSignal::Unknown,
+    }
+    event
+        .get("singleValueExtendedProperties")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|property| {
+            property
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|id| id.eq_ignore_ascii_case(REMINDER_SIGNAL_TIME))
+        })
+        .and_then(|property| property.get("value")?.as_str())
+        .and_then(signal_time)
+        .map_or(ReminderSignal::Unknown, ReminderSignal::At)
+}
+
+/// A time as Exchange gives an extended property's: ISO 8601, with or
+/// without a fraction of a second, in UTC when it names no offset.
+fn signal_time(value: &str) -> Option<i64> {
+    let value = value.trim();
+    if let Ok(time) = chrono::DateTime::parse_from_rfc3339(value) {
+        return Some(time.timestamp_millis());
+    }
+    chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
+        .ok()
+        .map(|time| time.and_utc().timestamp_millis())
+}
+
+/// Dismiss the reminder Outlook shows for an event, on every device of the
+/// user's (`POST /me/events/{id}/dismissReminder`). For a series it moves
+/// on to the next occurrence (MS-OXORMDR 3.1.4.6.2). Exchange keeps it in
+/// the user's own copy and tells no one else. False when Outlook doesn't
+/// have the event any more, or turns it down.
+pub async fn dismiss_reminder(owner: Owner, access_token: &str, event_id: &str) -> Result<bool> {
+    reminder_action(owner, access_token, event_id, "dismissReminder", None).await
+}
+
+/// Snooze the reminder Outlook shows for an event until `until`, on every
+/// device of the user's (`POST /me/events/{id}/snoozeReminder`). A series'
+/// snooze is to go no later than its next occurrence's reminder
+/// (MS-OXORMDR 3.1.4.7.2), which the caller sees to. False as for
+/// [`dismiss_reminder`].
+pub async fn snooze_reminder(
+    owner: Owner,
+    access_token: &str,
+    event_id: &str,
+    until: i64,
+) -> Result<bool> {
+    let body = serde_json::json!({
+        "newReminderTime": { "dateTime": graph_datetime(until, false)?, "timeZone": "UTC" },
     });
-    if let Some(html) = &ev.body_html {
-        payload["body"] = serde_json::json!({ "contentType": "HTML", "content": html });
+    reminder_action(owner, access_token, event_id, "snoozeReminder", Some(&body)).await
+}
+
+async fn reminder_action(
+    owner: Owner,
+    access_token: &str,
+    event_id: &str,
+    action: &str,
+    body: Option<&serde_json::Value>,
+) -> Result<bool> {
+    let url = graph_resource_url(&["me", "events", event_id, action])?;
+    let (status, text) = request_raw(
+        owner,
+        reqwest::Method::POST,
+        access_token,
+        url.as_str(),
+        body,
+        None,
+    )
+    .await?;
+    match status {
+        200..=299 => Ok(true),
+        400..=499 => {
+            tracing::info!(
+                "graph {action} turned down ({status}): {}",
+                response_excerpt(&text)
+            );
+            Ok(false)
+        }
+        _ => Err(CoreError::Network(format!(
+            "graph {action} failed ({status}): {}",
+            response_excerpt(&text)
+        ))),
     }
-    if let Some(loc) = ev.location {
-        payload["location"] = serde_json::json!({ "displayName": loc });
+}
+
+/// Whether calendar `calendar_id` is the user's own (`GET
+/// /me/calendars/{id}`): their default calendar, or one they may share
+/// whose owner is the default calendar's. A calendar someone shares with
+/// the user names that person as its owner, the user can't share it on,
+/// and its reminders are that person's.
+pub async fn owns_calendar(owner: Owner, access_token: &str, calendar_id: &str) -> Result<bool> {
+    let mut url = graph_resource_url(&["me", "calendars", calendar_id])?;
+    url.query_pairs_mut()
+        .append_pair("$select", "id,isDefaultCalendar,canShare,owner");
+    let calendar = request_json(
+        owner,
+        reqwest::Method::GET,
+        access_token,
+        url.as_str(),
+        None,
+    )
+    .await?;
+    if owned_calendar(&calendar, None) {
+        return Ok(true);
     }
-    Ok(payload)
+    if calendar
+        .get("canShare")
+        .and_then(serde_json::Value::as_bool)
+        != Some(true)
+    {
+        return Ok(false);
+    }
+    let default = request_json(
+        owner,
+        reqwest::Method::GET,
+        access_token,
+        "/me/calendar?$select=id,owner",
+        None,
+    )
+    .await?;
+    Ok(owned_calendar(&calendar, Some(&default)))
+}
+
+/// Whether `calendar`, as Graph gives it, is the user's own, by the user's
+/// default calendar `default` when it isn't that one (see
+/// [`owns_calendar`]).
+fn owned_calendar(calendar: &serde_json::Value, default: Option<&serde_json::Value>) -> bool {
+    if calendar
+        .get("isDefaultCalendar")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        return true;
+    }
+    let owner = |calendar: &serde_json::Value| {
+        calendar
+            .pointer("/owner/address")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|address| !address.is_empty())
+            .map(str::to_ascii_lowercase)
+    };
+    calendar
+        .get("canShare")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+        && owner(calendar).is_some_and(|address| default.and_then(owner) == Some(address))
 }
 
 /// Create an event in a Microsoft 365 calendar (the default one when
@@ -269,7 +561,8 @@ pub async fn create_calendar_event(
         .to_string())
 }
 
-/// Update an existing event via `PATCH /me/events/{id}`.
+/// Change the fields `ev` has of an existing event (`PATCH
+/// /me/events/{id}`). Outlook keeps the others as they are.
 pub async fn update_calendar_event(
     owner: Owner,
     access_token: &str,
@@ -297,6 +590,7 @@ pub async fn delete_calendar_event(owner: Owner, access_token: &str, event_id: &
         reqwest::Method::DELETE,
         access_token,
         url.as_str(),
+        None,
         None,
     )
     .await?;
@@ -351,6 +645,7 @@ pub async fn answer_event(
         access_token,
         url.as_str(),
         Some(&body),
+        None,
     )
     .await?;
     if (200..300).contains(&status) {
@@ -511,15 +806,31 @@ pub struct DeltaEvent {
     pub series_master_id: Option<String>,
     pub etag: Option<String>,
     pub subject: Option<String>,
+    /// The whole body as plain text (see [`body_text`]).
+    pub body: Option<String>,
     pub body_preview: Option<String>,
     pub location: Option<String>,
     pub organizer_email: Option<String>,
-    pub attendees: Vec<(String, Option<String>, Option<String>)>, // (email, name, partstat)
+    pub attendees: Vec<DeltaAttendee>,
     pub join_url: Option<String>,
     pub start_ms: i64,
     pub end_ms: Option<i64>,
     pub all_day: bool,
     pub cancelled: bool,
+    /// Minutes before the start that Outlook reminds of it, when it does
+    /// (`isReminderOn`, `reminderMinutesBeforeStart`).
+    pub reminder_minutes: Option<i64>,
+}
+
+/// One attendee of a delta event.
+pub struct DeltaAttendee {
+    pub email: String,
+    pub name: Option<String>,
+    /// Their answer as iCalendar has it: NEEDS-ACTION, ACCEPTED, TENTATIVE
+    /// or DECLINED.
+    pub partstat: Option<String>,
+    /// "required", "optional" or "resource".
+    pub kind: Option<String>,
 }
 
 pub struct DeltaPage {
@@ -548,7 +859,15 @@ pub fn delta_url(calendar_id: &str, start_ms: i64, end_ms: i64) -> Result<String
 /// means the delta token expired (`410 Gone`): the caller restarts from a
 /// fresh `delta_url`.
 pub async fn delta_page(owner: Owner, access_token: &str, url: &str) -> Result<Option<DeltaPage>> {
-    let (status, text) = request_raw(owner, reqwest::Method::GET, access_token, url, None).await?;
+    let (status, text) = request_raw(
+        owner,
+        reqwest::Method::GET,
+        access_token,
+        url,
+        None,
+        Some(BODY_AS_TEXT),
+    )
+    .await?;
     if status == 410 {
         return Ok(None);
     }
@@ -591,6 +910,7 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
             series_master_id: None,
             etag: None,
             subject: None,
+            body: None,
             body_preview: None,
             location: None,
             organizer_email: None,
@@ -600,6 +920,7 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
             end_ms: None,
             all_day: false,
             cancelled: false,
+            reminder_minutes: None,
         });
     }
     let s = |path: &[&str]| -> Option<String> {
@@ -638,7 +959,13 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
                     "tentativelyAccepted" => "TENTATIVE".to_string(),
                     _ => "NEEDS-ACTION".to_string(),
                 });
-            Some((email, name, partstat))
+            let kind = a.get("type").and_then(|x| x.as_str()).map(str::to_owned);
+            Some(DeltaAttendee {
+                email,
+                name,
+                partstat,
+                kind,
+            })
         })
         .collect();
     Some(DeltaEvent {
@@ -648,6 +975,7 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
         series_master_id: s(&["seriesMasterId"]),
         etag: s(&["@odata.etag"]).or_else(|| s(&["changeKey"])),
         subject: s(&["subject"]),
+        body: v.get("body").and_then(body_text),
         body_preview: s(&["bodyPreview"]),
         location: s(&["location", "displayName"]),
         organizer_email: s(&["organizer", "emailAddress", "address"]),
@@ -660,8 +988,36 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
             .get("isCancelled")
             .and_then(|x| x.as_bool())
             .unwrap_or(false),
+        reminder_minutes: v
+            .get("isReminderOn")
+            .and_then(|x| x.as_bool())
+            .filter(|&on| on)
+            .and_then(|_| v.get("reminderMinutesBeforeStart")?.as_i64())
+            .filter(|&minutes| minutes >= 0),
         id,
     })
+}
+
+/// Asks Graph for event bodies as plain text, which Outlook makes of them
+/// itself, instead of HTML.
+const BODY_AS_TEXT: &str = r#"outlook.body-content-type="text""#;
+
+/// An event's body (an `itemBody`) as plain text. It is HTML when Graph
+/// didn't take [`BODY_AS_TEXT`], which it documents for reading single
+/// events and lists, and that is read as text here.
+fn body_text(body: &serde_json::Value) -> Option<String> {
+    let content = body.get("content")?.as_str()?;
+    let html = body
+        .get("contentType")
+        .and_then(|kind| kind.as_str())
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("html"));
+    let text = if html {
+        mail_parser::decoders::html::html_to_text(content)
+    } else {
+        content.replace("\r\n", "\n")
+    };
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 /// Parse a Graph `{ dateTime, timeZone }` pair into epoch ms. Graph returns
@@ -701,6 +1057,109 @@ fn graph_datetime(ms: i64, all_day: bool) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_what_outlook_keeps_of_a_reminder() {
+        use chrono::TimeZone;
+        let event = |on: serde_json::Value, properties: serde_json::Value| {
+            serde_json::json!({
+                "id": "AAMk",
+                "isReminderOn": on,
+                "singleValueExtendedProperties": properties,
+            })
+        };
+        let signal = |value: &str| {
+            serde_json::json!([{
+                "id": "SystemTime {00062008-0000-0000-c000-000000000046} Id 0x8560",
+                "value": value,
+            }])
+        };
+        let at = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 7, 8, 45, 0)
+            .unwrap()
+            .timestamp_millis();
+        for value in [
+            "2026-12-07T08:45:00Z",
+            "2026-12-07T08:45:00.0000000Z",
+            "2026-12-07T08:45:00",
+            "2026-12-07T09:45:00+01:00",
+        ] {
+            assert_eq!(
+                reminder_signal_of(&event(true.into(), signal(value))),
+                ReminderSignal::At(at),
+                "{value}"
+            );
+        }
+        // Nothing left to remind of in a series.
+        let none_left = chrono::Utc
+            .with_ymd_and_hms(4501, 1, 1, 0, 0, 0)
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(
+            reminder_signal_of(&event(true.into(), signal("4501-01-01T00:00:00Z"))),
+            ReminderSignal::At(none_left)
+        );
+        assert_eq!(
+            reminder_signal_of(&event(false.into(), signal("2026-12-07T08:45:00Z"))),
+            ReminderSignal::Off
+        );
+        for unsaid in [
+            event(true.into(), serde_json::Value::Null),
+            event(true.into(), signal("soon")),
+            event(serde_json::Value::Null, signal("2026-12-07T08:45:00Z")),
+        ] {
+            assert_eq!(reminder_signal_of(&unsaid), ReminderSignal::Unknown);
+        }
+    }
+
+    #[test]
+    fn a_calendar_is_the_users_own_by_its_owner_and_sharing() {
+        let calendar = |default: bool, can_share: bool, owner: &str| {
+            serde_json::json!({
+                "isDefaultCalendar": default,
+                "canShare": can_share,
+                "owner": { "name": "Owner", "address": owner },
+            })
+        };
+        let default = calendar(true, true, "Me@Example.com");
+        assert!(owned_calendar(&default, None));
+        assert!(owned_calendar(
+            &calendar(false, true, "me@example.com "),
+            Some(&default)
+        ));
+        // Another's, shared with the user, or a calendar of a group's.
+        assert!(!owned_calendar(
+            &calendar(false, false, "me@example.com"),
+            Some(&default)
+        ));
+        assert!(!owned_calendar(
+            &calendar(false, true, "boss@example.com"),
+            Some(&default)
+        ));
+        assert!(!owned_calendar(&calendar(false, true, ""), Some(&default)));
+        assert!(!owned_calendar(
+            &calendar(false, true, "me@example.com"),
+            None
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_server_is_offline() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let error = crate::net::tls::client_builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://127.0.0.1:{port}/"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(matches!(send_error(error), CoreError::Offline));
+    }
 
     fn ms(time: &str) -> i64 {
         chrono::DateTime::parse_from_rfc3339(time)
@@ -776,6 +1235,7 @@ mod tests {
             "organizer": { "emailAddress": { "address": "boss@x.com", "name": "Boss" } },
             "attendees": [
                 { "emailAddress": { "address": "a@x.com", "name": "A" },
+                  "type": "optional",
                   "status": { "response": "tentativelyAccepted" } }
             ],
             "onlineMeeting": { "joinUrl": "https://teams.microsoft.com/l/x" },
@@ -788,7 +1248,8 @@ mod tests {
         assert_eq!(ev.ical_uid.as_deref(), Some("040000008200E0"));
         assert_eq!(ev.location.as_deref(), Some("Room 1"));
         assert_eq!(ev.organizer_email.as_deref(), Some("boss@x.com"));
-        assert_eq!(ev.attendees[0].2.as_deref(), Some("TENTATIVE"));
+        assert_eq!(ev.attendees[0].partstat.as_deref(), Some("TENTATIVE"));
+        assert_eq!(ev.attendees[0].kind.as_deref(), Some("optional"));
         assert_eq!(
             ev.join_url.as_deref(),
             Some("https://teams.microsoft.com/l/x")
@@ -808,6 +1269,138 @@ mod tests {
         });
         let ev = parse_delta_event(&v).unwrap();
         assert_eq!(ev.series_master_id.as_deref(), Some("AAMkAD1-master"));
+    }
+
+    #[test]
+    fn a_new_event_takes_its_reminder_along() {
+        let event = |reminder| GraphEvent {
+            subject: Some("Review"),
+            reminder,
+            ..GraphEvent::default()
+        };
+        let fields = |reminder| {
+            let payload = event_payload(&event(reminder)).unwrap();
+            (
+                payload.get("isReminderOn").cloned(),
+                payload.get("reminderMinutesBeforeStart").cloned(),
+            )
+        };
+        assert_eq!(fields(Some(Some(10))), (Some(true.into()), Some(10.into())));
+        assert_eq!(fields(Some(None)), (Some(false.into()), None));
+        assert_eq!(fields(None), (None, None), "Outlook's own stays");
+        assert_eq!(
+            reminder_payload(Some(0)),
+            serde_json::json!({"isReminderOn": true, "reminderMinutesBeforeStart": 0})
+        );
+    }
+
+    #[test]
+    fn an_update_sends_only_the_fields_it_has() {
+        let payload = event_payload(&GraphEvent {
+            location: Some(None),
+            times: Some(GraphTimes {
+                start_ms: 1_796_000_000_000,
+                end_ms: 1_796_003_600_000,
+                all_day: false,
+            }),
+            ..GraphEvent::default()
+        })
+        .unwrap();
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "location": null,
+                "isAllDay": false,
+                "start": { "dateTime": "2026-11-30T00:53:20", "timeZone": "UTC" },
+                "end": { "dateTime": "2026-11-30T01:53:20", "timeZone": "UTC" },
+            })
+        );
+
+        let payload = event_payload(&GraphEvent {
+            subject: Some("Review"),
+            body: Some("Agenda <b>first</b>".into()),
+            attendees: Some(vec![GraphAttendee {
+                email: "ana@example.com".into(),
+                name: Some("Ana".into()),
+                kind: "optional",
+            }]),
+            ..GraphEvent::default()
+        })
+        .unwrap();
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "subject": "Review",
+                "body": { "contentType": "text", "content": "Agenda <b>first</b>" },
+                "attendees": [{
+                    "emailAddress": { "address": "ana@example.com", "name": "Ana" },
+                    "type": "optional",
+                }],
+            })
+        );
+        assert_eq!(
+            event_payload(&GraphEvent::default()).unwrap(),
+            serde_json::json!({})
+        );
+    }
+
+    #[test]
+    fn reads_the_whole_body_as_text() {
+        let body = |body: serde_json::Value| {
+            let v = serde_json::json!({
+                "id": "AAMkAD1",
+                "bodyPreview": "Agenda",
+                "body": body,
+                "start": { "dateTime": "2026-08-01T09:00:00.0000000", "timeZone": "UTC" },
+            });
+            parse_delta_event(&v).unwrap().body
+        };
+        assert_eq!(
+            body(serde_json::json!({
+                "contentType": "text",
+                "content": "Agenda\r\n\r\nhttps://meet.example/j/1\r\n",
+            }))
+            .as_deref(),
+            Some("Agenda\n\nhttps://meet.example/j/1")
+        );
+        // HTML when Graph doesn't give text.
+        assert_eq!(
+            body(serde_json::json!({
+                "contentType": "html",
+                "content": "<html><head><style>p { margin: 0 }</style></head>\
+                            <body>Agenda<br>Q&amp;A</body></html>",
+            }))
+            .as_deref(),
+            Some("Agenda\nQ&A")
+        );
+        assert_eq!(
+            body(serde_json::json!({ "contentType": "text", "content": " \r\n" })),
+            None
+        );
+    }
+
+    #[test]
+    fn reads_the_reminder_outlook_gives() {
+        let event = |reminder: serde_json::Value| {
+            let mut v = serde_json::json!({
+                "id": "AAMkAD1",
+                "start": { "dateTime": "2026-08-01T09:00:00.0000000", "timeZone": "UTC" },
+                "end": { "dateTime": "2026-08-01T10:00:00.0000000", "timeZone": "UTC" }
+            });
+            v.as_object_mut()
+                .unwrap()
+                .extend(reminder.as_object().unwrap().clone());
+            parse_delta_event(&v).unwrap().reminder_minutes
+        };
+        assert_eq!(
+            event(serde_json::json!({"isReminderOn": true, "reminderMinutesBeforeStart": 15})),
+            Some(15)
+        );
+        assert_eq!(
+            event(serde_json::json!({"isReminderOn": false, "reminderMinutesBeforeStart": 15})),
+            None
+        );
+        assert_eq!(event(serde_json::json!({})), None);
     }
 
     #[test]

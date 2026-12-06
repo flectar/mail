@@ -45,6 +45,8 @@ async fn seed(db: &Db, port: u16) -> i64 {
             ("INBOX", roles::INBOX),
             ("Sent", roles::SENT),
             ("Drafts", roles::DRAFTS),
+            ("Archive", roles::ARCHIVE),
+            ("Trash", roles::TRASH),
         ] {
             repo::folders::upsert(conn, account_id, path, None, Some(role))?;
         }
@@ -145,6 +147,357 @@ async fn a_scheduled_draft_waits_moves_and_cancels() {
     assert!(core.scheduled_sends().await.unwrap().is_empty());
     assert_eq!(scheduled_threads(&core).await, 0);
     assert_eq!(drafts(&core).await, 1);
+}
+
+/// Mail that waits to be sent stays where it is as the rest of its
+/// conversation moves, and its send files it. A move of nothing else is
+/// refused, with what to do, until the send is cancelled. A send on its way
+/// out can't be cancelled, and a send its mail server took went out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_draft_stays_out_of_moves_until_its_send_is_cancelled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = Paths::for_tests(tmp.path());
+    paths.ensure().unwrap();
+    let db = Db::open(&paths.db_file()).unwrap();
+    let account_id = seed(&db, dead_port()).await;
+    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+
+    let draft_id = draft(&core, account_id).await;
+    core.queue_send(QueueSendArgs {
+        draft_id,
+        send_at: Some(now_ms() + 3_600_000),
+        remind_at: None,
+    })
+    .await
+    .expect("schedule");
+    let thread_id = core.scheduled_sends().await.unwrap()[0].thread_id.unwrap();
+    let (received, trash) = db
+        .write(move |conn| {
+            conn.execute(
+                "INSERT INTO messages (thread_id, account_id, folder_id, uid, subject, from_addr, date)
+                 SELECT ?1, ?2, id, 1, 'Monday plans', 'alice@example.com', 1000
+                 FROM folders WHERE account_id = ?2 AND role = 'inbox'",
+                [thread_id, account_id],
+            )?;
+            let received = conn.last_insert_rowid();
+            let trash = repo::folders::by_role(conn, account_id, roles::TRASH)?.unwrap().id;
+            Ok((received, trash))
+        })
+        .await
+        .unwrap();
+    let file = async |kind, target, folder: Option<i64>| {
+        core.perform_action(PerformActionArgs {
+            kind,
+            target,
+            params: folder.map(|id| ActionParams {
+                wake_at: None,
+                target_folder_id: Some(id),
+                label_id: None,
+            }),
+        })
+        .await
+        .map(|result| result.action_ids.len())
+    };
+    let thread = || ActionTarget::Threads(vec![thread_id]);
+    let message = |id| ActionTarget::Messages(vec![id]);
+    let folder_role = async |id: i64| {
+        db.read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT f.role FROM messages m JOIN folders f ON f.id = m.folder_id
+                 WHERE m.id = ?1",
+                [id],
+                |row| row.get::<_, String>(0),
+            )?)
+        })
+        .await
+        .unwrap()
+    };
+
+    // What a move keeps back is known before anything changes.
+    let kept = core
+        .kept_for_sending(vec![
+            (ActionKind::Trash, thread(), None),
+            (ActionKind::Trash, message(draft_id), None),
+            (ActionKind::Archive, message(received), None),
+            (ActionKind::MarkRead, message(draft_id), None),
+        ])
+        .await
+        .unwrap();
+    let scheduled = |moves_other_mail| KeptForSending {
+        scheduled: vec![draft_id],
+        sending: vec![],
+        moves_other_mail,
+    };
+    assert_eq!(
+        kept,
+        [Some(scheduled(true)), Some(scheduled(false)), None, None]
+    );
+
+    // A move of the draft alone is refused, with what to do.
+    for (kind, folder) in [
+        (ActionKind::Trash, None),
+        (ActionKind::Archive, None),
+        (ActionKind::Move, Some(trash)),
+    ] {
+        let refused = file(kind, message(draft_id), folder)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("Cancel send first"), "{kind:?}: {refused}");
+    }
+    // The rest of its conversation moves without it.
+    assert_eq!(file(ActionKind::Trash, thread(), None).await.unwrap(), 1);
+    assert_eq!(folder_role(received).await, roles::TRASH);
+    assert_eq!(folder_role(draft_id).await, roles::DRAFTS);
+    assert_eq!(scheduled_threads(&core).await, 1);
+
+    // A send that failed waits for the user, in Scheduled.
+    db.write(|conn| {
+        conn.execute(
+            "UPDATE pending_actions SET state = 'failed' WHERE kind = 'send'",
+            [],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert!(
+        file(ActionKind::Archive, message(draft_id), None)
+            .await
+            .is_err()
+    );
+
+    // Cancelled, the draft moves like any other.
+    core.cancel_scheduled_send(draft_id).await.unwrap();
+    assert_eq!(
+        core.kept_for_sending(vec![(ActionKind::Trash, message(draft_id), None)])
+            .await
+            .unwrap(),
+        [None]
+    );
+    assert_eq!(
+        file(ActionKind::Trash, message(draft_id), None)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(drafts(&core).await, 0);
+
+    // On its way out, as in the undo-send window, a send can't be cancelled.
+    let sending = draft(&core, account_id).await;
+    let send = db
+        .write(move |conn| {
+            repo::actions::enqueue(
+                conn,
+                account_id,
+                "send",
+                Some(sending),
+                None,
+                &serde_json::json!({ "draftId": sending, "scheduled": false }),
+                Some(now_ms() + 3_600_000),
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        core.kept_for_sending(vec![(ActionKind::Trash, message(sending), None)])
+            .await
+            .unwrap(),
+        [Some(KeptForSending {
+            scheduled: vec![],
+            sending: vec![sending],
+            moves_other_mail: false,
+        })]
+    );
+    let refused = file(ActionKind::Trash, message(sending), None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("being sent"), "{refused}");
+
+    // Its mail server took it, so it went out, though filing it failed.
+    db.write(move |conn| {
+        conn.execute(
+            "UPDATE pending_actions
+             SET state = 'failed',
+                 payload = json_set(payload, '$.scheduled', json('true'),
+                                    '$.jmapSubmissionAccepted', json('true'))
+             WHERE id = ?1",
+            [send],
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        file(ActionKind::Trash, message(sending), None)
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_draft_is_not_deleted_until_its_send_is_cancelled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = Paths::for_tests(tmp.path());
+    paths.ensure().unwrap();
+    let db = Db::open(&paths.db_file()).unwrap();
+    let account_id = seed(&db, dead_port()).await;
+    let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+
+    // A scheduled draft thrown away elsewhere a year ago, in a conversation
+    // thrown away since.
+    let draft_id = draft(&core, account_id).await;
+    core.queue_send(QueueSendArgs {
+        draft_id,
+        send_at: Some(now_ms() + 3_600_000),
+        remind_at: None,
+    })
+    .await
+    .expect("schedule");
+    let thread_id = core.scheduled_sends().await.unwrap()[0].thread_id.unwrap();
+    let to_trash = async |id: i64| {
+        db.write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET folder_id =
+                   (SELECT f.id FROM folders f JOIN messages m ON m.account_id = f.account_id
+                    WHERE m.id = ?1 AND f.role = 'trash')
+                 WHERE id = ?1",
+                [id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    };
+    to_trash(draft_id).await;
+    let received = db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET folder_since = 0 WHERE id = ?1",
+                [draft_id],
+            )?;
+            conn.execute(
+                "INSERT INTO messages (thread_id, account_id, folder_id, uid, subject, from_addr, date)
+                 SELECT ?1, ?2, id, 1, 'Monday plans', 'alice@example.com', 1000
+                 FROM folders WHERE account_id = ?2 AND role = 'trash'",
+                [thread_id, account_id],
+            )?;
+            Ok(conn.last_insert_rowid())
+        })
+        .await
+        .unwrap();
+    let delete = async |target| {
+        core.perform_action(PerformActionArgs {
+            kind: ActionKind::DeletePermanently,
+            target,
+            params: None,
+        })
+        .await
+        .map(|result| result.action_ids.len())
+    };
+    let thread = || ActionTarget::Threads(vec![thread_id]);
+    let message = |id| ActionTarget::Messages(vec![id]);
+    let deletions = async |id: i64| -> i64 {
+        db.read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT COUNT(*) FROM pending_actions
+                 WHERE message_id = ?1 AND kind = 'delete_permanently'",
+                [id],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap()
+    };
+
+    // What a deletion keeps back is known before anything changes. Emptying
+    // Trash keeps nothing back.
+    let scheduled = |moves_other_mail| KeptForSending {
+        scheduled: vec![draft_id],
+        sending: vec![],
+        moves_other_mail,
+    };
+    assert_eq!(
+        core.kept_for_sending(vec![
+            (ActionKind::DeletePermanently, thread(), None),
+            (ActionKind::DeletePermanently, message(draft_id), None),
+        ])
+        .await
+        .unwrap(),
+        [Some(scheduled(true)), Some(scheduled(false))]
+    );
+    for account in [None, Some(account_id)] {
+        assert_eq!(
+            core.waiting_in_trash(account).await.unwrap(),
+            Some(scheduled(false))
+        );
+    }
+    assert_eq!(
+        core.waiting_in_trash(Some(account_id + 1)).await.unwrap(),
+        None
+    );
+
+    // Deleting the draft alone, or emptying Trash, is refused with what to
+    // do.
+    let refused = delete(message(draft_id)).await.unwrap_err().to_string();
+    assert!(refused.contains("Cancel send first"), "{refused}");
+    for account in [None, Some(account_id)] {
+        let refused = core.empty_trash(account).await.unwrap_err().to_string();
+        assert!(refused.contains("Cancel send first"), "{refused}");
+    }
+    // Trash empties itself of old mail without it.
+    core.set_folder_cleanup(30, 0).await.unwrap();
+    assert_eq!(core.empty_old_mail().await.unwrap(), 0);
+    assert_eq!(deletions(draft_id).await, 0);
+    // The rest of its conversation goes without it.
+    assert_eq!(delete(thread()).await.unwrap(), 1);
+    assert_eq!(deletions(received).await, 1);
+    assert_eq!(deletions(draft_id).await, 0);
+    assert_eq!(scheduled_threads(&core).await, 1);
+
+    // Cancelled, the draft is deleted like any other.
+    core.cancel_scheduled_send(draft_id).await.unwrap();
+    assert_eq!(core.waiting_in_trash(None).await.unwrap(), None);
+    assert_eq!(delete(message(draft_id)).await.unwrap(), 1);
+
+    // On its way out, as in the undo-send window, a send can't be cancelled.
+    let sending = draft(&core, account_id).await;
+    db.write(move |conn| {
+        repo::actions::enqueue(
+            conn,
+            account_id,
+            "send",
+            Some(sending),
+            None,
+            &serde_json::json!({ "draftId": sending, "scheduled": false }),
+            Some(now_ms() + 3_600_000),
+        )
+    })
+    .await
+    .unwrap();
+    to_trash(sending).await;
+    let on_its_way = KeptForSending {
+        scheduled: vec![],
+        sending: vec![sending],
+        moves_other_mail: false,
+    };
+    assert_eq!(
+        core.kept_for_sending(vec![(
+            ActionKind::DeletePermanently,
+            message(sending),
+            None
+        )])
+        .await
+        .unwrap(),
+        [Some(on_its_way.clone())]
+    );
+    assert_eq!(core.waiting_in_trash(None).await.unwrap(), Some(on_its_way));
+    let refused = delete(message(sending)).await.unwrap_err().to_string();
+    assert!(refused.contains("being sent"), "{refused}");
+    let refused = core.empty_trash(None).await.unwrap_err().to_string();
+    assert!(refused.contains("being sent"), "{refused}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

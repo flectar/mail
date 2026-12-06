@@ -1,7 +1,7 @@
 use crate::favicon::domain_from_address;
 use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
 use flectar_mail_core::{
-    Core,
+    Core, ReminderChoice,
     config::Paths,
     events::CoreEvent,
     models::{
@@ -9,9 +9,9 @@ use flectar_mail_core::{
         Address, BlockOffer, BlockResult, CalendarConnection, CalendarEvent, CancelledSend,
         CardDavConnection, ConnectCaldavArgs, ConnectCardDavArgs, ContactRecordCursor,
         ContactRecordPage, CreateEventArgs, CustomTheme, DraftAttachmentIn, FolderInfo,
-        ForwardedMessage, Importance, InvitationCard, Label, ListOrder, ListOwner, MailGrouping,
-        MailHistory, MailProfile, MailProtocol, MailRule, MailboxBadgeCounts, MessageCursor,
-        MessageDetail, MessageSearchCursor, MessageSummary, PerformActionArgs,
+        ForwardedMessage, Importance, InvitationCard, KeptForSending, Label, ListOrder, ListOwner,
+        MailGrouping, MailHistory, MailProfile, MailProtocol, MailRule, MailboxBadgeCounts,
+        MessageCursor, MessageDetail, MessageSearchCursor, MessageSummary, PerformActionArgs,
         PortableAccountConfig, Provider, QueueSendArgs, QueueSendResult, RsvpEventArgs,
         SaveDraftArgs, ScheduledSend, SearchCursor, SenderIdentity, ServerRules, ServerRulesAnswer,
         ServerSearchCursor, Settings, Snippet, ThreadCursor, ThreadSummary, UnsubscribeOffer,
@@ -364,7 +364,8 @@ pub struct MailMetadata {
     pub unified_mailboxes: Vec<MailboxEntry>,
     pub sidebar_badges: SidebarBadges,
     pub saved_searches: Vec<SavedSearchEntry>,
-    /// The account of local mail, which an import creates.
+    /// The account of local mail, which an import or its first folder
+    /// creates.
     pub local_mail: Option<i64>,
     /// Unread mail of `scope` older than the mail history this device
     /// keeps, which only the server has.
@@ -449,6 +450,15 @@ pub fn display_preview(preview: &str) -> String {
     } else {
         preview.to_owned()
     }
+}
+
+/// What the reader shows of a message whose body hasn't arrived: its
+/// preview, which is the message's own text, so it goes in escaped.
+pub fn preview_document(preview: &str) -> String {
+    format!(
+        "<html><body style=\"font-family:Arial,sans-serif;padding:32px;line-height:1.6;color:#303348\"><p>{}</p></body></html>",
+        crate::email_document::escape(&display_preview(preview))
+    )
 }
 
 /// Thin native host adapter over the existing offline-first mail core.
@@ -1835,6 +1845,15 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Create a folder at the top of the mail kept on this device, which
+    /// starts with it when there's none yet (#590). Returns the folder's id.
+    pub async fn create_device_folder(&self, name: String) -> Result<i64, String> {
+        self.core
+            .create_device_folder(name)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     /// Hide a folder, with the folders in it, from the sidebar and the Move
     /// to list, or show it again (#253).
     pub async fn set_folder_hidden(&self, folder_id: i64, hidden: bool) -> Result<(), String> {
@@ -2320,6 +2339,30 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Keep this device's reminder settings. Turning the sound back on
+    /// keeps a sound already chosen.
+    pub async fn set_event_reminders(
+        &self,
+        enabled: bool,
+        defaults: Vec<i64>,
+        snooze_minutes: i64,
+        sound: bool,
+    ) -> Result<(), String> {
+        let mut settings = self.load_settings().await?;
+        settings.event_reminders = enabled;
+        settings.default_reminders = defaults;
+        settings.reminder_snooze_minutes = snooze_minutes;
+        if !sound {
+            settings.reminder_sound = "none".into();
+        } else if settings.reminder_sound == "none" {
+            settings.reminder_sound.clear();
+        }
+        self.core
+            .set_settings(settings)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn set_custom_theme(&self, custom_theme: CustomTheme) -> Result<(), String> {
         let mut settings = self.load_settings().await?;
         settings.custom_theme = custom_theme;
@@ -2410,6 +2453,17 @@ impl CoreMailSource {
     pub async fn set_compose_in_window(&self, enabled: bool) -> Result<(), String> {
         let mut settings = self.load_settings().await?;
         settings.compose_in_window = enabled;
+        self.core
+            .set_settings(settings)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Start new mail from `account` on this device, or from the account the mail view
+    /// shows when there is none (#571).
+    pub async fn set_new_mail_account(&self, account: Option<i64>) -> Result<(), String> {
+        let mut settings = self.load_settings().await?;
+        settings.new_mail_account = account;
         self.core
             .set_settings(settings)
             .await
@@ -2801,6 +2855,51 @@ impl CoreMailSource {
             })
             .await
             .map(|result| result.action_ids)
+            .map_err(|error| error.to_string())
+    }
+
+    /// What each move or permanent deletion would keep back because it waits
+    /// to be sent: its kind, the mail it acts on and the folder of a move to
+    /// one (see `Core::kept_for_sending`).
+    pub async fn kept_for_sending(
+        &self,
+        moves: Vec<(ActionKind, MailTarget, Option<i64>)>,
+    ) -> Result<Vec<Option<KeptForSending>>, String> {
+        let moves = moves
+            .into_iter()
+            .map(|(kind, target, folder)| {
+                let params = folder.map(|folder| ActionParams {
+                    wake_at: None,
+                    target_folder_id: Some(folder),
+                    label_id: None,
+                });
+                (kind, target.action_target(), params)
+            })
+            .collect();
+        self.core
+            .kept_for_sending(moves)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The drafts in Trash, of one account or of every account, that wait to
+    /// be sent, which emptying it can't keep back (see
+    /// `Core::waiting_in_trash`).
+    pub async fn waiting_in_trash(
+        &self,
+        account_id: Option<i64>,
+    ) -> Result<Option<KeptForSending>, String> {
+        self.core
+            .waiting_in_trash(account_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Stop the scheduled send of a draft, which stays.
+    pub async fn cancel_scheduled_send(&self, draft_id: i64) -> Result<CancelledSend, String> {
+        self.core
+            .cancel_scheduled_send(draft_id)
+            .await
             .map_err(|error| error.to_string())
     }
 
@@ -3338,6 +3437,34 @@ impl CoreMailSource {
             })
             .await
             .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    /// The reminders of an event, or of `occurrence` (a RECURRENCE-ID) of
+    /// it, and whether the user can change them.
+    pub async fn event_reminder_choice(
+        &self,
+        event_id: i64,
+        occurrence: Option<i64>,
+    ) -> Result<ReminderChoice, String> {
+        self.core
+            .event_reminder_choice(event_id, occurrence)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Choose an event's reminders, in minutes before it starts, for every
+    /// occurrence of it; the core sends them to its calendar's server. What
+    /// it, or `occurrence` of it, has then comes back.
+    pub async fn choose_event_reminders(
+        &self,
+        event_id: i64,
+        occurrence: Option<i64>,
+        minutes: Vec<i64>,
+    ) -> Result<ReminderChoice, String> {
+        self.core
+            .choose_event_reminders(event_id, occurrence, minutes)
+            .await
             .map_err(|error| error.to_string())
     }
 

@@ -3,6 +3,11 @@ import { Button } from "../components/button.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Badge } from "../components/badge.slint";
+import { FocusRing } from "../components/focus-ring.slint";
+import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
+import { ReminderRow } from "../components/reminder-row.slint";
+import { EventReminderChoice } from "../event-reminders.slint";
+import { TextLinks } from "../text-links.slint";
 
 component DetailField inherits Rectangle {
     in property <string> label;
@@ -40,6 +45,216 @@ component DetailField inherits Rectangle {
     }
 }
 
+// A detail whose web and email addresses open, with a click or from the
+// keyboard: Tab goes from one address to the next, and Enter opens it. Its
+// text can be selected and copied.
+component LinkedField inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <color> label-color;
+    in property <color> value-color;
+    in property <color> link-color;
+    in property <length> min-value-height: 29px;
+    callback open-link(string);
+    // The keyboard came to the field, which should then show.
+    callback reached();
+    private property <int> links: TextLinks.count(root.value);
+    // The address the keyboard is on.
+    private property <int> chosen: 0;
+
+    visible: root.value != "";
+    height: root.visible ? field-value.y + field-value.height : 0px;
+    // A link in bold can wrap the text differently.
+    changed height => {
+        if keys.has-focus {
+            root.reached();
+        }
+    }
+
+    field-label := Text {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: max(16px, self.preferred-height);
+        text: root.label;
+        color: root.label-color;
+        font-size: TypeScale.caption;
+        font-weight: 700;
+        letter-spacing: 0.4px;
+        overflow: elide;
+    }
+    // Under the text, which takes the pointer for its links and selection.
+    keys := FocusVisibleScope {
+        x: field-value.x;
+        y: field-value.y;
+        width: field-value.width;
+        height: field-value.height;
+        enabled: root.links > 0;
+        focus-on-click: false;
+        accessible-role: button;
+        accessible-label: TextLinks.target(root.value, root.chosen);
+        accessible-action-default => { root.open-link(TextLinks.target(root.value, root.chosen)); }
+        focus-changed-event => {
+            if self.has-focus {
+                root.reached();
+            } else {
+                root.chosen = 0;
+            }
+        }
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta {
+                return reject;
+            }
+            if event.text == Key.Tab && !event.modifiers.shift && root.chosen < root.links - 1 {
+                root.chosen += 1;
+                return accept;
+            }
+            if (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) && root.chosen > 0 {
+                root.chosen -= 1;
+                return accept;
+            }
+            if event.text == Key.Return || event.text == Key.Space {
+                root.open-link(TextLinks.target(root.value, root.chosen));
+                return accept;
+            }
+            reject
+        }
+    }
+    field-value := StyledText {
+        x: 0px;
+        y: field-label.y + field-label.height + 3px;
+        width: parent.width;
+        height: max(root.min-value-height, self.preferred-height);
+        text: TextLinks.styled(root.value, keys.focus-visible ? root.chosen : -1);
+        default-color: root.value-color;
+        default-font-size: TypeScale.secondary;
+        link-color: root.link-color;
+        selectable: true;
+        accessible-role: text;
+        accessible-label: root.value;
+        link-clicked(link) => { root.open-link(link); }
+    }
+    // Around the text, a little away from it.
+    if keys.focus-visible : FocusRing {
+        x: field-value.x - 1px - LayoutMetrics.focus-ring-width;
+        y: field-value.y - 1px - LayoutMetrics.focus-ring-width;
+        radius: LayoutMetrics.small-radius;
+        around-width: field-value.width + 2px;
+        around-height: field-value.preferred-height + 2px;
+    }
+}
+
+// The way into an online meeting: a button that opens it, and where it is.
+component JoinField inherits HorizontalLayout {
+    in property <string> url;
+    in property <bool> compact;
+    in property <color> text-color;
+    callback join();
+    spacing: 12px;
+    // As much as a detail's value leaves under its line.
+    padding-bottom: 9px;
+
+    Button {
+        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+        width: max(64px, self.content-width);
+        text: @tr("Join meeting");
+        primary: true;
+        clicked => { root.join(); }
+    }
+    Text {
+        text: TextLinks.address(root.url);
+        color: root.text-color;
+        font-size: TypeScale.secondary;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// The event's reminders, each in its row with a button that removes it,
+// and a button that adds one.
+component ReminderRows inherits VerticalLayout {
+    in property <bool> compact;
+    spacing: 6px;
+
+    for lead[row] in EventReminderChoice.chosen : ReminderRow {
+        compact: root.compact;
+        choices: EventReminderChoice.choices;
+        lead: lead;
+        label: @tr("Reminder");
+        chosen(index) => { EventReminderChoice.change(row, index); }
+        remove => { EventReminderChoice.remove(row); }
+    }
+    if EventReminderChoice.chosen.length < EventReminderChoice.most : HorizontalLayout {
+        alignment: start;
+        Button {
+            width: max(64px, self.content-width);
+            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+            text: @tr("Add reminder");
+            has-icon: true;
+            icon: @image-url("../icons/lucide/outline/plus.svg");
+            clicked => { EventReminderChoice.add(); }
+        }
+    }
+}
+
+// The reminders before the event, which the user can change; in a calendar
+// they may only read, only what they are.
+component RemindersField inherits VerticalLayout {
+    in property <bool> compact;
+    // The event repeats, and its reminders are for every occurrence.
+    in property <bool> repeats;
+    in property <color> label-color;
+    in property <color> text-color;
+    spacing: 6px;
+    // As much as a detail's value leaves under its line.
+    padding-bottom: 9px;
+
+    Text {
+        text: @tr("REMINDERS");
+        color: root.label-color;
+        font-size: TypeScale.caption;
+        font-weight: 700;
+        letter-spacing: 0.4px;
+    }
+    // As Settings has them: a select row's select and the button beside
+    // it, or the whole width on a phone.
+    if EventReminderChoice.changeable && !root.compact : HorizontalLayout {
+        alignment: start;
+        ReminderRows {
+            width: 216px + LayoutMetrics.medium-control-height;
+        }
+    }
+    if EventReminderChoice.changeable && root.compact : ReminderRows {
+        compact: true;
+    }
+    if !EventReminderChoice.changeable : VerticalLayout {
+        for lead in EventReminderChoice.chosen : Text {
+            text: EventReminderChoice.choices[lead];
+            color: root.text-color;
+            font-size: TypeScale.secondary;
+            wrap: word-wrap;
+        }
+    }
+    if EventReminderChoice.defaults : Text {
+        text: @tr("Your default reminders, from Settings.");
+        color: root.label-color;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+    }
+    if EventReminderChoice.others && EventReminderChoice.changeable : Text {
+        text: @tr("It also has reminders set in another app, which stay as they are.");
+        color: root.label-color;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+    }
+    if root.repeats && EventReminderChoice.changeable : Text {
+        text: @tr("Reminders are for every event in the series.");
+        color: root.label-color;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+    }
+}
+
 // The user's answer to an invitation, with the buttons that change it. For
 // one occurrence of a repeating event it asks first whether the answer is
 // for that occurrence or for all of them.
@@ -70,7 +285,7 @@ component AnswerField inherits VerticalLayout {
             { answer: "TENTATIVE", response: "tentative", label: @tr("Maybe") },
             { answer: "DECLINED", response: "declined", label: @tr("Decline") },
         ] : Button {
-            height: root.compact ? 40px : 32px;
+            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
             width: max(88px, self.content-width);
             text: choice.label;
             checkable: true;
@@ -96,7 +311,7 @@ component AnswerField inherits VerticalLayout {
             spacing: 8px;
             alignment: start;
             Button {
-                height: root.compact ? 40px : 32px;
+                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 width: max(88px, self.content-width);
                 text: @tr("This event");
                 primary: true;
@@ -106,7 +321,7 @@ component AnswerField inherits VerticalLayout {
                 }
             }
             Button {
-                height: root.compact ? 40px : 32px;
+                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 width: max(88px, self.content-width);
                 text: @tr("All events");
                 clicked => {
@@ -115,7 +330,7 @@ component AnswerField inherits VerticalLayout {
                 }
             }
             Button {
-                height: root.compact ? 40px : 32px;
+                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
                 width: max(88px, self.content-width);
                 text: @tr("Cancel");
                 clicked => { root.pending = ""; }
@@ -155,6 +370,8 @@ export component CalendarDetailsDialog inherits Rectangle {
     in property <string> attendees;
     in property <string> description;
     in property <string> join-url;
+    // The event's web page, shown unless it is the meeting link.
+    in property <string> url;
     in property <bool> editable: false;
     in property <color> accent;
     in property <color> accent-soft;
@@ -173,6 +390,16 @@ export component CalendarDetailsDialog inherits Rectangle {
     visible: root.open;
     background: AppTheme.scrim;
     z: 900;
+
+    // Scroll the details so that the part from `top` down `height` shows,
+    // or its top if it is taller than the view.
+    function reveal(top: length, height: length) {
+        if top < -details-scroll.content-y || height > details-scroll.visible-height {
+            details-scroll.content-y = -top;
+        } else if top + height > details-scroll.visible-height - details-scroll.content-y {
+            details-scroll.content-y = details-scroll.visible-height - top - height;
+        }
+    }
 
     TouchArea {
         accessible-role: button;
@@ -211,6 +438,8 @@ export component CalendarDetailsDialog inherits Rectangle {
                 source: root.provider == "gmail" ? @image-url("../icons/brand/gmail.svg")
                     : root.provider == "microsoft" ? @image-url("../icons/brand/outlook.svg")
                     : @image-url("../icons/lucide/outline/calendar.svg");
+                // The brand marks keep their own colors.
+                colorize: root.provider == "gmail" || root.provider == "microsoft" ? transparent : root.accent;
                 image-fit: contain;
                 accessible-role: none;
             }
@@ -248,10 +477,13 @@ export component CalendarDetailsDialog inherits Rectangle {
             }
         }
 
+        // The view reaches a little past the details on the sides, and the
+        // details end a little above its bottom, so that the focus rings of
+        // their links and buttons aren't cut off.
         details-scroll := ScrollView {
-            x: 24px;
+            x: 24px - LayoutMetrics.focus-ring-width - 1px;
             y: details-header.height + 16px;
-            width: parent.width - 48px;
+            width: parent.width - 48px + 2 * (LayoutMetrics.focus-ring-width + 1px);
             height: max(0px, parent.height - self.y - 70px);
             content-width: self.visible-width;
             horizontal-scrollbar-policy: always-off;
@@ -259,13 +491,32 @@ export component CalendarDetailsDialog inherits Rectangle {
             VerticalBox {
                 width: details-scroll.visible-width;
                 padding: 0px;
+                padding-left: LayoutMetrics.focus-ring-width + 1px;
+                padding-right: LayoutMetrics.focus-ring-width + 1px;
+                padding-bottom: LayoutMetrics.focus-ring-width + 1px;
                 spacing: 8px;
                 alignment: start;
 
                 DetailField { label: @tr("WHEN"); value: root.date-time; label-color: root.muted-text; value-color: root.title-color; }
+                // A cancelled invitation has no meeting left to join.
+                if root.join-url != "" && !root.removable : JoinField {
+                    url: root.join-url;
+                    compact: root.compact;
+                    text-color: root.muted-text;
+                    join => { root.open-link(root.join-url); }
+                }
+                // Not for a cancelled invitation, which reminds of nothing.
+                if root.kind == "event" && !root.removable
+                    && (EventReminderChoice.changeable || EventReminderChoice.chosen.length > 0) : RemindersField {
+                    compact: root.compact;
+                    repeats: root.recurrence != "";
+                    label-color: root.muted-text;
+                    text-color: root.title-color;
+                }
                 DetailField { label: @tr("CALENDAR"); value: root.calendar; label-color: root.muted-text; value-color: root.title-color; }
                 DetailField { label: @tr("ACCOUNT"); value: root.account; label-color: root.muted-text; value-color: root.title-color; }
-                DetailField { label: @tr("LOCATION"); value: root.location; label-color: root.muted-text; value-color: root.title-color; }
+                LinkedField { label: @tr("LOCATION"); value: root.location; label-color: root.muted-text; value-color: root.title-color; link-color: root.accent; open-link(url) => { root.open-link(url); } reached => { root.reveal(self.y, self.height); } }
+                if root.url != "" && root.url != root.join-url : LinkedField { label: @tr("LINK"); value: root.url; label-color: root.muted-text; value-color: root.title-color; link-color: root.accent; open-link(url) => { root.open-link(url); } reached => { root.reveal(self.y, self.height); } }
                 DetailField { label: @tr("ORGANIZER"); value: root.organizer; label-color: root.muted-text; value-color: root.title-color; }
                 DetailField { label: @tr("ACCESS"); value: root.access; label-color: root.muted-text; value-color: root.title-color; }
                 DetailField { label: @tr("SYNC"); value: root.sync; label-color: root.muted-text; value-color: root.title-color; }
@@ -281,27 +532,18 @@ export component CalendarDetailsDialog inherits Rectangle {
                 }
                 DetailField { label: @tr("RECURRENCE"); value: root.recurrence; label-color: root.muted-text; value-color: root.title-color; }
                 DetailField { label: @tr("ATTENDEES"); value: root.attendees; multiline: true; label-color: root.muted-text; value-color: root.title-color; }
-                DetailField { label: @tr("DESCRIPTION"); value: root.description; multiline: true; label-color: root.muted-text; value-color: root.title-color; }
+                LinkedField { label: @tr("DESCRIPTION"); value: root.description; min-value-height: 57px; label-color: root.muted-text; value-color: root.title-color; link-color: root.accent; open-link(url) => { root.open-link(url); } reached => { root.reveal(self.y, self.height); } }
             }
         }
 
         Rectangle { x: 0px; y: parent.height - 64px; width: parent.width; height: 1px; background: root.border-subtle; }
         Button {
-            visible: root.join-url != "" && !root.editable && !root.removable;
-            x: 24px;
-            y: parent.height - 52px;
-            width: max(176px, self.content-width);
-            height: 40px;
-            text: @tr("Open meeting link");
-            primary: true;
-            clicked => { root.open-link(root.join-url); }
-        }
-        Button {
             visible: root.kind == "event" && root.editable;
             x: 24px;
-            y: parent.height - 52px;
+            // Centered in the 64px band under the divider.
+            y: parent.height - 32px - self.height / 2;
             width: max(90px, self.content-width);
-            height: 40px;
+            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
             text: @tr("Delete");
             destructive: true;
             clicked => { root.delete-event(); }
@@ -309,27 +551,30 @@ export component CalendarDetailsDialog inherits Rectangle {
         Button {
             visible: root.kind == "event" && root.removable;
             x: 24px;
-            y: parent.height - 52px;
+            // Centered in the 64px band under the divider.
+            y: parent.height - 32px - self.height / 2;
             width: max(90px, self.content-width);
-            height: 40px;
+            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
             text: @tr("Remove from calendar");
             clicked => { root.remove-event(); }
         }
         Button {
             visible: root.kind == "event" && root.editable;
             x: details-close.x - self.width - 8px;
-            y: parent.height - 52px;
+            // Centered in the 64px band under the divider.
+            y: parent.height - 32px - self.height / 2;
             width: max(82px, self.content-width);
-            height: 40px;
+            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
             text: @tr("Edit");
             primary: true;
             clicked => { root.edit-event(); }
         }
         details-close := Button {
             x: parent.width - self.width - 24px;
-            y: parent.height - 52px;
+            // Centered in the 64px band under the divider.
+            y: parent.height - 32px - self.height / 2;
             width: max(82px, self.content-width);
-            height: 40px;
+            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
             text: @tr("Close");
             clicked => { root.open = false; }
         }

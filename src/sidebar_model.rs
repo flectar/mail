@@ -915,6 +915,8 @@ fn account_rows(
                     mailbox: MailboxRow {
                         account_id,
                         folder_id: -1,
+                        // The New folder dialog can offer it as the place.
+                        context: account_name.clone(),
                         ..Default::default()
                     },
                     ..row(Kind::NewFolder, format!("new-folder:{account_id}"))
@@ -1378,10 +1380,12 @@ mod tests {
                 .iter()
                 .any(|row| { row.kind == Kind::NewFolder && row.mailbox.account_id == 1 })
         );
-        assert!(
-            rows.iter()
-                .any(|row| { row.kind == Kind::NewFolder && row.mailbox.account_id == 2 })
-        );
+        // It names the account, which New folder can offer as the place.
+        assert!(rows.iter().any(|row| {
+            row.kind == Kind::NewFolder
+                && row.mailbox.account_id == 2
+                && row.mailbox.context == "Same display name"
+        }));
         assert!(
             !rows
                 .iter()

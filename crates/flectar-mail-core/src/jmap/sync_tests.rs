@@ -3,7 +3,7 @@ use crate::accounts::credentials::{CredentialStoreHandle, DevelopmentFileCredent
 use crate::config::Paths;
 use crate::db::Db;
 use crate::events::EventBus;
-use crate::models::MailHistory;
+use crate::models::{ActionKind, ActionParams, MailHistory};
 use crate::oauth::tokens::TokenProvider;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -136,10 +136,14 @@ struct MockJmap {
     /// Email/query refuses to search headers, as a server may (RFC 8621
     /// section 4.4.1).
     no_header_search: bool,
-    /// Email/set refuses every update.
+    /// Email/set refuses every update, naming a property of Email (RFC 8620
+    /// section 5.3), which no other type has to know.
     refuse_updates: bool,
     /// EmailSubmission/set sends at once what it was asked to hold.
     ignore_holds: bool,
+    /// Emails Email/set no longer finds to destroy, as another app destroyed
+    /// them since Email/get read them.
+    gone: Vec<&'static str>,
 }
 
 impl Default for MockJmap {
@@ -162,6 +166,7 @@ impl Default for MockJmap {
             no_header_search: false,
             refuse_updates: false,
             ignore_holds: false,
+            gone: Vec::new(),
         }
     }
 }
@@ -366,7 +371,18 @@ impl MockJmap {
                             hold = hold.max(delay);
                         }
                         match self.answer(method, &call[1]) {
-                            Ok(payload) => responses.push(json!([method, payload, call_id])),
+                            Ok(payload) => {
+                                let implicit = implicit_email_set(method, &call[1], &payload);
+                                responses.push(json!([method, payload, call_id]));
+                                // Its answer follows the submission's, under
+                                // the same call id (RFC 8621 section 7.5).
+                                if let Some(arguments) = implicit {
+                                    responses.push(match self.answer("Email/set", &arguments) {
+                                        Ok(payload) => json!(["Email/set", payload, call_id]),
+                                        Err(error) => json!(["error", error, call_id]),
+                                    });
+                                }
+                            }
                             Err(error) => responses.push(json!(["error", error, call_id])),
                         }
                     }
@@ -480,7 +496,10 @@ impl MockJmap {
                 let mut not_updated = serde_json::Map::new();
                 for (id, patch) in args["update"].as_object().into_iter().flatten() {
                     if self.refuse_updates {
-                        not_updated.insert(id.clone(), json!({"type": "forbidden"}));
+                        not_updated.insert(
+                            id.clone(),
+                            json!({"type": "invalidProperties", "properties": ["mailboxIds"]}),
+                        );
                         continue;
                     }
                     if patch["keywords/$seen"] == true && !self.forget_seen {
@@ -488,11 +507,20 @@ impl MockJmap {
                     }
                     updated.insert(id.clone(), Value::Null);
                 }
-                let destroyed = args["destroy"].as_array().cloned().unwrap_or_default();
+                let (gone, destroyed): (Vec<_>, Vec<_>) = args["destroy"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .partition(|id| self.gone.iter().any(|gone| id == gone));
+                let not_destroyed = gone
+                    .iter()
+                    .map(|id| (id.as_str().unwrap().to_owned(), json!({"type": "notFound"})))
+                    .collect::<serde_json::Map<_, _>>();
                 json!({
                     "accountId": "mail-account", "oldState": "state-0", "newState": "state-1",
                     "created": {}, "updated": updated, "destroyed": destroyed,
-                    "notCreated": {}, "notUpdated": not_updated, "notDestroyed": {}
+                    "notCreated": {}, "notUpdated": not_updated, "notDestroyed": not_destroyed
                 })
             }
             // Each import is a new Email, named after its blob.
@@ -672,6 +700,37 @@ impl MockJmap {
             other => panic!("unexpected method {other}"),
         })
     }
+}
+
+/// The Email/set a server makes after an EmailSubmission/set (RFC 8621
+/// section 7.5), for the `onSuccessUpdateEmail` and `onSuccessDestroyEmail`
+/// of submissions `answer` reports created. Each names one as `#` and its
+/// creation id.
+fn implicit_email_set(method: &str, arguments: &Value, answer: &Value) -> Option<Value> {
+    if method != "EmailSubmission/set" {
+        return None;
+    }
+    let email_of = |reference: &str| {
+        let create_id = reference.strip_prefix('#')?;
+        answer["created"].get(create_id)?;
+        arguments["create"][create_id]["emailId"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let update = arguments["onSuccessUpdateEmail"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(reference, patch)| Some((email_of(reference)?, patch.clone())))
+        .collect::<serde_json::Map<_, _>>();
+    let destroy = arguments["onSuccessDestroyEmail"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|reference| email_of(reference.as_str()?))
+        .collect::<Vec<_>>();
+    (!update.is_empty() || !destroy.is_empty())
+        .then(|| json!({"accountId": arguments["accountId"], "update": update, "destroy": destroy}))
 }
 
 /// The original fixed server: one Email/get object per page, with an
@@ -2561,8 +2620,10 @@ async fn a_message_the_server_took_is_sent_even_where_filing_it_fails() {
         .await
         .unwrap();
     assert_eq!(mock.calls("EmailSubmission/set").len(), 1);
-    // The server refused to file it in Sent. The message went out all the
-    // same: the send is done, with nothing left to retry or take back.
+    // The server refused to file it in Sent, in an answer that follows the
+    // submission's and fits no EmailSubmission/set answer. The message went
+    // out all the same: the send is done, with nothing left to retry or
+    // take back.
     let filed = mock.calls("Email/set");
     assert!(filed.iter().any(|call| call["update"].get("E1").is_some()));
     let (state, _, payload) = action(&ctx, send).await;
@@ -2572,6 +2633,95 @@ async fn a_message_the_server_took_is_sent_even_where_filing_it_fails() {
         folder_role_of(&ctx, draft).await.as_deref(),
         Some(roles::SENT)
     );
+}
+
+/// The account's own address, as an identity that sends.
+async fn reader_identity(ctx: &SyncCtx, config: &AccountConfig) {
+    let mut reader = config.clone();
+    reader.email = "reader@mail.example".into();
+    ctx.db
+        .write(move |conn| repo::sender_identities::ensure_primary(conn, &reader))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_send_the_server_filed_in_sent_is_sent() {
+    // The server answers the filing it was asked for after the submission,
+    // with the same call id (RFC 8621 section 7.5).
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap::default()).await;
+    reader_identity(&ctx, &config).await;
+    let send = send_of(&ctx, draft, json!({"jmapPreparedEmailId": "E1"})).await;
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(mock.calls("EmailSubmission/set").len(), 1);
+    let (state, _, payload) = action(&ctx, send).await;
+    assert_eq!(state, "done");
+    assert_eq!(payload["jmapSubmissionAccepted"], true);
+    assert!(payload.get("uncertain").is_none());
+    let identities = ctx
+        .db
+        .read(|conn| repo::sender_identities::list(conn, 1))
+        .await
+        .unwrap();
+    let reader = identities
+        .iter()
+        .find(|identity| identity.email == "reader@mail.example")
+        .unwrap();
+    assert_eq!(reader.delivery_status, SenderDeliveryStatus::Confirmed);
+}
+
+#[tokio::test]
+async fn a_read_receipt_goes_out_once_and_the_server_removes_it() {
+    let (_dir, ctx, config, mock, _) = with_draft(MockJmap::default()).await;
+    reader_identity(&ctx, &config).await;
+    let receipt = ctx
+        .db
+        .write(|conn| {
+            conn.execute(
+                "INSERT INTO threads (id, account_id, subject_norm, last_message_at)
+                 VALUES (41, 1, 'question', 1)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO messages (thread_id, account_id, folder_id, message_id, subject,
+                                       from_addr, to_json, receipt_to, date, is_read, jmap_id)
+                 VALUES (41, 1, 1, 'question@mail.example', 'Question', 'alice@mail.example',
+                         '[{\"name\":null,\"email\":\"reader@mail.example\"}]',
+                         '[{\"name\":null,\"email\":\"alice@mail.example\"}]', 1, 1, 'M1')",
+                [],
+            )?;
+            let message = conn.last_insert_rowid();
+            repo::actions::enqueue(
+                conn,
+                1,
+                "read_receipt",
+                Some(message),
+                Some(41),
+                &json!({"send": true, "userAgreed": true}),
+                Some(now_ms()),
+            )
+        })
+        .await
+        .unwrap();
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    // The server destroys the receipt's Email once it is submitted, and
+    // answers that after the submission (RFC 8621 section 7.5). The receipt
+    // went out: nothing is left to retry or to destroy.
+    let submitted = mock.calls("EmailSubmission/set");
+    assert_eq!(submitted.len(), 1);
+    assert_eq!(
+        submitted[0]["onSuccessDestroyEmail"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(action(&ctx, receipt).await.0, "done");
+    assert!(destroyed(&mock).is_empty());
 }
 
 /// The draft's message as the server keeps Email `id`: in `mailbox`, with
@@ -2780,6 +2930,91 @@ async fn an_email_another_device_sent_is_never_replaced() {
         .await
         .unwrap();
     assert_eq!(destroyed(&mock), vec![json!("E1")]);
+}
+
+/// A draft that was never uploaded stays on this device, and so does its move.
+#[tokio::test]
+async fn a_draft_the_server_does_not_have_moves_on_this_device() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap::default()).await;
+    let moved = ctx
+        .db
+        .write(move |conn| {
+            conn.execute("UPDATE messages SET jmap_id = NULL WHERE id = ?1", [draft])?;
+            conn.execute("INSERT INTO drafts_meta (message_id) VALUES (?1)", [draft])?;
+            repo::actions::enqueue(conn, 1, "trash", Some(draft), Some(40), &json!({}), None)
+        })
+        .await
+        .unwrap();
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(action(&ctx, moved).await.0, "done");
+    assert!(mock.calls("Email/set").is_empty());
+}
+
+/// Archive, spam, a folder move and the move that Undo queues also stay on
+/// this device for a draft that was never uploaded.
+#[tokio::test]
+async fn each_move_of_a_draft_the_server_does_not_have_stays_on_this_device() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap::default()).await;
+    ctx.db
+        .write(move |conn| {
+            conn.execute("UPDATE messages SET jmap_id = NULL WHERE id = ?1", [draft])?;
+            conn.execute("INSERT INTO drafts_meta (message_id) VALUES (?1)", [draft])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for kind in ["archive", "unarchive", "spam", "not_spam", "move"] {
+        let queued = ctx
+            .db
+            .write(move |conn| {
+                let inbox = repo::folders::by_jmap_role(conn, 1, roles::INBOX)?.unwrap();
+                let payload = json!({"targetFolderId": inbox.id});
+                repo::actions::enqueue(conn, 1, kind, Some(draft), Some(40), &payload, None)
+            })
+            .await
+            .unwrap();
+        execute_actions(&ctx, &config, &mock.connected)
+            .await
+            .unwrap();
+        assert_eq!(action(&ctx, queued).await.0, "done", "{kind}");
+    }
+    assert!(mock.calls("Email/set").is_empty());
+}
+
+#[tokio::test]
+async fn a_draft_moved_before_its_first_upload_stays_moved() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap::default()).await;
+    ctx.db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            tx.execute("UPDATE messages SET jmap_id = NULL WHERE id = ?1", [draft])?;
+            let save = json!({"draftId": draft});
+            repo::actions::enqueue(&tx, 1, "save_draft", Some(draft), Some(40), &save, None)?;
+            let inbox = repo::folders::by_jmap_role(&tx, 1, roles::INBOX)?.unwrap();
+            let params = ActionParams {
+                wake_at: None,
+                target_folder_id: Some(inbox.id),
+                label_id: None,
+            };
+            let only = [draft];
+            crate::apply_thread_action_in(&tx, 40, Some(&only), ActionKind::Move, Some(&params))?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(mock.calls("Email/import").len(), 1);
+    let moved = json!(mock.calls("Email/set")).to_string();
+    assert!(moved.contains("inbox-remote") && !moved.contains("drafts-remote"));
+    assert_eq!(
+        folder_role_of(&ctx, draft).await.as_deref(),
+        Some(roles::INBOX)
+    );
 }
 
 /// Inbox mail: a1 unread before the request, a2 already read, a3 unread
@@ -3612,5 +3847,155 @@ async fn a_full_sync_leaves_left_out_folders_out_and_keeps_their_mail() {
             json!({"inMailboxOtherThan": ["lists-remote"]})
         );
     }
+    mock.task.abort();
+}
+
+/// The server dates a draft by its upload, some time after an agent saved
+/// it here. Sync takes that date, and the draft stays the agent's.
+#[tokio::test]
+async fn an_agents_draft_stays_its_own_after_a_sync() {
+    let uploaded = json!({
+        "id": "E1", "blobId": "blob-E1", "threadId": "T1",
+        "mailboxIds": {"drafts-remote": true}, "keywords": {"$draft": true, "$seen": true},
+        "size": 100, "receivedAt": "2026-10-08T12:00:00Z",
+        "messageId": ["plans@mail.example"],
+        "from": [{"name": "Reader", "email": "reader@mail.example"}],
+        "to": [{"name": "Alice", "email": "alice@mail.example"}],
+        "subject": "Plans", "hasAttachment": false, "attachments": [], "preview": "Plans"
+    });
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+        emails: vec![uploaded],
+        ..MockJmap::default()
+    })
+    .await;
+    ctx.db
+        .write(move |conn| repo::agent_drafts::record(conn, draft, "Test agent"))
+        .await
+        .unwrap();
+    run_sync(&ctx, &config, &mock.connected).await.unwrap();
+    let (date, unchanged) = ctx
+        .db
+        .read(move |conn| {
+            let date: i64 =
+                conn.query_row("SELECT date FROM messages WHERE id = ?1", [draft], |row| {
+                    row.get(0)
+                })?;
+            Ok((date, repo::agent_drafts::unchanged(conn, draft)?))
+        })
+        .await
+        .unwrap();
+    assert_eq!(date, 1_791_460_800_000);
+    assert!(unchanged);
+    mock.task.abort();
+}
+
+/// An agent's draft, `E1` on the server, and a save of the agent that waits
+/// to upload, with its id.
+async fn agents_draft(
+    server: MockJmap,
+) -> (tempfile::TempDir, SyncCtx, AccountConfig, Mock, i64, i64) {
+    let (dir, ctx, config, mock, draft) = with_draft(server).await;
+    let save = ctx
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "INSERT INTO message_bodies (message_id, text_body) VALUES (?1, 'Second')",
+                [draft],
+            )?;
+            conn.execute(
+                "UPDATE messages SET body_state = 'cached' WHERE id = ?1",
+                [draft],
+            )?;
+            repo::agent_drafts::record(conn, draft, "Test agent")?;
+            let payload = json!({ "draftId": draft });
+            repo::actions::enqueue(conn, 1, "save_draft", Some(draft), Some(40), &payload, None)
+        })
+        .await
+        .unwrap();
+    (dir, ctx, config, mock, draft, save)
+}
+
+/// Whether draft `draft` is still the agent's, and the state of its body.
+async fn agents(ctx: &SyncCtx, draft: i64) -> (bool, String) {
+    ctx.db
+        .read(move |conn| {
+            let body = conn.query_row(
+                "SELECT body_state FROM messages WHERE id = ?1",
+                [draft],
+                |row| row.get(0),
+            )?;
+            Ok((repo::agent_drafts::unchanged(conn, draft)?, body))
+        })
+        .await
+        .unwrap()
+}
+
+/// The user changed an agent's draft in another app, as a new Email with its
+/// Message-ID or another one, or sent it, discarded it or moved it out of
+/// Drafts. The agent's save waiting here gives way, and its text goes too.
+#[tokio::test]
+async fn an_agents_save_gives_way_to_a_change_in_another_app() {
+    let mut renamed = plans_draft("E2");
+    renamed["messageId"] = json!(["plans-2@mail.example"]);
+    let moved = plans("E1", "inbox-remote", json!({"$draft": true}));
+    for emails in [
+        vec![plans_draft("E2")],
+        vec![renamed],
+        vec![plans_sent("E1")],
+        vec![],
+        vec![moved],
+    ] {
+        let (_dir, ctx, config, mock, draft, save) = agents_draft(MockJmap {
+            emails,
+            ..MockJmap::default()
+        })
+        .await;
+        execute_actions(&ctx, &config, &mock.connected)
+            .await
+            .unwrap();
+        assert!(mock.calls("upload").is_empty());
+        assert!(mock.calls("Email/import").is_empty());
+        assert!(destroyed(&mock).is_empty());
+        assert_eq!(action(&ctx, save).await.0, "done");
+        assert_eq!(agents(&ctx, draft).await, (false, "none".into()));
+        mock.task.abort();
+    }
+}
+
+/// While its Email is still in Drafts, an agent's save replaces it, and the
+/// draft stays the agent's.
+#[tokio::test]
+async fn an_agents_save_replaces_its_draft_while_it_is_there() {
+    let (_dir, ctx, config, mock, draft, save) = agents_draft(MockJmap {
+        emails: vec![plans_draft("E1")],
+        ..MockJmap::default()
+    })
+    .await;
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(destroyed(&mock), vec![json!("E1")]);
+    assert_eq!(mock.calls("Email/import").len(), 1);
+    assert_eq!(action(&ctx, save).await.0, "done");
+    assert_eq!(agents(&ctx, draft).await, (true, "cached".into()));
+    mock.task.abort();
+}
+
+/// The user sends or discards an agent's draft in another app just as the
+/// agent's save goes out. It stays sent or discarded.
+#[tokio::test]
+async fn an_agents_save_leaves_a_draft_gone_meanwhile_gone() {
+    let (_dir, ctx, config, mock, draft, save) = agents_draft(MockJmap {
+        emails: vec![plans_draft("E1")],
+        gone: vec!["E1"],
+        ..MockJmap::default()
+    })
+    .await;
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert!(mock.calls("Email/import").is_empty());
+    assert_eq!(action(&ctx, save).await.0, "done");
+    assert_eq!(agents(&ctx, draft).await, (false, "none".into()));
     mock.task.abort();
 }

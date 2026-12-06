@@ -3,15 +3,21 @@
 //! the server wins - its copy replaces the local row and the user's edit is
 //! preserved as a detached local-only duplicate (nobody is emailed).
 
+use std::collections::HashMap;
+
+use crate::calendar::edit::{
+    Acknowledgement, EditAttendee, EventEdit, MEETING_LINKS, acknowledged, edited, with_reminders,
+};
 use crate::calendar::{escape, fmt_utc, fold, parse_ics, push_prop};
 use crate::db::Db;
 use crate::db::repo;
 use crate::db::repo::calendar::SyncRow;
 use crate::error::{CoreError, Result};
 use crate::events::{CoreEvent, EventBus};
-use crate::models::{Calendar, now_ms};
+use crate::models::{Calendar, CalendarEvent, now_ms};
 
 use super::Transport;
+use super::discovery::{Access, Scheduling};
 use super::route::PendingPush;
 
 /// Push the changes routed to one connection. Individual row failures are
@@ -66,7 +72,12 @@ async fn push_row(
     let calendar_id = calendar.id;
     let abs_url = super::discovery::resolve(&calendar.url, &href_path)?;
 
-    let body = build_put_body(row, (!self_email.is_empty()).then_some(self_email));
+    let mut body = build_put_body(row, (!self_email.is_empty()).then_some(self_email));
+    if !push.reminders.is_empty()
+        && let Some(reminding) = with_reminders(&body, &row.ical_uid, &push.reminders)
+    {
+        body = reminding;
+    }
 
     let headers: Vec<(&str, &str)> = match &if_match {
         Some(etag) => vec![("If-Match", etag.as_str())],
@@ -100,18 +111,24 @@ async fn push_row(
     {
         resp.etag = head.etag;
     }
-    let event_id = row.event.id;
+    let (event_id, sequence) = (row.event.id, row.sequence);
     let etag = resp.etag.clone();
     let href = href_path.clone();
+    let carried = push.carried_choice().map(<[i64]>::to_vec);
     db.write(move |conn| {
         repo::calendar::clear_dirty_set_etag(
             conn,
             event_id,
+            sequence,
             calendar_id,
             &href,
             etag.as_deref(),
             &body,
-        )
+        )?;
+        if let Some(chosen) = &carried {
+            repo::event_reminders::chosen_reached_server(conn, event_id, chosen, false)?;
+        }
+        Ok(())
     })
     .await?;
     Ok(())
@@ -163,17 +180,232 @@ pub async fn put_partstat(
     {
         resp.etag = head.etag;
     }
-    let (event_id, calendar_id, href) = (row.event.id, calendar.id, href.to_string());
+    let (event_id, sequence) = (row.event.id, row.sequence);
+    let (calendar_id, href) = (calendar.id, href.to_string());
     let etag = resp.etag;
     db.write(move |conn| {
         repo::calendar::clear_dirty_set_etag(
             conn,
             event_id,
+            sequence,
             calendar_id,
             &href,
             etag.as_deref(),
             &body,
         )
+    })
+    .await
+}
+
+/// Give the user's copy of an event on a CalDAV server the reminders chosen
+/// for it, `minutes` before it starts: the copy as this app last had it,
+/// with only its alarms changed (see [`with_reminders`]), written over that
+/// version (If-Match). An edit still to go up goes over the new version.
+/// When the copy changed on the server meanwhile, the next pull brings it
+/// and the reminders are tried again.
+pub async fn put_reminders(
+    db: &Db,
+    t: &dyn Transport,
+    row: &SyncRow,
+    calendar: &Calendar,
+    minutes: &[i64],
+) -> Result<()> {
+    let (Some(href), Some(raw)) = (row.caldav_href.as_deref(), row.ical_raw.as_deref()) else {
+        return Err(super::err("the server's copy of the event isn't here yet"));
+    };
+    let Some(body) = with_reminders(raw, &row.ical_uid, minutes) else {
+        // It reminds so already, as when it went up with them.
+        return Ok(());
+    };
+    let url = super::discovery::resolve(&calendar.url, href)?;
+    let headers: Vec<(&str, &str)> = match row.etag.as_deref() {
+        Some(etag) => vec![("If-Match", etag)],
+        None => Vec::new(),
+    };
+    let mut resp = t
+        .request("PUT", &url, None, &headers, Some(body.clone()))
+        .await?;
+    if !resp.ok() {
+        return Err(super::err(format!("PUT {url}: HTTP {}", resp.status)));
+    }
+    if resp.etag.is_none()
+        && let Ok(head) = t.request("HEAD", &url, None, &[], None).await
+    {
+        resp.etag = head.etag;
+    }
+    let (event_id, etag) = (row.event.id, resp.etag);
+    db.write(move |conn| repo::calendar::set_server_copy(conn, event_id, etag.as_deref(), &body))
+        .await
+}
+
+/// Tell a CalDAV server that a reminder of an event was dismissed or
+/// snoozed here, for the user's other devices, where the server keeps that
+/// for the user alone (see [`put_acknowledgement`]). Whether its copy
+/// changed.
+///
+/// That is in the user's own calendars that the user may change and shares
+/// with no one, asked once a cycle for each (`access`), since most servers
+/// keep one copy of an event's alarms for everyone who sees it. Not in the
+/// copy of a meeting the user organizes for others on a server that
+/// schedules without a Schedule-Tag (RFC 6638 §3.2.10), which then sends
+/// that copy to the attendees' copies again.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn acknowledge(
+    db: &Db,
+    t: &dyn Transport,
+    row: &SyncRow,
+    calendar: &Calendar,
+    principal_url: Option<&str>,
+    organizes_for_others: bool,
+    access: &mut HashMap<i64, Access>,
+    ack: &Acknowledgement,
+) -> Result<bool> {
+    let Some(href) = row.caldav_href.as_deref() else {
+        return Ok(false);
+    };
+    let allowed = match access.get(&calendar.id) {
+        Some(allowed) => *allowed,
+        None => {
+            let allowed = super::discovery::access(t, &calendar.url, principal_url).await?;
+            access.insert(calendar.id, allowed);
+            allowed
+        }
+    };
+    if !(allowed.writable && allowed.private) {
+        return Ok(false);
+    }
+    if organizes_for_others {
+        let url = super::discovery::resolve(&calendar.url, href)?;
+        if !super::discovery::keeps_schedule_tag(t, &url).await? {
+            return Ok(false);
+        }
+    }
+    put_acknowledgement(db, t, row, calendar, ack).await
+}
+
+/// Whether the user organizes `event` for someone else, on a server that
+/// schedules as `scheduling` says, or that wasn't asked yet: the user is its
+/// organizer, by the account's address or one the server schedules for, and
+/// someone else is invited.
+pub fn organizes_for_others(
+    event: &CalendarEvent,
+    self_email: &str,
+    scheduling: Option<&Scheduling>,
+) -> bool {
+    if scheduling.is_some_and(|scheduling| !scheduling.auto_schedule) {
+        return false;
+    }
+    let own = |address: &str| {
+        let address = address.trim();
+        address.eq_ignore_ascii_case(self_email.trim())
+            || scheduling.is_some_and(|scheduling| scheduling.answers_for(address))
+    };
+    event.organizer.as_deref().is_some_and(own)
+        && event.attendees.iter().any(|attendee| !own(&attendee.email))
+}
+
+/// Tell the user's other devices, through the server's copy of an event,
+/// that a reminder of it was dismissed or snoozed here (see
+/// [`acknowledged`]), over the version this device has (If-Match). Whether
+/// the copy changed.
+///
+/// When the copy changed on the server meanwhile, the next pull brings it
+/// and this is tried again over it. A copy gone from the server has nothing
+/// to tell, and one the server refuses keeps the dismissal on this device.
+pub(crate) async fn put_acknowledgement(
+    db: &Db,
+    t: &dyn Transport,
+    row: &SyncRow,
+    calendar: &Calendar,
+    ack: &Acknowledgement,
+) -> Result<bool> {
+    let (Some(href), Some(raw), Some(etag)) = (
+        row.caldav_href.as_deref(),
+        row.ical_raw.as_deref(),
+        row.etag.as_deref(),
+    ) else {
+        return Err(super::err("the server's copy of the event isn't here yet"));
+    };
+    let Some(body) = acknowledged(raw, &row.ical_uid, ack) else {
+        return Ok(false);
+    };
+    let url = super::discovery::resolve(&calendar.url, href)?;
+    let mut resp = t
+        .request("PUT", &url, None, &[("If-Match", etag)], Some(body.clone()))
+        .await?;
+    match resp.status {
+        200..=299 => {}
+        404 | 410 => return Ok(false),
+        // Changed meanwhile, or asked to wait.
+        408 | 412 | 423 | 425 | 429 => {
+            return Err(super::err(format!("PUT {url}: HTTP {}", resp.status)));
+        }
+        400..=499 => {
+            tracing::info!(
+                "PUT {url}: HTTP {}; the reminder stays dismissed on this device only",
+                resp.status
+            );
+            return Ok(false);
+        }
+        _ => return Err(super::err(format!("PUT {url}: HTTP {}", resp.status))),
+    }
+    if resp.etag.is_none()
+        && let Ok(head) = t.request("HEAD", &url, None, &[], None).await
+    {
+        resp.etag = head.etag;
+    }
+    let (event_id, etag) = (row.event.id, resp.etag);
+    db.write(move |conn| repo::calendar::set_server_copy(conn, event_id, etag.as_deref(), &body))
+        .await?;
+    Ok(true)
+}
+
+/// Read the user's copy of an event again after it changed on the server
+/// apart from CalDAV, as reminders set through Google Calendar's API do:
+/// the event takes the server's version, and an edit still to go up goes
+/// over it.
+pub async fn reread_copy(
+    db: &Db,
+    t: &dyn Transport,
+    row: &SyncRow,
+    calendar: &Calendar,
+) -> Result<()> {
+    let Some(href) = row.caldav_href.clone() else {
+        return Ok(());
+    };
+    let url = super::discovery::resolve(&calendar.url, &href)?;
+    let mut resp = t.request("GET", &url, None, &[], None).await?;
+    if !resp.ok() {
+        return Err(super::err(format!("GET {url}: HTTP {}", resp.status)));
+    }
+    if resp.etag.is_none()
+        && let Ok(head) = t.request("HEAD", &url, None, &[], None).await
+    {
+        resp.etag = head.etag;
+    }
+    let Some(etag) = resp.etag else {
+        return Err(super::err(format!("GET {url}: no ETag")));
+    };
+    let (account_id, calendar_id, event_id) = (row.event.account_id, calendar.id, row.event.id);
+    let raw = resp.body;
+    db.write(move |conn| {
+        let events = parse_ics(&raw);
+        if let Some(master) = events
+            .iter()
+            .find(|event| event.recurrence_id_ms.is_none())
+            .or_else(|| events.first())
+        {
+            repo::calendar::upsert_remote(
+                conn,
+                account_id,
+                calendar_id,
+                &href,
+                &etag,
+                &raw,
+                master,
+            )?;
+        }
+        repo::calendar::set_server_copy(conn, event_id, Some(&etag), &raw)
     })
     .await
 }
@@ -215,7 +447,8 @@ async fn push_delete(db: &Db, t: &dyn Transport, row: &SyncRow, calendar: &Calen
             // locally, the next pull refreshes the row.
             db.write(move |conn| {
                 conn.execute(
-                    "UPDATE calendar_events SET deleted = 0, dirty = 0, status = NULL, etag = NULL
+                    "UPDATE calendar_events
+                     SET deleted = 0, dirty = 0, edited_fields = 0, status = NULL, etag = NULL
                      WHERE id = ?1",
                     rusqlite::params![event_id],
                 )?;
@@ -279,7 +512,8 @@ async fn resolve_conflict(
             let events = parse_ics(&ics);
             if let Some(master) = events.iter().find(|e| e.recurrence_id_ms.is_none()) {
                 tx.execute(
-                    "UPDATE calendar_events SET dirty = 0, deleted = 0 WHERE id = ?1",
+                    "UPDATE calendar_events SET dirty = 0, edited_fields = 0, deleted = 0
+                     WHERE id = ?1",
                     rusqlite::params![event_id],
                 )?;
                 repo::calendar::upsert_remote(
@@ -327,11 +561,58 @@ fn sanitize_uid(uid: &str) -> String {
 }
 
 /// Serialize the row as a calendar object (no METHOD - servers reject
-/// scheduling methods on plain PUTs). The master VEVENT is regenerated from
-/// the row's fields; EXDATE lines, VALARM blocks and override VEVENTs are
-/// carried over verbatim from the last known server copy.
+/// scheduling methods on plain PUTs). The server's copy, when there is one,
+/// gets only what changed here, so what other calendars wrote to it stays
+/// (see [`edited`]). Otherwise the event is written from the row's fields.
 pub fn build_put_body(row: &SyncRow, self_email: Option<&str>) -> String {
     let ev = &row.event;
+    let attendees = ev
+        .attendees
+        .iter()
+        .map(|a| EditAttendee {
+            email: &a.email,
+            name: a.name.as_deref(),
+            // Our own PARTSTAT reflects the local RSVP.
+            partstat: if self_email.is_some_and(|me| me.eq_ignore_ascii_case(&a.email)) {
+                ev.rsvp_status.as_deref().or(a.partstat.as_deref())
+            } else {
+                a.partstat.as_deref()
+            },
+        })
+        .collect();
+    let edit = EventEdit {
+        uid: &row.ical_uid,
+        sequence: row.sequence,
+        stamp_ms: now_ms(),
+        starts_at: ev.starts_at,
+        ends_at: ev.ends_at,
+        all_day: ev.all_day,
+        summary: ev.summary.as_deref(),
+        location: ev.location.as_deref(),
+        description: ev.description.as_deref(),
+        // The event's web page. One made here has its meeting link there,
+        // as its invitations do.
+        url: ev
+            .url
+            .as_deref()
+            .or(ev.join_url.as_deref().filter(|_| ev.is_local)),
+        join_url: ev.join_url.as_deref(),
+        status: ev.status.as_deref(),
+        rrule: ev.rrule.as_deref(),
+        organizer: ev.organizer.as_deref().filter(|o| !o.is_empty()),
+        client_schedules: !ev.is_local,
+        attendees,
+    };
+    if let Some(body) = row.ical_raw.as_deref().and_then(|raw| edited(raw, &edit)) {
+        return body;
+    }
+    generated_body(&edit, row.ical_raw.as_deref())
+}
+
+/// The event `edit` describes as a new calendar object. EXDATE lines,
+/// meeting links, VALARM blocks and override VEVENTs come over verbatim
+/// from `raw`, a server copy that [`edited`] couldn't read.
+fn generated_body(edit: &EventEdit<'_>, raw: Option<&str>) -> String {
     let mut out = String::new();
     push_prop(&mut out, "BEGIN", "VCALENDAR");
     push_prop(
@@ -341,81 +622,88 @@ pub fn build_put_body(row: &SyncRow, self_email: Option<&str>) -> String {
     );
     push_prop(&mut out, "VERSION", "2.0");
     push_prop(&mut out, "BEGIN", "VEVENT");
-    push_prop(&mut out, "UID", &row.ical_uid);
-    push_prop(&mut out, "DTSTAMP", &fmt_utc(now_ms()));
-    push_prop(&mut out, "SEQUENCE", &row.sequence.to_string());
-    if ev.all_day {
+    push_prop(&mut out, "UID", edit.uid);
+    push_prop(&mut out, "DTSTAMP", &fmt_utc(edit.stamp_ms));
+    push_prop(&mut out, "SEQUENCE", &edit.sequence.to_string());
+    if edit.all_day {
         fold(
-            &format!("DTSTART;VALUE=DATE:{}", fmt_utc_date(ev.starts_at)),
+            &format!("DTSTART;VALUE=DATE:{}", fmt_utc_date(edit.starts_at)),
             &mut out,
         );
         fold(
             &format!(
                 "DTEND;VALUE=DATE:{}",
-                fmt_utc_date(ev.ends_at.unwrap_or(ev.starts_at + 86_400_000))
+                fmt_utc_date(edit.ends_at.unwrap_or(edit.starts_at + 86_400_000))
             ),
             &mut out,
         );
     } else {
-        push_prop(&mut out, "DTSTART", &fmt_utc(ev.starts_at));
+        push_prop(&mut out, "DTSTART", &fmt_utc(edit.starts_at));
         push_prop(
             &mut out,
             "DTEND",
-            &fmt_utc(ev.ends_at.unwrap_or(ev.starts_at + 1_800_000)),
+            &fmt_utc(edit.ends_at.unwrap_or(edit.starts_at + 1_800_000)),
         );
     }
-    if let Some(s) = &ev.summary {
+    if let Some(s) = edit.summary {
         push_prop(&mut out, "SUMMARY", &escape(s));
     }
-    if let Some(l) = &ev.location {
+    if let Some(l) = edit.location {
         push_prop(&mut out, "LOCATION", &escape(l));
     }
-    if let Some(d) = &ev.description {
+    if let Some(d) = edit.description {
         push_prop(&mut out, "DESCRIPTION", &escape(d));
     }
-    if let Some(u) = &ev.join_url {
-        push_prop(&mut out, "URL", u);
+    if let Some(url) = edit.url {
+        push_prop(&mut out, "URL", url);
     }
-    if let Some(st) = &ev.status {
+    // The server's copy keeps its meeting links, carried over below, while
+    // the event's link is the one they give. A link changed here replaces
+    // them, as a video conference (RFC 7986 §5.11) unless it is the web page.
+    let links = raw.is_some_and(|raw| {
+        parse_ics(raw)
+            .into_iter()
+            .find(|event| event.recurrence_id_ms.is_none())
+            .is_some_and(|master| master.join_url.as_deref() == edit.join_url)
+    });
+    if !links
+        && let Some(join_url) = edit.join_url
+        && edit.url != Some(join_url)
+    {
+        push_prop(&mut out, "CONFERENCE;VALUE=URI;FEATURE=VIDEO", join_url);
+    }
+    if let Some(st) = edit.status {
         push_prop(&mut out, "STATUS", st);
     }
-    if let Some(r) = &ev.rrule {
+    if let Some(r) = edit.rrule {
         push_prop(&mut out, "RRULE", r);
     }
-    if let Some(o) = &ev.organizer
-        && !o.is_empty()
-    {
+    if let Some(o) = edit.organizer {
         // The copy of an invitation: this app sends its answers by mail, so
         // the server must not send its own (RFC 6638 §3.2.2.2).
-        let agent = if ev.is_local {
-            ""
-        } else {
+        let agent = if edit.client_schedules {
             ";SCHEDULE-AGENT=CLIENT"
+        } else {
+            ""
         };
         fold(&format!("ORGANIZER{agent}:mailto:{o}"), &mut out);
     }
-    for a in &ev.attendees {
-        // Our own PARTSTAT reflects the local RSVP.
-        let partstat = if self_email.is_some_and(|me| me.eq_ignore_ascii_case(&a.email)) {
-            ev.rsvp_status.clone().or_else(|| a.partstat.clone())
-        } else {
-            a.partstat.clone()
-        };
-        let ps = partstat.unwrap_or_else(|| "NEEDS-ACTION".into());
+    for a in &edit.attendees {
+        let ps = a.partstat.unwrap_or("NEEDS-ACTION");
         fold(
             &format!("ATTENDEE;PARTSTAT={ps}:mailto:{}", a.email),
             &mut out,
         );
     }
     // Carry-overs from the raw server copy.
-    if let Some(raw) = &row.ical_raw {
-        for chunk in preserved_chunks(raw) {
+    if let Some(raw) = raw {
+        for chunk in preserved_chunks(raw, links) {
             out.push_str(&chunk);
         }
     }
     push_prop(&mut out, "END", "VEVENT");
     // Override VEVENTs ride outside the master.
-    if let Some(raw) = &row.ical_raw {
+    if let Some(raw) = raw {
         for block in override_vevents(raw) {
             out.push_str(&block);
         }
@@ -433,13 +721,11 @@ fn fmt_utc_date(ms: i64) -> String {
         .unwrap_or_default()
 }
 
-/// EXDATE lines and VALARM blocks of the master VEVENT, re-emitted verbatim
-/// (each returned chunk ends with CRLF).
-fn preserved_chunks(raw: &str) -> Vec<String> {
-    let mut out = Vec::new();
+/// The EXDATE lines and VALARM blocks of the master VEVENT, and its
+/// [`MEETING_LINKS`] when `links`, re-emitted verbatim, folded lines
+/// included (each returned chunk ends with CRLF).
+fn preserved_chunks(raw: &str, links: bool) -> Vec<String> {
     let mut in_master = false;
-    let mut in_alarm = false;
-    let mut alarm = String::new();
     let mut seen_recurrence_id = false;
     let mut master_lines: Vec<&str> = Vec::new();
     // Identify the master VEVENT (no RECURRENCE-ID) first.
@@ -468,23 +754,37 @@ fn preserved_chunks(raw: &str) -> Vec<String> {
             current.push(l);
         }
     }
+    // Content lines with the lines they were folded into (RFC 5545 §3.1).
+    let mut content_lines: Vec<String> = Vec::new();
     for l in master_lines {
-        let upper = l.to_ascii_uppercase();
-        if in_alarm {
-            alarm.push_str(l);
-            alarm.push_str("\r\n");
-            if upper == "END:VALARM" {
-                out.push(std::mem::take(&mut alarm));
-                in_alarm = false;
-            }
-            continue;
+        if l.starts_with([' ', '\t'])
+            && let Some(last) = content_lines.last_mut()
+        {
+            last.push_str("\r\n");
+            last.push_str(l);
+        } else {
+            content_lines.push(l.to_owned());
         }
-        if upper == "BEGIN:VALARM" {
-            in_alarm = true;
-            alarm.push_str(l);
+    }
+    let mut out = Vec::new();
+    let mut alarm = String::new();
+    for line in content_lines {
+        let name = line
+            .split([':', ';'])
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        if !alarm.is_empty() {
+            alarm.push_str(&line);
             alarm.push_str("\r\n");
-        } else if upper.starts_with("EXDATE") {
-            out.push(format!("{l}\r\n"));
+            if line.eq_ignore_ascii_case("END:VALARM") {
+                out.push(std::mem::take(&mut alarm));
+            }
+        } else if line.eq_ignore_ascii_case("BEGIN:VALARM") {
+            alarm.push_str(&line);
+            alarm.push_str("\r\n");
+        } else if name == "EXDATE" || (links && MEETING_LINKS.contains(&name.as_str())) {
+            out.push(format!("{line}\r\n"));
         }
     }
     out
@@ -537,8 +837,21 @@ mod tests {
         account_id: i64,
         self_email: &str,
     ) -> Result<bool> {
+        push_with_defaults(db, bus, t, account_id, self_email, &[]).await
+    }
+
+    /// Route and push, with these default reminders.
+    async fn push_with_defaults(
+        db: &Db,
+        bus: &EventBus,
+        t: &dyn Transport,
+        account_id: i64,
+        self_email: &str,
+        defaults: &[i64],
+    ) -> Result<bool> {
+        let defaults = defaults.to_vec();
         let routes = db
-            .read(move |c| crate::caldav::route::pending(c, account_id))
+            .read(move |c| crate::caldav::route::pending(c, account_id, &defaults))
             .await?;
         let pushes: Vec<PendingPush> = routes.pushes.into_values().flatten().collect();
         push_routed(db, bus, t, account_id, self_email, &pushes).await
@@ -645,6 +958,159 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// A calendar from a server, with a time zone, an alarm and what
+    /// other calendar apps keep in it.
+    const SERVER_COPY: &str = "BEGIN:VCALENDAR\r\nPRODID:-//Example Corp//Calendar//EN\r\n\
+        VERSION:2.0\r\nX-WR-CALNAME:Work\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Madrid\r\n\
+        BEGIN:DAYLIGHT\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nDTSTART:19700329T020000\r\n\
+        RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nEND:DAYLIGHT\r\n\
+        BEGIN:STANDARD\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nDTSTART:19701025T030000\r\n\
+        RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n\
+        BEGIN:VEVENT\r\nUID:kept@server\r\nDTSTAMP:20261101T080000Z\r\nSEQUENCE:2\r\n\
+        DTSTART;TZID=Europe/Madrid:20261102T100000\r\nDTEND;TZID=Europe/Madrid:20261102T110000\r\n\
+        SUMMARY;LANGUAGE=es:Revisión\r\nCATEGORIES:Work\r\nX-MOZ-GENERATION:3\r\n\
+        ORGANIZER;CN=Alice:mailto:alice@x\r\n\
+        ATTENDEE;CN=\"Doe, Bob\";ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;RSVP=TRUE:mailto:bob@x\r\n\
+        ATTENDEE;ROLE=OPT-PARTICIPANT;PARTSTAT=NEEDS-ACTION:mailto:me@test.dev\r\n\
+        BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Soon\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n\
+        END:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    /// The lines of `body` that no line of `SERVER_COPY` is.
+    fn new_lines(body: &str) -> Vec<String> {
+        let kept = unfolded(SERVER_COPY);
+        unfolded(body)
+            .into_iter()
+            .filter(|line| !kept.contains(line))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_edit_keeps_what_other_calendars_wrote() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let id = db
+            .write(|c| {
+                let ev = parse_ics(SERVER_COPY).remove(0);
+                repo::calendar::upsert_remote(
+                    c,
+                    1,
+                    10,
+                    "/cal/me/work/kept.ics",
+                    "\"k0\"",
+                    SERVER_COPY,
+                    &ev,
+                )?;
+                // Made here, then opened in other calendar apps.
+                c.execute(
+                    "UPDATE calendar_events SET is_local = 1 WHERE ical_uid = 'kept@server'",
+                    [],
+                )?;
+                let id: i64 = c.query_row(
+                    "SELECT id FROM calendar_events WHERE ical_uid = 'kept@server'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                let event = repo::calendar::get(c, id)?.unwrap();
+                let mut args = edit(id);
+                args.summary = event.summary.clone().unwrap();
+                // An hour later, and half an hour longer.
+                args.starts_at = event.starts_at + 3_600_000;
+                args.ends_at = event.ends_at.unwrap() + 5_400_000;
+                repo::calendar::update_local_fields(c, &args, &event.attendees)?;
+                Ok(event.id)
+            })
+            .await
+            .unwrap();
+        let ok = DavResponse {
+            status: 204,
+            etag: Some("\"k1\"".into()),
+            ..Default::default()
+        };
+        let t = MockTransport::new(vec![ok]);
+        assert!(push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
+        let body = t.seen.lock().unwrap()[0].2.clone().unwrap();
+        let new = new_lines(&body);
+        assert_eq!(new.len(), 4, "{new:?}");
+        for line in [
+            "SEQUENCE:3",
+            "DTSTART;TZID=Europe/Madrid:20261102T110000",
+            "DTEND;TZID=Europe/Madrid:20261102T123000",
+        ] {
+            assert!(
+                new.iter().any(|written| written == line),
+                "{line} in {body}"
+            );
+        }
+        assert!(
+            new.iter().any(|line| line.starts_with("DTSTAMP:")),
+            "{body}"
+        );
+        let row = db
+            .read(move |c| repo::calendar::sync_row_for(c, id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.ical_raw.as_deref(), Some(body.as_str()));
+    }
+
+    #[tokio::test]
+    async fn an_invitation_kept_from_mail_goes_up_as_it_came() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        // Answered from mail and kept in calendar 10: the invitation as
+        // stored, with the answer in it.
+        let invitation = crate::calendar::with_partstat(
+            &crate::calendar::stored_form(SERVER_COPY),
+            "me@test.dev",
+            "ACCEPTED",
+        )
+        .unwrap();
+        db.write(move |c| {
+            let ev = parse_ics(&invitation).remove(0);
+            c.execute(
+                "INSERT INTO calendar_events
+                    (account_id, message_id, calendar_id, ical_uid, method, summary, organizer,
+                     attendees_json, starts_at, ends_at, rsvp_status, sequence, ical_raw, dirty)
+                 VALUES (1, 7, 10, 'kept@server', 'REQUEST', ?1, 'alice@x', ?2, ?3, ?4,
+                     'ACCEPTED', 2, ?5, 1)",
+                rusqlite::params![
+                    ev.summary,
+                    serde_json::to_string(&serde_json::json!([
+                        {"email": "bob@x", "name": "Doe, Bob", "partstat": "ACCEPTED"},
+                        {"email": "me@test.dev", "partstat": "ACCEPTED"},
+                    ]))?,
+                    ev.starts_at_ms,
+                    ev.ends_at_ms,
+                    invitation,
+                ],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let created = DavResponse {
+            status: 201,
+            etag: Some("\"n1\"".into()),
+            ..Default::default()
+        };
+        let t = MockTransport::new(vec![created]);
+        push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap();
+        let body = t.seen.lock().unwrap()[0].2.clone().unwrap();
+        let mut new = new_lines(&body);
+        new.retain(|line| !line.starts_with("DTSTAMP:"));
+        new.sort();
+        assert_eq!(
+            new,
+            [
+                "ATTENDEE;ROLE=OPT-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:me@test.dev",
+                "ORGANIZER;CN=Alice;SCHEDULE-AGENT=CLIENT:mailto:alice@x",
+            ],
+            "{body}"
+        );
+        // An organizer's alarms stay theirs.
+        assert!(!body.contains("VALARM"), "{body}");
     }
 
     #[tokio::test]
@@ -1066,5 +1532,631 @@ mod tests {
             body.contains("ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@test.dev"),
             "{body}"
         );
+    }
+
+    #[tokio::test]
+    async fn an_answer_keeps_the_links_and_dates_the_server_wrote() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let raw = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:links@server\r\n\
+            DTSTART:20261102T090000Z\r\nRRULE:FREQ=WEEKLY\r\n\
+            EXDATE:20261109T090000Z,20261116T090000Z,20261123T090000Z,\r\n 20261130T090000Z\r\n\
+            URL:https://example.com/launch\r\n\
+            CONFERENCE;VALUE=URI;FEATURE=VIDEO;LABEL=Join:https://video.example/\r\n room-1\r\n\
+            X-GOOGLE-CONFERENCE:https://meet.google.com/aaa-bbbb-ccc\r\n\
+            ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@test.dev\r\n\
+            END:VEVENT\r\nEND:VCALENDAR\r\n";
+        db.write(move |c| {
+            let ev = crate::calendar::parse_ics(raw).remove(0);
+            repo::calendar::upsert_remote(c, 1, 10, "/cal/me/work/links.ics", "\"l0\"", raw, &ev)?;
+            let id: i64 = c.query_row(
+                "SELECT id FROM calendar_events WHERE ical_uid = 'links@server'",
+                [],
+                |r| r.get(0),
+            )?;
+            repo::calendar::set_rsvp(c, id, "ACCEPTED")?;
+            repo::calendar::mark_dirty(c, id)
+        })
+        .await
+        .unwrap();
+        let ok = DavResponse {
+            status: 204,
+            etag: Some("\"l1\"".into()),
+            ..Default::default()
+        };
+        let t = MockTransport::new(vec![ok]);
+        push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap();
+        let seen = t.seen.lock().unwrap();
+        let body = seen[0].2.as_ref().unwrap();
+        let lines = unfolded(body);
+        for line in [
+            "URL:https://example.com/launch",
+            "EXDATE:20261109T090000Z,20261116T090000Z,20261123T090000Z,20261130T090000Z",
+            "CONFERENCE;VALUE=URI;FEATURE=VIDEO;LABEL=Join:https://video.example/room-1",
+            "X-GOOGLE-CONFERENCE:https://meet.google.com/aaa-bbbb-ccc",
+            "ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@test.dev",
+        ] {
+            assert_eq!(
+                lines.iter().filter(|l| *l == line).count(),
+                1,
+                "{line:?} in {body}"
+            );
+        }
+        assert_eq!(body.matches("URL:").count(), 1, "{body}");
+    }
+
+    /// The content lines of a calendar, unfolded (RFC 5545 §3.1).
+    fn unfolded(body: &str) -> Vec<String> {
+        body.replace("\r\n ", "")
+            .replace("\r\n\t", "")
+            .split("\r\n")
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_event_made_here_has_its_meeting_link_as_its_web_page() {
+        let (db, _dir) = seed_db().await;
+        let row = db
+            .write(|c| {
+                let id = repo::calendar::insert_local(
+                    c,
+                    1,
+                    Some(10),
+                    "local-1@flectar-mail",
+                    "Planning",
+                    None,
+                    None,
+                    Some("https://meet.google.com/aaa-bbbb-ccc"),
+                    "me@test.dev",
+                    &[],
+                    1_000,
+                    2_000,
+                    false,
+                )?;
+                repo::calendar::sync_row_for(c, id)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let body = build_put_body(&row, None);
+        assert!(
+            body.contains("\r\nURL:https://meet.google.com/aaa-bbbb-ccc\r\n"),
+            "{body}"
+        );
+        assert!(!body.contains("CONFERENCE"), "{body}");
+    }
+
+    /// What is sent for the server's copy of the event `uid`, which has a
+    /// web page and a video call, once its meeting link is `join_url`.
+    async fn sent_with_link(db: &Db, uid: &'static str, join_url: &'static str) -> String {
+        let raw = format!(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\n\
+             DTSTART:20261102T090000Z\r\nURL:https://example.com/agenda\r\n\
+             X-GOOGLE-CONFERENCE:https://meet.google.com/aaa-bbbb-ccc\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        let row = db
+            .write(move |c| {
+                let ev = crate::calendar::parse_ics(&raw).remove(0);
+                let href = format!("/cal/me/work/{uid}.ics");
+                repo::calendar::upsert_remote(c, 1, 10, &href, "\"c0\"", &raw, &ev)?;
+                let id: i64 = c.query_row(
+                    "SELECT id FROM calendar_events WHERE ical_uid = ?1",
+                    [uid],
+                    |r| r.get(0),
+                )?;
+                let mut args = edit(id);
+                args.join_url = Some(join_url.into());
+                repo::calendar::update_local_fields(c, &args, &[])?;
+                repo::calendar::sync_row_for(c, id)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        build_put_body(&row, None)
+    }
+
+    #[tokio::test]
+    async fn a_meeting_link_changed_here_replaces_the_ones_the_server_wrote() {
+        let (db, _dir) = seed_db().await;
+        let kept = sent_with_link(&db, "kept@server", "https://meet.google.com/aaa-bbbb-ccc").await;
+        assert!(
+            kept.contains("\r\nX-GOOGLE-CONFERENCE:https://meet.google.com/aaa-bbbb-ccc\r\n"),
+            "{kept}"
+        );
+        assert!(!kept.contains("CONFERENCE;"), "{kept}");
+
+        let changed = sent_with_link(&db, "changed@server", "https://acme.zoom.us/j/1").await;
+        assert!(!changed.contains("meet.google.com"), "{changed}");
+        assert!(
+            changed.contains("\r\nCONFERENCE;VALUE=URI;FEATURE=VIDEO:https://acme.zoom.us/j/1\r\n"),
+            "{changed}"
+        );
+        let read_back = crate::calendar::parse_ics(&changed).remove(0);
+        assert_eq!(
+            read_back.join_url.as_deref(),
+            Some("https://acme.zoom.us/j/1")
+        );
+
+        for body in [&kept, &changed] {
+            assert_eq!(
+                body.matches("\r\nURL:https://example.com/agenda\r\n")
+                    .count(),
+                1,
+                "{body}"
+            );
+        }
+    }
+
+    /// The server's copy kept in calendar 10, as a pull stores it, and the
+    /// calendar.
+    async fn kept_copy(db: &Db) -> (i64, Calendar) {
+        db.write(|c| {
+            let ev = parse_ics(SERVER_COPY).remove(0);
+            repo::calendar::upsert_remote(
+                c,
+                1,
+                10,
+                "/cal/me/work/kept.ics",
+                "\"k1\"",
+                SERVER_COPY,
+                &ev,
+            )?;
+            let id: i64 = c.query_row(
+                "SELECT id FROM calendar_events WHERE ical_uid = 'kept@server'",
+                [],
+                |r| r.get(0),
+            )?;
+            Ok((id, repo::caldav::get_calendar(c, 10)?.unwrap()))
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn chosen_reminders_go_up_with_only_the_alarms_changed() {
+        let (db, _dir) = seed_db().await;
+        let (id, calendar) = kept_copy(&db).await;
+        // An edit still waits to go up, and goes over the new version.
+        db.write(move |c| repo::calendar::mark_dirty(c, id))
+            .await
+            .unwrap();
+        let row = db
+            .read(move |c| repo::calendar::sync_row_for(c, id))
+            .await
+            .unwrap()
+            .unwrap();
+        let t = MockTransport::new(vec![DavResponse {
+            status: 204,
+            etag: Some("\"k2\"".into()),
+            ..Default::default()
+        }]);
+        put_reminders(&db, &t, &row, &calendar, &[60])
+            .await
+            .unwrap();
+
+        let (method, url, body) = t.seen.lock().unwrap()[0].clone();
+        let body = body.unwrap();
+        assert_eq!(method, "PUT");
+        assert!(url.ends_with("/cal/me/work/kept.ics"), "{url}");
+        assert_eq!(
+            t.headers_seen.lock().unwrap()[0]
+                .get("If-Match")
+                .map(String::as_str),
+            Some("\"k1\"")
+        );
+        let new = new_lines(&body);
+        assert_eq!(new.len(), 3, "{new:?}");
+        assert!(new[0].starts_with("UID:") && new[0].ends_with("@flectar-mail"));
+        assert_eq!(new[1..], ["DESCRIPTION:Reminder", "TRIGGER:-PT1H"]);
+        let gone: Vec<String> = unfolded(SERVER_COPY)
+            .into_iter()
+            .filter(|line| !unfolded(&body).contains(line))
+            .collect();
+        assert_eq!(gone, ["DESCRIPTION:Soon", "TRIGGER:-PT15M"]);
+
+        let row = db
+            .read(move |c| repo::calendar::sync_row_for(c, id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.etag.as_deref(), Some("\"k2\""));
+        assert_eq!(row.ical_raw.as_deref(), Some(body.as_str()));
+        assert_eq!(
+            db.read(|c| repo::calendar::dirty_rows(c, 1))
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "the edit still waits"
+        );
+
+        // A copy that reminds so already isn't sent again.
+        let t = MockTransport::new(Vec::new());
+        put_reminders(&db, &t, &row, &calendar, &[60])
+            .await
+            .unwrap();
+        assert!(t.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn reminders_set_through_google_are_read_back() {
+        let (db, _dir) = seed_db().await;
+        let (id, calendar) = kept_copy(&db).await;
+        let row = db
+            .read(move |c| repo::calendar::sync_row_for(c, id))
+            .await
+            .unwrap()
+            .unwrap();
+        let google = SERVER_COPY
+            .replace("TRIGGER:-PT15M", "TRIGGER:-P0DT0H30M0S")
+            .replace("SUMMARY;LANGUAGE=es:Revisión", "SUMMARY:Revisión final");
+        let t = MockTransport::new(vec![DavResponse {
+            status: 200,
+            etag: Some("\"g2\"".into()),
+            body: google.clone(),
+            ..Default::default()
+        }]);
+        reread_copy(&db, &t, &row, &calendar).await.unwrap();
+        assert_eq!(t.seen.lock().unwrap()[0].0, "GET");
+        let row = db
+            .read(move |c| repo::calendar::sync_row_for(c, id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.etag.as_deref(), Some("\"g2\""));
+        assert_eq!(row.ical_raw.as_deref(), Some(google.as_str()));
+        assert_eq!(row.event.summary.as_deref(), Some("Revisión final"));
+    }
+
+    #[tokio::test]
+    async fn a_new_event_goes_up_with_its_reminders() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let insert = |uid: &'static str, all_day: bool, chosen: Option<&'static str>| {
+            let db = db.clone();
+            async move {
+                db.write(move |c| {
+                    let id = repo::calendar::insert_local(
+                        c,
+                        1,
+                        None,
+                        uid,
+                        "Fresh",
+                        None,
+                        None,
+                        None,
+                        "me@test.dev",
+                        &[],
+                        86_400_000,
+                        2 * 86_400_000,
+                        all_day,
+                    )?;
+                    c.execute(
+                        "UPDATE calendar_events SET dirty = 1, chosen_reminders = ?2 WHERE id = ?1",
+                        rusqlite::params![id, chosen],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            }
+        };
+        insert("timed@flectar-mail", false, None).await;
+        insert("all-day@flectar-mail", true, None).await;
+        insert("chosen@flectar-mail", false, Some("[5]")).await;
+        insert("none@flectar-mail", false, Some("[]")).await;
+        let created = || DavResponse {
+            status: 201,
+            etag: Some("\"n\"".into()),
+            ..Default::default()
+        };
+        let t = MockTransport::new((0..4).map(|_| created()).collect());
+        push_with_defaults(&db, &bus, &t, 1, "me@test.dev", &[15, 60])
+            .await
+            .unwrap();
+
+        {
+            let seen = t.seen.lock().unwrap();
+            let triggers = |uid: &str| {
+                let body = seen
+                    .iter()
+                    .filter_map(|(_, _, body)| body.as_deref())
+                    .find(|body| body.contains(&format!("UID:{uid}")))
+                    .unwrap();
+                unfolded(body)
+                    .into_iter()
+                    .filter(|line| line.starts_with("TRIGGER"))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                triggers("timed@flectar-mail"),
+                ["TRIGGER:-PT15M", "TRIGGER:-PT1H"]
+            );
+            assert!(triggers("all-day@flectar-mail").is_empty());
+            assert_eq!(triggers("chosen@flectar-mail"), ["TRIGGER:-PT5M"]);
+            assert!(triggers("none@flectar-mail").is_empty());
+        }
+
+        // What went up is the server's now: the choices no longer wait.
+        let waiting: i64 = db
+            .read(|c| {
+                Ok(c.query_row(
+                    "SELECT COUNT(*) FROM calendar_events WHERE chosen_reminders IS NOT NULL",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(waiting, 0);
+    }
+
+    async fn row_of(db: &Db, id: i64) -> SyncRow {
+        db.read(move |c| repo::calendar::sync_row_for(c, id))
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    /// What a server answers about calendar 10: whose it is, and what the
+    /// user may do with it.
+    fn access_answer(owner: &str, privilege: &str) -> DavResponse {
+        DavResponse {
+            status: 207,
+            body: format!(
+                r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/cal/me/work/</d:href><d:propstat><d:prop><d:owner><d:href>{owner}</d:href></d:owner><d:current-user-principal><d:href>/principals/me/</d:href></d:current-user-principal><d:current-user-privilege-set><d:privilege><d:read/></d:privilege><d:privilege><d:{privilege}/></d:privilege></d:current-user-privilege-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#
+            ),
+            ..Default::default()
+        }
+    }
+
+    /// What a server answers about an event's Schedule-Tag.
+    fn schedule_tag_answer(tag: &str) -> DavResponse {
+        DavResponse {
+            status: 207,
+            body: format!(
+                r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/cal/me/work/kept.ics</d:href><d:propstat><d:prop><d:getetag>"k1"</d:getetag>{tag}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#
+            ),
+            ..Default::default()
+        }
+    }
+
+    fn put_answer(status: u16) -> DavResponse {
+        DavResponse {
+            status,
+            etag: (status < 300).then(|| "\"k2\"".into()),
+            ..Default::default()
+        }
+    }
+
+    fn methods(t: &MockTransport) -> Vec<String> {
+        t.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(method, _, _)| method.clone())
+            .collect()
+    }
+
+    const AT: i64 = 1_793_607_000_000;
+
+    #[tokio::test]
+    async fn a_dismissal_goes_to_the_users_own_calendar_over_the_version_here() {
+        let (db, _dir) = seed_db().await;
+        let (id, calendar) = kept_copy(&db).await;
+        let dismissal = Acknowledgement {
+            occurrence: None,
+            at: AT,
+            until: None,
+        };
+        let mut access = HashMap::new();
+        let t = MockTransport::new(vec![
+            access_answer("/principals/me/", "write"),
+            put_answer(204),
+        ]);
+        let row = row_of(&db, id).await;
+        assert!(
+            acknowledge(
+                &db,
+                &t,
+                &row,
+                &calendar,
+                None,
+                false,
+                &mut access,
+                &dismissal
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(methods(&t), ["PROPFIND", "PUT"]);
+        assert_eq!(
+            t.headers_seen.lock().unwrap()[1]
+                .get("If-Match")
+                .map(String::as_str),
+            Some("\"k1\"")
+        );
+        let body = t.seen.lock().unwrap()[1].2.clone().unwrap();
+        assert_eq!(
+            new_lines(&body),
+            [
+                format!("X-MOZ-LASTACK:{}", fmt_utc(AT)),
+                format!("ACKNOWLEDGED:{}", fmt_utc(AT)),
+            ]
+        );
+        let row = row_of(&db, id).await;
+        assert_eq!(row.etag.as_deref(), Some("\"k2\""));
+        assert_eq!(row.ical_raw.as_deref(), Some(body.as_str()));
+
+        // What the user may do with the calendar is known for the rest of
+        // the cycle.
+        let snooze = Acknowledgement {
+            occurrence: None,
+            at: AT + 60_000,
+            until: Some(AT + 360_000),
+        };
+        let t = MockTransport::new(vec![put_answer(204)]);
+        assert!(
+            acknowledge(&db, &t, &row, &calendar, None, false, &mut access, &snooze)
+                .await
+                .unwrap()
+        );
+        assert_eq!(methods(&t), ["PUT"]);
+        // Said once, it isn't sent again.
+        let row = row_of(&db, id).await;
+        let t = MockTransport::new(Vec::new());
+        assert!(
+            !acknowledge(&db, &t, &row, &calendar, None, false, &mut access, &snooze)
+                .await
+                .unwrap()
+        );
+        assert!(methods(&t).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_dismissal_stays_here_where_others_would_see_it() {
+        let (db, _dir) = seed_db().await;
+        let (id, calendar) = kept_copy(&db).await;
+        let row = row_of(&db, id).await;
+        let dismissal = Acknowledgement {
+            occurrence: None,
+            at: AT,
+            until: None,
+        };
+        // Another's calendar, or the user's to read only.
+        for answer in [
+            access_answer("/principals/them/", "write"),
+            access_answer("/principals/me/", "read-free-busy"),
+        ] {
+            let t = MockTransport::new(vec![answer]);
+            let told = acknowledge(
+                &db,
+                &t,
+                &row,
+                &calendar,
+                None,
+                false,
+                &mut HashMap::new(),
+                &dismissal,
+            )
+            .await
+            .unwrap();
+            assert!(!told);
+            assert_eq!(methods(&t), ["PROPFIND"]);
+        }
+        // A meeting the user organizes for others, on a server that would
+        // send it to them again.
+        let t = MockTransport::new(vec![
+            access_answer("/principals/me/", "write"),
+            schedule_tag_answer(""),
+        ]);
+        let told = acknowledge(
+            &db,
+            &t,
+            &row,
+            &calendar,
+            None,
+            true,
+            &mut HashMap::new(),
+            &dismissal,
+        )
+        .await
+        .unwrap();
+        assert!(!told);
+        assert_eq!(methods(&t), ["PROPFIND", "PROPFIND"]);
+        assert_eq!(row_of(&db, id).await.etag.as_deref(), Some("\"k1\""));
+        // One that keeps a Schedule-Tag sends it to no one.
+        let t = MockTransport::new(vec![
+            access_answer("/principals/me/", "write"),
+            schedule_tag_answer(r#"<c:schedule-tag>"s1"</c:schedule-tag>"#),
+            put_answer(201),
+        ]);
+        let told = acknowledge(
+            &db,
+            &t,
+            &row,
+            &calendar,
+            None,
+            true,
+            &mut HashMap::new(),
+            &dismissal,
+        )
+        .await
+        .unwrap();
+        assert!(told);
+        assert_eq!(methods(&t), ["PROPFIND", "PROPFIND", "PUT"]);
+    }
+
+    #[tokio::test]
+    async fn what_the_server_says_to_a_dismissal_decides_what_follows() {
+        let (db, _dir) = seed_db().await;
+        let (id, calendar) = kept_copy(&db).await;
+        let row = row_of(&db, id).await;
+        let dismissal = Acknowledgement {
+            occurrence: None,
+            at: AT,
+            until: None,
+        };
+        // Changed meanwhile, asked to wait, or failing: tried again later.
+        for status in [412, 429, 503] {
+            let t = MockTransport::new(vec![put_answer(status)]);
+            let told = put_acknowledgement(&db, &t, &row, &calendar, &dismissal).await;
+            assert!(told.is_err(), "{status}");
+        }
+        // Gone, or turned down: it stays on this device.
+        for status in [403, 404, 410] {
+            let t = MockTransport::new(vec![put_answer(status)]);
+            let told = put_acknowledgement(&db, &t, &row, &calendar, &dismissal).await;
+            assert!(!told.unwrap(), "{status}");
+        }
+        assert_eq!(row_of(&db, id).await.ical_raw, row.ical_raw);
+        // Never over a version it doesn't know.
+        let mut unknown = row.clone();
+        unknown.etag = None;
+        let t = MockTransport::new(Vec::new());
+        assert!(
+            put_acknowledgement(&db, &t, &unknown, &calendar, &dismissal)
+                .await
+                .is_err()
+        );
+        assert!(methods(&t).is_empty());
+    }
+
+    #[tokio::test]
+    async fn organizing_for_others_goes_by_the_addresses_the_server_schedules_for() {
+        let (db, _dir) = seed_db().await;
+        let (id, _) = kept_copy(&db).await;
+        let event = row_of(&db, id).await.event;
+        assert_eq!(event.organizer.as_deref(), Some("alice@x"));
+        let schedules = |addresses: &[&str]| Scheduling {
+            auto_schedule: true,
+            addresses: addresses
+                .iter()
+                .map(|address| (*address).to_owned())
+                .collect(),
+        };
+        // The organizer, by the account's address or one the server
+        // schedules for, while the server schedules or wasn't asked.
+        assert!(organizes_for_others(&event, "Alice@X", None));
+        assert!(organizes_for_others(
+            &event,
+            "me@test.dev",
+            Some(&schedules(&["alice@x"]))
+        ));
+        assert!(!organizes_for_others(
+            &event,
+            "alice@x",
+            Some(&Scheduling::default())
+        ));
+        // An attendee.
+        assert!(!organizes_for_others(&event, "me@test.dev", None));
+        // For no one else.
+        let mut alone = event.clone();
+        alone
+            .attendees
+            .retain(|attendee| attendee.email == "alice@x");
+        assert!(!organizes_for_others(&alone, "alice@x", None));
     }
 }

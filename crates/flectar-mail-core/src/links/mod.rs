@@ -393,7 +393,8 @@ impl Core {
     /// The Google permissions past mail that the Gmail account with id `account_id` uses,
     /// which a sign-in asks for again so that it keeps them: Calendar while its calendars
     /// are connected, Contacts while its contacts sync, Drive while files go by link from
-    /// it, and Gmail settings once the app saved its automatic replies. Google keeps
+    /// it, and Gmail settings once the app saved its automatic replies or put its rules
+    /// there as filters. Google keeps
     /// earlier grants on the web, but Android asks for what the sign-in lists, each time.
     pub(crate) async fn google_scopes_in_use(&self, account_id: i64) -> Result<Vec<&'static str>> {
         let calendar = self
@@ -419,7 +420,10 @@ impl Core {
             .await?;
         let settings = self
             .db
-            .read(move |conn| repo::auto_replies::uses_settings(conn, account_id))
+            .read(move |conn| {
+                Ok(repo::auto_replies::uses_settings(conn, account_id)?
+                    || repo::server_rules::allowed(conn, account_id)?)
+            })
             .await?;
         let contacts = self
             .db

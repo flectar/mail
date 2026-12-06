@@ -91,7 +91,9 @@ sudo zypper addrepo https://flectar.github.io/mail/rpm/flectar-mail.repo
 sudo zypper install flectar-mail
 ```
 
-The first install asks you to trust the repository's signing key. Its
+The first install asks you to trust the repository's signing key, "Flectar
+Mail packages". Check that its fingerprint is
+`01E9 ED3D E7C7 D405 C1A6  D0F0 A977 04A7 D78B 33EF` before you accept it. Its
 packages and metadata are signed, and the RPM on each GitHub release is the
 same signed file.
 

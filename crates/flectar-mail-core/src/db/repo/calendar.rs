@@ -10,7 +10,7 @@ macro_rules! event_select {
     ($tail:literal) => {
         concat!(
             "SELECT id, account_id, message_id, summary, location, organizer, ",
-            "description, attendees_json, join_url, rsvp_status, is_local, ",
+            "description, attendees_json, join_url, url, rsvp_status, is_local, ",
             "calendar_id, rrule, starts_at, ends_at, all_day, status, method ",
             "FROM calendar_events ",
             $tail
@@ -22,9 +22,10 @@ macro_rules! sync_event_select {
     ($tail:literal) => {
         concat!(
             "SELECT id, account_id, message_id, summary, location, organizer, ",
-            "description, attendees_json, join_url, rsvp_status, is_local, ",
+            "description, attendees_json, join_url, url, rsvp_status, is_local, ",
             "calendar_id, rrule, starts_at, ends_at, all_day, status, method, ",
-            "ical_uid, sequence, caldav_href, etag, ical_raw, deleted ",
+            "ical_uid, sequence, caldav_href, etag, ical_raw, deleted, chosen_reminders, ",
+            "edited_fields ",
             "FROM calendar_events ",
             $tail
         )
@@ -47,6 +48,7 @@ fn from_row(row: &Row) -> rusqlite::Result<CalendarEvent> {
         description: row.get("description")?,
         attendees,
         join_url: row.get("join_url")?,
+        url: row.get("url")?,
         rsvp_status: row.get("rsvp_status")?,
         is_local: row.get::<_, i64>("is_local")? != 0,
         calendar_id: row.get("calendar_id")?,
@@ -71,6 +73,11 @@ pub struct SyncRow {
     pub etag: Option<String>,
     pub ical_raw: Option<String>,
     pub deleted: bool,
+    /// The reminders chosen for it here that its calendar's server doesn't
+    /// have yet (see [`super::event_reminders::choose`]).
+    pub chosen_reminders: Option<Vec<i64>>,
+    /// The fields edited here that its calendar's server doesn't have yet.
+    pub edited: EditedFields,
 }
 
 fn sync_row(row: &Row) -> rusqlite::Result<SyncRow> {
@@ -82,23 +89,110 @@ fn sync_row(row: &Row) -> rusqlite::Result<SyncRow> {
         etag: row.get("etag")?,
         ical_raw: row.get("ical_raw")?,
         deleted: row.get::<_, i64>("deleted")? != 0,
+        chosen_reminders: super::event_reminders::minutes_column(row.get("chosen_reminders")?),
+        edited: EditedFields::from_bits(row.get("edited_fields")?),
     })
+}
+
+/// Fields of an event edited here, as the `edited_fields` column keeps them
+/// until its calendar's server has them. An update to Outlook sends only
+/// those, so what Outlook keeps of the others, like the body's formatting,
+/// the time zone or the room, stays as it is. A CalDAV server gets the
+/// whole event instead.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EditedFields(i64);
+
+impl EditedFields {
+    pub const SUMMARY: Self = Self(1);
+    pub const DESCRIPTION: Self = Self(1 << 1);
+    pub const LOCATION: Self = Self(1 << 2);
+    /// The start, the end and whether it lasts all day.
+    pub const TIMES: Self = Self(1 << 3);
+    pub const ATTENDEES: Self = Self(1 << 4);
+    pub const JOIN_URL: Self = Self(1 << 5);
+    pub const ALL: Self = Self((1 << 6) - 1);
+
+    pub fn from_bits(bits: i64) -> Self {
+        Self(bits & Self::ALL.0)
+    }
+
+    pub fn bits(self) -> i64 {
+        self.0
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Whether any of `fields` is among these.
+    pub fn any(self, fields: Self) -> bool {
+        self.0 & fields.0 != 0
+    }
+
+    /// What an edit of `event` to `args` and `attendees` changes. Text left
+    /// empty is the same as none, and attendees are the same people
+    /// whatever their order or the case of their addresses.
+    pub fn between(
+        event: &CalendarEvent,
+        args: &UpdateEventArgs,
+        attendees: &[EventAttendee],
+    ) -> Self {
+        fn text(value: Option<&str>) -> Option<&str> {
+            value.filter(|value| !value.is_empty())
+        }
+        fn people<'a>(list: impl Iterator<Item = &'a str>) -> std::collections::BTreeSet<String> {
+            list.map(str::to_lowercase).collect()
+        }
+        let mut edited = Self::default();
+        let mut note = |field: Self, changed: bool| {
+            if changed {
+                edited = edited | field;
+            }
+        };
+        note(
+            Self::SUMMARY,
+            text(event.summary.as_deref()) != text(Some(&args.summary)),
+        );
+        note(
+            Self::DESCRIPTION,
+            text(event.description.as_deref()) != text(args.description.as_deref()),
+        );
+        note(
+            Self::LOCATION,
+            text(event.location.as_deref()) != text(args.location.as_deref()),
+        );
+        note(
+            Self::JOIN_URL,
+            text(event.join_url.as_deref()) != text(args.join_url.as_deref()),
+        );
+        note(
+            Self::TIMES,
+            event.starts_at != args.starts_at
+                || event.ends_at != Some(args.ends_at)
+                || event.all_day != args.all_day,
+        );
+        note(
+            Self::ATTENDEES,
+            people(event.attendees.iter().map(|a| a.email.as_str()))
+                != people(attendees.iter().map(|a| a.email.as_str())),
+        );
+        edited
+    }
+}
+
+impl std::ops::BitOr for EditedFields {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
 }
 
 fn attendees_json(ev: &IcsEvent) -> Result<Option<String>> {
     if ev.attendees.is_empty() {
         return Ok(None);
     }
-    let list: Vec<EventAttendee> = ev
-        .attendees
-        .iter()
-        .map(|a| EventAttendee {
-            email: a.email.clone(),
-            name: a.name.clone(),
-            partstat: a.partstat.clone(),
-            answered_at: None,
-        })
-        .collect();
+    let list: Vec<EventAttendee> = ev.attendees.iter().map(EventAttendee::from).collect();
     Ok(Some(serde_json::to_string(&list)?))
 }
 
@@ -307,7 +401,7 @@ fn apply_request(conn: &Connection, invitation: &Invitation, own: &OwnAddresses)
                 organizer = COALESCE(organizer, ?6), description = ?7, attendees_json = ?8,
                 join_url = ?9, sequence = ?10, rrule = ?11, tzid = ?12,
                 starts_at = ?13, ends_at = ?14, all_day = ?15, status = ?16,
-                dtstamp = ?17,
+                dtstamp = ?17, url = ?19,
                 ical_raw = CASE WHEN calendar_id IS NULL THEN ?18 ELSE ical_raw END
              WHERE id = ?1 AND dirty = 0
                AND (?10 > sequence
@@ -332,6 +426,7 @@ fn apply_request(conn: &Connection, invitation: &Invitation, own: &OwnAddresses)
                 ev.status,
                 ev.dtstamp_ms,
                 raw,
+                ev.url,
             ],
         )?;
     } else if invitation.adds_new {
@@ -353,8 +448,8 @@ fn insert_invitation(
         "INSERT INTO calendar_events
             (account_id, message_id, ical_uid, method, summary, location, organizer,
              description, attendees_json, join_url, sequence, rrule, tzid,
-             starts_at, ends_at, all_day, status, dtstamp, ical_raw)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+             starts_at, ends_at, all_day, status, dtstamp, ical_raw, url)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
         params![
             invitation.account_id,
             invitation.message_id,
@@ -375,6 +470,7 @@ fn insert_invitation(
             ev.status,
             dtstamp,
             raw,
+            ev.url,
         ],
     )?;
     Ok(())
@@ -534,7 +630,7 @@ fn apply_occurrences(
                     message_id = ?2, summary = ?3, location = ?4, organizer = ?5,
                     description = ?6, attendees_json = ?7, join_url = ?8,
                     starts_at = ?9, ends_at = ?10, all_day = ?11, status = ?12,
-                    ical_raw = ?13
+                    ical_raw = ?13, url = ?14
                  WHERE id = ?1",
                 params![
                     id,
@@ -550,6 +646,7 @@ fn apply_occurrences(
                     version.all_day as i64,
                     version.status,
                     merged,
+                    version.url,
                 ],
             )?;
         }
@@ -662,9 +759,11 @@ pub fn upsert_remote(
     ical_raw: &str,
     ev: &IcsEvent,
 ) -> Result<bool> {
-    let existing: Option<(i64, i64, i64, Option<i64>)> = conn
+    let existing: Option<(i64, i64, i64, Option<i64>, bool)> = conn
         .query_row(
-            "SELECT id, dirty, deleted, calendar_id FROM calendar_events
+            "SELECT id, dirty, deleted, calendar_id,
+                    caldav_href IS NULL AND chosen_reminders IS NOT NULL
+             FROM calendar_events
              WHERE (calendar_id = ?1 AND caldav_href = ?2)
                 OR (account_id = ?3 AND ical_uid = ?4
                     AND (calendar_id = ?1 OR calendar_id IS NULL))
@@ -677,18 +776,18 @@ pub fn upsert_remote(
                       id
              LIMIT 1",
             params![calendar_id, href, account_id, ev.uid],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
 
     match existing {
-        Some((_, dirty, _, _)) if dirty != 0 => Ok(false),
+        Some((_, dirty, _, _, _)) if dirty != 0 => Ok(false),
         // Tombstone awaiting our own server-side DELETE - the push resolves it.
-        Some((_, _, deleted, Some(_))) if deleted != 0 => Ok(false),
+        Some((_, _, deleted, Some(_), _)) if deleted != 0 => Ok(false),
         // A deleted row with no collection is a terminal mail-invite
         // tombstone; the event demonstrably exists on the server, so the
         // server wins and the update below revives it (deleted = 0).
-        Some((id, _, _, _)) => {
+        Some((id, _, _, _, choice_waits)) => {
             conn.execute(
                 "UPDATE calendar_events SET
                     deleted = 0,
@@ -696,7 +795,8 @@ pub fn upsert_remote(
                     ical_uid = ?6, summary = ?7, location = ?8, organizer = ?9,
                     description = ?10, attendees_json = ?11, join_url = ?12,
                     sequence = ?13, rrule = ?14, tzid = ?15, starts_at = ?16,
-                    ends_at = ?17, all_day = ?18, status = ?19
+                    ends_at = ?17, all_day = ?18, status = ?19, url = ?20,
+                    reminder_minutes = ?21
                  WHERE id = ?1",
                 params![
                     id,
@@ -718,8 +818,17 @@ pub fn upsert_remote(
                     ev.ends_at_ms,
                     ev.all_day as i64,
                     ev.status,
+                    ev.url,
+                    ev.reminder_minutes,
                 ],
             )?;
+            // Most often an invitation stored from mail, which the server
+            // has now. Reminders chosen for it here go there too, as they go
+            // up with an event's first copy (see
+            // `crate::caldav::route::PendingPush::carried_choice`).
+            if choice_waits {
+                super::event_reminders::send_choice(conn, account_id, id)?;
+            }
             Ok(false)
         }
         None => {
@@ -727,8 +836,9 @@ pub fn upsert_remote(
                 "INSERT INTO calendar_events
                     (account_id, calendar_id, caldav_href, etag, ical_raw, ical_uid,
                      summary, location, organizer, description, attendees_json,
-                     join_url, sequence, rrule, tzid, starts_at, ends_at, all_day, status)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+                     join_url, sequence, rrule, tzid, starts_at, ends_at, all_day, status, url,
+                     reminder_minutes)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
                 params![
                     account_id,
                     calendar_id,
@@ -749,6 +859,8 @@ pub fn upsert_remote(
                     ev.ends_at_ms,
                     ev.all_day as i64,
                     ev.status,
+                    ev.url,
+                    ev.reminder_minutes,
                 ],
             )?;
             Ok(true)
@@ -798,17 +910,24 @@ pub fn insert_local(
     Ok(conn.last_insert_rowid())
 }
 
-/// Apply a local edit: replace the user-editable fields, bump SEQUENCE, and
-/// flag the row dirty so the CalDAV push picks it up.
+/// Apply a local edit: replace the user-editable fields, bump SEQUENCE, note
+/// which fields changed ([`EditedFields`]), and flag the row dirty so the
+/// push picks it up. A web page that was the meeting link follows it.
 pub fn update_local_fields(
     conn: &Connection,
     args: &UpdateEventArgs,
     attendees: &[EventAttendee],
 ) -> Result<()> {
+    let Some(event) = get(conn, args.event_id)? else {
+        return Ok(());
+    };
+    let edited = EditedFields::between(&event, args, attendees);
     conn.execute(
         "UPDATE calendar_events SET
             summary = ?2, description = ?3, location = ?4, join_url = ?5,
+            url = CASE WHEN url = join_url THEN ?5 ELSE url END,
             starts_at = ?6, ends_at = ?7, all_day = ?8, attendees_json = ?9,
+            edited_fields = edited_fields | ?10,
             sequence = sequence + 1, dirty = 1
          WHERE id = ?1",
         params![
@@ -821,6 +940,7 @@ pub fn update_local_fields(
             args.ends_at,
             args.all_day as i64,
             attendees_to_json(attendees)?,
+            edited.bits(),
         ],
     )?;
     Ok(())
@@ -852,22 +972,57 @@ pub fn hard_delete(conn: &Connection, event_id: i64) -> Result<()> {
     Ok(())
 }
 
-/// After a successful PUT: record the server's identity for the row.
+/// After a successful PUT: record the server's identity for the row. The
+/// row is no longer pending when the version that went up, `sequence`, is
+/// still its newest. An edit made meanwhile stays pending and goes up next.
 pub fn clear_dirty_set_etag(
     conn: &Connection,
     event_id: i64,
+    sequence: i64,
     calendar_id: i64,
     href: &str,
     etag: Option<&str>,
     ical_raw: &str,
 ) -> Result<()> {
     conn.execute(
-        "UPDATE calendar_events SET dirty = 0, calendar_id = ?2, caldav_href = ?3,
-                etag = COALESCE(?4, etag), ical_raw = ?5
+        "UPDATE calendar_events SET
+            dirty = CASE WHEN sequence = ?6 THEN 0 ELSE dirty END,
+            edited_fields = CASE WHEN sequence = ?6 THEN 0 ELSE edited_fields END,
+            calendar_id = ?2, caldav_href = ?3, etag = COALESCE(?4, etag), ical_raw = ?5
          WHERE id = ?1",
-        params![event_id, calendar_id, href, etag, ical_raw],
+        params![event_id, calendar_id, href, etag, ical_raw, sequence],
     )?;
     Ok(())
+}
+
+/// The server's copy of an event after a change to it alone, such as its
+/// alarms: the event's fields stay as they are, and so does an edit still
+/// to go up, which goes over this version.
+pub fn set_server_copy(
+    conn: &Connection,
+    event_id: i64,
+    etag: Option<&str>,
+    ical_raw: &str,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE calendar_events SET etag = COALESCE(?2, etag), ical_raw = ?3 WHERE id = ?1",
+        params![event_id, etag, ical_raw],
+    )?;
+    Ok(())
+}
+
+/// The Graph id of the series an occurrence belongs to, when Outlook keeps
+/// the occurrences of a series as events of their own (see
+/// [`set_series_master`]).
+pub fn series_master_of(conn: &Connection, event_id: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT series_master_id FROM calendar_events WHERE id = ?1",
+            params![event_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
 }
 
 /// Rows with unsynced local changes (edits and tombstones) for one account.
@@ -1195,44 +1350,76 @@ pub fn for_message(conn: &Connection, message_id: i64) -> Result<Vec<CalendarEve
     Ok(rows)
 }
 
-/// Non-recurring events starting within the reminder window that have not
-/// been notified for this start time yet. (Recurring occurrences are handled
-/// by the caller via the expander; the notified_at gate is per-occurrence.)
-pub fn upcoming_for_notify(
-    conn: &Connection,
-    now: i64,
-    lead_ms: i64,
-) -> Result<Vec<CalendarEvent>> {
-    let mut stmt = conn.prepare(event_select!(
-        "WHERE deleted = 0 AND all_day = 0
-           AND COALESCE(status,'') != 'CANCELLED'
-           AND COALESCE(rsvp_status,'') != 'DECLINED'
-           -- An invitation known only from mail reminds once answered; the
-           -- caller judges those a calendar server holds.
-           AND NOT (message_id IS NOT NULL AND calendar_id IS NULL AND is_local = 0
-                    AND rsvp_status IS NULL)
-           AND (calendar_id IS NULL OR EXISTS (
-                SELECT 1 FROM calendars c WHERE c.id = calendar_events.calendar_id AND c.enabled = 1
-           ))
-           -- An invitation known from mail whose series Exchange holds shows
-           -- from there.
-           AND (calendar_id IS NOT NULL OR message_id IS NULL OR series_master_id IS NULL)
-           AND starts_at > ?1 AND starts_at <= ?1 + ?2
-           AND (notified_at IS NULL OR notified_at < starts_at)
-         ORDER BY starts_at LIMIT 20"
-    ))?;
-    let rows = stmt
-        .query_map(params![now, lead_ms], from_row)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
-}
-
-pub fn set_notified(conn: &Connection, event_id: i64, occurrence_start: i64) -> Result<()> {
-    conn.execute(
-        "UPDATE calendar_events SET notified_at = ?2 WHERE id = ?1",
-        params![event_id, occurrence_start],
-    )?;
-    Ok(())
+/// Read the links of the stored events again, as [`crate::calendar::parse_ics`]
+/// reads them now: each event's web page, and its meeting link from more
+/// places.
+pub(crate) fn reread_links(conn: &Connection) -> Result<()> {
+    struct Stored {
+        id: i64,
+        raw: Option<String>,
+        starts_at: i64,
+        location: Option<String>,
+        description: Option<String>,
+        join_url: Option<String>,
+    }
+    let mut after = 0;
+    loop {
+        let rows = conn
+            .prepare_cached(
+                "SELECT id, ical_raw, starts_at, location, description, join_url
+                 FROM calendar_events WHERE id > ?1 ORDER BY id LIMIT 200",
+            )?
+            .query_map(params![after], |row| {
+                Ok(Stored {
+                    id: row.get(0)?,
+                    raw: row.get(1)?,
+                    starts_at: row.get(2)?,
+                    location: row.get(3)?,
+                    description: row.get(4)?,
+                    join_url: row.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let Some(last) = rows.last() else {
+            return Ok(());
+        };
+        after = last.id;
+        for row in rows {
+            let raw = row.raw.as_deref().unwrap_or_default();
+            let (url, join_url) = if raw.trim().is_empty() {
+                // Without iCalendar text, as Microsoft's events and those
+                // made here before they reach a server: the link the event
+                // has, else one written in its location or description.
+                let found = || {
+                    crate::calendar::meeting_link_in(
+                        row.location.as_deref(),
+                        row.description.as_deref(),
+                    )
+                };
+                (None, row.join_url.clone().or_else(found))
+            } else {
+                // The row is the whole event, or the one occurrence it
+                // stands for.
+                let events = crate::calendar::parse_ics(raw);
+                let Some(event) = events
+                    .iter()
+                    .find(|event| event.recurrence_id_ms.is_none())
+                    .or_else(|| {
+                        events
+                            .iter()
+                            .find(|event| event.starts_at_ms == row.starts_at)
+                    })
+                else {
+                    continue;
+                };
+                (event.url.clone(), event.join_url.clone())
+            };
+            conn.execute(
+                "UPDATE calendar_events SET url = ?2, join_url = ?3 WHERE id = ?1",
+                params![row.id, url, join_url],
+            )?;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1430,6 +1617,8 @@ mod tests {
             name: Some("Bob".into()),
             partstat: Some("NEEDS-ACTION".into()),
             answered_at: None,
+            role: None,
+            cutype: None,
         }];
         let id = insert_local(
             &c,
@@ -1506,10 +1695,7 @@ mod tests {
         apply_from(&c, 83, &cancel, "guest@example.org", true);
         let ev = get(&c, id).unwrap().unwrap();
         assert_eq!(ev.starts_at, for_message(&c, 80).unwrap()[0].starts_at);
-        assert_eq!(
-            ev.join_url.as_deref(),
-            Some("https://meet.example.com/review")
-        );
+        assert_eq!(ev.url.as_deref(), Some("https://meet.example.com/review"));
         assert_ne!(ev.status.as_deref(), Some("CANCELLED"));
 
         // The organizer can, and an update never hands the event to
@@ -1517,7 +1703,7 @@ mod tests {
         let handed_over = moved.replace("mailto:boss@example.com", "mailto:spy@example.net");
         apply_from(&c, 84, &handed_over, "BOSS@example.com", true);
         let ev = get(&c, id).unwrap().unwrap();
-        assert_eq!(ev.join_url.as_deref(), Some("https://evil.example/zoom"));
+        assert_eq!(ev.url.as_deref(), Some("https://evil.example/zoom"));
         assert_eq!(ev.organizer.as_deref(), Some("boss@example.com"));
         let cancel = cancel.replace("SEQUENCE:0", "SEQUENCE:10000");
         apply_from(&c, 85, &cancel, "boss@example.com", true);
@@ -1534,6 +1720,8 @@ mod tests {
             name: None,
             partstat: Some("NEEDS-ACTION".into()),
             answered_at: None,
+            role: None,
+            cutype: None,
         }];
         insert_local(
             c,
@@ -1835,7 +2023,7 @@ mod tests {
     }
 
     #[test]
-    fn disabled_provider_calendar_hides_events_and_reminders() {
+    fn disabled_provider_calendar_hides_its_events() {
         let c = testutil::calendar_conn();
         let cal = seed_calendar(&c);
         insert_local(
@@ -1855,12 +2043,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(list_range(&c, 0, 10_000).unwrap().len(), 1);
-        assert_eq!(upcoming_for_notify(&c, 1_000, 5_000).unwrap().len(), 1);
 
         c.execute("UPDATE calendars SET enabled = 0 WHERE id = ?1", [cal])
             .unwrap();
         assert!(list_range(&c, 0, 10_000).unwrap().is_empty());
-        assert!(upcoming_for_notify(&c, 1_000, 5_000).unwrap().is_empty());
     }
 
     #[test]
@@ -1881,6 +2067,271 @@ mod tests {
         assert_eq!(list_range(&c, 0, 1_000_000).unwrap().len(), 650);
         assert_eq!(recurring_masters(&c, 1_000_000).unwrap().len(), 650);
         assert_eq!(list_range(&c, 600_000, 610_000).unwrap().len(), 10);
+    }
+
+    #[test]
+    fn a_web_page_that_was_the_meeting_link_follows_it() {
+        let c = testutil::calendar_conn();
+        let mut ids = Vec::new();
+        for (uid, url) in [
+            ("same@flectar-mail", "https://meet.google.com/aaa-bbbb-ccc"),
+            ("page@flectar-mail", "https://example.com/launch"),
+        ] {
+            let id = insert_local(
+                &c,
+                1,
+                None,
+                uid,
+                "Planning",
+                None,
+                None,
+                Some("https://meet.google.com/aaa-bbbb-ccc"),
+                "me@test.dev",
+                &[],
+                5_000,
+                6_000,
+                false,
+            )
+            .unwrap();
+            c.execute(
+                "UPDATE calendar_events SET url = ?2 WHERE id = ?1",
+                params![id, url],
+            )
+            .unwrap();
+            ids.push(id);
+        }
+        for &id in &ids {
+            let args = UpdateEventArgs {
+                event_id: id,
+                summary: "Planning".into(),
+                description: None,
+                location: None,
+                join_url: Some("https://acme.zoom.us/j/1".into()),
+                starts_at: 5_000,
+                ends_at: 6_000,
+                all_day: false,
+                attendees: Vec::new(),
+                notify: false,
+            };
+            update_local_fields(&c, &args, &[]).unwrap();
+        }
+        let urls: Vec<Option<String>> = ids
+            .iter()
+            .map(|&id| get(&c, id).unwrap().unwrap().url)
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                Some("https://acme.zoom.us/j/1".into()),
+                Some("https://example.com/launch".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn stored_events_get_their_links_read_again() {
+        let c = testutil::calendar_conn();
+        let calendar = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART:19700101T000005Z\r\n{lines}END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let raw = |uid: &str, lines: &str| calendar.replace("{uid}", uid).replace("{lines}", lines);
+        // (uid, location, join_url as stored, ical_raw)
+        let rows = [
+            (
+                "page@example.com",
+                None,
+                Some("https://example.com/launch"),
+                Some(raw(
+                    "page@example.com",
+                    "URL:https://example.com/launch\r\nLOCATION:https://telemost.yandex.ru/j/1\r\n",
+                )),
+            ),
+            (
+                "teams@example.com",
+                None,
+                None,
+                Some(raw(
+                    "teams@example.com",
+                    "X-MICROSOFT-SKYPETEAMSMEETINGURL:https://teams.microsoft.com/l/meetup-join/1\r\n",
+                )),
+            ),
+            (
+                "graph-1",
+                Some("Zoom https://acme.zoom.us/j/2"),
+                None,
+                Some(String::new()),
+            ),
+            // Made here: before it reaches a server, and after.
+            (
+                "new@flectar-mail",
+                Some("Room https://acme.zoom.us/j/4"),
+                Some("https://acme.zoom.us/j/3"),
+                None,
+            ),
+            (
+                "sent@flectar-mail",
+                None,
+                Some("https://acme.zoom.us/j/5"),
+                Some(raw(
+                    "sent@flectar-mail",
+                    "URL:https://meet.google.com/aaa-bbbb-ccc\r\n",
+                )),
+            ),
+        ];
+        for (uid, location, join_url, ical_raw) in &rows {
+            c.execute(
+                "INSERT INTO calendar_events
+                    (account_id, ical_uid, starts_at, location, join_url, ical_raw)
+                 VALUES (1, ?1, 5000, ?2, ?3, ?4)",
+                params![uid, location, join_url, ical_raw],
+            )
+            .unwrap();
+        }
+
+        reread_links(&c).unwrap();
+
+        let links: Vec<(Option<String>, Option<String>)> = c
+            .prepare("SELECT url, join_url FROM calendar_events ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let link = |url: &str| Some(url.to_owned());
+        assert_eq!(
+            links,
+            [
+                (
+                    link("https://example.com/launch"),
+                    link("https://telemost.yandex.ru/j/1")
+                ),
+                (None, link("https://teams.microsoft.com/l/meetup-join/1")),
+                (None, link("https://acme.zoom.us/j/2")),
+                (None, link("https://acme.zoom.us/j/3")),
+                (
+                    link("https://meet.google.com/aaa-bbbb-ccc"),
+                    link("https://meet.google.com/aaa-bbbb-ccc")
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_edit_notes_the_fields_it_changes() {
+        let c = testutil::calendar_conn();
+        let cal = seed_calendar(&c);
+        let ana = EventAttendee {
+            email: "ana@test.dev".into(),
+            name: None,
+            partstat: Some("NEEDS-ACTION".into()),
+            answered_at: None,
+            role: None,
+            cutype: None,
+        };
+        let id = insert_local(
+            &c,
+            1,
+            Some(cal),
+            "u1@flectar-mail",
+            "Planning",
+            None,
+            Some("Agenda"),
+            None,
+            "me@test.dev",
+            std::slice::from_ref(&ana),
+            5_000,
+            6_000,
+            false,
+        )
+        .unwrap();
+        let edit = |summary: &str, location: Option<&str>, ends_at: i64| UpdateEventArgs {
+            event_id: id,
+            summary: summary.into(),
+            description: Some("Agenda".into()),
+            location: location.map(Into::into),
+            join_url: Some(String::new()),
+            starts_at: 5_000,
+            ends_at,
+            all_day: false,
+            attendees: Vec::new(),
+            notify: false,
+        };
+        let edited = |c: &Connection| sync_row_for(c, id).unwrap().unwrap().edited;
+        // The same address in another case is the same guest.
+        let ana_again = EventAttendee {
+            email: "Ana@Test.dev".into(),
+            ..ana.clone()
+        };
+
+        let guests = std::slice::from_ref(&ana_again);
+        update_local_fields(&c, &edit("Planning", None, 6_000), guests).unwrap();
+        assert!(edited(&c).is_empty(), "nothing changed");
+
+        update_local_fields(&c, &edit("Planning", Some("Room 1"), 6_000), guests).unwrap();
+        assert_eq!(edited(&c), EditedFields::LOCATION);
+
+        // Edits add up until the server has them.
+        update_local_fields(&c, &edit("Review", Some("Room 1"), 7_000), &[]).unwrap();
+        assert_eq!(
+            edited(&c),
+            EditedFields::LOCATION
+                | EditedFields::SUMMARY
+                | EditedFields::TIMES
+                | EditedFields::ATTENDEES
+        );
+        let row = sync_row_for(&c, id).unwrap().unwrap();
+        clear_dirty_set_etag(&c, id, row.sequence, cal, "graph-id", None, "").unwrap();
+        assert!(edited(&c).is_empty());
+        assert!(dirty_rows(&c, 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_edit_made_while_the_last_one_went_up_goes_up_next() {
+        let c = testutil::calendar_conn();
+        let cal = seed_calendar(&c);
+        let id = insert_local(
+            &c,
+            1,
+            Some(cal),
+            "u1@flectar-mail",
+            "Planning",
+            None,
+            None,
+            None,
+            "me@test.dev",
+            &[],
+            5_000,
+            6_000,
+            false,
+        )
+        .unwrap();
+        let edit = |summary: &str, location: Option<&str>| UpdateEventArgs {
+            event_id: id,
+            summary: summary.into(),
+            description: None,
+            location: location.map(Into::into),
+            join_url: None,
+            starts_at: 5_000,
+            ends_at: 6_000,
+            all_day: false,
+            attendees: Vec::new(),
+            notify: false,
+        };
+        update_local_fields(&c, &edit("Review", None), &[]).unwrap();
+        let pushed = dirty_rows(&c, 1).unwrap().remove(0);
+        assert_eq!(pushed.edited, EditedFields::SUMMARY);
+
+        // Edited again while the first edit is on its way.
+        update_local_fields(&c, &edit("Review", Some("Room 1")), &[]).unwrap();
+        clear_dirty_set_etag(&c, id, pushed.sequence, cal, "graph-id", None, "").unwrap();
+
+        let rows = dirty_rows(&c, 1).unwrap();
+        assert_eq!(rows.len(), 1, "the newer edit still waits");
+        assert_eq!(rows[0].caldav_href.as_deref(), Some("graph-id"));
+        assert_eq!(
+            rows[0].edited,
+            EditedFields::SUMMARY | EditedFields::LOCATION
+        );
+        clear_dirty_set_etag(&c, id, rows[0].sequence, cal, "graph-id", None, "").unwrap();
+        assert!(dirty_rows(&c, 1).unwrap().is_empty());
     }
 
     #[test]
@@ -1926,6 +2377,8 @@ mod tests {
             name: None,
             partstat: Some("NEEDS-ACTION".into()),
             answered_at: None,
+            role: None,
+            cutype: None,
         }];
         update_local_fields(&c, &args, &atts).unwrap();
         let rows = dirty_rows(&c, 1).unwrap();
@@ -1953,7 +2406,7 @@ mod tests {
         );
 
         // Successful push clears dirty and records server identity.
-        clear_dirty_set_etag(&c, id, cal, "/cal/u1.ics", Some("\"e2\""), "ICSDATA").unwrap();
+        clear_dirty_set_etag(&c, id, 1, cal, "/cal/u1.ics", Some("\"e2\""), "ICSDATA").unwrap();
         assert!(dirty_rows(&c, 1).unwrap().is_empty());
         let row = sync_row_for(&c, id).unwrap().unwrap();
         assert_eq!(row.etag.as_deref(), Some("\"e2\""));
@@ -2185,6 +2638,40 @@ mod tests {
     }
 
     #[test]
+    fn an_adopted_invitation_sends_the_reminders_chosen_for_it() {
+        let c = testutil::calendar_conn();
+        let cal = seed_calendar(&c);
+        let mut later = sample_ics_event();
+        later.uid = "later@test".into();
+        upsert(&c, 1, 46, &sample_ics_event()).unwrap();
+        upsert(&c, 1, 47, &later).unwrap();
+        // Reminders chosen for the first before its calendar had it.
+        c.execute(
+            "UPDATE calendar_events SET chosen_reminders = '[10]' WHERE message_id = 46",
+            [],
+        )
+        .unwrap();
+
+        upsert_remote(&c, 1, cal, "/cal/a.ics", "\"a\"", "A", &sample_ics_event()).unwrap();
+        upsert_remote(&c, 1, cal, "/cal/b.ics", "\"b\"", "B", &later).unwrap();
+        // Pulled again: it is on the server already.
+        upsert_remote(&c, 1, cal, "/cal/a.ics", "\"a2\"", "A", &sample_ics_event()).unwrap();
+
+        let chosen = for_message(&c, 46).unwrap()[0].id;
+        let queued: Vec<(String, i64)> = c
+            .prepare("SELECT kind, json_extract(payload, '$.eventId') FROM pending_actions")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            queued,
+            [(crate::caldav::task::REMINDERS_KIND.into(), chosen)]
+        );
+    }
+
+    #[test]
     fn same_uid_stays_distinct_across_provider_calendars() {
         let c = testutil::calendar_conn();
         let cal_a = seed_calendar_at(&c, "https://cal.test/a/", "A");
@@ -2251,73 +2738,6 @@ mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         assert_eq!(statuses, vec![Some("CANCELLED".into()), None]);
-    }
-
-    #[test]
-    fn notify_window_and_gate() {
-        let c = testutil::calendar_conn();
-        let id = insert_local(
-            &c,
-            1,
-            None,
-            "n1@flectar-mail",
-            "Standup",
-            None,
-            None,
-            None,
-            "me@test.dev",
-            &[],
-            100_000,
-            101_000,
-            false,
-        )
-        .unwrap();
-        // Outside the window.
-        assert!(upcoming_for_notify(&c, 0, 10_000).unwrap().is_empty());
-        // Inside the window.
-        assert_eq!(upcoming_for_notify(&c, 95_000, 10_000).unwrap().len(), 1);
-        set_notified(&c, id, 100_000).unwrap();
-        assert!(upcoming_for_notify(&c, 95_000, 10_000).unwrap().is_empty());
-        // Declined events never notify.
-        let id2 = insert_local(
-            &c,
-            1,
-            None,
-            "n2@flectar-mail",
-            "Skip",
-            None,
-            None,
-            None,
-            "me@test.dev",
-            &[],
-            100_000,
-            101_000,
-            false,
-        )
-        .unwrap();
-        set_rsvp(&c, id2, "DECLINED").unwrap();
-        assert!(upcoming_for_notify(&c, 95_000, 10_000).unwrap().is_empty());
-    }
-
-    #[test]
-    fn an_invitation_from_mail_reminds_once_answered() {
-        let c = testutil::calendar_conn();
-        let raw = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:spam@example.com\r\nDTSTART:19700101T000140Z\r\nDTEND:19700101T000141Z\r\nSUMMARY:Claim your prize\r\nORGANIZER:mailto:prize@example.com\r\nATTENDEE:mailto:me@test.dev\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-        let ev = crate::calendar::parse_ics(raw).remove(0);
-        upsert(&c, 1, 42, &ev).unwrap();
-        assert!(
-            upcoming_for_notify(&c, 95_000, 10_000).unwrap().is_empty(),
-            "an unanswered invitation is silent"
-        );
-        let id: i64 = c
-            .query_row(
-                "SELECT id FROM calendar_events WHERE ical_uid = 'spam@example.com'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        set_rsvp(&c, id, "ACCEPTED").unwrap();
-        assert_eq!(upcoming_for_notify(&c, 95_000, 10_000).unwrap().len(), 1);
     }
 
     #[test]

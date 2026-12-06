@@ -775,6 +775,7 @@ pub(super) fn restore_account_backup(
     app.set_notifications_enabled(settings.notifications_enabled);
     app.set_notification_sound_enabled(settings.sound_enabled);
     app.set_unread_badge_enabled(settings.unread_badge_enabled);
+    crate::settings_controller::apply_event_reminders(app, &settings);
     app.global::<Updates>()
         .set_enabled(settings.check_for_updates);
     crate::updates::set_enabled(settings.check_for_updates);
@@ -783,6 +784,7 @@ pub(super) fn restore_account_backup(
     app.set_undo_send_seconds(i32::try_from(settings.undo_send_seconds.clamp(0, 30)).unwrap_or(10));
     app.set_compose_font(settings.compose_font.as_str().into());
     app.set_compose_in_window(settings.compose_in_window);
+    crate::account_controller::apply_new_mail_account(app, settings.new_mail_account);
     app.set_compose_text_size(settings.compose_text_size.as_str().into());
     app.set_mark_read(settings.mark_read.as_str().into());
     app.set_collect_outgoing_contacts(settings.collect_outgoing_contacts);
@@ -1773,6 +1775,10 @@ pub(super) fn register_data_management_callbacks(
                     app.set_notifications_enabled(true);
                     app.set_notification_sound_enabled(true);
                     app.set_unread_badge_enabled(true);
+                    crate::settings_controller::apply_event_reminders(
+                        &app,
+                        &flectar_mail_core::models::Settings::default(),
+                    );
                     app.global::<Updates>().set_enabled(true);
                     crate::updates::set_enabled(true);
                     app.set_notification_scope("important".into());

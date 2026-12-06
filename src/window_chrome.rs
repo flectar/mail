@@ -269,12 +269,13 @@ fn register_desktop_events(app: &AppWindow) {
                 crate::composer::file_dropped(path.clone())
             }
             // Tab shortcuts work wherever focus is, as in a browser, except in
-            // the composer and the calendar editor, which keep their keys.
+            // the composer and the calendar editor, which keep their keys
+            // (a minimized composer doesn't).
             // Like the dimmed tabs, they wait while a dialog is open.
             winit::event::WindowEvent::KeyboardInput { event, .. }
                 if event.state.is_pressed()
                     && app.global::<crate::TabsUi>().get_enabled()
-                    && !app.global::<crate::ComposerUi>().get_open()
+                    && !app.global::<crate::ComposerUi>().get_modal()
                     && !app.get_calendar_editor_shown()
                     && !app.get_dialog_open() =>
             {

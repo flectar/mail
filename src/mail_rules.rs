@@ -6,11 +6,12 @@ use super::*;
 use flectar_mail_core::Core;
 use flectar_mail_core::events::CoreEvent;
 use flectar_mail_core::models::{
-    MailProtocol, MailRule, RuleAction, RuleCondition, RuleField, RuleOp, ServerRules,
+    MailProtocol, MailRule, Provider, RuleAction, RuleCondition, RuleField, RuleOp, ServerRules,
     ServerRulesAnswer, ServerRulesState,
 };
 use slint::SharedString;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 mod choices;
 use choices::*;
@@ -31,6 +32,9 @@ struct Controller {
     app: slint::Weak<AppWindow>,
     state: Rc<RefCell<InboxState>>,
     runtime: tokio::runtime::Handle,
+    /// Opens the page where Google or Microsoft asks the user to let rules
+    /// run on their servers.
+    opener: ExternalUrlOpener,
     rows: Rc<VecModel<RuleRow>>,
     notices: Rc<VecModel<RulesNotice>>,
     conditions: Rc<VecModel<RuleConditionRow>>,
@@ -57,11 +61,13 @@ pub(super) fn install(
     app: &AppWindow,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
+    opener: ExternalUrlOpener,
 ) {
     let controller = Rc::new(Controller {
         app: app.as_weak(),
         state: Rc::clone(state),
         runtime: runtime.clone(),
+        opener,
         rows: Rc::new(VecModel::default()),
         notices: Rc::new(VecModel::default()),
         conditions: Rc::new(VecModel::default()),
@@ -556,24 +562,30 @@ impl Controller {
     }
 
     /// Do what the notice for account `account_id`'s server offers: run the
-    /// rules there, replace what is there, or try again.
+    /// rules there, allow them there, replace what is there, or try again.
     fn answer(&self, account_id: i64) {
         let Some(core) = self.core() else {
             return;
         };
-        let answer = self
+        let state = self
             .servers
             .borrow()
             .iter()
             .find(|server| server.account_id == account_id)
-            .and_then(|server| match &server.state {
-                ServerRulesState::RunBefore(theirs) => {
-                    Some(ServerRulesAnswer::RunBefore(theirs.clone()))
-                }
-                ServerRulesState::Others => Some(ServerRulesAnswer::ReplaceOthers),
-                ServerRulesState::Edited => Some(ServerRulesAnswer::ReplaceChanges),
-                _ => None,
-            });
+            .map(|server| server.state.clone());
+        if state == Some(ServerRulesState::Allow) {
+            self.allow(account_id);
+            return;
+        }
+        let answer = state.and_then(|state| match state {
+            ServerRulesState::RunBefore(theirs) => Some(ServerRulesAnswer::RunBefore(theirs)),
+            ServerRulesState::Others | ServerRulesState::Changed => {
+                Some(ServerRulesAnswer::ReplaceOthers)
+            }
+            ServerRulesState::Alongside => Some(ServerRulesAnswer::RunAlongside),
+            ServerRulesState::Edited => Some(ServerRulesAnswer::ReplaceChanges),
+            _ => None,
+        });
         self.spawn(
             async move { core.put_rules_on_server(account_id, answer).await },
             move |_app, result| {
@@ -583,6 +595,75 @@ impl Controller {
                 with_controller(|controller| controller.refresh());
             },
         );
+    }
+
+    /// Let rules run on account `account_id`'s Gmail or Microsoft server,
+    /// which Google or Microsoft asks the user in the browser, then put them
+    /// there.
+    fn allow(&self, account_id: i64) {
+        let (Some(app), Some(core)) = (self.app.upgrade(), self.core()) else {
+            return;
+        };
+        if app.get_oauth_in_progress() {
+            app.set_sync_status(UiMessage::plain(
+                "Another browser authorization is already in progress; finish it or choose Cancel.",
+            ));
+            return;
+        }
+        let gmail = self
+            .accounts
+            .borrow()
+            .iter()
+            .any(|account| account.id == account_id && account.provider == Provider::Gmail);
+        let core = core.account_preferences_core();
+        let consenting = Arc::new(AtomicBool::new(false));
+        let asked = Arc::clone(&consenting);
+        let browser_app = app.as_weak();
+        let opener = self.opener.clone();
+        let task = self.runtime.spawn(async move {
+            core.allow_rules_on_server(account_id, move |url| {
+                asked.store(true, Ordering::Relaxed);
+                let _ = browser_app.upgrade_in_event_loop(move |app| {
+                    app.set_oauth_in_progress(true);
+                    app.set_oauth_browser_error(false);
+                    app.set_sync_status(if gmail {
+                        UiMessage::plain(
+                            "Allow Flectar Mail to change Gmail settings in your browser.",
+                        )
+                    } else {
+                        UiMessage::plain(
+                            "Allow Flectar Mail to change Outlook settings in your browser.",
+                        )
+                    });
+                });
+                oauth_browser::begin(browser_app, url, opener)
+            })
+            .await
+        });
+        let weak = app.as_weak();
+        let _ = slint::spawn_local(async move {
+            let result = task.await;
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            if consenting.load(Ordering::Relaxed) {
+                app.set_oauth_in_progress(false);
+                app.set_sync_status(UiMessage::EMPTY);
+            }
+            let failed = match result {
+                Ok(Ok(_)) => None,
+                Ok(Err(error)) => Some(error.to_string()),
+                Err(error) => Some(error.to_string()),
+            };
+            if let Some(error) = failed {
+                tracing::warn!(account_id, %error, "rules on the server weren't allowed");
+                app.set_sync_status(UiMessage::detail(
+                    "Could not run the rules on the server: {}",
+                    error,
+                ));
+            }
+            with_controller(|controller| controller.refresh());
+        });
     }
 
     /// Keep mail in Trash and Junk for the days of cleanup choices `trash`

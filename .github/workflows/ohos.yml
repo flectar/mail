@@ -25,6 +25,13 @@ on:
           - release
           - debug
         default: release
+      scan_kit:
+        description: Flavour to build (only harmony has the QR code scanner)
+        type: choice
+        options:
+          - harmony
+          - openharmony
+        default: harmony
       run_quality:
         description: Run the shared quality suite first
         type: boolean
@@ -50,7 +57,7 @@ jobs:
       packages: read
 
   hap:
-    name: ${{ inputs.app }} hap (${{ inputs.profile }})
+    name: ${{ inputs.app }} hap (${{ inputs.scan_kit }}, ${{ inputs.profile }})
     needs: quality
     if: always() && (needs.quality.result == 'success' || needs.quality.result == 'skipped')
     runs-on: [self-hosted, linux, ohos]
@@ -70,12 +77,13 @@ jobs:
         env:
           APP: ${{ inputs.app }}
           PROFILE: ${{ inputs.profile }}
+          SCAN_KIT: ${{ inputs.scan_kit }}
           CARGO_BUILD_JOBS: "4"
           SKIP_SIGN: "1"
         run: sh platform/ohos/scripts/build-hap.sh
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: flectar-ohos-${{ inputs.app }}-${{ inputs.profile }}
+          name: flectar-ohos-${{ inputs.app }}-${{ inputs.scan_kit }}-${{ inputs.profile }}
           path: platform/ohos/build/*.hap
           if-no-files-found: error
