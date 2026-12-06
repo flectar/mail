@@ -3294,21 +3294,11 @@ fn decode_text_part(bytes: &[u8], charset: Option<&str>) -> String {
     decoded.into_owned()
 }
 
+/// The text of an HTML-only message, converted as other HTML bodies are:
+/// leaving out style sheets and scripts, which a bare tag stripper kept and
+/// which then led the message's preview.
 fn html_to_text(value: &str) -> String {
-    let mut output = String::with_capacity(value.len());
-    let mut in_tag = false;
-    for character in value.chars() {
-        match character {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                output.push(' ');
-            }
-            _ if !in_tag => output.push(character),
-            _ => {}
-        }
-    }
-    crate::mime::collapse_whitespace(&output, None)
+    mail_parser::decoders::html::html_to_text(value)
 }
 
 fn escape_html(value: &str) -> String {
@@ -5713,6 +5703,21 @@ mod tests {
         assert_eq!(
             decode_inline_text(b"Atualiza\xe7\xf5es", Some("iso-8859-1")),
             "Atualizações"
+        );
+    }
+
+    #[test]
+    fn an_html_only_message_leaves_its_style_sheet_out_of_the_text() {
+        // As Google Scholar alerts come: no plain part, styles in the head.
+        let html = "<html><head><style>body{background-color:#fff}\
+            .gse_alrt_title{text-decoration:none}</style></head>\
+            <body><div>New articles &amp; citations</div>\
+            <script>track()</script></body></html>";
+        let text = html_to_text(html);
+        assert_eq!(text.trim(), "New articles & citations");
+        assert_eq!(
+            crate::mime::make_body_snippet(Some(&text), Some(html)),
+            "New articles & citations"
         );
     }
 
