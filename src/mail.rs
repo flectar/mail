@@ -2858,9 +2858,9 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
-    /// What each move would keep back because it waits to be sent: its
-    /// kind, the mail it moves and the folder of a move to one (see
-    /// `Core::kept_for_sending`).
+    /// What each move or permanent deletion would keep back because it waits
+    /// to be sent: its kind, the mail it acts on and the folder of a move to
+    /// one (see `Core::kept_for_sending`).
     pub async fn kept_for_sending(
         &self,
         moves: Vec<(ActionKind, MailTarget, Option<i64>)>,
@@ -2878,6 +2878,19 @@ impl CoreMailSource {
             .collect();
         self.core
             .kept_for_sending(moves)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The drafts in Trash, of one account or of every account, that wait to
+    /// be sent, which emptying it can't keep back (see
+    /// `Core::waiting_in_trash`).
+    pub async fn waiting_in_trash(
+        &self,
+        account_id: Option<i64>,
+    ) -> Result<Option<KeptForSending>, String> {
+        self.core
+            .waiting_in_trash(account_id)
             .await
             .map_err(|error| error.to_string())
     }

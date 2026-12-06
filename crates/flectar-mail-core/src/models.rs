@@ -2509,6 +2509,12 @@ impl ActionKind {
                 | ActionKind::Move
         )
     }
+    /// Whether mail that waits to be sent stays out of it: a move, since the
+    /// send files the draft, and a permanent deletion, since a send of mail
+    /// that is gone would fail, or go out from another device.
+    pub fn keeps_waiting_mail_out(&self) -> bool {
+        self.moves_mail() || *self == ActionKind::DeletePermanently
+    }
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "mark_read" => ActionKind::MarkRead,
@@ -2692,8 +2698,9 @@ pub enum CancelledSend {
     MayStillGoOut,
 }
 
-/// The drafts a move leaves where they are because they wait to be sent,
-/// of the mail it was asked to move (see `Core::kept_for_sending`).
+/// The drafts a move or permanent deletion leaves where they are because they
+/// wait to be sent, of the mail it was asked to act on (see
+/// `Core::kept_for_sending`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeptForSending {
     /// Drafts that wait for a time the user chose. Cancel send stops them.
@@ -2701,8 +2708,9 @@ pub struct KeptForSending {
     /// Drafts on their way out: being sent, in their undo-send window, or
     /// taken by their mail server.
     pub sending: Vec<i64>,
-    /// Whether the move moves other mail in every conversation it keeps a
-    /// draft of. Where it would move nothing else, it is refused.
+    /// Whether the move moves, or the deletion deletes, other mail in every
+    /// conversation it keeps a draft of. Where it would act on nothing else,
+    /// it is refused.
     pub moves_other_mail: bool,
 }
 
