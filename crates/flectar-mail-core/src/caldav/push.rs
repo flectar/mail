@@ -473,7 +473,10 @@ pub fn build_put_body(row: &SyncRow, self_email: Option<&str>) -> String {
         status: ev.status.as_deref(),
         rrule: ev.rrule.as_deref(),
         organizer: ev.organizer.as_deref().filter(|o| !o.is_empty()),
-        client_schedules: !ev.is_local,
+        // Only a new copy of a mail invitation delegates scheduling to this
+        // app. An existing server event keeps its scheduling parameters,
+        // even when it was originally created in another client.
+        client_schedules: !ev.is_local && row.caldav_href.is_none(),
         attendees,
     };
     if let Some(body) = row.ical_raw.as_deref().and_then(|raw| edited(raw, &edit)) {

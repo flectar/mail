@@ -4195,8 +4195,13 @@ pub struct CalendarEvent {
     pub url: Option<String>,
     /// Our response to the invite: ACCEPTED | TENTATIVE | DECLINED.
     pub rsvp_status: Option<String>,
-    /// Created in Flectar Mail (vs. parsed from an incoming invite).
+    /// Created in Flectar Mail, rather than received from a calendar server
+    /// or an incoming invitation. This records origin, not editing rights.
     pub is_local: bool,
+    /// The user's event on a writable calendar, regardless of which client
+    /// created it. Set by [`crate::Core::list_events`].
+    #[serde(default)]
+    pub editable: bool,
     /// CalDAV collection this event syncs with; None = local-only.
     pub calendar_id: Option<i64>,
     /// Raw RRULE when the event repeats (UI badges "repeats").
