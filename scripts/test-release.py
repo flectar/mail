@@ -692,6 +692,7 @@ class ReleaseTests(unittest.TestCase):
                 "resources/fonts/google-sans-flex/OFL.txt",
                 "resources/fonts/google-sans-flex/README.md",
                 "resources/debian/source-control.in", "resources/debian/control.in",
+                "resources/debian/postinst", "resources/debian/postrm",
             )
             for name in paths:
                 destination = root / name
@@ -824,6 +825,21 @@ class ReleaseTests(unittest.TestCase):
                     release = ET.parse(extracted / metainfo_path).find("./releases/release")
                     self.assertEqual(release.get("version"), "0.1.0-alpha.1")
                     self.assertEqual(release.get("type"), "development")
+
+                    # dpkg does not rebuild the freedesktop caches, so the
+                    # package has to ship maintainer scripts that do it. Without
+                    # them the entry is not offered for x-scheme-handler/mailto.
+                    control_dir = root / f"control-{machine}"
+                    subprocess.run(
+                        ["dpkg-deb", "--control", str(package), str(control_dir)], check=True,
+                    )
+                    for script in ("postinst", "postrm"):
+                        path = control_dir / script
+                        self.assertTrue(path.is_file(), f"{script} missing from the package")
+                        self.assertTrue(os.access(path, os.X_OK), f"{script} is not executable")
+                    postinst = (control_dir / "postinst").read_text()
+                    self.assertIn("update-desktop-database", postinst)
+                    self.assertIn("update-mime-database", postinst)
 
                     # Exercise the AppImage shell packager up to its tool boundary,
                     # without downloading deployment tools or compiling the

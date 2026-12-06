@@ -1,0 +1,16 @@
+#!/bin/sh
+# The package ships a desktop entry that advertises x-scheme-handler/mailto, but
+# dpkg installs files without running the freedesktop caches. Until the cache is
+# rebuilt, `gio mime x-scheme-handler/mailto` reports no handler and mail links
+# opened from a browser or a file manager do nothing.
+set -e
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+	update-desktop-database -q /usr/share/applications || true
+fi
+
+if [ "$1" = "configure" ] && command -v update-mime-database >/dev/null 2>&1; then
+	update-mime-database /usr/share/mime || true
+fi
+
+exit 0
