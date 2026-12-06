@@ -3492,11 +3492,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             .borrow()
             .events
             .iter()
-            .find(|event| event.id == event_id && event.is_local)
+            .find(|event| event.id == event_id && event.editable)
             .cloned();
         let Some(event) = event else {
-            app.set_sync_status(UiMessage::plain(
-                "Only events created in Flectar Mail can be edited.",
+            app.set_sync_status(UiMessage::detail(
+                "Could not save event: {}",
+                "This event is not editable.",
             ));
             return;
         };
@@ -3613,6 +3614,24 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         let Some(app) = app_weak.upgrade() else {
             return;
         };
+        let editing_id = editing_event_for_save.get();
+        let editing_event = editing_id.and_then(|event_id| {
+            calendar_for_save
+                .borrow()
+                .events
+                .iter()
+                .find(|event| i64::from(event.id) == event_id && event.editable)
+                .cloned()
+        });
+        if editing_id.is_some() && editing_event.is_none() {
+            // A refresh may remove the event or change its rights while the
+            // editor is open. Never fall back to creating a new appointment.
+            app.set_sync_status(UiMessage::detail(
+                "Could not save event: {}",
+                "This event is no longer editable.",
+            ));
+            return;
+        }
         let formats = date_format::current();
         let parsed = NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d").ok().zip(
             formats
@@ -3632,33 +3651,27 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             ));
             return;
         };
-        if title.trim().is_empty() || !(15..=1440).contains(&duration) {
+        if title.trim().is_empty()
+            || duration <= 0
+            || (editing_event.is_none() && !(15..=1440).contains(&duration))
+        {
             app.set_sync_status(UiMessage::plain(
                 "Add a title and choose a duration from 15 to 1440 minutes.",
             ));
             return;
         }
-        let Some(start) = Local.from_local_datetime(&date.and_time(time)).earliest() else {
-            app.set_sync_status(UiMessage::plain(
-                "That local time does not exist in the current time zone.",
-            ));
-            return;
-        };
         let Some(core) = inbox_for_calendar_save.borrow().core.clone() else {
             app.set_sync_status(UiMessage::plain("Calendar storage is unavailable."));
             return;
         };
-        let starts_at = start.timestamp_millis();
-        let ends_at = (start + ChronoDuration::minutes(i64::from(duration))).timestamp_millis();
-        let editing_event = editing_event_for_save.get().and_then(|event_id| {
-            calendar_for_save
-                .borrow()
-                .events
-                .iter()
-                .find(|event| i64::from(event.id) == event_id && event.is_local)
-                .cloned()
-        });
         let result = if let Some(event) = editing_event {
+            let (starts_at, ends_at) = match event.edited_times(date, time, duration) {
+                Ok(times) => times,
+                Err(error) => {
+                    app.set_sync_status(UiMessage::detail("Could not save event: {}", error));
+                    return;
+                }
+            };
             runtime_for_calendar_save
                 .block_on(core.update_event(UpdateEventArgs {
                     event_id: i64::from(event.id),
@@ -3674,6 +3687,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 }))
                 .map(|_| ())
         } else {
+            let Some(start) = Local.from_local_datetime(&date.and_time(time)).earliest() else {
+                app.set_sync_status(UiMessage::plain(
+                    "That local time does not exist in the current time zone.",
+                ));
+                return;
+            };
+            let starts_at = start.timestamp_millis();
+            let ends_at = (start + ChronoDuration::minutes(i64::from(duration))).timestamp_millis();
             let account_id = inbox_for_calendar_save
                 .borrow()
                 .connected_accounts

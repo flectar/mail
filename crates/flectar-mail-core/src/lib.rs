@@ -16,6 +16,7 @@ pub mod db;
 pub mod device_sync;
 pub mod embed;
 pub mod error;
+mod event_edit;
 mod event_reminders;
 pub mod events;
 mod file_io;
@@ -8765,12 +8766,13 @@ impl Core {
     }
 
     pub async fn list_events(&self, start_ms: i64, end_ms: i64) -> Result<Vec<CalendarEvent>> {
-        let (mut events, masters) = self
+        let (mut events, masters, calendars) = self
             .calendar_db
             .read(move |conn| {
                 Ok((
                     repo::calendar::list_range(conn, start_ms, end_ms)?,
                     repo::calendar::recurring_masters(conn, end_ms)?,
+                    repo::caldav::list_calendars(conn, None)?,
                 ))
             })
             .await?;
@@ -8813,6 +8815,12 @@ impl Core {
         }
         events.sort_by_key(|e| e.starts_at);
         mark_invitations(&mut events, &own);
+        for event in &mut events {
+            let calendar = event
+                .calendar_id
+                .and_then(|id| calendars.iter().find(|calendar| calendar.id == id));
+            event.editable = event_edit::allowed(event, calendar, own.get(&event.account_id));
+        }
         Ok(events)
     }
 
@@ -9240,14 +9248,42 @@ impl Core {
             return Err(CoreError::Other("event must end after it starts".into()));
         }
         let event_id = args.event_id;
-        let existing = self
+        let (stored, calendar) = self
             .calendar_db
-            .read(move |conn| repo::calendar::get(conn, event_id))
-            .await?
-            .ok_or_else(|| CoreError::NotFound("event".into()))?;
-        if !existing.is_local {
+            .read(move |conn| {
+                let row = repo::calendar::sync_row_for(conn, event_id)?
+                    .ok_or_else(|| CoreError::NotFound("event".into()))?;
+                let calendar = row
+                    .event
+                    .calendar_id
+                    .map(|id| repo::caldav::get_calendar(conn, id))
+                    .transpose()?
+                    .flatten();
+                Ok((row, calendar))
+            })
+            .await?;
+        let existing = stored.event;
+        let account_id = existing.account_id;
+        let own = self
+            .db
+            .read(move |conn| repo::sender_identities::own_addresses(conn, account_id))
+            .await?;
+        if !event_edit::allowed(&existing, calendar.as_ref(), Some(&own)) {
             return Err(CoreError::Other(
                 "only events you organize can be edited".into(),
+            ));
+        }
+        if !existing.is_local
+            && stored.ical_raw.as_deref().is_none_or(|raw| {
+                !calendar::parse_ics(raw)
+                    .iter()
+                    .any(|event| event.uid == stored.ical_uid && event.recurrence_id_ms.is_none())
+            })
+        {
+            // The writer edits a master VEVENT. Never fall back to generating
+            // a new master over a resource containing only detached instances.
+            return Err(CoreError::Other(
+                "this event needs an occurrence-aware editor".into(),
             ));
         }
 
@@ -13134,13 +13170,14 @@ fn store_discovered_calendars(
 
 /// Plain-text body for an outgoing invite email (the ICS carries the real
 /// event; this is what non-calendar clients show).
-/// The user's own addresses in each account that has events with guests.
+/// The user's own addresses in each account that has events with guests or
+/// an organizer to identify.
 pub(crate) async fn own_addresses_of<'a>(
     db: &Db,
     events: impl Iterator<Item = &'a CalendarEvent>,
 ) -> Result<HashMap<i64, repo::sender_identities::OwnAddresses>> {
     let accounts: Vec<i64> = events
-        .filter(|event| !event.attendees.is_empty())
+        .filter(|event| !event.attendees.is_empty() || event.organizer.is_some())
         .map(|event| event.account_id)
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()

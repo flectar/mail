@@ -51,6 +51,7 @@ fn from_row(row: &Row) -> rusqlite::Result<CalendarEvent> {
         url: row.get("url")?,
         rsvp_status: row.get("rsvp_status")?,
         is_local: row.get::<_, i64>("is_local")? != 0,
+        editable: false,
         calendar_id: row.get("calendar_id")?,
         rrule: row.get("rrule")?,
         starts_at: row.get("starts_at")?,

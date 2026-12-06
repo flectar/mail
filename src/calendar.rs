@@ -25,6 +25,7 @@ pub(crate) struct LocalCalendarEvent {
     pub(crate) title: String,
     pub(crate) date: NaiveDate,
     pub(crate) occurrence_start: i64,
+    pub(crate) ends_at: i64,
     pub(crate) end: NaiveDateTime,
     pub(crate) start_minutes: i32,
     pub(crate) duration_minutes: i32,
@@ -44,6 +45,7 @@ pub(crate) struct LocalCalendarEvent {
     pub(crate) recurrence: String,
     pub(crate) status: String,
     pub(crate) is_local: bool,
+    pub(crate) editable: bool,
     /// The user is among its guests and doesn't organize it.
     pub(crate) invited: bool,
     /// For one occurrence of a repeating event, its RECURRENCE-ID.
@@ -51,6 +53,39 @@ pub(crate) struct LocalCalendarEvent {
 }
 
 impl LocalCalendarEvent {
+    /// Keep the original instants when only the title changes. In particular,
+    /// DATE values use UTC midnight, not the machine's time zone, and seconds
+    /// hidden by the minute-based editor must not be rounded away.
+    pub(crate) fn edited_times(
+        &self,
+        date: NaiveDate,
+        time: NaiveTime,
+        duration: i32,
+    ) -> Result<(i64, i64), &'static str> {
+        if self.all_day && (time != NaiveTime::MIN || duration % 1440 != 0) {
+            return Err("All-day events must start at midnight and last whole days.");
+        }
+        let starts_at = if date == self.date
+            && time.hour() as i32 * 60 + time.minute() as i32 == self.start_minutes
+        {
+            self.occurrence_start
+        } else if self.all_day {
+            date.and_time(NaiveTime::MIN).and_utc().timestamp_millis()
+        } else {
+            Local
+                .from_local_datetime(&date.and_time(time))
+                .earliest()
+                .ok_or("That local time does not exist in the current time zone.")?
+                .timestamp_millis()
+        };
+        let length = if duration == self.duration_minutes {
+            self.ends_at - self.occurrence_start
+        } else {
+            i64::from(duration) * 60_000
+        };
+        Ok((starts_at, starts_at + length))
+    }
+
     pub(crate) fn cancelled(&self) -> bool {
         self.status.eq_ignore_ascii_case("cancelled")
     }
@@ -258,11 +293,16 @@ pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
             .map(|value| value.naive_local())
     }
     .unwrap_or(start + ChronoDuration::minutes(30));
+    // This editor has no occurrence/series choice yet. Do not turn a synced
+    // occurrence into a change to the whole recurring series.
+    let editable = event.editable
+        && (event.is_local || (event.rrule.is_none() && event.recurrence_id.is_none()));
     LocalCalendarEvent {
         id: i32::try_from(event.id).unwrap_or(i32::MAX),
         title: event.summary.unwrap_or_default(),
         date: start.date(),
         occurrence_start: event.starts_at,
+        ends_at: end_ms,
         end,
         start_minutes: if event.all_day {
             0
@@ -291,6 +331,7 @@ pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
         recurrence: event.rrule.unwrap_or_default(),
         status: event.status.unwrap_or_default(),
         is_local: event.is_local,
+        editable,
         invited: event.invited,
         recurrence_id: event.recurrence_id,
     }
@@ -635,7 +676,7 @@ fn event_row(
         .find(|account| account.id == event.account_id);
     CalendarEventRow {
         id: event.id,
-        editable: event.is_local,
+        editable: event.editable,
         title: if event.title.is_empty() {
             app.global::<I18n>().invoke_untitled_event()
         } else {
@@ -1027,6 +1068,7 @@ mod tests {
             title: format!("Event {id}"),
             date: date(day),
             occurrence_start: starts.and_utc().timestamp_millis(),
+            ends_at: (starts + ChronoDuration::minutes(duration)).and_utc().timestamp_millis(),
             end: starts + ChronoDuration::minutes(duration),
             start_minutes: start,
             duration_minutes: duration as i32,
@@ -1045,9 +1087,65 @@ mod tests {
             recurrence: String::new(),
             status: String::new(),
             is_local: true,
+            editable: true,
             invited: false,
             recurrence_id: None,
         }
+    }
+
+    #[test]
+    fn editing_preserves_hidden_seconds_and_all_day_utc_dates() {
+        let mut timed = event(1, 8, 600, 60, false);
+        timed.occurrence_start += 45_000;
+        timed.ends_at += 55_000;
+        assert_eq!(
+            timed.edited_times(date(8), NaiveTime::from_hms_opt(10, 0, 0).unwrap(), 60),
+            Ok((timed.occurrence_start, timed.ends_at)),
+        );
+        let all_day = event(2, 8, 0, 3 * 1440, true);
+        let moved = date(9).and_time(NaiveTime::MIN).and_utc().timestamp_millis();
+        assert_eq!(
+            all_day.edited_times(date(9), NaiveTime::MIN, 3 * 1440),
+            Ok((moved, moved + 3 * 86_400_000)),
+        );
+        assert!(all_day.edited_times(date(9), NaiveTime::MIN, 60).is_err());
+    }
+
+    #[test]
+    fn synced_event_uses_core_rights_but_recurring_series_need_a_scope_choice() {
+        let mut event = CalendarEvent {
+            id: 1,
+            account_id: 1,
+            message_id: None,
+            summary: Some("Appointment".into()),
+            location: None,
+            organizer: None,
+            description: None,
+            attendees: Vec::new(),
+            join_url: None,
+            url: None,
+            rsvp_status: None,
+            is_local: false,
+            editable: true,
+            calendar_id: Some(1),
+            rrule: None,
+            starts_at: 1_000,
+            ends_at: Some(3_601_000),
+            all_day: false,
+            status: None,
+            method: None,
+            invited: false,
+            recurrence_id: None,
+        };
+        assert!(core_calendar_event(event.clone()).editable);
+        event.editable = false;
+        assert!(!core_calendar_event(event.clone()).editable);
+        event.editable = true;
+        event.rrule = Some("FREQ=WEEKLY".into());
+        assert!(!core_calendar_event(event.clone()).editable);
+        event.rrule = None;
+        event.recurrence_id = Some(event.starts_at);
+        assert!(!core_calendar_event(event).editable);
     }
 
     #[test]
