@@ -638,7 +638,256 @@ async fn a_profile_without_a_calendar_store_keeps_it_that_way() {
     let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
     assert_eq!(shown_at(&core, now()).await, (Vec::new(), None));
     assert!(core.stale_reminders().await.unwrap().is_empty());
+    assert!(core.reminders_ahead(10).await.unwrap().is_empty());
+    core.reminders_handed(&[]).await.unwrap();
     assert!(!core.paths.calendar_db_file().exists());
+}
+
+/// The reminders ahead by event, occurrence and the time each shows at.
+fn times(ahead: &[ReminderAhead]) -> Vec<(i64, i64, i64)> {
+    ahead
+        .iter()
+        .map(|ahead| (ahead.reminder.event_id, ahead.reminder.occurrence, ahead.at))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_reminders_ahead_are_the_alarms_yet_to_go_off() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let made = made_here(&core, "a@flectar-mail", now + 2 * HOUR, &[]).await;
+    let start = now + 3 * HOUR;
+    let alarmed = from_server(
+        &core,
+        1,
+        "/cal/alarmed.ics",
+        server_event(
+            "alarmed@test",
+            start,
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT1H\r\nEND:VALARM\r\n\
+             BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+             BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n\
+             BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;RELATED=END:PT5M\r\nEND:VALARM\r\n",
+        ),
+    )
+    .await;
+    // Due in a moment: the app, running as it hands them, shows it itself.
+    made_here(&core, "soon@flectar-mail", now + 15 * MINUTE + 2_000, &[]).await;
+
+    let ahead = core.reminders_ahead_at(now, 10).await.unwrap();
+    assert_eq!(
+        times(&ahead),
+        [
+            (made, 0, now + 2 * HOUR - 15 * MINUTE),
+            (alarmed, 0, start - HOUR),
+            (alarmed, 0, start - 10 * MINUTE),
+        ],
+        "the soonest first, each time once, and none once the event is over"
+    );
+    assert_eq!(ahead[0].reminder.summary, "Standup");
+    assert_eq!(ahead[1].reminder.summary, "Review");
+    assert_eq!(
+        times(&core.reminders_ahead_at(now, 2).await.unwrap()),
+        times(&ahead[..2])
+    );
+
+    let mut settings = core.get_settings().await.unwrap();
+    settings.event_reminders = false;
+    core.set_settings(settings).await.unwrap();
+    assert!(core.reminders_ahead_at(now, 10).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_reminder_handed_to_the_system_shows_from_it_alone() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let start = now + 10 * MINUTE;
+    let handed = made_here(&core, "handed@flectar-mail", start, &[]).await;
+    let kept = made_here(&core, "kept@flectar-mail", start, &[]).await;
+    // Handed while their alarms were still to go off, and the system took
+    // one of the two.
+    let before = now - 10 * MINUTE;
+    let ahead = core.reminders_ahead_at(before, 10).await.unwrap();
+    assert_eq!(ahead.len(), 2);
+    let held: Vec<ReminderAhead> = ahead
+        .into_iter()
+        .filter(|ahead| ahead.reminder.event_id == handed)
+        .collect();
+    core.reminders_handed_at(before, &held).await.unwrap();
+
+    assert_eq!(keys(&shown_at(&core, now).await.0), [(kept, 0)]);
+    // The system shows it, as far as the app knows: it comes down once
+    // dismissed, as the one the app showed.
+    assert_eq!(core.shown_reminders().await.unwrap().len(), 2);
+    assert!(core.stale_reminders().await.unwrap().is_empty());
+    core.dismiss_reminder(handed, 0).await.unwrap();
+    assert_eq!(
+        core.stale_reminders().await.unwrap(),
+        [ShownReminder {
+            account_id: 1,
+            event_id: handed,
+            occurrence: 0,
+        }]
+    );
+    assert!(shown_at(&core, now + MINUTE).await.0.is_empty());
+}
+
+#[tokio::test]
+async fn a_reminder_taken_back_from_the_system_shows_from_the_app() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let start = now + HOUR;
+    let id = made_here(&core, "a@flectar-mail", start, &[]).await;
+    let ahead = core.reminders_ahead_at(now, 10).await.unwrap();
+    core.reminders_handed_at(now, &ahead).await.unwrap();
+    // The event moved, and the system was handed its new time only.
+    edit(
+        &core,
+        format!(
+            "UPDATE calendar_events SET starts_at = {}, ends_at = {} WHERE id = {id}",
+            start + HOUR,
+            start + 2 * HOUR
+        ),
+    )
+    .await;
+    let moved = core.reminders_ahead_at(now + MINUTE, 10).await.unwrap();
+    assert_eq!(times(&moved), [(id, 0, start + 45 * MINUTE)]);
+    core.reminders_handed_at(now + MINUTE, &moved)
+        .await
+        .unwrap();
+    // Moved back where it was: the system no longer holds that time.
+    edit(
+        &core,
+        format!(
+            "UPDATE calendar_events SET starts_at = {start}, ends_at = {} WHERE id = {id}",
+            start + HOUR
+        ),
+    )
+    .await;
+    assert_eq!(
+        keys(&shown_at(&core, start - 15 * MINUTE).await.0),
+        [(id, 0)]
+    );
+}
+
+#[tokio::test]
+async fn a_snoozed_reminder_comes_back_from_the_system() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let start = now + 10 * MINUTE;
+    let id = made_here(&core, "a@flectar-mail", start, &[]).await;
+    assert_eq!(keys(&shown_at(&core, now).await.0), [(id, 0)]);
+    core.snooze_reminder(id, 0).await.unwrap();
+    let ahead = core.reminders_ahead_at(now, 10).await.unwrap();
+    let [back] = times(&ahead)[..] else {
+        panic!("one return: {ahead:?}");
+    };
+    assert_eq!((back.0, back.1), (id, 0));
+    assert!((now + 5 * MINUTE..=now_ms() + 5 * MINUTE).contains(&back.2));
+    core.reminders_handed_at(now, &ahead).await.unwrap();
+
+    assert!(shown_at(&core, back.2).await.0.is_empty());
+    assert_eq!(core.shown_reminders().await.unwrap().len(), 1);
+    assert!(
+        core.reminders_ahead_at(back.2, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_reminder_the_system_showed_is_answered_before_the_app_looks() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let start = now + 10 * MINUTE;
+    let snoozed = made_here(&core, "snoozed@flectar-mail", start, &[]).await;
+    let dismissed = made_here(&core, "dismissed@flectar-mail", start, &[]).await;
+    // Handed while their alarms were still to go off. The system showed
+    // both by itself, and each was answered there before the app looked.
+    let before = now - 10 * MINUTE;
+    let ahead = core.reminders_ahead_at(before, 10).await.unwrap();
+    core.reminders_handed_at(before, &ahead).await.unwrap();
+    core.snooze_reminder(snoozed, 0).await.unwrap();
+    core.dismiss_reminder(dismissed, 0).await.unwrap();
+
+    // Both come down, and the snoozed one comes back from the system.
+    let mut stale = core.stale_reminders().await.unwrap();
+    stale.sort();
+    assert_eq!(
+        stale
+            .iter()
+            .map(|reminder| reminder.event_id)
+            .collect::<Vec<_>>(),
+        [snoozed, dismissed]
+    );
+    let ahead = core.reminders_ahead_at(now, 10).await.unwrap();
+    let [back] = times(&ahead)[..] else {
+        panic!("one return: {ahead:?}");
+    };
+    assert_eq!((back.0, back.1), (snoozed, 0));
+    assert!(shown_at(&core, now).await.0.is_empty());
+}
+
+#[tokio::test]
+async fn a_reminder_answered_as_it_shows_stays_answered() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let id = made_here(&core, "a@flectar-mail", now + 10 * MINUTE, &[]).await;
+    assert_eq!(keys(&shown_at(&core, now).await.0), [(id, 0)]);
+    core.snooze_reminder(id, 0).await.unwrap();
+    // Back once the snooze is over, and snoozed again as it shows, before
+    // the app keeps it as shown.
+    let core = &core;
+    core.dispatch_reminders_at(now + 6 * MINUTE, |reminders| async move {
+        assert_eq!(keys(&reminders), [(id, 0)]);
+        core.snooze_reminder(id, 0).await.unwrap();
+        vec![ReminderOutcome::Shown]
+    })
+    .await
+    .unwrap();
+    let state = core
+        .calendar_db
+        .read(move |conn| repo::event_reminders::get(conn, id, 0))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        state.next_at.is_some_and(|at| at >= now + 5 * MINUTE),
+        "{state:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_system_keeps_what_it_showed_until_its_occurrence_is_over() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let row = |id: i64, at: i64, ends_at: i64| (id, 0, at, ends_at);
+    core.calendar_db
+        .write(move |conn| {
+            repo::event_reminders::hand(
+                conn,
+                &[
+                    row(1, now - HOUR, now + HOUR),
+                    row(2, now - 3 * DAY_MS, now - 2 * DAY_MS),
+                    row(3, now + HOUR, now + 2 * HOUR),
+                ],
+                now,
+            )?;
+            // Handed again: the past stays, the times to come are these.
+            repo::event_reminders::hand(conn, &[row(4, now + HOUR, now + 2 * HOUR)], now)
+        })
+        .await
+        .unwrap();
+    let handed = core
+        .calendar_db
+        .read(|conn| repo::event_reminders::handed(conn))
+        .await
+        .unwrap();
+    assert_eq!(
+        handed,
+        HashSet::from([(1, 0, now - HOUR), (4, 0, now + HOUR)])
+    );
 }
 
 #[test]
