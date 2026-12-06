@@ -331,6 +331,214 @@ pub async fn set_event_reminder(
     .map(|_| ())
 }
 
+/// What Outlook keeps of an event's reminder (MS-OXORMDR 2.2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReminderSignal {
+    /// None is set, or one that went off was dismissed: Exchange turns the
+    /// reminder of an event that doesn't repeat off then.
+    Off,
+    /// When it goes off next (PidLidReminderSignalTime), which a snooze on
+    /// any device moves, and a dismissal of a series' reminder too: to its
+    /// next occurrence's, or to 4501-01-01 when none is left. A series
+    /// keeps one, on its master.
+    At(i64),
+    /// Graph didn't say.
+    Unknown,
+}
+
+/// The MAPI property Outlook keeps a reminder's next time in, by the name
+/// Graph gives extended properties: PidLidReminderSignalTime (MS-OXPROPS
+/// 2.223).
+const REMINDER_SIGNAL_TIME: &str = "SystemTime {00062008-0000-0000-C000-000000000046} Id 0x8560";
+
+/// Read what Outlook keeps of the reminder of event `event_id`: `GET
+/// /me/events/{id}` with the signal time as an extended property, the only
+/// way Graph gives it.
+pub async fn reminder_signal(
+    owner: Owner,
+    access_token: &str,
+    event_id: &str,
+) -> Result<ReminderSignal> {
+    let mut url = graph_resource_url(&["me", "events", event_id])?;
+    url.query_pairs_mut()
+        .append_pair("$select", "id,isReminderOn")
+        .append_pair(
+            "$expand",
+            &format!("singleValueExtendedProperties($filter=id eq '{REMINDER_SIGNAL_TIME}')"),
+        );
+    let event = request_json(
+        owner,
+        reqwest::Method::GET,
+        access_token,
+        url.as_str(),
+        None,
+    )
+    .await?;
+    Ok(reminder_signal_of(&event))
+}
+
+/// What an event, as Graph gives it from [`reminder_signal`], says of its
+/// reminder.
+fn reminder_signal_of(event: &serde_json::Value) -> ReminderSignal {
+    match event
+        .get("isReminderOn")
+        .and_then(serde_json::Value::as_bool)
+    {
+        Some(false) => return ReminderSignal::Off,
+        Some(true) => {}
+        None => return ReminderSignal::Unknown,
+    }
+    event
+        .get("singleValueExtendedProperties")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|property| {
+            property
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|id| id.eq_ignore_ascii_case(REMINDER_SIGNAL_TIME))
+        })
+        .and_then(|property| property.get("value")?.as_str())
+        .and_then(signal_time)
+        .map_or(ReminderSignal::Unknown, ReminderSignal::At)
+}
+
+/// A time as Exchange gives an extended property's: ISO 8601, with or
+/// without a fraction of a second, in UTC when it names no offset.
+fn signal_time(value: &str) -> Option<i64> {
+    let value = value.trim();
+    if let Ok(time) = chrono::DateTime::parse_from_rfc3339(value) {
+        return Some(time.timestamp_millis());
+    }
+    chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
+        .ok()
+        .map(|time| time.and_utc().timestamp_millis())
+}
+
+/// Dismiss the reminder Outlook shows for an event, on every device of the
+/// user's (`POST /me/events/{id}/dismissReminder`). For a series it moves
+/// on to the next occurrence (MS-OXORMDR 3.1.4.6.2). Exchange keeps it in
+/// the user's own copy and tells no one else. False when Outlook doesn't
+/// have the event any more, or turns it down.
+pub async fn dismiss_reminder(owner: Owner, access_token: &str, event_id: &str) -> Result<bool> {
+    reminder_action(owner, access_token, event_id, "dismissReminder", None).await
+}
+
+/// Snooze the reminder Outlook shows for an event until `until`, on every
+/// device of the user's (`POST /me/events/{id}/snoozeReminder`). A series'
+/// snooze is to go no later than its next occurrence's reminder
+/// (MS-OXORMDR 3.1.4.7.2), which the caller sees to. False as for
+/// [`dismiss_reminder`].
+pub async fn snooze_reminder(
+    owner: Owner,
+    access_token: &str,
+    event_id: &str,
+    until: i64,
+) -> Result<bool> {
+    let body = serde_json::json!({
+        "newReminderTime": { "dateTime": graph_datetime(until, false)?, "timeZone": "UTC" },
+    });
+    reminder_action(owner, access_token, event_id, "snoozeReminder", Some(&body)).await
+}
+
+async fn reminder_action(
+    owner: Owner,
+    access_token: &str,
+    event_id: &str,
+    action: &str,
+    body: Option<&serde_json::Value>,
+) -> Result<bool> {
+    let url = graph_resource_url(&["me", "events", event_id, action])?;
+    let (status, text) = request_raw(
+        owner,
+        reqwest::Method::POST,
+        access_token,
+        url.as_str(),
+        body,
+        None,
+    )
+    .await?;
+    match status {
+        200..=299 => Ok(true),
+        400..=499 => {
+            tracing::info!(
+                "graph {action} turned down ({status}): {}",
+                response_excerpt(&text)
+            );
+            Ok(false)
+        }
+        _ => Err(CoreError::Network(format!(
+            "graph {action} failed ({status}): {}",
+            response_excerpt(&text)
+        ))),
+    }
+}
+
+/// Whether calendar `calendar_id` is the user's own (`GET
+/// /me/calendars/{id}`): their default calendar, or one they may share
+/// whose owner is the default calendar's. A calendar someone shares with
+/// the user names that person as its owner, the user can't share it on,
+/// and its reminders are that person's.
+pub async fn owns_calendar(owner: Owner, access_token: &str, calendar_id: &str) -> Result<bool> {
+    let mut url = graph_resource_url(&["me", "calendars", calendar_id])?;
+    url.query_pairs_mut()
+        .append_pair("$select", "id,isDefaultCalendar,canShare,owner");
+    let calendar = request_json(
+        owner,
+        reqwest::Method::GET,
+        access_token,
+        url.as_str(),
+        None,
+    )
+    .await?;
+    if owned_calendar(&calendar, None) {
+        return Ok(true);
+    }
+    if calendar
+        .get("canShare")
+        .and_then(serde_json::Value::as_bool)
+        != Some(true)
+    {
+        return Ok(false);
+    }
+    let default = request_json(
+        owner,
+        reqwest::Method::GET,
+        access_token,
+        "/me/calendar?$select=id,owner",
+        None,
+    )
+    .await?;
+    Ok(owned_calendar(&calendar, Some(&default)))
+}
+
+/// Whether `calendar`, as Graph gives it, is the user's own, by the user's
+/// default calendar `default` when it isn't that one (see
+/// [`owns_calendar`]).
+fn owned_calendar(calendar: &serde_json::Value, default: Option<&serde_json::Value>) -> bool {
+    if calendar
+        .get("isDefaultCalendar")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        return true;
+    }
+    let owner = |calendar: &serde_json::Value| {
+        calendar
+            .pointer("/owner/address")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|address| !address.is_empty())
+            .map(str::to_ascii_lowercase)
+    };
+    calendar
+        .get("canShare")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+        && owner(calendar).is_some_and(|address| default.and_then(owner) == Some(address))
+}
+
 /// Create an event in a Microsoft 365 calendar (the default one when
 /// `calendar_id` is None). Times are sent in UTC (`timeZone: "UTC"`);
 /// Outlook/Teams render them in the viewer's own timezone. Returns the Graph
@@ -849,6 +1057,91 @@ fn graph_datetime(ms: i64, all_day: bool) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_what_outlook_keeps_of_a_reminder() {
+        use chrono::TimeZone;
+        let event = |on: serde_json::Value, properties: serde_json::Value| {
+            serde_json::json!({
+                "id": "AAMk",
+                "isReminderOn": on,
+                "singleValueExtendedProperties": properties,
+            })
+        };
+        let signal = |value: &str| {
+            serde_json::json!([{
+                "id": "SystemTime {00062008-0000-0000-c000-000000000046} Id 0x8560",
+                "value": value,
+            }])
+        };
+        let at = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 7, 8, 45, 0)
+            .unwrap()
+            .timestamp_millis();
+        for value in [
+            "2026-12-07T08:45:00Z",
+            "2026-12-07T08:45:00.0000000Z",
+            "2026-12-07T08:45:00",
+            "2026-12-07T09:45:00+01:00",
+        ] {
+            assert_eq!(
+                reminder_signal_of(&event(true.into(), signal(value))),
+                ReminderSignal::At(at),
+                "{value}"
+            );
+        }
+        // Nothing left to remind of in a series.
+        let none_left = chrono::Utc
+            .with_ymd_and_hms(4501, 1, 1, 0, 0, 0)
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(
+            reminder_signal_of(&event(true.into(), signal("4501-01-01T00:00:00Z"))),
+            ReminderSignal::At(none_left)
+        );
+        assert_eq!(
+            reminder_signal_of(&event(false.into(), signal("2026-12-07T08:45:00Z"))),
+            ReminderSignal::Off
+        );
+        for unsaid in [
+            event(true.into(), serde_json::Value::Null),
+            event(true.into(), signal("soon")),
+            event(serde_json::Value::Null, signal("2026-12-07T08:45:00Z")),
+        ] {
+            assert_eq!(reminder_signal_of(&unsaid), ReminderSignal::Unknown);
+        }
+    }
+
+    #[test]
+    fn a_calendar_is_the_users_own_by_its_owner_and_sharing() {
+        let calendar = |default: bool, can_share: bool, owner: &str| {
+            serde_json::json!({
+                "isDefaultCalendar": default,
+                "canShare": can_share,
+                "owner": { "name": "Owner", "address": owner },
+            })
+        };
+        let default = calendar(true, true, "Me@Example.com");
+        assert!(owned_calendar(&default, None));
+        assert!(owned_calendar(
+            &calendar(false, true, "me@example.com "),
+            Some(&default)
+        ));
+        // Another's, shared with the user, or a calendar of a group's.
+        assert!(!owned_calendar(
+            &calendar(false, false, "me@example.com"),
+            Some(&default)
+        ));
+        assert!(!owned_calendar(
+            &calendar(false, true, "boss@example.com"),
+            Some(&default)
+        ));
+        assert!(!owned_calendar(&calendar(false, true, ""), Some(&default)));
+        assert!(!owned_calendar(
+            &calendar(false, true, "me@example.com"),
+            None
+        ));
+    }
 
     #[tokio::test]
     async fn an_unreachable_server_is_offline() {
