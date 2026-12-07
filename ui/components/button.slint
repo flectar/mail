@@ -21,9 +21,11 @@ export component Button inherits Rectangle {
     // reads as checked while selected.
     in property <bool> checkable: false;
     in property <bool> enabled: true;
-    // A button that fills a fixed-width column may elide a label that does
-    // not fit there; other buttons are given room for the whole label.
-    in property <TextOverflow> label-overflow: clip;
+    // A label that does not fit the button's width is elided with an
+    // ellipsis, so text never crosses the button's border. Buttons sized to
+    // their label (see `content-width`) are given room for all of it and
+    // never elide. Pass `clip` to cut a label off instead.
+    in property <TextOverflow> label-overflow: elide;
     // A full-width phone button may wrap a long label onto more lines;
     // give it `height: max(…, self.label-height)` so the lines fit.
     in property <bool> wrap-label: false;
@@ -40,6 +42,9 @@ export component Button inherits Rectangle {
     border-radius: LayoutMetrics.corner-radius;
     forward-focus: keyboard;
     private property <bool> filled: root.primary || root.destructive;
+    // Never less than 12px on each side, so a label keeps clear of the
+    // border even if the theme's button padding is set small.
+    private property <length> horizontal-padding: max(LayoutMetrics.button-padding, 12px);
     private property <bool> hovered: button-area.has-hover && root.enabled;
     // Filled buttons take their color, a step darker under the pointer or a
     // press; outlined ones a face lit from above, and a toggle that's on, or
@@ -89,8 +94,8 @@ export component Button inherits Rectangle {
         label-row := HorizontalBox {
             y: button-area.pressed ? 1px : 0px;
             animate y { duration: 140ms; easing: spring(0); enabled: MotionSettings.movement; }
-            padding-left: LayoutMetrics.button-padding;
-            padding-right: LayoutMetrics.button-padding;
+            padding-left: root.horizontal-padding;
+            padding-right: root.horizontal-padding;
             spacing: 7px;
             alignment: center;
             cross-axis-alignment: center;
