@@ -317,6 +317,8 @@ impl Gpg {
         self.preflight(policy, sender, recipients).await?;
         let (headers, mut entity) = split_entity(raw)?;
         if policy.sign_by_default {
+            entity = crate::mime::seven_bit_for_signing(&entity)
+                .ok_or_else(|| error("Malformed MIME message"))?;
             let (signature, status) = self
                 .run(
                     &[
@@ -1070,6 +1072,84 @@ mod tests {
         let (header, entity) = split_entity(raw).unwrap();
         assert!(!String::from_utf8_lossy(&header).contains("Content-Type"));
         assert!(entity.starts_with(b"Content-Type: text/plain\r\n\r\n"));
+    }
+
+    /// Text, HTML and a forwarded message as the message builder writes
+    /// them: 8bit, with format=flowed lines ending in spaces.
+    fn eight_bit_message(text: &str) -> Vec<u8> {
+        let forwarded = "From: carol@example.org\r\nSubject: Forwarded\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\nCafé au lait  \r\nFrom the café\r\n";
+        crate::mime::build_message(&crate::mime::OutgoingMessage {
+            from: Address {
+                name: None,
+                email: "alice@example.org".into(),
+            },
+            reply_to: None,
+            to: &[],
+            cc: &[],
+            bcc: &[],
+            subject: "Signed",
+            body_text: text,
+            body_html: Some("<p>Grüße aus Berlin</p>"),
+            in_reply_to: None,
+            references: &[],
+            message_id: None,
+            message_id_domain: "example.org",
+            attachments: vec![
+                crate::mime::OutgoingAttachment {
+                    filename: "notes.txt".into(),
+                    mime_type: "text/plain".into(),
+                    bytes: "Notes  \n".as_bytes().to_vec(),
+                },
+                crate::mime::OutgoingAttachment {
+                    filename: "forwarded.eml".into(),
+                    mime_type: "message/rfc822".into(),
+                    bytes: forwarded.as_bytes().to_vec(),
+                },
+            ],
+            receipt_to: &[],
+            importance: Default::default(),
+        })
+        .unwrap()
+        .1
+    }
+
+    #[tokio::test]
+    async fn signed_mail_survives_gateways_that_trim_lines() {
+        let home = tempfile::tempdir().unwrap();
+        let gpg = Gpg {
+            home: Some(home.path().to_owned()),
+        };
+        let alice = generate(&gpg, "Alice <alice@example.org>").await;
+        let policy = MailSecurity {
+            signing_fingerprint: alice.clone(),
+            sign_by_default: true,
+            ..Default::default()
+        };
+        let paragraph = "A paragraph long enough to flow. ".repeat(6);
+        let raw = eight_bit_message(&format!("Grüße aus Berlin. {paragraph}\n"));
+        let signed = gpg
+            .protect(&raw, &policy, "alice@example.org", &[])
+            .await
+            .unwrap();
+        assert!(signed.is_ascii());
+        // A gateway that trims whitespace at line ends leaves it valid.
+        let trimmed = String::from_utf8(signed)
+            .unwrap()
+            .split("\r\n")
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        let opened = gpg
+            .open_message(trimmed.as_bytes(), Some(&alice))
+            .await
+            .unwrap();
+        assert!(opened.status.contains("verified key"), "{}", opened.status);
+        assert!(
+            opened.text.contains(paragraph.trim_end()),
+            "{}",
+            opened.text
+        );
+        assert!(opened.text.contains("Grüße"));
     }
 
     #[test]
