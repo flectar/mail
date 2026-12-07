@@ -78,7 +78,7 @@ fn edit(event: &CalendarEvent) -> UpdateEventArgs {
         location: event.location.clone(),
         join_url: event.join_url.clone(),
         starts_at: event.starts_at + 3_600_000,
-        ends_at: event.ends_at.unwrap() + 3_600_000,
+        ends_at: event.ends_at.map(|end| end + 3_600_000),
         all_day: event.all_day,
         attendees: event
             .attendees
@@ -303,4 +303,50 @@ async fn detached_occurrence_is_not_rewritten_as_a_new_master() {
         })
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn untitled_events_may_stay_untitled_and_titled_ones_keep_a_title() {
+    let raw = EVENT.replace("SUMMARY:Appointment\r\n", "");
+    let (_temp, untitled, id) = core(&raw).await;
+    let event = listed(&untitled, id).await;
+    assert_eq!(event.summary, None);
+    untitled
+        .update_event(UpdateEventArgs {
+            summary: " ".into(),
+            ..edit(&event)
+        })
+        .await
+        .unwrap();
+    let (_temp, titled, id) = core(EVENT).await;
+    let event = listed(&titled, id).await;
+    let error = titled
+        .update_event(UpdateEventArgs {
+            summary: String::new(),
+            ..edit(&event)
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("needs a title"), "{error}");
+}
+
+#[tokio::test]
+async fn an_event_without_an_end_keeps_none() {
+    let raw = EVENT.replace("DTEND:20261210T100000Z\r\n", "");
+    let (_temp, core, id) = core(&raw).await;
+    let event = listed(&core, id).await;
+    assert_eq!(event.ends_at, None);
+    core.update_event(edit(&event)).await.unwrap();
+    let row = core
+        .calendar_db
+        .read(move |conn| Ok(repo::calendar::sync_row_for(conn, id)?.unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(row.event.ends_at, None);
+    let body = crate::caldav::push::build_put_body(&row, Some("owner@calendar.example"));
+    assert!(body.contains("DTSTART:20261210T100000Z"), "{body}");
+    assert!(
+        !body.contains("DTEND") && !body.contains("DURATION"),
+        "{body}"
+    );
 }

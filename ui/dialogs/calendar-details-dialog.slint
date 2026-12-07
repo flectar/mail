@@ -373,7 +373,7 @@ export component CalendarDetailsDialog inherits Rectangle {
     // The event's web page, shown unless it is the meeting link.
     in property <string> url;
     in property <bool> editable: false;
-    // Editing synced events does not extend the existing delete action.
+    // An event of the user's own made here, which they can delete.
     in property <bool> deletable: false;
     in property <color> accent;
     in property <color> accent-soft;

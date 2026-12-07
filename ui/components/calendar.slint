@@ -599,7 +599,7 @@ export component FunctionalCalendarView inherits Rectangle {
         root.detail-url = event.url;
         root.detail-event-id = event.id;
         root.detail-event-editable = event.editable;
-        root.detail-event-deletable = event.editable && event.source == "local";
+        root.detail-event-deletable = event.deletable;
         root.detail-answerable = event.answerable;
         root.detail-removable = event.removable;
         root.detail-my-answer = event.rsvp-status;

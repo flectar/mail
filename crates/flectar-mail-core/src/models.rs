@@ -4431,7 +4431,10 @@ pub struct UpdateEventArgs {
     #[serde(default)]
     pub join_url: Option<String>,
     pub starts_at: i64,
-    pub ends_at: i64,
+    /// Its end, or None for an event that has none, which takes no time
+    /// (RFC 5545 §3.6.1).
+    #[serde(default)]
+    pub ends_at: Option<i64>,
     #[serde(default)]
     pub all_day: bool,
     #[serde(default)]

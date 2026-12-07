@@ -1,6 +1,6 @@
 //! Drive the production event details without a display or a real account.
 use slint::platform::{
-    Platform, PointerEventButton, WindowAdapter, WindowEvent,
+    Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, Rgb8Pixel};
@@ -93,8 +93,16 @@ fn click(ui: &CalendarEditHarness, x: f32, y: f32) {
     });
 }
 
+fn press(ui: &CalendarEditHarness, key: Key) {
+    let text = slint::SharedString::from(key);
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+}
+
 #[test]
-fn synced_event_offers_edit_without_delete_and_read_only_event_offers_neither() {
+fn event_details_offer_the_actions_the_event_allows() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let ui = CalendarEditHarness::new().unwrap();
@@ -134,7 +142,7 @@ fn synced_event_offers_edit_without_delete_and_read_only_event_offers_neither() 
         assert_eq!(deleted.get(), 0);
     }
     event.editable = false;
-    ui.set_event(event);
+    ui.set_event(event.clone());
     ui.set_reveal(ui.get_reveal() + 1);
     render(&window, "read-only");
     edited.set(0);
@@ -142,5 +150,24 @@ fn synced_event_offers_edit_without_delete_and_read_only_event_offers_neither() 
     click(&ui, 500., 648.);
     assert_eq!(edited.get(), 0);
     assert_eq!(deleted.get(), 0);
+
+    // One made here offers Delete too, which asks first.
+    event.editable = true;
+    event.deletable = true;
+    event.source = "local".into();
+    ui.set_event(event);
+    ui.set_reveal(ui.get_reveal() + 1);
+    render(&window, "local");
+    click(&ui, 210., 648.);
+    render(&window, "local-delete");
+    // The question covers Edit.
+    click(&ui, 500., 648.);
+    assert_eq!(edited.get(), 0);
+    assert_eq!(deleted.get(), 0);
+    // Tab moves from Keep event to Delete event.
+    press(&ui, Key::Tab);
+    press(&ui, Key::Return);
+    render(&window, "local-deleted");
+    assert_eq!(deleted.get(), 42);
     ui.hide().unwrap();
 }

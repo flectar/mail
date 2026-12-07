@@ -169,7 +169,7 @@ impl EditedFields {
         note(
             Self::TIMES,
             event.starts_at != args.starts_at
-                || event.ends_at != Some(args.ends_at)
+                || event.ends_at != args.ends_at
                 || event.all_day != args.all_day,
         );
         note(
@@ -2149,7 +2149,7 @@ mod tests {
                 location: None,
                 join_url: Some("https://acme.zoom.us/j/1".into()),
                 starts_at: 5_000,
-                ends_at: 6_000,
+                ends_at: Some(6_000),
                 all_day: false,
                 attendees: Vec::new(),
                 notify: false,
@@ -2292,7 +2292,7 @@ mod tests {
             location: location.map(Into::into),
             join_url: Some(String::new()),
             starts_at: 5_000,
-            ends_at,
+            ends_at: Some(ends_at),
             all_day: false,
             attendees: Vec::new(),
             notify: false,
@@ -2355,7 +2355,7 @@ mod tests {
             location: location.map(Into::into),
             join_url: None,
             starts_at: 5_000,
-            ends_at: 6_000,
+            ends_at: Some(6_000),
             all_day: false,
             attendees: Vec::new(),
             notify: false,
@@ -2411,7 +2411,7 @@ mod tests {
             location: Some("Room 1".into()),
             join_url: None,
             starts_at: 7_000,
-            ends_at: 8_000,
+            ends_at: Some(8_000),
             all_day: false,
             attendees: vec![Address {
                 name: None,

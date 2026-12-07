@@ -9265,15 +9265,21 @@ impl Core {
     /// repeating event changes on its own, or every event of the series as
     /// it did (see [`UpdateEventArgs::occurrence`]).
     pub async fn update_event(&self, args: UpdateEventArgs) -> Result<CalendarEvent> {
-        if args.summary.trim().is_empty() {
-            return Err(CoreError::Other("event needs a title".into()));
-        }
-        if args.ends_at <= args.starts_at {
+        if args.ends_at.is_some_and(|end| end <= args.starts_at) {
             return Err(CoreError::Other("event must end after it starts".into()));
         }
         let event_id = args.event_id;
         let (stored, calendar, scheduling) = self.edit_context(event_id).await?;
         let existing = stored.event;
+        // An event without a title may stay so, as it came.
+        if args.summary.trim().is_empty()
+            && existing
+                .summary
+                .as_deref()
+                .is_some_and(|summary| !summary.trim().is_empty())
+        {
+            return Err(CoreError::Other("event needs a title".into()));
+        }
         let account_id = existing.account_id;
         let own = self
             .db
@@ -9365,7 +9371,7 @@ impl Core {
                 organizer: &organizer,
                 attendees: &args.attendees,
                 starts_at_ms: args.starts_at,
-                ends_at_ms: args.ends_at,
+                ends_at_ms: args.ends_at.unwrap_or(args.starts_at),
                 dtstamp_ms: now_ms(),
             });
             let body = invite_body_text(&CreateEventArgs {
@@ -9376,7 +9382,7 @@ impl Core {
                 location: args.location.clone(),
                 join_url: args.join_url.clone(),
                 starts_at: args.starts_at,
-                ends_at: args.ends_at,
+                ends_at: args.ends_at.unwrap_or(args.starts_at),
                 all_day: args.all_day,
                 attendees: args.attendees.clone(),
             });
@@ -9461,15 +9467,15 @@ impl Core {
                 .into_iter()
                 .find(|event| event.uid == row.ical_uid && event.is_occurrence(occurrence))
         });
-        let length = existing
-            .ends_at
-            .map_or(1_800_000, |end| end - existing.starts_at);
+        // How long each event of the series lasts: none take any time
+        // without an end.
+        let length = existing.ends_at.map(|end| end - existing.starts_at);
         // The occurrence as it was shown: as its own VEVENT has it, or as
         // the series does.
         let (shown_start, shown_length) = match &own {
             Some(own) => (
                 own.starts_at_ms,
-                own.ends_at_ms.map_or(length, |end| end - own.starts_at_ms),
+                own.ends_at_ms.map(|end| end - own.starts_at_ms).or(length),
             ),
             None => (occurrence, length),
         };
@@ -9500,13 +9506,13 @@ impl Core {
                 return Ok(None);
             }
         }
-        let saved_length = args.ends_at - args.starts_at;
-        let ends_at = starts_at
-            + if saved_length == shown_length {
-                length
-            } else {
-                saved_length
-            };
+        let saved_length = args.ends_at.map(|end| end - args.starts_at);
+        let ends_at = if saved_length == shown_length {
+            length
+        } else {
+            saved_length
+        }
+        .map(|length| starts_at + length);
         let shown_people = match &own {
             Some(own) => own
                 .attendees
@@ -13613,15 +13619,15 @@ fn occurrence_change(
     let text = |saved: Option<&str>, was: Option<&str>| {
         (!same_text(saved, was)).then(|| saved.unwrap_or_default().trim().to_owned())
     };
-    let length = args.ends_at - args.starts_at;
+    let length = args.ends_at.map(|end| end - args.starts_at);
     caldav::task::OccurrenceChange {
         summary: text(Some(&args.summary), shown.summary.as_deref()),
         location: text(args.location.as_deref(), shown.location.as_deref()),
         description: text(args.description.as_deref(), shown.description.as_deref()),
         join_url: text(args.join_url.as_deref(), shown.join_url.as_deref()),
         starts_at: (args.starts_at != shown.starts_at_ms).then_some(args.starts_at),
-        length: (shown.ends_at_ms.map(|end| end - shown.starts_at_ms) != Some(length))
-            .then_some(length),
+        length: length
+            .filter(|length| shown.ends_at_ms.map(|end| end - shown.starts_at_ms) != Some(*length)),
     }
 }
 

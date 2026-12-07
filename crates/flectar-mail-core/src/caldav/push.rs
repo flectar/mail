@@ -973,7 +973,7 @@ mod tests {
             location: None,
             join_url: None,
             starts_at: 5_000,
-            ends_at: 6_000,
+            ends_at: Some(6_000),
             all_day: false,
             attendees: vec![],
             notify: false,
@@ -1094,7 +1094,7 @@ mod tests {
                 args.summary = event.summary.clone().unwrap();
                 // An hour later, and half an hour longer.
                 args.starts_at = event.starts_at + 3_600_000;
-                args.ends_at = event.ends_at.unwrap() + 5_400_000;
+                args.ends_at = event.ends_at.map(|end| end + 5_400_000);
                 repo::calendar::update_local_fields(c, &args, &event.attendees)?;
                 Ok(event.id)
             })
