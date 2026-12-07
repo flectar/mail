@@ -1,4 +1,4 @@
-use super::guests_to_tell;
+use super::{answers_to_send_up, guests_to_tell};
 use crate::caldav::discovery::Scheduling;
 use crate::caldav::{DavResponse, Transport};
 use crate::config::Paths;
@@ -145,7 +145,7 @@ async fn existing_own_caldav_event_edits_and_puts_the_same_resource() {
     core.update_event(edit(&event)).await.unwrap();
     let routes = core
         .calendar_db
-        .read(|conn| crate::caldav::route::pending(conn, 1, &[]))
+        .read(|conn| crate::caldav::route::pending(conn, 1, &[], &OwnAddresses::default()))
         .await
         .unwrap();
     assert_eq!(routes.pushes[&1].len(), 1);
@@ -675,4 +675,138 @@ fn guests_are_told_from_here_only_when_no_server_tells_them() {
             "room@calendar.example"
         ]
     );
+}
+
+#[tokio::test]
+async fn answers_heard_here_go_up_for_guests_the_server_leaves_to_the_organizer() {
+    let (_temp, core, id) = core(&meeting()).await;
+    // Every guest answered by mail, and the organizer's own answer changed.
+    core.calendar_db
+        .write(move |conn| {
+            let mut event = repo::calendar::get(conn, id)?.unwrap();
+            for guest in &mut event.attendees {
+                guest.partstat = Some("DECLINED".into());
+                guest.answered_at = Some(1_793_000_000_000);
+            }
+            conn.execute(
+                "UPDATE calendar_events SET attendees_json = ?2 WHERE id = ?1",
+                rusqlite::params![id, serde_json::to_string(&event.attendees)?],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut own = OwnAddresses::default();
+    own.insert("owner@calendar.example".into());
+    let sent_up = |sql: &'static str, own: OwnAddresses| {
+        let core = &core;
+        async move {
+            core.calendar_db
+                .write(move |conn| {
+                    conn.execute_batch(sql)?;
+                    let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+                    let calendar = repo::caldav::get_calendar(conn, 1)?.unwrap();
+                    let scheduling =
+                        repo::caldav::scheduling(conn, 1)?.map(|(scheduling, _)| scheduling);
+                    Ok(
+                        answers_to_send_up(&row, &calendar, scheduling.as_ref(), &own)
+                            .into_iter()
+                            .map(|(guest, answer)| format!("{guest} {answer}"))
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .await
+                .unwrap()
+        }
+    };
+    // The server schedules for the organizer and takes in the answers of
+    // the guests it tells: those of the others go up.
+    assert_eq!(
+        sent_up("", own.clone()).await,
+        [
+            "client@elsewhere.example DECLINED",
+            "nobody@elsewhere.example DECLINED"
+        ]
+    );
+    // A server that doesn't schedule takes in none.
+    assert_eq!(
+        sent_up(
+            "UPDATE calendar_connections SET auto_schedule = 0",
+            own.clone()
+        )
+        .await,
+        [
+            "guest@calendar.example DECLINED",
+            "client@elsewhere.example DECLINED",
+            "nobody@elsewhere.example DECLINED"
+        ]
+    );
+    // One that hasn't said whether it schedules may take them in itself.
+    assert_eq!(
+        sent_up(
+            "UPDATE calendar_connections SET auto_schedule = 1, schedule_checked_at = NULL",
+            own.clone()
+        )
+        .await,
+        [
+            "client@elsewhere.example DECLINED",
+            "nobody@elsewhere.example DECLINED"
+        ]
+    );
+    // Not for a meeting someone else organizes, through Google, or in a
+    // calendar the user may only read.
+    assert!(sent_up("", OwnAddresses::default()).await.is_empty());
+    assert!(
+        sent_up(
+            "UPDATE calendar_connections SET kind = 'google'",
+            own.clone()
+        )
+        .await
+        .is_empty()
+    );
+    assert!(
+        sent_up(
+            "UPDATE calendar_connections SET kind = 'generic';
+             UPDATE calendars SET read_only = 1",
+            own.clone()
+        )
+        .await
+        .is_empty()
+    );
+    // Answers the copy has already stay as they are.
+    let copy_answered = meeting().replace("PARTSTAT=ACCEPTED", "PARTSTAT=DECLINED");
+    let copy_answered = copy_answered.replace(
+        "ATTENDEE;CN=Client;SCHEDULE-AGENT=CLIENT:",
+        "ATTENDEE;CN=Client;SCHEDULE-AGENT=CLIENT;PARTSTAT=DECLINED:",
+    );
+    core.calendar_db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE calendar_events SET ical_raw = ?2 WHERE id = ?1",
+                rusqlite::params![id, copy_answered],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        sent_up("UPDATE calendars SET read_only = 0", own.clone()).await,
+        ["nobody@elsewhere.example DECLINED"]
+    );
+    // Answers the event here only took from its server stay there.
+    core.calendar_db
+        .write(move |conn| {
+            let mut event = repo::calendar::get(conn, id)?.unwrap();
+            for guest in &mut event.attendees {
+                guest.answered_at = None;
+            }
+            conn.execute(
+                "UPDATE calendar_events SET attendees_json = ?2 WHERE id = ?1",
+                rusqlite::params![id, serde_json::to_string(&event.attendees)?],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(sent_up("", own).await.is_empty());
 }

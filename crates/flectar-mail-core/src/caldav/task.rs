@@ -506,12 +506,13 @@ impl Cycle<'_> {
             .map(|action| (action.id, action.attempts))
             .collect();
 
-        let (self_email, default_reminders) = self
+        let (self_email, default_reminders, own) = self
             .mail_db
             .read(move |conn| {
                 Ok((
                     repo::accounts::get(conn, account_id)?.map(|a| a.email),
                     crate::event_reminders::default_minutes(&repo::settings::get(conn)?),
+                    repo::sender_identities::own_addresses(conn, account_id)?,
                 ))
             })
             .await?;
@@ -551,7 +552,7 @@ impl Cycle<'_> {
         // One snapshot routes every pending change to exactly one connection.
         let mut routes = self
             .db
-            .read(move |conn| super::route::pending(conn, account_id, &default_reminders))
+            .read(move |conn| super::route::pending(conn, account_id, &default_reminders, &own))
             .await?;
         if !routes.discard.is_empty() {
             let discard = std::mem::take(&mut routes.discard);
