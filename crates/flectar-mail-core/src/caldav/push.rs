@@ -16,10 +16,10 @@ use crate::error::{CoreError, Result};
 use crate::events::{CoreEvent, EventBus};
 use crate::models::{Calendar, CalendarEvent, now_ms};
 
-use super::Transport;
 use super::discovery::{Access, Scheduling};
 use super::route::PendingPush;
 use super::task::QueuedOccurrence;
+use super::{DavResponse, Transport};
 
 /// Push the changes routed to one connection. Individual row failures are
 /// logged and left dirty for the next cycle; only auth errors and a lost
@@ -52,11 +52,48 @@ async fn push_row(
     self_email: &str,
     push: &PendingPush,
 ) -> Result<()> {
-    let row = &push.row;
     let calendar = &push.calendar;
-    if row.deleted {
-        return push_delete(db, t, row, calendar).await;
+    if push.row.deleted {
+        return push_delete(db, t, &push.row, calendar).await;
     }
+    let mut newer = None;
+    loop {
+        let row = newer.as_ref().unwrap_or(&push.row);
+        match put_row(db, bus, t, account_id, self_email, push, row).await? {
+            Put::Done => return Ok(()),
+            // Once a cycle: the edit went over the server's newer copy, and
+            // a copy that changed again goes up at the next one.
+            Put::Answered(_) if newer.is_some() => {
+                return Err(super::err(format!(
+                    "the server's copy of event {} keeps changing",
+                    push.row.event.id
+                )));
+            }
+            Put::Answered(row) => newer = Some(*row),
+        }
+    }
+}
+
+/// How a PUT of an event's edit went.
+enum Put {
+    Done,
+    /// Refused, the server's copy having changed meanwhile only in its
+    /// guests' answers, which the copy here then took: the event as it now
+    /// reads, to go up over that copy.
+    Answered(Box<SyncRow>),
+}
+
+/// PUT the edit of `row` (see [`push_row`]).
+async fn put_row(
+    db: &Db,
+    bus: &EventBus,
+    t: &dyn Transport,
+    account_id: i64,
+    self_email: &str,
+    push: &PendingPush,
+    row: &SyncRow,
+) -> Result<Put> {
+    let calendar = &push.calendar;
 
     // An event already on the server keeps its resource; a new one becomes a
     // <uid>.ics resource in the calendar it was routed to.
@@ -91,17 +128,14 @@ async fn push_row(
     // conditional headers is NOT done - but a 412 on create means the uid
     // already exists remotely: treat like an update conflict.
     if resp.status == 412 || resp.status == 409 {
-        return resolve_conflict(
-            db,
-            bus,
-            t,
-            account_id,
-            calendar_id,
-            &abs_url,
-            &href_path,
-            row,
-        )
-        .await;
+        let server = t.request("GET", &abs_url, None, &[], None).await?;
+        if resp.status == 412
+            && let Some(answered) = take_answers(db, row, &server).await?
+        {
+            return Ok(Put::Answered(Box::new(answered)));
+        }
+        resolve_conflict(db, bus, account_id, calendar_id, &href_path, row, server).await?;
+        return Ok(Put::Done);
     }
     if !resp.ok() {
         return Err(super::err(format!("PUT {abs_url}: HTTP {}", resp.status)));
@@ -132,7 +166,37 @@ async fn push_row(
         Ok(())
     })
     .await?;
-    Ok(())
+    Ok(Put::Done)
+}
+
+/// The event of `row` over `server`, the server's newer copy of it, which
+/// refused its edit (HTTP 412), when the server changed that copy meanwhile
+/// only in its guests' answers (see [`crate::calendar::edit::answered_meanwhile`]):
+/// the copy here takes those answers, at the server's version, and the
+/// event as it then reads goes up over it. None when the server changed
+/// anything else, for a copy this app doesn't read, and for one that came
+/// without its version (ETag), which only a newer copy might have by now.
+async fn take_answers(db: &Db, row: &SyncRow, server: &DavResponse) -> Result<Option<SyncRow>> {
+    let (Some(mine), Some(_), Some(etag), true) = (
+        row.ical_raw.as_deref(),
+        row.caldav_href.as_deref(),
+        server.etag.clone(),
+        server.ok(),
+    ) else {
+        return Ok(None);
+    };
+    let was = row.server_raw.as_deref().unwrap_or(mine);
+    let Some(copy) =
+        crate::calendar::edit::answered_meanwhile(mine, was, &server.body, &row.ical_uid)
+    else {
+        return Ok(None);
+    };
+    let (event_id, now) = (row.event.id, server.body.clone());
+    db.write(move |conn| {
+        repo::calendar::take_answers(conn, event_id, &etag, &copy, &now)?;
+        repo::calendar::sync_row_for(conn, event_id)
+    })
+    .await
 }
 
 /// Answer an invitation in the user's copy on a CalDAV server: the copy as
@@ -522,20 +586,18 @@ async fn push_delete(db: &Db, t: &dyn Transport, row: &SyncRow, calendar: &Calen
     }
 }
 
-/// 412/409 on PUT: fetch the server copy, replace the local row with it, and
-/// keep the user's version as a detached local-only conflict copy.
-#[allow(clippy::too_many_arguments)]
+/// 412/409 on PUT: replace the local row with `server`, the server's copy
+/// as fetched then, and keep the user's version as a detached local-only
+/// conflict copy.
 async fn resolve_conflict(
     db: &Db,
     bus: &EventBus,
-    t: &dyn Transport,
     account_id: i64,
     calendar_id: i64,
-    abs_url: &str,
     href_path: &str,
     row: &SyncRow,
+    server: DavResponse,
 ) -> Result<()> {
-    let server = t.request("GET", abs_url, None, &[], None).await?;
     let event_id = row.event.id;
     let summary = row.event.summary.clone();
 
@@ -626,21 +688,21 @@ fn sanitize_uid(uid: &str) -> String {
 /// gets only what changed here, so what other calendars wrote to it stays
 /// (see [`edited`]). Otherwise the event is written from the row's fields.
 pub fn build_put_body(row: &SyncRow, self_email: Option<&str>) -> String {
-    let edit = row_edit(row, self_email);
-    if let Some(body) = row.ical_raw.as_deref().and_then(|raw| edited(raw, &edit)) {
+    if let Some(body) = edited_copy(row, self_email) {
         return body;
     }
-    generated_body(&edit, row.ical_raw.as_deref())
+    generated_body(&row_edit(row, self_email, false), row.ical_raw.as_deref())
 }
 
 /// The server's copy of the event `row` with the row's fields written into
 /// it, as [`build_put_body`] sends it. None without a copy this app reads.
 pub(crate) fn edited_copy(row: &SyncRow, self_email: Option<&str>) -> Option<String> {
-    edited(row.ical_raw.as_deref()?, &row_edit(row, self_email))
+    edited(row.ical_raw.as_deref()?, &row_edit(row, self_email, true))
 }
 
-/// The row's fields, to write into the server's copy.
-fn row_edit<'a>(row: &'a SyncRow, self_email: Option<&str>) -> EventEdit<'a> {
+/// The row's fields, to write into the server's copy, or `over_copy` into
+/// the one it has.
+fn row_edit<'a>(row: &'a SyncRow, self_email: Option<&str>, over_copy: bool) -> EventEdit<'a> {
     let ev = &row.event;
     let attendees = ev
         .attendees
@@ -648,9 +710,13 @@ fn row_edit<'a>(row: &'a SyncRow, self_email: Option<&str>) -> EventEdit<'a> {
         .map(|a| EditAttendee {
             email: &a.email,
             name: a.name.as_deref(),
-            // Our own PARTSTAT reflects the local RSVP.
+            // Our own PARTSTAT reflects the local RSVP. The others answer
+            // for themselves: the copy keeps their answers as the server
+            // has them, never older ones heard here.
             partstat: if self_email.is_some_and(|me| me.eq_ignore_ascii_case(&a.email)) {
                 ev.rsvp_status.as_deref().or(a.partstat.as_deref())
+            } else if over_copy {
+                None
             } else {
                 a.partstat.as_deref()
             },
@@ -676,10 +742,10 @@ fn row_edit<'a>(row: &'a SyncRow, self_email: Option<&str>) -> EventEdit<'a> {
         status: ev.status.as_deref(),
         rrule: ev.rrule.as_deref(),
         organizer: ev.organizer.as_deref().filter(|o| !o.is_empty()),
-        // Only a new copy of a mail invitation delegates scheduling to this
-        // app. An existing server event keeps its scheduling parameters,
-        // even when it was originally created in another client.
-        client_schedules: !ev.is_local && row.caldav_href.is_none(),
+        // A mail invitation's copy delegates scheduling to this app, which
+        // answers by mail. An event of the calendar's own keeps its
+        // scheduling parameters, even when it was created in another client.
+        client_schedules: !ev.is_local && ev.message_id.is_some(),
         attendees,
     }
 }
@@ -1289,6 +1355,301 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// A meeting the user organizes, as its calendar's server has it.
+    const MEETING: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example Corp//Calendar//EN\r\n\
+        BEGIN:VEVENT\r\nUID:meeting@server\r\nDTSTAMP:20261101T080000Z\r\nSEQUENCE:1\r\n\
+        DTSTART:20261102T100000Z\r\nDTEND:20261102T110000Z\r\nSUMMARY:Review\r\n\
+        ORGANIZER;CN=Me:mailto:me@test.dev\r\n\
+        ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@test.dev\r\n\
+        ATTENDEE;CN=Bob;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@x\r\n\
+        END:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    /// [`MEETING`] as its server writes it once Bob answered `partstat`:
+    /// his answer, how it was delivered, and a new stamp.
+    fn answered(partstat: &str) -> String {
+        MEETING
+            .replace(
+                "ATTENDEE;CN=Bob;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@x",
+                &format!("ATTENDEE;CN=Bob;PARTSTAT={partstat};SCHEDULE-STATUS=2.0:mailto:bob@x"),
+            )
+            .replace("DTSTAMP:20261101T080000Z", "DTSTAMP:20261103T090000Z")
+    }
+
+    /// [`MEETING`] in calendar 10 at version "m0", then edited here: an
+    /// hour later, under another title.
+    async fn edited_meeting(db: &Db) -> i64 {
+        db.write(|c| {
+            let ev = parse_ics(MEETING).remove(0);
+            repo::calendar::upsert_remote(
+                c,
+                1,
+                10,
+                "/cal/me/work/meeting.ics",
+                "\"m0\"",
+                MEETING,
+                &ev,
+            )?;
+            let id: i64 = c.query_row(
+                "SELECT id FROM calendar_events WHERE ical_uid = 'meeting@server'",
+                [],
+                |r| r.get(0),
+            )?;
+            let event = repo::calendar::get(c, id)?.unwrap();
+            let mut args = edit(id);
+            args.summary = "Review moved".into();
+            args.starts_at = event.starts_at + 3_600_000;
+            args.ends_at = event.ends_at.map(|end| end + 3_600_000);
+            repo::calendar::update_local_fields(c, &args, &event.attendees)?;
+            Ok(id)
+        })
+        .await
+        .unwrap()
+    }
+
+    fn server_copy(body: String, etag: &str) -> DavResponse {
+        DavResponse {
+            status: 200,
+            etag: Some(etag.into()),
+            body,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_edit_refused_for_answers_given_meanwhile_goes_up_with_them() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let id = edited_meeting(&db).await;
+        let t = MockTransport::new(vec![
+            put_answer(412),
+            server_copy(answered("ACCEPTED"), "\"m1\""),
+            DavResponse {
+                status: 204,
+                etag: Some("\"m2\"".into()),
+                ..Default::default()
+            },
+        ]);
+        assert!(push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
+        assert_eq!(methods(&t), ["PUT", "GET", "PUT"]);
+        let if_match: Vec<_> = t
+            .headers_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|headers| headers.get("If-Match").cloned())
+            .collect();
+        assert_eq!(if_match, ["\"m0\"", "\"m1\""]);
+        let body = t.seen.lock().unwrap()[2].2.clone().unwrap();
+        let lines = unfolded(&body);
+        for line in [
+            "SUMMARY:Review moved",
+            "DTSTART:20261102T110000Z",
+            "DTEND:20261102T120000Z",
+            "ATTENDEE;CN=Bob;PARTSTAT=ACCEPTED;SCHEDULE-STATUS=2.0:mailto:bob@x",
+        ] {
+            assert!(
+                lines.iter().any(|written| written == line),
+                "{line} in {body}"
+            );
+        }
+        let row = row_of(&db, id).await;
+        assert_eq!(row.etag.as_deref(), Some("\"m2\""));
+        assert_eq!(row.ical_raw.as_deref(), Some(body.as_str()));
+        assert_eq!(row.server_raw, None);
+        let bob = row
+            .event
+            .attendees
+            .iter()
+            .find(|a| a.email == "bob@x")
+            .unwrap();
+        assert_eq!(bob.partstat.as_deref(), Some("ACCEPTED"));
+        // No conflict: one event, and nothing left to push.
+        let events = db
+            .read(|c| repo::calendar::list_range(c, 0, i64::MAX / 2))
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert!(
+            db.read(|c| repo::calendar::dirty_rows(c, 1))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn answers_that_keep_coming_wait_for_the_next_sync() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let id = edited_meeting(&db).await;
+        let t = MockTransport::new(vec![
+            put_answer(412),
+            server_copy(answered("TENTATIVE"), "\"m1\""),
+            put_answer(412),
+            server_copy(answered("ACCEPTED"), "\"m2\""),
+        ]);
+        assert!(!push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
+        assert_eq!(methods(&t), ["PUT", "GET", "PUT", "GET"]);
+        // The edit waits, over the latest answers.
+        let row = row_of(&db, id).await;
+        assert_eq!(row.etag.as_deref(), Some("\"m2\""));
+        assert_eq!(row.event.summary.as_deref(), Some("Review moved"));
+        let bob = row
+            .event
+            .attendees
+            .iter()
+            .find(|a| a.email == "bob@x")
+            .unwrap();
+        assert_eq!(bob.partstat.as_deref(), Some("ACCEPTED"));
+        assert_eq!(
+            db.read(|c| repo::calendar::dirty_rows(c, 1))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn an_edit_refused_for_other_changes_keeps_both_versions() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        edited_meeting(&db).await;
+        let moved = answered("ACCEPTED").replace("SUMMARY:Review", "SUMMARY:Review by others");
+        let t = MockTransport::new(vec![put_answer(412), server_copy(moved, "\"m1\"")]);
+        push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap();
+        assert_eq!(methods(&t), ["PUT", "GET"]);
+        let events = db
+            .read(|c| repo::calendar::list_range(c, 0, i64::MAX / 2))
+            .await
+            .unwrap();
+        let summaries: Vec<_> = events.iter().filter_map(|e| e.summary.clone()).collect();
+        assert_eq!(summaries.len(), 2, "{summaries:?}");
+        assert!(summaries.iter().any(|s| s == "Review by others"));
+        assert!(summaries.iter().any(|s| s.contains("(conflict copy)")));
+    }
+
+    #[tokio::test]
+    async fn an_edit_keeps_the_answers_the_server_has() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let accepted = answered("ACCEPTED");
+        let id = db
+            .write(move |c| {
+                let ev = parse_ics(&accepted).remove(0);
+                repo::calendar::upsert_remote(
+                    c,
+                    1,
+                    10,
+                    "/cal/me/work/meeting.ics",
+                    "\"m1\"",
+                    &accepted,
+                    &ev,
+                )?;
+                let id: i64 = c.query_row(
+                    "SELECT id FROM calendar_events WHERE ical_uid = 'meeting@server'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                // An older answer heard here, by mail.
+                let mut event = repo::calendar::get(c, id)?.unwrap();
+                for attendee in &mut event.attendees {
+                    if attendee.email == "bob@x" {
+                        attendee.partstat = Some("DECLINED".into());
+                    }
+                }
+                let mut args = edit(id);
+                args.summary = "Review moved".into();
+                args.starts_at = event.starts_at;
+                args.ends_at = event.ends_at;
+                repo::calendar::update_local_fields(c, &args, &event.attendees)?;
+                Ok(id)
+            })
+            .await
+            .unwrap();
+        let t = MockTransport::new(vec![put_answer(204)]);
+        assert!(push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
+        let body = t.seen.lock().unwrap()[0].2.clone().unwrap();
+        assert!(
+            unfolded(&body)
+                .iter()
+                .any(|line| line
+                    == "ATTENDEE;CN=Bob;PARTSTAT=ACCEPTED;SCHEDULE-STATUS=2.0:mailto:bob@x"),
+            "{body}"
+        );
+        assert!(!body.contains("DECLINED"), "{body}");
+        assert_eq!(row_of(&db, id).await.etag.as_deref(), Some("\"k2\""));
+    }
+
+    #[tokio::test]
+    async fn a_meeting_put_back_after_its_server_lost_it_is_scheduled_by_the_server() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let id = edited_meeting(&db).await;
+        let gone = DavResponse {
+            status: 404,
+            ..Default::default()
+        };
+        let t = MockTransport::new(vec![put_answer(412), gone]);
+        push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap();
+        assert_eq!(row_of(&db, id).await.caldav_href, None);
+        let t = MockTransport::new(vec![put_answer(201)]);
+        assert!(push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
+        assert_eq!(
+            t.headers_seen.lock().unwrap()[0]
+                .get("If-None-Match")
+                .map(String::as_str),
+            Some("*")
+        );
+        let body = t.seen.lock().unwrap()[0].2.clone().unwrap();
+        assert!(body.contains("SUMMARY:Review moved"), "{body}");
+        assert!(!body.contains("SCHEDULE-AGENT"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn an_invitation_on_the_server_still_leaves_its_scheduling_to_this_app() {
+        let (db, _dir) = seed_db().await;
+        // An invitation from mail, kept in calendar 10 and since put there.
+        let id = db
+            .write(|c| {
+                let ev = parse_ics(SERVER_COPY).remove(0);
+                c.execute(
+                    "INSERT INTO calendar_events
+                        (account_id, message_id, calendar_id, ical_uid, method, summary,
+                         organizer, attendees_json, starts_at, ends_at, rsvp_status, sequence,
+                         ical_raw, caldav_href, etag, dirty)
+                     VALUES (1, 7, 10, 'kept@server', 'REQUEST', ?1, 'alice@x', ?2, ?3, ?4,
+                         'TENTATIVE', 2, ?5, '/cal/me/work/kept.ics', '\"i0\"', 1)",
+                    rusqlite::params![
+                        ev.summary,
+                        serde_json::to_string(&serde_json::json!([
+                            {"email": "bob@x", "name": "Doe, Bob", "partstat": "ACCEPTED"},
+                            {"email": "me@test.dev", "partstat": "TENTATIVE"},
+                        ]))?,
+                        ev.starts_at_ms,
+                        ev.ends_at_ms,
+                        SERVER_COPY,
+                    ],
+                )?;
+                Ok(c.last_insert_rowid())
+            })
+            .await
+            .unwrap();
+        let row = row_of(&db, id).await;
+        assert!(row.caldav_href.is_some());
+        let body = build_put_body(&row, Some("me@test.dev"));
+        let lines = unfolded(&body);
+        for line in [
+            "ORGANIZER;CN=Alice;SCHEDULE-AGENT=CLIENT:mailto:alice@x",
+            "ATTENDEE;ROLE=OPT-PARTICIPANT;PARTSTAT=TENTATIVE:mailto:me@test.dev",
+        ] {
+            assert!(
+                lines.iter().any(|written| written == line),
+                "{line} in {body}"
+            );
+        }
     }
 
     #[tokio::test]

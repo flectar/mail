@@ -1301,3 +1301,88 @@ fn an_event_that_does_not_repeat_moves_alone() {
         "{written:?}"
     );
 }
+
+#[test]
+fn answers_taken_in_meanwhile_join_an_edit_and_other_changes_dont() {
+    let was = calendar(
+        "SEQUENCE:1\r\nDTSTART;TZID=Europe/Madrid:20261207T100000\r\n\
+         DTEND;TZID=Europe/Madrid:20261207T110000\r\nRRULE:FREQ=WEEKLY\r\nSUMMARY:Sync\r\n\
+         ORGANIZER:mailto:me@example.com\r\n\
+         ATTENDEE;CN=Ann;PARTSTAT=NEEDS-ACTION:mailto:ann@example.com\r\n",
+        "BEGIN:VEVENT\r\nUID:a@example.com\r\n\
+         RECURRENCE-ID;TZID=Europe/Madrid:20261214T100000\r\nSEQUENCE:1\r\n\
+         DTSTART;TZID=Europe/Madrid:20261214T120000\r\n\
+         DTEND;TZID=Europe/Madrid:20261214T130000\r\nSUMMARY:Sync\r\n\
+         ORGANIZER:mailto:me@example.com\r\n\
+         ATTENDEE;CN=Ann;PARTSTAT=NEEDS-ACTION:mailto:ann@example.com\r\nEND:VEVENT\r\n",
+    );
+    // Ann answered both on the server meanwhile.
+    let now = was.replace("PARTSTAT=NEEDS-ACTION", "PARTSTAT=ACCEPTED");
+    // Here the series moved an hour later, and its occurrence with it.
+    let series = event_of(&was);
+    let moved = edited(
+        &was,
+        &EventEdit {
+            sequence: 2,
+            starts_at: series.starts_at_ms + 3_600_000,
+            ends_at: series.ends_at_ms.map(|end| end + 3_600_000),
+            ..unchanged(&series)
+        },
+    )
+    .unwrap();
+    let merged = answered_meanwhile(&moved, &was, &now, "a@example.com").unwrap();
+    assert_eq!(
+        merged
+            .matches("ATTENDEE;CN=Ann;PARTSTAT=ACCEPTED:mailto:ann@example.com")
+            .count(),
+        2,
+        "{merged}"
+    );
+    assert!(
+        merged.contains("DTSTART;TZID=Europe/Madrid:20261207T110000"),
+        "{merged}"
+    );
+    assert!(
+        merged.contains("RECURRENCE-ID;TZID=Europe/Madrid:20261214T110000"),
+        "{merged}"
+    );
+    // A copy the edit hasn't changed yet is the server's.
+    assert_eq!(
+        answered_meanwhile(&was, &was, &now, "a@example.com").as_deref(),
+        Some(now.as_str())
+    );
+    // Anything else changed there would be undone by the edit.
+    for changed in [
+        now.replace("SUMMARY:Sync", "SUMMARY:Sync (room 4)"),
+        now.replace("RRULE:FREQ=WEEKLY", "RRULE:FREQ=WEEKLY;COUNT=4"),
+        now.replace("SEQUENCE:1", "SEQUENCE:2"),
+        now.replace(
+            "ATTENDEE;CN=Ann;PARTSTAT=ACCEPTED:mailto:ann@example.com\r\nEND:VEVENT\r\nBEGIN",
+            "ATTENDEE;CN=Ann;PARTSTAT=ACCEPTED:mailto:ann@example.com\r\n\
+             ATTENDEE:mailto:bob@example.com\r\nEND:VEVENT\r\nBEGIN",
+        ),
+        now.replace(
+            "RRULE:FREQ=WEEKLY\r\n",
+            "RRULE:FREQ=WEEKLY\r\nEXDATE;TZID=Europe/Madrid:20261221T100000\r\n",
+        ),
+    ] {
+        assert_ne!(changed, now);
+        assert_eq!(
+            answered_meanwhile(&moved, &was, &changed, "a@example.com"),
+            None,
+            "{changed}"
+        );
+    }
+    // What another app changed there that this app doesn't read, too, over
+    // a copy holding the edit. The server's own copy keeps it.
+    let other_app = now.replacen("SUMMARY:Sync\r\n", "SUMMARY:Sync\r\nCATEGORIES:Work\r\n", 1);
+    assert_ne!(other_app, now);
+    assert_eq!(
+        answered_meanwhile(&moved, &was, &other_app, "a@example.com"),
+        None
+    );
+    assert_eq!(
+        answered_meanwhile(&was, &was, &other_app, "a@example.com").as_deref(),
+        Some(other_app.as_str())
+    );
+}

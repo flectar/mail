@@ -25,7 +25,7 @@ macro_rules! sync_event_select {
             "description, attendees_json, join_url, url, rsvp_status, is_local, ",
             "calendar_id, rrule, starts_at, ends_at, all_day, status, method, ",
             "ical_uid, sequence, caldav_href, etag, ical_raw, deleted, chosen_reminders, ",
-            "edited_fields ",
+            "edited_fields, server_raw ",
             "FROM calendar_events ",
             $tail
         )
@@ -73,6 +73,9 @@ pub struct SyncRow {
     pub caldav_href: Option<String>,
     pub etag: Option<String>,
     pub ical_raw: Option<String>,
+    /// The server's copy while an edit of the series, written into
+    /// `ical_raw` already, waits to go up (see [`set_series_copy`]).
+    pub server_raw: Option<String>,
     pub deleted: bool,
     /// The reminders chosen for it here that its calendar's server doesn't
     /// have yet (see [`super::event_reminders::choose`]).
@@ -89,6 +92,7 @@ fn sync_row(row: &Row) -> rusqlite::Result<SyncRow> {
         caldav_href: row.get("caldav_href")?,
         etag: row.get("etag")?,
         ical_raw: row.get("ical_raw")?,
+        server_raw: row.get("server_raw")?,
         deleted: row.get::<_, i64>("deleted")? != 0,
         chosen_reminders: super::event_reminders::minutes_column(row.get("chosen_reminders")?),
         edited: EditedFields::from_bits(row.get("edited_fields")?),
@@ -797,7 +801,7 @@ pub fn upsert_remote(
                     description = ?10, attendees_json = ?11, join_url = ?12,
                     sequence = ?13, rrule = ?14, tzid = ?15, starts_at = ?16,
                     ends_at = ?17, all_day = ?18, status = ?19, url = ?20,
-                    reminder_minutes = ?21
+                    reminder_minutes = ?21, server_raw = NULL
                  WHERE id = ?1",
                 params![
                     id,
@@ -989,9 +993,56 @@ pub fn clear_dirty_set_etag(
         "UPDATE calendar_events SET
             dirty = CASE WHEN sequence = ?6 THEN 0 ELSE dirty END,
             edited_fields = CASE WHEN sequence = ?6 THEN 0 ELSE edited_fields END,
-            calendar_id = ?2, caldav_href = ?3, etag = COALESCE(?4, etag), ical_raw = ?5
+            calendar_id = ?2, caldav_href = ?3, etag = COALESCE(?4, etag), ical_raw = ?5,
+            server_raw = NULL
          WHERE id = ?1",
         params![event_id, calendar_id, href, etag, ical_raw, sequence],
+    )?;
+    Ok(())
+}
+
+/// The server's newer copy of an event whose edit here waits to go up, when
+/// the server changed it meanwhile only in its guests' answers (see
+/// [`crate::calendar::edit::answered_meanwhile`]): `copy`, the event's copy
+/// here with those answers, at the server's version `etag`, which reads
+/// `server`. The edit stays to go up over it, and the event's guests take
+/// those answers.
+pub fn take_answers(
+    conn: &Connection,
+    event_id: i64,
+    etag: &str,
+    copy: &str,
+    server: &str,
+) -> Result<()> {
+    let Some(event) = get(conn, event_id)? else {
+        return Ok(());
+    };
+    let answers: Vec<EventAttendee> = crate::calendar::parse_ics(server)
+        .iter()
+        .find(|series| series.recurrence_id_ms.is_none())
+        .map(|series| series.attendees.iter().map(EventAttendee::from).collect())
+        .unwrap_or_default();
+    let attendees: Vec<EventAttendee> = event
+        .attendees
+        .into_iter()
+        .map(|guest| {
+            match answers
+                .iter()
+                .find(|answer| answer.email.eq_ignore_ascii_case(&guest.email))
+            {
+                Some(answer) => EventAttendee {
+                    partstat: answer.partstat.clone(),
+                    ..guest
+                },
+                None => guest,
+            }
+        })
+        .collect();
+    conn.execute(
+        "UPDATE calendar_events SET etag = ?2, ical_raw = ?3, attendees_json = ?4,
+            server_raw = CASE WHEN server_raw IS NULL THEN NULL ELSE ?5 END
+         WHERE id = ?1",
+        params![event_id, etag, copy, attendees_to_json(&attendees)?, server],
     )?;
     Ok(())
 }
@@ -1006,7 +1057,8 @@ pub fn set_server_copy(
     ical_raw: &str,
 ) -> Result<()> {
     conn.execute(
-        "UPDATE calendar_events SET etag = COALESCE(?2, etag), ical_raw = ?3 WHERE id = ?1",
+        "UPDATE calendar_events SET etag = COALESCE(?2, etag), ical_raw = ?3, server_raw = NULL
+         WHERE id = ?1",
         params![event_id, etag, ical_raw],
     )?;
     Ok(())
@@ -1172,7 +1224,8 @@ pub fn set_occurrence_copy(
         .map_or(0, |series| series.sequence);
     conn.execute(
         "UPDATE calendar_events SET etag = COALESCE(?2, etag), ical_raw = ?3,
-            sequence = MAX(sequence, ?4 + dirty)
+            sequence = MAX(sequence, ?4 + dirty),
+            server_raw = CASE WHEN ?2 IS NULL THEN server_raw ELSE NULL END
          WHERE id = ?1",
         params![event_id, etag, ical_raw, sequence],
     )?;
@@ -1181,7 +1234,9 @@ pub fn set_occurrence_copy(
 
 /// The event's copy with an edit of its series written into it before the
 /// edit goes up (see [`crate::caldav::push::edited_copy`]), and the rule it
-/// repeats by there, whose end moves with the series.
+/// repeats by there, whose end moves with the series. The server's copy it
+/// was written over is kept until the edit is up, to tell what the server
+/// changed meanwhile (see [`rebase_edit`]).
 pub fn set_series_copy(
     conn: &Connection,
     event_id: i64,
@@ -1189,7 +1244,10 @@ pub fn set_series_copy(
     rrule: Option<&str>,
 ) -> Result<()> {
     conn.execute(
-        "UPDATE calendar_events SET ical_raw = ?2, rrule = COALESCE(?3, rrule) WHERE id = ?1",
+        "UPDATE calendar_events SET ical_raw = ?2, rrule = COALESCE(?3, rrule),
+            server_raw = CASE WHEN caldav_href IS NULL THEN NULL
+                              ELSE COALESCE(server_raw, ical_raw) END
+         WHERE id = ?1",
         params![event_id, ical_raw, rrule],
     )?;
     Ok(())
