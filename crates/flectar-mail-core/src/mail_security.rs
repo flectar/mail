@@ -692,12 +692,15 @@ impl Gpg {
                     // Decrypted mail still opens, unverified, as unsigned
                     // mail does. Signed mail needs its signature checked.
                     if !encrypted {
-                        return Err(error(match unverified {
+                        return Err(match unverified {
                             Some(Unverified::MissingKey(_)) => {
-                                "The sender's public key is unavailable"
+                                error("The sender's public key is unavailable")
                             }
-                            _ => "The digital signature could not be verified",
-                        }));
+                            Some(Unverified::WeakHash { hash, .. }) => error(&format!(
+                                "The digital signature uses {hash}, a hash algorithm that can be forged"
+                            )),
+                            _ => error("The digital signature could not be verified"),
+                        });
                     }
                 }
                 entity = data;
@@ -739,6 +742,9 @@ impl Gpg {
                 Some(Unverified::Unchecked(key)) => format!(
                     "GnuPG could not check the signature from key {key}; sender identity is unverified."
                 ),
+                Some(Unverified::WeakHash { key, hash }) => format!(
+                    "The signature from key {key} uses {hash}, a hash algorithm that can be forged, so it was ignored; sender identity is unverified."
+                ),
                 None => "No verified digital signature; sender identity is unverified.".to_owned(),
             },
         };
@@ -768,11 +774,23 @@ fn valid_signature(status: &str) -> Option<String> {
     }
     status
         .lines()
-        .find_map(|s| s.strip_prefix("[GNUPG:] VALIDSIG "))
-        .and_then(|s| {
-            let fields: Vec<_> = s.split_whitespace().collect();
+        .filter_map(|s| s.strip_prefix("[GNUPG:] VALIDSIG "))
+        .map(|s| s.split_whitespace().collect::<Vec<_>>())
+        .find(|fields| fields.get(7).is_none_or(|hash| weak_hash(hash).is_none()))
+        .and_then(|fields| {
             fingerprint(fields.get(9).or_else(|| fields.first()).copied()?, false).ok()
         })
+}
+/// A hash algorithm known to be weak, by its OpenPGP ID. RFC 9580 section 9.5
+/// has signatures made with one count as none, as they can be forged, while
+/// GnuPG rejects only MD5 by default.
+fn weak_hash(id: &str) -> Option<&'static str> {
+    match id {
+        "1" => Some("MD5"),
+        "2" => Some("SHA-1"),
+        "3" => Some("RIPEMD-160"),
+        _ => None,
+    }
 }
 /// Why a signature didn't count, with the key it names. RFC 9580 section
 /// 5.2.5 has such a signature ignored, not the message refused.
@@ -782,25 +800,34 @@ enum Unverified {
     MissingKey(String),
     /// GnuPG couldn't check it otherwise, as for an unsupported algorithm.
     Unchecked(String),
+    /// It was made with a hash algorithm known to be weak.
+    WeakHash { key: String, hash: &'static str },
 }
-/// The first signature GnuPG couldn't check (ERRSIG).
+/// The first signature that didn't count: one GnuPG couldn't check (ERRSIG),
+/// or one made with a weak hash algorithm.
 fn unverified_signature(status: &str) -> Option<Unverified> {
     status.lines().find_map(|line| {
-        let fields: Vec<_> = line
-            .strip_prefix("[GNUPG:] ERRSIG ")?
-            .split_whitespace()
-            .collect();
-        let key = fields
-            .get(6)
+        let (event, rest) = line.strip_prefix("[GNUPG:] ")?.split_once(' ')?;
+        let fields: Vec<_> = rest.split_whitespace().collect();
+        let (hash, fpr) = match event {
+            "VALIDSIG" => (fields.get(7), fields.get(9)),
+            "ERRSIG" => (fields.get(2), fields.get(6)),
+            _ => return None,
+        };
+        let key = fpr
             .filter(|fpr| matches!(fpr.len(), 40 | 64))
             .or_else(|| fields.first())
             .filter(|key| key.bytes().all(|b| b.is_ascii_hexdigit()))?
             .to_ascii_uppercase();
-        Some(if fields.get(5) == Some(&"9") {
-            Unverified::MissingKey(key)
+        if let Some(hash) = hash.and_then(|hash| weak_hash(hash)) {
+            Some(Unverified::WeakHash { key, hash })
+        } else if event == "VALIDSIG" {
+            None
+        } else if fields.get(5) == Some(&"9") {
+            Some(Unverified::MissingKey(key))
         } else {
-            Unverified::Unchecked(key)
-        })
+            Some(Unverified::Unchecked(key))
+        }
     })
 }
 impl Core {
@@ -1088,6 +1115,38 @@ mod tests {
                 "[GNUPG:] REVKEYSIG key uid\n[GNUPG:] VALIDSIG {fpr} 0 0 0 0 0 0 0 0 {fpr}\n"
             ))
             .is_none()
+        );
+    }
+    #[test]
+    fn signatures_with_weak_hashes_count_as_none() {
+        let fpr = "A".repeat(40);
+        let validsig = |hash: u8| {
+            format!("[GNUPG:] VALIDSIG {fpr} 2026-12-07 1796674912 0 4 0 22 {hash} 00 {fpr}\n")
+        };
+        assert_eq!(valid_signature(&validsig(8)), Some(fpr.clone()));
+        assert_eq!(unverified_signature(&validsig(8)), None);
+        for (id, hash) in [(1, "MD5"), (2, "SHA-1"), (3, "RIPEMD-160")] {
+            assert_eq!(valid_signature(&validsig(id)), None, "{hash}");
+            assert_eq!(
+                unverified_signature(&validsig(id)),
+                Some(Unverified::WeakHash {
+                    key: fpr.clone(),
+                    hash
+                })
+            );
+        }
+        // A strong signature beside a weak one still counts.
+        assert_eq!(
+            valid_signature(&format!("{}{}", validsig(2), validsig(10))),
+            Some(fpr)
+        );
+        // GnuPG refuses MD5 itself.
+        assert_eq!(
+            unverified_signature("[GNUPG:] ERRSIG B04A309AAC471041 1 1 00 1796674912 5 -\n"),
+            Some(Unverified::WeakHash {
+                key: "B04A309AAC471041".into(),
+                hash: "MD5"
+            })
         );
     }
     async fn generate(gpg: &Gpg, uid: &str) -> String {
@@ -1496,5 +1555,68 @@ mod tests {
             error.to_string().contains("public key is unavailable"),
             "{error}"
         );
+    }
+
+    #[tokio::test]
+    async fn sha1_signatures_are_ignored() {
+        let home = tempfile::tempdir().unwrap();
+        let gpg = Gpg {
+            home: Some(home.path().to_owned()),
+        };
+        let alice = generate(&gpg, "Alice <alice@example.org>").await;
+        let entity = b"Content-Type: text/plain\r\n\r\nPrivate message\r\n";
+        let sha1 = |more: &[&str]| -> Vec<String> {
+            [
+                "--armor",
+                "--digest-algo",
+                "SHA1",
+                "--local-user",
+                alice.as_str(),
+            ]
+            .iter()
+            .chain(more)
+            .map(|arg| arg.to_string())
+            .collect()
+        };
+        let (signature, _) = gpg
+            .run(&sha1(&["--detach-sign"]), Some(entity))
+            .await
+            .unwrap();
+        let signed = multipart(
+            "signed",
+            "application/pgp-signature",
+            Some("pgp-sha1"),
+            entity,
+            &[
+                b"Content-Type: application/pgp-signature\r\n\r\n",
+                &signature[..],
+            ]
+            .concat(),
+        );
+        let error = gpg.open_message(&signed, Some(&alice)).await.err().unwrap();
+        assert!(error.to_string().contains("uses SHA-1"), "{error}");
+        // Decrypted mail opens, with the signature ignored.
+        let (encrypted, _) = gpg
+            .run(
+                &sha1(&[
+                    "--trust-model",
+                    "always",
+                    "--recipient",
+                    alice.as_str(),
+                    "--sign",
+                    "--encrypt",
+                ]),
+                Some(entity),
+            )
+            .await
+            .unwrap();
+        let opened = gpg.open_message(&encrypted, Some(&alice)).await.unwrap();
+        assert!(opened.text.contains("Private message"));
+        assert!(
+            opened.status.contains(&format!("key {alice} uses SHA-1")),
+            "{}",
+            opened.status
+        );
+        assert!(!opened.status.contains("Valid signature"));
     }
 }
