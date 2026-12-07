@@ -1194,7 +1194,9 @@ export component MailListPane inherits FocusScope {
                                     height: parent.height;
                                     background: transparent;
                                     accessible-role: list-item;
-                                    accessible-label: @tr("{}, {}", mail-data.sender, mail-data.subject == "" ? @tr("(No subject)") : mail-data.subject)
+                                    // Read out first for an unread message, as its dot comes first in the row.
+                                    accessible-label: (mail-data.unread ? @tr("state of one message" => "Unread") + ", " : "")
+                                        + @tr("{}, {}", mail-data.sender, mail-data.subject == "" ? @tr("(No subject)") : mail-data.subject)
                                         + ", " + mail-row.account-name
                                         + (mail-data.account_profile == "" ? "" : ", " + @tr("Profile: {}", mail-data.account_profile))
                                         + (mail-data.message_count > 1 ? ", " + @tr("{} messages", mail-data.message_count) : "")
@@ -1246,9 +1248,22 @@ export component MailListPane inherits FocusScope {
                                     accessible-role: none;
                                 }
 
+                                // Unread mail is marked at the start of the sender's
+                                // line, in the same place in every row.
+                                Rectangle {
+                                    visible: !entry.is_header && entry.show_row && mail-data.unread;
+                                    x: 6px;
+                                    y: root.dense ? (root.message-row-height - self.height) / 2
+                                        : root.row-top + (root.sender-line - self.height) / 2;
+                                    width: 8px;
+                                    height: 8px;
+                                    border-radius: self.height / 2;
+                                    background: root.accent;
+                                }
+
                                 Avatar {
                                     visible: !entry.is_header && root.show-avatars;
-                                    x: 14px;
+                                    x: 20px;
                                     y: root.avatar-top;
                                     size: root.avatar-size;
                                     source: root.dense ? mail-data.favicon_small : mail-data.favicon;
@@ -1357,7 +1372,7 @@ export component MailListPane inherits FocusScope {
                                                 // Quick actions take the place of the time.
                                                 property <bool> show-actions: mail-row.hovered && !root.selection-mode;
                                                 visible: !entry.is_header;
-                                                x: root.show-avatars ? (root.dense ? 52px : 26px + root.avatar-size) : 14px;
+                                                x: root.show-avatars ? (root.dense ? 58px : 32px + root.avatar-size) : 20px;
                                                 y: root.dense ? 0px : root.row-top;
                                                 // The row already ends before the scrollbar
                                                 // gutter, so only its 12px padding remains.
@@ -1458,9 +1473,9 @@ export component MailListPane inherits FocusScope {
                                                     }
                                                 }
                                                 sender-title := Text {
-                                                    // An unread dot follows the name, so a name too long
-                                                    // for the line ends before the dot.
-                                                    property <length> room: root.dense ? min(170px, max(0px, parent.width - 190px))
+                                                    x: 0px;
+                                                    y: 0px;
+                                                    width: root.dense ? min(170px, max(0px, parent.width - 190px))
                                                         : root.inline-detail && account-label.text != ""
                                                             ? max(0px, account-label.x - 8px)
                                                         : mail-data.message_count > 1
@@ -1468,9 +1483,6 @@ export component MailListPane inherits FocusScope {
                                                         : mail-data.has_attachments || mail-data.has_replied || mail-data.high_importance
                                                             ? max(0px, sender-indicators.x - 8px)
                                                             : max(0px, sender-time.x - 22px);
-                                                    x: 0px;
-                                                    y: 0px;
-                                                    width: mail-data.unread ? max(0px, self.room - 13px) : self.room;
                                                     height: root.dense ? 44px : root.sender-line;
                                                     text: mail-data.sender;
                                                     color: root.heading;
@@ -1478,15 +1490,6 @@ export component MailListPane inherits FocusScope {
                                                     font-weight: mail-data.unread ? 700 : 500;
                                                     overflow: elide;
                                                     vertical-alignment: center;
-                                                }
-                                                Rectangle {
-                                                    visible: mail-data.unread;
-                                                    x: min(sender-title.preferred-width, sender-title.width) + 6px;
-                                                    y: root.dense ? 18px : 8px + (root.sender-line - 22px) / 2;
-                                                    width: 7px;
-                                                    height: 7px;
-                                                    border-radius: self.height / 2;
-                                                    background: root.accent;
                                                 }
                                                 subject-label := Text {
                                                     x: root.dense ? message-content.dense-subject-x : 0px;
@@ -1800,7 +1803,7 @@ export component MailListPane inherits FocusScope {
                                                 // Keep the control in the keyboard focus order even before hover.
                                                 opacity: mail-data.checked || root.selection-mode || (!root.compact && (row-hit.has-hover || self.focus-visible)) ? 1 : 0;
                                                 enabled: !root.compact || root.selection-mode || mail-data.checked;
-                                                x: root.show-avatars ? 14px : 0px;
+                                                x: root.show-avatars ? 20px : 0px;
                                                 // Over the avatar, in every list density.
                                                 y: root.show-avatars ? root.avatar-top : (parent.height - self.height) / 2;
                                                 width: root.show-avatars ? root.avatar-size : 32px;
