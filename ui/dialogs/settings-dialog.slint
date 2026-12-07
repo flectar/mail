@@ -2144,8 +2144,9 @@ export component SettingsDialog inherits Rectangle {
                                     SettingsSwitchRow {
                                         compact: root.compact;
                                         title: root.tray_supported ? @tr("Minimize to tray on close") : @tr("Keep running in the background");
-                                        description: @tr("Closing the window hides Flectar Mail while mail continues syncing.") + " "
-                                            + (root.tray_supported ? @tr("Disabled by default; Quit from the tray menu stops the app.") : @tr("Disabled by default; open Flectar Mail again to bring its window back."));
+                                        description: root.tray_supported
+                                            ? @tr("Closing the window hides Flectar Mail while mail continues syncing. Quit from the tray menu stops the app.")
+                                            : @tr("Closing the window hides Flectar Mail while mail continues syncing. Open Flectar Mail again to bring its window back.");
                                         checked <=> root.close_to_tray;
                                         enabled: !root.tray_busy;
                                         title-color: root.body-text;
@@ -2158,8 +2159,7 @@ export component SettingsDialog inherits Rectangle {
                                         SettingsSwitchRow {
                                             compact: root.compact;
                                             title: @tr("Start automatically");
-                                            description: (!root.start_minimized ? @tr("Opens Flectar Mail when you sign in.") : root.tray_supported ? @tr("Starts Flectar Mail in the system tray when you sign in.") : @tr("Starts Flectar Mail in the background when you sign in.")) + " "
-                                                + @tr("Disabled by default; also listed in your system's startup apps.");
+                                            description: @tr("Opens Flectar Mail when you sign in. It's also listed in your system's startup apps.");
                                             checked <=> root.launch_at_login;
                                             title-color: root.body-text;
                                             description-color: root.faint-text;
@@ -2169,8 +2169,7 @@ export component SettingsDialog inherits Rectangle {
                                         SettingsSwitchRow {
                                             compact: root.compact;
                                             title: root.tray_supported ? @tr("Start minimized to tray") : @tr("Start in the background");
-                                            description: @tr("When Flectar Mail starts automatically, its window stays closed while mail syncs.") + " "
-                                                + (root.tray_supported ? @tr("Opening Flectar Mail from the applications menu always shows its window.") : @tr("Open Flectar Mail again to bring its window back."));
+                                            description: @tr("When Flectar Mail starts automatically, its window stays closed while mail syncs. Opening it yourself always shows the window.");
                                             checked <=> root.start_minimized;
                                             // Only a start at sign-in stays in the tray; the
                                             // choice is kept while that is off.
@@ -2203,14 +2202,20 @@ export component SettingsDialog inherits Rectangle {
                                                 }
                                                 Text {
                                                     height: max(17px, self.preferred-height);
-                                                    text: (DefaultEmailApp.status == "default" ? @tr("Email links in browsers and other apps open in Flectar Mail.")
+                                                    text: DefaultEmailApp.status == "default" ? @tr("Email links in browsers and other apps open in Flectar Mail.")
                                                         : DefaultEmailApp.status == "system-settings" ? @tr("To open email links from browsers and other apps here, choose Flectar Mail for email in your system's default apps.")
                                                         : DefaultEmailApp.status == "not-installed" ? @tr("Add Flectar Mail to your applications menu to open email links from browsers and other apps here.")
-                                                        : @tr("Open email links from browsers and other apps in Flectar Mail.")) + " "
-                                                        + (DefaultEmailApp.status == "not-default" && AppIcon.platform == "windows" ? @tr("Opens Default apps in Windows Settings, where you choose Flectar Mail.")
+                                                        : @tr("Open email links from browsers and other apps in Flectar Mail.");
+                                                    color: root.faint-text;
+                                                    font-size: TypeScale.caption;
+                                                    wrap: word-wrap;
+                                                }
+                                                Text {
+                                                    height: max(17px, self.preferred-height);
+                                                    text: DefaultEmailApp.status == "not-default" && AppIcon.platform == "windows" ? @tr("Opens Default apps in Windows Settings, where you choose Flectar Mail.")
                                                         : DefaultEmailApp.status == "not-default" && AppIcon.platform == "macos" ? @tr("macOS asks you to confirm the change.")
                                                         : DefaultEmailApp.status == "not-installed" ? @tr("Run the AppImage with --integrate, or add it with your AppImage manager.")
-                                                        : @tr("Links fill in a new message for you to review; files are never attached from them."));
+                                                        : @tr("Links fill in a new message for you to review; files are never attached from them.");
                                                     color: root.faint-text;
                                                     font-size: TypeScale.caption;
                                                     wrap: word-wrap;
