@@ -81,6 +81,7 @@ hostname = "0.4"
 # OpenPGP
 pgp = "0.22"
 rand_pgp = { package = "rand", version = "0.8.8" }
+smallvec = "1.16.6"
 
 # misc
 ammonia = "4.1.9"
