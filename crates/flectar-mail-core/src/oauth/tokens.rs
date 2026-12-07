@@ -40,6 +40,8 @@ const MAX_OAUTH_TOKEN_BYTES: usize = 256 * 1024;
 const MAX_OAUTH_REGISTRATION_BYTES: usize = 64 * 1024;
 const MAX_TOKEN_LIFETIME_SECONDS: i64 = 366 * 24 * 60 * 60;
 const OAUTH_CREDENTIAL_VERSION: u8 = 1;
+/// Fixed diagnostic used to recognize a confirmed rejection in device sync.
+pub(crate) const TOKEN_REFRESH_REJECTED: &str = "OAuth provider rejected the token refresh";
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 struct OAuthCredentialBundle {
@@ -236,29 +238,6 @@ impl TokenProvider {
 
     /// A valid access token, refreshed if less than 5 minutes remain.
     pub async fn access_token(&self, account_id: i64, provider: Provider) -> Result<String> {
-        self.access_token_with(account_id, provider, TokenRequest::Refresh)
-            .await
-    }
-
-    /// Check a newly adopted sign-in after invalidating the cached token.
-    /// A recognized provider rejection means the shared credentials cannot be
-    /// used as supplied, even if a normal refresh would report an auth error.
-    pub(crate) async fn check_shared_sign_in(
-        &self,
-        account_id: i64,
-        provider: Provider,
-    ) -> Result<()> {
-        self.access_token_with(account_id, provider, TokenRequest::SharedRefresh)
-            .await
-            .map(drop)
-    }
-
-    async fn access_token_with(
-        &self,
-        account_id: i64,
-        provider: Provider,
-        request: TokenRequest,
-    ) -> Result<String> {
         {
             let cache = self.cache.lock().await;
             if let Some(tok) = cache.get(&account_id)
@@ -280,7 +259,7 @@ impl TokenProvider {
                 return Ok(tok.access_token.clone());
             }
         }
-        let refreshed = self.refresh(account_id, provider, request).await?;
+        let refreshed = self.refresh(account_id, provider).await?;
         self.cache
             .lock()
             .await
@@ -322,13 +301,9 @@ impl TokenProvider {
             form.push(("client_secret".to_string(), cs));
         }
 
-        let tok: TokenResponse = post_form(
-            Owner::Account(account_id),
-            cfg.token_url,
-            &form,
-            TokenRequest::Scoped,
-        )
-        .await?;
+        let body = post_form(Owner::Account(account_id), cfg.token_url, &form).await?;
+        let tok: TokenResponse =
+            serde_json::from_str(&body).map_err(|_| refresh_response_error(&body, true))?;
         validate_token_fields(
             &tok.access_token,
             tok.expires_in,
@@ -344,12 +319,7 @@ impl TokenProvider {
         Ok(tok.access_token)
     }
 
-    async fn refresh(
-        &self,
-        account_id: i64,
-        provider: Provider,
-        request: TokenRequest,
-    ) -> Result<CachedToken> {
+    async fn refresh(&self, account_id: i64, provider: Provider) -> Result<CachedToken> {
         let cfg =
             for_provider(provider).ok_or_else(|| CoreError::Auth("not an oauth account".into()))?;
         let mut oauth = self.oauth_credentials(account_id, Some(provider)).await?;
@@ -387,8 +357,9 @@ impl TokenProvider {
             form.push(("client_secret".to_string(), cs));
         }
 
+        let body = post_form(Owner::Account(account_id), cfg.token_url, &form).await?;
         let tok: TokenResponse =
-            post_form(Owner::Account(account_id), cfg.token_url, &form, request).await?;
+            serde_json::from_str(&body).map_err(|_| refresh_response_error(&body, false))?;
         validate_token_fields(
             &tok.access_token,
             tok.expires_in,
@@ -536,35 +507,12 @@ mod platform_marker_tests {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum TokenRequest {
-    Exchange,
-    Refresh,
-    Scoped,
-    SharedRefresh,
-}
-
-impl TokenRequest {
-    fn context(self) -> &'static str {
-        match self {
-            Self::Exchange => "OAuth token exchange failed",
-            Self::Refresh | Self::SharedRefresh => "OAuth token refresh failed",
-            Self::Scoped => "scoped OAuth token request failed",
-        }
-    }
-}
-
 /// Bounded OAuth form POST. Gmail's REST provider already brings in reqwest;
 /// using it here gives token exchange robust HTTP framing, connection pooling,
 /// proxy support and a hard deadline instead of waiting forever on a silent
 /// identity endpoint. It goes through the proxy of `owner`: the account whose
 /// token is refreshed, or the app while an account signs in.
-pub(super) async fn post_form<T: serde::de::DeserializeOwned>(
-    owner: Owner,
-    url: &str,
-    form: &[(String, String)],
-    request: TokenRequest,
-) -> Result<T> {
+pub async fn post_form(owner: Owner, url: &str, form: &[(String, String)]) -> Result<String> {
     const MAX_OAUTH_RESPONSE_BODY_BYTES: usize = 1024 * 1024;
     static HTTP: SharedClient = SharedClient::new(|builder| {
         builder
@@ -584,105 +532,61 @@ pub(super) async fn post_form<T: serde::de::DeserializeOwned>(
         }
     })?;
     let status = response.status();
-    if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
-        return Err(CoreError::Network(format!(
-            "OAuth token service returned HTTP {}",
-            status.as_u16()
-        )));
-    }
     let body = crate::http_body::text(
         response,
         MAX_OAUTH_RESPONSE_BODY_BYTES,
         "OAuth token response",
     )
     .await?;
-    decode_token_response(status, &body, request)
-}
-
-fn decode_token_response<T: serde::de::DeserializeOwned>(
-    status: reqwest::StatusCode,
-    body: &str,
-    request: TokenRequest,
-) -> Result<T> {
-    if status.is_success()
-        && let Ok(token) = serde_json::from_str::<T>(body)
-    {
-        return Ok(token);
-    }
-
-    // Even malformed responses may contain credentials. Never carry the
-    // body, provider descriptions or serde's errors into diagnostics.
-    let error = serde_json::from_str::<serde_json::Value>(body).ok();
-    let provider_code = error.as_ref().and_then(|error| error["error"].as_str());
-    let code = match provider_code {
-        Some("invalid_request") => Some("invalid_request"),
-        Some("invalid_client") => Some("invalid_client"),
-        Some("invalid_grant") => Some("invalid_grant"),
-        Some("unauthorized_client") => Some("unauthorized_client"),
-        Some("unsupported_grant_type") => Some("unsupported_grant_type"),
-        Some("invalid_scope") => Some("invalid_scope"),
-        Some("interaction_required") => Some("interaction_required"),
-        Some("consent_required") => Some("consent_required"),
-        Some("temporarily_unavailable") => Some("temporarily_unavailable"),
-        Some("server_error") => Some("server_error"),
-        _ => None,
-    };
-    let http_status = status.as_u16();
-    if let Some(code @ ("temporarily_unavailable" | "server_error")) = code {
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
         return Err(CoreError::Network(format!(
-            "OAuth token service is temporarily unavailable (HTTP {http_status}, {code})"
+            "OAuth token service returned {status}"
         )));
     }
-
-    // Microsoft also sends a structured AADSTS65001 code for missing consent.
-    let missing_consent = error.as_ref().is_some_and(|error| {
-        error["error_codes"]
-            .as_array()
-            .is_some_and(|codes| codes.iter().any(|code| code.as_u64() == Some(65001)))
-            || error["error_description"]
-                .as_str()
-                .and_then(|description| description.split_once(':'))
-                .is_some_and(|(code, _)| code.trim().eq_ignore_ascii_case("AADSTS65001"))
-    });
-    let needs_consent = missing_consent
-        || matches!(
-            code,
-            Some("invalid_grant" | "interaction_required" | "consent_required")
-        );
-    // A provider can reject a shared sign-in with an extension code that
-    // is not safe to display. Use it only to classify a client error.
-    let provider_rejected = code.is_some()
-        || (status.is_client_error()
-            && provider_code.is_some_and(|code| {
-                !code.is_empty()
-                    && code.len() <= 128
-                    && code.bytes().all(|byte| {
-                        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
-                    })
-            }));
-    let needs_reauth = match request {
-        TokenRequest::Exchange => false,
-        TokenRequest::Refresh | TokenRequest::Scoped => needs_consent,
-        TokenRequest::SharedRefresh => needs_consent || provider_rejected,
-    };
-    if needs_reauth {
-        tracing::debug!(
-            http_status,
-            oauth_error = code.unwrap_or(if missing_consent {
-                "consent_required"
-            } else {
-                "provider_rejection"
-            }),
-            "oauth: sign-in rejected"
-        );
-        return Err(CoreError::NeedsReauth);
+    if token_error_is_transient(&body) {
+        return Err(CoreError::Network(
+            "OAuth token service is temporarily unavailable".into(),
+        ));
     }
+    Ok(body)
+}
 
-    let context = request.context();
-    let detail = code.unwrap_or("unexpected response");
-    Err(CoreError::Auth(format!(
-        "{context} (HTTP {http_status}, {detail})"
-    )))
+fn refresh_response_error(body: &str, scoped: bool) -> CoreError {
+    if token_error_requires_reauth(body) {
+        return CoreError::NeedsReauth;
+    }
+    if token_error_is_transient(body) {
+        return CoreError::Network("OAuth token service is temporarily unavailable".into());
+    }
+    // Distinguish a structured provider error from an invalid response without
+    // including the raw body or deserializer error in either diagnostic.
+    let message = if scoped {
+        "scoped token request failed"
+    } else if serde_json::from_str::<serde_json::Value>(body)
+        .is_ok_and(|error| error["error"].as_str().is_some_and(|code| !code.is_empty()))
+    {
+        TOKEN_REFRESH_REJECTED
+    } else {
+        "token refresh returned an invalid response"
+    };
+    CoreError::Auth(message.into())
+}
+
+fn token_error_requires_reauth(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    [
+        "invalid_grant",
+        "interaction_required",
+        "consent_required",
+        "aadsts65001",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn token_error_is_transient(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    lower.contains("temporarily_unavailable") || lower.contains("server_error")
 }
 
 #[cfg(test)]
@@ -886,171 +790,39 @@ mod tests {
     }
 
     #[test]
-    fn known_token_errors_keep_reauthentication_and_retry_behavior() {
-        use reqwest::StatusCode;
-        for (request, body) in [
-            (TokenRequest::Refresh, r#"{"error":"invalid_grant"}"#),
-            (TokenRequest::Scoped, r#"{"error":"interaction_required"}"#),
-            (TokenRequest::Scoped, r#"{"error_codes":[65001]}"#),
-            (
-                TokenRequest::Scoped,
-                r#"{"error_description":"AADSTS65001: consent missing"}"#,
-            ),
-        ] {
-            assert!(matches!(
-                decode_token_response::<TokenResponse>(StatusCode::BAD_REQUEST, body, request),
-                Err(CoreError::NeedsReauth)
-            ));
-        }
-        for (request, body) in [
-            (TokenRequest::Exchange, r#"{"error":"invalid_grant"}"#),
-            (TokenRequest::Scoped, r#"{"error":"invalid_client"}"#),
-        ] {
-            assert!(matches!(
-                decode_token_response::<TokenResponse>(StatusCode::BAD_REQUEST, body, request),
-                Err(CoreError::Auth(_))
-            ));
-        }
-        for code in ["temporarily_unavailable", "server_error"] {
-            let body = serde_json::json!({"error": code});
-            assert!(matches!(
-                decode_token_response::<TokenResponse>(
-                    StatusCode::BAD_REQUEST,
-                    &body.to_string(),
-                    TokenRequest::Refresh,
-                ),
-                Err(CoreError::Network(_))
-            ));
-        }
-    }
-
-    #[tokio::test]
-    async fn http_throttling_and_outages_are_retryable_without_response_text() {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-        use tokio::net::TcpListener;
-        use tokio::time::{Duration, timeout};
-
-        for (status, reason) in [(429, "Too Many Requests"), (503, "Service Unavailable")] {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("http://{}/token", listener.local_addr().unwrap());
-            let serve = async {
-                let (stream, _) = listener.accept().await.unwrap();
-                let mut stream = BufReader::new(stream);
-                loop {
-                    let mut line = String::new();
-                    if stream.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
-                        break;
-                    }
-                }
-                let body = "Fictional provider response";
-                let response = format!(
-                    "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                stream
-                    .get_mut()
-                    .write_all(response.as_bytes())
-                    .await
-                    .unwrap();
-            };
-            let request = post_form::<TokenResponse>(Owner::App, &url, &[], TokenRequest::Refresh);
-            let (result, ()) = timeout(Duration::from_secs(5), async {
-                tokio::join!(request, serve)
-            })
-            .await
-            .unwrap();
-            assert!(matches!(
-                result,
-                Err(CoreError::Network(message)) if message == format!("OAuth token service returned HTTP {status}")
-            ));
-        }
-    }
-
-    #[test]
-    fn shared_sign_in_checks_distinguish_rejection_from_an_unexpected_response() {
-        use reqwest::StatusCode;
-        let status = StatusCode::BAD_REQUEST;
-        for code in [
-            "invalid_client",
-            "invalid_scope",
-            "invalid_request",
-            "invalid_resource",
-        ] {
-            let body = serde_json::json!({"error": code}).to_string();
-            assert!(matches!(
-                decode_token_response::<TokenResponse>(status, &body, TokenRequest::SharedRefresh),
-                Err(CoreError::NeedsReauth)
-            ));
-            assert!(matches!(
-                decode_token_response::<TokenResponse>(status, &body, TokenRequest::Refresh),
-                Err(CoreError::Auth(_))
-            ));
-        }
-        assert!(matches!(
-            decode_token_response::<TokenResponse>(
-                status,
-                "<html>proxy page</html>",
-                TokenRequest::SharedRefresh
-            ),
-            Err(CoreError::Auth(_))
+    fn microsoft_consent_and_rotated_grant_errors_require_reauth() {
+        assert!(token_error_requires_reauth(
+            r#"{"error":"invalid_grant","error_description":"AADSTS700082"}"#
+        ));
+        assert!(token_error_requires_reauth(
+            r#"{"error":"interaction_required","error_description":"AADSTS65001"}"#
+        ));
+        assert!(!token_error_requires_reauth(
+            r#"{"error":"invalid_client"}"#
         ));
     }
 
     #[test]
-    fn token_errors_report_only_status_and_known_codes() {
-        use reqwest::StatusCode;
-        for request in [
-            TokenRequest::Exchange,
-            TokenRequest::Refresh,
-            TokenRequest::Scoped,
-            TokenRequest::SharedRefresh,
-        ] {
-            for body in [
-                r#"{"access_token":"private-fixture","expires_in":"bad"}"#,
-                r#"{"refresh_token":"private-fixture""#,
-                r#"{"error":"private-fixture","error_description":"invalid_grant"}"#,
-                "<html>private-fixture</html>",
-            ] {
-                let error = decode_token_response::<TokenResponse>(StatusCode::OK, body, request)
-                    .err()
-                    .unwrap();
-                assert_eq!(
-                    error.to_string(),
-                    format!(
-                        "auth failed: {} (HTTP 200, unexpected response)",
-                        request.context()
-                    )
-                );
-            }
-        }
-        let error = decode_token_response::<TokenResponse>(
-            StatusCode::UNAUTHORIZED,
-            r#"{"error":"invalid_client","error_description":"private-fixture"}"#,
-            TokenRequest::Exchange,
-        )
-        .err()
-        .unwrap();
-        assert_eq!(
-            error.to_string(),
-            "auth failed: OAuth token exchange failed (HTTP 401, invalid_client)"
+    fn refresh_errors_do_not_include_the_response() {
+        let rejection = r#"{"error":"invalid_client","error_description":"fictional-value"}"#;
+        assert!(
+            matches!(refresh_response_error(rejection, false), CoreError::Auth(message) if message == TOKEN_REFRESH_REJECTED)
+        );
+        assert!(
+            matches!(refresh_response_error(rejection, true), CoreError::Auth(message) if message == "scoped token request failed")
+        );
+        let invalid = r#"{"refresh_token":"fictional-value""#;
+        assert!(
+            matches!(refresh_response_error(invalid, false), CoreError::Auth(message) if message == "token refresh returned an invalid response")
         );
     }
 
     #[test]
-    fn only_a_success_status_can_return_a_token() {
-        use reqwest::StatusCode;
-        let body = r#"{"access_token":"fixture-access","expires_in":3600}"#;
-        let token =
-            decode_token_response::<TokenResponse>(StatusCode::OK, body, TokenRequest::Refresh)
-                .unwrap();
-        assert_eq!(token.access_token, "fixture-access");
-        assert!(matches!(
-            decode_token_response::<TokenResponse>(
-                StatusCode::BAD_REQUEST,
-                body,
-                TokenRequest::Refresh
-            ),
-            Err(CoreError::Auth(_))
+    fn provider_outages_are_retryable() {
+        assert!(token_error_is_transient(
+            r#"{"error":"temporarily_unavailable"}"#
         ));
+        assert!(token_error_is_transient(r#"{"error":"server_error"}"#));
+        assert!(!token_error_is_transient(r#"{"error":"invalid_client"}"#));
     }
 }

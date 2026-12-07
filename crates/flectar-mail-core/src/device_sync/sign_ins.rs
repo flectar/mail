@@ -159,7 +159,11 @@ fn travels(kind: Kind, secret: &str) -> bool {
 /// Whether a failed check means the provider rejected the sign-in itself,
 /// rather than that it could not be reached.
 fn is_rejection(error: &CoreError) -> bool {
-    matches!(error, CoreError::NeedsReauth)
+    match error {
+        CoreError::NeedsReauth => true,
+        CoreError::Auth(message) => message == crate::oauth::tokens::TOKEN_REFRESH_REJECTED,
+        _ => false,
+    }
 }
 
 /// Whether this device's working sign-in, with fingerprint `digest`, should
@@ -573,12 +577,8 @@ impl Core {
                 .await?;
             if kind == Kind::Oauth {
                 self.tokens.invalidate(account_id).await;
-                match self
-                    .tokens
-                    .check_shared_sign_in(account_id, account.provider)
-                    .await
-                {
-                    Ok(()) => {}
+                match self.tokens.access_token(account_id, account.provider).await {
+                    Ok(_) => {}
                     // Revoked or expired: never keep it, and say which one
                     // failed, so a device with another that works shares
                     // that instead, and this one never comes back.
@@ -875,9 +875,12 @@ mod tests {
     #[test]
     fn only_a_provider_rejection_makes_a_sign_in_stale() {
         assert!(is_rejection(&CoreError::NeedsReauth));
-        // An unrecognized token response is not a confirmed rejection.
+        assert!(is_rejection(&CoreError::Auth(
+            crate::oauth::tokens::TOKEN_REFRESH_REJECTED.into()
+        )));
+        // A captive portal's or a proxy's page is not the provider.
         assert!(!is_rejection(&CoreError::Auth(
-            "OAuth token refresh failed (HTTP 200, unexpected response)".into()
+            "token refresh returned an invalid response".into()
         )));
         assert!(!is_rejection(&CoreError::Auth(
             "no stored credential".into()

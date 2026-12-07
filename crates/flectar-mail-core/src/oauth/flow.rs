@@ -9,7 +9,7 @@ use crate::oauth::providers::for_provider;
 use crate::oauth::redirect::{
     LoopbackRedirectBroker, OAUTH_REDIRECT_TIMEOUT, OAuthRedirectBrokerHandle,
 };
-use crate::oauth::tokens::{TokenRequest, post_form};
+use crate::oauth::tokens::post_form;
 use base64::Engine;
 use sha2::Digest;
 
@@ -204,9 +204,13 @@ pub async fn authorize_with_broker(
         form.push(("scope".to_string(), cfg.scopes.join(" ")));
     }
 
-    let tok: ExchangeResponse = post_form(Owner::App, cfg.token_url, &form, TokenRequest::Exchange)
+    let body = post_form(Owner::App, cfg.token_url, &form)
         .await
-        .inspect_err(|e| tracing::warn!(?provider, error = %e, "oauth: token exchange failed"))?;
+        .inspect_err(
+            |e| tracing::warn!(?provider, error = %e, "oauth: token endpoint unreachable"),
+        )?;
+    let tok = parse_exchange_response(&body)
+        .inspect_err(|error| tracing::warn!(?provider, %error, "oauth: token exchange rejected"))?;
     super::tokens::validate_token_fields(
         &tok.access_token,
         tok.expires_in,
@@ -260,6 +264,12 @@ pub async fn authorize_with_broker(
         client_id,
         client_secret,
     })
+}
+
+fn parse_exchange_response(body: &str) -> Result<ExchangeResponse> {
+    // A response that fails to decode can still contain credentials.
+    serde_json::from_str(body)
+        .map_err(|_| CoreError::Auth("token exchange returned an invalid response".into()))
 }
 
 async fn google_identity_from_access_token(access_token: &str) -> Result<OAuthIdentity> {
@@ -341,6 +351,16 @@ fn urlencode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exchange_errors_do_not_include_the_response() {
+        let body = r#"{"access_token":"fictional-value","expires_in":"invalid"}"#;
+        let error = parse_exchange_response(body).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "auth failed: token exchange returned an invalid response"
+        );
+    }
 
     #[test]
     fn google_identity_rejects_untrusted_picture_hosts() {
