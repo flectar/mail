@@ -12235,14 +12235,30 @@ impl Core {
         self.db.read(|conn| repo::settings::get(conn)).await
     }
 
+    /// Save `settings` in place of the saved settings, whole. Whatever was
+    /// saved since `settings` was read is lost, so a change to some settings
+    /// goes through [`Self::update_settings`] instead (#642).
     pub async fn set_settings(&self, settings: Settings) -> Result<()> {
-        let oauth_settings = settings.clone();
+        self.update_settings(move |current| *current = settings)
+            .await
+    }
+
+    /// Change the saved settings in one write: `change` gets them as saved,
+    /// on the writer thread, so a save made meanwhile, such as preferences
+    /// from another device, isn't undone by an older copy (#642). Returns
+    /// what `change` returns.
+    pub async fn update_settings<T: Send + 'static>(
+        &self,
+        change: impl FnOnce(&mut Settings) -> T + Send + 'static,
+    ) -> Result<T> {
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let synced = self
+        let (settings, value, synced, reminders) = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let previous = repo::settings::get(&tx)?;
+                let mut settings = previous.clone();
+                let value = change(&mut settings);
                 // Allow unrelated settings to be saved even if an older build
                 // persisted invalid OAuth keys; validate any newly supplied ID.
                 if settings.google_client_id != previous.google_client_id {
@@ -12269,15 +12285,12 @@ impl Core {
                 tx.commit()?;
                 let reminders = previous.event_reminders != settings.event_reminders
                     || previous.default_reminders != settings.default_reminders;
-                Ok((
-                    device_sync::synced_settings_changed(&previous, &settings) || app_keys,
-                    reminders,
-                ))
+                let synced = device_sync::synced_settings_changed(&previous, &settings) || app_keys;
+                Ok((settings, value, synced, reminders))
             })
             .await?;
-        let (synced, reminders) = synced;
         // Keep the resolver in the same order as persisted writes.
-        apply_oauth_settings(&oauth_settings);
+        apply_oauth_settings(&settings);
         if synced {
             self.device_sync_now();
         }
@@ -12287,11 +12300,11 @@ impl Core {
         // Downloads that waited for an unmetered connection go on (#253).
         if self
             .metered
-            .set_pause(oauth_settings.pause_downloads_when_metered)
+            .set_pause(settings.pause_downloads_when_metered)
         {
             self.downloads_may_go_on().await;
         }
-        Ok(())
+        Ok(value)
     }
 
     /// Tell how this device finds out whether its connection is metered,
@@ -12790,9 +12803,8 @@ impl Core {
                 "unsupported sync interval: {minutes} minutes"
             )));
         }
-        let mut settings = self.get_settings().await?;
-        settings.sync_interval_minutes = minutes;
-        self.set_settings(settings).await?;
+        self.update_settings(move |settings| settings.sync_interval_minutes = minutes)
+            .await?;
 
         // Wake every live provider so the newly persisted cadence takes effect
         // now instead of after its previous timeout expires.
@@ -20598,5 +20610,74 @@ mod label_list_visibility_tests {
                 .await
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod settings_update_tests {
+    use super::*;
+
+    /// A change that waits for the writer behind another save, such as
+    /// preferences from another device, keeps that save (#642).
+    #[tokio::test]
+    async fn a_change_keeps_what_was_saved_while_it_waited() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+        let before = core.get_settings().await.unwrap();
+        assert_ne!(before.theme, "carbon");
+
+        // Hold the writer, as a long sync does.
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let hold = core.db.write(move |_| {
+            let _ = held.recv();
+            Ok(())
+        });
+        tokio::pin!(hold);
+        assert!(futures::poll!(hold.as_mut()).is_pending());
+
+        // A theme chosen on another device is saved first, then a change
+        // made here.
+        let synced = core.db.write(|conn| {
+            let mut settings = repo::settings::get(conn)?;
+            settings.theme = "carbon".into();
+            repo::settings::set(conn, &settings)
+        });
+        tokio::pin!(synced);
+        assert!(futures::poll!(synced.as_mut()).is_pending());
+        let change = core.update_settings(|settings| settings.show_tabs = !settings.show_tabs);
+        tokio::pin!(change);
+        assert!(futures::poll!(change.as_mut()).is_pending());
+
+        release.send(()).unwrap();
+        hold.await.unwrap();
+        synced.await.unwrap();
+        change.await.unwrap();
+
+        let saved = core.get_settings().await.unwrap();
+        assert_eq!(saved.theme, "carbon");
+        assert_eq!(saved.show_tabs, !before.show_tabs);
+    }
+
+    /// What the change returns comes back, after the same checks a whole
+    /// save gets.
+    #[tokio::test]
+    async fn a_change_returns_its_value_and_is_checked_like_a_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+        let before = core.get_settings().await.unwrap().sync_interval_minutes;
+        assert_ne!(before, 15);
+
+        let was = core
+            .update_settings(|settings| std::mem::replace(&mut settings.sync_interval_minutes, 15))
+            .await
+            .unwrap();
+        assert_eq!(was, before);
+        assert_eq!(core.get_settings().await.unwrap().sync_interval_minutes, 15);
+
+        let invalid = core
+            .update_settings(|settings| settings.google_client_id = "not a client id".into())
+            .await;
+        assert!(invalid.is_err());
+        assert_eq!(core.get_settings().await.unwrap().google_client_id, "");
     }
 }
