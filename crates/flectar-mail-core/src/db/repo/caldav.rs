@@ -22,7 +22,7 @@ macro_rules! calendar_select {
     ($tail:literal) => {
         concat!(
             "SELECT c.id, c.account_id, c.connection_id, k.kind, c.url, ",
-            "c.display_name, c.color, c.read_only, c.enabled, c.is_default, ",
+            "c.display_name, c.color, c.read_only, c.shared_in, c.enabled, c.is_default, ",
             "c.last_synced_at FROM calendars c ",
             "JOIN calendar_connections k ON k.id = c.connection_id ",
             $tail
@@ -69,6 +69,7 @@ fn calendar_row(row: &Row) -> rusqlite::Result<Calendar> {
         display_name: row.get("display_name")?,
         color: row.get("color")?,
         read_only: row.get::<_, i64>("read_only")? != 0,
+        shared_in: row.get::<_, i64>("shared_in")? != 0,
         enabled: row.get::<_, i64>("enabled")? != 0,
         is_default: row.get::<_, i64>("is_default")? != 0,
         last_synced_at: row.get("last_synced_at")?,
@@ -381,6 +382,26 @@ pub fn upsert_calendar_with_initial_enabled(
     .map_err(Into::into)
 }
 
+/// Keep what the server says of a calendar's rights now (see
+/// [`crate::caldav::discovery::Rights`]); what it doesn't say stays as it
+/// was. Whether that changed anything.
+pub fn set_calendar_rights(
+    conn: &Connection,
+    calendar_id: i64,
+    rights: crate::caldav::discovery::Rights,
+) -> Result<bool> {
+    let read_only = rights.writable.map(|writable| !writable);
+    let changed = conn.execute(
+        "UPDATE calendars
+         SET read_only = COALESCE(?2, read_only), shared_in = COALESCE(?3, shared_in)
+         WHERE id = ?1
+           AND (read_only IS NOT COALESCE(?2, read_only)
+                OR shared_in IS NOT COALESCE(?3, shared_in))",
+        params![calendar_id, read_only, rights.shared_in],
+    )?;
+    Ok(changed > 0)
+}
+
 /// Forget the connection's collections that are no longer advertised.
 pub fn retain_calendars(
     conn: &Connection,
@@ -405,12 +426,15 @@ pub fn retain_calendars(
 /// Stop syncing a collection. Its server copies go with it; what exists only
 /// here stays as local events: mail invitations (which keep their
 /// invitation's state, tombstones included) and edits that never reached
-/// the server. Detached rows are no longer pending, so they cannot surface
-/// in another calendar.
+/// the server, which become events of the user's own here, to edit or
+/// delete. Detached rows are no longer pending, so they cannot surface in
+/// another calendar.
 pub fn forget_calendar(conn: &Connection, calendar_id: i64) -> Result<()> {
     conn.execute(
         "UPDATE calendar_events
-         SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0
+         SET calendar_id = NULL, caldav_href = NULL, etag = NULL, dirty = 0, edited_fields = 0,
+             server_raw = NULL,
+             is_local = CASE WHEN message_id IS NULL THEN 1 ELSE is_local END
          WHERE calendar_id = ?1
            AND (message_id IS NOT NULL OR (dirty = 1 AND deleted = 0))",
         params![calendar_id],
@@ -808,8 +832,8 @@ pub(crate) mod tests {
             c.execute(
                 "INSERT INTO calendar_events
                     (account_id, ical_uid, starts_at, calendar_id, caldav_href, etag,
-                     message_id, dirty, deleted)
-                 VALUES (1, ?1, 1000, ?2, '/cal/' || ?1, 'etag', ?3, ?4, ?5)",
+                     message_id, dirty, deleted, server_raw)
+                 VALUES (1, ?1, 1000, ?2, '/cal/' || ?1, 'etag', ?3, ?4, ?5, 'copy')",
                 params![uid, calendar, message_id, dirty, deleted],
             )
             .unwrap();
@@ -843,6 +867,25 @@ pub(crate) mod tests {
                 ("declined-invite".into(), None, None, false, true),
                 ("edited".into(), None, None, false, false),
                 ("invite".into(), None, None, false, false),
+            ]
+        );
+        // The edit that stayed here is the user's own event now, and the
+        // invitations stay invitations. No server copy is kept for any.
+        let kept: Vec<(String, bool, Option<String>)> = c
+            .prepare("SELECT ical_uid, is_local, server_raw FROM calendar_events ORDER BY ical_uid")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get::<_, i64>(1)? != 0, row.get(2)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            kept,
+            vec![
+                ("declined-invite".into(), false, None),
+                ("edited".into(), true, None),
+                ("invite".into(), false, None),
             ]
         );
         assert!(get_connection(&c, cfg.id).unwrap().is_none());

@@ -28,6 +28,8 @@ export component CalendarEventDialog inherits Rectangle {
     // the series. One moved to another day changes on its own.
     in property <bool> calendar_event_repeats: false;
     in property <string> calendar_event_opened_date;
+    // The event edited came without a title, and may be saved so.
+    in property <bool> calendar_event_untitled: false;
     // The title, date, start time, duration and color, and whether the change
     // is for every event in the series.
     callback calendar-save-event(string, string, string, string, int, bool);
@@ -103,7 +105,7 @@ export component CalendarEventDialog inherits Rectangle {
                     height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                     text: root.calendar_event_editing ? @tr("Save") : @tr("Create");
                     primary: true;
-                    enabled: root.calendar_event_title != "";
+                    enabled: root.calendar_event_title != "" || (root.calendar_event_editing && root.calendar_event_untitled);
                     clicked => {
                         if root.calendar_event_repeats && root.calendar_event_date == root.calendar_event_opened_date {
                             root.asking-series = true;

@@ -656,15 +656,16 @@ pub(super) fn restore_account_backup(
         let has_portable_colors = portable_colors.is_some();
         let portable_colors = portable_colors.unwrap_or_default();
 
-        let mut settings = runtime.block_on(core.load_settings())?;
-        let has_preferences = backup.get("preferences").is_some();
-        if let Some(preferences) = backup.get("preferences") {
-            restore_preferences(&mut settings, preferences);
-        }
+        let preferences = backup.get("preferences").cloned();
+        let has_preferences = preferences.is_some();
 
         let backup_accounts = configs.len();
         let imported = runtime.block_on(core.import_account_configs(configs))?;
-        runtime.block_on(core.save_settings(settings.clone()))?;
+        if let Some(preferences) = preferences {
+            runtime.block_on(
+                core.update_settings(move |settings| restore_preferences(settings, &preferences)),
+            )?;
+        }
         let accounts = runtime.block_on(core.load_accounts())?;
         let configs = runtime.block_on(core.load_account_configs())?;
         // A backup address can be another spelling of an account's Gmail
@@ -726,7 +727,7 @@ pub(super) fn restore_account_backup(
                 }
             }
         }
-        settings = runtime.block_on(core.load_settings())?;
+        let settings = runtime.block_on(core.load_settings())?;
         let restore = BackupRestore {
             imported,
             already_present: backup_accounts.saturating_sub(imported),

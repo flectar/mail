@@ -4217,8 +4217,13 @@ pub struct CalendarEvent {
     pub url: Option<String>,
     /// Our response to the invite: ACCEPTED | TENTATIVE | DECLINED.
     pub rsvp_status: Option<String>,
-    /// Created in Flectar Mail (vs. parsed from an incoming invite).
+    /// Created in Flectar Mail, rather than received from a calendar server
+    /// or an incoming invitation. This records origin, not editing rights.
     pub is_local: bool,
+    /// The user's event on a writable calendar, regardless of which client
+    /// created it. Set by [`crate::Core::list_events`].
+    #[serde(default)]
+    pub editable: bool,
     /// CalDAV collection this event syncs with; None = local-only.
     pub calendar_id: Option<i64>,
     /// Raw RRULE when the event repeats (UI badges "repeats").
@@ -4285,6 +4290,10 @@ pub struct Calendar {
     pub display_name: Option<String>,
     pub color: Option<String>,
     pub read_only: bool,
+    /// Another's calendar, shared with the user, as its CalDAV server says
+    /// (see [`crate::caldav::discovery::Rights`]). The user's meetings there
+    /// are their guests' copies.
+    pub shared_in: bool,
     pub enabled: bool,
     pub is_default: bool,
     pub last_synced_at: Option<i64>,
@@ -4444,19 +4453,21 @@ pub struct UpdateEventArgs {
     #[serde(default)]
     pub join_url: Option<String>,
     pub starts_at: i64,
-    pub ends_at: i64,
+    /// Its end, or None for an event that has none, which takes no time
+    /// (RFC 5545 §3.6.1).
+    #[serde(default)]
+    pub ends_at: Option<i64>,
     #[serde(default)]
     pub all_day: bool,
     #[serde(default)]
     pub attendees: Vec<Address>,
-    /// Email an updated REQUEST ICS to attendees (organizer only).
+    /// Tell the meeting's guests of the change by mail, those no calendar
+    /// server tells (see [`crate::Core::update_event`]).
     #[serde(default = "default_true")]
     pub notify: bool,
     /// Edit one occurrence of a repeating event, the one with this
     /// RECURRENCE-ID (ms since the epoch, UTC), with the fields above as
-    /// that occurrence is to read. Its guests hear of it from the calendar
-    /// server, which schedules (RFC 6638), as the answers to one occurrence
-    /// go.
+    /// that occurrence is to read.
     #[serde(default)]
     pub occurrence: Option<i64>,
     /// With `occurrence`, edit every event of the series as that one was
