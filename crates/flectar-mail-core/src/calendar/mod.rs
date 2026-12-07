@@ -1553,10 +1553,25 @@ pub(crate) fn with_occurrence_partstat(
     let series = parse_ics(calendar)
         .into_iter()
         .find(|event| event.recurrence_id_ms.is_none())?;
-    let source = &parts.components[master];
-    // The occurrence's times are written as the series writes its start: a
-    // date, a floating local time, or else UTC, which RFC 5545 section
-    // 3.8.4.4 allows beside a start in a time zone.
+    let mut occurrence = occurrence_component(&parts.components[master], &series, original, now_ms);
+    if !set_partstat(&mut occurrence, attendee, partstat) {
+        return None;
+    }
+    parts.components.insert(master + 1, occurrence);
+    Some(parts.render())
+}
+
+/// A VEVENT of its own for the occurrence `original` names of `series`,
+/// whose VEVENT is `source`: the series' with the occurrence's times, and
+/// without what makes it repeat. The occurrence's times are written as the
+/// series writes its start: a date, a floating local time, or else UTC,
+/// which RFC 5545 section 3.8.4.4 allows beside a start in a time zone.
+fn occurrence_component(
+    source: &Component,
+    series: &IcsEvent,
+    original: i64,
+    now_ms: i64,
+) -> Component {
     let floating = source.own_lines().any(|line| {
         split_prop(line).is_some_and(|(name, params, value)| {
             name == "DTSTART"
@@ -1614,15 +1629,10 @@ pub(crate) fn with_occurrence_partstat(
             lines.extend(added.iter().cloned());
         }
     }
-    let mut occurrence = Component {
+    Component {
         kind: "VEVENT".into(),
         lines,
-    };
-    if !set_partstat(&mut occurrence, attendee, partstat) {
-        return None;
     }
-    parts.components.insert(master + 1, occurrence);
-    Some(parts.render())
 }
 
 /// Whether the calendar's organizer is marked as scheduled by the client

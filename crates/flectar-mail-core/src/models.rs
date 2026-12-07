@@ -4430,6 +4430,18 @@ pub struct UpdateEventArgs {
     /// Email an updated REQUEST ICS to attendees (organizer only).
     #[serde(default = "default_true")]
     pub notify: bool,
+    /// Edit one occurrence of a repeating event, the one with this
+    /// RECURRENCE-ID (ms since the epoch, UTC), with the fields above as
+    /// that occurrence is to read. Its guests hear of it from the calendar
+    /// server, which schedules (RFC 6638), as the answers to one occurrence
+    /// go.
+    #[serde(default)]
+    pub occurrence: Option<i64>,
+    /// With `occurrence`, edit every event of the series as that one was
+    /// edited: the series moves as far as it did and takes the fields that
+    /// changed, and events changed on their own keep their own changes.
+    #[serde(default)]
+    pub series: bool,
 }
 
 // Deliberately no `Debug`: it would print the CalDAV app password.

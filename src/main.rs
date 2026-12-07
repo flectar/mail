@@ -3671,6 +3671,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     all_day: event.all_day,
                     attendees: event.attendee_addresses,
                     notify: false,
+                    occurrence: None,
+                    series: false,
                 }))
                 .map(|_| ())
         } else {
