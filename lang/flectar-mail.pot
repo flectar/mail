@@ -755,8 +755,8 @@ msgstr ""
 msgid "New address-book entry"
 msgstr ""
 
-#: ui/app.slint:290 ui/app.slint:1675 ui/components/composer-fields.slint:123
-#: ui/app.slint:290 ui/app.slint:1675 ui/components/composer-fields.slint:123 ui/components/email-composer.slint:62
+#: ui/app.slint:290 ui/app.slint:1677 ui/components/composer-fields.slint:123
+#: ui/app.slint:290 ui/app.slint:1677 ui/components/composer-fields.slint:123 ui/components/email-composer.slint:62
 msgid "No connected account"
 msgstr ""
 
@@ -2278,11 +2278,11 @@ msgid "Use YYYY-MM-DD for the date and a time such as {}."
 msgstr ""
 
 #: ui/app.slint:732
-msgid "Event duration must be a number of minutes."
+msgid "Add an event title."
 msgstr ""
 
 #: ui/app.slint:733
-msgid "Add a title and choose a duration from 15 to 1440 minutes."
+msgid "Choose an end date and time after the start."
 msgstr ""
 
 #: ui/app.slint:734
@@ -3553,65 +3553,65 @@ msgstr ""
 msgid "Flectar Mail"
 msgstr ""
 
-#: ui/app.slint:1953 ui/app.slint:1966
+#: ui/app.slint:1955 ui/app.slint:1968
 msgid "Global Labels (local only)"
 msgstr ""
 
-#: ui/app.slint:2951
+#: ui/app.slint:2955
 msgid "Drop to start a new message"
 msgstr ""
 
-#: ui/app.slint:2959 ui/components/email-composer.slint:1363
+#: ui/app.slint:2963 ui/components/email-composer.slint:1363
 msgid "Pictures go in the text, and other files are attached."
 msgstr ""
 
-#: ui/app.slint:3025
+#: ui/app.slint:3029
 msgid "Empty Trash?"
 msgstr ""
 
-#: ui/app.slint:3025 ui/reader-window.slint:155 ui/views/files-view.slint:684
+#: ui/app.slint:3029 ui/reader-window.slint:155 ui/views/files-view.slint:684
 msgid "Delete permanently?"
 msgstr ""
 
-#: ui/app.slint:3029
+#: ui/app.slint:3033
 msgid "Permanently delete all messages in Trash across every connected account?"
 msgstr ""
 
-#: ui/app.slint:3030
+#: ui/app.slint:3034
 msgid "Permanently delete all messages in this account’s Trash?"
 msgstr ""
 
-#: ui/app.slint:3032
+#: ui/app.slint:3036
 msgid "Permanently delete the selected conversations from Trash?"
 msgstr ""
 
-#: ui/app.slint:3033 ui/reader-window.slint:156
+#: ui/app.slint:3037 ui/reader-window.slint:156
 msgid "Permanently delete this conversation from Trash?"
 msgstr ""
 
-#: ui/app.slint:3034 ui/app.slint:3086 ui/components/calendar.slint:1307
-#: ui/app.slint:3034 ui/app.slint:3086 ui/components/calendar.slint:1307 ui/reader-window.slint:157
+#: ui/app.slint:3038 ui/app.slint:3090 ui/components/calendar.slint:1307
+#: ui/app.slint:3038 ui/app.slint:3090 ui/components/calendar.slint:1307 ui/reader-window.slint:157
 msgid "This action cannot be undone."
 msgstr ""
 
-#: ui/app.slint:3035 ui/dialogs/settings-dialog.slint:2878
+#: ui/app.slint:3039 ui/dialogs/settings-dialog.slint:2878
 msgid "Empty Trash"
 msgstr ""
 
-#: ui/app.slint:3035 ui/reader-window.slint:158 ui/views/files-view.slint:766
-#: ui/app.slint:3035 ui/reader-window.slint:158 ui/views/files-view.slint:766
+#: ui/app.slint:3039 ui/reader-window.slint:158 ui/views/files-view.slint:766
+#: ui/app.slint:3039 ui/reader-window.slint:158 ui/views/files-view.slint:766
 msgid "Delete permanently"
 msgstr ""
 
-#: ui/app.slint:3057
+#: ui/app.slint:3061
 msgid "Move to Trash?"
 msgstr ""
 
-#: ui/app.slint:3060
+#: ui/app.slint:3064
 msgid "This message is scheduled to send. Moving it to Trash cancels the send."
 msgstr ""
 
-#: ui/app.slint:3062
+#: ui/app.slint:3066
 msgid ""
 "This conversation has a scheduled message. Moving it to Trash cancels the "
 "send."
@@ -3621,7 +3621,7 @@ msgid_plural ""
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:3063
+#: ui/app.slint:3067
 msgid ""
 "The selected mail has a scheduled message. Moving it to Trash cancels the "
 "send."
@@ -3631,109 +3631,109 @@ msgid_plural ""
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:3064
+#: ui/app.slint:3068
 msgid "Undo brings the mail back, but the send stays cancelled."
 msgid_plural "Undo brings the mail back, but the sends stay cancelled."
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:3065
+#: ui/app.slint:3069
 msgid "Move to Trash"
 msgstr ""
 
-#: ui/app.slint:3083
+#: ui/app.slint:3087
 msgid "Mark all as read?"
 msgstr ""
 
-#: ui/app.slint:3085
+#: ui/app.slint:3089
 msgid "All unread messages in {} will be marked as read."
 msgstr ""
 
-#: ui/app.slint:3087
+#: ui/app.slint:3091
 msgid "Mark all as read"
 msgstr ""
 
-#: ui/app.slint:3105
+#: ui/app.slint:3109
 msgid "Run this rule on the Inbox?"
 msgstr ""
 
-#: ui/app.slint:3107
+#: ui/app.slint:3111
 msgid "It matches one message there now."
 msgid_plural "It matches {n} messages there now."
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:3109
+#: ui/app.slint:3113
 msgid "One more can only be checked once its body is downloaded."
 msgid_plural "{n} more can only be checked once their bodies are downloaded."
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:3110
+#: ui/app.slint:3114
 msgid "Undo takes it back."
 msgstr ""
 
-#: ui/app.slint:3111
+#: ui/app.slint:3115
 msgid "Run rule"
 msgstr ""
 
-#: ui/app.slint:3130
+#: ui/app.slint:3134
 msgid "Replace changes made elsewhere?"
 msgstr ""
 
-#: ui/app.slint:3131
+#: ui/app.slint:3135
 msgid "Run replies before your filters?"
 msgstr ""
 
-#: ui/app.slint:3134
+#: ui/app.slint:3138
 msgid ""
 "The automatic replies script Flectar Mail keeps on your server was changed "
 "outside Flectar Mail."
 msgstr ""
 
-#: ui/app.slint:3135
+#: ui/app.slint:3139
 msgid ""
 "Your server runs this filter script of yours. Flectar Mail would run the "
 "automatic replies first, then your script, unchanged."
 msgstr ""
 
-#: ui/app.slint:3137
+#: ui/app.slint:3141
 msgid "Saving replaces those changes with what you set here."
 msgstr ""
 
-#: ui/app.slint:3138
+#: ui/app.slint:3142
 msgid "Your filters keep running, also once replies are off."
 msgstr ""
 
-#: ui/app.slint:3139
+#: ui/app.slint:3143
 msgid "Replace changes"
 msgstr ""
 
-#: ui/app.slint:3139
+#: ui/app.slint:3143
 msgid "Run both"
 msgstr ""
 
-#: ui/app.slint:3377
+#: ui/app.slint:3381
 msgid "Mailbox startup failed"
 msgstr ""
 
-#: ui/app.slint:3383
+#: ui/app.slint:3387
 msgid "Flectar Mail could not open local storage"
 msgstr ""
 
-#: ui/app.slint:3396
+#: ui/app.slint:3400
 msgid "Diagnostic ID: {}"
 msgstr ""
 
-#: ui/app.slint:3399
+#: ui/app.slint:3403
 msgid "Diagnostic ID {}"
 msgstr ""
 
-#: ui/app.slint:3404
+#: ui/app.slint:3408
 msgid "Retry"
 msgstr ""
 
-#: ui/app.slint:3412 ui/components/copyable-diagnostic.slint:43
+#: ui/app.slint:3416 ui/components/copyable-diagnostic.slint:43
 msgid "Copy diagnostics"
 msgstr ""
 
@@ -4677,7 +4677,7 @@ msgid "Reset filters"
 msgstr ""
 
 #: ui/components/calendar-agenda.slint:299 ui/components/calendar.slint:169
-#: ui/components/calendar-agenda.slint:299 ui/components/calendar.slint:169 ui/dialogs/calendar-event-dialog.slint:66
+#: ui/components/calendar-agenda.slint:299 ui/components/calendar.slint:169 ui/dialogs/calendar-event-dialog.slint:102
 msgid "New event"
 msgstr ""
 
@@ -8106,72 +8106,85 @@ msgstr ""
 msgid "DESCRIPTION"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:54
+#: ui/dialogs/calendar-event-dialog.slint:91
 msgid "Edit calendar event"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:54
+#: ui/dialogs/calendar-event-dialog.slint:91
 msgid "New calendar event"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:66
+#: ui/dialogs/calendar-event-dialog.slint:102
 msgid "Edit event"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:67
+#: ui/dialogs/calendar-event-dialog.slint:120
 msgid "TITLE"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:68
+#: ui/dialogs/calendar-event-dialog.slint:124
+#: ui/dialogs/calendar-event-dialog.slint:124
 msgid "Event title"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:69
-msgid "DATE"
+#: ui/dialogs/calendar-event-dialog.slint:129
+msgid "All day (end date included)"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:70
-msgid "START TIME"
+#: ui/dialogs/calendar-event-dialog.slint:135
+msgid "FROM"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:73
-msgid "DURATION (MINUTES)"
+#: ui/dialogs/calendar-event-dialog.slint:136
+msgid "Start date"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:74
-msgid "60"
+#: ui/dialogs/calendar-event-dialog.slint:137
+msgid "Start time"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:92
+#: ui/dialogs/calendar-event-dialog.slint:146
+msgid "TO"
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint:147
+msgid "End date"
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint:148
+msgid "End time"
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint:171
 msgid "Blue calendar"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:92
+#: ui/dialogs/calendar-event-dialog.slint:171
 msgid "Purple calendar"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:92
+#: ui/dialogs/calendar-event-dialog.slint:171
 msgid "Orange calendar"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:92
+#: ui/dialogs/calendar-event-dialog.slint:171
 msgid "Green calendar"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:106
-#: ui/dialogs/calendar-event-dialog.slint:106
+#: ui/dialogs/calendar-event-dialog.slint:188
+#: ui/dialogs/calendar-event-dialog.slint:188
 msgid "Create"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:124
+#: ui/dialogs/calendar-event-dialog.slint:206
 msgid "Save a repeating event?"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:125
+#: ui/dialogs/calendar-event-dialog.slint:207
 msgid "Change only this event, or every event in the series?"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:126
+#: ui/dialogs/calendar-event-dialog.slint:208
 msgid "Events changed on their own keep those changes."
 msgstr ""
 

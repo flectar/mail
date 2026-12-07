@@ -1032,6 +1032,7 @@ fn states() -> Vec<State> {
             app.set_active_view("calendar".into());
             app.set_calendar_event_title("Quarterly planning review".into());
             app.set_calendar_event_date("2026-10-19".into());
+            app.set_calendar_event_end_date("2026-10-19".into());
             app.set_calendar_editor_open(true);
         }),
         State {

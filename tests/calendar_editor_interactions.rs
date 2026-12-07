@@ -1,0 +1,291 @@
+//! Render and drive the production start/end editor without an account or display.
+use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::item_tree::ItemRc;
+use i_slint_core::window::WindowInner;
+use slint::platform::{
+    Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
+    software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+};
+use slint::{ComponentHandle, Rgb8Pixel, SharedString};
+use std::{
+    cell::{Cell, RefCell},
+    ops::ControlFlow,
+    rc::Rc,
+    time::Duration,
+};
+
+slint::slint! {
+    #[edition = "1.19"]
+    import { Palette } from "std-widgets.slint";
+    import { CalendarEventDialog } from "../ui/dialogs/calendar-event-dialog.slint";
+    import { AppTheme } from "../ui/design-system.slint";
+    export { MotionSettings } from "../ui/design-system.slint";
+    export component CalendarEditorHarness inherits Window {
+        preferred-width: 800px;
+        preferred-height: 720px;
+        in-out property <bool> dark: false;
+        in-out property <bool> open: true;
+        in property <bool> compact;
+        in property <bool> editing;
+        in property <bool> repeats;
+        in property <bool> all-day;
+        in-out property <string> event-title: "Planning session";
+        in-out property <string> start-date: "2026-12-10";
+        in-out property <string> start-time: "09:00";
+        in-out property <string> end-date: "2026-12-10";
+        in-out property <string> end-time: "10:00";
+        callback saved(string, string, string, string, string, int, bool);
+        init => { Palette.color-scheme = ColorScheme.light; }
+        changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+        background: AppTheme.surface;
+        CalendarEventDialog {
+            width: parent.width;
+            height: parent.height;
+            compact: root.compact;
+            accent: AppTheme.accent;
+            border: AppTheme.border;
+            border-subtle: AppTheme.border-subtle;
+            control-bg: AppTheme.control-bg;
+            muted-text: AppTheme.muted;
+            surface: AppTheme.surface;
+            title-color: AppTheme.heading;
+            calendar_editor_open <=> root.open;
+            calendar_event_editing: root.editing;
+            calendar_event_title <=> root.event-title;
+            calendar_event_date <=> root.start-date;
+            calendar_event_time <=> root.start-time;
+            calendar_event_end_date <=> root.end-date;
+            calendar_event_end_time <=> root.end-time;
+            calendar_event_repeats: root.repeats;
+            calendar_event_opened_date: "2026-12-10";
+            calendar_event_all_day: root.all-day;
+            calendar-save-event(title, date, time, end-date, end-time, color, series) => {
+                root.saved(title, date, time, end-date, end-time, color, series);
+            }
+        }
+    }
+}
+
+struct Headless(Rc<MinimalSoftwareWindow>);
+thread_local! {
+    static CLOCK: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(self.0.clone())
+    }
+
+    fn duration_since_start(&self) -> Duration {
+        CLOCK.get()
+    }
+}
+
+fn render(window: &Rc<MinimalSoftwareWindow>, name: &str) {
+    let size = window.size();
+    let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
+    // Theme changes start animations even with movement disabled. Settle two
+    // frames on the platform's virtual clock, without sleeps or real windows.
+    for _ in 0..2 {
+        CLOCK.set(CLOCK.get() + Duration::from_secs(1));
+        slint::platform::update_timers_and_animations();
+        window.request_redraw();
+        assert!(window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, size.width as usize);
+        }));
+    }
+    if let Some(directory) = std::env::var_os("FLECTAR_CALENDAR_EDITOR_SCREENSHOT_DIR") {
+        let directory = std::path::PathBuf::from(directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let bytes: Vec<_> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+        image::save_buffer(
+            directory.join(format!("{name}.png")),
+            &bytes,
+            size.width,
+            size.height,
+            image::ColorType::Rgb8,
+        )
+        .unwrap();
+    }
+}
+
+fn labelled(ui: &CalendarEditorHarness, label: &str) -> Option<ItemRc> {
+    let inner = WindowInner::from_pub(ui.window());
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item.is_visible()
+            && item
+                .accessible_string_property(AccessibleStringProperty::Label)
+                .as_deref()
+                == Some(label)
+        {
+            ControlFlow::Break(item.clone())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+}
+
+fn click(ui: &CalendarEditorHarness, label: &str) {
+    let item = labelled(ui, label).unwrap_or_else(|| panic!("no control labelled {label}"));
+    let rect = item.geometry();
+    let origin = item.map_to_window(rect.origin);
+    let position = slint::LogicalPosition::new(
+        origin.x + rect.size.width / 2.,
+        origin.y + rect.size.height / 2.,
+    );
+    assert!(position.x >= 0. && position.y >= 0.);
+    assert!(position.x < ui.window().size().width as f32);
+    assert!(position.y < ui.window().size().height as f32);
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+}
+
+fn key(ui: &CalendarEditorHarness, text: SharedString) {
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+fn replace(ui: &CalendarEditorHarness, label: &str, value: &str) {
+    click(ui, label);
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    key(ui, "a".into());
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    key(ui, value.into());
+}
+
+#[derive(Debug, PartialEq)]
+struct Saved {
+    title: String,
+    start_date: String,
+    start_time: String,
+    end_date: String,
+    end_time: String,
+    series: bool,
+}
+
+#[test]
+fn editor_submits_both_endpoints_and_preserves_series_scope_and_all_day_dates() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditorHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    let saved = Rc::new(RefCell::new(Vec::new()));
+    let result = saved.clone();
+    ui.on_saved(
+        move |title, start_date, start_time, end_date, end_time, _, series| {
+            result.borrow_mut().push(Saved {
+                title: title.to_string(),
+                start_date: start_date.to_string(),
+                start_time: start_time.to_string(),
+                end_date: end_date.to_string(),
+                end_time: end_time.to_string(),
+                series,
+            });
+        },
+    );
+    ui.show().unwrap();
+    for (name, width, height, compact) in [
+        ("desktop", 1320, 800, false),
+        ("tablet", 768, 1024, true),
+        ("phone", 390, 844, true),
+    ] {
+        ui.window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        ui.set_compact(compact);
+        for dark in [false, true] {
+            ui.set_dark(dark);
+            render(
+                &window,
+                &format!("{name}-{}", if dark { "dark" } else { "light" }),
+            );
+            for label in [
+                "Event title",
+                "Start date",
+                "Start time",
+                "End date",
+                "End time",
+            ] {
+                assert!(labelled(&ui, label).is_some());
+            }
+            if compact {
+                let title = labelled(&ui, "Event title").unwrap();
+                assert!(title.map_to_window(title.geometry().origin).y < 128.);
+            }
+            click(&ui, "Create");
+            let saved = saved.borrow();
+            let last = saved.last().unwrap();
+            assert_eq!(last.start_date, "2026-12-10");
+            assert_eq!(last.start_time, "09:00");
+            assert_eq!(last.end_date, "2026-12-10");
+            assert_eq!(last.end_time, "10:00");
+        }
+    }
+    // Both rows are editable with the keyboard, including an overnight range.
+    replace(&ui, "Start time", "23:30");
+    replace(&ui, "End date", "2026-12-12");
+    replace(&ui, "End time", "01:15");
+    render(&window, "phone-overnight");
+    click(&ui, "Create");
+    assert_eq!(
+        saved.borrow().last().unwrap(),
+        &Saved {
+            title: "Planning session".into(),
+            start_date: "2026-12-10".into(),
+            start_time: "23:30".into(),
+            end_date: "2026-12-12".into(),
+            end_time: "01:15".into(),
+            series: true,
+        }
+    );
+    // Existing recurrence scope confirmation still receives both endpoints.
+    ui.set_editing(true);
+    ui.set_repeats(true);
+    render(&window, "repeating");
+    let before = saved.borrow().len();
+    click(&ui, "Save");
+    render(&window, "series-question");
+    assert_eq!(saved.borrow().len(), before);
+    click(&ui, "This event");
+    assert!(!saved.borrow().last().unwrap().series);
+    render(&window, "after-occurrence");
+    click(&ui, "Save");
+    render(&window, "series-question-again");
+    click(&ui, "All events");
+    assert!(saved.borrow().last().unwrap().series);
+    // An occurrence moved to a different day is only saved on its own.
+    ui.set_start_date("2026-12-11".into());
+    render(&window, "moved-occurrence");
+    click(&ui, "Save");
+    assert!(!saved.borrow().last().unwrap().series);
+    ui.set_repeats(false);
+    ui.set_all_day(true);
+    for dark in [false, true] {
+        ui.set_dark(dark);
+        render(
+            &window,
+            &format!("all-day-{}", if dark { "dark" } else { "light" }),
+        );
+        assert!(labelled(&ui, "Start time").is_none());
+        assert!(labelled(&ui, "End time").is_none());
+        assert!(labelled(&ui, "Start date").is_some());
+        assert!(labelled(&ui, "End date").is_some());
+    }
+    // Actions remain reachable when the keyboard reduces the available height.
+    ui.window().set_size(slint::PhysicalSize::new(390, 400));
+    render(&window, "phone-short");
+    click(&ui, "Save");
+    click(&ui, "Cancel");
+    assert!(!ui.get_open());
+    ui.hide().unwrap();
+}

@@ -30,7 +30,6 @@ pub(crate) struct LocalCalendarEvent {
     pub(crate) given_end: Option<i64>,
     pub(crate) end: NaiveDateTime,
     pub(crate) start_minutes: i32,
-    pub(crate) duration_minutes: i32,
     pub(crate) color_index: i32,
     pub(crate) all_day: bool,
     pub(crate) account_id: i64,
@@ -55,42 +54,59 @@ pub(crate) struct LocalCalendarEvent {
 }
 
 impl LocalCalendarEvent {
-    /// The start and end to save for this event, as it now reads, from the
-    /// editor that opened it as `opened` and shows `date`, `time` and
-    /// `duration` in minutes. Each changes only when the user changed it
-    /// there, so a change that reached the event from its calendar meanwhile
-    /// stays, and so do the seconds the editor hides. An all-day event's
-    /// days begin at midnight UTC, as its copy writes them, wherever this
-    /// device is, and last whole days. An event without an end keeps none
-    /// until its duration changes. None when that local time doesn't exist
-    /// here, skipped as the clocks changed.
+    /// The editor shows the actual end, not the fallback used to draw an
+    /// event without one. All-day end dates are inclusive here; storage uses
+    /// the following midnight UTC (RFC 5545).
+    pub(crate) fn editor_end(&self) -> NaiveDateTime {
+        if self.given_end.is_none() {
+            return self
+                .date
+                .and_hms_opt(
+                    (self.start_minutes / 60) as u32,
+                    (self.start_minutes % 60) as u32,
+                    0,
+                )
+                .unwrap_or_else(|| self.date.and_time(NaiveTime::MIN));
+        }
+        if self.all_day {
+            (self.end - ChronoDuration::days(1))
+                .date()
+                .and_time(NaiveTime::MIN)
+        } else {
+            self.end
+        }
+    }
+
+    /// Each endpoint changes only when the user changed its visible date or
+    /// minute. Preserve hidden seconds, missing ends, and concurrent sync
+    /// changes to untouched endpoints.
     pub(crate) fn edited_times(
         &self,
         opened: &LocalCalendarEvent,
-        date: NaiveDate,
-        time: NaiveTime,
-        duration: i32,
-    ) -> Option<(i64, Option<i64>)> {
-        let minutes = time.hour() as i32 * 60 + time.minute() as i32;
-        let moved = date != opened.date || (!opened.all_day && minutes != opened.start_minutes);
+        start: NaiveDateTime,
+        end: NaiveDateTime,
+    ) -> Result<(i64, Option<i64>), EventTimeError> {
+        let minutes = start.hour() as i32 * 60 + start.minute() as i32;
+        let moved =
+            start.date() != opened.date || (!opened.all_day && minutes != opened.start_minutes);
         let starts_at = if !moved {
             self.occurrence_start
-        } else if self.all_day {
-            date.and_time(NaiveTime::MIN).and_utc().timestamp_millis()
         } else {
-            Local
-                .from_local_datetime(&date.and_time(time))
-                .earliest()?
-                .timestamp_millis()
+            editor_timestamp(start, self.all_day, false)?
         };
-        let length = if duration == opened.duration_minutes {
-            self.given_end.map(|end| end - self.occurrence_start)
-        } else if self.all_day {
-            Some(i64::from((duration + 1439) / 1440) * 86_400_000)
+        let opened_end = opened.editor_end();
+        let end_changed = end.date() != opened_end.date()
+            || (!opened.all_day
+                && (end.hour(), end.minute()) != (opened_end.hour(), opened_end.minute()));
+        let ends_at = if end_changed {
+            Some(editor_timestamp(end, self.all_day, true)?)
         } else {
-            Some(i64::from(duration) * 60_000)
+            self.given_end
         };
-        Some((starts_at, length.map(|length| starts_at + length)))
+        if ends_at.is_some_and(|end| end <= starts_at) {
+            return Err(EventTimeError::EndBeforeStart);
+        }
+        Ok((starts_at, ends_at))
     }
 
     /// One of the user's own made here, which they can delete.
@@ -124,6 +140,46 @@ impl LocalCalendarEvent {
             all_day: self.all_day,
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum EventTimeError {
+    MissingLocalTime,
+    EndBeforeStart,
+}
+
+fn editor_timestamp(value: NaiveDateTime, all_day: bool, end: bool) -> Result<i64, EventTimeError> {
+    if all_day {
+        let date = if end {
+            value
+                .date()
+                .succ_opt()
+                .ok_or(EventTimeError::EndBeforeStart)?
+        } else {
+            value.date()
+        };
+        Ok(date.and_time(NaiveTime::MIN).and_utc().timestamp_millis())
+    } else {
+        Local
+            .from_local_datetime(&value)
+            .earliest()
+            .map(|value| value.timestamp_millis())
+            .ok_or(EventTimeError::MissingLocalTime)
+    }
+}
+
+/// Resolve both local endpoints independently: a multi-day appointment can
+/// cross a daylight-saving change and need not last an exact number of days.
+pub(crate) fn new_event_times(
+    start: NaiveDateTime,
+    end: NaiveDateTime,
+) -> Result<(i64, i64), EventTimeError> {
+    let start = editor_timestamp(start, false, false)?;
+    let end = editor_timestamp(end, false, true)?;
+    if end <= start {
+        return Err(EventTimeError::EndBeforeStart);
+    }
+    Ok((start, end))
 }
 
 #[derive(Clone)]
@@ -323,14 +379,6 @@ pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
         } else {
             start.time().hour() as i32 * 60 + start.time().minute() as i32
         },
-        // As the editor shows it: an event without an end takes no time, or
-        // for an all-day one, its day (RFC 5545 §3.6.1).
-        duration_minutes: event
-            .ends_at
-            .map(|end| {
-                (end.saturating_sub(event.starts_at) / 60_000).clamp(0, i64::from(i32::MAX)) as i32
-            })
-            .unwrap_or(if event.all_day { 1440 } else { 0 }),
         color_index: i32::try_from(event.calendar_id.unwrap_or(event.account_id).rem_euclid(4))
             .unwrap_or_default(),
         all_day: event.all_day,
@@ -1092,7 +1140,6 @@ mod tests {
             ),
             end: starts + ChronoDuration::minutes(duration),
             start_minutes: start,
-            duration_minutes: duration as i32,
             color_index: id.rem_euclid(4),
             all_day,
             account_id: 0,
@@ -1117,54 +1164,204 @@ mod tests {
     #[test]
     fn editing_changes_only_what_the_user_changed() {
         let ten = NaiveTime::from_hms_opt(10, 0, 0).unwrap();
+        let eleven = NaiveTime::from_hms_opt(11, 0, 0).unwrap();
+        let start = date(8).and_time(ten);
+        let end = date(8).and_time(eleven);
         let mut timed = event(1, 8, 600, 60, false);
         timed.occurrence_start += 45_000;
         timed.given_end = timed.given_end.map(|end| end + 55_000);
+        timed.end += ChronoDuration::seconds(55);
         // Saved as it opened, it keeps the seconds the editor hides.
         assert_eq!(
-            timed.edited_times(&timed, date(8), ten, 60),
-            Some((timed.occurrence_start, timed.given_end)),
+            timed.edited_times(&timed, start, end),
+            Ok((timed.occurrence_start, timed.given_end)),
         );
         // Moved by its calendar while the editor was open, it stays so.
         let mut synced = timed.clone();
         synced.occurrence_start += 3_600_000;
         synced.given_end = synced.given_end.map(|end| end + 3_600_000);
         assert_eq!(
-            synced.edited_times(&timed, date(8), ten, 60),
-            Some((synced.occurrence_start, synced.given_end)),
+            synced.edited_times(&timed, start, end),
+            Ok((synced.occurrence_start, synced.given_end)),
         );
-        // Made longer here, it keeps the start its calendar gave it.
+        // Changing the end keeps the start its calendar gave it.
+        let new_end = date(9).and_time(eleven);
         assert_eq!(
-            synced.edited_times(&timed, date(8), ten, 90),
-            Some((
+            synced.edited_times(&timed, start, new_end),
+            Ok((
                 synced.occurrence_start,
-                Some(synced.occurrence_start + 90 * 60_000)
+                Some(
+                    Local
+                        .from_local_datetime(&new_end)
+                        .earliest()
+                        .unwrap()
+                        .timestamp_millis()
+                )
             )),
         );
-        // Without an end, it keeps none until its length changes.
+        // Changing only the start never silently shifts the explicit end.
+        let new_start = date(7).and_time(ten);
+        assert_eq!(
+            synced.edited_times(&timed, new_start, end),
+            Ok((
+                Local
+                    .from_local_datetime(&new_start)
+                    .earliest()
+                    .unwrap()
+                    .timestamp_millis(),
+                synced.given_end,
+            )),
+        );
+    }
+
+    #[test]
+    fn editing_preserves_missing_ends_until_an_end_is_chosen() {
         let mut point = event(3, 8, 600, 0, false);
         point.given_end = None;
-        let eleven = NaiveTime::from_hms_opt(11, 0, 0).unwrap();
-        let (start, end) = point.edited_times(&point, date(8), eleven, 0).unwrap();
+        let shown_end = point.editor_end();
+        assert_eq!(shown_end, date(8).and_hms_opt(10, 0, 0).unwrap());
+        let moved = date(9).and_hms_opt(11, 0, 0).unwrap();
+        let (start, end) = point.edited_times(&point, moved, shown_end).unwrap();
         assert_eq!(end, None);
+        let new_end = moved + ChronoDuration::minutes(30);
         assert_eq!(
-            point.edited_times(&point, date(8), eleven, 30),
-            Some((start, Some(start + 30 * 60_000))),
+            point.edited_times(&point, moved, new_end),
+            Ok((start, Some(start + 30 * 60_000))),
         );
-        // An all-day event moves by whole days at midnight UTC.
+    }
+
+    #[test]
+    fn all_day_editor_uses_inclusive_dates_and_utc_midnights() {
         let all_day = event(2, 8, 0, 3 * 1440, true);
-        let moved = date(9)
+        let midnight = |day| date(day).and_time(NaiveTime::MIN);
+        assert_eq!(all_day.editor_end(), midnight(10));
+        assert_eq!(
+            all_day.edited_times(&all_day, midnight(9), midnight(11)),
+            Ok((
+                midnight(9).and_utc().timestamp_millis(),
+                Some(midnight(12).and_utc().timestamp_millis())
+            )),
+        );
+        // A one-day event ends at midnight on the following day.
+        assert_eq!(
+            all_day.edited_times(&all_day, midnight(9), midnight(9)),
+            Ok((
+                midnight(9).and_utc().timestamp_millis(),
+                Some(midnight(10).and_utc().timestamp_millis())
+            )),
+        );
+        let mut no_end = event(3, 8, 0, 1440, true);
+        no_end.given_end = None;
+        assert_eq!(no_end.editor_end(), midnight(8));
+        assert_eq!(
+            no_end.edited_times(&no_end, midnight(9), midnight(8)),
+            Ok((midnight(9).and_utc().timestamp_millis(), None)),
+        );
+        assert_eq!(
+            all_day.edited_times(&all_day, midnight(9), midnight(7)),
+            Err(EventTimeError::EndBeforeStart),
+        );
+    }
+
+    #[test]
+    fn new_events_accept_explicit_overnight_multi_day_and_short_ranges() {
+        let start = date(8).and_hms_opt(23, 30, 0).unwrap();
+        for end in [
+            start + ChronoDuration::minutes(1),
+            date(9).and_hms_opt(1, 0, 0).unwrap(),
+            date(12).and_hms_opt(10, 15, 0).unwrap(),
+        ] {
+            assert_eq!(
+                new_event_times(start, end),
+                Ok((
+                    Local
+                        .from_local_datetime(&start)
+                        .earliest()
+                        .unwrap()
+                        .timestamp_millis(),
+                    Local
+                        .from_local_datetime(&end)
+                        .earliest()
+                        .unwrap()
+                        .timestamp_millis(),
+                )),
+            );
+        }
+        for end in [
+            start,
+            start - ChronoDuration::minutes(1),
+            start - ChronoDuration::days(1),
+        ] {
+            assert_eq!(
+                new_event_times(start, end),
+                Err(EventTimeError::EndBeforeStart)
+            );
+        }
+    }
+
+    #[test]
+    fn editing_rejects_an_end_before_the_current_start() {
+        let opened = event(1, 8, 600, 60, false);
+        let mut synced = opened.clone();
+        synced.occurrence_start = date(10)
             .and_time(NaiveTime::MIN)
             .and_utc()
             .timestamp_millis();
         assert_eq!(
-            all_day.edited_times(&all_day, date(9), NaiveTime::MIN, 3 * 1440),
-            Some((moved, Some(moved + 3 * 86_400_000))),
+            synced.edited_times(
+                &opened,
+                date(8).and_hms_opt(10, 0, 0).unwrap(),
+                date(9).and_hms_opt(11, 0, 0).unwrap(),
+            ),
+            Err(EventTimeError::EndBeforeStart),
+        );
+    }
+
+    #[test]
+    fn local_endpoints_respect_daylight_saving_changes() {
+        // Run in UTC as well as TZ=Europe/Copenhagen. Resolve the endpoints,
+        // rather than adding 24 hours to the first timestamp.
+        let start = NaiveDate::from_ymd_opt(2026, 3, 28)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        let end = start + ChronoDuration::days(1);
+        let (start_ms, end_ms) = new_event_times(start, end).unwrap();
+        assert_eq!(
+            start_ms,
+            Local
+                .from_local_datetime(&start)
+                .earliest()
+                .unwrap()
+                .timestamp_millis()
         );
         assert_eq!(
-            all_day.edited_times(&all_day, date(9), NaiveTime::MIN, 60),
-            Some((moved, Some(moved + 86_400_000))),
+            end_ms,
+            Local
+                .from_local_datetime(&end)
+                .earliest()
+                .unwrap()
+                .timestamp_millis()
         );
+        let gap = NaiveDate::from_ymd_opt(2026, 3, 29)
+            .unwrap()
+            .and_hms_opt(2, 30, 0)
+            .unwrap();
+        if Local.from_local_datetime(&gap).earliest().is_none() {
+            assert_eq!(
+                new_event_times(gap, end),
+                Err(EventTimeError::MissingLocalTime)
+            );
+            assert_eq!(
+                new_event_times(start, gap),
+                Err(EventTimeError::MissingLocalTime)
+            );
+            let opened = event(1, 8, 600, 60, false);
+            assert_eq!(
+                opened.edited_times(&opened, gap, end),
+                Err(EventTimeError::MissingLocalTime)
+            );
+        }
     }
 
     #[test]
@@ -1196,7 +1393,8 @@ mod tests {
         let shown = core_calendar_event(event.clone());
         assert!(shown.editable);
         assert!(!shown.deletable() && !shown.removable());
-        assert_eq!((shown.given_end, shown.duration_minutes), (None, 0));
+        assert_eq!(shown.given_end, None);
+        assert_eq!(shown.editor_end().date(), shown.date);
         // One occurrence of a series asks which events the change is for.
         event.rrule = Some("FREQ=WEEKLY".into());
         event.recurrence_id = Some(event.starts_at);
@@ -1210,7 +1408,7 @@ mod tests {
         event.all_day = true;
         let local = core_calendar_event(event);
         assert!(local.deletable() && !local.removable());
-        assert_eq!(local.duration_minutes, 1440);
+        assert_eq!(local.editor_end().date(), local.date);
     }
 
     #[test]

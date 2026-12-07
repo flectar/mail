@@ -1,9 +1,44 @@
-import { HorizontalBox } from "std-widgets.slint";
+import { HorizontalBox, ScrollView } from "std-widgets.slint";
 import { Button } from "../components/button.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { LineEdit } from "../components/controls.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+
+component EventTimeFields inherits VerticalLayout {
+    in property <string> label;
+    in property <string> date-label;
+    in property <string> time-label;
+    in property <string> time-placeholder;
+    in property <bool> compact;
+    in property <bool> all-day;
+    in property <color> label-color;
+    in-out property <string> date;
+    in-out property <string> time;
+    spacing: 4px;
+    Text {
+        text: root.label;
+        color: root.label-color;
+        font-size: TypeScale.caption;
+        font-weight: 700;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        LineEdit {
+            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+            text <=> root.date;
+            placeholder-text: @tr("YYYY-MM-DD");
+            input-label: root.date-label;
+        }
+        if !root.all-day : LineEdit {
+            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+            text <=> root.time;
+            placeholder-text: root.time-placeholder;
+            input-label: root.time-label;
+        }
+    }
+}
 
 export component CalendarEventDialog inherits Rectangle {
     in property <bool> compact: false;
@@ -21,7 +56,10 @@ export component CalendarEventDialog inherits Rectangle {
     in-out property <string> calendar_event_time: "09:00";
     // A time on the user's clock, shown while the time field is empty.
     in property <string> time-placeholder: "13:30";
-    in-out property <string> calendar_event_duration: "60";
+    in-out property <string> calendar_event_end_date: "";
+    in-out property <string> calendar_event_end_time: "10:00";
+    // Existing all-day events keep date-only, inclusive endpoints in the UI.
+    in property <bool> calendar_event_all_day: false;
     in-out property <int> calendar_event_color: 0;
     // One event of a repeating series is edited, from the date it had then:
     // saving asks whether the change is for that event or for every event in
@@ -30,13 +68,12 @@ export component CalendarEventDialog inherits Rectangle {
     in property <string> calendar_event_opened_date;
     // The event edited came without a title, and may be saved so.
     in property <bool> calendar_event_untitled: false;
-    // The title, date, start time, duration and color, and whether the change
-    // is for every event in the series.
-    callback calendar-save-event(string, string, string, string, int, bool);
+    // Title, start date/time, end date/time, color, and series scope.
+    callback calendar-save-event(string, string, string, string, string, int, bool);
     private property <bool> asking-series: false;
 
     function save(series: bool) {
-        root.calendar-save-event(root.calendar_event_title, root.calendar_event_date, root.calendar_event_time, root.calendar_event_duration, root.calendar_event_color, series);
+        root.calendar-save-event(root.calendar_event_title, root.calendar_event_date, root.calendar_event_time, root.calendar_event_end_date, root.calendar_event_end_time, root.calendar_event_color, series);
     }
 
         Rectangle {
@@ -52,11 +89,10 @@ export component CalendarEventDialog inherits Rectangle {
             Rectangle {
                 accessible-role: groupbox;
                 accessible-label: root.calendar_event_editing ? @tr("Edit calendar event") : @tr("New calendar event");
-                x: root.compact ? 0px : (parent.width - 420px) / 2;
+                x: (parent.width - self.width) / 2;
                 y: root.compact ? 0px : (parent.height - self.height) / 2;
-                width: root.compact ? parent.width : 420px;
-                // Fields stack below their labels, which grow with the platform font.
-                height: root.compact ? parent.height : event-divider.y + 86px;
+                width: root.compact ? parent.width : min(420px, parent.width - 32px);
+                height: root.compact ? parent.height : min(parent.height - 32px, event-heading.height + event-fields.preferred-height + 144px);
                 border-radius: root.compact ? 0px : LayoutMetrics.corner-base * 1.2;
                 border-width: root.compact ? 0px : 1px;
                 border-color: root.border;
@@ -64,39 +100,85 @@ export component CalendarEventDialog inherits Rectangle {
                 TouchArea { }
 
                 event-heading := Text { x: 24px; y: 22px; width: parent.width - 48px; height: max(28px, self.preferred-height); text: root.calendar_event_editing ? @tr("Edit event") : @tr("New event"); color: root.title-color; font-size: TypeScale.title-small; font-weight: 700; }
-                title-label := Text { x: 24px; y: event-heading.y + event-heading.height + 16px; width: parent.width - 48px; height: max(18px, self.preferred-height); text: @tr("TITLE"); color: root.muted-text; font-size: TypeScale.caption; font-weight: 700; }
-                title-field := LineEdit { x: 24px; y: title-label.y + title-label.height + 4px; width: parent.width - 48px; height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height; text <=> root.calendar_event_title; placeholder-text: @tr("Event title"); }
-                date-label := Text { x: 24px; y: title-field.y + 54px; width: (parent.width - 56px) / 2; height: max(18px, max(self.preferred-height, start-label.preferred-height)); wrap: word-wrap; text: @tr("DATE"); color: root.muted-text; font-size: TypeScale.caption; font-weight: 700; }
-                start-label := Text { x: parent.width / 2 + 4px; y: date-label.y; width: (parent.width - 56px) / 2; height: date-label.height; wrap: word-wrap; text: @tr("START TIME"); color: root.muted-text; font-size: TypeScale.caption; font-weight: 700; }
-                date-field := LineEdit { x: 24px; y: date-label.y + date-label.height + 4px; width: (parent.width - 56px) / 2; height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height; text <=> root.calendar_event_date; placeholder-text: @tr("YYYY-MM-DD"); }
-                LineEdit { x: parent.width / 2 + 4px; y: date-field.y; width: (parent.width - 56px) / 2; height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height; text <=> root.calendar_event_time; placeholder-text: root.time-placeholder; }
-                duration-label := Text { x: 24px; y: date-field.y + 54px; width: (parent.width - 56px) / 2; height: max(18px, max(self.preferred-height, calendar-label.preferred-height)); wrap: word-wrap; text: @tr("DURATION (MINUTES)"); color: root.muted-text; font-size: TypeScale.caption; font-weight: 700; }
-                duration-field := LineEdit { x: 24px; y: duration-label.y + duration-label.height + 4px; width: (parent.width - 56px) / 2; height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height; text <=> root.calendar_event_duration; placeholder-text: @tr("60"); input-type: InputType.number; }
-                calendar-label := Text { x: parent.width / 2 + 4px; y: duration-label.y; width: (parent.width - 56px) / 2; height: duration-label.height; wrap: word-wrap; text: @tr("CALENDAR"); color: root.muted-text; font-size: TypeScale.caption; font-weight: 700; }
-                HorizontalBox {
-                    x: parent.width / 2 + 4px;
-                    y: duration-field.y;
-                    width: (parent.width - 56px) / 2;
-                    height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-                    spacing: 8px;
-                    for color in [0, 1, 2, 3] : Rectangle {
-                        width: max(30px, (parent.width - 24px) / 4);
-                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-                        border-radius: LayoutMetrics.corner-radius;
-                        border-width: root.calendar_event_color == color ? 2px : 0px;
-                        border-color: root.accent;
-                        background: root.control-bg;
-                        Rectangle { x: 10px; y: 10px; width: 16px; height: 16px; border-radius: LayoutMetrics.corner-base * 0.5; background: color == 0 ? #3478f6 : color == 1 ? #8b5cf6 : color == 2 ? #e87924 : #26a269; }
-                        TouchArea {
-                            accessible-role: radio-button;
-                            accessible-label: color == 0 ? @tr("Blue calendar") : color == 1 ? @tr("Purple calendar") : color == 2 ? @tr("Orange calendar") : @tr("Green calendar");
-                            accessible-checked: root.calendar_event_color == color;
-                            clicked => { root.calendar_event_color = color; }
-                            mouse-cursor: pointer;
+                fields-scroll := ScrollView {
+                    x: 20px;
+                    y: event-heading.y + event-heading.height + 12px;
+                    width: parent.width - 40px;
+                    height: max(0px, event-divider.y - self.y - 12px);
+                    content-width: self.visible-width;
+                    horizontal-scrollbar-policy: always-off;
+                    mouse-drag-pan-enabled: root.compact;
+                    event-fields := VerticalLayout {
+                        x: 0px;
+                        y: 0px;
+                        width: fields-scroll.visible-width;
+                        height: self.preferred-height;
+                        padding: 4px;
+                        spacing: 16px;
+                        VerticalLayout {
+                            spacing: 4px;
+                            Text { text: @tr("TITLE"); color: root.muted-text; font-size: TypeScale.caption; font-weight: 700; wrap: word-wrap; }
+                            LineEdit {
+                                height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                                text <=> root.calendar_event_title;
+                                placeholder-text: @tr("Event title");
+                                input-label: @tr("Event title");
+                            }
+                        }
+                        if root.calendar_event_all_day : Text {
+                            text: @tr("All day (end date included)");
+                            color: root.muted-text;
+                            font-size: TypeScale.caption;
+                            wrap: word-wrap;
+                        }
+                        EventTimeFields {
+                            label: @tr("FROM");
+                            date-label: @tr("Start date");
+                            time-label: @tr("Start time");
+                            label-color: root.muted-text;
+                            compact: root.compact;
+                            all-day: root.calendar_event_all_day;
+                            date <=> root.calendar_event_date;
+                            time <=> root.calendar_event_time;
+                            time-placeholder: root.time-placeholder;
+                        }
+                        EventTimeFields {
+                            label: @tr("TO");
+                            date-label: @tr("End date");
+                            time-label: @tr("End time");
+                            label-color: root.muted-text;
+                            compact: root.compact;
+                            all-day: root.calendar_event_all_day;
+                            date <=> root.calendar_event_end_date;
+                            time <=> root.calendar_event_end_time;
+                            time-placeholder: root.time-placeholder;
+                        }
+                        VerticalLayout {
+                            spacing: 4px;
+                            Text { text: @tr("CALENDAR"); color: root.muted-text; font-size: TypeScale.caption; font-weight: 700; wrap: word-wrap; }
+                            HorizontalBox {
+                                padding: 0px;
+                                spacing: 8px;
+                                for color in [0, 1, 2, 3] : Rectangle {
+                                    height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                                    border-radius: LayoutMetrics.corner-radius;
+                                    border-width: root.calendar_event_color == color ? 2px : 0px;
+                                    border-color: root.accent;
+                                    background: root.control-bg;
+                                    Rectangle { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 16px; height: 16px; border-radius: LayoutMetrics.corner-base * 0.5; background: color == 0 ? #3478f6 : color == 1 ? #8b5cf6 : color == 2 ? #e87924 : #26a269; }
+                                    TouchArea {
+                                        accessible-role: radio-button;
+                                        accessible-label: color == 0 ? @tr("Blue calendar") : color == 1 ? @tr("Purple calendar") : color == 2 ? @tr("Orange calendar") : @tr("Green calendar");
+                                        accessible-checked: root.calendar_event_color == color;
+                                        clicked => { root.calendar_event_color = color; }
+                                        mouse-cursor: pointer;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                event-divider := Rectangle { x: 0px; y: root.compact ? root.height - 72px : duration-field.y + 64px; width: parent.width; height: 1px; background: root.border-subtle; }
+                event-divider := Rectangle { x: 0px; y: parent.height - (root.compact ? 72px : 86px); width: parent.width; height: 1px; background: root.border-subtle; }
                 Button { x: save-button.x - self.width - 8px; y: save-button.y; width: max(82px, self.content-width); height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height; text: @tr("Cancel"); clicked => { root.calendar_editor_open = false; } }
                 save-button := Button {
                     x: parent.width - self.width - 24px;
