@@ -58,8 +58,8 @@ export component EventReminderSettings inherits Rectangle {
             compact: root.compact;
             title: @tr("Event reminders");
             // Android's alarm starts the app for a reminder, unless the app
-            // is restricted in the background. iOS shows the reminders
-            // handed to it ahead by itself.
+            // is restricted in the background. iOS, macOS and Windows show
+            // the reminders handed to them ahead by themselves.
             description: EventReminders.while-closed
                 && (AppIcon.platform != "android" || SystemNotifications.background-checks != "off")
                 ? @tr("Remind me before events start.")

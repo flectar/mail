@@ -31,12 +31,22 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       actions: read
+      contents: read
       pages: write
       id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}rpm/
+    env:
+      # The fingerprint docs/install.md gives users to check.
+      RELEASE_KEY: 01E9ED3DE7C7D405C1A6D0F0A97704A7D78B33EF
     steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: source
+          sparse-checkout: scripts/rpm-repo-pages.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: rpm-repository
@@ -44,9 +54,6 @@ jobs:
           run-id: ${{ inputs.run-id }}
           github-token: ${{ github.token }}
       - name: Check the repository is complete and signed by the release key
-        env:
-          # The fingerprint docs/install.md gives users to check.
-          RELEASE_KEY: 01E9ED3DE7C7D405C1A6D0F0A97704A7D78B33EF
         run: |
           cd site/rpm
           test -f flectar-mail.repo
@@ -62,6 +69,10 @@ jobs:
             echo "::error::Signed by $fingerprint, not the release key $RELEASE_KEY."
             exit 1
           fi
+      # Pages lists no directories and needs an index.html at the top of the
+      # site, so the repository's address would otherwise show a 404.
+      - name: Add the index pages
+        run: python3 source/scripts/rpm-repo-pages.py site "$RELEASE_KEY"
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
