@@ -621,7 +621,9 @@ export component MailReadingPane inherits FocusScope {
     private property <length> attachment-detail-line: max(17px, attachment-detail-probe.preferred-height);
     private property <length> attachment-card-height: 5px + root.attachment-name-line + root.attachment-detail-line;
     private property <length> attachment-section-height: MailAttachments.rows.length > 0
-        ? 14px + root.attachment-heading-line + MailAttachments.rows.length * (root.attachment-card-height + 4px)
+        // 8px top padding and the heading, then each row (card + 4px) with
+        // the layout's 6px spacing before it.
+        ? 8px + root.attachment-heading-line + MailAttachments.rows.length * (root.attachment-card-height + 10px)
         : 0px;
     // The read receipts that came back for a message the user sent follow
     // its attachments, one line each and a button past three.
@@ -2687,3 +2689,4 @@ export component MailReadingPane inherits FocusScope {
                     report-issue => { root.report_rendering_issue(); }
                 }
 }
+
