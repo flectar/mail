@@ -47,9 +47,9 @@ export component TextEdit inherits Rectangle {
         opacity: root.enabled ? 1 : 0.5;
 
         Text {
-            x: 12px;
+            x: root.flat ? 0px : 12px;
             y: 10px;
-            width: parent.width - 24px;
+            width: parent.width - (root.flat ? 0px : 24px);
             visible: root.text == "";
             text: root.placeholder-text;
             color: AppTheme.placeholder;
@@ -62,9 +62,9 @@ export component TextEdit inherits Rectangle {
 
         // Longer text scrolls inside the field, and the caret stays in view.
         editor-scroll := ScrollView {
-            x: 12px;
+            x: root.flat ? 0px : 12px;
             y: 10px;
-            width: parent.width - 24px;
+            width: parent.width - (root.flat ? 0px : 24px);
             height: parent.height - 20px;
             content-width: self.visible-width;
             content-height: editor.height;
