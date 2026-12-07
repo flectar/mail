@@ -5476,28 +5476,28 @@ msgstr ""
 msgid "Confirm"
 msgstr ""
 
-#: ui/components/controls.slint:149 ui/dialogs/settings-dialog.slint:1700
+#: ui/components/controls.slint:151 ui/dialogs/settings-dialog.slint:1700
 msgid "On"
 msgstr ""
 
-#: ui/components/controls.slint:149 ui/dialogs/settings-dialog.slint:837
-#: ui/components/controls.slint:149 ui/dialogs/settings-dialog.slint:837 ui/dialogs/settings-dialog.slint:1700
+#: ui/components/controls.slint:151 ui/dialogs/settings-dialog.slint:837
+#: ui/components/controls.slint:151 ui/dialogs/settings-dialog.slint:837 ui/dialogs/settings-dialog.slint:1700
 msgid "Off"
 msgstr ""
 
-#: ui/components/controls.slint:202 ui/views/mail-list-pane.slint:960
+#: ui/components/controls.slint:204 ui/views/mail-list-pane.slint:960
 msgid "Clear selection"
 msgstr ""
 
-#: ui/components/controls.slint:202
+#: ui/components/controls.slint:204
 msgid "Select"
 msgstr ""
 
-#: ui/components/controls.slint:714
+#: ui/components/controls.slint:716
 msgid "Hide password"
 msgstr ""
 
-#: ui/components/controls.slint:714
+#: ui/components/controls.slint:716
 msgid "Show password"
 msgstr ""
 

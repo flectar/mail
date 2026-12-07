@@ -99,7 +99,9 @@ export component TextEdit inherits Rectangle {
     copy => { editor.copy(); }
     set-selection(anchor, cursor) => { editor.set-selection-offsets(anchor, cursor); }
 
-    if editor.has-focus : FocusRing {
+    // A flat reader shows its focus with the caret and the selection, as
+    // a document does, rather than with a ring around the text.
+    if editor.has-focus && !root.flat : FocusRing {
         radius: root.border-radius;
         around-width: root.width;
         around-height: root.height;
