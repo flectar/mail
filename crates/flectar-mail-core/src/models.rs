@@ -4332,7 +4332,9 @@ pub struct CreateEventArgs {
     pub ends_at: i64,
     #[serde(default)]
     pub all_day: bool,
-    /// Invites are emailed (ICS METHOD:REQUEST) to every attendee.
+    /// Each is invited once: by the server of the event's calendar when it
+    /// invites guests itself (a CalDAV server that schedules, or Exchange),
+    /// else by mail (ICS METHOD:REQUEST).
     #[serde(default)]
     pub attendees: Vec<Address>,
 }
