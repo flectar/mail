@@ -1,5 +1,5 @@
 import { AccountMailPreferences } from "../components/account-mail-preferences.slint";
-import { PopupMenu, PopupMenuEntry } from "../components/popup-menu.slint";
+import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "../components/popup-menu.slint";
 import { ZoomControls } from "../components/zoom-controls.slint";
 import { HorizontalBox, ListView, ScrollView, VerticalBox } from "std-widgets.slint";
 import { MailAttachments, EmailReader, EmailLink, EmailTile, MailLabelRow, MailboxRole, MessageDetails, OpenMessages, ThreadMessageRow } from "../models.slint";
@@ -197,6 +197,98 @@ component MessageDetailRow inherits HorizontalLayout {
     }
 }
 
+// A message's details, which its header opens: who it's from and to, and
+// when. They open under the line they describe, or over the header when they
+// don't fit there and it has more room over it, as the menus do. Taller than
+// the room, as a long list of recipients can be, they scroll, 8px clear of the
+// window's edge. A plain root, so Slint builds them once and not into each
+// header.
+component MessageDetailsPopup {
+    in property <MessageDetails> details;
+    // Where the details start across the header, and how far under its top.
+    in property <length> start;
+    in property <length> top;
+    in property <color> border;
+    in property <color> heading;
+    in property <color> secondary-text;
+
+    private property <length> room-below: PopupMenuSpace.window-height - root.absolute-position.y - root.top;
+    private property <length> room-above: root.absolute-position.y - 4px;
+
+    public function open() {
+        popup.show();
+    }
+
+    pure function above(height: length) -> bool {
+        return PopupMenuSpace.window-height > 0px && height > root.room-below
+            && root.room-above > root.room-below;
+    }
+
+    pure function fitted-height(height: length) -> length {
+        let room = root.above(height) ? root.room-above : root.room-below;
+        return PopupMenuSpace.window-height <= 0px || height <= room ? height : room - 8px;
+    }
+
+    popup := PopupWindow {
+        x: root.start;
+        y: root.above(rows.preferred-height + 2px) ? -4px - self.height : root.top;
+        width: min(460px, max(240px, root.width - self.x - 8px));
+        height: root.fitted-height(rows.preferred-height + 2px);
+        close-policy: close-on-click-outside;
+
+        Rectangle {
+            background: AppTheme.surface;
+            border-radius: LayoutMetrics.container-radius;
+            border-width: 1px;
+            border-color: root.border;
+            drop-shadow-blur: 18px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: #00000040;
+            clip: true;
+
+            ScrollView {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                content-height: rows.preferred-height;
+                horizontal-scrollbar-policy: always-off;
+
+                rows := VerticalLayout {
+                    width: parent.width;
+                    padding: 13px;
+                    spacing: 8px;
+
+                    MessageDetailRow {
+                        label: @tr("From");
+                        values: [root.details.from];
+                        label-color: root.secondary-text;
+                        value-color: root.heading;
+                    }
+                    if root.details.to.length > 0 : MessageDetailRow {
+                        label: @tr("To");
+                        values: root.details.to;
+                        label-color: root.secondary-text;
+                        value-color: root.heading;
+                    }
+                    if root.details.cc.length > 0 : MessageDetailRow {
+                        label: @tr("Cc");
+                        values: root.details.cc;
+                        label-color: root.secondary-text;
+                        value-color: root.heading;
+                    }
+                    MessageDetailRow {
+                        label: @tr("Date");
+                        values: [root.details.date];
+                        label-color: root.secondary-text;
+                        value-color: root.heading;
+                    }
+                }
+            }
+        }
+    }
+}
+
 // One conversation message header. The selected row becomes the open
 // accordion section; every other row remains a compact, directly selectable
 // summary in chronological order.
@@ -260,7 +352,7 @@ component ThreadMessageHeader inherits Rectangle {
     // The open message's header shows its details; another one opens.
     function activate() {
         if root.selected {
-            details-popup.show();
+            details-popup.open();
         } else if root.thread-interactive {
             root.open();
         }
@@ -396,53 +488,17 @@ component ThreadMessageHeader inherits Rectangle {
         clicked => { root.collapse(); }
     }
 
-    details-popup := PopupWindow {
-        x: root.content-x - 6px;
-        y: detail-line.y + detail-line.height + 4px;
-        width: min(460px, max(240px, root.width - self.x - 8px));
-        height: details-card.preferred-height;
-        close-policy: close-on-click-outside;
-
-        details-card := Rectangle {
-            width: parent.width;
-            background: AppTheme.surface;
-            border-radius: LayoutMetrics.container-radius;
-            border-width: 1px;
-            border-color: root.border;
-            drop-shadow-blur: 18px;
-            drop-shadow-offset-y: 6px;
-            drop-shadow-color: #00000040;
-
-            VerticalLayout {
-                padding: 14px;
-                spacing: 8px;
-
-                MessageDetailRow {
-                    label: @tr("From");
-                    values: [root.details.from];
-                    label-color: root.secondary-text;
-                    value-color: root.heading;
-                }
-                if root.details.to.length > 0 : MessageDetailRow {
-                    label: @tr("To");
-                    values: root.details.to;
-                    label-color: root.secondary-text;
-                    value-color: root.heading;
-                }
-                if root.details.cc.length > 0 : MessageDetailRow {
-                    label: @tr("Cc");
-                    values: root.details.cc;
-                    label-color: root.secondary-text;
-                    value-color: root.heading;
-                }
-                MessageDetailRow {
-                    label: @tr("Date");
-                    values: [root.details.date];
-                    label-color: root.secondary-text;
-                    value-color: root.heading;
-                }
-            }
-        }
+    details-popup := MessageDetailsPopup {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: 0px;
+        details: root.details;
+        start: root.content-x - 6px;
+        top: detail-line.y + detail-line.height + 4px;
+        border: root.border;
+        heading: root.heading;
+        secondary-text: root.secondary-text;
     }
 }
 
