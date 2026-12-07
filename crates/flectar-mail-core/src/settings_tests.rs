@@ -29,7 +29,6 @@ async fn changes_saved_at_the_same_time_are_both_kept() {
                 release_rx
                     .recv_timeout(Duration::from_secs(10))
                     .expect("the test should let the first change finish");
-                Ok(())
             })
             .await
         }
@@ -43,7 +42,6 @@ async fn changes_saved_at_the_same_time_are_both_kept() {
         async move {
             core.update_settings(move |settings| {
                 settings.show_tabs = true;
-                Ok(())
             })
             .await
         }

@@ -1817,7 +1817,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.load_remote_images = enabled;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2012,7 +2011,6 @@ impl CoreMailSource {
                 settings.notifications_enabled = notifications_enabled;
                 settings.sound_enabled = sound_enabled;
                 settings.notification_scope = notification_scope;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2022,7 +2020,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.unread_badge_enabled = enabled;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2032,7 +2029,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.check_for_updates = enabled;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2169,7 +2165,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.mark_read = choice;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2182,7 +2177,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.message_view = view;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2192,7 +2186,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.plain_text_fixed_width = fixed_width;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2211,7 +2204,6 @@ impl CoreMailSource {
                 settings.collect_incoming_contacts = collect_incoming;
                 settings.contact_suggest_all_accounts = suggest_all_accounts;
                 settings.suggest_learned_contacts = suggest_learned;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2234,7 +2226,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.theme = theme;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2249,7 +2240,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.theme_preset = preset;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2265,7 +2255,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.download_directory = directory;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2277,7 +2266,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.message_appearance = preference;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2300,7 +2288,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.read_receipts = policy;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2312,7 +2299,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.interface_text_size = size;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2324,7 +2310,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.corners = corners;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2336,7 +2321,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.reduce_motion = preference;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2350,7 +2334,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.add_invitations = choice;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2375,7 +2358,6 @@ impl CoreMailSource {
                 } else if settings.reminder_sound == "none" {
                     settings.reminder_sound.clear();
                 }
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2385,7 +2367,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.custom_theme = custom_theme;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2396,7 +2377,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.language = language;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2409,7 +2389,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.app_icon = icon;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2419,7 +2398,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.monochrome_sidebar_icons = enabled;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2429,7 +2407,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.show_avatars = enabled;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2447,7 +2424,6 @@ impl CoreMailSource {
                 settings.list_density = density;
                 settings.preview_lines =
                     preview_lines.min(flectar_mail_core::models::MAX_PREVIEW_LINES);
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2462,7 +2438,6 @@ impl CoreMailSource {
             .update_settings(move |settings| {
                 settings.spelling_enabled = enabled;
                 settings.spelling_languages = languages;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2472,7 +2447,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.show_tabs = enabled;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2482,7 +2456,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.compose_in_window = enabled;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2494,7 +2467,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.new_mail_account = account;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2504,7 +2476,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.conversation_view = enabled;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2514,7 +2485,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.keep_messages_open = enabled;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2546,7 +2516,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.workspace_layout = layout;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2556,7 +2525,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.workspace_list_pane_width = normalized_workspace_list_pane_width(width);
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2624,7 +2592,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.close_to_tray = enabled;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -2635,7 +2602,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.window_frame = frame;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -3733,7 +3699,6 @@ impl CoreMailSource {
             .update_settings(move |settings| {
                 settings.compose_font = font;
                 settings.compose_text_size = size;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -3750,7 +3715,6 @@ impl CoreMailSource {
             .update_settings(move |settings| {
                 settings.link_expiry_days = expiry_days;
                 settings.link_password = password;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -3760,7 +3724,6 @@ impl CoreMailSource {
         self.core
             .update_settings(move |settings| {
                 settings.undo_send_seconds = seconds;
-                Ok(())
             })
             .await
             .map_err(|error| error.to_string())
@@ -4936,13 +4899,10 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         can_block: !message.is_draft && !message.is_outgoing && message.from.email.contains('@'),
         sender_blocked: message.sender_blocked,
         invitation: None,
-        receipt: message
-            .receipt_request
-            .clone()
-            .map(|request| ReceiptAsk {
-                message_id: message.id,
-                request,
-            }),
+        receipt: message.receipt_request.clone().map(|request| ReceiptAsk {
+            message_id: message.id,
+            request,
+        }),
         returned_receipts: message.returned_receipts.clone(),
         verification_code: row.verification_code.clone(),
         account_uses_labels: row.account_uses_labels,
@@ -6293,7 +6253,6 @@ mod search_pagination_adapter_tests {
                     )?;
                     flectar_mail_core::db::repo::search::index_message(conn, id)?;
                 }
-                Ok(())
             })
             .await
             .unwrap();
@@ -6470,7 +6429,6 @@ mod search_pagination_adapter_tests {
                     )?;
                     flectar_mail_core::db::repo::search::index_message(conn, id)?;
                 }
-                Ok(())
             })
             .await
             .unwrap();
@@ -6613,7 +6571,6 @@ mod account_removal_snapshot_tests {
         source.core.db.write(|conn| {
             conn.execute("INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host, incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json)
                 VALUES (1, 'fixture@example.test', 'generic', 'password', 'fixture', 'imap.example.test', 993, 'smtp.example.test', 465, 0, 'imap', '{\"connection\":{\"incomingSecurity\":\"tls\",\"smtpSecurity\":\"tls\"}}')", [])?;
-            Ok(())
         }).await.unwrap();
     }
     #[tokio::test]

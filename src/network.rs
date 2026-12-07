@@ -519,7 +519,6 @@ fn save_pause_when_metered(pause: bool) {
             let saved = core
                 .update_settings(move |settings| {
                     settings.pause_downloads_when_metered = pause;
-                    Ok(())
                 })
                 .await;
             if let Err(error) = saved {

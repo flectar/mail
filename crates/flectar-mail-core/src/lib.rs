@@ -12084,31 +12084,32 @@ impl Core {
         self.db.read(|conn| repo::settings::get(conn)).await
     }
 
+    /// Save `settings` whole in place of the saved settings. Whatever was
+    /// saved since `settings` was read is lost, so a change to some settings
+    /// goes through [`update_settings`](Self::update_settings) instead (#642).
     pub async fn set_settings(&self, settings: Settings) -> Result<()> {
-        self.update_settings(move |current| {
-            *current = settings;
-            Ok(())
-        })
-        .await
+        self.update_settings(move |current| *current = settings)
+            .await
     }
 
     /// Change some settings and save them in one step on the database writer,
     /// so a save that lands in between can't overwrite the change with an
     /// older copy. Keeps everything [`set_settings`](Self::set_settings)
     /// checks and starts: OAuth client IDs, contact learning, app keys,
-    /// synced preferences, reminders and metered downloads.
-    pub async fn update_settings<F>(&self, change: F) -> Result<()>
-    where
-        F: FnOnce(&mut Settings) -> Result<()> + Send + 'static,
-    {
+    /// synced preferences, reminders and metered downloads. Returns what
+    /// `change` returns.
+    pub async fn update_settings<T: Send + 'static>(
+        &self,
+        change: impl FnOnce(&mut Settings) -> T + Send + 'static,
+    ) -> Result<T> {
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let (settings, synced, reminders) = self
+        let (settings, value, synced, reminders) = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let previous = repo::settings::get(&tx)?;
                 let mut settings = previous.clone();
-                change(&mut settings)?;
+                let value = change(&mut settings);
                 // Allow unrelated settings to be saved even if an older build
                 // persisted invalid OAuth keys; validate any newly supplied ID.
                 if settings.google_client_id != previous.google_client_id {
@@ -12136,7 +12137,7 @@ impl Core {
                 let reminders = previous.event_reminders != settings.event_reminders
                     || previous.default_reminders != settings.default_reminders;
                 let synced = device_sync::synced_settings_changed(&previous, &settings) || app_keys;
-                Ok((settings, synced, reminders))
+                Ok((settings, value, synced, reminders))
             })
             .await?;
         // Keep the resolver in the same order as persisted writes.
@@ -12154,7 +12155,7 @@ impl Core {
         {
             self.downloads_may_go_on().await;
         }
-        Ok(())
+        Ok(value)
     }
 
     /// Tell how this device finds out whether its connection is metered,
@@ -12653,11 +12654,8 @@ impl Core {
                 "unsupported sync interval: {minutes} minutes"
             )));
         }
-        self.update_settings(move |settings| {
-            settings.sync_interval_minutes = minutes;
-            Ok(())
-        })
-        .await?;
+        self.update_settings(move |settings| settings.sync_interval_minutes = minutes)
+            .await?;
 
         // Wake every live provider so the newly persisted cadence takes effect
         // now instead of after its previous timeout expires.
