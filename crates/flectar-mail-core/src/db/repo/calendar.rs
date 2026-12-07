@@ -208,6 +208,41 @@ fn attendees_to_json(list: &[EventAttendee]) -> Result<Option<String>> {
     Ok(Some(serde_json::to_string(list)?))
 }
 
+/// The guests of `ev`, the server's copy of the event `event_id`, as the
+/// event keeps them: one whose answer there is the one heard here keeps when
+/// they wrote it, so an older answer read later still can't undo it (see
+/// [`apply_reply`]).
+fn attendees_over(conn: &Connection, event_id: i64, ev: &IcsEvent) -> Result<Option<String>> {
+    let had: Vec<EventAttendee> = conn
+        .query_row(
+            "SELECT attendees_json FROM calendar_events WHERE id = ?1",
+            params![event_id],
+            |row| row.get::<_, Option<String>>(0),
+        )?
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
+    let list: Vec<EventAttendee> = ev
+        .attendees
+        .iter()
+        .map(|attendee| {
+            let mut guest = EventAttendee::from(attendee);
+            guest.answered_at = had
+                .iter()
+                .find(|old| {
+                    old.email.eq_ignore_ascii_case(&guest.email)
+                        && old
+                            .partstat
+                            .as_deref()
+                            .zip(guest.partstat.as_deref())
+                            .is_some_and(|(old, new)| old.eq_ignore_ascii_case(new))
+                })
+                .and_then(|old| old.answered_at);
+            guest
+        })
+        .collect();
+    attendees_to_json(&list)
+}
+
 /// Pick the one row an email invitation is allowed to update. Prefer the row
 /// already linked to mail, then a detached row, then a stable provider copy.
 /// A UID may exist in multiple provider calendars, so callers must never
@@ -846,6 +881,7 @@ pub fn upsert_remote(
         // tombstone; the event demonstrably exists on the server, so the
         // server wins and the update below revives it (deleted = 0).
         Some((id, _, _, _, choice_waits)) => {
+            let attendees = attendees_over(conn, id, ev)?;
             conn.execute(
                 "UPDATE calendar_events SET
                     deleted = 0,
@@ -867,7 +903,7 @@ pub fn upsert_remote(
                     ev.location,
                     ev.organizer,
                     ev.description,
-                    attendees_json(ev)?,
+                    attendees,
                     ev.join_url,
                     ev.sequence,
                     ev.rrule,
@@ -2176,6 +2212,77 @@ mod tests {
             true,
         );
         assert_eq!(waiting(&c), (true, 1));
+    }
+
+    #[test]
+    fn an_older_answer_read_after_a_pull_still_cant_undo_a_newer_one() {
+        let c = testutil::calendar_conn();
+        c.execute_batch(
+            "INSERT INTO calendar_connections
+                 (id, account_id, kind, base_url,
+                  auto_schedule, schedule_addresses, schedule_checked_at)
+             VALUES (1, 1, 'generic', 'https://dav.example.com/', 0, '[]', 1);
+             INSERT INTO calendars (id, account_id, connection_id, url)
+             VALUES (1, 1, 1, 'https://dav.example.com/cal/');",
+        )
+        .unwrap();
+        let copy = |partstat: &str, summary: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:meet-3\r\n\
+                 SEQUENCE:0\r\nDTSTAMP:20261101T080000Z\r\nDTSTART:20261110T090000Z\r\n\
+                 SUMMARY:{summary}\r\nORGANIZER:mailto:me@test.dev\r\n\
+                 ATTENDEE;PARTSTAT={partstat}:mailto:guest@example.org\r\n\
+                 END:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let pull = |c: &Connection, raw: String, etag: &str| {
+            let event = crate::calendar::parse_ics(&raw).remove(0);
+            upsert_remote(c, 1, 1, "/cal/meet-3.ics", etag, &raw, &event).unwrap();
+        };
+        let reply = |partstat: &str, dtstamp: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:meet-3\r\nSEQUENCE:0\r\n\
+                 DTSTAMP:{dtstamp}\r\nORGANIZER:mailto:me@test.dev\r\n\
+                 ATTENDEE;PARTSTAT={partstat}:mailto:guest@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        pull(&c, copy("NEEDS-ACTION", "Review"), "\"one\"");
+        apply_from(
+            &c,
+            94,
+            &reply("ACCEPTED", "20261103T080000Z"),
+            "guest@example.org",
+            true,
+        );
+        // The answer went up, and the event was renamed elsewhere since.
+        c.execute("UPDATE calendar_events SET dirty = 0", [])
+            .unwrap();
+        pull(&c, copy("ACCEPTED", "Review in room 4"), "\"two\"");
+        // Their older answer, read only now, changes nothing.
+        apply_from(
+            &c,
+            95,
+            &reply("DECLINED", "20261102T080000Z"),
+            "guest@example.org",
+            true,
+        );
+        let (id, dirty): (i64, bool) = c
+            .query_row(
+                "SELECT id, dirty FROM calendar_events WHERE ical_uid = 'meet-3'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        let guest = get(&c, id).unwrap().unwrap().attendees.remove(0);
+        assert_eq!(guest.partstat.as_deref(), Some("ACCEPTED"));
+        assert!(!dirty);
+        // An answer the server changed elsewhere is the server's.
+        pull(&c, copy("TENTATIVE", "Review in room 4"), "\"three\"");
+        let guest = get(&c, id).unwrap().unwrap().attendees.remove(0);
+        assert_eq!(
+            (guest.partstat.as_deref(), guest.answered_at),
+            (Some("TENTATIVE"), None)
+        );
     }
 
     #[test]
