@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf, process::Stdio, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use rand::thread_rng;
+use rand_pgp::thread_rng;
 use smallvec::ToSmallVec;
 
 const MAX_CRYPTO_BYTES: usize = 100 * 1024 * 1024;
