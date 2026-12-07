@@ -31,7 +31,7 @@ static SCAN_QR: AtomicUsize = AtomicUsize::new(0);
 static SHOW_IME: AtomicUsize = AtomicUsize::new(0);
 static HIDE_IME: AtomicUsize = AtomicUsize::new(0);
 static IME_UPDATE_CURSOR: AtomicUsize = AtomicUsize::new(0);
-static REQUEST_PASTEBOARD: AtomicUsize = AtomicUsize::new(0);
+static READ_CLIPBOARD: AtomicUsize = AtomicUsize::new(0);
 static NOTIFY: AtomicUsize = AtomicUsize::new(0);
 static WITHDRAW_PRIVACY: AtomicUsize = AtomicUsize::new(0);
 static REQUEST_NOTIFICATION_PERMISSION: AtomicUsize = AtomicUsize::new(0);
@@ -120,7 +120,7 @@ pub(super) unsafe extern "C" fn set_bridge(
             call_pick_open_many,
         );
         install_property(env, argv[0], b"pickSave\0", &PICK_SAVE, call_pick_save);
-        install_property(env, argv[0], b"scanQr\0", &SCAN_QR, call_scan_qr);
+        install_property(env, argv[0], b"scanQr\0", &SCAN_QR, call_request_id);
         install_property(env, argv[0], b"showIme\0", &SHOW_IME, call_bool_arg);
         install_property(env, argv[0], b"hideIme\0", &HIDE_IME, call_zero_arg);
         install_property(
@@ -133,9 +133,9 @@ pub(super) unsafe extern "C" fn set_bridge(
         install_property(
             env,
             argv[0],
-            b"requestPasteboard\0",
-            &REQUEST_PASTEBOARD,
-            call_zero_arg,
+            b"readClipboard\0",
+            &READ_CLIPBOARD,
+            call_request_id,
         );
         install_property(env, argv[0], b"notify\0", &NOTIFY, call_notify);
         install_property(
@@ -535,22 +535,27 @@ pub(super) fn update_cursor(left: f32, top: f32, width: f32, height: f32) {
     );
 }
 
-/// Ask the page to request the pasteboard permission (called from the
-/// clipboard fallback on a denied read).
-pub(super) fn request_pasteboard() {
-    let _ = call_closure(&REQUEST_PASTEBOARD, "requestPasteboard", ());
+/// Ask the page to read the clipboard for a paste; it answers through
+/// `clipboardResult`. Returns `false` when the page cannot be asked.
+pub(super) fn read_clipboard(id: u64) -> bool {
+    let Ok(id) = i64::try_from(id) else {
+        return false;
+    };
+    call_closure(&READ_CLIPBOARD, "readClipboard", id).is_ok()
 }
 
-/// `setClipboardText(text)`: the ArkTS page read the system pasteboard on the
-/// UI thread. Empty text invalidates the cache.
-pub(super) unsafe extern "C" fn set_clipboard_text(
+/// `clipboardResult(requestId, status, text, html)`: the page's answer to
+/// `readClipboard`. Status 0 is a read, 1 a read the system refused, and
+/// anything else a failure.
+pub(super) unsafe extern "C" fn clipboard_result(
     env: napi_env,
     info: ffi::napi_callback_info,
 ) -> napi_value {
-    // SAFETY: live `env`/`info` from the NAPI runtime.
+    // SAFETY: live `env`/`info` from the NAPI runtime; `argv` holds the four
+    // expected arguments.
     unsafe {
-        let mut argc: usize = 1;
-        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        let mut argc: usize = 4;
+        let mut argv: [napi_value; 4] = [core::ptr::null_mut(); 4];
         let rc = ffi::napi_get_cb_info(
             env,
             info,
@@ -559,10 +564,33 @@ pub(super) unsafe extern "C" fn set_clipboard_text(
             core::ptr::null_mut(),
             core::ptr::null_mut(),
         );
-        if rc == ffi::NAPI_OK && argc >= 1 {
-            let text = read_string(env, argv[0]).unwrap_or_default();
-            slint_ohos_backend::clipboard::set_cached_text((!text.is_empty()).then_some(text));
+        if rc != ffi::NAPI_OK || argc < 2 {
+            slint_ohos_backend::ohos_error!("mail: clipboardResult: bad arguments (rc={rc})");
+            return undefined(env);
         }
+        let Some(id) = read_int64(env, argv[0]).and_then(|id| u64::try_from(id).ok()) else {
+            return undefined(env);
+        };
+        let read = |index: usize| {
+            (argc > index)
+                .then(|| read_string(env, argv[index]))
+                .flatten()
+                .filter(|value| !value.is_empty())
+        };
+        let outcome = match read_int64(env, argv[1]) {
+            // HTML longer than a formatted paste uses is not kept.
+            Some(0) => slint_ohos_backend::clipboard::ReadOutcome::Read(
+                slint_ohos_backend::clipboard::Contents {
+                    text: read(2),
+                    html: read(3).filter(|html| {
+                        html.len() <= flectar_mail::platform::MAX_CLIPBOARD_HTML_BYTES
+                    }),
+                },
+            ),
+            Some(1) => slint_ohos_backend::clipboard::ReadOutcome::Refused,
+            _ => slint_ohos_backend::clipboard::ReadOutcome::Failed,
+        };
+        slint_ohos_backend::clipboard::complete_read(id, outcome);
         undefined(env)
     }
 }
@@ -619,6 +647,34 @@ pub(super) unsafe extern "C" fn ime_delete(
             1
         };
         slint_ohos_backend::ime::delete_left(count);
+        undefined(env)
+    }
+}
+
+/// `imeExtendAction(action)`: the input method reported select-all, cut, copy
+/// or paste as an extend action, for Ctrl+A/C/X/V or from its editing panel.
+pub(super) unsafe extern "C" fn ime_extend_action(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info` from the NAPI runtime.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        if ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        ) == ffi::NAPI_OK
+            && argc >= 1
+            && let Some(action) = read_int64(env, argv[0])
+            && let Ok(action) = i32::try_from(action)
+        {
+            slint_ohos_backend::ime::extend_action(action);
+        }
         undefined(env)
     }
 }
@@ -882,21 +938,22 @@ unsafe extern "C" fn call_pick_open(
     }
 }
 
-/// JS-thread half of [`scan_qr`] (request id).
-unsafe extern "C" fn call_scan_qr(
+/// JS-thread half of [`scan_qr`] and [`read_clipboard`] (request id).
+unsafe extern "C" fn call_request_id(
     env: napi_env,
     js_callback: napi_value,
     _context: *mut c_void,
     data: *mut c_void,
 ) {
-    // SAFETY: `data` is the `i64` boxed in `scan_qr`; this callback owns it.
+    // SAFETY: `data` is the `i64` boxed by `call_closure`; this callback owns
+    // it.
     let id = unsafe { Box::from_raw(data.cast::<i64>()) };
     // SAFETY: NAPI calls are made on the JS thread with live handles.
     unsafe {
         let Some(argument) = int_value(env, *id) else {
             return;
         };
-        call_with_args(env, js_callback, &[argument], "scanQr");
+        call_with_args(env, js_callback, &[argument], "request");
     }
 }
 
@@ -1018,7 +1075,7 @@ unsafe extern "C" fn call_notify(
     }
 }
 
-/// JS-thread half of [`hide_ime`] and [`request_pasteboard`] (zero arguments).
+/// JS-thread half of [`hide_ime`] (zero arguments).
 unsafe extern "C" fn call_zero_arg(
     env: napi_env,
     js_callback: napi_value,

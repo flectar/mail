@@ -15,11 +15,12 @@
 //! the user to allow notifications the first time the app asks, which it does
 //! when there is mail to show or when they are turned on.
 //!
-//! On iOS, which starts no app at a set time, reminders still to come are
-//! handed to the system ahead, and it shows each at its time by itself. It
-//! keeps 64 such requests of an app at most, and drops the ones added first
-//! without a word beyond that, so the app hands it fewer (see
-//! `super::reminders`), the soonest last.
+//! Reminders still to come are handed to the system ahead, and it shows
+//! each at its time by itself: iOS starts no app at a set time, and on
+//! macOS they show after the app quits. iOS keeps 64 such requests of an
+//! app at most, and drops the ones added first without a word beyond that,
+//! so the app hands it fewer (see `super::reminders`), the soonest last,
+//! and macOS as many.
 
 use super::{
     Act, Alert, AlertId, Availability, Badge, Controls, Failure, FixedWords, HostFuture,
@@ -38,7 +39,6 @@ use objc2_app_kit::{NSApplication, NSWorkspace};
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSSet, NSString};
 #[cfg(target_os = "macos")]
 use objc2_foundation::{NSBundle, NSURL};
-#[cfg(not(target_os = "macos"))]
 use objc2_foundation::{
     NSCalendar, NSCalendarIdentifierGregorian, NSDateComponents, NSInteger, NSTimeZone,
 };
@@ -50,9 +50,7 @@ use objc2_user_notifications::{
     UNNotificationRequest, UNNotificationResponse, UNNotificationSettings, UNNotificationSound,
     UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
-#[cfg(not(target_os = "macos"))]
 use objc2_user_notifications::{UNCalendarNotificationTrigger, UNNotificationContent};
-#[cfg(not(target_os = "macos"))]
 use std::collections::{HashMap, HashSet};
 use std::{
     cell::OnceCell,
@@ -104,7 +102,6 @@ const REMINDER_JOIN_CATEGORY: &str = "reminder-join";
 /// What follows a reminder's key in the identifier of one handed to the
 /// system ahead, before the time it shows at: an occurrence may wait with
 /// several of its alarms.
-#[cfg(not(target_os = "macos"))]
 const AT_MARK: char = '@';
 
 thread_local! {
@@ -181,19 +178,16 @@ impl NotificationHost for Host {
                 &identifiers,
             ));
         // A reminder the system showed by itself goes by its key and time.
-        #[cfg(not(target_os = "macos"))]
         if ids.iter().any(|id| matches!(id, AlertId::Reminder { .. })) {
             return Box::pin(withdraw_handed(keys));
         }
         Box::pin(std::future::ready(()))
     }
 
-    #[cfg(not(target_os = "macos"))]
     fn schedules_reminders(&self) -> bool {
         true
     }
 
-    #[cfg(not(target_os = "macos"))]
     fn schedule_reminders(
         &self,
         reminders: Vec<(Alert, i64)>,
@@ -515,19 +509,16 @@ fn content(alert: &Alert) -> Retained<UNMutableNotificationContent> {
 }
 
 /// The identifier of a reminder handed to the system to show at `at`.
-#[cfg(not(target_os = "macos"))]
 fn handed_identifier(id: AlertId, at: i64) -> String {
     format!("{}{AT_MARK}{at}", id.key())
 }
 
 /// Whether `identifier` is a reminder's handed to the system ahead.
-#[cfg(not(target_os = "macos"))]
 fn is_handed(identifier: &str) -> bool {
     identifier.starts_with("reminder-") && identifier.contains(AT_MARK)
 }
 
 /// Whether `identifier` is of a reminder handed ahead under one of `keys`.
-#[cfg(not(target_os = "macos"))]
 fn handed_under(identifier: &str, keys: &[String]) -> bool {
     keys.iter().any(|key| {
         identifier
@@ -538,7 +529,6 @@ fn handed_under(identifier: &str, keys: &[String]) -> bool {
 
 /// What a notification shows, plays and leads to: a request handed before
 /// that looks the same stays as it is.
-#[cfg(not(target_os = "macos"))]
 #[derive(Debug, PartialEq, Eq)]
 struct Look {
     title: String,
@@ -550,7 +540,6 @@ struct Look {
     route: Option<String>,
 }
 
-#[cfg(not(target_os = "macos"))]
 impl Look {
     fn of(content: &UNNotificationContent) -> Self {
         let route = content
@@ -571,7 +560,6 @@ impl Look {
 }
 
 /// The reminders the system holds to show ahead, by identifier.
-#[cfg(not(target_os = "macos"))]
 fn pending_handed() -> impl Future<Output = Option<HashMap<String, Look>>> + Send {
     answer(None, |done| {
         let block = RcBlock::new(move |requests: NonNull<NSArray<UNNotificationRequest>>| {
@@ -593,7 +581,6 @@ fn pending_handed() -> impl Future<Output = Option<HashMap<String, Look>>> + Sen
 
 /// A reminder being handed to the system, and its answer: `None` once it
 /// took it, else why not.
-#[cfg(not(target_os = "macos"))]
 type Adding = (
     AlertId,
     i64,
@@ -604,7 +591,6 @@ type Adding = (
 /// among them are taken back, the ones that look the same stay, and the
 /// rest are added, the soonest last. The ones it holds already, and the ones
 /// being added.
-#[cfg(not(target_os = "macos"))]
 fn hand(
     reminders: &[(Alert, i64)],
     pending: &HashMap<String, Look>,
@@ -662,7 +648,6 @@ fn hand(
 /// A trigger at `at`, in milliseconds: that moment on the Gregorian
 /// calendar in UTC, which neither a change of time zone nor the calendar the
 /// user picked moves.
-#[cfg(not(target_os = "macos"))]
 fn trigger_at(at: i64) -> Option<Retained<UNCalendarNotificationTrigger>> {
     use chrono::{Datelike, Timelike};
     let moment = chrono::DateTime::from_timestamp_millis(at)?;
@@ -689,7 +674,6 @@ fn trigger_at(at: i64) -> Option<Retained<UNCalendarNotificationTrigger>> {
 }
 
 /// Take back the reminders under `keys` that the system showed by itself.
-#[cfg(not(target_os = "macos"))]
 fn withdraw_handed(keys: Vec<String>) -> impl Future<Output = ()> + Send {
     answer((), move |done| {
         let block = RcBlock::new(move |notifications: NonNull<NSArray<UNNotification>>| {

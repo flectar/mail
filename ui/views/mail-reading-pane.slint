@@ -86,76 +86,88 @@ component LabelColorSwatch inherits Rectangle {
 // The native mail renderer can take a moment to parse and rasterize complex
 // HTML. Keep the document surface alive and show its approximate structure so
 // that switching messages never flashes an empty white panel.
+//
+// Fading a group of items draws them through an offscreen layer as large as
+// the group, and the GPU can't make one taller than its largest texture. So
+// the cover, which is as tall as the message, fades on its own and needs no
+// layer, and only the placeholders at its top fade as a group.
 component MessageLoadingSkeleton inherits Rectangle {
     in property <bool> active: false;
     in property <color> surface-color;
     in property <color> base-color;
     in property <color> highlight-color;
     in property <color> text-color;
-    visible: root.active || self.opacity > 0;
+    private property <float> fade: root.active ? 1 : 0;
+    animate fade { duration: 180ms; easing: ease-out; }
+    visible: root.active || root.fade > 0;
     clip: true;
-    opacity: root.active ? 1 : 0;
-    animate opacity { duration: 180ms; easing: ease-out; }
 
     Rectangle {
         background: root.surface-color;
+        opacity: root.fade;
     }
 
-    LoadingSkeletonBlock {
-        x: 18px;
-        y: 18px;
-        width: 40px;
-        height: 40px;
-        radius: self.height / 2;
-        active: root.active;
-        base-color: root.base-color;
-        highlight-color: root.highlight-color;
-    }
-    LoadingSkeletonBlock {
-        x: 70px;
-        y: 19px;
-        width: min(180px, max(88px, parent.width * 0.34));
-        height: 14px;
-        active: root.active;
-        base-color: root.base-color;
-        highlight-color: root.highlight-color;
-    }
-    LoadingSkeletonBlock {
-        x: 70px;
-        y: 40px;
-        width: min(124px, max(64px, parent.width * 0.24));
-        height: 10px;
-        active: root.active;
-        base-color: root.base-color;
-        highlight-color: root.highlight-color;
-    }
+    Rectangle {
+        y: 0;
+        height: min(parent.height, label.y + label.height);
+        opacity: root.fade;
 
-    for line[index] in 7 : LoadingSkeletonBlock {
-        x: 18px;
-        y: 82px + index * 24px;
-        width: min(max(0px, parent.width - 36px), max(72px, parent.width * (index == 0 ? 0.86
-            : index == 1 ? 0.72
-            : index == 2 ? 0.91
-            : index == 3 ? 0.64
-            : index == 4 ? 0.82
-            : index == 5 ? 0.76
-            : 0.48)));
-        height: 11px;
-        active: root.active;
-        base-color: root.base-color;
-        highlight-color: root.highlight-color;
-    }
+        LoadingSkeletonBlock {
+            x: 18px;
+            y: 18px;
+            width: 40px;
+            height: 40px;
+            radius: self.height / 2;
+            active: root.active;
+            base-color: root.base-color;
+            highlight-color: root.highlight-color;
+        }
+        LoadingSkeletonBlock {
+            x: 70px;
+            y: 19px;
+            width: min(180px, max(88px, parent.width * 0.34));
+            height: 14px;
+            active: root.active;
+            base-color: root.base-color;
+            highlight-color: root.highlight-color;
+        }
+        LoadingSkeletonBlock {
+            x: 70px;
+            y: 40px;
+            width: min(124px, max(64px, parent.width * 0.24));
+            height: 10px;
+            active: root.active;
+            base-color: root.base-color;
+            highlight-color: root.highlight-color;
+        }
 
-    Text {
-        x: 18px;
-        y: 258px;
-        width: max(0px, parent.width - 36px);
-        height: 24px;
-        text: @tr("Rendering message…");
-        color: root.text-color;
-        font-size: TypeScale.secondary;
-        vertical-alignment: center;
-        accessible-role: text;
+        for line[index] in 7 : LoadingSkeletonBlock {
+            x: 18px;
+            y: 82px + index * 24px;
+            width: min(max(0px, parent.width - 36px), max(72px, parent.width * (index == 0 ? 0.86
+                : index == 1 ? 0.72
+                : index == 2 ? 0.91
+                : index == 3 ? 0.64
+                : index == 4 ? 0.82
+                : index == 5 ? 0.76
+                : 0.48)));
+            height: 11px;
+            active: root.active;
+            base-color: root.base-color;
+            highlight-color: root.highlight-color;
+        }
+
+        label := Text {
+            x: 18px;
+            y: 258px;
+            width: max(0px, parent.width - 36px);
+            height: 24px;
+            text: @tr("Rendering message…");
+            color: root.text-color;
+            font-size: TypeScale.secondary;
+            vertical-alignment: center;
+            accessible-role: text;
+        }
     }
 }
 
@@ -1477,9 +1489,6 @@ export component MailReadingPane inherits FocusScope {
                                     height: row.open ? root.thread-header-height + root.kept-open-height(row) : 0px;
                                     background: root.surface;
                                     border-radius: LayoutMetrics.corner-radius;
-                                    border-width: 1px;
-                                    border-color: root.border-subtle;
-                                    clip: true;
 
                                     // The app paints the part of the body in
                                     // view, and none of it out of view.
@@ -1493,27 +1502,49 @@ export component MailReadingPane inherits FocusScope {
                                     changed region-start => { OpenMessages.region(row.index, self.region-start, self.region-height); }
                                     changed region-height => { OpenMessages.region(row.index, self.region-start, self.region-height); }
 
-                                    for tile in row.tiles : Image {
-                                        x: root.message-card-border-width;
-                                        y: root.thread-header-height + tile.y * root.email-viewport-width * max(1, row.width_ratio);
-                                        width: root.email-viewport-width * max(1, row.width_ratio);
-                                        height: tile.height * root.email-viewport-width * max(1, row.width_ratio);
-                                        source: tile.image;
-                                        vertical-alignment: top;
-                                        image-fit: fill;
-                                        accessible-role: none;
-                                    }
-
-                                    MessageLoadingSkeleton {
+                                    // A plain rectangle the size of the body clips it,
+                                    // since a rounded clip is drawn through an offscreen
+                                    // layer as tall as the card, which a long message
+                                    // makes taller than the GPU's largest texture. The
+                                    // padding under the body keeps it inside the
+                                    // rounded corners.
+                                    Rectangle {
                                         x: root.message-card-border-width;
                                         y: root.thread-header-height;
-                                        width: root.email-viewport-width;
-                                        height: max(0px, parent.height - self.y - root.message-card-border-width);
-                                        active: row.open && row.body_pending;
-                                        surface-color: root.surface;
-                                        base-color: root.control-bg;
-                                        highlight-color: root.surface-raised;
-                                        text-color: root.secondary-text;
+                                        width: max(0px, parent.width - 2 * root.message-card-border-width);
+                                        height: max(0px, parent.height - self.y - row.body_extra);
+                                        clip: true;
+
+                                        for tile in row.tiles : Image {
+                                            x: 0;
+                                            y: tile.y * root.email-viewport-width * max(1, row.width_ratio);
+                                            width: root.email-viewport-width * max(1, row.width_ratio);
+                                            height: tile.height * root.email-viewport-width * max(1, row.width_ratio);
+                                            source: tile.image;
+                                            vertical-alignment: top;
+                                            image-fit: fill;
+                                            accessible-role: none;
+                                        }
+
+                                        MessageLoadingSkeleton {
+                                            x: 0;
+                                            y: 0;
+                                            width: root.email-viewport-width;
+                                            height: parent.height;
+                                            active: row.open && row.body_pending;
+                                            surface-color: root.surface;
+                                            base-color: root.control-bg;
+                                            highlight-color: root.surface-raised;
+                                            text-color: root.secondary-text;
+                                        }
+                                    }
+
+                                    // The border goes over the body, whose last rows
+                                    // reach into the largest corners.
+                                    Rectangle {
+                                        border-radius: parent.border-radius;
+                                        border-width: root.message-card-border-width;
+                                        border-color: root.border-subtle;
                                     }
 
                                     // A click in its body makes it the message

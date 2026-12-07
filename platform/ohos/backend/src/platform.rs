@@ -338,6 +338,13 @@ impl Platform for OhosPlatform {
         self.start_time.elapsed()
     }
 
+    /// Slint's own messages, a `debug()` in a .slint file or a warning from
+    /// its runtime, would otherwise go to stderr, which the device doesn't
+    /// show.
+    fn debug_log(&self, arguments: core::fmt::Arguments) {
+        crate::log::info_private(&arguments.to_string());
+    }
+
     /// OpenHarmony has one system clipboard and no selection clipboard. Slint
     /// copies every selection to the latter, password fields included, so it
     /// must not reach the system clipboard.
@@ -347,12 +354,12 @@ impl Platform for OhosPlatform {
         }
     }
 
+    /// Slint asks only when the user pastes. A clipboard the app did not
+    /// write itself is read by the host on the UI thread (see
+    /// [`crate::clipboard`]).
     fn clipboard_text(&self, clipboard: slint::platform::Clipboard) -> Option<String> {
         if clipboard == slint::platform::Clipboard::DefaultClipboard {
-            // The read happens on the ArkTS UI thread and is cached by the
-            // bridge. Never call the pasteboard from this thread: a remote
-            // clipboard can stall the compositor/event loop.
-            crate::clipboard::cached_text()
+            crate::clipboard::text()
         } else {
             None
         }

@@ -67,11 +67,14 @@ pub(crate) fn attach(
             system.on_open_app_settings(crate::platform::open_app_settings);
         }
     }
-    // The desktop raises reminders while the app runs, and the phones also
-    // while it doesn't (see super::reminders).
+    // The app raises reminders while it runs, and most systems also while it
+    // doesn't (see super::reminders): Android starts the app for them, and
+    // iOS, macOS and Windows are handed them ahead.
     let reminders = app.global::<EventReminders>();
     reminders.set_supported(cfg!(any(desktop, background_checks)) && host.is_some());
-    reminders.set_while_closed(cfg!(background_checks));
+    reminders.set_while_closed(
+        cfg!(background_engine) || host.as_ref().is_some_and(|host| host.schedules_reminders()),
+    );
     WINDOW.with(|window| {
         *window.borrow_mut() = Some(Window {
             app: app.as_weak(),

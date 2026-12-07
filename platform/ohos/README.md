@@ -267,12 +267,17 @@ handled (and asserted) in the script, do not "simplify" them away:
   as metered, every quarter minute. The call needs
   `ohos.permission.GET_NETWORK_INFO`, a normal permission the system grants at
   install; a failed read counts as not metered.
-- **Clipboard**: copying needs no permission, but pasting reads the system
-  pasteboard and therefore requires `ohos.permission.READ_PASTEBOARD`, an ACL
-  (restricted) permission. The module declares it and the page requests it on
-  the first denied paste. The signing profile must list the permission in
-  `acls.allowed-acls`; a hap built without such a profile fails to install
-  with "grant request permissions failed".
+- **Clipboard**: copying needs no permission. The app reads the system
+  pasteboard only when the user pastes something another app copied, never
+  when the clipboard changes or the app comes back, and pasting an in-app copy
+  reads nothing. Reading needs `ohos.permission.READ_PASTEBOARD`, an ACL
+  (restricted) permission, except right after a physical Ctrl+V, for which
+  the system allows one read. The module declares the permission, and the page
+  asks for it when the system refuses a paste's read. After a refusal it
+  offers the system's settings dialog, once per launch. A formatted paste in
+  the composer takes the HTML from the same read. The signing profile must
+  list the permission in `acls.allowed-acls`, and a hap built without such a
+  profile fails to install with "grant request permissions failed".
 - **Data**: the application keeps its data under the standard bundle data
   path. Import/export goes through the system document picker via the host
   `DocumentProvider`, and credentials live in the system Asset Store, never
@@ -313,13 +318,13 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
 
 ## Known limitations
 
-- Clipboard paste uses the ACL permission `ohos.permission.READ_PASTEBOARD`
-  (approved). A hap that declares it installs only with a signing profile
-  whose `acls.allowed-acls` lists it.
+- Pasting what another app copied uses the ACL permission
+  `ohos.permission.READ_PASTEBOARD` (approved). A hap that declares it
+  installs only with a signing profile whose `acls.allowed-acls` lists it.
 - Backup and snapshot import and multi-account setups are not yet exercised on
   device.
-- The clipboard path reads plain text only: no rich text, images or
-  drag-and-drop.
+- The clipboard carries text and HTML only, so pictures can't be pasted, and
+  nothing can be dragged in.
 - The soft keyboard is summoned explicitly (Alt+Shift on 2-in-1) because the
   system suppresses it for native surfaces with a physical keyboard.
 - The email renderer runs on the CPU (upstream enables the GPU path only on

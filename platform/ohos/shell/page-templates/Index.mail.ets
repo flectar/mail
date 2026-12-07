@@ -29,6 +29,17 @@ const SURFACE_ID = 'flectar_mail_surface';
 // below the reserve. The same limits apply on Android and iOS.
 const SINGLE_DOCUMENT_LIMIT = 512 * 1024 * 1024;
 const FREE_SPACE_RESERVE = 64 * 1024 * 1024;
+// Answers to the native module's `readClipboard` request.
+const CLIPBOARD_READ = 0;
+const CLIPBOARD_REFUSED = 1;
+const CLIPBOARD_FAILED = 2;
+// A formatted paste takes at most 4 MiB of HTML (compose_paste.rs), and a
+// string has at least as many UTF-8 bytes as UTF-16 units, so longer HTML is
+// never copied into native memory. The paste then uses the text.
+const CLIPBOARD_HTML_LIMIT = 4 * 1024 * 1024;
+const READ_PASTEBOARD: Permissions = 'ohos.permission.READ_PASTEBOARD';
+// A read refused this soon after a Paste from the input method came from it.
+const IME_PASTE_WINDOW = 2000;
 // Services the native module invokes from Rust; the closures run on the ArkTS
 // UI thread through a thread-safe function. `pickOpen`/`pickSave` are
 // request/response: the page reports the outcome through `submitBridgeResult`.
@@ -41,7 +52,7 @@ interface FlectarBridge {
   showIme: (password: boolean) => void;
   imeUpdateCursor: (left: number, top: number, width: number, height: number) => void;
   hideIme: () => void;
-  requestPasteboard: () => void;
+  readClipboard: (requestId: number) => void;
   notify: (sender: string, subject: string, threadId: number, messageId: number) => void;
   withdrawPrivacyConsent: () => void;
   requestNotificationPermission: () => void;
@@ -68,11 +79,12 @@ interface FlectarNativeModule {
   imeCommit?: (text: string) => void;
   imeDelete?: (count: number) => void;
   imeFunction?: (key: number) => void;
+  imeExtendAction?: (action: number) => void;
   setColorScheme?: (dark: boolean) => void;
   suspendPreview?: () => void;
   memoryLevel?: (level: number) => void;
   reduceMotion?: (reduced: boolean) => void;
-  setClipboardText?: (text: string) => void;
+  clipboardResult?: (requestId: number, status: number, text: string, html: string) => void;
   setNotificationAvailability?: (state: number) => void;
 }
 
@@ -84,12 +96,26 @@ struct Index {
     ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
   private imeAttached: boolean = false;
   private imeAttachPending: boolean = false;
+  private imeFocused: boolean = false;
+  // The keyboard type Slint asked for last, which a reattach uses even when
+  // the attach for it failed.
+  private imeRequestedPassword: boolean = false;
+  // One reattach after the service dropped the client, until a field is
+  // focused, the window is activated or a cursor update goes through again.
+  private imeReattachTried: boolean = false;
+  private imePasteAt: number = 0;
   private imePassword: boolean | undefined = undefined;
   private pendingImePassword: boolean | undefined = undefined;
   private observedWindow: window.Window | undefined = undefined;
   // Moving the window moves the surface on the screen without a layout pass.
   private windowRectHandler = (_options: window.RectChangeOptions): void => {
     this.applyImeCursor();
+  };
+  private windowEventHandler = (type: window.WindowEventType): void => {
+    if (type === window.WindowEventType.WINDOW_ACTIVE) {
+      this.imeReattachTried = false;
+      this.reattachIme();
+    }
   };
   private appBackgroundHandler: () => void = (): void => {
     this.nativeModule?.suspendPreview?.();
@@ -109,11 +135,8 @@ struct Index {
   @State private privacyChecked: boolean = false;
   @State private privacyAccepted: boolean = false;
   private notificationAsked: boolean = false;
-  private pasteboardPermissionRequested: boolean = false;
-  private systemPasteboard: pasteboard.SystemPasteboard | undefined = undefined;
-  private clipboardUpdateHandler: () => void = (): void => {
-    this.refreshClipboard();
-  };
+  private pasteboardAsking: boolean = false;
+  private pasteboardSettingsOffered: boolean = false;
   aboutToAppear(): void {
     this.probeResources();
     this.loadPrivacyConsent();
@@ -144,7 +167,6 @@ struct Index {
     this.applySystemColorScheme(this.colorMode);
     this.applyReduceMotion();
     this.observeWindow();
-    this.refreshClipboard();
     this.refreshNotificationAvailability();
   }
 
@@ -161,6 +183,7 @@ struct Index {
       controller.off('insertText');
       controller.off('deleteLeft');
       controller.off('sendFunctionKey');
+      controller.off('handleExtendAction');
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'IME listener cleanup failed: %{public}s',
         (error as BusinessError).message);
@@ -181,16 +204,10 @@ struct Index {
           (error as BusinessError).message);
       }
     }
-    try {
-      this.systemPasteboard?.off('update', this.clipboardUpdateHandler);
-    } catch (error) {
-      hilog.error(0x0000, LOG_TAG, 'clipboard listener cleanup failed: %{public}s',
-        (error as BusinessError).message);
-    }
-    this.systemPasteboard = undefined;
     this.releaseWindowObserver();
     this.imeAttached = false;
     this.imeAttachPending = false;
+    this.imeFocused = false;
     this.imePassword = undefined;
     this.pendingImePassword = undefined;
     this.lastImeCursor = '';
@@ -662,8 +679,8 @@ struct Index {
       hideIme: (): void => {
         this.hideIme();
       },
-      requestPasteboard: (): void => {
-        this.requestPasteboardPermission();
+      readClipboard: (requestId: number): void => {
+        this.readClipboard(requestId);
       },
       notify: (sender: string, subject: string, threadId: number, messageId: number): void => {
         this.notify(sender, subject, threadId, messageId);
@@ -681,7 +698,6 @@ struct Index {
     this.applySystemColorScheme(this.colorMode);
     this.applyReduceMotion();
     this.observeWindow();
-    this.installClipboardListener();
     this.refreshNotificationAvailability();
   }
 
@@ -690,38 +706,133 @@ struct Index {
     return this.nativeModule?.submitBridgeResult?.(requestId, path, name, error) ?? false;
   }
 
-  // The Slint thread must never read the pasteboard: a cross-device clipboard
-  // can stall it. Keep a UI-thread cache fresh and push it to native code.
-  private installClipboardListener(): void {
+  // The native module asks for the clipboard only when the user pastes what
+  // another app copied (an in-app copy needs no read). Reading needs
+  // READ_PASTEBOARD, or a physical Ctrl+V within the last two seconds, for
+  // which the system allows one read. A refused read comes back empty
+  // although the pasteboard holds data, and the permission is asked for then,
+  // in the context of that paste.
+  private async readClipboard(requestId: number): Promise<void> {
+    let status = CLIPBOARD_FAILED;
+    let text = '';
+    let html = '';
     try {
-      this.systemPasteboard = pasteboard.getSystemPasteboard();
-      this.systemPasteboard.on('update', this.clipboardUpdateHandler);
+      const board = pasteboard.getSystemPasteboard();
+      const data = await board.getData();
+      const count = data.getRecordCount();
+      if (count === 0 && await board.hasData()) {
+        // Nothing although the clipboard holds data. Without the permission
+        // the system refused the read. With it, fetching another device's
+        // copy failed or ran out of time, which the next paste tries again.
+        status = this.pasteboardAllowed() ? CLIPBOARD_FAILED : CLIPBOARD_REFUSED;
+      } else {
+        // Like getPrimaryText and getPrimaryHtml, take the first text and the
+        // first HTML of all records, extra entries included. The records'
+        // getData fetches delayed and remote entries off this thread.
+        const types: Array<string> = [pasteboard.MIMETYPE_TEXT_PLAIN, pasteboard.MIMETYPE_TEXT_HTML];
+        let textFailed = false;
+        for (let index = 0; index < count && (text === '' || html === ''); index++) {
+          const record: pasteboard.PasteDataRecord = data.getRecord(index);
+          const valid: Array<string> = record.getValidTypes(types);
+          if (text === '' && valid.includes(pasteboard.MIMETYPE_TEXT_PLAIN)) {
+            const value = await this.clipboardEntry(record, pasteboard.MIMETYPE_TEXT_PLAIN);
+            if (value === undefined) {
+              textFailed = true;
+            } else {
+              text = value;
+            }
+          }
+          if (html === '' && valid.includes(pasteboard.MIMETYPE_TEXT_HTML)) {
+            const value = await this.clipboardEntry(record, pasteboard.MIMETYPE_TEXT_HTML);
+            if (value !== undefined && value.length <= CLIPBOARD_HTML_LIMIT) {
+              html = value;
+            }
+          }
+        }
+        // HTML that could not be had leaves a plain paste. Text that could
+        // not be had is tried again by the next paste.
+        status = textFailed && text === '' ? CLIPBOARD_FAILED : CLIPBOARD_READ;
+      }
     } catch (error) {
-      hilog.error(0x0000, LOG_TAG, 'clipboard listener failed: %{public}s',
-        (error as BusinessError).message);
+      const failure = error as BusinessError;
+      // The SDK documents 201 for a read without the permission.
+      status = failure.code === 201 ? CLIPBOARD_REFUSED : CLIPBOARD_FAILED;
+      hilog.error(0x0000, LOG_TAG, 'clipboard read failed: %{public}d', failure.code);
     }
-    this.refreshClipboard();
+    this.nativeModule?.clipboardResult?.(requestId, status, text, html);
+    if (status === CLIPBOARD_REFUSED) {
+      this.askForPasteboard();
+    }
   }
 
-  private refreshClipboard(): void {
-    const board = this.systemPasteboard ?? pasteboard.getSystemPasteboard();
-    board.getData().then((data: pasteboard.PasteData): void => {
-      let text = '';
-      try {
-        text = data.getPrimaryText() ?? '';
-      } catch (error) {
-        hilog.error(0x0000, LOG_TAG, 'clipboard text extraction failed: %{public}s',
-          (error as BusinessError).message);
+  private pasteboardAllowed(): boolean {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      return abilityAccessCtrl.createAtManager().checkAccessTokenSync(
+        context.applicationInfo.accessTokenId, READ_PASTEBOARD) ===
+        abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'clipboard access check failed: %{public}d',
+        (error as BusinessError).code);
+      return false;
+    }
+  }
+
+  // One entry of a clipboard record as text, or undefined when it can't be
+  // had: the app that copied a delayed entry renders it now, and may fail.
+  private async clipboardEntry(
+    record: pasteboard.PasteDataRecord, type: string): Promise<string | undefined> {
+    try {
+      const value: pasteboard.ValueType = await record.getData(type);
+      return typeof value === 'string' ? value : '';
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'clipboard entry unavailable: %{public}d',
+        (error as BusinessError).code);
+      return undefined;
+    }
+  }
+
+  // Ask for READ_PASTEBOARD after the system refused a paste's read, as the
+  // platform guidance asks: when the user pastes, only if the clipboard holds
+  // what the app can paste, and not again after a refusal. The paste is not
+  // repeated, except a Paste from the input method, which is replayed once
+  // access is granted.
+  private async askForPasteboard(): Promise<void> {
+    if (this.pasteboardAsking) {
+      return;
+    }
+    this.pasteboardAsking = true;
+    const replay = Date.now() - this.imePasteAt < IME_PASTE_WINDOW;
+    try {
+      const board = pasteboard.getSystemPasteboard();
+      if (!board.hasDataType(pasteboard.MIMETYPE_TEXT_PLAIN) &&
+        !board.hasDataType(pasteboard.MIMETYPE_TEXT_HTML)) {
+        return;
       }
-      this.nativeModule?.setClipboardText?.(text);
-    }).catch((error: BusinessError): void => {
-      if (error.code === 201) {
-        this.requestPasteboardPermission();
-      } else {
-        hilog.error(0x0000, LOG_TAG, 'clipboard read failed: %{public}d %{public}s',
-          error.code, error.message);
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const manager = abilityAccessCtrl.createAtManager();
+      const result: PermissionRequestResult =
+        await manager.requestPermissionsFromUser(context, [READ_PASTEBOARD]);
+      let granted = result.authResults.length > 0 && result.authResults[0] === 0;
+      // After a refusal the system no longer shows its dialog, so offer the
+      // settings dialog instead, once per launch.
+      if (!granted && result.dialogShownResults !== undefined &&
+        result.dialogShownResults[0] === false && !this.pasteboardSettingsOffered) {
+        this.pasteboardSettingsOffered = true;
+        const statuses: Array<abilityAccessCtrl.GrantStatus> =
+          await manager.requestPermissionOnSetting(context, [READ_PASTEBOARD]);
+        granted = statuses.length > 0 &&
+          statuses[0] === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
       }
-    });
+      if (granted && replay) {
+        this.nativeModule?.imeExtendAction?.(inputMethod.ExtendAction.PASTE);
+      }
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'clipboard access request failed: %{public}d',
+        (error as BusinessError).code);
+    } finally {
+      this.pasteboardAsking = false;
+    }
   }
 
   private openUrl(url: string): void {
@@ -880,6 +991,9 @@ struct Index {
   // changes the keyboard type, which the controller only reads at attach
   // time, so a type change detaches and attaches again.
   private showIme(password: boolean): void {
+    this.imeFocused = true;
+    this.imeRequestedPassword = password;
+    this.imeReattachTried = false;
     try {
       if (this.imeAttachPending) {
         this.pendingImePassword = password;
@@ -915,7 +1029,9 @@ struct Index {
           this.lastImeCursor = '';
           const pending = this.pendingImePassword;
           this.pendingImePassword = undefined;
-          this.showIme(pending ?? password);
+          if (this.imeFocused) {
+            this.showIme(pending ?? password);
+          }
         }).catch((error: BusinessError): void => {
           this.imeAttachPending = false;
           const pending = this.pendingImePassword;
@@ -928,6 +1044,20 @@ struct Index {
         });
         return;
       }
+      this.attachIme(password, true);
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'IME setup failed: %{public}s',
+        (error as BusinessError).message);
+    }
+  }
+
+  // Attach the controller for a field of this type and register the text
+  // callbacks once it succeeds. With `showKeyboard`, the touch reason asks the
+  // IME service to raise the soft keyboard even when a physical keyboard is
+  // attached (a 2in1 policy would otherwise suppress it).
+  private attachIme(password: boolean, showKeyboard: boolean): void {
+    try {
+      const controller = inputMethod.getController();
       const config: inputMethod.TextConfig = {
         inputAttribute: {
           textInputType: password
@@ -938,11 +1068,11 @@ struct Index {
             : inputMethod.EnterKeyType.NEWLINE,
         },
       };
-      // The touch reason asks the IME service to raise the soft keyboard even
-      // when a physical keyboard is attached (a 2in1 policy would otherwise
-      // suppress it).
       this.imeAttachPending = true;
-      controller.attach(true, config, inputMethod.RequestKeyboardReason.TOUCH).then((): void => {
+      const attached: Promise<void> = showKeyboard
+        ? controller.attach(true, config, inputMethod.RequestKeyboardReason.TOUCH)
+        : controller.attach(false, config);
+      attached.then((): void => {
         this.imeAttached = true;
         this.imeAttachPending = false;
         this.imePassword = password;
@@ -956,6 +1086,7 @@ struct Index {
         controller.off('insertText');
         controller.off('deleteLeft');
         controller.off('sendFunctionKey');
+        controller.off('handleExtendAction');
         controller.on('insertText', (text: string): void => {
           this.nativeModule?.imeCommit?.(text);
         });
@@ -965,26 +1096,62 @@ struct Index {
         controller.on('sendFunctionKey', (functionKey: inputMethod.FunctionKey): void => {
           this.nativeModule?.imeFunction?.(functionKey.enterKeyType);
         });
+        // While the client is attached, the input method may turn
+        // Ctrl+A/C/X/V into extend actions, so the XComponent never sees those
+        // keys, and its soft keyboard's editing panel sends them too. The
+        // native side replays the shortcut.
+        controller.on('handleExtendAction', (action: inputMethod.ExtendAction): void => {
+          if (action === inputMethod.ExtendAction.PASTE) {
+            this.imePasteAt = Date.now();
+          }
+          this.nativeModule?.imeExtendAction?.(action);
+        });
         hilog.info(0x0000, LOG_TAG, 'IME attached');
         const pending = this.pendingImePassword;
         this.pendingImePassword = undefined;
-        if (pending !== undefined && pending !== password) {
+        if (!this.imeFocused) {
+          // The field lost focus while the attach was pending, when hideIme
+          // had nothing to hide yet. An attached client takes input, so hide
+          // it now.
+          this.hideIme();
+          return;
+        }
+        // A request that came in meanwhile is served now: a new type needs a
+        // new attach, and a tap during a reattach without the keyboard
+        // still raises it.
+        if (pending !== undefined && (pending !== password || !showKeyboard)) {
           this.showIme(pending);
         }
       }).catch((error: BusinessError): void => {
+        // A failed attach leaves the controller without its text listener,
+        // so input would go nowhere: the next request attaches again.
+        this.imeAttached = false;
         this.imeAttachPending = false;
         const pending = this.pendingImePassword;
         this.pendingImePassword = undefined;
-        if (pending !== undefined && pending !== password) {
+        if (pending !== undefined && (pending !== password || !showKeyboard)) {
           this.showIme(pending);
         }
         hilog.error(0x0000, LOG_TAG, 'IME attach failed: %{public}d %{public}s',
           error.code, error.message);
       });
     } catch (error) {
+      this.imeAttachPending = false;
       hilog.error(0x0000, LOG_TAG, 'IME setup failed: %{public}s',
         (error as BusinessError).message);
     }
+  }
+
+  // The input method service drops the client when the window loses focus,
+  // which on a 2-in-1 also happens when another window is clicked. Attach
+  // again when the window is focused again, without raising the keyboard, so
+  // typing and the editing actions reach the focused field. A tap on the field
+  // raises the keyboard as before.
+  private reattachIme(): void {
+    if (!this.imeFocused || this.imeAttachPending) {
+      return;
+    }
+    this.attachIme(this.imeRequestedPassword, false);
   }
 
   // Slint reports the caret rectangle while the field is focused. The system
@@ -1030,6 +1197,7 @@ struct Index {
         // Only remember a rectangle that is still the latest one. An older
         // request completing late must not overwrite a newer caret.
         const current = this.pendingImeCursor;
+        this.imeReattachTried = false;
         if (current !== undefined && this.imeCursorKey(current) === rect) {
           this.lastImeCursor = key;
           this.imeCursorRetries = 0;
@@ -1037,6 +1205,20 @@ struct Index {
           this.applyImeCursor();
         }
       }).catch((error: BusinessError): void => {
+        // 12800009/12800003: the IME service dropped the client. Attach again
+        // once, without raising the keyboard: an error that persists would
+        // otherwise go back and forth between attach and updateCursor.
+        if (error.code === 12800009 || error.code === 12800003) {
+          hilog.info(0x0000, LOG_TAG, 'IME client detached');
+          this.imeAttached = false;
+          this.lastImeCursor = '';
+          this.imeCursorRetries = 0;
+          if (!this.imeReattachTried) {
+            this.imeReattachTried = true;
+            this.reattachIme();
+          }
+          return;
+        }
         hilog.error(0x0000, LOG_TAG, 'IME cursor update failed: %{public}d', error.code);
         // 12800016 means the client is not editable yet (often while
         // showTextInput/attach is still settling). Do not mark this rectangle
@@ -1062,6 +1244,9 @@ struct Index {
   }
 
   private hideIme(): void {
+    this.imeFocused = false;
+    // A request still waiting on an attach is for a field that has left.
+    this.pendingImePassword = undefined;
     if (!this.imeAttached) {
       return;
     }
@@ -1092,6 +1277,7 @@ struct Index {
       }
       this.observedWindow = appWindow;
       appWindow.on('windowRectChange', this.windowRectHandler);
+      appWindow.on('windowEvent', this.windowEventHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'could not observe the window: %{public}s',
         (error as BusinessError).message);
@@ -1103,6 +1289,7 @@ struct Index {
       return;
     }
     this.observedWindow.off('windowRectChange', this.windowRectHandler);
+    this.observedWindow.off('windowEvent', this.windowEventHandler);
     this.observedWindow = undefined;
   }
 
@@ -1274,47 +1461,6 @@ struct Index {
       hilog.info(0x0000, LOG_TAG, 'notification published');
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'notification failed: %{public}s',
-        (error as BusinessError).message);
-    }
-  }
-
-  private requestPasteboardPermission(): void {
-    if (this.pasteboardPermissionRequested) {
-      return;
-    }
-    this.pasteboardPermissionRequested = true;
-    try {
-      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const manager = abilityAccessCtrl.createAtManager();
-      const permissions: Permissions[] = ['ohos.permission.READ_PASTEBOARD'];
-      manager.requestPermissionsFromUser(context, permissions)
-        .then((result: PermissionRequestResult): void => {
-          const granted = result.authResults.length > 0 && result.authResults[0] === 0;
-          hilog.info(0x0000, LOG_TAG, `pasteboard permission granted: ${granted}`);
-          if (granted) {
-            this.refreshClipboard();
-          } else {
-            this.showPasteboardNotice();
-          }
-        })
-        .catch((error: BusinessError): void => {
-          hilog.error(0x0000, LOG_TAG,
-            'pasteboard permission request failed: %{public}d', error.code);
-        });
-    } catch (error) {
-      hilog.error(0x0000, LOG_TAG, 'pasteboard permission request failed: %{public}s',
-        (error as BusinessError).message);
-    }
-  }
-
-  private showPasteboardNotice(): void {
-    try {
-      this.getUIContext().getPromptAction().showToast({
-        message: 'Clipboard access is off; enable it in Settings to paste.',
-        duration: 3000,
-      });
-    } catch (error) {
-      hilog.error(0x0000, LOG_TAG, 'pasteboard notice failed: %{public}s',
         (error as BusinessError).message);
     }
   }
