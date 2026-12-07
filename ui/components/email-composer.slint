@@ -378,10 +378,13 @@ export component EmailComposer inherits Rectangle {
         }
     }
 
-    changed open => {
+        changed open => {
         if (!root.open) {
             root.confirm-discard = false;
             root.templates-open = false;
+            // A closed composer keeps nothing of its message, so the next
+            // one does not open with this one's subject.
+            root.subject = "";
         } else {
             // The typing proxy starts where the visible caret is.
             body-input.set-selection-offsets(root.selection-start, root.selection-end);
