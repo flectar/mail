@@ -12084,6 +12084,9 @@ impl Core {
         self.db.read(|conn| repo::settings::get(conn)).await
     }
 
+    /// Save `settings` in place of the saved settings, whole. Whatever was
+    /// saved since `settings` was read is lost, so a change to some settings
+    /// goes through [`Self::update_settings`] instead (#642).
     pub async fn set_settings(&self, settings: Settings) -> Result<()> {
         self.update_settings(move |current| *current = settings)
             .await
