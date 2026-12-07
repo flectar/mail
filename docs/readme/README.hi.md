@@ -22,6 +22,7 @@
     <a href="https://github.com/flectar/mail/releases"><img src="https://img.shields.io/github/downloads/flectar/mail/total?style=flat&label=downloads&color=16a34a" alt="सभी रिलीज़ के डाउनलोड"></a>
     <a href="https://github.com/flectar/mail/releases"><img src="https://img.shields.io/github/v/release/flectar/mail?display_name=tag&include_prereleases&sort=semver&style=flat&label=release&color=0ea5e9" alt="नवीनतम रिलीज़"></a>
     <a href="https://translate.flectar.com/engage/flectar-mail/"><img src="https://translate.flectar.com/widget/flectar-mail/svg-badge.svg" alt="अनुवाद की स्थिति"></a>
+    <a href="https://discord.gg/Jk5TUhwdUx"><img src="https://img.shields.io/badge/chat-Discord-5865f2?style=flat&logo=discord&labelColor=white" alt="Discord पर चैट"></a>
   </p>
   <p>
     <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.95%2B-dea584?style=flat" alt="भाषा: Rust 1.95+"></a>
@@ -329,6 +330,7 @@ OAuth ऐप कुंजियों के बिना बने बिल्
 | 🔒 **सुरक्षा** | सुरक्षा कमज़ोरियों की रिपोर्ट [SECURITY.md](../../SECURITY.md) में बताए गए तरीके से निजी रूप से करें, और उनका विवरण सार्वजनिक इश्यू में न दें। |
 | 🌐 **ओपन सोर्स** | Flectar Mail एक ही ओपन-सोर्स ऐप है, जिसका कोई अलग कम्युनिटी संस्करण नहीं है, और यह [GNU Affero General Public License v3](../../LICENSE) के अंतर्गत है। व्यावहारिक जानकारी के लिए [लाइसेंस का अवलोकन](../../LICENSING.md) पढ़ें। |
 | 🛠️ **योगदान दें** | परियोजना को आकार देने में कैसे मदद करें, यह [CONTRIBUTING.md](../../CONTRIBUTING.md) में बताया गया है। |
+| 💬 **बातचीत करें** | [Discord](https://discord.gg/Jk5TUhwdUx) पर सवाल पूछें, अपने विचार साझा करें और डेवलपर टीम तथा समुदाय से जुड़ें। |
 
 ## 🫡 आभार
 
