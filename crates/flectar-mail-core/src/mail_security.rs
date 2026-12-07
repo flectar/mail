@@ -572,6 +572,17 @@ pub struct OpenedMessage {
     /// Authenticated inner MIME, retained only in memory until explicit export.
     pub mime: Vec<u8>,
 }
+/// `data` with each line ending in CRLF.
+fn crlf(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + data.len() / 32);
+    for (i, &byte) in data.iter().enumerate() {
+        if byte == b'\n' && (i == 0 || data[i - 1] != b'\r') {
+            out.push(b'\r');
+        }
+        out.push(byte);
+    }
+    out
+}
 impl Gpg {
     pub async fn open_message(
         &self,
@@ -640,7 +651,10 @@ impl Gpg {
                     .filter(|p| p.len() == 2)
                     .ok_or_else(|| error("Signed MIME must have two parts"))?;
                 let signed = &parsed.parts[parts[0] as usize];
-                let data = &entity[signed.offset_header as usize..signed.offset_end as usize];
+                // Checked with the CRLF line endings it was signed with
+                // (RFC 3156 section 5). A mail store or a saved .eml file
+                // can hold LF ones.
+                let data = crlf(&entity[signed.offset_header as usize..signed.offset_end as usize]);
                 let sig = &parsed.parts[parts[1] as usize];
                 let file = tempfile::NamedTempFile::new()?;
                 tokio::fs::write(file.path(), sig.contents()).await?;
@@ -651,14 +665,14 @@ impl Gpg {
                             file.path().to_string_lossy().into_owned(),
                             "-".into(),
                         ],
-                        Some(data),
+                        Some(&data),
                     )
                     .await?;
                 signature = valid_signature(&status);
                 if signature.is_none() {
                     return Err(error("The digital signature could not be verified"));
                 }
-                entity = data.to_vec();
+                entity = data;
                 break;
             }
             break;
@@ -1134,6 +1148,36 @@ mod tests {
                 .is_err()
         );
         assert!(gpg.open_message(&raw, None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn signed_mail_saved_with_lf_line_endings_still_verifies() {
+        let home = tempfile::tempdir().unwrap();
+        let gpg = Gpg {
+            home: Some(home.path().to_owned()),
+        };
+        let alice = generate(&gpg, "Alice <alice@example.org>").await;
+        let policy = MailSecurity {
+            signing_fingerprint: alice.clone(),
+            sign_by_default: true,
+            ..Default::default()
+        };
+        let raw = b"From: alice@example.org\r\nTo: bob@example.org\r\nSubject: Lines\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nFirst line\r\nSecond line\r\n";
+        let signed = gpg
+            .protect(raw, &policy, "alice@example.org", &[])
+            .await
+            .unwrap();
+        let lf = String::from_utf8(signed).unwrap().replace("\r\n", "\n");
+        let opened = gpg.open_message(lf.as_bytes(), Some(&alice)).await.unwrap();
+        assert!(opened.status.contains("verified key"), "{}", opened.status);
+        assert!(opened.text.contains("Second line"));
+        // A changed line still fails, LF or not.
+        let altered = lf.replace("Second line", "Altered line");
+        assert!(
+            gpg.open_message(altered.as_bytes(), Some(&alice))
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
