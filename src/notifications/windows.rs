@@ -14,24 +14,33 @@
 //! COM calls the class on a thread of the multithreaded apartment, which this
 //! module owns; winit keeps the window's thread in the single-threaded one.
 //! The toasts are shown from that thread too.
+//!
+//! Reminders still to come are scheduled with Windows, which shows each at
+//! its time, also after the app has quit. It drops one when the computer
+//! stays off more than five minutes past its time, so once one comes due
+//! the app checks that Windows showed it, and shows it itself when Windows
+//! didn't.
 
 use super::{
     Act, Alert, AlertId, Availability, Badge, Controls, Failure, HostFuture, NotificationHost,
     Response, parse_payload, payload, respond,
 };
 use crate::platform::windows_install::{command_executable, package_family_name, same_file};
+use flectar_mail_core::models::now_ms;
+use sha2::{Digest, Sha256};
 use std::{
     cell::Cell,
     ffi::c_void,
     sync::{Arc, mpsc},
+    time::Duration,
 };
 use tokio::sync::oneshot;
 use windows::{
     Data::Xml::Dom::XmlDocument,
     Foundation::{DateTime, IReference, PropertyValue},
     UI::Notifications::{
-        BadgeNotification, BadgeUpdateManager, NotificationSetting, ToastNotification,
-        ToastNotificationHistory, ToastNotificationManager, ToastNotifier,
+        BadgeNotification, BadgeUpdateManager, NotificationSetting, ScheduledToastNotification,
+        ToastNotification, ToastNotificationHistory, ToastNotificationManager, ToastNotifier,
     },
     Win32::{
         Foundation::{CLASS_E_NOAGGREGATION, E_POINTER},
@@ -77,6 +86,17 @@ const SETTING_NOT_KEPT_YET: HRESULT = HRESULT(0x8007_0490_u32 as i32);
 /// from those of mail.
 const INTRODUCTION_TAG: &str = "introduction";
 const INTRODUCTION_GROUP: &str = "app";
+/// How long the app gives Windows to show a reminder it scheduled: it looks
+/// for the toast no sooner after the reminder's time, and once more this
+/// much later for one it didn't find, which Windows may be showing at that
+/// moment.
+const SHOWING_PAUSE: Duration = Duration::from_secs(2);
+/// How soon after a reminder's time the app takes one gone from Windows'
+/// schedule as shown, though the notification center doesn't hold it, as
+/// when the user closed it at once or has Windows keep none there: Windows
+/// drops one only when the computer stays off more than five minutes past
+/// its time.
+const SHOWN_WITHIN: i64 = 60_000;
 
 /// How this copy of Flectar Mail is installed, which decides who registers
 /// its app id and activator.
@@ -204,6 +224,11 @@ enum Job {
     Withdraw(Vec<AlertId>, oneshot::Sender<()>),
     Availability(oneshot::Sender<Availability>),
     Badge(Option<u32>, oneshot::Sender<()>),
+    Schedule(
+        Vec<(Alert, i64)>,
+        oneshot::Sender<Option<Vec<(AlertId, i64)>>>,
+    ),
+    Shown(Vec<(AlertId, i64)>, oneshot::Sender<Vec<bool>>),
 }
 
 struct Host {
@@ -249,6 +274,34 @@ impl NotificationHost for Host {
             sound: true,
             badge: true,
         }
+    }
+
+    fn schedules_reminders(&self) -> bool {
+        true
+    }
+
+    fn schedule_reminders(
+        &self,
+        reminders: Vec<(Alert, i64)>,
+    ) -> HostFuture<Option<Vec<(AlertId, i64)>>> {
+        self.ask(|answer| Job::Schedule(reminders, answer), None)
+    }
+
+    fn shown_by_system(&self, handed: Vec<(AlertId, i64)>) -> HostFuture<Vec<bool>> {
+        let jobs = self.jobs.clone();
+        Box::pin(async move {
+            // Windows shows a toast about half a second after its time, and
+            // the app looks right at it.
+            let latest = handed.iter().map(|&(_, at)| at).max().unwrap_or(i64::MIN);
+            let since = u64::try_from(now_ms().saturating_sub(latest)).unwrap_or(0);
+            tokio::time::sleep(SHOWING_PAUSE.saturating_sub(Duration::from_millis(since))).await;
+            let gone = vec![true; handed.len()];
+            let (answer, answered) = oneshot::channel();
+            if jobs.send(Job::Shown(handed, answer)).is_err() {
+                return gone;
+            }
+            answered.await.unwrap_or(gone)
+        })
     }
 
     /// The Store package has Windows' own badge, which stays while the app
@@ -328,6 +381,12 @@ fn serve(install: &Install, jobs: &mpsc::Receiver<Job>) {
             }
             Job::Availability(answer) => {
                 let _ = answer.send(toasts.availability());
+            }
+            Job::Schedule(reminders, answer) => {
+                let _ = answer.send(toasts.schedule(&reminders));
+            }
+            Job::Shown(handed, answer) => {
+                let _ = answer.send(toasts.shown(&handed));
             }
         }
     }
@@ -476,6 +535,230 @@ impl Toasts {
             None => history.RemoveGroupedTag(&tag, &group),
         }
     }
+
+    /// Have Windows show `reminders`, each at its time, in place of the ones
+    /// scheduled before: a reminder scheduled already for the same time
+    /// that looks the same stays, the other scheduled ones come off, and the
+    /// rest are added. Windows shows none while notifications are off for
+    /// the app, so then none stays: the app keeps them and says why as they
+    /// come due. The ones scheduled now, or `None` when the schedule
+    /// couldn't be read.
+    fn schedule(&self, reminders: &[(Alert, i64)]) -> Option<Vec<(AlertId, i64)>> {
+        let notifier = self.notifier().ok()?;
+        let scheduled = scheduled_reminders(&notifier).ok()?;
+        let reminders = if self.availability() == Availability::Allowed {
+            reminders
+        } else {
+            &[]
+        };
+        let wanted: Vec<(String, String)> = reminders
+            .iter()
+            .map(|(alert, _)| {
+                let xml = toast_xml(alert);
+                let look = look(&xml, alert.expires_at);
+                (xml, look)
+            })
+            .collect();
+        let mut kept = vec![false; reminders.len()];
+        for toast in &scheduled {
+            let same = (|| -> windows::core::Result<Option<usize>> {
+                let tag = toast.Tag()?.to_string();
+                let at = unix_ms(toast.DeliveryTime()?);
+                let look = toast.Id()?.to_string();
+                Ok((0..reminders.len()).find(|&index| {
+                    !kept[index]
+                        && reminders[index].1 == at
+                        && wanted[index].1 == look
+                        && tag_and_group(reminders[index].0.id).0 == tag
+                }))
+            })();
+            match same {
+                Ok(Some(index)) => kept[index] = true,
+                Ok(None) | Err(_) => {
+                    if let Err(error) = notifier.RemoveFromSchedule(toast) {
+                        tracing::debug!(%error, "notifications: could not take a reminder off the schedule");
+                    }
+                }
+            }
+        }
+        let mut held = Vec::with_capacity(reminders.len());
+        for (((alert, at), (xml, look)), kept) in reminders.iter().zip(&wanted).zip(kept) {
+            if kept {
+                held.push((alert.id, *at));
+                continue;
+            }
+            match schedule_one(&notifier, alert, *at, xml, look) {
+                Ok(()) => held.push((alert.id, *at)),
+                Err(error) => {
+                    tracing::info!(%error, "notifications: Windows did not take a reminder");
+                }
+            }
+        }
+        Some(held)
+    }
+
+    /// Whether Windows showed each of these reminders handed to it, by id
+    /// and the time it was to show at, in order: whether its toast is in the
+    /// notification center, or left the schedule less than [`SHOWN_WITHIN`]
+    /// after its time. One still on the schedule comes off it, for the app
+    /// to show now, unless Windows was showing it meanwhile: taking back one
+    /// it showed does nothing. One that left the schedule later and isn't in
+    /// the center was dropped, as Windows drops one when the computer stays
+    /// off past its time, or closed already.
+    fn shown(&self, handed: &[(AlertId, i64)]) -> Vec<bool> {
+        let notifier = self.notifier().ok();
+        let scheduled = notifier
+            .as_ref()
+            .and_then(|notifier| scheduled_reminders(notifier).ok());
+        let center = self.center();
+        let now = now_ms();
+        let shown_now = |&(id, at): &(AlertId, i64)| {
+            if center.iter().any(|toast| toast.is(id, at)) {
+                return true;
+            }
+            let (Some(notifier), Some(scheduled)) = (&notifier, &scheduled) else {
+                return false;
+            };
+            match scheduled.iter().find(|toast| scheduled_for(toast, id, at)) {
+                // Windows showed it, as it drops none this soon, and the
+                // user closed it or has Windows keep none in the center.
+                None => now - at < SHOWN_WITHIN,
+                Some(toast) => {
+                    if let Err(error) = notifier.RemoveFromSchedule(toast) {
+                        tracing::debug!(%error, "notifications: could not take a reminder off the schedule");
+                    }
+                    false
+                }
+            }
+        };
+        let mut shown: Vec<bool> = handed.iter().map(shown_now).collect();
+        if shown.iter().all(|&shown| shown) {
+            return shown;
+        }
+        // Windows may be putting one in the center at this moment, even one
+        // just taken back.
+        std::thread::sleep(SHOWING_PAUSE);
+        let center = self.center();
+        for (shown, &(id, at)) in shown.iter_mut().zip(handed) {
+            *shown = *shown || center.iter().any(|toast| toast.is(id, at));
+        }
+        shown
+    }
+
+    /// The reminders' toasts in the notification center.
+    fn center(&self) -> Vec<CenterToast> {
+        let read = || -> windows::core::Result<Vec<CenterToast>> {
+            let history: ToastNotificationHistory = ToastNotificationManager::History()?;
+            let toasts = match &self.aumid {
+                Some(aumid) => history.GetHistoryWithId(aumid)?,
+                None => history.GetHistory()?,
+            };
+            let mut center = Vec::new();
+            for index in 0..toasts.Size()? {
+                let toast = toasts.GetAt(index)?;
+                if toast.Group()? != REMINDERS_GROUP {
+                    continue;
+                }
+                let shown_at = toast
+                    .Content()
+                    .and_then(|content| content.DocumentElement())
+                    .and_then(|root| root.GetAttribute(&HSTRING::from("displayTimestamp")))
+                    .ok()
+                    .and_then(|timestamp| read_timestamp(&timestamp.to_string()));
+                center.push(CenterToast {
+                    tag: toast.Tag()?.to_string(),
+                    shown_at,
+                });
+            }
+            Ok(center)
+        };
+        read().unwrap_or_else(|error| {
+            tracing::debug!(%error, "notifications: could not read the notification center");
+            Vec::new()
+        })
+    }
+}
+
+/// A reminder's toast in the notification center.
+struct CenterToast {
+    tag: String,
+    /// The time the toast says it was raised at, when it says.
+    shown_at: Option<i64>,
+}
+
+impl CenterToast {
+    /// Whether it is the toast of reminder `id`, raised at `at`: a toast
+    /// raised to the second then, or one that doesn't say when.
+    fn is(&self, id: AlertId, at: i64) -> bool {
+        self.tag == tag_and_group(id).0
+            && self
+                .shown_at
+                .is_none_or(|shown_at| shown_at.div_euclid(1000) == at.div_euclid(1000))
+    }
+}
+
+/// Whether `toast` is reminder `id`'s, scheduled for `at`.
+fn scheduled_for(toast: &ScheduledToastNotification, id: AlertId, at: i64) -> bool {
+    toast
+        .Tag()
+        .is_ok_and(|tag| tag == tag_and_group(id).0.as_str())
+        && toast.DeliveryTime().is_ok_and(|time| unix_ms(time) == at)
+}
+
+/// The reminders on this copy's schedule with Windows.
+fn scheduled_reminders(
+    notifier: &ToastNotifier,
+) -> windows::core::Result<Vec<ScheduledToastNotification>> {
+    let scheduled = notifier.GetScheduledToastNotifications()?;
+    let mut reminders = Vec::new();
+    for index in 0..scheduled.Size()? {
+        let toast = scheduled.GetAt(index)?;
+        if toast.Group()? == REMINDERS_GROUP {
+            reminders.push(toast);
+        }
+    }
+    Ok(reminders)
+}
+
+/// Schedule the toast of reminder `alert` with Windows for `at`, from its
+/// `xml`, under its `look`.
+fn schedule_one(
+    notifier: &ToastNotifier,
+    alert: &Alert,
+    at: i64,
+    xml: &str,
+    look: &str,
+) -> windows::core::Result<()> {
+    let document = XmlDocument::new()?;
+    document.LoadXml(&HSTRING::from(xml))?;
+    let toast =
+        ScheduledToastNotification::CreateScheduledToastNotification(&document, date_time(at))?;
+    let (tag, group) = tag_and_group(alert.id);
+    toast.SetTag(&HSTRING::from(tag))?;
+    toast.SetGroup(&HSTRING::from(group))?;
+    toast.SetId(&HSTRING::from(look))?;
+    // The notification center drops it once it no longer applies, as for a
+    // reminder the app shows.
+    if let Some(expires_at) = alert.expires_at.filter(|&expires_at| expires_at > at) {
+        let expires: IReference<DateTime> =
+            PropertyValue::CreateDateTime(date_time(expires_at))?.cast()?;
+        toast.SetExpirationTime(&expires)?;
+    }
+    notifier.AddToSchedule(&toast)
+}
+
+/// What a scheduled toast shows, plays, leads to and when it goes, from its
+/// XML and expiry, kept as its id: a reminder scheduled before that looks
+/// the same stays as it is. Windows refuses an id longer than 15
+/// characters.
+fn look(xml: &str, expires_at: Option<i64>) -> String {
+    let mut digest = Sha256::new();
+    digest.update(xml.as_bytes());
+    digest.update(expires_at.unwrap_or(0).to_le_bytes());
+    digest.finalize()[..6]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Windows' own badge on the Store package's taskbar button and tiles: the
@@ -596,14 +879,27 @@ fn timestamp(received_at: i64) -> String {
         .to_string()
 }
 
+/// A time [`timestamp`] wrote, in milliseconds.
+fn read_timestamp(timestamp: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(timestamp)
+        .ok()
+        .map(|time| time.timestamp_millis())
+}
+
+/// 1601 to 1970 in 100-nanosecond intervals.
+const UNIX_EPOCH: i64 = 116_444_736_000_000_000;
+
 /// A Unix time in milliseconds as a Windows date and time: 100-nanosecond
 /// intervals since 1601.
 fn date_time(unix_ms: i64) -> DateTime {
-    /// 1601 to 1970 in 100-nanosecond intervals.
-    const UNIX_EPOCH: i64 = 116_444_736_000_000_000;
     DateTime {
         UniversalTime: UNIX_EPOCH + unix_ms * 10_000,
     }
+}
+
+/// A Windows date and time as a Unix time in milliseconds.
+fn unix_ms(time: DateTime) -> i64 {
+    (time.UniversalTime - UNIX_EPOCH).div_euclid(10_000)
 }
 
 /// Escape text for XML, dropping the characters XML 1.0 cannot hold.
@@ -907,6 +1203,65 @@ mod tests {
             date_time(15_000).UniversalTime - date_time(0).UniversalTime,
             150_000_000
         );
+    }
+
+    #[test]
+    fn windows_times_become_unix_times() {
+        for time in [0, 1, 15_000, 1_762_590_900_123, -1] {
+            assert_eq!(unix_ms(date_time(time)), time);
+        }
+        // A time between milliseconds counts as the one before it.
+        assert_eq!(
+            unix_ms(DateTime {
+                UniversalTime: UNIX_EPOCH - 1
+            }),
+            -1
+        );
+    }
+
+    #[test]
+    fn toast_times_read_back_to_the_second() {
+        assert_eq!(
+            read_timestamp(&timestamp(1_762_590_900_123)),
+            Some(1_762_590_900_000)
+        );
+        assert_eq!(read_timestamp("soon"), None);
+    }
+
+    #[test]
+    fn a_reminder_that_looks_the_same_keeps_its_look() {
+        let xml = toast_xml(&alert(None, true));
+        let kept = look(&xml, Some(5));
+        // Windows refuses a scheduled toast's id longer than 15 characters.
+        assert_eq!(kept.len(), 12);
+        assert!(kept.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(look(&xml, Some(5)), kept);
+        assert_ne!(look(&xml, Some(6)), kept);
+        assert_ne!(look(&xml, None), kept);
+        assert_ne!(look(&toast_xml(&alert(None, false)), Some(5)), kept);
+    }
+
+    #[test]
+    fn a_reminder_in_the_center_goes_by_its_tag_and_time() {
+        let id = AlertId::Reminder {
+            account_id: 2,
+            event_id: 8,
+            occurrence: 0,
+        };
+        let at = 1_762_590_900_123;
+        let toast = |shown_at| CenterToast {
+            tag: tag_and_group(id).0,
+            shown_at,
+        };
+        assert!(toast(Some(1_762_590_900_000)).is(id, at));
+        assert!(toast(None).is(id, at));
+        assert!(!toast(Some(at - 60_000)).is(id, at));
+        let other = AlertId::Reminder {
+            account_id: 2,
+            event_id: 8,
+            occurrence: 1,
+        };
+        assert!(!toast(Some(at)).is(other, at));
     }
 
     #[test]

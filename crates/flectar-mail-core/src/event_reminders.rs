@@ -136,21 +136,38 @@ pub enum ReminderOutcome {
 
 impl Core {
     /// Hand the reminders due now to `publish`, which shows them and says
-    /// what became of each, in order, and keep that. While reminders are
-    /// turned off they are given up unseen, so turning them on doesn't bring
-    /// back old ones. Returns when to look again: when the next alarm goes
-    /// off, a snoozed reminder wakes, or a reminder on screen comes down as
-    /// its occurrence ends.
-    pub async fn dispatch_reminders<F, Fut>(&self, publish: F) -> Result<Option<i64>>
+    /// what became of each, in order, and keep that. The ones the system was
+    /// handed to show by itself ([`Self::reminders_ahead`]) go to `shown`
+    /// first, which says of each, in order, whether the system showed it:
+    /// the ones it didn't go to `publish` too, as Windows drops one whose
+    /// time passed while the computer was off. While reminders are turned
+    /// off they are given up unseen, so turning them on doesn't bring back
+    /// old ones. Returns when to look again: when the next alarm goes off, a
+    /// snoozed reminder wakes, or a reminder on screen comes down as its
+    /// occurrence ends.
+    pub async fn dispatch_reminders<S, SFut, F, Fut>(
+        &self,
+        shown: S,
+        publish: F,
+    ) -> Result<Option<i64>>
     where
+        S: FnOnce(Vec<ReminderAhead>) -> SFut,
+        SFut: Future<Output = Vec<bool>>,
         F: FnOnce(Vec<EventReminder>) -> Fut,
         Fut: Future<Output = Vec<ReminderOutcome>>,
     {
-        self.dispatch_reminders_at(now_ms(), publish).await
+        self.dispatch_reminders_at(now_ms(), shown, publish).await
     }
 
-    async fn dispatch_reminders_at<F, Fut>(&self, now: i64, publish: F) -> Result<Option<i64>>
+    async fn dispatch_reminders_at<S, SFut, F, Fut>(
+        &self,
+        now: i64,
+        shown: S,
+        publish: F,
+    ) -> Result<Option<i64>>
     where
+        S: FnOnce(Vec<ReminderAhead>) -> SFut,
+        SFut: Future<Output = Vec<bool>>,
         F: FnOnce(Vec<EventReminder>) -> Fut,
         Fut: Future<Output = Vec<ReminderOutcome>>,
     {
@@ -163,11 +180,53 @@ impl Core {
         let mut next_at = plan.next_at;
         if !plan.due.is_empty() {
             let count = plan.due.len();
-            // The system showed the ones handed to it as they came due.
-            let (handed, due): (Vec<Due>, Vec<Due>) = plan
+            let (handed, mut due): (Vec<Due>, Vec<Due>) = plan
                 .due
                 .into_iter()
-                .partition(|due| due.handed && settings.event_reminders);
+                .partition(|due| due.handed_at.is_some() && settings.event_reminders);
+            // The system showed the ones handed to it as they came due,
+            // unless it says it didn't: the app shows those itself.
+            let handed = if handed.is_empty() {
+                handed
+            } else {
+                let asked = handed
+                    .iter()
+                    .map(|due| ReminderAhead {
+                        reminder: due.reminder.clone(),
+                        at: due.handed_at.unwrap_or(due.due_at),
+                    })
+                    .collect();
+                let mut answers = shown(asked).await.into_iter();
+                let mut showed = Vec::with_capacity(handed.len());
+                let mut missed = Vec::new();
+                for due in handed {
+                    // A reminder the answer leaves out counts as shown.
+                    if answers.next().unwrap_or(true) {
+                        showed.push(due);
+                    } else {
+                        missed.push(due);
+                    }
+                }
+                if !missed.is_empty() {
+                    // One answered from the system's notification while the
+                    // system was asked is as the answer left it.
+                    let key =
+                        |due: &Due| (due.reminder.event_id, due.reminder.occurrence, due.due_at);
+                    let still: HashSet<(i64, i64, i64)> = self
+                        .plan_reminders(&settings, now)
+                        .await?
+                        .due
+                        .iter()
+                        .map(key)
+                        .collect();
+                    due.extend(
+                        missed
+                            .into_iter()
+                            .filter(|missed| still.contains(&key(missed))),
+                    );
+                }
+                showed
+            };
             let outcomes = if due.is_empty() {
                 Vec::new()
             } else if settings.event_reminders {
@@ -216,7 +275,8 @@ impl Core {
     /// return. None while reminders are off. The app hands them to the
     /// system in place of the ones it handed before, and tells which the
     /// system took ([`Self::reminders_handed`]); those count as shown once
-    /// they come due, so the app doesn't show them again.
+    /// they come due, unless the system says it didn't show one (see
+    /// [`Self::dispatch_reminders`]), so the app doesn't show them again.
     pub async fn reminders_ahead(&self, most: usize) -> Result<Vec<ReminderAhead>> {
         self.reminders_ahead_at(now_ms(), most).await
     }
@@ -288,7 +348,7 @@ impl Core {
             .due
             .into_iter()
             .find(|due| {
-                due.handed
+                due.handed_at.is_some()
                     && due.reminder.event_id == event_id
                     && due.reminder.occurrence == occurrence
             })
@@ -397,6 +457,18 @@ impl Core {
             .await?;
         self.reminder_acknowledged(account).await;
         Ok(())
+    }
+
+    /// The user opened a reminder's event from its notification, which the
+    /// system then took away. A reminder the system showed by itself counts
+    /// as shown, so the app doesn't show it again.
+    pub async fn reminder_opened(&self, event_id: i64, occurrence: i64) -> Result<()> {
+        let Some(shown) = self.shown_by_system(event_id, occurrence, now_ms()).await? else {
+            return Ok(());
+        };
+        self.calendar_db
+            .write(move |conn| record_shown(conn, Some(&shown)))
+            .await
     }
 
     /// Dismiss a reminder to join its meeting: the link that joins it, as
@@ -598,9 +670,9 @@ struct Due {
     again_at: Option<i64>,
     /// What became of the occurrence's reminder so far.
     previous: Option<ReminderState>,
-    /// The system was handed it to show at the time it came due, and
-    /// showed it then by itself.
-    handed: bool,
+    /// When the system was to show it by itself, when it was handed to
+    /// show it at the time it came due.
+    handed_at: Option<i64>,
 }
 
 /// The reminders of `events`, given where their alarms come from, what
@@ -695,7 +767,9 @@ fn plan(
                 due_at,
                 again_at,
                 previous: previous.cloned(),
-                handed: handed.contains(&(event.id, key.1, came_due)),
+                handed_at: handed
+                    .contains(&(event.id, key.1, came_due))
+                    .then_some(came_due),
             });
         }
     }
