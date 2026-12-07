@@ -1727,6 +1727,51 @@ export component MailListPane inherits FocusScope {
                                                 animate opacity { duration: 120ms; }
                                                 toggled(checked) => { root.set_email_checked(mail-data.id, checked); }
                                             }
+
+                                            // Quick actions over the row's end while the
+                                            // pointer is on it. Touch layouts have no hover.
+                                            if !root.compact && !root.selection-mode && row-hit.has-hover : Rectangle {
+                                                x: parent.width - self.width - 8px;
+                                                y: (parent.height - self.height) / 2;
+                                                width: hover-actions.preferred-width;
+                                                height: LayoutMetrics.desktop-icon-button-size;
+                                                background: root.surface;
+                                                border-radius: LayoutMetrics.small-radius;
+                                                border-width: 1px;
+                                                border-color: root.border-subtle;
+
+                                                hover-actions := HorizontalLayout {
+                                                    spacing: 0px;
+
+                                                    if !mail-row.local-mail : ToolbarIconButton {
+                                                        icon: @image-url("../icons/lucide/outline/archive.svg");
+                                                        icon-color: root.secondary-text;
+                                                        hover-background: root.muted-control-bg;
+                                                        tooltip-text: @tr("Archive");
+                                                        clicked => { root.message_action_for_email(mail-data.id, "archive"); }
+                                                    }
+                                                    ToolbarIconButton {
+                                                        icon: mail-data.unread
+                                                            ? @image-url("../icons/lucide/outline/mail-open.svg")
+                                                            : @image-url("../icons/lucide/outline/mail.svg");
+                                                        icon-color: root.secondary-text;
+                                                        hover-background: root.muted-control-bg;
+                                                        tooltip-text: mail-data.unread ? @tr("Mark as read") : @tr("Mark as unread");
+                                                        clicked => {
+                                                            root.message_action_for_email(mail-data.id, mail-data.unread ? "mark_read" : "mark_unread");
+                                                        }
+                                                    }
+                                                    ToolbarIconButton {
+                                                        icon: @image-url("../icons/lucide/outline/trash.svg");
+                                                        icon-color: root.secondary-text;
+                                                        hover-background: root.muted-control-bg;
+                                                        tooltip-text: root.trash_view ? @tr("Delete permanently…") : @tr("Move to trash");
+                                                        clicked => {
+                                                            root.message_action_for_email(mail-data.id, root.trash_view ? "delete_permanently" : "trash");
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
 
                                     }
