@@ -343,6 +343,8 @@ impl DocumentProvider for DesktopDocuments {
             flectar_mail_core::files::save_cached_file(&path, file.path())
                 .await
                 .map_err(|e| e.to_string())?;
+            // macOS quarantines every file the app creates, through
+            // LSFileQuarantineEnabled in platform/macos/Info.plist.in.
             #[cfg(windows)]
             mark_of_the_web(file.path());
             Ok(true)
