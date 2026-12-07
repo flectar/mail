@@ -146,7 +146,7 @@ pub trait OpenPGPKey {
             // Encrypt to public key
             // TODO: Make subkey-aware
             builder_v4
-                .encrypt_to_key(&mut rng, &pgprecipient.key)
+                .encrypt_to_key_anonymous(&mut rng, &pgprecipient.key)
                 .map_err(|e| error(&format!("Error encrypting to V4 key: {}", e).to_string()))
                 .unwrap();
             // Record the address
@@ -203,7 +203,7 @@ pub trait OpenPGPKey {
             // Encrypt to public key
             // TODO: Make subkey-aware
             builder_v6
-                .encrypt_to_key(&mut rng, &pgprecipient.key)
+                .encrypt_to_key_anonymous(&mut rng, &pgprecipient.key)
                 .map_err(|e| error(&format!("Error encrypting to V6 key: {}", e).to_string()))
                 .unwrap();
 
