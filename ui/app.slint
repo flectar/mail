@@ -169,6 +169,8 @@ export global I18n {
     pure callback notification-dismiss() -> string;
     pure callback reminder-today() -> string;
     pure callback reminder-tomorrow() -> string;
+    pure callback notification-reminder-channel() -> string;
+    pure callback notification-quiet-reminder-channel() -> string;
     // The line a desktop shows for the app while it runs with its window
     // closed (GNOME's Background Apps).
     pure callback background-status() -> string;
@@ -321,6 +323,9 @@ export global I18n {
     notification-dismiss() => { return @tr("a reminder's button that takes it away" => "Dismiss"); }
     reminder-today() => { return @tr("Today"); }
     reminder-tomorrow() => { return @tr("Tomorrow"); }
+    // Android's notification channels for reminders, with and without sound.
+    notification-reminder-channel() => { return @tr("Event reminders"); }
+    notification-quiet-reminder-channel() => { return @tr("Event reminders without sound"); }
     background-status() => { return @tr("Checking for new mail"); }
     last-contacted(date) => { return @tr("Last contacted {}", date); }
     loading-local-data() => { return @tr("Loading local data…"); }

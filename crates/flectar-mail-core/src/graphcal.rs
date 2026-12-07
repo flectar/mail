@@ -10,16 +10,20 @@
 //! kept in the calendar's `sync_token` column; a `410 Gone` restarts from a
 //! fresh window.
 
+use std::collections::HashMap;
+
 use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
+use crate::caldav::task::QueuedAcknowledgement;
 use crate::calendar::{IcsAttendee, IcsEvent, meeting_link_in};
 use crate::db::Db;
 use crate::db::repo;
-use crate::db::repo::calendar::EditedFields;
+use crate::db::repo::calendar::{EditedFields, SyncRow};
+use crate::db::repo::event_reminders::OutlookReminder;
 use crate::error::{CoreError, Result};
 use crate::events::NewEventInfo;
-use crate::graph;
-use crate::models::now_ms;
+use crate::graph::{self, ReminderSignal};
+use crate::models::{Calendar, now_ms};
 use crate::net::proxy::Owner;
 
 /// Delta windows are fixed at first sync: 90 days back, ~13 months ahead.
@@ -476,9 +480,350 @@ fn ics_event(ev: &graph::DeltaEvent) -> IcsEvent {
     }
 }
 
+/// How far apart two times of a reminder may be and still be the same one:
+/// Graph keeps whole seconds, and the clocks of devices differ a little.
+const SLACK_MS: i64 = 60_000;
+
+/// Tell Outlook that the reminder of an occurrence was dismissed, or
+/// snoozed, here (`ack`), for the user's other devices and apps. Only in
+/// the user's own calendars: Exchange keeps a reminder for the mailbox
+/// whose calendar has the event, and a calendar shared with the user is
+/// another's. Outlook keeps one reminder for a whole series, on its master,
+/// which a dismissal moves on to the next occurrence (MS-OXORMDR
+/// 3.1.4.6.2), so an occurrence's dismissal or snooze goes only while
+/// Outlook reminds of that one. Nor where Outlook dismissed the reminder
+/// already. The event's copy here doesn't change.
+pub async fn tell_reminder(
+    db: &Db,
+    token: &str,
+    account_id: i64,
+    row: &SyncRow,
+    calendar: &Calendar,
+    ack: &QueuedAcknowledgement,
+    owned: &mut HashMap<i64, bool>,
+) -> Result<()> {
+    let now = now_ms();
+    let Some(href) = row.caldav_href.as_deref() else {
+        return Ok(());
+    };
+    if ack.until.is_some_and(|until| until <= now) {
+        return Ok(());
+    }
+    let owner = Owner::Account(account_id);
+    if !owns(owner, token, calendar.id, &calendar.url, owned).await? {
+        return Ok(());
+    }
+    let (event_id, occurrence) = (ack.event_id, ack.occurrence);
+    let (series, state, next) = db
+        .read(move |conn| {
+            Ok((
+                repo::calendar::series_master_of(conn, event_id)?,
+                repo::event_reminders::get(conn, event_id, occurrence)?,
+                repo::event_reminders::next_in_series(conn, event_id)?,
+            ))
+        })
+        .await?;
+    let over = state.is_none_or(|state| state.ends_at <= now);
+    let told = match (series, ack.until) {
+        (None, None) => graph::dismiss_reminder(owner, token, href).await,
+        (None, Some(_)) if over => Ok(false),
+        (None, Some(until)) => match graph::reminder_signal(owner, token, href).await {
+            Ok(ReminderSignal::At(_)) => graph::snooze_reminder(owner, token, href, until).await,
+            other => other.map(|_| false),
+        },
+        // Which occurrence Outlook reminds of goes by the time it keeps,
+        // which is of another zone for an all-day event (MS-OXOCAL
+        // 3.1.5.5), and nothing is left to remind of once it ended.
+        (Some(_), _) if row.event.all_day || over => Ok(false),
+        (Some(series), until) => match graph::reminder_signal(owner, token, &series).await {
+            Ok(signal) if reminds_now(signal, next, now) => match until {
+                None => graph::dismiss_reminder(owner, token, &series).await,
+                // No later than the next occurrence's reminder (MS-OXORMDR
+                // 3.1.4.7.2).
+                Some(until) => {
+                    let until = next.map_or(until, |next| until.min(next));
+                    graph::snooze_reminder(owner, token, &series, until).await
+                }
+            },
+            other => other.map(|_| false),
+        },
+    };
+    match told {
+        // Turned down: the dismissal stays on this device.
+        Ok(_) | Err(CoreError::NeedsReauth) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Follow what Outlook keeps of the reminders here that it may have
+/// dismissed or snoozed elsewhere (see
+/// [`repo::event_reminders::outlook_reminders`]), in the user's own
+/// calendars (see [`tell_reminder`]). Graph's changes to an event don't
+/// carry when its reminder goes off next, so Outlook is asked for that of
+/// each. `tokens` signs in to each Outlook connection of account
+/// `account_id`, by its id. Whether a reminder here changed.
+pub async fn follow_reminders(
+    db: &Db,
+    tokens: &[(i64, &str)],
+    account_id: i64,
+    owned: &mut HashMap<i64, bool>,
+) -> Result<bool> {
+    let now = now_ms();
+    let reminders = db
+        .read(move |conn| repo::event_reminders::outlook_reminders(conn, account_id, now))
+        .await?;
+    let owner = Owner::Account(account_id);
+    let mut signals: HashMap<String, ReminderSignal> = HashMap::new();
+    let mut follow = Vec::new();
+    for reminder in reminders {
+        let Some(&(_, token)) = tokens.iter().find(|(id, _)| *id == reminder.connection_id) else {
+            continue;
+        };
+        if !owns(
+            owner,
+            token,
+            reminder.calendar_id,
+            &reminder.calendar,
+            owned,
+        )
+        .await?
+        {
+            continue;
+        }
+        // A series' reminder is its master's.
+        let target = reminder.series.as_deref().unwrap_or(&reminder.event);
+        let signal = match signals.get(target) {
+            Some(&signal) => signal,
+            None => {
+                let signal = match graph::reminder_signal(owner, token, target).await {
+                    Ok(signal) => signal,
+                    Err(error @ (CoreError::Offline | CoreError::RateLimited { .. })) => {
+                        return Err(error);
+                    }
+                    Err(error) => {
+                        tracing::info!("the reminder of an Outlook event is unknown: {error}");
+                        ReminderSignal::Unknown
+                    }
+                };
+                signals.insert(target.to_owned(), signal);
+                signal
+            }
+        };
+        if let Some(followed) = followed(signal, &reminder, now) {
+            follow.push((reminder.state, followed));
+        }
+    }
+    if follow.is_empty() {
+        return Ok(false);
+    }
+    db.write(move |conn| {
+        let mut changed = false;
+        for (seen, followed) in &follow {
+            let until = match followed {
+                Followed::Dismissed => None,
+                Followed::Snoozed(until) => Some(*until),
+            };
+            changed |= repo::event_reminders::follow(conn, seen, now, until)?;
+        }
+        Ok(changed)
+    })
+    .await
+}
+
+/// Whether calendar `calendar_id` (`url` in Graph) is the user's own (see
+/// [`graph::owns_calendar`]), asked once a cycle. One Graph won't say of
+/// isn't.
+async fn owns(
+    owner: Owner,
+    token: &str,
+    calendar_id: i64,
+    url: &str,
+    owned: &mut HashMap<i64, bool>,
+) -> Result<bool> {
+    if let Some(&known) = owned.get(&calendar_id) {
+        return Ok(known);
+    }
+    let mine = match graph::owns_calendar(owner, token, url).await {
+        Ok(mine) => mine,
+        Err(error @ (CoreError::Offline | CoreError::RateLimited { .. })) => return Err(error),
+        Err(error) => {
+            tracing::info!("whose an Outlook calendar is remains unknown: {error}");
+            false
+        }
+    };
+    owned.insert(calendar_id, mine);
+    Ok(mine)
+}
+
+/// Whether Outlook reminds of an occurrence now by the time `signal` it
+/// keeps for the occurrence's series, while the next occurrence's reminder
+/// goes off at `next`: Outlook's reminder is of the latest occurrence whose
+/// own reminder goes off by that time (MS-OXORMDR 3.1.4.5.3), so this one
+/// while it is due and the next one's isn't.
+fn reminds_now(signal: ReminderSignal, next: Option<i64>, now: i64) -> bool {
+    matches!(signal, ReminderSignal::At(at) if at <= now + SLACK_MS)
+        && next.is_none_or(|next| next > now + SLACK_MS)
+}
+
+/// What became of a reminder here elsewhere, by Outlook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Followed {
+    Dismissed,
+    Snoozed(i64),
+}
+
+/// What became of `reminder` elsewhere by what Outlook keeps of it,
+/// `signal`, if anything: turned off, as a dismissal leaves an event that
+/// doesn't repeat (MS-OXORMDR 3.1.4.6.1); gone on to the series' next
+/// occurrence, as a dismissal leaves a series; or put off to a later time
+/// than it went off at, which a snooze does, unless that is the snooze it
+/// has here. A reminder put off past its occurrence's end is over.
+fn followed(signal: ReminderSignal, reminder: &OutlookReminder, now: i64) -> Option<Followed> {
+    let at = match signal {
+        ReminderSignal::Unknown => return None,
+        ReminderSignal::Off => return Some(Followed::Dismissed),
+        ReminderSignal::At(at) => at,
+    };
+    let state = &reminder.state;
+    if at >= state.ends_at
+        || reminder
+            .next_in_series
+            .is_some_and(|next| at >= next - SLACK_MS)
+    {
+        return Some(Followed::Dismissed);
+    }
+    let snoozed_here = state.dismissed_at.and(state.next_at);
+    let snoozed = at > now
+        && at > state.due_at + SLACK_MS
+        && snoozed_here.is_none_or(|until| (at - until).abs() >= SLACK_MS);
+    snoozed.then_some(Followed::Snoozed(at))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MINUTE: i64 = 60_000;
+
+    /// A reminder on screen here of an Outlook event that went off at
+    /// `due_at` and ends at `ends_at`.
+    fn outlook_reminder(due_at: i64, ends_at: i64) -> OutlookReminder {
+        OutlookReminder {
+            state: repo::event_reminders::ReminderState {
+                event_id: 7,
+                occurrence: 0,
+                account_id: 1,
+                due_at,
+                ends_at,
+                shown_at: Some(due_at),
+                next_at: None,
+                dismissed_at: None,
+                withdrawn_at: None,
+            },
+            connection_id: 2,
+            calendar_id: 3,
+            calendar: "AAMkCal".into(),
+            event: "AAMkEvent".into(),
+            series: None,
+            next_in_series: None,
+        }
+    }
+
+    #[test]
+    fn a_reminder_follows_what_outlook_says_became_of_it() {
+        let now = 1_800_000_000_000;
+        let due = now - 2 * MINUTE;
+        let reminder = outlook_reminder(due, now + 45 * MINUTE);
+        let at = ReminderSignal::At;
+        // As it went off, or snoozed elsewhere and back again.
+        for signal in [at(due), at(now - MINUTE), at(now), ReminderSignal::Unknown] {
+            assert_eq!(followed(signal, &reminder, now), None, "{signal:?}");
+        }
+        assert_eq!(
+            followed(at(now + 10 * MINUTE), &reminder, now),
+            Some(Followed::Snoozed(now + 10 * MINUTE))
+        );
+        for over in [ReminderSignal::Off, at(now + 45 * MINUTE)] {
+            assert_eq!(
+                followed(over, &reminder, now),
+                Some(Followed::Dismissed),
+                "{over:?}"
+            );
+        }
+        // Not yet due by a clock a little ahead of Outlook's.
+        let early = outlook_reminder(now + 20_000, now + 45 * MINUTE);
+        assert_eq!(followed(at(now + 20_000), &early, now), None);
+
+        // Snoozed here already, which Outlook has, to the second.
+        let mut snoozed = reminder.clone();
+        snoozed.state.dismissed_at = Some(now - MINUTE);
+        snoozed.state.next_at = Some(now + 4 * MINUTE + 500);
+        assert_eq!(followed(at(now + 4 * MINUTE), &snoozed, now), None);
+        assert_eq!(
+            followed(at(now + 9 * MINUTE), &snoozed, now),
+            Some(Followed::Snoozed(now + 9 * MINUTE))
+        );
+        assert_eq!(
+            followed(ReminderSignal::Off, &snoozed, now),
+            Some(Followed::Dismissed)
+        );
+        // Outlook's own snooze ran out, and the one here waits.
+        assert_eq!(followed(at(now - MINUTE), &snoozed, now), None);
+    }
+
+    #[test]
+    fn an_occurrences_reminder_follows_the_one_outlook_keeps_for_its_series() {
+        let now = 1_800_000_000_000;
+        let due = now - 2 * MINUTE;
+        let mut reminder = outlook_reminder(due, now + 45 * MINUTE);
+        reminder.series = Some("AAMkSeries".into());
+        let next = due + 24 * 60 * MINUTE;
+        reminder.next_in_series = Some(next);
+        let at = ReminderSignal::At;
+        assert_eq!(followed(at(due), &reminder, now), None);
+        assert_eq!(
+            followed(at(now + 5 * MINUTE), &reminder, now),
+            Some(Followed::Snoozed(now + 5 * MINUTE))
+        );
+        // Dismissed: on to the next occurrence's, or none left.
+        let none_left = chrono::NaiveDate::from_ymd_opt(4501, 1, 1)
+            .and_then(|day| day.and_hms_opt(0, 0, 0))
+            .unwrap()
+            .and_utc()
+            .timestamp_millis();
+        for dismissed in [next, none_left] {
+            assert_eq!(
+                followed(at(dismissed), &reminder, now),
+                Some(Followed::Dismissed)
+            );
+        }
+        // Daily, with a reminder a day ahead: the next occurrence's comes
+        // before this one ends.
+        reminder.state.ends_at = now + 3 * 24 * 60 * MINUTE;
+        reminder.next_in_series = Some(now + 60 * MINUTE);
+        assert_eq!(
+            followed(at(now + 60 * MINUTE), &reminder, now),
+            Some(Followed::Dismissed)
+        );
+        assert_eq!(
+            followed(at(now + 10 * MINUTE), &reminder, now),
+            Some(Followed::Snoozed(now + 10 * MINUTE))
+        );
+    }
+
+    #[test]
+    fn outlook_is_told_of_a_series_occurrence_only_while_it_reminds_of_that_one() {
+        let now = 1_800_000_000_000;
+        let at = ReminderSignal::At;
+        assert!(reminds_now(at(now - 5 * MINUTE), None, now));
+        assert!(reminds_now(at(now + 30_000), Some(now + 60 * MINUTE), now));
+        // Dismissed or snoozed elsewhere, on to a later occurrence, or off.
+        assert!(!reminds_now(at(now + 10 * MINUTE), None, now));
+        assert!(!reminds_now(ReminderSignal::Off, None, now));
+        assert!(!reminds_now(ReminderSignal::Unknown, None, now));
+        // The next occurrence's reminder is out too, so Outlook's is of that.
+        assert!(!reminds_now(at(now - 5 * MINUTE), Some(now - MINUTE), now));
+    }
 
     /// A GlobalObjectId as Exchange builds it, in hex, around `data`.
     fn global_object_id(data: &[u8]) -> String {

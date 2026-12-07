@@ -272,7 +272,8 @@ pub use crate::db::repo::notifications::{
 };
 pub use crate::db::snapshot::DatabaseSnapshotManifest;
 pub use crate::event_reminders::{
-    EventReminder, MAX_DEFAULT_REMINDERS, ReminderChoice, ReminderOutcome, ShownReminder,
+    EventReminder, MAX_DEFAULT_REMINDERS, ReminderAhead, ReminderChoice, ReminderOutcome,
+    ShownReminder,
 };
 pub use crate::network::{AccountNetwork, NetworkCheck, NetworkSettings, ProxyPassword};
 
@@ -1332,7 +1333,6 @@ impl Core {
                     Err(error) => tracing::error!("finding local mail for startup: {error}"),
                 }
                 events::sync_diagnostic("startup_workers", None, "ready");
-                core.accounts_started.send_replace(true);
                 // Calendar sync tasks for accounts with a syncing calendar
                 // connection, once older CalDAV passwords have moved to theirs.
                 if core.paths.calendar_db_file().exists() {
@@ -1347,6 +1347,8 @@ impl Core {
                         }
                     }
                 }
+                // Only now: a check in the background syncs the calendars too.
+                core.accounts_started.send_replace(true);
                 if let Ok(card_accounts) = core
                     .db
                     .read(|conn| repo::carddav::enabled_configs(conn))
@@ -3043,8 +3045,8 @@ impl Core {
     }
 
     /// Start the account workers now, without waiting for a window to report
-    /// ready, and return once they run: for a check in the background, where
-    /// no window shows.
+    /// ready, and return once they run, the calendars' included: for a check
+    /// in the background, where no window shows.
     pub async fn start_accounts_now(&self) {
         self.notify_ui_ready();
         let _ = self
@@ -10004,6 +10006,26 @@ impl Core {
 
     pub async fn calendar_sync_now(&self, account_id: Option<i64>) {
         self.nudge_cal(account_id).await;
+    }
+
+    /// Sync every account's calendars now, and return once each has finished
+    /// a sync that started after this call: for a check in the background,
+    /// where the store closes soon after. Call [`Self::start_accounts_now`]
+    /// first.
+    pub async fn sync_calendars_now(&self) {
+        let handles: Vec<caldav::task::CalTaskHandle> =
+            self.cal_handles.read().await.values().cloned().collect();
+        futures::future::join_all(handles.iter().map(caldav::task::CalTaskHandle::sync_now)).await;
+    }
+
+    /// Whether a calendar of any account syncs with a server.
+    pub async fn syncs_calendars(&self) -> bool {
+        self.paths.calendar_db_file().exists()
+            && self
+                .calendar_db
+                .read(|conn| repo::caldav::accounts_with_enabled_connections(conn))
+                .await
+                .is_ok_and(|accounts| !accounts.is_empty())
     }
 
     /// Queue a calendar write for the account's calendar task, when the

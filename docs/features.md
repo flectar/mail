@@ -467,23 +467,28 @@ as well, except in GNOME, whose top bar has no tooltips.
 
 ## Event reminders
 
-On Windows, macOS and Linux, Flectar Mail reminds you of events before they
-start while it's running, with a notification that says when the event is and
-where. **Join** opens the event's online meeting, when it has one, **Snooze**
-shows the reminder again a few minutes later, and **Dismiss** takes it away.
-Click the reminder to see the event in the calendar. A reminder goes away by
-itself once the event ends, is moved, cancelled or deleted, or you decline it.
+Flectar Mail reminds you of events before they start, on Windows, macOS,
+Android and iOS even when it isn't running and on Linux while it is, with a
+notification that says when the event is and where. **Join** opens the event's
+online meeting, when it has one, **Snooze** shows the reminder again a few
+minutes later, and **Dismiss** takes it away. Click the reminder to see the
+event in the calendar. A reminder goes away by itself once the event ends, is
+moved, cancelled or deleted, or you decline it.
 When Flectar Mail starts after a reminder was due, it still shows it until the
 event ends.
 
 Events from Google, Microsoft and CalDAV calendars remind you when their
-calendar says, so the reminders you set in their own apps work here too, and a
-reminder another app has already dismissed stays dismissed where the calendar
-keeps track of that. Events you make in Flectar Mail, and invitations from mail
-that only Flectar Mail keeps, use the **Default reminders** in Settings →
-Notifications: 15 minutes before the event unless you change them, and none for
-all-day events. An event you make in a Google, Microsoft or CalDAV calendar
-takes them along, so the calendar's other apps remind you too.
+calendar says, so the reminders you set in their own apps work here too. In
+your own Outlook and CalDAV calendars, a reminder you dismiss or snooze is
+dismissed or snoozed on your other devices and in the calendar's other apps
+too, and one dismissed or snoozed in another app follows here where the
+calendar keeps track of that. In Google calendars, and in calendars someone
+shares with you, each device keeps its own. Events you make in Flectar Mail,
+and invitations from mail that only Flectar Mail keeps, use the **Default
+reminders** in Settings → Notifications: 15 minutes before the event unless you
+change them, and none for all-day events. An event you make in a Google,
+Microsoft or CalDAV calendar takes them along, so the calendar's other apps
+remind you too.
 
 To change an event's reminders, open it in the calendar and choose them under
 **Reminders**, up to five, or one in an Outlook calendar. They apply to every
@@ -497,9 +502,30 @@ Reminders play a sound, once when several show together, which **Reminder
 sound** turns off, and **Event reminders** turns them all off. On Windows and
 most Linux desktops a reminder stays on screen until you answer it. On macOS it
 does when Flectar Mail's notifications use the **Alerts** style in System
-Settings → Notifications. To get reminders with the window closed, turn on
-**Keep running in system tray** in Settings → General, or **Keep running in the
-background** in the Flatpak.
+Settings → Notifications. On Android it pops up at the top of the screen, in
+the **Event reminders** channel when it may play the sound and in **Event
+reminders without sound** otherwise, which you can each change in Android's
+settings. Flectar Mail checks your calendars in the background about every 15
+minutes, and less often while the phone is idle, so an event added, moved or
+cancelled on another device reminds you as it now is. While Android restricts
+Flectar Mail in the background, reminders come only while the app is open. On
+iOS a reminder stays on screen when Flectar Mail's **Banner Style** is
+**Persistent** in iOS Settings → Notifications. Flectar Mail schedules its next
+56 reminders with iOS, which shows each at its time even while the app is
+closed. It checks your calendars when iOS lets it, as it checks for new mail, so
+an event added, moved or cancelled on another device reminds you as it now is
+once it has checked. While Low Power Mode is on or Background App Refresh is off
+for Flectar Mail, the reminders it scheduled still come, and the rest wait until
+you open the app. On Windows and macOS, Flectar Mail schedules its next 56
+reminders with the system, which shows each at its time even after you quit the
+app, and answering one then starts Flectar Mail to carry out your answer. The
+system shows them as they were when Flectar Mail last ran, so an event added,
+moved or cancelled on another device after you quit reminds you as it now is
+once the app runs again. If Windows can't show a reminder at its time, as when
+the computer is off, Flectar Mail shows it once it runs, until the event ends.
+On Linux, to get reminders with the window closed, turn on **Keep running in
+system tray** in Settings → General, or **Keep running in the background** in
+the Flatpak.
 
 ## Profiles and account colors
 

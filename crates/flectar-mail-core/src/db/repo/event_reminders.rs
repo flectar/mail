@@ -1,7 +1,7 @@
 //! What became of the reminder of each occurrence, in the calendar store
 //! (see [`crate::Core::dispatch_reminders`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -99,6 +99,19 @@ pub fn record(conn: &Connection, state: &ReminderState) -> Result<()> {
     Ok(())
 }
 
+/// Keep `state` as the reminder of its occurrence, unless the reminder
+/// changed since it was `seen`, as an answer to it meanwhile changes it.
+pub fn record_unless_changed(
+    conn: &Connection,
+    seen: Option<&ReminderState>,
+    state: &ReminderState,
+) -> Result<()> {
+    if get(conn, state.event_id, state.occurrence)?.as_ref() == seen {
+        record(conn, state)?;
+    }
+    Ok(())
+}
+
 /// Take the reminder down now and show it again at `until`. Returns
 /// whether there was one.
 pub fn snooze(
@@ -143,13 +156,54 @@ pub fn mark_withdrawn(conn: &Connection, reminders: &[(i64, i64)], now: i64) -> 
 const KEEP_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Forget the reminders of occurrences over for a day, unless the system
-/// may still show them.
+/// may still show them, and the ones handed to it for those occurrences.
 pub fn prune(conn: &Connection, now: i64) -> Result<usize> {
-    Ok(conn.execute(
+    let forgotten = conn.execute(
         "DELETE FROM calendar_reminders
          WHERE ends_at < ?1 AND (shown_at IS NULL OR withdrawn_at IS NOT NULL)",
         params![now - KEEP_MS],
-    )?)
+    )?;
+    conn.execute(
+        "DELETE FROM calendar_handed_reminders WHERE ends_at < ?1",
+        params![now - KEEP_MS],
+    )?;
+    Ok(forgotten)
+}
+
+/// The reminders handed to the system to show at their time by itself, by
+/// event, occurrence and that time (see [`hand`]).
+pub fn handed(conn: &Connection) -> Result<HashSet<(i64, i64, i64)>> {
+    let mut statement =
+        conn.prepare("SELECT event_id, occurrence, at FROM calendar_handed_reminders")?;
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// One reminder the system holds: its event, occurrence, the time it shows
+/// at, and when its occurrence ends.
+pub type Handed = (i64, i64, i64, i64);
+
+/// Keep `held` as the reminders the system holds to show after `now`: the
+/// others handed to it to show after then were taken back. The ones it
+/// showed by now stay until their occurrence is over.
+pub fn hand(conn: &mut Connection, held: &[Handed], now: i64) -> Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute(
+        "DELETE FROM calendar_handed_reminders WHERE at > ?1",
+        params![now],
+    )?;
+    {
+        let mut insert = tx.prepare(
+            "INSERT OR REPLACE INTO calendar_handed_reminders (event_id, occurrence, at, ends_at)
+             VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        for &(event_id, occurrence, at, ends_at) in held {
+            insert.execute(params![event_id, occurrence, at, ends_at])?;
+        }
+    }
+    prune(&tx, now)?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// Where the reminders of an event come from.
@@ -266,6 +320,150 @@ pub fn send_choice(conn: &Connection, account_id: i64, event_id: i64) -> Result<
         None,
     )?;
     Ok(())
+}
+
+/// Tell an event's calendar server that its reminder of `occurrence` was
+/// dismissed at `at`, or snoozed until `until`, for the user's other
+/// devices: the calendar cycle carries this out
+/// ([`crate::caldav::task::ACKNOWLEDGE_KIND`]). It takes the place of one
+/// for the same occurrence still waiting.
+pub fn send_acknowledgement(
+    conn: &Connection,
+    account_id: i64,
+    event_id: i64,
+    occurrence: i64,
+    at: i64,
+    until: Option<i64>,
+) -> Result<()> {
+    let kind = crate::caldav::task::ACKNOWLEDGE_KIND;
+    conn.execute(
+        "UPDATE pending_actions SET state = 'cancelled'
+         WHERE kind = ?1 AND state = 'pending'
+           AND json_extract(payload, '$.eventId') = ?2
+           AND json_extract(payload, '$.occurrence') = ?3",
+        params![kind, event_id, occurrence],
+    )?;
+    let payload = serde_json::to_value(crate::caldav::task::QueuedAcknowledgement {
+        event_id,
+        occurrence,
+        at,
+        until,
+    })?;
+    super::actions::enqueue(conn, account_id, kind, None, None, &payload, None)?;
+    Ok(())
+}
+
+/// Follow what the calendar's server says became of a reminder seen as
+/// `seen`: dismissed at `now`, or snoozed until `until`. Not when it
+/// changed here since, so a dismissal or snooze here, which the server
+/// doesn't have yet, stays. Whether it followed.
+pub fn follow(
+    conn: &Connection,
+    seen: &ReminderState,
+    now: i64,
+    until: Option<i64>,
+) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE calendar_reminders SET dismissed_at = ?6, next_at = ?7
+         WHERE event_id = ?1 AND occurrence = ?2 AND due_at = ?3
+           AND dismissed_at IS ?4 AND next_at IS ?5",
+        params![
+            seen.event_id,
+            seen.occurrence,
+            seen.due_at,
+            seen.dismissed_at,
+            seen.next_at,
+            now,
+            until,
+        ],
+    )? > 0)
+}
+
+/// When the reminder of the next occurrence of the Outlook series of event
+/// `e` goes off, as far as the calendar here has the series: Outlook keeps
+/// one reminder for a whole series, which goes on to that occurrence once
+/// the reminder before is dismissed (MS-OXORMDR 3.1.4.6.2).
+const NEXT_IN_SERIES: &str = "(SELECT MIN(n.starts_at - n.reminder_minutes * 60000)
+     FROM calendar_events n
+     WHERE n.calendar_id = e.calendar_id AND n.series_master_id = e.series_master_id
+       AND n.starts_at > e.starts_at AND n.deleted = 0 AND n.reminder_minutes IS NOT NULL
+       AND COALESCE(n.status, '') <> 'CANCELLED')";
+
+/// When the reminder of the next occurrence of the Outlook series of event
+/// `event_id` goes off (see [`NEXT_IN_SERIES`]).
+pub fn next_in_series(conn: &Connection, event_id: i64) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {NEXT_IN_SERIES} FROM calendar_events e WHERE e.id = ?1"),
+            params![event_id],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// A reminder here of an event in an Outlook calendar, with what Outlook is
+/// asked about it by (see [`crate::graphcal::follow_reminders`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutlookReminder {
+    pub state: ReminderState,
+    pub connection_id: i64,
+    /// Its calendar, here and in Graph.
+    pub calendar_id: i64,
+    pub calendar: String,
+    /// The event in Graph, and its series when it is an occurrence of one:
+    /// Outlook keeps a series' reminder on its master.
+    pub event: String,
+    pub series: Option<String>,
+    /// When the reminder of the series' next occurrence goes off (see
+    /// [`NEXT_IN_SERIES`]).
+    pub next_in_series: Option<i64>,
+}
+
+/// The reminders here of account `account_id` that Outlook may have
+/// dismissed or snoozed elsewhere: of events in its Outlook calendars, on
+/// screen or snoozed, until their occurrence ends. Not of an all-day event,
+/// whose reminder Outlook times in a zone the app doesn't know, nor of one
+/// whose dismissal or snooze here Outlook doesn't have yet.
+pub fn outlook_reminders(
+    conn: &Connection,
+    account_id: i64,
+    now: i64,
+) -> Result<Vec<OutlookReminder>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT r.event_id, r.occurrence, r.account_id, r.due_at, r.ends_at, r.shown_at,
+                r.next_at, r.dismissed_at, r.withdrawn_at, c.connection_id, c.id, c.url,
+                e.caldav_href, e.series_master_id, {NEXT_IN_SERIES}
+         FROM calendar_reminders r
+         JOIN calendar_events e ON e.id = r.event_id
+         JOIN calendars c ON c.id = e.calendar_id
+         JOIN calendar_connections k ON k.id = c.connection_id
+         WHERE r.account_id = ?1 AND k.kind = 'microsoft' AND r.ends_at > ?2
+           AND e.deleted = 0 AND e.all_day = 0 AND e.caldav_href IS NOT NULL
+           AND ((r.shown_at IS NOT NULL AND r.withdrawn_at IS NULL AND r.dismissed_at IS NULL)
+                OR (r.dismissed_at IS NOT NULL AND r.next_at > ?2))
+           AND NOT EXISTS (SELECT 1 FROM pending_actions a
+                           WHERE a.kind = ?3 AND a.state IN ('pending', 'inflight')
+                             AND json_extract(a.payload, '$.eventId') = r.event_id)
+         ORDER BY r.event_id, r.occurrence"
+    ))?;
+    let rows = statement
+        .query_map(
+            params![account_id, now, crate::caldav::task::ACKNOWLEDGE_KIND],
+            |row| {
+                Ok(OutlookReminder {
+                    state: from_row(row)?,
+                    connection_id: row.get(9)?,
+                    calendar_id: row.get(10)?,
+                    calendar: row.get(11)?,
+                    event: row.get(12)?,
+                    series: row.get(13)?,
+                    next_in_series: row.get(14)?,
+                })
+            },
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
 }
 
 /// The meeting link of an event, as it is now.

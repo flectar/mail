@@ -16,6 +16,17 @@
 #   SKIP_SIGN=1     Stop at the unsigned hap (build-only CI and pull-request
 #                   checks, which must never touch signing material).
 #
+# Scanner modes:
+#   SCAN_KIT=auto   HarmonyOS when the HarmonyOS tools with Scan Kit are found
+#                   (HARMONY_CLT_ROOT, or the newest HNP install); otherwise
+#                   OpenHarmony. RELEASE_SIGN=1 stops instead of falling back.
+#   SCAN_KIT=harmony
+#                   HarmonyOS SDK + Scan Kit. Requires HARMONY_CLT_ROOT (the
+#                   DevEco/CLI tools tree with sdk/default/hms).
+#   SCAN_KIT=openharmony
+#                   OpenHarmony SDK; Scan Kit is not part of it. No scanner,
+#                   but codes and displayed QR codes still pair devices.
+#
 # Both debug and release profiles are checked before the build: the profile
 # must name $BUNDLE, have the mode's type (debug/release), and not be expired.
 set -e
@@ -64,6 +75,70 @@ fi
 log "bundle: $BUNDLE"
 UNSIGNED="$BUILD_DIR/$LIB-unsigned.hap"
 SIGNED="$BUILD_DIR/$LIB-signed.hap"
+
+# HarmonyOS command-line tools (DevEco/CLT) for the HarmonyOS flavour. Their
+# SDK has its own layout, sdk/default/{openharmony,hms}, and the hms tree holds
+# Scan Kit. The newest install wins; set HARMONY_CLT_ROOT to pick another.
+HARMONY_CLT_ROOT="${HARMONY_CLT_ROOT:-}"
+if [ -z "$HARMONY_CLT_ROOT" ] && [ -d /data/service/hnp/hmos-clt.org ]; then
+    HARMONY_CLT_ROOT=$(python3 - /data/service/hnp/hmos-clt.org <<'PY'
+import pathlib
+import re
+import sys
+
+roots = [path for path in pathlib.Path(sys.argv[1]).iterdir()
+         if (path / "sdk/default/hms/ets/kits/@kit.ScanKit.d.ts").is_file()]
+if roots:
+    print(max(roots, key=lambda path: [int(n) for n in re.findall(r"[0-9]+", path.name)]))
+PY
+) || die "cannot list the HarmonyOS tools under /data/service/hnp/hmos-clt.org"
+fi
+HARMONY_CLT_ROOT="${HARMONY_CLT_ROOT%/}"
+if [ -n "$HARMONY_CLT_ROOT" ]; then
+    HARMONY_SDK_ROOT="${HARMONY_SDK_ROOT:-$HARMONY_CLT_ROOT/sdk}"
+    HARMONY_NODE_HOME="${HARMONY_NODE_HOME:-$HARMONY_CLT_ROOT/node/bin}"
+    HARMONY_HVIGOR="${HARMONY_HVIGOR:-$HARMONY_CLT_ROOT/hvigor/bin/hvigorw}"
+    HARMONY_HAP_SIGN_TOOL="${HARMONY_HAP_SIGN_TOOL:-$HARMONY_SDK_ROOT/default/openharmony/toolchains/lib/hap-sign-tool}"
+fi
+
+# SCAN_KIT selects both the ArkTS scanner module and the SDK/toolchain. A
+# signed release never falls back to OpenHarmony on its own: that hap has no
+# scanner, so it has to be asked for.
+SCAN_KIT="${SCAN_KIT:-auto}"
+case "$SCAN_KIT" in
+    auto)
+        if [ -n "$HARMONY_CLT_ROOT" ] \
+            && [ -f "$HARMONY_SDK_ROOT/default/hms/ets/kits/@kit.ScanKit.d.ts" ]; then
+            SCAN_KIT=harmony
+        elif [ "${RELEASE_SIGN:-0}" = "1" ]; then
+            die "RELEASE_SIGN=1 needs the HarmonyOS tools with Scan Kit; set SCAN_KIT=openharmony to sign an OpenHarmony hap"
+        else
+            SCAN_KIT=openharmony
+        fi
+        ;;
+    harmony|openharmony) ;;
+    *) die "SCAN_KIT must be auto, harmony or openharmony (got: $SCAN_KIT)" ;;
+esac
+if [ "$SCAN_KIT" = harmony ]; then
+    FEATURE_ARGS=""
+    [ -n "$HARMONY_CLT_ROOT" ] || die "HarmonyOS build needs HARMONY_CLT_ROOT"
+    [ -f "$HARMONY_SDK_ROOT/default/hms/ets/kits/@kit.ScanKit.d.ts" ] \
+        || die "HarmonyOS SDK with Scan Kit not found under $HARMONY_SDK_ROOT"
+    [ -x "$HARMONY_HVIGOR" ] || die "hvigor not found: $HARMONY_HVIGOR"
+    [ -x "$HARMONY_NODE_HOME/node" ] || die "node not found: $HARMONY_NODE_HOME/node"
+    HAP_SIGN_TOOL="${HARMONY_HAP_SIGN_TOOL:-$HAP_SIGN_TOOL}"
+else
+    FEATURE_ARGS="--no-default-features"
+fi
+log "scan kit: $SCAN_KIT"
+# The HarmonyOS mail hap keeps its established name and the OpenHarmony one
+# gets its own, so neither build overwrites the other's hap. The demo has no
+# scanner, so both of its flavours are the same app and keep the name
+# run-device.sh installs by default.
+if [ "$SCAN_KIT" = openharmony ] && [ "$APP" = mail ]; then
+    UNSIGNED="$BUILD_DIR/$LIB-openharmony-unsigned.hap"
+    SIGNED="$BUILD_DIR/$LIB-openharmony-signed.hap"
+fi
 
 NODE_BIN="$(command -v node || true)"
 [ -n "$NODE_BIN" ] || NODE_BIN="$HOME/.harmonybrew/bin/node"
@@ -137,7 +212,9 @@ validate_profile() {
     esac
 }
 
-[ -f "$HVIGOR_JS" ] || die "hvigor not found: $HVIGOR_JS"
+if [ "$SCAN_KIT" = openharmony ]; then
+    [ -f "$HVIGOR_JS" ] || die "hvigor not found: $HVIGOR_JS"
+fi
 [ -d "$JAVA_HOME" ] || die "JAVA_HOME not found: $JAVA_HOME"
 
 # Check signing material before the long Rust build, not after it.
@@ -170,21 +247,46 @@ fi
 
 mkdir -p "$BUILD_DIR"
 
+# hvigor builds a copy of the shell project, made fresh for each build. The
+# per-build edits below (the flavour's build profile, the bundle and version in
+# app.json5, the generated pages, local.properties) then never touch a tracked
+# file, however the build ends, and no earlier build's output can leak in.
+WORK_SHELL="$BUILD_DIR/shell"
+rm -rf "$WORK_SHELL"
+mkdir -p "$WORK_SHELL"
+cp -R "$SHELL_DIR/." "$WORK_SHELL/"
+rm -rf "$WORK_SHELL/entry/build" "$WORK_SHELL/.hvigor"
+# The pages folder only holds the pages generated below, so a fresh checkout
+# has none, and an IDE build's copies must not come along.
+rm -f "$WORK_SHELL/entry/src/main/ets/pages/Index.ets" \
+    "$WORK_SHELL/entry/src/main/ets/pages/ScanQr.ets"
+mkdir -p "$WORK_SHELL/entry/src/main/ets/pages"
+SHELL_DIR="$WORK_SHELL"
+
 # 0. hvigor prerequisites ----------------------------------------------------
-# hvigor resolves SDK components through a version-nested root referenced from
-# local.properties (`sdk.dir=<root>/<platform-version>/<component>`). Both are
-# generated here because they are machine-specific.
-SDK_ROOT="$BUILD_DIR/sdk"
-PLATFORM_VERSION="26.0.0"
-if [ ! -e "$SDK_ROOT/$PLATFORM_VERSION/ets" ]; then
-    rm -rf "$SDK_ROOT"
-    mkdir -p "$SDK_ROOT/$PLATFORM_VERSION"
-    for component in ets js native previewer toolchains; do
-        [ -e "$SDK/$component" ] && ln -s "$SDK/$component" "$SDK_ROOT/$PLATFORM_VERSION/$component"
-    done
+# The HarmonyOS SDK has its own layout (sdk/default/{openharmony,hms}) and the
+# DevEco/CLI hvigor resolves it directly. The OpenHarmony SDK is flat, so its
+# components are linked into the version-nested root hvigor expects.
+if [ "$SCAN_KIT" = harmony ]; then
+    [ -f "$HARMONY_SDK_ROOT/default/sdk-pkg.json" ] \
+        || die "HarmonyOS SDK not found under $HARMONY_SDK_ROOT/default"
+    printf 'sdk.dir=%s\nnodejs.dir=%s\n' "$HARMONY_SDK_ROOT" "$(dirname "$HARMONY_NODE_HOME")" \
+        > "$SHELL_DIR/local.properties"
+else
+    # hvigor resolves SDK components through a version-nested root referenced
+    # from local.properties (`sdk.dir=<root>/<platform-version>/<component>`).
+    SDK_ROOT="$BUILD_DIR/sdk"
+    PLATFORM_VERSION="26.0.0"
+    if [ ! -e "$SDK_ROOT/$PLATFORM_VERSION/ets" ]; then
+        rm -rf "$SDK_ROOT"
+        mkdir -p "$SDK_ROOT/$PLATFORM_VERSION"
+        for component in ets js native previewer toolchains; do
+            [ -e "$SDK/$component" ] && ln -s "$SDK/$component" "$SDK_ROOT/$PLATFORM_VERSION/$component"
+        done
+    fi
+    printf 'sdk.dir=%s\nnodejs.dir=%s\n' "$SDK_ROOT" "$(dirname "$(dirname "$NODE_BIN")")" \
+        > "$SHELL_DIR/local.properties"
 fi
-printf 'sdk.dir=%s\nnodejs.dir=%s\n' "$SDK_ROOT" "$(dirname "$(dirname "$NODE_BIN")")" \
-    > "$SHELL_DIR/local.properties"
 
 # 1. Rust cdylib -------------------------------------------------------------
 # PROFILE=debug builds faster for first bring-up; release is the default.
@@ -196,8 +298,8 @@ else
     CARGO_PROFILE_ARG="--release"
     SO_DIR="release"
 fi
-log "cargo build $PROFILE -p $CRATE"
-( cd "$PLATFORM_DIR" && CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}" cargo build $CARGO_PROFILE_ARG -p "$CRATE" )
+log "cargo build $PROFILE -p $CRATE $FEATURE_ARGS"
+( cd "$PLATFORM_DIR" && CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}" cargo build $CARGO_PROFILE_ARG -p "$CRATE" $FEATURE_ARGS )
 SO="$REPO_DIR/target/$SO_DIR/lib$LIB.so"
 [ -f "$SO" ] || die "cdylib not found: $SO"
 
@@ -209,32 +311,48 @@ SO="$REPO_DIR/target/$SO_DIR/lib$LIB.so"
 # from the shared hvigor install (this project is not nested under its
 # node_modules directory).
 # The XComponent page pins the `libraryname`; pick the template for this APP.
+# The mail page imports ScanQr, the one module that differs by flavour:
+# HarmonyOS uses Scan Kit, OpenHarmony reports it unavailable.
 cp "$SHELL_DIR/page-templates/Index.$APP.ets" "$SHELL_DIR/entry/src/main/ets/pages/Index.ets"
-# Drop the previous ArkTS build outputs: hvigor's compiled modules.abc must be
-# produced by this run, or a failed compile would silently package the previous
-# APP's abc (its XComponent libraryname would load the wrong native module).
-rm -rf "$SHELL_DIR/entry/build"
+if [ "$APP" = mail ]; then
+    cp "$SHELL_DIR/page-templates/ScanQr.$SCAN_KIT.ets" "$SHELL_DIR/entry/src/main/ets/pages/ScanQr.ets"
+fi
 # Align AppScope/app.json5 with the selected bundle for this build: hvigor
 # generates the ArkTS BuildProfile from it, so a BUNDLE override must reach
 # this file as well as the final module.json.
 APP_JSON5="$SHELL_DIR/AppScope/app.json5"
-APP_JSON5_BAK="$BUILD_DIR/app.json5.bak"
-cp "$APP_JSON5" "$APP_JSON5_BAK"
-restore_app_json5() { mv "$APP_JSON5_BAK" "$APP_JSON5" 2>/dev/null || true; }
-trap restore_app_json5 EXIT INT TERM
+# The HarmonyOS hvigor rejects an OpenHarmony runtimeOS, so the two products
+# live in separate profile files. build-profile.json5 is HarmonyOS; the copy
+# takes the OpenHarmony one for that flavour.
+if [ "$SCAN_KIT" = openharmony ]; then
+    cp "$SHELL_DIR/build-profile.openharmony.json5" "$SHELL_DIR/build-profile.json5"
+fi
 sed -i "s/bundleName: '[^']*'/bundleName: '$BUNDLE'/" "$APP_JSON5"
 sed -i "s/versionCode: [0-9]*/versionCode: $VERSION_CODE/" "$APP_JSON5"
 sed -i "s/versionName: '[^']*'/versionName: '$VERSION_NAME'/" "$APP_JSON5"
 log "hvigor assembleHap (compile step; PackageHap failure is tolerated)"
-( cd "$SHELL_DIR" && \
-  env -i PATH="$(dirname "$NODE_BIN"):$JAVA_HOME/bin:/usr/bin:/bin" HOME="$HOME" \
-      NODE_PATH="$HOME/arkts-build/node_modules" \
-      JAVA_HOME="$JAVA_HOME" \
-      OHOS_BASE_SDK_HOME="$SDK" DEVECO_SDK_HOME="$SDK" \
-      externalApiPaths="$SDK/ets/api:$SDK/ets/kits:$SDK/ets/arkts" \
-      "$NODE_BIN" "$HVIGOR_JS" \
-        assembleHap -m module -p module=entry@default -p product=default -p buildMode="$PROFILE" \
-        > "$HVIGOR_LOG" 2>&1 ) || true
+if [ "$SCAN_KIT" = harmony ]; then
+    ( cd "$SHELL_DIR" && \
+      env -i PATH="$HARMONY_NODE_HOME:$JAVA_HOME/bin:/usr/bin:/bin" HOME="$HOME" \
+          NODE_HOME="$HARMONY_NODE_HOME" \
+          JAVA_HOME="$JAVA_HOME" \
+          OHOS_BASE_SDK_HOME="$HARMONY_SDK_ROOT" DEVECO_SDK_HOME="$HARMONY_SDK_ROOT" \
+          externalApiPaths="$HARMONY_SDK_ROOT/default/hms/ets" \
+          "$HARMONY_HVIGOR" \
+            assembleHap -m module -p module=entry@default -p product=default -p buildMode="$PROFILE" \
+            > "$HVIGOR_LOG" 2>&1 ) || true
+else
+    ( cd "$SHELL_DIR" && \
+      env -i PATH="$(dirname "$NODE_BIN"):$JAVA_HOME/bin:/usr/bin:/bin" HOME="$HOME" \
+          NODE_PATH="$HOME/arkts-build/node_modules" \
+          HVIGOR_USER_HOME="$BUILD_DIR/hvigor-openharmony" \
+          JAVA_HOME="$JAVA_HOME" \
+          OHOS_BASE_SDK_HOME="$SDK" DEVECO_SDK_HOME="$SDK" \
+          externalApiPaths="$SDK/ets/api:$SDK/ets/kits:$SDK/ets/arkts" \
+          "$NODE_BIN" "$HVIGOR_JS" \
+            assembleHap -m module -p module=entry@default -p product=default -p buildMode="$PROFILE" \
+            > "$HVIGOR_LOG" 2>&1 ) || true
+fi
 
 ABC="$(find "$SHELL_DIR/entry/build" -name modules.abc -path '*loader_out*' 2>/dev/null | head -1)"
 [ -n "$ABC" ] || die "modules.abc not produced (see $HVIGOR_LOG)"
@@ -242,6 +360,20 @@ if grep -q 'Failed :entry:default@CompileArkTS' "$HVIGOR_LOG"; then
     tail -20 "$HVIGOR_LOG" | sed 's/^/    /'
     die "ArkTS compilation failed (see $HVIGOR_LOG)"
 fi
+# The module table is the runtime contract: an OpenHarmony hap must not
+# depend on any HMS module at startup, and the HarmonyOS mail hap must carry
+# Scan Kit. Python reads the raw bytes, so the check never depends on which
+# strings or grep the system has.
+python3 - "$ABC" "$SCAN_KIT" "$APP" <<'PY' || die "modules.abc does not match the $SCAN_KIT flavour"
+import sys
+
+data = open(sys.argv[1], "rb").read()
+flavour, app = sys.argv[2], sys.argv[3]
+if flavour == "openharmony" and b"@hms:" in data:
+    sys.exit("modules.abc imports an HMS module")
+if flavour == "harmony" and app == "mail" and b"@hms:core.scan" not in data:
+    sys.exit("modules.abc does not import Scan Kit")
+PY
 log "modules.abc: $ABC"
 
 # 3. hap staging -------------------------------------------------------------
@@ -278,19 +410,21 @@ fi
 # because they need the compiler's resolved resource ids (id table output).
 
 
-# hvigor's own CompileResource feeds restool a config carrying the
-# `compression` option; that path emits a legacy "Restool" resources.index
-# which this device's resource manager cannot load — every $string/$media
-# reference (ability label, app icon, colors) silently resolves to nothing and
-# the launcher shows the bundle name with a blank icon. Re-compiling from the
-# same config without `compression` produces the "RestoolV2" index that
-# DevEco-built haps carry and the device loads.
-RES_CFG="$(find "$SHELL_DIR/entry/build" -name resConfig.json -path '*intermediates/res/*' 2>/dev/null | head -1)"
-[ -n "$RES_CFG" ] || die "hvigor resConfig.json not found under the build output"
-RES_OUT="$BUILD_DIR/res-out"
-rm -rf "$RES_OUT"
-mkdir -p "$RES_OUT"
-python3 - "$RES_CFG" "$RES_OUT" <<'PY'
+# HarmonyOS hvigor already emits the V2 resources.index DevEco haps carry, so
+# use it as is. OpenHarmony hvigor's CompileResource feeds restool a config
+# carrying `compression`, which emits a legacy index this device cannot load;
+# rebuild it from the same config without `compression`.
+if [ "$SCAN_KIT" = harmony ]; then
+    RES_OUT="$SHELL_DIR/entry/build/default/intermediates/res/default"
+    [ -f "$RES_OUT/resources.index" ] \
+        || die "hvigor resources.index not found: $RES_OUT/resources.index"
+else
+    RES_CFG="$(find "$SHELL_DIR/entry/build" -name resConfig.json -path '*intermediates/res/*' 2>/dev/null | head -1)"
+    [ -n "$RES_CFG" ] || die "hvigor resConfig.json not found under the build output"
+    RES_OUT="$BUILD_DIR/res-out"
+    rm -rf "$RES_OUT"
+    mkdir -p "$RES_OUT"
+    python3 - "$RES_CFG" "$RES_OUT" <<'PY'
 import json, sys
 config = json.load(open(sys.argv[1]))
 out = sys.argv[2]
@@ -315,14 +449,15 @@ config["configPath"] = f"{out}/module.json"
 with open(f"{out}/resConfig.json", "w") as f:
     json.dump(config, f)
 PY
-log "compiling resources (restool, V2 index)"
-"$SDK/toolchains/restool" -l "$RES_OUT/resConfig.json" > "$BUILD_DIR/restool.log" 2>&1 || {
-    tail -5 "$BUILD_DIR/restool.log" | sed 's/^/    /'
-    die "restool failed (see $BUILD_DIR/restool.log)"
-}
-[ -f "$RES_OUT/resources.index" ] || die "restool produced no resources.index"
+    log "compiling resources (restool, V2 index)"
+    "$SDK/toolchains/restool" -l "$RES_OUT/resConfig.json" > "$BUILD_DIR/restool.log" 2>&1 || {
+        tail -5 "$BUILD_DIR/restool.log" | sed 's/^/    /'
+        die "restool failed (see $BUILD_DIR/restool.log)"
+    }
+    [ -f "$RES_OUT/resources.index" ] || die "restool produced no resources.index"
+fi
 head -c 10 "$RES_OUT/resources.index" | grep -q "RestoolV2" \
-    || die "restool produced a legacy resources.index (the device cannot load it)"
+    || die "resources.index is not RestoolV2 (the device cannot load it)"
 cp "$RES_OUT/resources.index" "$STAGE/resources.index"
 rm -rf "$STAGE/resources"
 cp -r "$RES_OUT/resources" "$STAGE/resources"

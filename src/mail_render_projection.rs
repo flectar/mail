@@ -481,16 +481,24 @@ pub(super) fn retain_email_tiles(host: &ReaderRef, tiles: Vec<renderer::Rendered
 }
 
 pub(super) fn open_email_link(opener: &ExternalUrlOpener, url: &str) -> Result<(), String> {
-    let Some((scheme, _)) = url.trim().split_once(':') else {
+    if !url.contains(':') {
         return Err("only absolute links can be opened".into());
-    };
-    match scheme.to_ascii_lowercase().as_str() {
-        "http" | "https" | "mailto" | "tel" => {
-            opener.open_external(url.trim())?;
-            Ok(())
-        }
-        _ => Err("unsupported link type".into()),
     }
+    let url = external_link(url).ok_or("unsupported link type")?;
+    opener.open_external(url)?;
+    Ok(())
+}
+
+/// `url` without the blanks around it, if it is a kind of link the app has
+/// the system open: a web page, an address to write to or a number to call.
+pub(crate) fn external_link(url: &str) -> Option<&str> {
+    let url = url.trim();
+    let (scheme, _) = url.split_once(':')?;
+    matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "http" | "https" | "mailto" | "tel"
+    )
+    .then_some(url)
 }
 
 pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>) {
