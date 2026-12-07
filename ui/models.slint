@@ -500,6 +500,8 @@ export struct CalendarEventRow {
     // A cancelled event from someone else, which the user can take out of
     // their calendar.
     removable: bool,
+    // An event of the user's own made here, which they can delete.
+    deletable: bool,
     // For one occurrence of a repeating event, its RECURRENCE-ID (ms since
     // the epoch, as text), else empty.
     recurrence_id: string,

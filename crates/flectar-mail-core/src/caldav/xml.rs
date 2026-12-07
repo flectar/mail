@@ -356,7 +356,7 @@ pub fn propfind_scheduling() -> String {
 pub fn propfind_collections() -> String {
     r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:cs="http://calendarserver.org/ns/" xmlns:a="http://apple.com/ns/ical/">
-<d:prop><d:resourcetype/><d:displayname/><a:calendar-color/><c:supported-calendar-component-set/><cs:getctag/><d:sync-token/><d:current-user-privilege-set/></d:prop>
+<d:prop><d:resourcetype/><d:displayname/><a:calendar-color/><c:supported-calendar-component-set/><cs:getctag/><d:sync-token/><d:current-user-privilege-set/><d:owner/></d:prop>
 </d:propfind>"#
         .into()
 }
@@ -378,9 +378,11 @@ pub fn propfind_schedule_tag() -> String {
         .into()
 }
 
+/// What a cycle asks of each calendar first: whether it changed, and who
+/// owns it and what the user may do with it now (RFC 3744 §5.1, §5.4).
 pub fn propfind_ctag() -> String {
     r#"<?xml version="1.0" encoding="utf-8"?>
-<d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:prop><cs:getctag/><d:sync-token/></d:prop></d:propfind>"#
+<d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:prop><cs:getctag/><d:sync-token/><d:current-user-privilege-set/><d:owner/><d:current-user-principal/></d:prop></d:propfind>"#
         .into()
 }
 

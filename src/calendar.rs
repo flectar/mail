@@ -25,6 +25,9 @@ pub(crate) struct LocalCalendarEvent {
     pub(crate) title: String,
     pub(crate) date: NaiveDate,
     pub(crate) occurrence_start: i64,
+    /// The end its calendar gives it: none for an event that takes no time,
+    /// or for an all-day one, its day.
+    pub(crate) given_end: Option<i64>,
     pub(crate) end: NaiveDateTime,
     pub(crate) start_minutes: i32,
     pub(crate) duration_minutes: i32,
@@ -44,6 +47,7 @@ pub(crate) struct LocalCalendarEvent {
     pub(crate) recurrence: String,
     pub(crate) status: String,
     pub(crate) is_local: bool,
+    pub(crate) editable: bool,
     /// The user is among its guests and doesn't organize it.
     pub(crate) invited: bool,
     /// For one occurrence of a repeating event, its RECURRENCE-ID.
@@ -51,6 +55,55 @@ pub(crate) struct LocalCalendarEvent {
 }
 
 impl LocalCalendarEvent {
+    /// The start and end to save for this event, as it now reads, from the
+    /// editor that opened it as `opened` and shows `date`, `time` and
+    /// `duration` in minutes. Each changes only when the user changed it
+    /// there, so a change that reached the event from its calendar meanwhile
+    /// stays, and so do the seconds the editor hides. An all-day event's
+    /// days begin at midnight UTC, as its copy writes them, wherever this
+    /// device is, and last whole days. An event without an end keeps none
+    /// until its duration changes. None when that local time doesn't exist
+    /// here, skipped as the clocks changed.
+    pub(crate) fn edited_times(
+        &self,
+        opened: &LocalCalendarEvent,
+        date: NaiveDate,
+        time: NaiveTime,
+        duration: i32,
+    ) -> Option<(i64, Option<i64>)> {
+        let minutes = time.hour() as i32 * 60 + time.minute() as i32;
+        let moved = date != opened.date || (!opened.all_day && minutes != opened.start_minutes);
+        let starts_at = if !moved {
+            self.occurrence_start
+        } else if self.all_day {
+            date.and_time(NaiveTime::MIN).and_utc().timestamp_millis()
+        } else {
+            Local
+                .from_local_datetime(&date.and_time(time))
+                .earliest()?
+                .timestamp_millis()
+        };
+        let length = if duration == opened.duration_minutes {
+            self.given_end.map(|end| end - self.occurrence_start)
+        } else if self.all_day {
+            Some(i64::from((duration + 1439) / 1440) * 86_400_000)
+        } else {
+            Some(i64::from(duration) * 60_000)
+        };
+        Some((starts_at, length.map(|length| starts_at + length)))
+    }
+
+    /// One of the user's own made here, which they can delete.
+    pub(crate) fn deletable(&self) -> bool {
+        self.is_local && self.editable
+    }
+
+    /// A cancelled event from someone else, which the user can take out of
+    /// their calendar.
+    pub(crate) fn removable(&self) -> bool {
+        !self.is_local && self.cancelled()
+    }
+
     pub(crate) fn cancelled(&self) -> bool {
         self.status.eq_ignore_ascii_case("cancelled")
     }
@@ -263,18 +316,21 @@ pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
         title: event.summary.unwrap_or_default(),
         date: start.date(),
         occurrence_start: event.starts_at,
+        given_end: event.ends_at,
         end,
         start_minutes: if event.all_day {
             0
         } else {
             start.time().hour() as i32 * 60 + start.time().minute() as i32
         },
+        // As the editor shows it: an event without an end takes no time, or
+        // for an all-day one, its day (RFC 5545 §3.6.1).
         duration_minutes: event
             .ends_at
             .map(|end| {
-                (end.saturating_sub(event.starts_at) / 60_000).clamp(1, i64::from(i32::MAX)) as i32
+                (end.saturating_sub(event.starts_at) / 60_000).clamp(0, i64::from(i32::MAX)) as i32
             })
-            .unwrap_or(30),
+            .unwrap_or(if event.all_day { 1440 } else { 0 }),
         color_index: i32::try_from(event.calendar_id.unwrap_or(event.account_id).rem_euclid(4))
             .unwrap_or_default(),
         all_day: event.all_day,
@@ -291,6 +347,7 @@ pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
         recurrence: event.rrule.unwrap_or_default(),
         status: event.status.unwrap_or_default(),
         is_local: event.is_local,
+        editable: event.editable,
         invited: event.invited,
         recurrence_id: event.recurrence_id,
     }
@@ -635,7 +692,7 @@ fn event_row(
         .find(|account| account.id == event.account_id);
     CalendarEventRow {
         id: event.id,
-        editable: event.is_local,
+        editable: event.editable,
         title: if event.title.is_empty() {
             app.global::<I18n>().invoke_untitled_event()
         } else {
@@ -699,7 +756,8 @@ fn event_row(
         status: event.status.clone().into(),
         source: if event.is_local { "local" } else { "provider" }.into(),
         answerable: event.invited && !event.cancelled(),
-        removable: !event.is_local && event.cancelled(),
+        removable: event.removable(),
+        deletable: event.deletable(),
         recurrence_id: event
             .recurrence_id
             .map(|original| original.to_string())
@@ -1027,6 +1085,11 @@ mod tests {
             title: format!("Event {id}"),
             date: date(day),
             occurrence_start: starts.and_utc().timestamp_millis(),
+            given_end: Some(
+                (starts + ChronoDuration::minutes(duration))
+                    .and_utc()
+                    .timestamp_millis(),
+            ),
             end: starts + ChronoDuration::minutes(duration),
             start_minutes: start,
             duration_minutes: duration as i32,
@@ -1045,9 +1108,109 @@ mod tests {
             recurrence: String::new(),
             status: String::new(),
             is_local: true,
+            editable: true,
             invited: false,
             recurrence_id: None,
         }
+    }
+
+    #[test]
+    fn editing_changes_only_what_the_user_changed() {
+        let ten = NaiveTime::from_hms_opt(10, 0, 0).unwrap();
+        let mut timed = event(1, 8, 600, 60, false);
+        timed.occurrence_start += 45_000;
+        timed.given_end = timed.given_end.map(|end| end + 55_000);
+        // Saved as it opened, it keeps the seconds the editor hides.
+        assert_eq!(
+            timed.edited_times(&timed, date(8), ten, 60),
+            Some((timed.occurrence_start, timed.given_end)),
+        );
+        // Moved by its calendar while the editor was open, it stays so.
+        let mut synced = timed.clone();
+        synced.occurrence_start += 3_600_000;
+        synced.given_end = synced.given_end.map(|end| end + 3_600_000);
+        assert_eq!(
+            synced.edited_times(&timed, date(8), ten, 60),
+            Some((synced.occurrence_start, synced.given_end)),
+        );
+        // Made longer here, it keeps the start its calendar gave it.
+        assert_eq!(
+            synced.edited_times(&timed, date(8), ten, 90),
+            Some((
+                synced.occurrence_start,
+                Some(synced.occurrence_start + 90 * 60_000)
+            )),
+        );
+        // Without an end, it keeps none until its length changes.
+        let mut point = event(3, 8, 600, 0, false);
+        point.given_end = None;
+        let eleven = NaiveTime::from_hms_opt(11, 0, 0).unwrap();
+        let (start, end) = point.edited_times(&point, date(8), eleven, 0).unwrap();
+        assert_eq!(end, None);
+        assert_eq!(
+            point.edited_times(&point, date(8), eleven, 30),
+            Some((start, Some(start + 30 * 60_000))),
+        );
+        // An all-day event moves by whole days at midnight UTC.
+        let all_day = event(2, 8, 0, 3 * 1440, true);
+        let moved = date(9)
+            .and_time(NaiveTime::MIN)
+            .and_utc()
+            .timestamp_millis();
+        assert_eq!(
+            all_day.edited_times(&all_day, date(9), NaiveTime::MIN, 3 * 1440),
+            Some((moved, Some(moved + 3 * 86_400_000))),
+        );
+        assert_eq!(
+            all_day.edited_times(&all_day, date(9), NaiveTime::MIN, 60),
+            Some((moved, Some(moved + 86_400_000))),
+        );
+    }
+
+    #[test]
+    fn synced_events_take_their_rights_from_the_core() {
+        let mut event = CalendarEvent {
+            id: 1,
+            account_id: 1,
+            message_id: None,
+            summary: Some("Appointment".into()),
+            location: None,
+            organizer: None,
+            description: None,
+            attendees: Vec::new(),
+            join_url: None,
+            url: None,
+            rsvp_status: None,
+            is_local: false,
+            editable: true,
+            calendar_id: Some(1),
+            rrule: None,
+            starts_at: 1_000,
+            ends_at: None,
+            all_day: false,
+            status: None,
+            method: None,
+            invited: false,
+            recurrence_id: None,
+        };
+        let shown = core_calendar_event(event.clone());
+        assert!(shown.editable);
+        assert!(!shown.deletable() && !shown.removable());
+        assert_eq!((shown.given_end, shown.duration_minutes), (None, 0));
+        // One occurrence of a series asks which events the change is for.
+        event.rrule = Some("FREQ=WEEKLY".into());
+        event.recurrence_id = Some(event.starts_at);
+        assert!(core_calendar_event(event.clone()).editable);
+        event.editable = false;
+        event.status = Some("CANCELLED".into());
+        let cancelled = core_calendar_event(event.clone());
+        assert!(!cancelled.editable && cancelled.removable() && !cancelled.deletable());
+        event.is_local = true;
+        event.editable = true;
+        event.all_day = true;
+        let local = core_calendar_event(event);
+        assert!(local.deletable() && !local.removable());
+        assert_eq!(local.duration_minutes, 1440);
     }
 
     #[test]
