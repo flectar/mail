@@ -660,9 +660,12 @@ fn decode_token_response<T: serde::de::DeserializeOwned>(
                         byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
                     })
             }));
-    if (!matches!(request, TokenRequest::Exchange) && needs_consent)
-        || (matches!(request, TokenRequest::SharedRefresh) && provider_rejected)
-    {
+    let needs_reauth = match request {
+        TokenRequest::Exchange => false,
+        TokenRequest::Refresh | TokenRequest::Scoped => needs_consent,
+        TokenRequest::SharedRefresh => needs_consent || provider_rejected,
+    };
+    if needs_reauth {
         tracing::debug!(
             http_status,
             oauth_error = code.unwrap_or(if missing_consent {
@@ -899,6 +902,15 @@ mod tests {
                 Err(CoreError::NeedsReauth)
             ));
         }
+        for (request, body) in [
+            (TokenRequest::Exchange, r#"{"error":"invalid_grant"}"#),
+            (TokenRequest::Scoped, r#"{"error":"invalid_client"}"#),
+        ] {
+            assert!(matches!(
+                decode_token_response::<TokenResponse>(StatusCode::BAD_REQUEST, body, request),
+                Err(CoreError::Auth(_))
+            ));
+        }
         for code in ["temporarily_unavailable", "server_error"] {
             let body = serde_json::json!({"error": code});
             assert!(matches!(
@@ -908,6 +920,48 @@ mod tests {
                     TokenRequest::Refresh,
                 ),
                 Err(CoreError::Network(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn http_throttling_and_outages_are_retryable_without_response_text() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+        use tokio::time::{Duration, timeout};
+
+        for (status, reason) in [(429, "Too Many Requests"), (503, "Service Unavailable")] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/token", listener.local_addr().unwrap());
+            let serve = async {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                loop {
+                    let mut line = String::new();
+                    if stream.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let body = "Fictional provider response";
+                let response = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+            };
+            let request = post_form::<TokenResponse>(Owner::App, &url, &[], TokenRequest::Refresh);
+            let (result, ()) = timeout(Duration::from_secs(5), async {
+                tokio::join!(request, serve)
+            })
+            .await
+            .unwrap();
+            assert!(matches!(
+                result,
+                Err(CoreError::Network(message)) if message == format!("OAuth token service returned HTTP {status}")
             ));
         }
     }
