@@ -988,16 +988,10 @@ pub(crate) fn apply_reading(app: &AppWindow, settings: &Settings) {
     crate::plain_text_view::apply_settings(settings.message_view, settings.plain_text_fixed_width);
 }
 
-/// Closing to the tray and starting in it need the icon, so either shows it.
+/// The saved tray choices, which the tray icon follows.
 pub(crate) fn apply_tray(app: &AppWindow, settings: &Settings) {
-    let desktop = !cfg!(mobile);
-    let start_minimized = settings.starts_minimized();
-    app.set_close_to_tray(settings.close_to_tray && desktop);
-    app.set_start_minimized(start_minimized && desktop);
-    app.set_show_tray_icon(
-        (settings.show_tray_icon || settings.close_to_tray || start_minimized) && desktop,
-    );
-    app.set_integrations_available(desktop);
+    crate::window_controller::TrayPreferences::saved(settings).show(app);
+    app.set_integrations_available(!cfg!(mobile));
 }
 
 pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {

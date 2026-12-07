@@ -1296,7 +1296,6 @@ fn reload_accounts(
                 clear_account_form: false,
                 finishes_account_setup: false,
                 finishes_oauth: false,
-                tray: None,
             })
             .await;
     });

@@ -624,8 +624,6 @@ struct UiTaskUpdate {
     clear_account_form: bool,
     finishes_account_setup: bool,
     finishes_oauth: bool,
-    /// Tray choices to show again, when a change of them did not take.
-    tray: Option<window_controller::TrayPreferences>,
 }
 
 #[derive(Clone, Default)]
@@ -2257,7 +2255,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_close_to_tray(startup_presentation.close_to_tray);
         app.set_show_tray_icon(true);
     }
-    let tray = create_and_register_window_lifecycle(&app, &runtime)?;
+    // Held until the app quits: the icon goes with it.
+    let _tray = create_and_register_window_lifecycle(&app, &runtime)?;
     #[cfg(desktop)]
     if let Some(instance) = instance.as_mut() {
         let app = app.as_weak();
@@ -4985,7 +4984,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let startup_notification_host = platform.notifications.clone();
     let startup_app = app.as_weak();
     let startup_paths_for_ui = platform.paths.clone();
-    let startup_tray = tray.as_ref().map(|tray| tray.as_weak());
     let startup_metrics_for_ui = startup_metrics.clone();
     let startup_benchmark_disable_background = benchmark_disable_background;
     app.on_drain_startup_updates(move || {
@@ -5132,11 +5130,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
                     if let Some(settings) = settings.as_ref() {
                         apply_settings(&app, settings);
-                        if let Some(tray) =
-                            startup_tray.as_ref().and_then(|tray| tray.upgrade())
-                        {
-                            tray.set_enabled(app.get_show_tray_icon());
-                        }
                         // A start in the background, now in the user's
                         // language.
                         #[cfg(feature = "flatpak")]
@@ -5448,7 +5441,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let ui_task_state = Rc::clone(&state);
     let ui_task_runtime = runtime.clone();
     let ui_task_app = app.as_weak();
-    let ui_task_tray = tray.as_ref().map(|tray| tray.as_weak());
     let removal_contacts = contact_state.clone();
     let removal_contact_generation = contact_load_generation.clone();
     let removal_contacts_loaded = contacts_loaded.clone();
@@ -5475,12 +5467,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 app.set_oauth_in_progress(false);
                 app.set_oauth_authorization_url("".into());
                 app.set_oauth_browser_error(false);
-            }
-            if let Some(preferences) = update.tray {
-                preferences.show(&app);
-                if let Some(tray) = ui_task_tray.as_ref().and_then(|tray| tray.upgrade()) {
-                    tray.set_enabled(preferences.show_icon);
-                }
             }
             let removed_account_id = update
                 .account_removal
@@ -5671,7 +5657,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
     });
 
-    register_window_preference_callbacks(&app, tray.as_ref(), &state, &runtime, &ui_task_tx);
+    register_window_preference_callbacks(&app, &state, &runtime);
     tabs::register(
         &app,
         tabs::TabContext {
@@ -5737,7 +5723,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    tray: None,
                 })
                 .await;
         });
@@ -5840,7 +5825,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: true,
                     finishes_oauth: false,
-                    tray: None,
                 })
                 .await;
         });
@@ -5883,7 +5867,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    tray: None,
                 })
                 .await;
         });
@@ -5925,7 +5908,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    tray: None,
                 })
                 .await;
         });
@@ -5967,7 +5949,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    tray: None,
                 })
                 .await;
         });
@@ -6011,7 +5992,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    tray: None,
                 })
                 .await;
         });
@@ -6050,7 +6030,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    tray: None,
                 })
                 .await;
         });
@@ -6089,7 +6068,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    tray: None,
                 })
                 .await;
         });
@@ -6132,7 +6110,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    tray: None,
                 })
                 .await;
         });
@@ -6172,7 +6149,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    tray: None,
                 })
                 .await;
         });
@@ -6215,7 +6191,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    tray: None,
                 })
                 .await;
         });
@@ -7165,7 +7140,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             clear_account_form: true,
                             finishes_account_setup: true,
                             finishes_oauth: false,
-                            tray: None,
                         }
                     }
                     Err(error) => UiTaskUpdate {
@@ -7178,7 +7152,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         clear_account_form: false,
                         finishes_account_setup: true,
                         finishes_oauth: false,
-                        tray: None,
                     },
                 };
                 let _ = updates.send(update).await;
@@ -7256,7 +7229,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         clear_account_form: false,
                         finishes_account_setup: false,
                         finishes_oauth: true,
-                        tray: None,
                     }
                 }
                 Err(error) => UiTaskUpdate {
@@ -7269,7 +7241,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: true,
-                    tray: None,
                 },
             };
             let _ = updates.send(update).await;
@@ -7331,7 +7302,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         clear_account_form: false,
                         finishes_account_setup: false,
                         finishes_oauth: true,
-                        tray: None,
                     }
                 }
                 Err(error) => UiTaskUpdate {
@@ -7344,7 +7314,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: true,
-                    tray: None,
                 },
             };
             let _ = updates.send(update).await;
@@ -7430,7 +7399,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: true,
-                    tray: None,
                 })
                 .await;
         });
@@ -7470,7 +7438,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    tray: None,
                 })
                 .await;
         });
@@ -7504,7 +7471,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    tray: None,
                 })
                 .await;
         });
@@ -7567,7 +7533,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    tray: None,
                 })
                 .await;
         });
@@ -7625,7 +7590,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    tray: None,
                 })
                 .await;
         });
@@ -7660,7 +7624,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    tray: None,
                 })
                 .await;
         });
@@ -7691,7 +7654,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: false,
-                    tray: None,
                 })
                 .await;
         });
@@ -7762,7 +7724,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     clear_account_form: false,
                     finishes_account_setup: false,
                     finishes_oauth: true,
-                    tray: None,
                 })
                 .await;
         });
