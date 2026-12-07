@@ -93,6 +93,144 @@ pub struct QueuedAcknowledgement {
     pub until: Option<i64>,
 }
 
+/// The kind of a queued change to one occurrence of a repeating event.
+pub const OCCURRENCE_KIND: &str = "cal_occurrence";
+
+/// One occurrence of a repeating event changed or deleted on its own,
+/// queued by [`crate::Core::update_event`] and
+/// [`crate::Core::delete_occurrence`] for the CalDAV server that holds the
+/// event. The event's copy here has the change already; it is written into
+/// the server's newest copy each time it is tried.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueuedOccurrence {
+    pub event_id: i64,
+    /// The occurrence, by its RECURRENCE-ID.
+    pub occurrence: i64,
+    /// How it is to read; None deletes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<OccurrenceChange>,
+    /// When the user made the change.
+    pub at: i64,
+}
+
+/// What one occurrence of a repeating event changes on its own: only what
+/// was changed in it, each None where it stays, so that the rest follows
+/// the series as that changes meanwhile, here or elsewhere.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OccurrenceChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// Its place, empty when it was removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    /// Its description, empty when it was removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Its meeting link, empty when it was removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<i64>,
+    /// How long it lasts, in ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<i64>,
+}
+
+impl OccurrenceChange {
+    /// This change and then `later`, which wins where it changes something.
+    pub fn then(self, later: Self) -> Self {
+        Self {
+            summary: later.summary.or(self.summary),
+            location: later.location.or(self.location),
+            description: later.description.or(self.description),
+            join_url: later.join_url.or(self.join_url),
+            starts_at: later.starts_at.or(self.starts_at),
+            length: later.length.or(self.length),
+        }
+    }
+}
+
+impl QueuedOccurrence {
+    /// `raw`, a copy of the repeating event `uid`, with this change in it:
+    /// `raw` itself when it has the change already, None when it has no such
+    /// occurrence (see [`crate::calendar::edit::occurrence_edited`] and
+    /// [`crate::calendar::edit::without_occurrence`]).
+    pub(crate) fn applied(&self, raw: &str, uid: &str) -> Option<String> {
+        use crate::calendar::edit::{OccurrenceEdit, occurrence_edited, without_occurrence};
+        match &self.change {
+            Some(change) => occurrence_edited(
+                raw,
+                uid,
+                self.occurrence,
+                &OccurrenceEdit {
+                    summary: change.summary.as_deref(),
+                    location: change.location.as_deref(),
+                    description: change.description.as_deref(),
+                    join_url: change.join_url.as_deref(),
+                    starts_at: change.starts_at,
+                    length: change.length,
+                    stamp_ms: self.at,
+                },
+            ),
+            None => without_occurrence(raw, uid, self.occurrence, self.at),
+        }
+    }
+
+    /// This change with the ones still waiting for the same occurrence
+    /// (`waiting`, oldest first), which it takes over: a deletion says all
+    /// of it, and a change keeps what they changed that it doesn't.
+    pub(crate) fn after(mut self, waiting: impl IntoIterator<Item = Self>) -> Self {
+        if let Some(change) = self.change.take() {
+            let earlier =
+                waiting
+                    .into_iter()
+                    .fold(None, |merged: Option<OccurrenceChange>, queued| {
+                        let change = queued.change?;
+                        Some(match merged {
+                            Some(merged) => merged.then(change),
+                            None => change,
+                        })
+                    });
+            self.change = Some(match earlier {
+                Some(earlier) => earlier.then(change),
+                None => change,
+            });
+        }
+        self
+    }
+}
+
+/// Write the occurrence changes still to go up into the copies here again,
+/// over the servers' copies a pull brought meanwhile, so that those read as
+/// changed until the changes are up (see [`QueuedOccurrence`]). Whether a
+/// copy changed.
+pub(crate) fn keep_waiting_occurrences(
+    conn: &rusqlite::Connection,
+    account_id: i64,
+) -> Result<bool> {
+    let mut changed = false;
+    for payload in repo::actions::waiting_occurrences(conn, account_id)? {
+        let Ok(queued) = serde_json::from_value::<QueuedOccurrence>(payload) else {
+            continue;
+        };
+        let Some(row) = repo::calendar::sync_row_for(conn, queued.event_id)? else {
+            continue;
+        };
+        let Some(raw) = row.ical_raw.as_deref().filter(|_| !row.deleted) else {
+            continue;
+        };
+        if let Some(copy) = queued.applied(raw, &row.ical_uid)
+            && copy != raw
+        {
+            repo::calendar::set_occurrence_copy(conn, queued.event_id, None, &copy)?;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
 #[derive(Clone)]
 pub struct CalTaskHandle {
     pub account_id: i64,
@@ -360,6 +498,9 @@ impl Cycle<'_> {
         let (acknowledgements, claimed): (Vec<_>, Vec<_>) = claimed
             .into_iter()
             .partition(|action| action.kind == ACKNOWLEDGE_KIND);
+        let (occurrences, claimed): (Vec<_>, Vec<_>) = claimed
+            .into_iter()
+            .partition(|action| action.kind == OCCURRENCE_KIND);
         let claimed: Vec<(i64, i64)> = claimed
             .into_iter()
             .map(|action| (action.id, action.attempts))
@@ -461,6 +602,27 @@ impl Cycle<'_> {
                 }
             }
         }
+
+        // The pull brought the servers' newest copies: the occurrence
+        // changes still to go up stay in them here, the ones that wait too.
+        changed |= self
+            .db
+            .write(move |conn| keep_waiting_occurrences(conn, account_id))
+            .await?;
+
+        // Occurrences changed on their own go after the pull, over the
+        // newest copies, and after the pushes, whose copies carry the
+        // changes made before them.
+        let mut changed_occurrences = Vec::new();
+        for action in &occurrences {
+            let outcome = self.change_occurrence(&work, action).await;
+            if let Err(error) = &outcome {
+                tracing::warn!("change {} to an occurrence failed: {error}", action.id);
+            }
+            changed |= outcome.as_ref().is_ok_and(|&changed| changed);
+            changed_occurrences.push((action.id, action.attempts, Outcome::of(&outcome)));
+        }
+        settle(self.db, changed_occurrences).await?;
 
         // Reminders go after the pushes, which put new events on the server
         // with the reminders they have, so most find nothing left to do.
@@ -900,6 +1062,52 @@ impl Cycle<'_> {
             &ack,
         )
         .await
+    }
+
+    /// Give an event's CalDAV server an occurrence of it changed or deleted
+    /// here (see [`super::push::put_occurrence`]). Outlook keeps each
+    /// occurrence as an event of its own, changed as events are. Whether the
+    /// server's copy changed.
+    async fn change_occurrence(
+        &self,
+        work: &[(ConnectionConfig, Session, Vec<PendingPush>)],
+        action: &repo::actions::PendingAction,
+    ) -> Result<bool> {
+        let queued: QueuedOccurrence = serde_json::from_value(action.payload.clone())?;
+        let event_id = queued.event_id;
+        let (row, calendar) = self
+            .db
+            .read(move |conn| {
+                let row = repo::calendar::sync_row_for(conn, event_id)?;
+                let calendar = match row.as_ref().and_then(|row| row.event.calendar_id) {
+                    Some(id) => repo::caldav::get_calendar(conn, id)?,
+                    None => None,
+                };
+                Ok((row, calendar))
+            })
+            .await?;
+        let (Some(row), Some(calendar)) = (row, calendar) else {
+            return Ok(false);
+        };
+        // An event deleted since, or not on the server yet, whose first copy
+        // takes the change along.
+        if row.deleted || row.caldav_href.is_none() || calendar.read_only {
+            return Ok(false);
+        }
+        let Some((_, session, _)) = work
+            .iter()
+            .find(|(cfg, _, _)| cfg.id == calendar.connection_id)
+        else {
+            // Its calendar didn't sign in, and the cycle recorded why: the
+            // change waits for it (see `Outcome::Waiting`).
+            return Err(CoreError::Offline);
+        };
+        match session {
+            Session::Dav { transport, .. } => {
+                super::push::put_occurrence(self.db, transport, &row, &calendar, &queued).await
+            }
+            Session::Graph { .. } => Ok(false),
+        }
     }
 
     /// One connection's pushes and pull. Also reports whether a Google

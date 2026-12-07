@@ -466,17 +466,35 @@ pub fn outlook_reminders(
     Ok(rows)
 }
 
-/// The meeting link of an event, as it is now.
-pub fn join_url(conn: &Connection, event_id: i64) -> Result<Option<String>> {
-    Ok(conn
+/// The meeting link of an event, as it is now: of its occurrence
+/// `occurrence` (0 for an event that doesn't repeat), which has the link of
+/// its own VEVENT when it was changed on its own.
+pub fn join_url(conn: &Connection, event_id: i64, occurrence: i64) -> Result<Option<String>> {
+    let Some((join_url, raw)) = conn
         .query_row(
-            "SELECT join_url FROM calendar_events WHERE id = ?1 AND deleted = 0",
+            "SELECT join_url, ical_raw FROM calendar_events WHERE id = ?1 AND deleted = 0",
             params![event_id],
-            |row| row.get::<_, Option<String>>(0),
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                ))
+            },
         )
         .optional()?
-        .flatten()
-        .filter(|url| !url.is_empty()))
+    else {
+        return Ok(None);
+    };
+    let changed = raw.as_deref().filter(|_| occurrence != 0).and_then(|raw| {
+        crate::calendar::parse_ics(raw)
+            .into_iter()
+            .find(|vevent| vevent.is_occurrence(occurrence))
+    });
+    Ok(match changed {
+        Some(vevent) => vevent.join_url,
+        None => join_url,
+    }
+    .filter(|url| !url.is_empty()))
 }
 
 #[cfg(test)]

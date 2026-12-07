@@ -241,6 +241,81 @@ async fn joining_dismisses_and_gives_the_link() {
 }
 
 #[tokio::test]
+async fn an_occurrence_changed_on_its_own_reminds_as_its_vevent_has_it() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let start = now + 30 * MINUTE;
+    let original = start + 24 * HOUR;
+    let moved = original + 30 * MINUTE;
+    let alarm = "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Soon\r\nTRIGGER:-PT15M\r\n\
+                 END:VALARM\r\n";
+    // A daily meeting whose second occurrence was moved, with a title and
+    // meeting link of its own.
+    let raw = server_event(
+        "daily@test",
+        start,
+        &format!(
+            "RRULE:FREQ=DAILY;COUNT=3\r\n\
+             X-GOOGLE-CONFERENCE:https://meet.google.com/aaa-bbbb-ccc\r\n{alarm}"
+        ),
+    )
+    .replace(
+        "END:VCALENDAR\r\n",
+        &format!(
+            "BEGIN:VEVENT\r\nUID:daily@test\r\nRECURRENCE-ID:{}\r\nSUMMARY:Review, moved\r\n\
+             DTSTART:{}\r\nDTEND:{}\r\n\
+             X-GOOGLE-CONFERENCE:https://meet.google.com/ddd-eeee-fff\r\n{alarm}\
+             END:VEVENT\r\nEND:VCALENDAR\r\n",
+            fmt_utc(original),
+            fmt_utc(moved),
+            fmt_utc(moved + HOUR),
+        ),
+    );
+    let id = from_server(&core, 1, "/cal/daily.ics", raw).await;
+    let told = |reminders: Vec<EventReminder>| {
+        reminders
+            .into_iter()
+            .map(|reminder| {
+                (
+                    reminder.occurrence,
+                    reminder.starts_at,
+                    reminder.summary,
+                    reminder.join_url,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let (shown, _) = shown_at(&core, start - 15 * MINUTE).await;
+    assert_eq!(
+        told(shown),
+        [(
+            start,
+            start,
+            "Review".to_owned(),
+            Some("https://meet.google.com/aaa-bbbb-ccc".to_owned())
+        )]
+    );
+    let (shown, _) = shown_at(&core, moved - 15 * MINUTE).await;
+    assert_eq!(
+        told(shown),
+        [(
+            original,
+            moved,
+            "Review, moved".to_owned(),
+            Some("https://meet.google.com/ddd-eeee-fff".to_owned())
+        )]
+    );
+    assert_eq!(
+        core.join_from_reminder(id, original)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("https://meet.google.com/ddd-eeee-fff")
+    );
+}
+
+#[tokio::test]
 async fn a_missed_reminder_shows_while_its_event_is_on() {
     let (_tmp, core) = core().await;
     let now = now();
