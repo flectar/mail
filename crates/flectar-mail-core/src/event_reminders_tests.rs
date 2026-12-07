@@ -126,7 +126,7 @@ async fn answered_at(
 ) -> (Vec<EventReminder>, Option<i64>) {
     let shown = Mutex::new(Vec::new());
     let next = core
-        .dispatch_reminders_at(now, |reminders| {
+        .dispatch_reminders_at(now, showed_all, |reminders| {
             let outcomes = vec![answer; reminders.len()];
             shown.lock().unwrap().extend(reminders);
             std::future::ready(outcomes)
@@ -134,6 +134,11 @@ async fn answered_at(
         .await
         .unwrap();
     (shown.into_inner().unwrap(), next)
+}
+
+/// The system showed every reminder it was handed.
+fn showed_all(handed: Vec<ReminderAhead>) -> std::future::Ready<Vec<bool>> {
+    std::future::ready(vec![true; handed.len()])
 }
 
 fn keys(reminders: &[EventReminder]) -> Vec<(i64, i64)> {
@@ -587,9 +592,11 @@ async fn reminders_turned_off_are_given_up_unseen() {
     let mut settings = core.get_settings().await.unwrap();
     settings.event_reminders = false;
     core.set_settings(settings.clone()).await.unwrap();
-    core.dispatch_reminders_at(now, |_| -> std::future::Ready<Vec<ReminderOutcome>> {
-        panic!("shown while reminders are off")
-    })
+    core.dispatch_reminders_at(
+        now,
+        showed_all,
+        |_| -> std::future::Ready<Vec<ReminderOutcome>> { panic!("shown while reminders are off") },
+    )
     .await
     .unwrap();
 
@@ -830,6 +837,133 @@ async fn a_reminder_the_system_showed_is_answered_before_the_app_looks() {
 }
 
 #[tokio::test]
+async fn a_reminder_the_system_did_not_show_shows_from_the_app() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let start = now + 10 * MINUTE;
+    let dropped = made_here(&core, "dropped@flectar-mail", start, &[]).await;
+    let showed = made_here(&core, "showed@flectar-mail", start, &[]).await;
+    // Both handed while their alarms were still to go off. The system
+    // showed one and dropped the other, as Windows drops one whose time
+    // passed while the computer was off.
+    let before = now - 10 * MINUTE;
+    let ahead = core.reminders_ahead_at(before, 10).await.unwrap();
+    core.reminders_handed_at(before, &ahead).await.unwrap();
+    let asked = Mutex::new(Vec::new());
+    let published = Mutex::new(Vec::new());
+    core.dispatch_reminders_at(
+        now,
+        |handed| {
+            let answers = handed
+                .iter()
+                .map(|ahead| ahead.reminder.event_id == showed)
+                .collect();
+            asked.lock().unwrap().extend(times(&handed));
+            std::future::ready(answers)
+        },
+        |reminders| {
+            let outcomes = vec![ReminderOutcome::Shown; reminders.len()];
+            published.lock().unwrap().extend(reminders);
+            std::future::ready(outcomes)
+        },
+    )
+    .await
+    .unwrap();
+
+    // Asked about both, at the time each was handed for; the app showed
+    // the dropped one itself.
+    let alarm = start - 15 * MINUTE;
+    let mut asked = asked.into_inner().unwrap();
+    asked.sort_unstable();
+    assert_eq!(asked, [(dropped, 0, alarm), (showed, 0, alarm)]);
+    assert_eq!(keys(&published.into_inner().unwrap()), [(dropped, 0)]);
+    // Both are shown now, and neither shows again.
+    assert_eq!(core.shown_reminders().await.unwrap().len(), 2);
+    assert!(shown_at(&core, now + MINUTE).await.0.is_empty());
+}
+
+#[tokio::test]
+async fn a_reminder_opened_from_the_system_does_not_show_again() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let opened = made_here(&core, "opened@flectar-mail", now + 10 * MINUTE, &[]).await;
+    let other = made_here(&core, "other@flectar-mail", now + 10 * MINUTE, &[]).await;
+    // Both handed while their alarms were still to go off and shown by
+    // the system. One was clicked, which took it away and opened its event
+    // before the app looked, and the system says it didn't show that one.
+    let before = now - 10 * MINUTE;
+    let ahead = core.reminders_ahead_at(before, 10).await.unwrap();
+    core.reminders_handed_at(before, &ahead).await.unwrap();
+    core.reminder_opened(opened, 0).await.unwrap();
+    // One not due isn't kept.
+    let later = made_here(&core, "later@flectar-mail", now + DAY_MS, &[]).await;
+    core.reminder_opened(later, 0).await.unwrap();
+
+    let asked = Mutex::new(Vec::new());
+    core.dispatch_reminders_at(
+        now,
+        |handed| {
+            asked.lock().unwrap().extend(times(&handed));
+            std::future::ready(vec![false; handed.len()])
+        },
+        |reminders| {
+            assert_eq!(keys(&reminders), [(other, 0)]);
+            std::future::ready(vec![ReminderOutcome::Shown; reminders.len()])
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        asked.into_inner().unwrap(),
+        [(other, 0, now + 10 * MINUTE - 15 * MINUTE)]
+    );
+    let mut shown = core
+        .shown_reminders()
+        .await
+        .unwrap()
+        .iter()
+        .map(|shown| shown.event_id)
+        .collect::<Vec<_>>();
+    shown.sort_unstable();
+    assert_eq!(shown, [opened, other]);
+}
+
+#[tokio::test]
+async fn a_reminder_answered_while_the_system_is_asked_stays_answered() {
+    let (_tmp, core) = core().await;
+    let now = now();
+    let id = made_here(&core, "answered@flectar-mail", now + 10 * MINUTE, &[]).await;
+    // Handed while its alarm was still to go off, and answered from the
+    // system's notification while the app asks whether the system showed
+    // it, which the notification center then no longer holds.
+    let before = now - 10 * MINUTE;
+    let ahead = core.reminders_ahead_at(before, 10).await.unwrap();
+    core.reminders_handed_at(before, &ahead).await.unwrap();
+    let core = &core;
+    core.dispatch_reminders_at(
+        now,
+        |handed| async move {
+            core.snooze_reminder(id, 0).await.unwrap();
+            vec![false; handed.len()]
+        },
+        |_| -> std::future::Ready<Vec<ReminderOutcome>> { panic!("shown again once answered") },
+    )
+    .await
+    .unwrap();
+
+    let state = core
+        .calendar_db
+        .read(move |conn| repo::event_reminders::get(conn, id, 0))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        state.next_at.is_some_and(|at| at >= now + 5 * MINUTE),
+        "{state:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_reminder_answered_as_it_shows_stays_answered() {
     let (_tmp, core) = core().await;
     let now = now();
@@ -839,7 +973,7 @@ async fn a_reminder_answered_as_it_shows_stays_answered() {
     // Back once the snooze is over, and snoozed again as it shows, before
     // the app keeps it as shown.
     let core = &core;
-    core.dispatch_reminders_at(now + 6 * MINUTE, |reminders| async move {
+    core.dispatch_reminders_at(now + 6 * MINUTE, showed_all, |reminders| async move {
         assert_eq!(keys(&reminders), [(id, 0)]);
         core.snooze_reminder(id, 0).await.unwrap();
         vec![ReminderOutcome::Shown]

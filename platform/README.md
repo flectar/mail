@@ -95,6 +95,7 @@ provides these crate-internal items, which shared code calls without a `cfg`:
 | `SWITCHES_APP_ICON` | Whether apps may switch their home screen icon. Settings offers the choice only where they may. |
 | `show_app_icon(icon)` | Show the app icon chosen in Settings on the home screen. Android forwards it to the bridge its host registers with `configure_launcher_icon`; iOS switches to the alternate icon sets declared in `platform/ios/project.yml`. |
 | `email_fonts()` | Platform font directory and fallback policy for the email (Blitz/Parley) renderer and the composer on hosts without Fontconfig; `None` when the fontique system backend provides the fonts. The OpenHarmony host supplies its backend's policy with `configure_email_fonts`. |
+| `clipboard_html()` | The HTML on the clipboard, which a formatted paste in the composer uses. It is called only when the user pastes, and returns `None` where the host has no reader, so the paste is plain text. The OpenHarmony host supplies its reader with `configure_clipboard_html`, which leaves out HTML longer than `platform::MAX_CLIPBOARD_HTML_BYTES`, since a paste doesn't use it. |
 
 Hosts that launch through `src/desktop.rs` (desktop and iOS) also provide
 `platform::launch_context()`.
