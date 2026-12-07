@@ -15,7 +15,9 @@ permissions:
 
 concurrency:
   group: quality-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Only pull request runs cancel the run in progress. On main, a push, the
+  # nightly scan or a dispatch waits for it instead of cutting it short.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
