@@ -1,6 +1,6 @@
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::ItemRc;
-use i_slint_core::items::AccessibleRole;
+use i_slint_core::items::{AccessibleRole, BasicBorderRectangle, BorderRectangle, Rectangle};
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -28,6 +28,7 @@ slint::slint! {
         in-out property <[MailListEntry]> entries: [];
         in-out property <bool> dense-rows: false;
         in-out property <bool> compact-rows: false;
+        in-out property <bool> show-avatars: true;
         in-out property <int> selection-count: 0;
         callback selected(int);
         init => { MotionSettings.enabled = false; }
@@ -39,6 +40,7 @@ slint::slint! {
             list_entries: root.entries;
             dense: root.dense-rows;
             compact-rows: root.compact-rows;
+            show-avatars: root.show-avatars;
             selection-count: root.selection-count;
             surface: #18191a;
             heading: white;
@@ -247,13 +249,7 @@ fn desktop_list(email: EmailRow) -> DesktopList {
     slint::platform::set_platform(Box::new(Desktop(window.clone(), clipboard.clone()))).unwrap();
     let ui = DesktopListHarness::new().unwrap();
     ui.window().set_size(slint::PhysicalSize::new(397, 260));
-    ui.set_emails(ModelRc::new(VecModel::from(vec![email.clone()])));
-    ui.set_entries(ModelRc::new(VecModel::from(vec![MailListEntry {
-        show_row: true,
-        email_index: 0,
-        email,
-        ..Default::default()
-    }])));
+    show_row(&ui, email);
     let opened = Rc::new(Cell::new(-1));
     let target = opened.clone();
     ui.on_selected(move |id| target.set(id));
@@ -272,6 +268,17 @@ fn desktop_list(email: EmailRow) -> DesktopList {
         opened,
         file_commands,
     }
+}
+
+/// Puts `email` in the list as its only row.
+fn show_row(ui: &DesktopListHarness, email: EmailRow) {
+    ui.set_emails(ModelRc::new(VecModel::from(vec![email.clone()])));
+    ui.set_entries(ModelRc::new(VecModel::from(vec![MailListEntry {
+        show_row: true,
+        email_index: 0,
+        email,
+        ..Default::default()
+    }])));
 }
 
 fn settle(window: &MinimalSoftwareWindow, advance: Duration) {
@@ -305,6 +312,49 @@ fn labelled(window: &slint::Window, label: &str, role: Option<AccessibleRole>) -
                 .accessible_string_property(AccessibleStringProperty::Label)
                 .as_deref()
                 == Some(label)
+        {
+            ControlFlow::Break(item.clone())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+}
+
+/// The shown element with this accessible id.
+fn with_id(window: &slint::Window, id: &str) -> Option<ItemRc> {
+    let inner = WindowInner::from_pub(window);
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item.is_visible()
+            && item
+                .accessible_string_property(AccessibleStringProperty::Id)
+                .as_deref()
+                == Some(id)
+        {
+            ControlFlow::Break(item.clone())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+}
+
+/// The shown dot in the list's accent color, as an unread row has.
+fn unread_dot(window: &slint::Window) -> Option<ItemRc> {
+    let accent = slint::Color::from_rgb_u8(0x5c, 0xa3, 0xff);
+    let inner = WindowInner::from_pub(window);
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        let background = if let Some(rect) = item.downcast::<Rectangle>() {
+            Some(rect.as_pin_ref().background())
+        } else if let Some(rect) = item.downcast::<BasicBorderRectangle>() {
+            Some(rect.as_pin_ref().background())
+        } else {
+            item.downcast::<BorderRectangle>()
+                .map(|rect| rect.as_pin_ref().background())
+        };
+        let size = item.geometry().size;
+        if item.is_visible()
+            && background.is_some_and(|background| background.color() == accent)
+            && size.width == size.height
+            && size.width <= 12.0
         {
             ControlFlow::Break(item.clone())
         } else {
@@ -635,4 +685,89 @@ fn selection_checkbox_sits_on_the_avatar_in_every_density() {
             (ax, ay, aw, ah)
         );
     }
+}
+
+#[test]
+fn unread_dot_keeps_its_place_whatever_the_name() {
+    let unread = |sender: &str| EmailRow {
+        id: 1,
+        sender: sender.into(),
+        initials: "QZ".into(),
+        subject: "Subject".into(),
+        time: "8:16 AM".into(),
+        unread: true,
+        ..Default::default()
+    };
+    let list = desktop_list(unread("Bo"));
+    let window = list.ui.window();
+    for (case, dense, compact, avatars) in [
+        ("comfortable", false, false, true),
+        ("compact", false, true, true),
+        ("dense", true, false, true),
+        ("comfortable avatar-less", false, false, false),
+        ("dense avatar-less", true, false, false),
+    ] {
+        list.ui.set_dense_rows(dense);
+        list.ui.set_compact_rows(compact);
+        list.ui.set_show_avatars(avatars);
+        let mut lefts = Vec::new();
+        for name in ["Bo", "Maximilian Alexander von Hohenberg"] {
+            show_row(&list.ui, unread(name));
+            settle(&list.window, Duration::ZERO);
+            let dot = unread_dot(window)
+                .unwrap_or_else(|| panic!("{case} rows mark {name}'s mail as unread"));
+            let sender = labelled(window, name, Some(AccessibleRole::Text))
+                .unwrap_or_else(|| panic!("{case} rows show {name}"));
+            let (x, y, width, height) = bounds(&dot);
+            let (sender_x, sender_y, _, sender_height) = bounds(&sender);
+            assert!(
+                (y + height / 2.0 - (sender_y + sender_height / 2.0)).abs() < 0.5,
+                "{case} rows should center the dot on the sender's line: dot {:?}, {name} {:?}",
+                (y, height),
+                (sender_y, sender_height)
+            );
+            // The avatar's initials fill its circle.
+            let next = if avatars {
+                bounds(&labelled(window, "QZ", Some(AccessibleRole::Text)).expect("the avatar")).0
+            } else {
+                sender_x
+            };
+            assert!(
+                next - (x + width) >= 4.0,
+                "{case} rows crowd the dot: it ends at {}px and the next item starts at {next}px",
+                x + width
+            );
+            lefts.push(x);
+        }
+        assert!(
+            (lefts[0] - lefts[1]).abs() < 0.5,
+            "{case} rows move the dot with the name: {lefts:?}"
+        );
+    }
+
+    let row_label = || {
+        with_id(window, "mail-row-1")
+            .and_then(|row| row.accessible_string_property(AccessibleStringProperty::Label))
+            .expect("the row's label")
+            .to_string()
+    };
+    assert!(
+        row_label().starts_with("Unread, Maximilian Alexander von Hohenberg, Subject"),
+        "a screen reader hears that the mail is unread first: {}",
+        row_label()
+    );
+    show_row(
+        &list.ui,
+        EmailRow {
+            unread: false,
+            ..unread("Bo")
+        },
+    );
+    settle(&list.window, Duration::ZERO);
+    assert!(unread_dot(window).is_none(), "a read row has no dot");
+    assert!(
+        row_label().starts_with("Bo, Subject"),
+        "a read row isn't called unread: {}",
+        row_label()
+    );
 }
