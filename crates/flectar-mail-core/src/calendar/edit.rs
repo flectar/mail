@@ -92,6 +92,165 @@ pub(crate) fn edited(raw: &str, edit: &EventEdit<'_>) -> Option<String> {
     Some(parts.render())
 }
 
+/// Whether `raw` has the VEVENT of the event `uid` itself, apart from its
+/// occurrences, in a form [`edited`] reads: what an edit of the whole event
+/// is written into.
+pub(crate) fn has_series(raw: &str, uid: &str) -> bool {
+    let parts = CalendarParts::parse(raw);
+    series_index(&parts, uid).is_some_and(|index| read_alone(&parts, index).is_some())
+}
+
+/// The copy of the event `uid` to keep when an edit of it made here over
+/// the server's copy `was` meets a newer one, `now`, that the server changed
+/// meanwhile only in its guests' answers, as when it took one in (RFC 6638
+/// §3.2.10 has a server that keeps a Schedule-Tag merge them itself):
+/// `mine`, the copy here, with each guest's line as `now` has it, and `now`
+/// itself when `mine` is `was`. The edit then goes up over it. None when the
+/// server changed anything else of its events, which the edit would undo:
+/// their times, title, place, guests or version, or the occurrences the
+/// series leaves out.
+pub(crate) fn answered_meanwhile(mine: &str, was: &str, now: &str, uid: &str) -> Option<String> {
+    let events = |raw: &str| {
+        let mut events: Vec<IcsEvent> = parse_ics(raw)
+            .into_iter()
+            .filter(|event| event.uid == uid)
+            .collect();
+        events.sort_by_key(|event| event.recurrence_id_ms);
+        events
+    };
+    let people = |event: &IcsEvent| {
+        let mut people: Vec<String> = event
+            .attendees
+            .iter()
+            .map(|attendee| attendee.email.to_ascii_lowercase())
+            .collect();
+        people.sort();
+        people
+    };
+    let left_out = |raw: &str| {
+        let mut dates = super::repetition(raw).1;
+        dates.sort_unstable();
+        dates
+    };
+    let (before, after) = (events(was), events(now));
+    let answered_only = !before.is_empty()
+        && before.len() == after.len()
+        && before.iter().zip(&after).all(|(was, now)| {
+            was.recurrence_id_ms == now.recurrence_id_ms
+                && was.sequence == now.sequence
+                && was.summary == now.summary
+                && was.description == now.description
+                && was.location == now.location
+                && was.join_url == now.join_url
+                && was.url == now.url
+                && was.starts_at_ms == now.starts_at_ms
+                && was.ends_at_ms == now.ends_at_ms
+                && was.all_day == now.all_day
+                && was.rrule == now.rrule
+                && was.status == now.status
+                && same_name(was.organizer.as_deref(), now.organizer.as_deref())
+                && people(was) == people(now)
+        })
+        && left_out(was) == left_out(now);
+    if !answered_only {
+        return None;
+    }
+    if mine == was {
+        return Some(now.to_string());
+    }
+    // Over a copy that holds the edit already, only the guests' lines come
+    // from `now`, so nothing else of it may have changed: not even what this
+    // app doesn't read, such as alarms another app changed.
+    let besides_answers = |raw: &str| {
+        let parts = CalendarParts::parse(raw);
+        let zones = parts.zones();
+        let mut events: Vec<(Option<i64>, Vec<String>)> = parts
+            .components
+            .iter()
+            .filter_map(|component| {
+                let key = CalendarParts::event_key(component, &zones)?;
+                (key.uid == uid).then(|| {
+                    let lines = component
+                        .lines
+                        .iter()
+                        .filter(|line| {
+                            !property_is(line, &["ATTENDEE", "DTSTAMP", "LAST-MODIFIED"])
+                        })
+                        .cloned()
+                        .collect();
+                    (key.recurrence_id_ms, lines)
+                })
+            })
+            .collect();
+        events.sort_by_key(|(occurrence, _)| *occurrence);
+        events
+    };
+    if besides_answers(was) != besides_answers(now) {
+        return None;
+    }
+    // The edit may have moved the series, and the occurrences named by
+    // their start in it with it (see `follow_series`).
+    let start = |raw: &str| {
+        parse_ics(raw)
+            .into_iter()
+            .find(|event| event.uid == uid && event.recurrence_id_ms.is_none())
+            .map(|series| series.starts_at_ms)
+    };
+    let moved = match (start(was), start(mine)) {
+        (Some(from), Some(to)) => Some(moved_with_series(was, uid, from, to)),
+        _ => None,
+    };
+    let theirs = CalendarParts::parse(now);
+    let their_zones = theirs.zones();
+    let mut parts = CalendarParts::parse(mine);
+    let zones = parts.zones();
+    for component in &mut parts.components {
+        let Some(key) = CalendarParts::event_key(component, &zones).filter(|key| key.uid == uid)
+        else {
+            continue;
+        };
+        let Some(their) = theirs.components.iter().find(|their| {
+            CalendarParts::event_key(their, &their_zones).is_some_and(|their| {
+                their.uid == uid
+                    && their
+                        .recurrence_id_ms
+                        .map(|ms| moved.as_ref().map_or(ms, |moved| moved(ms)))
+                        == key.recurrence_id_ms
+            })
+        }) else {
+            continue;
+        };
+        let answers: Vec<&str> = their
+            .own_lines()
+            .filter(|line| property_is(line, &["ATTENDEE"]))
+            .collect();
+        let mut depth = 0usize;
+        for line in &mut component.lines {
+            let upper = line.to_ascii_uppercase();
+            if upper.starts_with("BEGIN:") {
+                depth += 1;
+                continue;
+            }
+            if upper.starts_with("END:") {
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            if depth != 1 || !property_is(line, &["ATTENDEE"]) {
+                continue;
+            }
+            let address =
+                split_value(line).map_or_else(String::new, |(_, value)| cal_address(value));
+            if let Some(answer) = answers.iter().find(|answer| {
+                split_value(answer)
+                    .is_some_and(|(_, value)| cal_address(value).eq_ignore_ascii_case(&address))
+            }) {
+                *line = (*answer).to_string();
+            }
+        }
+    }
+    Some(parts.render())
+}
+
 /// What one occurrence of a repeating event changes on its own: only what
 /// was changed in it. The rest stays as the occurrence has it, so that it
 /// follows the series as that changes meanwhile, here or elsewhere.
