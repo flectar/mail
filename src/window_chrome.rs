@@ -561,7 +561,11 @@ mod focus_tests {
         let now = Instant::now();
         assert!(focus_is_recent(true, None, now));
         assert!(!focus_is_recent(false, None, now));
-        assert!(focus_is_recent(false, Some(now - Duration::from_millis(100)), now));
+        assert!(focus_is_recent(
+            false,
+            Some(now - Duration::from_millis(100)),
+            now
+        ));
         assert!(!focus_is_recent(false, Some(now - RECENT_FOCUS), now));
     }
 }
