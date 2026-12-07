@@ -2172,7 +2172,9 @@ export component SettingsDialog inherits Rectangle {
                                             description: @tr("When Flectar Mail starts automatically, its window stays closed while mail syncs.") + " "
                                                 + (root.tray_supported ? @tr("Opening Flectar Mail from the applications menu always shows its window.") : @tr("Open Flectar Mail again to bring its window back."));
                                             checked <=> root.start_minimized;
-                                            enabled: !root.tray_busy;
+                                            // Only a start at sign-in stays in the tray; the
+                                            // choice is kept while that is off.
+                                            enabled: root.launch_at_login && !root.tray_busy;
                                             title-color: root.body-text;
                                             description-color: root.faint-text;
                                             toggled(checked) => { root.set_start_minimized(checked); }
