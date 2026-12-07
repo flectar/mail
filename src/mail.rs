@@ -1814,14 +1814,11 @@ impl CoreMailSource {
     }
 
     pub async fn set_load_remote_images(&self, enabled: bool) -> Result<(), String> {
-        let mut settings = self
-            .core
-            .get_settings()
-            .await
-            .map_err(|error| error.to_string())?;
-        settings.load_remote_images = enabled;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.load_remote_images = enabled;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -2005,34 +2002,38 @@ impl CoreMailSource {
         sound_enabled: bool,
         notification_scope: &str,
     ) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.notifications_enabled = notifications_enabled;
-        settings.sound_enabled = sound_enabled;
-        settings.notification_scope = match notification_scope {
+        let notification_scope = match notification_scope {
             "all" => "all",
             _ => "important",
         }
         .to_owned();
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.notifications_enabled = notifications_enabled;
+                settings.sound_enabled = sound_enabled;
+                settings.notification_scope = notification_scope;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
 
     pub async fn set_unread_badge(&self, enabled: bool) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.unread_badge_enabled = enabled;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.unread_badge_enabled = enabled;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
 
     pub async fn set_check_for_updates(&self, enabled: bool) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.check_for_updates = enabled;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.check_for_updates = enabled;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -2165,10 +2166,11 @@ impl CoreMailSource {
         &self,
         choice: flectar_mail_core::models::MarkRead,
     ) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.mark_read = choice;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.mark_read = choice;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -2177,19 +2179,21 @@ impl CoreMailSource {
         &self,
         view: flectar_mail_core::models::MessageView,
     ) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.message_view = view;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.message_view = view;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
 
     pub async fn set_plain_text_fixed_width(&self, fixed_width: bool) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.plain_text_fixed_width = fixed_width;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.plain_text_fixed_width = fixed_width;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -2201,13 +2205,14 @@ impl CoreMailSource {
         suggest_all_accounts: bool,
         suggest_learned: bool,
     ) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.collect_outgoing_contacts = collect_outgoing;
-        settings.collect_incoming_contacts = collect_incoming;
-        settings.contact_suggest_all_accounts = suggest_all_accounts;
-        settings.suggest_learned_contacts = suggest_learned;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.collect_outgoing_contacts = collect_outgoing;
+                settings.collect_incoming_contacts = collect_incoming;
+                settings.contact_suggest_all_accounts = suggest_all_accounts;
+                settings.suggest_learned_contacts = suggest_learned;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -2220,28 +2225,32 @@ impl CoreMailSource {
     }
 
     pub async fn set_theme(&self, theme: &str) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.theme = match theme {
+        let theme = match theme {
             "dark" => "carbon",
             "light" => "snow",
             _ => "system",
         }
         .to_owned();
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.theme = theme;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
 
     pub async fn set_theme_preset(&self, preset: &str) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.theme_preset = match preset {
+        let preset = match preset {
             "teal" | "green" | "purple" | "custom" => preset,
             _ => "default",
         }
         .to_owned();
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.theme_preset = preset;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -2252,10 +2261,12 @@ impl CoreMailSource {
     /// of failing.
     #[cfg(desktop)]
     pub async fn set_download_directory(&self, directory: &str) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.download_directory = directory.trim().to_owned();
+        let directory = directory.trim().to_owned();
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.download_directory = directory;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -2263,10 +2274,11 @@ impl CoreMailSource {
     pub async fn set_message_appearance(&self, preference: &str) -> Result<(), String> {
         let preference = flectar_mail_core::models::MessageAppearance::parse(preference)
             .ok_or("Unknown message appearance")?;
-        let mut settings = self.load_settings().await?;
-        settings.message_appearance = preference;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.message_appearance = preference;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -2285,10 +2297,11 @@ impl CoreMailSource {
     pub async fn set_read_receipts(&self, policy: &str) -> Result<(), String> {
         let policy = flectar_mail_core::models::ReadReceiptPolicy::parse(policy)
             .ok_or("Unknown read receipt preference")?;
-        let mut settings = self.load_settings().await?;
-        settings.read_receipts = policy;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.read_receipts = policy;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -2296,10 +2309,11 @@ impl CoreMailSource {
     pub async fn set_interface_text_size(&self, size: &str) -> Result<(), String> {
         let size = flectar_mail_core::models::InterfaceTextSize::parse(size)
             .ok_or("Unknown interface text size")?;
-        let mut settings = self.load_settings().await?;
-        settings.interface_text_size = size;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.interface_text_size = size;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -2307,10 +2321,11 @@ impl CoreMailSource {
     pub async fn set_corners(&self, corners: &str) -> Result<(), String> {
         let corners =
             flectar_mail_core::models::Corners::parse(corners).ok_or("Unknown corners")?;
-        let mut settings = self.load_settings().await?;
-        settings.corners = corners;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.corners = corners;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -2318,10 +2333,11 @@ impl CoreMailSource {
     pub async fn set_reduce_motion(&self, preference: &str) -> Result<(), String> {
         let preference = flectar_mail_core::models::ReduceMotion::parse(preference)
             .ok_or("Unknown reduce motion preference")?;
-        let mut settings = self.load_settings().await?;
-        settings.reduce_motion = preference;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.reduce_motion = preference;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -2331,10 +2347,11 @@ impl CoreMailSource {
     pub async fn set_add_invitations(&self, choice: &str) -> Result<(), String> {
         let choice = flectar_mail_core::models::AddInvitations::parse(choice)
             .ok_or("Unknown invitations choice")?;
-        let mut settings = self.load_settings().await?;
-        settings.add_invitations = choice;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.add_invitations = choice;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -2348,35 +2365,39 @@ impl CoreMailSource {
         snooze_minutes: i64,
         sound: bool,
     ) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.event_reminders = enabled;
-        settings.default_reminders = defaults;
-        settings.reminder_snooze_minutes = snooze_minutes;
-        if !sound {
-            settings.reminder_sound = "none".into();
-        } else if settings.reminder_sound == "none" {
-            settings.reminder_sound.clear();
-        }
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.event_reminders = enabled;
+                settings.default_reminders = defaults;
+                settings.reminder_snooze_minutes = snooze_minutes;
+                if !sound {
+                    settings.reminder_sound = "none".into();
+                } else if settings.reminder_sound == "none" {
+                    settings.reminder_sound.clear();
+                }
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
 
     pub async fn set_custom_theme(&self, custom_theme: CustomTheme) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.custom_theme = custom_theme;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.custom_theme = custom_theme;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
 
     pub async fn set_language(&self, language: &str) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.language = crate::normalized_language_preference(language).to_owned();
+        let language = crate::normalized_language_preference(language).to_owned();
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.language = language;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -2385,28 +2406,31 @@ impl CoreMailSource {
         &self,
         icon: flectar_mail_core::models::AppIcon,
     ) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.app_icon = icon;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.app_icon = icon;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
 
     pub async fn set_monochrome_sidebar_icons(&self, enabled: bool) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.monochrome_sidebar_icons = enabled;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.monochrome_sidebar_icons = enabled;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
 
     pub async fn set_show_avatars(&self, enabled: bool) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.show_avatars = enabled;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.show_avatars = enabled;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -2418,11 +2442,13 @@ impl CoreMailSource {
         density: flectar_mail_core::models::ListDensity,
         preview_lines: u8,
     ) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.list_density = density;
-        settings.preview_lines = preview_lines.min(flectar_mail_core::models::MAX_PREVIEW_LINES);
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.list_density = density;
+                settings.preview_lines =
+                    preview_lines.min(flectar_mail_core::models::MAX_PREVIEW_LINES);
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -2432,29 +2458,32 @@ impl CoreMailSource {
         enabled: bool,
         languages: Option<Vec<String>>,
     ) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.spelling_enabled = enabled;
-        settings.spelling_languages = languages;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.spelling_enabled = enabled;
+                settings.spelling_languages = languages;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
 
     pub async fn set_show_tabs(&self, enabled: bool) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.show_tabs = enabled;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.show_tabs = enabled;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
 
     pub async fn set_compose_in_window(&self, enabled: bool) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.compose_in_window = enabled;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.compose_in_window = enabled;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -2462,28 +2491,31 @@ impl CoreMailSource {
     /// Start new mail from `account` on this device, or from the account the mail view
     /// shows when there is none (#571).
     pub async fn set_new_mail_account(&self, account: Option<i64>) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.new_mail_account = account;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.new_mail_account = account;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
 
     pub async fn set_conversation_view(&self, enabled: bool) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.conversation_view = enabled;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.conversation_view = enabled;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
 
     pub async fn set_keep_messages_open(&self, enabled: bool) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.keep_messages_open = enabled;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.keep_messages_open = enabled;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -2506,23 +2538,26 @@ impl CoreMailSource {
     }
 
     pub async fn set_workspace_layout(&self, layout: &str) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.workspace_layout = match layout {
+        let layout = match layout {
             "minimal" => "minimal",
             _ => "default",
         }
         .to_owned();
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.workspace_layout = layout;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
 
     pub async fn set_workspace_list_pane_width(&self, width: i64) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.workspace_list_pane_width = normalized_workspace_list_pane_width(width);
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.workspace_list_pane_width = normalized_workspace_list_pane_width(width);
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -2586,19 +2621,22 @@ impl CoreMailSource {
     }
 
     pub async fn set_close_to_tray(&self, enabled: bool) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.close_to_tray = enabled;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.close_to_tray = enabled;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
 
     pub async fn set_window_frame(&self, frame: &str) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.window_frame = frame.to_owned();
+        let frame = frame.to_owned();
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.window_frame = frame;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -3691,11 +3729,12 @@ impl CoreMailSource {
     }
 
     pub async fn set_compose_text_style(&self, font: String, size: String) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.compose_font = font;
-        settings.compose_text_size = size;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.compose_font = font;
+                settings.compose_text_size = size;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
@@ -3707,20 +3746,22 @@ impl CoreMailSource {
         expiry_days: u32,
         password: bool,
     ) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.link_expiry_days = expiry_days;
-        settings.link_password = password;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.link_expiry_days = expiry_days;
+                settings.link_password = password;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
 
     pub async fn set_undo_send_seconds(&self, seconds: i64) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.undo_send_seconds = seconds;
         self.core
-            .set_settings(settings)
+            .update_settings(move |settings| {
+                settings.undo_send_seconds = seconds;
+                Ok(())
+            })
             .await
             .map_err(|error| error.to_string())
     }
