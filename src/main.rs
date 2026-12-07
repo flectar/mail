@@ -2306,6 +2306,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     return;
                 };
                 if !reported_device {
+                    // A layer (a rounded clip, for example) must not ask the
+                    // GPU for a texture larger than the device supports.
+                    i_slint_core::item_rendering::set_max_layer_dimension(
+                        device.limits().max_texture_dimension_2d,
+                    );
                     let initialized = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         email_renderer_for_notifier.borrow_mut().initialize_gpu(device, queue)
                     })).unwrap_or_else(|_| Err("GPU initialization panicked".into()));
