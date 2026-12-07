@@ -4783,4 +4783,27 @@ mod tests {
             MAX_WORKSPACE_LIST_PANE_WIDTH
         );
     }
+
+    #[test]
+    fn a_start_in_the_tray_follows_the_choice_or_else_closing_to_the_tray() {
+        // Settings saved before the choice existed follow closing to the tray.
+        let mut settings = Settings {
+            close_to_tray: true,
+            ..Settings::default()
+        };
+        assert_eq!(settings.start_minimized, None);
+        assert!(settings.starts_minimized());
+        settings.close_to_tray = false;
+        assert!(!settings.starts_minimized());
+
+        // A saved choice wins either way, and is kept when saved.
+        settings.start_minimized = Some(true);
+        assert!(settings.starts_minimized());
+        settings.close_to_tray = true;
+        settings.start_minimized = Some(false);
+        let saved: Settings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert_eq!(saved.start_minimized, Some(false));
+        assert!(!saved.starts_minimized());
+    }
 }
