@@ -1952,8 +1952,8 @@ export component MailReadingPane inherits FocusScope {
                                         height: parent.height - 70px;
                                         text: EmailReader.authored-text != "" ? EmailReader.authored-text : root.selected_plain_text;
                                         read-only: true;
+                                        flat: true;
                                         text-color: MessageColors.foreground;
-                                        background-color: MessageColors.background;
                                         font-size: TypeScale.body-large;
                                     }
 
@@ -1974,6 +1974,7 @@ export component MailReadingPane inherits FocusScope {
                                         height: parent.height - 80px;
                                         text: root.selected_source;
                                         read-only: true;
+                                        flat: true;
                                         font-size: TypeScale.secondary;
                                     }
 
@@ -1983,6 +1984,8 @@ export component MailReadingPane inherits FocusScope {
                                         width: parent.width - 32px;
                                         height: 36px;
                                         spacing: 8px;
+                                        padding-left: 0px;
+                                        padding-right: 0px;
                                         cross-axis-alignment: center;
                                         Text {
                                             text: @tr("Copy this HTML into your GitHub rendering issue.");
@@ -2015,6 +2018,8 @@ export component MailReadingPane inherits FocusScope {
                                             width: parent.width - 32px;
                                             height: 36px;
                                             spacing: 8px;
+                                            padding-left: 0px;
+                                            padding-right: 0px;
                                             cross-axis-alignment: center;
                                             Text {
                                                 text: MessageSource.loading ? @tr("Reading the message source…")
@@ -2058,6 +2063,7 @@ export component MailReadingPane inherits FocusScope {
                                             height: parent.height - 80px;
                                             text: MessageSource.text;
                                             read-only: true;
+                                            flat: true;
                                             font-size: TypeScale.secondary;
                                         }
                                     }
