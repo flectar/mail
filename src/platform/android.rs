@@ -126,6 +126,11 @@ pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     None
 }
 
+/// The host does not read the clipboard's HTML yet, so pastes are plain text.
+pub(crate) fn clipboard_html() -> Option<String> {
+    None
+}
+
 static SELLS_SYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Whether this copy may send people to the web checkout for Flectar Mail

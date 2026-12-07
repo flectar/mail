@@ -279,6 +279,11 @@ pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     None
 }
 
+/// The host does not read the clipboard's HTML yet, so pastes are plain text.
+pub(crate) fn clipboard_html() -> Option<String> {
+    None
+}
+
 /// Whether this build may send people to the web checkout for Flectar Mail Sync.
 /// Sideloaded builds may; an App Store build would need Apple's in-app
 /// purchases.
