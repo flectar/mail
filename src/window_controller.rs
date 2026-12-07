@@ -41,6 +41,8 @@ struct Lifecycle {
     /// read in their own windows; the application ends when the last one
     /// closes.
     quit_after_composers: Cell<bool>,
+    /// When the last click on the tray icon that counted arrived.
+    last_tray_click: Cell<Option<Instant>>,
 }
 
 pub(super) fn create_and_register_window_lifecycle(
@@ -243,6 +245,16 @@ fn restore_window_state(app: &AppWindow, maximized: bool, fullscreen: bool) {
 /// tray, as closing it does with close-to-tray on; a hidden, minimized or
 /// covered window comes to them instead.
 fn toggle_from_tray(app: &AppWindow) {
+    let counts = LIFECYCLE.with(|lifecycle| {
+        tray_click_counts(
+            &lifecycle.last_tray_click,
+            Instant::now(),
+            double_click_time(),
+        )
+    });
+    if !counts {
+        return;
+    }
     let window = app.window();
     if window.is_visible() && !window.is_minimized() && crate::window_chrome::recently_focused(app)
     {
@@ -252,6 +264,37 @@ fn toggle_from_tray(app: &AppWindow) {
         }
     } else {
         activate(app, None);
+    }
+}
+
+/// Whether a click on the tray icon at `now` counts. A double-click arrives
+/// as two clicks, and the second would undo the first, so a click within the
+/// double-click time of the last one that counted doesn't.
+fn tray_click_counts(last: &Cell<Option<Instant>>, now: Instant, double_click: Duration) -> bool {
+    if last
+        .get()
+        .is_some_and(|last| now.saturating_duration_since(last) < double_click)
+    {
+        return false;
+    }
+    last.set(Some(now));
+    true
+}
+
+/// The longest time between the two clicks of a double-click: the system's
+/// setting on Windows, and elsewhere the 500 ms Slint uses for the app's own
+/// double-clicks.
+fn double_click_time() -> Duration {
+    #[cfg(target_os = "windows")]
+    {
+        // SAFETY: takes no arguments and only reads a system setting.
+        let millis =
+            unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+        Duration::from_millis(u64::from(millis))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Duration::from_millis(500)
     }
 }
 
@@ -835,7 +878,9 @@ impl LaunchAtLogin {
 #[cfg(test)]
 mod tests {
     use super::TrayChoice::{CloseToTray, Icon, StartMinimized};
-    use super::TrayPreferences;
+    use super::{TrayPreferences, tray_click_counts};
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
 
     /// The icon, closing to the tray and starting in it.
     const fn tray(show_icon: bool, close_to_tray: bool, start_minimized: bool) -> TrayPreferences {
@@ -905,5 +950,20 @@ mod tests {
         assert_eq!(saved(false, true, None), tray(true, true, true));
         assert_eq!(saved(false, false, Some(true)), tray(true, false, true));
         assert_eq!(saved(true, true, Some(false)), tray(true, true, false));
+    }
+
+    #[test]
+    fn the_second_click_of_a_double_click_on_the_icon_does_not_count() {
+        let double_click = Duration::from_millis(500);
+        let last = Cell::new(None);
+        let first = Instant::now();
+        assert!(tray_click_counts(&last, first, double_click));
+        // The second click, and a third soon after: the time runs from the
+        // last click that counted.
+        let after = |millis| first + Duration::from_millis(millis);
+        assert!(!tray_click_counts(&last, after(200), double_click));
+        assert!(!tray_click_counts(&last, after(450), double_click));
+        assert!(tray_click_counts(&last, after(500), double_click));
+        assert!(!tray_click_counts(&last, after(700), double_click));
     }
 }
