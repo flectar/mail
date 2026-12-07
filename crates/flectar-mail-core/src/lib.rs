@@ -548,6 +548,15 @@ fn gmail_needs_google_sign_in() -> CoreError {
     CoreError::Auth("Gmail accounts sign in with Google, not with a password".into())
 }
 
+/// Why an edit that left the password blank can't go on: this device keeps no
+/// password for the account to sign in with, or keeps an empty one, which is
+/// no sign-in either.
+fn no_saved_password(email: &str) -> CoreError {
+    CoreError::Auth(format!(
+        "enter the password for {email}; this device has no saved one"
+    ))
+}
+
 fn local_mail_has_no_server() -> CoreError {
     CoreError::Auth("mail kept on this device has no server to sign in to".into())
 }
@@ -2700,9 +2709,6 @@ impl Core {
         if args.connection.incoming_login == LoginMethod::None {
             args.connection.incoming_login = LoginMethod::Automatic;
         }
-        if args.password.is_empty() {
-            return Err(CoreError::Auth("email and password are required".into()));
-        }
         if args.username.len() > 512
             || args
                 .connection
@@ -2764,6 +2770,36 @@ impl Core {
             return Err(CoreError::Auth(
                 "an account can't switch between POP3 and IMAP or JMAP".into(),
             ));
+        }
+        // An edit may leave the password blank and keep the saved one, as the
+        // SMTP password does. Only a new account needs one; the checks below
+        // then sign in with the saved password (#584).
+        if args.password.is_empty() {
+            let Some(existing) = &existing else {
+                return Err(CoreError::Auth("email and password are required".into()));
+            };
+            // Such an account signs in again through its provider, as the
+            // guard further down says.
+            if existing.provider != Provider::Generic || existing.auth_kind != AuthKind::Password {
+                return Err(CoreError::Auth(format!(
+                    "{} is already connected through {}; reconnect it through that provider",
+                    existing.email,
+                    existing.provider.as_str()
+                )));
+            }
+            // An empty stored secret is no sign-in to keep, as for the SMTP
+            // password above: it would sign in with nothing and be written
+            // back, leaving the account unable to sync.
+            match credentials::load_async(self.credentials.clone(), existing.id, Slot::Password)
+                .await
+            {
+                Ok(secret) if !secret.is_empty() => args.password = secret,
+                Ok(_) => return Err(no_saved_password(&existing.email)),
+                Err(error) if credentials::is_missing(&error) => {
+                    return Err(no_saved_password(&existing.email));
+                }
+                Err(error) => return Err(error),
+            }
         }
 
         // An edit keeps the account's own proxy, which the Network page of
@@ -19954,6 +19990,211 @@ mod contact_import_tests {
             .await
             .unwrap();
         assert_eq!(preview.problem, Some(ContactFileProblem::TooLarge));
+    }
+}
+
+#[cfg(test)]
+mod account_edit_password_tests {
+    use super::*;
+    use crate::models::{ConnectionSecurity, MailConnectionSettings};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    /// A plain IMAP server that records the passwords it is asked to sign in
+    /// with and accepts any of them. It keeps answering so the account's sync
+    /// worker can connect again.
+    async fn imap_server() -> (u16, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (passwords, heard) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            loop {
+                let Ok((tcp, _)) = listener.accept().await else {
+                    return;
+                };
+                let passwords = passwords.clone();
+                tokio::spawn(async move {
+                    let mut stream = BufReader::new(tcp);
+                    if stream.write_all(b"* OK IMAP4rev1 ready\r\n").await.is_err() {
+                        return;
+                    }
+                    loop {
+                        let mut line = String::new();
+                        if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let Some((tag, command)) = line.split_once(' ') else {
+                            return;
+                        };
+                        let verb = command
+                            .split([' ', '\r'])
+                            .next()
+                            .unwrap_or_default()
+                            .to_ascii_uppercase();
+                        let reply = match verb.as_str() {
+                            // No AUTH=PLAIN: the account signs in with LOGIN.
+                            "CAPABILITY" => {
+                                format!("* CAPABILITY IMAP4rev1\r\n{tag} OK CAPABILITY\r\n")
+                            }
+                            "LOGIN" => {
+                                // LOGIN "user" "password"
+                                let password = command
+                                    .rsplit(" \"")
+                                    .next()
+                                    .and_then(|rest| rest.strip_suffix("\"\r\n"))
+                                    .unwrap_or_default()
+                                    .to_owned();
+                                let _ = passwords.send(password);
+                                format!("{tag} OK signed in\r\n")
+                            }
+                            "SELECT" | "EXAMINE" => format!(
+                                "* 0 EXISTS\r\n* FLAGS (\\Seen)\r\n* OK [UIDVALIDITY 1] UIDs valid\r\n* OK [UIDNEXT 1] next UID\r\n{tag} OK [READ-WRITE] done\r\n"
+                            ),
+                            "LOGOUT" => format!("* BYE logging out\r\n{tag} OK bye\r\n"),
+                            _ => format!("{tag} OK\r\n"),
+                        };
+                        if stream.write_all(reply.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        if verb == "LOGOUT" {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (port, heard)
+    }
+
+    /// The args the form submits for account 1, whose password stays blank.
+    fn args(port: u16, username: &str) -> AddPasswordAccountArgs {
+        let mut connection =
+            MailConnectionSettings::new(ConnectionSecurity::None, ConnectionSecurity::None);
+        connection.server_timeout_secs = Some(30);
+        AddPasswordAccountArgs {
+            email: "me@test.dev".into(),
+            display_name: None,
+            username: username.into(),
+            password: String::new(),
+            mail_protocol: MailProtocol::Imap,
+            jmap_url: String::new(),
+            incoming_host: "127.0.0.1".into(),
+            incoming_port: port,
+            // An account that only receives mail contacts no SMTP server.
+            smtp_host: String::new(),
+            smtp_port: 0,
+            smtp_password: None,
+            connection,
+        }
+    }
+
+    async fn test_core(paths: &Paths) -> Core {
+        Core::start_mail_ui_with_credentials(
+            paths.clone(),
+            Arc::new(credentials::DevelopmentFileCredentialStore::new(
+                paths.data_dir.join("test-credentials.json"),
+            )),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// An edit saves with the password field left blank: the saved password
+    /// signs in, is kept, and the edited field lands (#584).
+    #[tokio::test]
+    async fn an_edit_keeps_the_saved_password() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        let core = test_core(&paths).await;
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        credentials::store_async(
+            core.credentials.clone(),
+            1,
+            Slot::Password,
+            "saved-secret".into(),
+        )
+        .await
+        .unwrap();
+        let (port, mut passwords) = imap_server().await;
+
+        core.add_account_password(args(port, "renamed-user"))
+            .await
+            .unwrap();
+
+        // The sign-in used the stored secret, never an empty one.
+        assert_eq!(passwords.recv().await.as_deref(), Some("saved-secret"));
+        assert_eq!(
+            credentials::load_async(core.credentials.clone(), 1, Slot::Password)
+                .await
+                .unwrap(),
+            "saved-secret"
+        );
+        let config = core
+            .list_account_configs()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|config| config.id == 1)
+            .unwrap();
+        assert_eq!(config.username, "renamed-user");
+        assert_eq!(config.incoming_port, port);
+    }
+
+    /// A new account still needs a password, and nothing is contacted.
+    #[tokio::test]
+    async fn a_new_account_still_needs_a_password() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        let core = test_core(&paths).await;
+        let (port, mut passwords) = imap_server().await;
+
+        let error = core
+            .add_account_password(args(port, "me"))
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("email and password are required"),
+            "{error}"
+        );
+        assert!(passwords.try_recv().is_err(), "a server was contacted");
+        assert!(core.list_accounts().await.unwrap().is_empty());
+    }
+
+    /// An edit whose stored password is empty is no sign-in to keep: it asks
+    /// for the password instead of signing in with nothing and keeping it, as
+    /// the account's own SMTP password does.
+    #[tokio::test]
+    async fn an_empty_saved_password_is_not_kept() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        let core = test_core(&paths).await;
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        credentials::store_async(core.credentials.clone(), 1, Slot::Password, String::new())
+            .await
+            .unwrap();
+        let (port, mut passwords) = imap_server().await;
+
+        let error = core
+            .add_account_password(args(port, "renamed-user"))
+            .await
+            .unwrap_err();
+
+        assert!(error.to_string().contains("no saved one"), "{error}");
+        assert!(passwords.try_recv().is_err(), "a server was contacted");
     }
 }
 

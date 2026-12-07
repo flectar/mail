@@ -18,6 +18,7 @@ use std::{cell::RefCell, ops::ControlFlow, rc::Rc};
 slint::slint! {
     #[edition = "1.19"]
     import { SettingsDialog } from "../ui/dialogs/settings-dialog.slint";
+    import { AccountRow } from "../ui/models.slint";
 
     export component AccountFormHarness inherits Window {
         preferred-width: 1320px;
@@ -62,6 +63,25 @@ slint::slint! {
             }
         }
     }
+
+    // A Settings dialog with one account, to open its edit form as the card's
+    // pencil does.
+    export component EditFormHarness inherits Window {
+        preferred-width: 1320px;
+        preferred-height: 800px;
+        in property <AccountRow> account;
+        callback save(string, string);
+
+        SettingsDialog {
+            width: parent.width;
+            height: parent.height;
+            settings_tab: "Accounts";
+            connected_accounts: [root.account];
+            add_password_account(protocol, email, username, password, jmap-url, incoming-host, incoming-port, smtp-host, smtp-port) => {
+                root.save(protocol, password);
+            }
+        }
+    }
 }
 
 struct Headless;
@@ -90,7 +110,7 @@ fn shown(window: &slint::Window, property: AccessibleStringProperty, value: &str
 
 /// The shown text input whose placeholder reads `placeholder`. The
 /// placeholder is its own element, just ahead of the input in the tree.
-fn field(ui: &AccountFormHarness, placeholder: &str) -> ItemRc {
+fn field(ui: &impl ComponentHandle, placeholder: &str) -> ItemRc {
     let inner = WindowInner::from_pub(ui.window());
     let mut after_placeholder = false;
     ItemRc::new_root(inner.component())
@@ -118,7 +138,7 @@ fn type_into(ui: &AccountFormHarness, placeholder: &str, text: &str) {
     field(ui, placeholder).accessible_action(&AccessibilityAction::SetValue(text.into()));
 }
 
-fn shows(ui: &AccountFormHarness, placeholder: &str) -> String {
+fn shows(ui: &impl ComponentHandle, placeholder: &str) -> String {
     field(ui, placeholder)
         .accessible_string_property(AccessibleStringProperty::Value)
         .unwrap_or_default()
@@ -303,4 +323,61 @@ fn an_account_that_only_receives_needs_no_smtp_server() {
     assert!(!shows_label(ui.window(), "SMTP sign-in"));
     press(ui.window(), "Connect account");
     assert_eq!(submitted.borrow().len(), 1);
+}
+
+/// Editing an account keeps Save on with the password left blank: the stored
+/// one stays in use, as the field then says (#584).
+#[test]
+fn editing_an_account_keeps_save_on_without_the_password() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let ui = EditFormHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(1320, 800));
+    ui.show().unwrap();
+    ui.set_account(AccountRow {
+        id: 1,
+        email: "me@example.com".into(),
+        name: "me@example.com".into(),
+        default_name: "me@example.com".into(),
+        provider: "generic".into(),
+        mail_protocol: "imap".into(),
+        status: "idle".into(),
+        username: "me".into(),
+        incoming_security: "tls".into(),
+        smtp_security: "tls".into(),
+        incoming_host: "imap.example.com".into(),
+        incoming_port: "993".into(),
+        smtp_host: "smtp.example.com".into(),
+        smtp_port: "465".into(),
+        mail_history: "sixMonths".into(),
+        download: "messages".into(),
+        sent_copy_policy: "auto".into(),
+        keep_on_server: "always".into(),
+        check_interval: "app".into(),
+        server_timeout: "30".into(),
+        server_keeps_mail_days: -1,
+        ..Default::default()
+    });
+    let submitted = Rc::new(RefCell::new(Vec::new()));
+    let recorded = submitted.clone();
+    ui.on_save(move |protocol, password| {
+        recorded
+            .borrow_mut()
+            .push((protocol.to_string(), password.to_string()));
+    });
+
+    // The card's pencil opens the account's form.
+    press(ui.window(), "Edit");
+    slint::platform::update_timers_and_animations();
+
+    // The field is empty and says what leaving it so does.
+    let placeholder = "Leave blank to keep the current password";
+    assert!(shows_label(ui.window(), placeholder));
+    assert_eq!(shows(&ui, placeholder), "");
+
+    // Save is on, and submits the empty password for the core to keep.
+    press(ui.window(), "Save account");
+    assert_eq!(
+        submitted.borrow().as_slice(),
+        [("imap".to_owned(), String::new())]
+    );
 }
