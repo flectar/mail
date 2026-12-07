@@ -78,8 +78,10 @@ async fn push_row(
 enum Put {
     Done,
     /// Refused, the server's copy having changed meanwhile only in its
-    /// guests' answers, which the copy here then took: the event as it now
-    /// reads, to go up over that copy.
+    /// guests' answers, which the copy here then took, or in more when only
+    /// answers heard here went up, which then go up over it (see
+    /// [`take_answers`] and [`answers_refused`]): the event as it now reads,
+    /// to go up over that copy.
     Answered(Box<SyncRow>),
 }
 
@@ -116,6 +118,12 @@ async fn put_row(
     {
         body = reminding;
     }
+    // The guests' answers heard here, which the copy keeps no older ones of.
+    for (guest, answer) in &push.answers {
+        if let Some(answered) = crate::calendar::with_partstat(&body, guest, answer) {
+            body = answered;
+        }
+    }
 
     let headers: Vec<(&str, &str)> = match &if_match {
         Some(etag) => vec![("If-Match", etag.as_str())],
@@ -130,14 +138,27 @@ async fn put_row(
     if resp.status == 412 || resp.status == 409 {
         let server = t.request("GET", &abs_url, None, &[], None).await?;
         if resp.status == 412
-            && let Some(answered) = take_answers(db, row, &server).await?
+            && let Some(answered) = take_answers(db, row, &server, &push.answers).await?
         {
             return Ok(Put::Answered(Box::new(answered)));
+        }
+        if answers_alone(push, row) {
+            let refused = Refused::Conflict(resp.status, &server);
+            return answers_refused(db, account_id, push, row, &href_path, refused).await;
         }
         resolve_conflict(db, bus, account_id, calendar_id, &href_path, row, server).await?;
         return Ok(Put::Done);
     }
     if !resp.ok() {
+        // A server error, or a refusal that asks to wait, is tried again at
+        // the next sync.
+        if answers_alone(push, row)
+            && (400..500).contains(&resp.status)
+            && !matches!(resp.status, 408 | 425 | 429)
+        {
+            let refused = Refused::Status(resp.status);
+            return answers_refused(db, account_id, push, row, &href_path, refused).await;
+        }
         return Err(super::err(format!("PUT {abs_url}: HTTP {}", resp.status)));
     }
     // Servers may omit the ETag on PUT; re-read it cheaply then.
@@ -172,11 +193,17 @@ async fn put_row(
 /// The event of `row` over `server`, the server's newer copy of it, which
 /// refused its edit (HTTP 412), when the server changed that copy meanwhile
 /// only in its guests' answers (see [`crate::calendar::edit::answered_meanwhile`]):
-/// the copy here takes those answers, at the server's version, and the
-/// event as it then reads goes up over it. None when the server changed
-/// anything else, for a copy this app doesn't read, and for one that came
-/// without its version (ETag), which only a newer copy might have by now.
-async fn take_answers(db: &Db, row: &SyncRow, server: &DavResponse) -> Result<Option<SyncRow>> {
+/// the copy here takes those answers, but for the ones heard here that go
+/// up with the edit, `heard`, at the server's version, and the event as it
+/// then reads goes up over it. None when the server changed anything else,
+/// for a copy this app doesn't read, and for one that came without its
+/// version (ETag), which only a newer copy might have by now.
+async fn take_answers(
+    db: &Db,
+    row: &SyncRow,
+    server: &DavResponse,
+    heard: &[(String, String)],
+) -> Result<Option<SyncRow>> {
     let (Some(mine), Some(_), Some(etag), true) = (
         row.ical_raw.as_deref(),
         row.caldav_href.as_deref(),
@@ -191,12 +218,98 @@ async fn take_answers(db: &Db, row: &SyncRow, server: &DavResponse) -> Result<Op
     else {
         return Ok(None);
     };
-    let (event_id, now) = (row.event.id, server.body.clone());
+    let (event_id, now, heard) = (row.event.id, server.body.clone(), heard.to_vec());
     db.write(move |conn| {
-        repo::calendar::take_answers(conn, event_id, &etag, &copy, &now)?;
+        repo::calendar::take_answers(conn, event_id, &etag, &copy, &now, &heard)?;
         repo::calendar::sync_row_for(conn, event_id)
     })
     .await
+}
+
+/// Whether `row` goes up with the answers heard here alone, nothing of it
+/// edited here (see [`PendingPush::answers`]).
+fn answers_alone(push: &PendingPush, row: &SyncRow) -> bool {
+    !push.answers.is_empty()
+        && row.caldav_href.is_some()
+        && row.edited.is_empty()
+        && row.server_raw.is_none()
+}
+
+/// How the server refused answers that went up alone (see [`answers_refused`]).
+enum Refused<'a> {
+    /// HTTP 412 or 409, and the server's copy as it then read.
+    Conflict(u16, &'a DavResponse),
+    /// Any other client error.
+    Status(u16),
+}
+
+/// What follows when the server refuses the answers heard here, which
+/// `row` went up with alone (see [`answers_alone`]). A copy the server
+/// changed meanwhile (HTTP 412) is taken as a pull would take it, and the
+/// answers go up over it unless it was rescheduled meanwhile (see
+/// [`repo::calendar::take_copy`]). An event the server no longer has goes,
+/// as a pull would take it away. Any other refusal, such as a scheduling
+/// server's of the organizer changing guests' answers (RFC 6638 §3.2.1),
+/// leaves the answers here alone, and the event to the server's copy. No
+/// copy of the user's own is kept apart, as one is of an edit (see
+/// [`resolve_conflict`]).
+async fn answers_refused(
+    db: &Db,
+    account_id: i64,
+    push: &PendingPush,
+    row: &SyncRow,
+    href: &str,
+    refused: Refused<'_>,
+) -> Result<Put> {
+    enum Then {
+        Remove,
+        Take { etag: String, copy: String },
+        Keep(u16),
+    }
+    let then = match refused {
+        Refused::Conflict(_, server) if server.status == 404 => Then::Remove,
+        Refused::Conflict(412, server) if server.ok() && server.etag.is_some() => Then::Take {
+            etag: server.etag.clone().unwrap_or_default(),
+            copy: server.body.clone(),
+        },
+        Refused::Conflict(status, _) | Refused::Status(status) => Then::Keep(status),
+    };
+    if let Then::Keep(status) = &then {
+        tracing::warn!(
+            "the server refused the answers to event {}: HTTP {status}",
+            row.event.id
+        );
+    }
+    let (calendar_id, href) = (push.calendar.id, href.to_owned());
+    let (row, heard) = (row.clone(), push.answers.clone());
+    let newer = db
+        .write(move |conn| {
+            let tx = conn.transaction()?;
+            let newer = match then {
+                Then::Remove => {
+                    repo::calendar::take_removal(&tx, &row, calendar_id, &href)?;
+                    None
+                }
+                Then::Take { etag, copy } => repo::calendar::take_copy(
+                    &tx,
+                    account_id,
+                    &row,
+                    calendar_id,
+                    &href,
+                    &etag,
+                    &copy,
+                    &heard,
+                )?,
+                Then::Keep(_) => {
+                    repo::calendar::keep_answers_here(&tx, &row)?;
+                    None
+                }
+            };
+            tx.commit()?;
+            Ok(newer)
+        })
+        .await?;
+    Ok(newer.map_or(Put::Done, |newer| Put::Answered(Box::new(newer))))
 }
 
 /// Answer an invitation in the user's copy on a CalDAV server: the copy as
@@ -991,8 +1104,10 @@ mod tests {
         defaults: &[i64],
     ) -> Result<bool> {
         let defaults = defaults.to_vec();
+        let mut own = crate::db::repo::sender_identities::OwnAddresses::default();
+        own.insert(self_email.to_owned());
         let routes = db
-            .read(move |c| crate::caldav::route::pending(c, account_id, &defaults))
+            .read(move |c| crate::caldav::route::pending(c, account_id, &defaults, &own))
             .await?;
         let pushes: Vec<PendingPush> = routes.pushes.into_values().flatten().collect();
         push_routed(db, bus, t, account_id, self_email, &pushes).await
@@ -1477,6 +1592,315 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// [`MEETING`] with Carol invited too, in calendar 10 at version "m0" on
+    /// a server that doesn't schedule, where Bob's answer `partstat` was
+    /// then heard by mail.
+    async fn answered_by_mail(db: &Db, partstat: &str) -> i64 {
+        let reply = format!(
+            "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:meeting@server\r\n\
+             SEQUENCE:1\r\nDTSTAMP:20261103T080000Z\r\nORGANIZER:mailto:me@test.dev\r\n\
+             ATTENDEE;PARTSTAT={partstat}:mailto:bob@x\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        db.write(move |c| {
+            c.execute(
+                "UPDATE calendar_connections
+                 SET auto_schedule = 0, schedule_addresses = '[]', schedule_checked_at = 1
+                 WHERE id = 1",
+                [],
+            )?;
+            let team = team();
+            let ev = parse_ics(&team).remove(0);
+            repo::calendar::upsert_remote(
+                c,
+                1,
+                10,
+                "/cal/me/work/meeting.ics",
+                "\"m0\"",
+                &team,
+                &ev,
+            )?;
+            let mut own = crate::db::repo::sender_identities::OwnAddresses::default();
+            own.insert("me@test.dev".into());
+            repo::calendar::apply_invitation(
+                c,
+                1,
+                77,
+                &reply,
+                &own,
+                repo::calendar::NewEvents::Hold,
+                repo::calendar::Originator {
+                    email: "bob@x",
+                    trusted: true,
+                },
+            )?;
+            Ok(c.query_row(
+                "SELECT id FROM calendar_events WHERE ical_uid = 'meeting@server'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap()
+    }
+
+    /// [`MEETING`] with Carol invited too.
+    fn team() -> String {
+        MEETING.replace(
+            "END:VEVENT",
+            "ATTENDEE;CN=Carol;PARTSTAT=NEEDS-ACTION:mailto:carol@x\r\nEND:VEVENT",
+        )
+    }
+
+    /// The guests' answers as the event here has them.
+    async fn answers_here(db: &Db, id: i64) -> Vec<(String, Option<String>)> {
+        row_of(db, id)
+            .await
+            .event
+            .attendees
+            .into_iter()
+            .map(|guest| (guest.email, guest.partstat))
+            .collect()
+    }
+
+    async fn events_and_waiting(db: &Db) -> (usize, usize) {
+        db.read(|c| {
+            Ok((
+                repo::calendar::list_range(c, 0, i64::MAX / 2)?.len(),
+                repo::calendar::dirty_rows(c, 1)?.len(),
+            ))
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_answer_heard_by_mail_goes_up_to_the_servers_copy() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let id = answered_by_mail(&db, "ACCEPTED").await;
+        // It waits to go up, as an edit does.
+        assert_eq!(events_and_waiting(&db).await, (1, 1));
+        let t = MockTransport::new(vec![put_answer(204)]);
+        assert!(push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
+        assert_eq!(methods(&t), ["PUT"]);
+        let if_match = t.headers_seen.lock().unwrap()[0].get("If-Match").cloned();
+        assert_eq!(if_match.as_deref(), Some("\"m0\""));
+        let body = t.seen.lock().unwrap()[0].2.clone().unwrap();
+        let lines = unfolded(&body);
+        // Only Bob's answer changed; the rest stays as the server wrote it.
+        for line in [
+            "ATTENDEE;CN=Bob;RSVP=TRUE;PARTSTAT=ACCEPTED:mailto:bob@x",
+            "ATTENDEE;CN=Carol;PARTSTAT=NEEDS-ACTION:mailto:carol@x",
+            "ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@test.dev",
+            "ORGANIZER;CN=Me:mailto:me@test.dev",
+            "SUMMARY:Review",
+            "SEQUENCE:1",
+        ] {
+            assert!(
+                lines.iter().any(|written| written == line),
+                "{line} in {body}"
+            );
+        }
+        let row = row_of(&db, id).await;
+        assert_eq!(row.ical_raw.as_deref(), Some(body.as_str()));
+        assert_eq!(events_and_waiting(&db).await, (1, 0));
+        assert!(
+            answers_here(&db, id)
+                .await
+                .contains(&("bob@x".into(), Some("ACCEPTED".into())))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_heard_by_mail_goes_up_over_answers_given_meanwhile() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let id = answered_by_mail(&db, "ACCEPTED").await;
+        // Carol answered through the server meanwhile.
+        let carol_answered = team()
+            .replace(
+                "ATTENDEE;CN=Carol;PARTSTAT=NEEDS-ACTION:mailto:carol@x",
+                "ATTENDEE;CN=Carol;PARTSTAT=DECLINED:mailto:carol@x",
+            )
+            .replace("DTSTAMP:20261101T080000Z", "DTSTAMP:20261103T090000Z");
+        let t = MockTransport::new(vec![
+            put_answer(412),
+            server_copy(carol_answered, "\"m1\""),
+            put_answer(204),
+        ]);
+        assert!(push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
+        assert_eq!(methods(&t), ["PUT", "GET", "PUT"]);
+        let body = t.seen.lock().unwrap()[2].2.clone().unwrap();
+        let lines = unfolded(&body);
+        for line in [
+            "ATTENDEE;CN=Bob;RSVP=TRUE;PARTSTAT=ACCEPTED:mailto:bob@x",
+            "ATTENDEE;CN=Carol;PARTSTAT=DECLINED:mailto:carol@x",
+        ] {
+            assert!(
+                lines.iter().any(|written| written == line),
+                "{line} in {body}"
+            );
+        }
+        let answers = answers_here(&db, id).await;
+        assert!(answers.contains(&("bob@x".into(), Some("ACCEPTED".into()))));
+        assert!(answers.contains(&("carol@x".into(), Some("DECLINED".into()))));
+        assert_eq!(events_and_waiting(&db).await, (1, 0));
+    }
+
+    #[tokio::test]
+    async fn an_answer_heard_by_mail_goes_up_over_a_copy_changed_meanwhile() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let id = answered_by_mail(&db, "ACCEPTED").await;
+        // The event was renamed in another calendar meanwhile. Nothing was
+        // edited here, so no copy of it is kept apart.
+        let renamed = team()
+            .replace("SUMMARY:Review", "SUMMARY:Review in room 4")
+            .replace("DTSTAMP:20261101T080000Z", "DTSTAMP:20261103T090000Z");
+        let t = MockTransport::new(vec![
+            put_answer(412),
+            server_copy(renamed, "\"m1\""),
+            put_answer(204),
+        ]);
+        assert!(push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
+        assert_eq!(methods(&t), ["PUT", "GET", "PUT"]);
+        let if_match: Vec<_> = t
+            .headers_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|headers| headers.get("If-Match").cloned())
+            .collect();
+        assert_eq!(if_match, ["\"m0\"", "\"m1\""]);
+        let body = t.seen.lock().unwrap()[2].2.clone().unwrap();
+        let lines = unfolded(&body);
+        for line in [
+            "SUMMARY:Review in room 4",
+            "ATTENDEE;CN=Bob;RSVP=TRUE;PARTSTAT=ACCEPTED:mailto:bob@x",
+        ] {
+            assert!(
+                lines.iter().any(|written| written == line),
+                "{line} in {body}"
+            );
+        }
+        let row = row_of(&db, id).await;
+        assert_eq!(row.event.summary.as_deref(), Some("Review in room 4"));
+        assert_eq!(row.etag.as_deref(), Some("\"k2\""));
+        assert!(
+            answers_here(&db, id)
+                .await
+                .contains(&("bob@x".into(), Some("ACCEPTED".into())))
+        );
+        assert_eq!(events_and_waiting(&db).await, (1, 0));
+    }
+
+    #[tokio::test]
+    async fn an_answer_heard_by_mail_to_an_event_rescheduled_meanwhile_stays_down() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let id = answered_by_mail(&db, "ACCEPTED").await;
+        // Moved to another day in another calendar, which asks everyone anew.
+        let moved = team()
+            .replace("SEQUENCE:1", "SEQUENCE:2")
+            .replace("DTSTART:20261102T100000Z", "DTSTART:20261103T100000Z")
+            .replace("DTEND:20261102T110000Z", "DTEND:20261103T110000Z");
+        let t = MockTransport::new(vec![put_answer(412), server_copy(moved, "\"m1\"")]);
+        push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap();
+        assert_eq!(methods(&t), ["PUT", "GET"]);
+        let row = row_of(&db, id).await;
+        assert_eq!(row.sequence, 2);
+        assert_eq!(row.etag.as_deref(), Some("\"m1\""));
+        assert!(
+            answers_here(&db, id)
+                .await
+                .contains(&("bob@x".into(), Some("NEEDS-ACTION".into())))
+        );
+        assert_eq!(events_and_waiting(&db).await, (1, 0));
+    }
+
+    #[tokio::test]
+    async fn an_answer_heard_by_mail_to_an_event_removed_meanwhile_goes_with_it() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        answered_by_mail(&db, "ACCEPTED").await;
+        // Deleted in another calendar meanwhile: the answer doesn't put it
+        // back.
+        let gone = DavResponse {
+            status: 404,
+            ..Default::default()
+        };
+        let t = MockTransport::new(vec![put_answer(412), gone]);
+        assert!(push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
+        assert_eq!(methods(&t), ["PUT", "GET"]);
+        assert_eq!(events_and_waiting(&db).await.0, 0);
+        let t = MockTransport::new(vec![]);
+        push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap();
+        assert!(methods(&t).is_empty());
+    }
+
+    #[tokio::test]
+    async fn answers_the_server_refuses_stay_here() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let id = answered_by_mail(&db, "ACCEPTED").await;
+        // A server error is tried again at the next sync.
+        let t = MockTransport::new(vec![put_answer(503)]);
+        assert!(!push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
+        assert_eq!(events_and_waiting(&db).await, (1, 1));
+        // A refusal, as from a server that takes in its guests' answers
+        // itself, leaves them here, and the event to the server's copy,
+        // which pulls then bring again.
+        let t = MockTransport::new(vec![put_answer(403)]);
+        assert!(push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
+        assert_eq!(methods(&t), ["PUT"]);
+        assert_eq!(events_and_waiting(&db).await, (1, 0));
+        assert!(
+            answers_here(&db, id)
+                .await
+                .contains(&("bob@x".into(), Some("ACCEPTED".into())))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_edit_made_while_an_answer_goes_up_stays_to_go_up() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let id = answered_by_mail(&db, "ACCEPTED").await;
+        let mut own = crate::db::repo::sender_identities::OwnAddresses::default();
+        own.insert("me@test.dev".into());
+        let routes = db
+            .read(move |c| crate::caldav::route::pending(c, 1, &[], &own))
+            .await
+            .unwrap();
+        let pushes: Vec<PendingPush> = routes.pushes.into_values().flatten().collect();
+        // Renamed here while the answer goes up to a copy the server changed
+        // meanwhile.
+        db.write(move |c| {
+            c.execute(
+                "UPDATE calendar_events SET summary = 'Mine', edited_fields = ?2,
+                     sequence = sequence + 1, dirty = 1
+                 WHERE id = ?1",
+                rusqlite::params![id, repo::calendar::EditedFields::SUMMARY.bits()],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let renamed = team()
+            .replace("SUMMARY:Review", "SUMMARY:Review in room 4")
+            .replace("DTSTAMP:20261101T080000Z", "DTSTAMP:20261103T090000Z");
+        let t = MockTransport::new(vec![put_answer(412), server_copy(renamed, "\"m1\"")]);
+        push_routed(&db, &bus, &t, 1, "me@test.dev", &pushes)
+            .await
+            .unwrap();
+        assert_eq!(methods(&t), ["PUT", "GET"]);
+        // The edit stays as it is, to go up as edits do.
+        let row = row_of(&db, id).await;
+        assert_eq!(row.event.summary.as_deref(), Some("Mine"));
+        assert_eq!(row.etag.as_deref(), Some("\"m0\""));
+        assert_eq!(events_and_waiting(&db).await, (1, 1));
     }
 
     #[tokio::test]

@@ -364,8 +364,10 @@ pub(crate) mod tests {
         account_id: i64,
         self_email: &str,
     ) -> Result<bool> {
+        let mut own = crate::db::repo::sender_identities::OwnAddresses::default();
+        own.insert(self_email.to_owned());
         let routes = db
-            .read(move |c| crate::caldav::route::pending(c, account_id, &[]))
+            .read(move |c| crate::caldav::route::pending(c, account_id, &[], &own))
             .await?;
         let pushes: Vec<PendingPush> = routes.pushes.into_values().flatten().collect();
         sync_connection(db, bus, t, account_id, 1, self_email, &pushes)
