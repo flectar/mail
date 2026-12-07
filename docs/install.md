@@ -118,13 +118,13 @@ while waiting for an RPM release built with the compatibility checks above.
 The Flatpak preview is provided as a standalone test bundle. It is not yet a
 Flathub package and therefore does not receive automatic Flathub updates. It has
 no tray icon, because the tray backend can't use a sandbox-safe D-Bus name yet.
-Instead, **Keep running in the background** in Settings → General keeps it
-checking for new mail after you close the window, once the desktop's Background
-portal allows it. Open Flectar Mail again to bring the window back, and press
-Ctrl+Q in it to quit. GNOME also lists it under Background Apps in the system
-menu, where you can quit it too.
+Instead, **Keep running in the background** in Settings → General → System
+integration keeps it checking for new mail after you close the window, once the
+desktop's Background portal allows it. Open Flectar Mail again to bring the
+window back, and press Ctrl+Q in it to quit. GNOME also lists it under
+Background Apps in the system menu, where you can quit it too.
 Starting automatically at sign-in goes through the same portal, and starts
-without a window while background mode is on. The app icon stays orange there,
+without a window while **Start in the background** is on. The app icon stays orange there,
 because the sandbox cannot change the launcher icon on the host.
 
 ### Keyring
