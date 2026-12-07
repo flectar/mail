@@ -1,15 +1,30 @@
-//! Editing rights are independent of which client created an event.
+//! Who may edit an event here. That follows from the event's calendar and
+//! what its server says, not from which client made the event.
 
+use crate::caldav::discovery::Scheduling;
 use crate::db::repo::sender_identities::OwnAddresses;
 use crate::models::{Calendar, CalendarConnectionKind, CalendarEvent};
 
-/// Keep incoming invitations read-only, but allow the user's own events on
-/// writable CalDAV calendars, including personal appointments without an
-/// ORGANIZER. The same check serves the event list and the write API.
+/// Whether the user may edit `event` here: one made here, or one in a
+/// calendar of its account that the user may write and that isn't an
+/// invitation to them.
+///
+/// That is an appointment no one else is invited to, or a meeting the user
+/// organizes, in the user's own calendar on a CalDAV server whose
+/// scheduling is known, so that its guests hear of the change from the
+/// server or from this app (see [`crate::Core::update_event`]). The user's
+/// meetings in another's calendar are that person's copies of them, which
+/// only they change. A cancelled event is only taken off the calendar, and
+/// one occurrence of a series whose rule isn't here can't be edited apart.
+///
+/// `own` are the account's addresses and `scheduling` what the calendar's
+/// server said of its scheduling, with the addresses it schedules for. The
+/// same check serves the event list and the write API.
 pub(crate) fn allowed(
     event: &CalendarEvent,
     calendar: Option<&Calendar>,
     own: Option<&OwnAddresses>,
+    scheduling: Option<&Scheduling>,
 ) -> bool {
     if event.calendar_id.is_some()
         && !calendar.is_some_and(|calendar| {
@@ -21,23 +36,49 @@ pub(crate) fn allowed(
     if event.is_local {
         return true;
     }
-    if !calendar.is_some_and(|calendar| {
+    let Some(calendar) = calendar.filter(|calendar| {
         matches!(
             calendar.kind,
             CalendarConnectionKind::Generic | CalendarConnectionKind::Google
         )
-    }) {
+    }) else {
+        return false;
+    };
+    if event
+        .status
+        .as_deref()
+        .is_some_and(|status| status.eq_ignore_ascii_case("CANCELLED"))
+        || (event.rrule.is_none() && event.recurrence_id.is_some())
+    {
         return false;
     }
-    match event
+    // The addresses themselves: a wildcard identity covers colleagues too.
+    let is_own = |address: &str| {
+        own.is_some_and(|own| own.contains_exactly(address))
+            || scheduling.is_some_and(|scheduling| {
+                scheduling
+                    .addresses
+                    .iter()
+                    .any(|own| own.eq_ignore_ascii_case(address.trim()))
+            })
+    };
+    let organizer = event
         .organizer
         .as_deref()
         .map(str::trim)
-        .filter(|o| !o.is_empty())
-    {
-        Some(organizer) => own.is_some_and(|own| own.contains(organizer)),
-        None => event.attendees.is_empty(),
+        .filter(|organizer| !organizer.is_empty());
+    if organizer.is_some_and(|organizer| !is_own(organizer)) {
+        return false;
     }
+    let invites = event
+        .attendees
+        .iter()
+        .any(|attendee| !is_own(&attendee.email));
+    !invites
+        || (organizer.is_some()
+            && calendar.kind == CalendarConnectionKind::Generic
+            && !calendar.shared_in
+            && scheduling.is_some())
 }
 
 #[cfg(test)]

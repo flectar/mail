@@ -92,6 +92,14 @@ pub(crate) fn edited(raw: &str, edit: &EventEdit<'_>) -> Option<String> {
     Some(parts.render())
 }
 
+/// Whether `raw` has the VEVENT of the event `uid` itself, apart from its
+/// occurrences, in a form [`edited`] reads: what an edit of the whole event
+/// is written into.
+pub(crate) fn has_series(raw: &str, uid: &str) -> bool {
+    let parts = CalendarParts::parse(raw);
+    series_index(&parts, uid).is_some_and(|index| read_alone(&parts, index).is_some())
+}
+
 /// What one occurrence of a repeating event changes on its own: only what
 /// was changed in it. The rest stays as the occurrence has it, so that it
 /// follows the series as that changes meanwhile, here or elsewhere.

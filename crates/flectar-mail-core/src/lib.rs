@@ -8768,13 +8768,23 @@ impl Core {
     }
 
     pub async fn list_events(&self, start_ms: i64, end_ms: i64) -> Result<Vec<CalendarEvent>> {
-        let (mut events, masters, calendars) = self
+        let (mut events, masters, calendars, schedulings) = self
             .calendar_db
             .read(move |conn| {
+                let calendars = repo::caldav::list_calendars(conn, None)?;
+                let mut schedulings = HashMap::new();
+                for calendar in &calendars {
+                    if let Some((scheduling, _)) =
+                        repo::caldav::scheduling(conn, calendar.connection_id)?
+                    {
+                        schedulings.insert(calendar.connection_id, scheduling);
+                    }
+                }
                 Ok((
                     repo::calendar::list_range(conn, start_ms, end_ms)?,
                     repo::calendar::recurring_masters(conn, end_ms)?,
-                    repo::caldav::list_calendars(conn, None)?,
+                    calendars,
+                    schedulings,
                 ))
             })
             .await?;
@@ -8825,7 +8835,12 @@ impl Core {
             let calendar = event
                 .calendar_id
                 .and_then(|id| calendars.iter().find(|calendar| calendar.id == id));
-            event.editable = event_edit::allowed(event, calendar, own.get(&event.account_id));
+            event.editable = event_edit::allowed(
+                event,
+                calendar,
+                own.get(&event.account_id),
+                calendar.and_then(|calendar| schedulings.get(&calendar.connection_id)),
+            );
         }
         Ok(events)
     }
@@ -9243,11 +9258,12 @@ impl Core {
             .ok_or_else(|| CoreError::NotFound("event".into()))
     }
 
-    /// Edit an event we organize. The change is applied locally at once,
-    /// attendees get an updated REQUEST ICS (bumped SEQUENCE) when `notify`,
-    /// and CalDAV-backed events are flagged for the next push. One occurrence
-    /// of a repeating event changes on its own, or every event of the series
-    /// as it did (see [`UpdateEventArgs::occurrence`]).
+    /// Edit an event: one made here, or one of the user's own on a calendar
+    /// server, as [`event_edit::allowed`] says. The change is applied here at
+    /// once and goes up to the event's server, and attendees get an updated
+    /// REQUEST ICS (bumped SEQUENCE) when `notify`. One occurrence of a
+    /// repeating event changes on its own, or every event of the series as
+    /// it did (see [`UpdateEventArgs::occurrence`]).
     pub async fn update_event(&self, args: UpdateEventArgs) -> Result<CalendarEvent> {
         if args.summary.trim().is_empty() {
             return Err(CoreError::Other("event needs a title".into()));
@@ -9256,42 +9272,34 @@ impl Core {
             return Err(CoreError::Other("event must end after it starts".into()));
         }
         let event_id = args.event_id;
-        let (stored, calendar) = self
-            .calendar_db
-            .read(move |conn| {
-                let row = repo::calendar::sync_row_for(conn, event_id)?
-                    .ok_or_else(|| CoreError::NotFound("event".into()))?;
-                let calendar = row
-                    .event
-                    .calendar_id
-                    .map(|id| repo::caldav::get_calendar(conn, id))
-                    .transpose()?
-                    .flatten();
-                Ok((row, calendar))
-            })
-            .await?;
+        let (stored, calendar, scheduling) = self.edit_context(event_id).await?;
         let existing = stored.event;
         let account_id = existing.account_id;
         let own = self
             .db
             .read(move |conn| repo::sender_identities::own_addresses(conn, account_id))
             .await?;
-        if !event_edit::allowed(&existing, calendar.as_ref(), Some(&own)) {
+        if !event_edit::allowed(
+            &existing,
+            calendar.as_ref(),
+            Some(&own),
+            scheduling.as_ref(),
+        ) {
             return Err(CoreError::Other(
                 "only events you organize can be edited".into(),
             ));
         }
         if !existing.is_local
-            && stored.ical_raw.as_deref().is_none_or(|raw| {
-                !calendar::parse_ics(raw)
-                    .iter()
-                    .any(|event| event.uid == stored.ical_uid && event.recurrence_id_ms.is_none())
-            })
+            && stored
+                .ical_raw
+                .as_deref()
+                .is_none_or(|raw| !calendar::edit::has_series(raw, &stored.ical_uid))
         {
-            // The writer edits a master VEVENT. Never fall back to generating
-            // a new master over a resource containing only detached instances.
+            // The edit is written into the server's copy of the event itself,
+            // never into a new one generated over a copy holding only
+            // occurrences of it, or one this app doesn't read.
             return Err(CoreError::Other(
-                "this event needs an occurrence-aware editor".into(),
+                "this event's calendar copy can't be edited here".into(),
             ));
         }
         let occurrence = args.occurrence.filter(|_| existing.rrule.is_some());
@@ -9392,6 +9400,36 @@ impl Core {
             .read(move |conn| repo::calendar::get(conn, event_id))
             .await?
             .ok_or_else(|| CoreError::NotFound("event".into()))
+    }
+
+    /// The event `event_id` as the push reads it, its calendar and what that
+    /// calendar's server said of its scheduling.
+    async fn edit_context(
+        &self,
+        event_id: i64,
+    ) -> Result<(
+        repo::calendar::SyncRow,
+        Option<Calendar>,
+        Option<caldav::discovery::Scheduling>,
+    )> {
+        self.calendar_db
+            .read(move |conn| {
+                let row = repo::calendar::sync_row_for(conn, event_id)?
+                    .ok_or_else(|| CoreError::NotFound("event".into()))?;
+                let calendar = row
+                    .event
+                    .calendar_id
+                    .map(|id| repo::caldav::get_calendar(conn, id))
+                    .transpose()?
+                    .flatten();
+                let scheduling = match &calendar {
+                    Some(calendar) => repo::caldav::scheduling(conn, calendar.connection_id)?
+                        .map(|(scheduling, _)| scheduling),
+                    None => None,
+                };
+                Ok((row, calendar, scheduling))
+            })
+            .await
     }
 
     /// The edit of a whole series that `args` makes from its occurrence
@@ -13525,8 +13563,9 @@ fn store_discovered_calendars(
             &calendar.url,
             calendar.display_name.as_deref(),
             calendar.color.as_deref(),
-            false,
+            calendar.rights.writable == Some(false),
         )?;
+        repo::caldav::set_calendar_rights(conn, id, calendar.rights)?;
         first.get_or_insert(id);
         urls.insert(calendar.url.clone());
     }
@@ -19969,6 +20008,7 @@ mod answer_route_tests {
             display_name: None,
             color: None,
             read_only: false,
+            shared_in: false,
             enabled: true,
             is_default: true,
             last_synced_at: None,

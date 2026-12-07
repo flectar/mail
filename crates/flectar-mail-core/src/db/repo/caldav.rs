@@ -22,7 +22,7 @@ macro_rules! calendar_select {
     ($tail:literal) => {
         concat!(
             "SELECT c.id, c.account_id, c.connection_id, k.kind, c.url, ",
-            "c.display_name, c.color, c.read_only, c.enabled, c.is_default, ",
+            "c.display_name, c.color, c.read_only, c.shared_in, c.enabled, c.is_default, ",
             "c.last_synced_at FROM calendars c ",
             "JOIN calendar_connections k ON k.id = c.connection_id ",
             $tail
@@ -69,6 +69,7 @@ fn calendar_row(row: &Row) -> rusqlite::Result<Calendar> {
         display_name: row.get("display_name")?,
         color: row.get("color")?,
         read_only: row.get::<_, i64>("read_only")? != 0,
+        shared_in: row.get::<_, i64>("shared_in")? != 0,
         enabled: row.get::<_, i64>("enabled")? != 0,
         is_default: row.get::<_, i64>("is_default")? != 0,
         last_synced_at: row.get("last_synced_at")?,
@@ -379,6 +380,26 @@ pub fn upsert_calendar_with_initial_enabled(
         |r| r.get(0),
     )
     .map_err(Into::into)
+}
+
+/// Keep what the server says of a calendar's rights now (see
+/// [`crate::caldav::discovery::Rights`]); what it doesn't say stays as it
+/// was. Whether that changed anything.
+pub fn set_calendar_rights(
+    conn: &Connection,
+    calendar_id: i64,
+    rights: crate::caldav::discovery::Rights,
+) -> Result<bool> {
+    let read_only = rights.writable.map(|writable| !writable);
+    let changed = conn.execute(
+        "UPDATE calendars
+         SET read_only = COALESCE(?2, read_only), shared_in = COALESCE(?3, shared_in)
+         WHERE id = ?1
+           AND (read_only IS NOT COALESCE(?2, read_only)
+                OR shared_in IS NOT COALESCE(?3, shared_in))",
+        params![calendar_id, read_only, rights.shared_in],
+    )?;
+    Ok(changed > 0)
 }
 
 /// Forget the connection's collections that are no longer advertised.

@@ -36,8 +36,11 @@ async fn core(raw: &str) -> (tempfile::TempDir, Core, i64) {
         .calendar_db
         .write(move |conn| {
             conn.execute_batch(
-                "INSERT INTO calendar_connections (id, account_id, kind, base_url)
-                 VALUES (1, 1, 'generic', 'https://dav.calendar.example/');
+                "INSERT INTO calendar_connections
+                     (id, account_id, kind, base_url,
+                      auto_schedule, schedule_addresses, schedule_checked_at)
+                 VALUES (1, 1, 'generic', 'https://dav.calendar.example/',
+                         1, '[\"owner@calendar.example\"]', 1);
                  INSERT INTO calendars (id, account_id, connection_id, url)
                  VALUES (1, 1, 1, 'https://dav.calendar.example/cal/');",
             )?;
@@ -86,6 +89,8 @@ fn edit(event: &CalendarEvent) -> UpdateEventArgs {
             })
             .collect(),
         notify: false,
+        occurrence: None,
+        series: false,
     }
 }
 
@@ -229,6 +234,11 @@ async fn invitations_and_unwritable_calendars_reject_edits_without_dirtying() {
         "UPDATE calendars SET enabled = 0",
         "UPDATE calendar_connections SET kind = 'microsoft'",
         "UPDATE calendar_events SET calendar_id = NULL",
+        // A meeting in another's calendar, a cancelled one, and one whose
+        // server's scheduling isn't known yet.
+        "UPDATE calendars SET shared_in = 1",
+        "UPDATE calendar_events SET status = 'CANCELLED'",
+        "UPDATE calendar_connections SET schedule_checked_at = NULL",
     ] {
         let (_temp, core, id) = core(EVENT).await;
         let event = listed(&core, id).await;

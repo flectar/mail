@@ -4268,6 +4268,10 @@ pub struct Calendar {
     pub display_name: Option<String>,
     pub color: Option<String>,
     pub read_only: bool,
+    /// Another's calendar, shared with the user, as its CalDAV server says
+    /// (see [`crate::caldav::discovery::Rights`]). The user's meetings there
+    /// are their guests' copies.
+    pub shared_in: bool,
     pub enabled: bool,
     pub is_default: bool,
     pub last_synced_at: Option<i64>,
