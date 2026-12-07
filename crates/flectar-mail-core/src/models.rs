@@ -4439,14 +4439,13 @@ pub struct UpdateEventArgs {
     pub all_day: bool,
     #[serde(default)]
     pub attendees: Vec<Address>,
-    /// Email an updated REQUEST ICS to attendees (organizer only).
+    /// Tell the meeting's guests of the change by mail, those no calendar
+    /// server tells (see [`crate::Core::update_event`]).
     #[serde(default = "default_true")]
     pub notify: bool,
     /// Edit one occurrence of a repeating event, the one with this
     /// RECURRENCE-ID (ms since the epoch, UTC), with the fields above as
-    /// that occurrence is to read. Its guests hear of it from the calendar
-    /// server, which schedules (RFC 6638), as the answers to one occurrence
-    /// go.
+    /// that occurrence is to read.
     #[serde(default)]
     pub occurrence: Option<i64>,
     /// With `occurrence`, edit every event of the series as that one was

@@ -1,6 +1,9 @@
+use super::guests_to_tell;
+use crate::caldav::discovery::Scheduling;
 use crate::caldav::{DavResponse, Transport};
 use crate::config::Paths;
 use crate::db::repo;
+use crate::db::repo::sender_identities::OwnAddresses;
 use crate::error::Result;
 use crate::models::{Address, CalendarEvent, CreateEventArgs, UpdateEventArgs};
 use crate::{Core, calendar};
@@ -305,6 +308,271 @@ async fn detached_occurrence_is_not_rewritten_as_a_new_master() {
         .unwrap();
 }
 
+/// The mails sent so far, oldest first: whom each is to, its subject and
+/// the calendar it carries.
+async fn mailed(core: &Core) -> Vec<(String, String, String)> {
+    let drafts: Vec<i64> = core
+        .db
+        .read(|conn| {
+            let mut statement =
+                conn.prepare("SELECT id FROM messages WHERE is_draft = 1 ORDER BY id")?;
+            Ok(statement
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<i64>>>()?)
+        })
+        .await
+        .unwrap();
+    let mut mailed = Vec::new();
+    for draft in drafts {
+        let raw = core.draft_message(draft).await.unwrap();
+        // Headers unfolded, however their lines end.
+        let text = String::from_utf8_lossy(&raw)
+            .replace("\r\n", "\n")
+            .replace("\n ", " ")
+            .replace("\n\t", " ");
+        let header = |name: &str| {
+            text.lines()
+                .find_map(|line| line.strip_prefix(name))
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let calendar = crate::mime::parse_message(&raw)
+            .unwrap()
+            .calendar_parts
+            .concat()
+            .replace("\r\n ", "");
+        mailed.push((header("To: "), header("Subject: "), calendar));
+    }
+    mailed
+}
+
+/// The meeting in [`EVENT`] with more guests: one the organizer's app
+/// tells, one no one tells, and the organizer, who is no guest to tell.
+fn meeting() -> String {
+    EVENT.replace(
+        "CATEGORIES:Private",
+        "ATTENDEE;CN=Client;SCHEDULE-AGENT=CLIENT:mailto:client@elsewhere.example\r\n\
+         ATTENDEE;SCHEDULE-AGENT=NONE:mailto:nobody@elsewhere.example\r\n\
+         ATTENDEE;PARTSTAT=ACCEPTED:mailto:owner@calendar.example\r\n\
+         CATEGORIES:Private",
+    )
+}
+
+#[tokio::test]
+async fn guests_hear_of_an_edit_from_the_server_or_from_here() {
+    for (sql, told) in [
+        // A server that schedules for the organizer tells all but those
+        // marked for the organizer's app.
+        ("", &["client@elsewhere.example"][..]),
+        // One that doesn't, or not for this organizer, tells no one.
+        (
+            "UPDATE calendar_connections SET auto_schedule = 0",
+            &["guest@calendar.example", "client@elsewhere.example"],
+        ),
+        (
+            "UPDATE calendar_connections SET schedule_addresses = '[\"other@calendar.example\"]'",
+            &["guest@calendar.example", "client@elsewhere.example"],
+        ),
+    ] {
+        let (_temp, core, id) = core(&meeting()).await;
+        core.calendar_db
+            .write(move |conn| {
+                conn.execute_batch(sql)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let event = listed(&core, id).await;
+        assert!(event.editable, "{sql}");
+        core.update_event(UpdateEventArgs {
+            notify: true,
+            ..edit(&event)
+        })
+        .await
+        .unwrap();
+        let mailed = mailed(&core).await;
+        // Everyone invited to the same events shares one mail.
+        assert_eq!(mailed.len(), 1, "{sql}");
+        let (to, subject, invitation) = &mailed[0];
+        for guest in told {
+            assert!(to.contains(guest), "{sql}: {to}");
+        }
+        for not_told in ["nobody@elsewhere.example", "owner@calendar.example"]
+            .iter()
+            .chain(
+                ["guest@calendar.example"]
+                    .iter()
+                    .filter(|guest| !told.contains(guest)),
+            )
+        {
+            assert!(!to.contains(not_told), "{sql}: {to}");
+        }
+        assert_eq!(subject, "Updated invitation: Moved appointment");
+        assert!(invitation.contains("METHOD:REQUEST"), "{invitation}");
+        assert!(
+            invitation.contains("SUMMARY:Moved appointment"),
+            "{invitation}"
+        );
+        assert!(
+            invitation.contains("DTSTART:20261210T100000Z"),
+            "{invitation}"
+        );
+        // The server's own parameters and the user's reminders stay home.
+        assert!(!invitation.contains("SCHEDULE-AGENT"), "{invitation}");
+        assert!(
+            invitation.contains("ORGANIZER;CN=Owner:mailto:owner@calendar.example"),
+            "{invitation}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn edits_tell_no_one_unasked_or_when_the_server_does() {
+    let (_temp, core, id) = core(EVENT).await;
+    let event = listed(&core, id).await;
+    core.update_event(edit(&event)).await.unwrap();
+    let event = listed(&core, id).await;
+    core.update_event(UpdateEventArgs {
+        notify: true,
+        ..edit(&event)
+    })
+    .await
+    .unwrap();
+    assert!(mailed(&core).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_account_that_only_receives_changes_no_meeting_it_would_have_to_tell() {
+    let (_temp, core, id) = core(EVENT).await;
+    core.db
+        .write(|conn| {
+            conn.execute("UPDATE accounts SET smtp_host = '' WHERE id = 1", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let event = listed(&core, id).await;
+    // Its server tells the guest.
+    core.update_event(UpdateEventArgs {
+        notify: true,
+        ..edit(&event)
+    })
+    .await
+    .unwrap();
+    // This app would have to.
+    core.calendar_db
+        .write(|conn| {
+            conn.execute("UPDATE calendar_connections SET auto_schedule = 0", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let event = listed(&core, id).await;
+    let error = core
+        .update_event(UpdateEventArgs {
+            notify: true,
+            summary: "Moved again".into(),
+            ..edit(&event)
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("only receives mail"), "{error}");
+    let unchanged = listed(&core, id).await;
+    assert_eq!(unchanged.summary.as_deref(), Some("Moved appointment"));
+    assert_eq!(unchanged.starts_at, event.starts_at);
+    // Nor one where the edit invites someone this app would tell.
+    let (_temp, core, id) = core_without_guests().await;
+    core.db
+        .write(|conn| {
+            conn.execute("UPDATE accounts SET smtp_host = '' WHERE id = 1", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let event = listed(&core, id).await;
+    let error = core
+        .update_event(UpdateEventArgs {
+            notify: true,
+            attendees: vec![Address {
+                name: None,
+                email: "new@elsewhere.example".into(),
+            }],
+            ..edit(&event)
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("only receives mail"), "{error}");
+    let event = listed(&core, id).await;
+    assert_eq!(event.summary.as_deref(), Some("Appointment"));
+    assert!(event.attendees.is_empty());
+    core.calendar_db
+        .read(|conn| {
+            assert!(repo::calendar::dirty_rows(conn, 1)?.is_empty());
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// [`core`] with an appointment no one else is invited to, on a server
+/// that doesn't schedule.
+async fn core_without_guests() -> (tempfile::TempDir, Core, i64) {
+    let raw = EVENT
+        .lines()
+        .filter(|line| !line.starts_with("ATTENDEE"))
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    let (temp, core, id) = core(&raw).await;
+    core.calendar_db
+        .write(|conn| {
+            conn.execute("UPDATE calendar_connections SET auto_schedule = 0", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    (temp, core, id)
+}
+
+#[tokio::test]
+async fn guests_of_a_meeting_made_here_hear_of_its_edits() {
+    let (_temp, core, _) = core(EVENT).await;
+    let event = core
+        .create_event(CreateEventArgs {
+            account_id: 1,
+            calendar_id: None,
+            summary: "Planning".into(),
+            description: None,
+            location: None,
+            join_url: None,
+            starts_at: 1_796_893_200_000,
+            ends_at: 1_796_896_800_000,
+            all_day: false,
+            attendees: vec![Address {
+                name: Some("Guest".into()),
+                email: "guest@elsewhere.example".into(),
+            }],
+        })
+        .await
+        .unwrap();
+    core.update_event(UpdateEventArgs {
+        notify: true,
+        ..edit(&event)
+    })
+    .await
+    .unwrap();
+    let mailed = mailed(&core).await;
+    assert_eq!(mailed.len(), 2, "{mailed:?}");
+    assert_eq!(mailed[0].1, "Invitation: Planning");
+    let (to, subject, invitation) = &mailed[1];
+    assert!(to.contains("guest@elsewhere.example"), "{to}");
+    assert_eq!(subject, "Updated invitation: Moved appointment");
+    assert!(invitation.contains("METHOD:REQUEST"), "{invitation}");
+    assert!(
+        invitation.contains("DTSTART:20261210T100000Z"),
+        "{invitation}"
+    );
+}
+
 #[tokio::test]
 async fn untitled_events_may_stay_untitled_and_titled_ones_keep_a_title() {
     let raw = EVENT.replace("SUMMARY:Appointment\r\n", "");
@@ -348,5 +616,63 @@ async fn an_event_without_an_end_keeps_none() {
     assert!(
         !body.contains("DTEND") && !body.contains("DURATION"),
         "{body}"
+    );
+}
+
+#[test]
+fn guests_are_told_from_here_only_when_no_server_tells_them() {
+    const COPY: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n\
+        UID:meeting@calendar.example\r\nDTSTART:20261210T090000Z\r\n\
+        ORGANIZER:mailto:owner@calendar.example\r\n\
+        ATTENDEE;PARTSTAT=ACCEPTED:mailto:Owner@Calendar.example\r\n\
+        ATTENDEE:mailto:server@elsewhere.example\r\n\
+        ATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:client@elsewhere.example\r\n\
+        ATTENDEE;SCHEDULE-AGENT=NONE:mailto:none@elsewhere.example\r\n\
+        ATTENDEE:mailto:room@calendar.example\r\n\
+        END:VEVENT\r\nEND:VCALENDAR\r\n";
+    let mut own = OwnAddresses::default();
+    own.insert("owner@calendar.example".into());
+    // The server schedules for the owner and an address of theirs that
+    // isn't an identity here.
+    let scheduling = Scheduling {
+        auto_schedule: true,
+        addresses: vec![
+            "owner@calendar.example".into(),
+            "room@calendar.example".into(),
+        ],
+    };
+    let told = |on_server: bool, scheduling: Option<&Scheduling>| {
+        guests_to_tell(COPY, "owner@calendar.example", on_server, scheduling, &own)
+            .into_iter()
+            .map(|guest| guest.email)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(told(true, Some(&scheduling)), ["client@elsewhere.example"]);
+    let everyone = ["server@elsewhere.example", "client@elsewhere.example"];
+    assert_eq!(told(false, Some(&scheduling)), everyone);
+    let not_scheduling = Scheduling {
+        auto_schedule: false,
+        ..scheduling.clone()
+    };
+    assert_eq!(told(true, Some(&not_scheduling)), everyone);
+    let for_others = Scheduling {
+        auto_schedule: true,
+        addresses: vec!["other@calendar.example".into()],
+    };
+    assert_eq!(
+        told(true, Some(&for_others)),
+        [
+            "server@elsewhere.example",
+            "client@elsewhere.example",
+            "room@calendar.example"
+        ]
+    );
+    assert_eq!(
+        told(false, None),
+        [
+            "server@elsewhere.example",
+            "client@elsewhere.example",
+            "room@calendar.example"
+        ]
     );
 }

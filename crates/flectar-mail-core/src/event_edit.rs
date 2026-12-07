@@ -2,8 +2,9 @@
 //! what its server says, not from which client made the event.
 
 use crate::caldav::discovery::Scheduling;
+use crate::calendar::{ScheduleAgent, invitees};
 use crate::db::repo::sender_identities::OwnAddresses;
-use crate::models::{Calendar, CalendarConnectionKind, CalendarEvent};
+use crate::models::{Address, Calendar, CalendarConnectionKind, CalendarEvent};
 
 /// Whether the user may edit `event` here: one made here, or one in a
 /// calendar of its account that the user may write and that isn't an
@@ -79,6 +80,43 @@ pub(crate) fn allowed(
             && calendar.kind == CalendarConnectionKind::Generic
             && !calendar.shared_in
             && scheduling.is_some())
+}
+
+/// The guests that this app tells of a change to the meeting `organizer`
+/// organizes, whose copy here reads `copy`, by mail: those the copy marks
+/// for the organizer's app to tell (SCHEDULE-AGENT=CLIENT, RFC 6638 §7.1),
+/// and all but those marked for no one when no calendar server tells them.
+/// That is when the meeting isn't on one (`on_server`), or the server
+/// doesn't schedule for its organizer (RFC 6638 §3.1), as `scheduling`
+/// says. Never the user's own addresses, `own` and those the server knows.
+pub(crate) fn guests_to_tell(
+    copy: &str,
+    organizer: &str,
+    on_server: bool,
+    scheduling: Option<&Scheduling>,
+    own: &OwnAddresses,
+) -> Vec<Address> {
+    let server_has = |address: &str| {
+        scheduling.is_some_and(|scheduling| {
+            scheduling
+                .addresses
+                .iter()
+                .any(|own| own.eq_ignore_ascii_case(address.trim()))
+        })
+    };
+    let server_tells = on_server
+        && scheduling.is_some_and(|scheduling| scheduling.auto_schedule)
+        && server_has(organizer);
+    invitees(copy)
+        .into_iter()
+        .filter(|invitee| match invitee.agent {
+            ScheduleAgent::Client => true,
+            ScheduleAgent::Server => !server_tells,
+            ScheduleAgent::None => false,
+        })
+        .map(|invitee| invitee.address)
+        .filter(|guest| !own.contains_exactly(&guest.email) && !server_has(&guest.email))
+        .collect()
 }
 
 #[cfg(test)]
