@@ -2,29 +2,32 @@
 //! stay with gpg-agent; account settings contain only public fingerprints.
 use crate::{
     Core,
-    accounts::credentials::Slot::Password,
     db::{Db, repo},
     error::{CoreError, Result},
-    files::service::Output::Status,
     models::Address,
-    prefetch,
 };
-
-use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf, process::Stdio, time::Duration};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use pgp::{
     composed::{
-        EncryptionCaps, KeyType, Message, MessageBuilder, SecretKeyParams, SecretKeyParamsBuilder,
-        SignedPublicKey, SignedSecretKey, SubkeyParams, SubkeyParamsBuilder,
+        ArmorOptions, EncryptionCaps, KeyType, MessageBuilder, SecretKeyParams,
+        SecretKeyParamsBuilder, SignedPublicKey, SignedSecretKey, SubkeyParams,
+        SubkeyParamsBuilder,
     },
-    crypto::{hash::HashAlgorithm, sym::SymmetricKeyAlgorithm},
-    types::{CompressionAlgorithm, KeyVersion},
+    crypto::{
+        aead::{AeadAlgorithm, ChunkSize},
+        hash::HashAlgorithm,
+        sym::SymmetricKeyAlgorithm,
+    },
+    packet::Signature,
+    types::{CompressionAlgorithm, KeyDetails, KeyVersion},
 };
+use serde::{Deserialize, Serialize};
+
+use std::{collections::BTreeMap, path::PathBuf, process::Stdio, time::Duration};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use rand::thread_rng;
-use smallvec::{ToSmallVec, smallvec};
+use smallvec::ToSmallVec;
 
 const MAX_CRYPTO_BYTES: usize = 100 * 1024 * 1024;
 const MAX_STATUS_BYTES: usize = 1024 * 1024;
@@ -76,14 +79,161 @@ fn fingerprint(value: &str, allow_empty: bool) -> Result<String> {
     }
 }
 
-#[derive(Clone, Default)]
-pub struct OpenPGPKey {
-    secret_key: Option<SignedSecretKey>,
+// OpenPGP struts
+#[derive(Clone)]
+pub struct OpenPGPSecretKey {
+    key: SignedSecretKey,
     // Test key
     test_key: Option<PathBuf>,
 }
 
-impl OpenPGPKey {
+#[derive(Clone)]
+pub struct OpenPGPPublicKey {
+    key: SignedPublicKey,
+    // Test key
+    // test_key: Option<PathBuf>,
+}
+
+pub struct OpenPGPChiphertext {
+    pub chiphertext: String,
+    pub recipient_addresses: Vec<String>,
+    pub version: KeyVersion,
+}
+
+pub struct OpenPGPRecipient {
+    pub key: SignedPublicKey,
+    pub recipient_address: String,
+}
+
+// Traits common to OpenPGPSecretKey and OpenPGPPublicKey
+pub trait OpenPGPKey {
+    // Methods
+    // Return public key
+    fn public_key(&self) -> Result<SignedPublicKey>;
+    // Verify a signature
+    fn verify_signature(&self, data: &[u8], signature: &[u8]) -> Result<bool>;
+    // List signatures
+    fn list_key_cerifcations(&self) -> Result<Vec<Signature>>;
+    // Add certification to the key
+    fn add_certification(&mut self, certification: Signature) -> Result<()>;
+
+    // Associated functions
+    // Encrypt to V4 keys
+    fn encrypt_v4(
+        data: &'static [u8],
+        recipients_v4: Vec<OpenPGPRecipient>,
+        symmetric_algo: SymmetricKeyAlgorithm,
+    ) -> Result<Option<OpenPGPChiphertext>> {
+        // Basic sanitity checks
+        if recipients_v4.len() == 0 {
+            return Ok(None);
+        } else if recipients_v4.len() > MAX_RECIPIENTS {
+            return Err(error("Too many recipients"));
+        }
+
+        let mut rng = thread_rng();
+        let mut addresses_v4: Vec<String> = Vec::new();
+
+        // Set up Message
+        let mut builder_v4 =
+            MessageBuilder::from_bytes("", data).seipd_v1(&mut rng, symmetric_algo);
+
+        for pgprecipient in recipients_v4 {
+            // Check if key is indeed V4
+            if pgprecipient.key.version() != KeyVersion::V4 {
+                return Err(error("Key is not V4"));
+            }
+            // Encrypt to public key
+            // TODO: Make subkey-aware
+            builder_v4
+                .encrypt_to_key(&mut rng, &pgprecipient.key)
+                .map_err(|e| error(&format!("Error encrypting to V4 key: {}", e).to_string()))
+                .unwrap();
+            // Record the address
+            addresses_v4.push(pgprecipient.recipient_address);
+        }
+        // Outout chiphertext to amored String
+        let chiphertext_v4 = match builder_v4.to_armored_string(&mut rng, ArmorOptions::default()) {
+            Ok(s) => s,
+            Err(e) => {
+                return Err(error(
+                    &format!("Error forming V4 chiphertext: {}", e).to_string(),
+                ));
+            }
+        };
+        // Return OpenPGPChiphertext with data
+        Ok(Some(OpenPGPChiphertext {
+            chiphertext: chiphertext_v4,
+            recipient_addresses: addresses_v4,
+            version: KeyVersion::V4,
+        }))
+    }
+
+    // Encrypt using V6 keys
+    fn encrypt_v6(
+        data: &'static [u8],
+        recipients_v6: Vec<OpenPGPRecipient>,
+        symmetric_algo: SymmetricKeyAlgorithm,
+        aead_algo: AeadAlgorithm,
+        chunk_size: ChunkSize,
+    ) -> Result<Option<OpenPGPChiphertext>> {
+        // Basic sanitity checks
+        if recipients_v6.len() == 0 {
+            return Ok(None);
+        } else if recipients_v6.len() > MAX_RECIPIENTS {
+            return Err(error("Too many recipients"));
+        }
+
+        let mut rng = thread_rng();
+        let mut addresses_v6: Vec<String> = Vec::new();
+        // Set up Message
+        let mut builder_v6 = MessageBuilder::from_bytes("", data).seipd_v2(
+            &mut rng,
+            symmetric_algo,
+            aead_algo,
+            chunk_size,
+        );
+
+        for pgprecipient in recipients_v6 {
+            // Check if key is indeed V6
+            if pgprecipient.key.version() != KeyVersion::V6 {
+                return Err(error("Key is not V6"));
+            }
+
+            // Encrypt to public key
+            // TODO: Make subkey-aware
+            builder_v6
+                .encrypt_to_key(&mut rng, &pgprecipient.key)
+                .map_err(|e| error(&format!("Error encrypting to V6 key: {}", e).to_string()))
+                .unwrap();
+
+            // Record the address
+            addresses_v6.push(pgprecipient.recipient_address);
+        }
+        // Outout chiphertext to amored String
+        let chiphertext_v6: String =
+            match builder_v6.to_armored_string(&mut rng, ArmorOptions::default()) {
+                Ok(s) => s,
+                Err(e) => {
+                    return Err(error(
+                        &format!("Error forming V6 chiphertext: {}", e).to_string(),
+                    ));
+                }
+            };
+
+        // Return OpenPGPChiphertext with data
+        Ok(Some(OpenPGPChiphertext {
+            chiphertext: chiphertext_v6,
+            recipient_addresses: addresses_v6,
+            version: KeyVersion::V6,
+        }))
+    }
+}
+
+impl OpenPGPSecretKey {
+    // TODO: Add methods for revocaiton, setting/changing expiry, add/remove subkeys and user IDs.
+    // Associated functions for OpenPGPSecretKey
+    // Check if key type can sign
     fn validate_signing_key_type(key_type: &KeyType) -> Result<()> {
         if key_type.can_sign() {
             Ok(())
@@ -92,6 +242,7 @@ impl OpenPGPKey {
         }
     }
 
+    // Check if key type can encrypt
     fn validate_encryption_key_type(key_type: &KeyType) -> Result<()> {
         if key_type.can_encrypt() {
             return Ok(());
@@ -100,6 +251,7 @@ impl OpenPGPKey {
         }
     }
 
+    // Check if the user id is well-formed
     fn validate_user_id(user_id: &str) -> Result<()> {
         if user_id.parse::<lettre::Address>().is_err() {
             Err(error("Invalid user ID"))
@@ -107,7 +259,7 @@ impl OpenPGPKey {
             return Ok(());
         }
     }
-
+    // Check if key version is supported (i.e. V4 or V6)
     fn validate_key_version(version: KeyVersion) -> Result<()> {
         match version {
             KeyVersion::V4 => Ok(()),
@@ -116,34 +268,42 @@ impl OpenPGPKey {
         }
     }
 
-    // TODO: Add more validation for key parameters, such as checking for weak
-    // algorithms or key sizes and that KeyTypes match the version.
+    // TODO: Add more validation for key parameters, such as checking for weak algorithms or key sizes and that KeyTypes match the KeyVersion.
 
-    pub fn make_subkey_params(
+    // Make sub key parameters
+    // TODO: Add creation timestamp and expiration dates
+    fn make_subkey_params(
         key_type: &KeyType,
         can_encrypt: EncryptionCaps,
+        can_sign: bool,
     ) -> Result<SubkeyParams> {
+        // Basic sanity checks
         if can_encrypt == EncryptionCaps::None {
             // If it cannot encrypt, it must be a signing key.
             Self::validate_signing_key_type(key_type)?;
-        } else {
+        } else if can_encrypt != EncryptionCaps::None {
             // If it can encrypt, it must be an encryption key.
             Self::validate_encryption_key_type(key_type)?;
+        } else if can_sign {
+            Self::validate_signing_key_type(key_type)?;
         }
 
         SubkeyParamsBuilder::default()
             .key_type(key_type.clone())
             .can_encrypt(can_encrypt)
+            .can_sign(can_sign)
             .build()
             .map_err(|e: pgp::composed::SubkeyParamsBuilderError| {
-                error(&format!("Failed to build subkey params: {}", e))
+                error(&format!("Failed to build subkey paremeters: {}", e))
             })
     }
-
-    pub fn make_secret_key_params(
+    // Made secret key parameters
+    // TODO: Add creation timestamp and expiration dates
+    // TODO: Add ability to insert parameters for multiple subkeys
+    fn make_secret_key_params(
         key_type: &KeyType,
         can_certify: &bool,
-        can_sign: bool,
+        can_sign: &bool,
         primary_user_id: &str,
         version: &KeyVersion,
         preferred_symmetric_algorithms: Vec<SymmetricKeyAlgorithm>,
@@ -163,7 +323,7 @@ impl OpenPGPKey {
             SecretKeyParamsBuilder::default()
                 .key_type(key_type.clone())
                 .can_certify(can_certify.clone())
-                .can_sign(can_sign)
+                .can_sign(can_sign.clone())
                 .version(version.clone())
                 .primary_user_id(primary_user_id.into())
                 .preferred_symmetric_algorithms(preferred_symmetric_algorithms.to_smallvec())
@@ -172,13 +332,13 @@ impl OpenPGPKey {
                 .passphrase(passphrase)
                 .build()
                 .map_err(|e: pgp::composed::SecretKeyParamsBuilderError| {
-                    error(&format!("Failed to build secret key params: {}", e))
+                    error(&format!("Failed to build secret key parameters: {}", e))
                 })
         } else {
             SecretKeyParamsBuilder::default()
                 .key_type(key_type.clone())
                 .can_certify(can_certify.clone())
-                .can_sign(can_sign)
+                .can_sign(can_sign.clone())
                 .version(version.clone())
                 .primary_user_id(primary_user_id.into())
                 .preferred_symmetric_algorithms(preferred_symmetric_algorithms.to_smallvec())
@@ -193,16 +353,13 @@ impl OpenPGPKey {
         }
     }
 
+    // Generate Secret key
     fn generate_secret_key(key_params: SecretKeyParams) -> Result<SignedSecretKey> {
         let mut rng = thread_rng();
 
         key_params
             .generate(&mut rng)
             .map_err(|e| error(&format!("Failed to generate secret key: {}", e)))
-    }
-
-    pub fn get_public_key(self) -> Option<SignedPublicKey> {
-        Some(self.secret_key?.to_public_key())
     }
 }
 

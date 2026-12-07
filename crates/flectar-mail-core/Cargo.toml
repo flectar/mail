@@ -121,7 +121,7 @@ psl = "2"
 # PGP Dependencies: pgp is the main library, smallvec is used by pgp, and rand is used by pgp for key generation.
 pgp = "0.21.1"
 smallvec = "1.16.6"
-rand = { version = "0.8" }
+rand = { version = "0.8.8" }
 
 # Used only by build.rs, which cargo-machete does not scan.
 [package.metadata.cargo-machete]
