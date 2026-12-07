@@ -104,15 +104,6 @@ pub trait DocumentProvider: Send + Sync {
     ) -> DocumentFuture<bool> {
         self.export(path, name)
     }
-    /// Exports a received attachment, allowing the host to mark its origin.
-    fn export_attachment_with(
-        &self,
-        path: PathBuf,
-        name: String,
-        dialog: DocumentDialog,
-    ) -> DocumentFuture<bool> {
-        self.export_with(path, name, dialog)
-    }
     /// Imports the documents for one user action (compose attachments). The
     /// default opens a single-document picker once; hosts with a multi-select
     /// picker override it. `limit` bounds how many copies a host makes;
@@ -357,86 +348,6 @@ impl DocumentProvider for DesktopDocuments {
             Ok(true)
         })
     }
-    #[cfg(target_os = "macos")]
-    fn export_attachment_with(
-        &self,
-        path: PathBuf,
-        name: String,
-        dialog: DocumentDialog,
-    ) -> DocumentFuture<bool> {
-        Box::pin(async move {
-            let Some(file) = dialog.file_dialog().set_file_name(name).save_file().await else {
-                return Ok(false);
-            };
-            save_mail_attachment(&path, file.path()).await?;
-            Ok(true)
-        })
-    }
-}
-
-#[cfg(target_os = "macos")]
-async fn save_mail_attachment(source: &Path, destination: &Path) -> Result<(), String> {
-    flectar_mail_core::files::save_cached_file_with(source, destination, quarantine_mail_attachment)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-#[cfg(target_os = "macos")]
-fn quarantine_mail_attachment(path: &Path) -> std::io::Result<()> {
-    use objc2_foundation::{NSDictionary, NSString, NSURL, NSURLQuarantinePropertiesKey};
-    use std::{ffi::CString, io, os::unix::ffi::OsStrExt, ptr::NonNull};
-
-    #[link(name = "CoreServices", kind = "framework")]
-    unsafe extern "C" {
-        static kLSQuarantineTypeKey: &'static NSString;
-        static kLSQuarantineTypeEmailAttachment: &'static NSString;
-    }
-
-    let path = CString::new(path.as_os_str().as_bytes())
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    let result = objc2::rc::autoreleasepool(|_| {
-        // SAFETY: the C string outlives the call. Launch Services exposes its
-        // dictionary key and value as CFStrings, toll-free bridged to NSString.
-        unsafe {
-            let url = NSURL::fileURLWithFileSystemRepresentation_isDirectory_relativeToURL(
-                NonNull::new(path.as_ptr().cast_mut()).unwrap(),
-                false,
-                None,
-            );
-            // Supply only the type; macOS fills in the agent and timestamp.
-            let properties = NSDictionary::from_slices(
-                &[kLSQuarantineTypeKey],
-                &[kLSQuarantineTypeEmailAttachment],
-            );
-            url.setResourceValue_forKey_error(Some(&properties), NSURLQuarantinePropertiesKey)
-                .map_err(|error| io::Error::other(error.localizedDescription().to_string()))
-        }?;
-        // Foundation can report success for unsupported resource properties.
-        if quarantine_length(&path)? == 0 {
-            return Err(io::Error::other("macOS left an empty quarantine attribute"));
-        }
-        Ok(())
-    });
-    result.map_err(|error| {
-        io::Error::other(format!("Could not quarantine the mail attachment: {error}"))
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn quarantine_length(path: &std::ffi::CStr) -> std::io::Result<usize> {
-    // SAFETY: both C strings are valid and a null buffer queries only
-    // the length of the attribute.
-    let length = unsafe {
-        libc::getxattr(
-            path.as_ptr(),
-            c"com.apple.quarantine".as_ptr(),
-            std::ptr::null_mut(),
-            0,
-            0,
-            libc::XATTR_NOFOLLOW,
-        )
-    };
-    usize::try_from(length).map_err(|_| std::io::Error::last_os_error())
 }
 
 /// Marks a saved file as downloaded from the internet, the way browsers mark
@@ -468,27 +379,6 @@ mod tests {
         assert_eq!(safe_name("\u{202E}"), "download");
         // Joiners belong to the name.
         assert_eq!(safe_name("می\u{200C}خواهم.txt"), "می\u{200C}خواهم.txt");
-    }
-
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn saved_mail_attachments_are_quarantined() {
-        use std::{ffi::CString, os::unix::ffi::OsStrExt};
-
-        let attribute =
-            |path: &Path| quarantine_length(&CString::new(path.as_os_str().as_bytes()).unwrap());
-        let dir = tempfile::tempdir().unwrap();
-        let source = dir.path().join("cached.txt");
-        let destination = dir.path().join("attachment.txt");
-        std::fs::write(&source, b"Fictional attachment").unwrap();
-        save_mail_attachment(&source, &destination).await.unwrap();
-
-        assert!(attribute(&destination).unwrap() > 0);
-        assert_eq!(std::fs::read(destination).unwrap(), b"Fictional attachment");
-        assert_eq!(
-            attribute(&source).unwrap_err().raw_os_error(),
-            Some(libc::ENOATTR)
-        );
     }
 
     #[cfg(windows)]
