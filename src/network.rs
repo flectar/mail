@@ -516,12 +516,9 @@ pub(super) fn install(
 fn save_pause_when_metered(pause: bool) {
     with_core(|core, weak, runtime| {
         runtime.spawn(async move {
-            let saved = async {
-                let mut settings = core.get_settings().await?;
-                settings.pause_downloads_when_metered = pause;
-                core.set_settings(settings).await
-            }
-            .await;
+            let saved = core
+                .update_settings(move |settings| settings.pause_downloads_when_metered = pause)
+                .await;
             if let Err(error) = saved {
                 tracing::warn!(%error, "the metered connection choice couldn't be saved");
                 // Show what's kept.
