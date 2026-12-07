@@ -535,7 +535,7 @@ async fn core_without_guests() -> (tempfile::TempDir, Core, i64) {
 
 #[tokio::test]
 async fn guests_of_a_meeting_made_here_hear_of_its_edits() {
-    let (_temp, core, _) = core(EVENT).await;
+    let (_temp, core, _) = core_without_guests().await;
     let event = core
         .create_event(CreateEventArgs {
             account_id: 1,
@@ -571,6 +571,113 @@ async fn guests_of_a_meeting_made_here_hear_of_its_edits() {
         invitation.contains("DTSTART:20261210T100000Z"),
         "{invitation}"
     );
+}
+
+/// A meeting made here with a guest and the organizer, who is no guest to
+/// invite, in the calendar `calendar_id` or else the account's default.
+fn planning(calendar_id: Option<i64>) -> CreateEventArgs {
+    CreateEventArgs {
+        account_id: 1,
+        calendar_id,
+        summary: "Planning".into(),
+        description: None,
+        location: None,
+        join_url: None,
+        starts_at: 1_796_893_200_000,
+        ends_at: 1_796_896_800_000,
+        all_day: false,
+        attendees: vec![
+            Address {
+                name: Some("Guest".into()),
+                email: "guest@elsewhere.example".into(),
+            },
+            Address {
+                name: None,
+                email: "owner@calendar.example".into(),
+            },
+        ],
+    }
+}
+
+#[tokio::test]
+async fn a_new_meetings_guests_are_invited_by_its_server_or_from_here() {
+    // A server that schedules for the organizer invites the guests, in the
+    // calendar chosen and in the default one, which a meeting made without
+    // one goes to.
+    let (_temp, core, _) = core(EVENT).await;
+    for calendar_id in [Some(1), None] {
+        let event = core.create_event(planning(calendar_id)).await.unwrap();
+        assert_eq!(event.calendar_id, Some(1));
+    }
+    assert!(mailed(&core).await.is_empty());
+    // So does Exchange in a Microsoft 365 calendar, and it tells them of
+    // every change too.
+    core.calendar_db
+        .write(|conn| {
+            conn.execute("UPDATE calendar_connections SET kind = 'microsoft'", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let event = core.create_event(planning(Some(1))).await.unwrap();
+    core.update_event(UpdateEventArgs {
+        notify: true,
+        ..edit(&event)
+    })
+    .await
+    .unwrap();
+    assert!(mailed(&core).await.is_empty());
+    // A server that doesn't schedule leaves the invitation to this app.
+    core.calendar_db
+        .write(|conn| {
+            conn.execute(
+                "UPDATE calendar_connections SET kind = 'generic', auto_schedule = 0",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    core.create_event(planning(None)).await.unwrap();
+    let mailed = mailed(&core).await;
+    assert_eq!(mailed.len(), 1, "{mailed:?}");
+    let (to, subject, invitation) = &mailed[0];
+    assert!(to.contains("guest@elsewhere.example"), "{to}");
+    assert!(!to.contains("owner@calendar.example"), "{to}");
+    assert_eq!(subject, "Invitation: Planning");
+    assert!(invitation.contains("METHOD:REQUEST"), "{invitation}");
+    assert!(invitation.contains("SUMMARY:Planning"), "{invitation}");
+}
+
+#[tokio::test]
+async fn an_account_that_only_receives_makes_only_meetings_its_server_invites_to() {
+    let (_temp, core, _) = core(EVENT).await;
+    core.db
+        .write(|conn| {
+            conn.execute("UPDATE accounts SET smtp_host = '' WHERE id = 1", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    // Its server invites the guests.
+    core.create_event(planning(Some(1))).await.unwrap();
+    assert!(mailed(&core).await.is_empty());
+    // This app would have to, so nothing is saved.
+    core.calendar_db
+        .write(|conn| {
+            conn.execute("UPDATE calendar_connections SET auto_schedule = 0", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let before = core.list_events(0, 2_000_000_000_000).await.unwrap().len();
+    let error = core.create_event(planning(None)).await.unwrap_err();
+    assert!(error.to_string().contains("only receives mail"), "{error}");
+    assert_eq!(
+        core.list_events(0, 2_000_000_000_000).await.unwrap().len(),
+        before
+    );
+    assert!(mailed(&core).await.is_empty());
 }
 
 #[tokio::test]
