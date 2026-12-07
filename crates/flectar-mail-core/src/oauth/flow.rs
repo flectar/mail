@@ -9,7 +9,7 @@ use crate::oauth::providers::for_provider;
 use crate::oauth::redirect::{
     LoopbackRedirectBroker, OAUTH_REDIRECT_TIMEOUT, OAuthRedirectBrokerHandle,
 };
-use crate::oauth::tokens::post_form;
+use crate::oauth::tokens::{TokenRequest, post_form};
 use base64::Engine;
 use sha2::Digest;
 
@@ -204,16 +204,9 @@ pub async fn authorize_with_broker(
         form.push(("scope".to_string(), cfg.scopes.join(" ")));
     }
 
-    let body = post_form(Owner::App, cfg.token_url, &form)
+    let tok: ExchangeResponse = post_form(Owner::App, cfg.token_url, &form, TokenRequest::Exchange)
         .await
-        .inspect_err(
-            |e| tracing::warn!(?provider, error = %e, "oauth: token endpoint unreachable"),
-        )?;
-    let tok: ExchangeResponse = serde_json::from_str(&body).map_err(|_| {
-        let detail = crate::http_body::single_line_excerpt(&body, 512);
-        tracing::warn!(?provider, response = %detail, "oauth: token exchange rejected");
-        CoreError::Auth(format!("token exchange failed: {detail}"))
-    })?;
+        .inspect_err(|e| tracing::warn!(?provider, error = %e, "oauth: token exchange failed"))?;
     super::tokens::validate_token_fields(
         &tok.access_token,
         tok.expires_in,

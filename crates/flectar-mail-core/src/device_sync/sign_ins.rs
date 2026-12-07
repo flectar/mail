@@ -159,16 +159,7 @@ fn travels(kind: Kind, secret: &str) -> bool {
 /// Whether a failed check means the provider rejected the sign-in itself,
 /// rather than that it could not be reached.
 fn is_rejection(error: &CoreError) -> bool {
-    match error {
-        CoreError::NeedsReauth => true,
-        // An OAuth error the token service answered with (RFC 6749 §5.2),
-        // such as invalid_client: not a page a network in between served,
-        // nor a sign-in that isn't stored here.
-        CoreError::Auth(message) => {
-            message.starts_with("token refresh failed:") && message.contains("\"error\"")
-        }
-        _ => false,
-    }
+    matches!(error, CoreError::NeedsReauth)
 }
 
 /// Whether this device's working sign-in, with fingerprint `digest`, should
@@ -582,8 +573,12 @@ impl Core {
                 .await?;
             if kind == Kind::Oauth {
                 self.tokens.invalidate(account_id).await;
-                match self.tokens.access_token(account_id, account.provider).await {
-                    Ok(_) => {}
+                match self
+                    .tokens
+                    .check_shared_sign_in(account_id, account.provider)
+                    .await
+                {
+                    Ok(()) => {}
                     // Revoked or expired: never keep it, and say which one
                     // failed, so a device with another that works shares
                     // that instead, and this one never comes back.
@@ -880,12 +875,9 @@ mod tests {
     #[test]
     fn only_a_provider_rejection_makes_a_sign_in_stale() {
         assert!(is_rejection(&CoreError::NeedsReauth));
-        assert!(is_rejection(&CoreError::Auth(
-            r#"token refresh failed: {"error":"invalid_client"}"#.into()
-        )));
-        // A captive portal's or a proxy's page is not the provider.
+        // An unrecognized token response is not a confirmed rejection.
         assert!(!is_rejection(&CoreError::Auth(
-            "token refresh failed: <html><title>Sign in to the network</title>".into()
+            "OAuth token refresh failed (HTTP 200, unexpected response)".into()
         )));
         assert!(!is_rejection(&CoreError::Auth(
             "no stored credential".into()
