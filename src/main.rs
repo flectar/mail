@@ -3695,14 +3695,24 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             ));
             return;
         }
-        let Some(start) = Local.from_local_datetime(&date.and_time(time)).earliest() else {
-            app.set_sync_status(UiMessage::plain(
-                "That local time does not exist in the current time zone.",
-            ));
-            return;
+        let (starts_at, ends_at) = if editing_event.as_ref().is_some_and(|event| event.all_day) {
+            // An all-day event's days begin at midnight UTC, as its copy
+            // writes them, wherever this device is.
+            let start = date.and_time(NaiveTime::MIN).and_utc().timestamp_millis();
+            let days = i64::from((duration + 1439) / 1440);
+            (start, start + days * 86_400_000)
+        } else {
+            let Some(start) = Local.from_local_datetime(&date.and_time(time)).earliest() else {
+                app.set_sync_status(UiMessage::plain(
+                    "That local time does not exist in the current time zone.",
+                ));
+                return;
+            };
+            (
+                start.timestamp_millis(),
+                (start + ChronoDuration::minutes(i64::from(duration))).timestamp_millis(),
+            )
         };
-        let starts_at = start.timestamp_millis();
-        let ends_at = (start + ChronoDuration::minutes(i64::from(duration))).timestamp_millis();
         let result = if let Some(event) = editing_event {
             runtime_for_calendar_save
                 .block_on(core.update_event(UpdateEventArgs {
