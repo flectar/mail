@@ -12085,13 +12085,30 @@ impl Core {
     }
 
     pub async fn set_settings(&self, settings: Settings) -> Result<()> {
-        let oauth_settings = settings.clone();
+        self.update_settings(move |current| {
+            *current = settings;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Change some settings and save them in one step on the database writer,
+    /// so a save that lands in between can't overwrite the change with an
+    /// older copy. Keeps everything [`set_settings`](Self::set_settings)
+    /// checks and starts: OAuth client IDs, contact learning, app keys,
+    /// synced preferences, reminders and metered downloads.
+    pub async fn update_settings<F>(&self, change: F) -> Result<()>
+    where
+        F: FnOnce(&mut Settings) -> Result<()> + Send + 'static,
+    {
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let synced = self
+        let (settings, synced, reminders) = self
             .db
             .write(move |conn| {
                 let tx = conn.transaction()?;
                 let previous = repo::settings::get(&tx)?;
+                let mut settings = previous.clone();
+                change(&mut settings)?;
                 // Allow unrelated settings to be saved even if an older build
                 // persisted invalid OAuth keys; validate any newly supplied ID.
                 if settings.google_client_id != previous.google_client_id {
@@ -12118,15 +12135,12 @@ impl Core {
                 tx.commit()?;
                 let reminders = previous.event_reminders != settings.event_reminders
                     || previous.default_reminders != settings.default_reminders;
-                Ok((
-                    device_sync::synced_settings_changed(&previous, &settings) || app_keys,
-                    reminders,
-                ))
+                let synced = device_sync::synced_settings_changed(&previous, &settings) || app_keys;
+                Ok((settings, synced, reminders))
             })
             .await?;
-        let (synced, reminders) = synced;
         // Keep the resolver in the same order as persisted writes.
-        apply_oauth_settings(&oauth_settings);
+        apply_oauth_settings(&settings);
         if synced {
             self.device_sync_now();
         }
@@ -12136,7 +12150,7 @@ impl Core {
         // Downloads that waited for an unmetered connection go on (#253).
         if self
             .metered
-            .set_pause(oauth_settings.pause_downloads_when_metered)
+            .set_pause(settings.pause_downloads_when_metered)
         {
             self.downloads_may_go_on().await;
         }
@@ -12639,9 +12653,11 @@ impl Core {
                 "unsupported sync interval: {minutes} minutes"
             )));
         }
-        let mut settings = self.get_settings().await?;
-        settings.sync_interval_minutes = minutes;
-        self.set_settings(settings).await?;
+        self.update_settings(move |settings| {
+            settings.sync_interval_minutes = minutes;
+            Ok(())
+        })
+        .await?;
 
         // Wake every live provider so the newly persisted cadence takes effect
         // now instead of after its previous timeout expires.
@@ -13673,6 +13689,10 @@ fn guests_after_edit(had: &[EventAttendee], chosen: &[Address]) -> Vec<EventAtte
 #[cfg(test)]
 #[path = "occurrence_tests.rs"]
 mod occurrence_tests;
+
+#[cfg(test)]
+#[path = "settings_tests.rs"]
+mod settings_tests;
 
 #[cfg(test)]
 mod guests_after_edit_tests {
