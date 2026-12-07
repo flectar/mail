@@ -742,11 +742,11 @@ fn hover_actions_take_the_place_of_the_time() {
             );
             end = x + width;
         }
-        // The glyph inside the last button, 18 px in 32, ends where the time did.
+        // The glyph inside the last button, 16 px in 32, ends where the time did.
         assert!(
-            (end - 7.0 - (time_x + time_width)).abs() < 0.5,
+            (end - 8.0 - (time_x + time_width)).abs() < 0.5,
             "{case}: the actions end at {}, the time at {}",
-            end - 7.0,
+            end - 8.0,
             time_x + time_width
         );
     }

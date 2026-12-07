@@ -1725,7 +1725,7 @@ export component MailListPane inherits FocusScope {
                                                 // The actions end where the time ended, and a name
                                                 // running under them fades out before them.
                                                 if message-content.show-actions : Rectangle {
-                                                    x: parent.width - self.width + (LayoutMetrics.small-control-height - LayoutMetrics.icon-size) / 2;
+                                                    x: parent.width - self.width + (LayoutMetrics.small-control-height - LayoutMetrics.small-icon-size) / 2;
                                                     y: 0px;
                                                     width: 24px + hover-actions.preferred-width;
                                                     height: root.dense ? 44px : root.sender-line;
@@ -1749,6 +1749,7 @@ export component MailListPane inherits FocusScope {
 
                                                         IconButton {
                                                             ghost: true;
+                                                            icon-size: LayoutMetrics.small-icon-size;
                                                             icon: mail-data.starred
                                                                 ? @image-url("../icons/lucide/filled/star.svg")
                                                                 : @image-url("../icons/lucide/outline/star.svg");
@@ -1760,6 +1761,7 @@ export component MailListPane inherits FocusScope {
                                                         }
                                                         IconButton {
                                                             ghost: true;
+                                                            icon-size: LayoutMetrics.small-icon-size;
                                                             icon: mail-data.unread
                                                                 ? @image-url("../icons/lucide/outline/mail-open.svg")
                                                                 : @image-url("../icons/lucide/outline/mail.svg");
@@ -1772,6 +1774,7 @@ export component MailListPane inherits FocusScope {
                                                         }
                                                         if !mail-row.local-mail : IconButton {
                                                             ghost: true;
+                                                            icon-size: LayoutMetrics.small-icon-size;
                                                             icon: @image-url("../icons/lucide/outline/archive.svg");
                                                             icon-color: root.secondary-text;
                                                             hover-background: AppTheme.title.with-alpha(0.075);
@@ -1780,6 +1783,7 @@ export component MailListPane inherits FocusScope {
                                                         }
                                                         IconButton {
                                                             ghost: true;
+                                                            icon-size: LayoutMetrics.small-icon-size;
                                                             icon: @image-url("../icons/lucide/outline/trash.svg");
                                                             icon-color: root.secondary-text;
                                                             hover-background: AppTheme.title.with-alpha(0.075);
