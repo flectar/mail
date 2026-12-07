@@ -693,7 +693,6 @@ export global I18n {
         if (key == "Calendar shown and syncing.") { return @tr("Calendar shown and syncing."); }
         if (key == "Calendar hidden and sync paused.") { return @tr("Calendar hidden and sync paused."); }
         if (key == "Calendar update failed: {}") { return @tr("Calendar update failed: {}", argument); }
-        if (key == "Only events created in Flectar Mail can be edited.") { return @tr("Only events created in Flectar Mail can be edited."); }
         if (key == "Only events created in Flectar Mail can be deleted.") { return @tr("Only events created in Flectar Mail can be deleted."); }
         if (key == "Calendar storage is unavailable.") { return @tr("Calendar storage is unavailable."); }
         if (key == "Could not delete event: {}") { return @tr("Could not delete event: {}", argument); }
@@ -1476,6 +1475,8 @@ export component AppWindow inherits Window {
     // The event edited is one of a repeating series, and the date it had.
     in-out property <bool> calendar_event_repeats: false;
     in-out property <string> calendar_event_opened_date: "";
+    // The event edited came without a title, and may be saved so.
+    in-out property <bool> calendar_event_untitled: false;
     in property <string> selected_scope: "Unified Inbox";
     // What the mail list is called: the standard mailbox it shows, named in
     // the interface's language, or else the name of its folder, label or
@@ -2895,6 +2896,7 @@ export component AppWindow inherits Window {
             calendar_event_color <=> root.calendar_event_color;
             calendar_event_repeats: root.calendar_event_repeats;
             calendar_event_opened_date: root.calendar_event_opened_date;
+            calendar_event_untitled: root.calendar_event_untitled;
             calendar-save-event(title, date, time, duration, color, series) => {
                 root.calendar-save-event(title, date, time, duration, color, series);
             }

@@ -8,8 +8,9 @@ use crate::db::Db;
 use crate::db::repo;
 use crate::error::{CoreError, Result};
 use crate::events::{EventBus, NewEventInfo};
-use crate::models::now_ms;
+use crate::models::{Calendar, CalendarConnectionKind, now_ms};
 
+use super::discovery::Rights;
 use super::route::PendingPush;
 use super::{Transport, err, push, xml};
 
@@ -56,15 +57,21 @@ pub async fn sync_connection(
 ) -> Result<Synced> {
     let pushed = push::push_routed(db, bus, t, account_id, self_email, pushes).await?;
 
-    let calendars = db
-        .read(move |conn| repo::caldav::connection_calendars(conn, connection_id))
+    let (calendars, principal) = db
+        .read(move |conn| {
+            Ok((
+                repo::caldav::connection_calendars(conn, connection_id)?,
+                repo::caldav::get_connection(conn, connection_id)?
+                    .and_then(|connection| connection.principal_url),
+            ))
+        })
         .await?;
     let mut synced = Synced {
         changed: pushed,
         ..Synced::default()
     };
     for cal in calendars.into_iter().filter(|c| c.enabled) {
-        match sync_calendar(db, t, account_id, cal.id, &cal.url).await {
+        match sync_calendar(db, t, account_id, &cal, principal.as_deref()).await {
             Ok((changed, fresh)) => {
                 synced.changed |= changed;
                 synced.add_new_events(fresh);
@@ -80,13 +87,18 @@ pub async fn sync_connection(
     Ok(synced)
 }
 
+/// One calendar's pull, and what the server says of the user's rights in
+/// it now (see [`super::discovery::Rights`]), with `principal_url` the
+/// user's principal as discovery found it. Google's calendar list says
+/// those for its calendars instead.
 async fn sync_calendar(
     db: &Db,
     t: &dyn Transport,
     account_id: i64,
-    calendar_id: i64,
-    calendar_url: &str,
+    calendar: &Calendar,
+    principal_url: Option<&str>,
 ) -> Result<(bool, Vec<NewEventInfo>)> {
+    let (calendar_id, calendar_url) = (calendar.id, calendar.url.as_str());
     let (stored_ctag, stored_token) = db
         .read(move |conn| repo::caldav::sync_state(conn, calendar_id))
         .await?;
@@ -101,18 +113,25 @@ async fn sync_calendar(
             Some(xml::propfind_ctag()),
         )
         .await?;
-    let (ctag, current_token) = if resp.status == 207 {
+    let (ctag, current_token, rights) = if resp.status == 207 {
         let ms = xml::parse_multistatus(&resp.body)?;
         let item = ms.items.first();
         (
             item.and_then(|i| i.ctag.clone()),
             item.and_then(|i| i.sync_token.clone()),
+            item.map(|i| Rights::of(i, calendar_url, principal_url)),
         )
     } else {
-        (None, None)
+        (None, None, None)
     };
+    let mut rights_changed = false;
+    if let Some(rights) = rights.filter(|_| calendar.kind == CalendarConnectionKind::Generic) {
+        rights_changed = db
+            .write(move |conn| repo::caldav::set_calendar_rights(conn, calendar_id, rights))
+            .await?;
+    }
     if ctag.is_some() && ctag == stored_ctag {
-        return Ok((false, Vec::new()));
+        return Ok((rights_changed, Vec::new()));
     }
 
     // Changed hrefs via incremental sync, else the time-range fallback.
@@ -309,7 +328,7 @@ async fn sync_calendar(
         )
     })
     .await?;
-    Ok((changed_any, new_events))
+    Ok((changed_any || rights_changed, new_events))
 }
 
 #[cfg(test)]
@@ -407,6 +426,65 @@ END:VCALENDAR</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:
             .await
             .unwrap();
         assert!(events.is_empty());
+    }
+
+    async fn calendar_10(db: &Db) -> Calendar {
+        db.read(|c| repo::caldav::get_calendar(c, 10))
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn each_cycle_learns_whose_a_calendar_is_and_what_the_user_may_do() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        db.write(|c| {
+            c.execute(
+                "UPDATE calendar_connections
+                 SET principal_url = 'https://dav.example.com/principals/me/' WHERE id = 1",
+                [],
+            )?;
+            // Pulled before, and unchanged since.
+            repo::caldav::set_sync_state(c, 10, Some("c1"), Some("tok-1"), 1)
+        })
+        .await
+        .unwrap();
+        let rights = |privileges: &[&str], owner: &str| {
+            let privileges: String = privileges
+                .iter()
+                .map(|privilege| format!("<d:privilege><d:{privilege}/></d:privilege>"))
+                .collect();
+            ms207(&CTAG_1.replace(
+                "</d:prop>",
+                &format!(
+                    "<d:current-user-privilege-set>{privileges}</d:current-user-privilege-set>\
+                     <d:owner><d:href>{owner}</d:href></d:owner></d:prop>"
+                ),
+            ))
+        };
+        // Shared with the user to read.
+        let t = MockTransport::new(vec![rights(&["read"], "/principals/alice/")]);
+        assert!(sync_account(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
+        let calendar = calendar_10(&db).await;
+        assert!(calendar.read_only && calendar.shared_in);
+        let t = MockTransport::new(vec![rights(&["read"], "/principals/alice/")]);
+        assert!(!sync_account(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
+        // The user's own again, to write in.
+        let t = MockTransport::new(vec![rights(&["read", "write"], "/principals/me/")]);
+        assert!(sync_account(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
+        let calendar = calendar_10(&db).await;
+        assert!(!calendar.read_only && !calendar.shared_in);
+        // What the server doesn't say stays as it was.
+        db.write(|c| {
+            c.execute("UPDATE calendars SET read_only = 1 WHERE id = 10", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let t = MockTransport::new(vec![ms207(CTAG_1)]);
+        assert!(!sync_account(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
+        assert!(calendar_10(&db).await.read_only);
     }
 
     #[tokio::test]

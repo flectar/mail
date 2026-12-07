@@ -1015,6 +1015,7 @@ mod tests {
             url: None,
             rsvp_status: None,
             is_local: true,
+            editable: true,
             calendar_id: Some(1),
             rrule: None,
             starts_at: 1_000,
