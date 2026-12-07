@@ -29,10 +29,20 @@ export component ConfirmationDialog inherits Rectangle {
     in property <string> action-label;
     in property <string> action-status;
     in property <bool> action-enabled: true;
+    // A second way to confirm, such as deleting every event of a series
+    // rather than one. Its button sits between the other two, and
+    // `alternative-confirmed` reports it.
+    in property <string> alternative-label;
     callback confirmed;
     callback cancelled;
     callback action();
-    private property <bool> confirm-selected: false;
+    callback alternative-confirmed;
+    // The button Return and Space press, which Tab moves on: 0 cancels, 1 is
+    // the alternative and 2 confirms.
+    private property <int> chosen: 0;
+    private property <bool> has-alternative: root.alternative-label != "";
+    // Narrow panels stack their buttons, three sooner than two.
+    private property <bool> stacked: panel.width < (root.has-alternative ? 420px : 360px);
 
     visible: root.open;
     background: AppTheme.scrim;
@@ -52,6 +62,21 @@ export component ConfirmationDialog inherits Rectangle {
         root.confirmed();
     }
 
+    function confirm-alternative() {
+        root.open = false;
+        root.alternative-confirmed();
+    }
+
+    // Move the chosen button to the next one, or with `back` the one before,
+    // around the row.
+    function step(back: bool) {
+        if root.has-alternative {
+            root.chosen = mod(root.chosen + (back ? 2 : 1), 3);
+        } else {
+            root.chosen = root.chosen == 2 ? 0 : 2;
+        }
+    }
+
     // A dialog that `if` creates is open from the start, and `changed` is not
     // called for a starting value, so it takes the focus as it is created
     // too. Without it, keys would go to whatever opened it behind the scrim.
@@ -60,7 +85,7 @@ export component ConfirmationDialog inherits Rectangle {
 
     function take-focus() {
         if root.open {
-            root.confirm-selected = false;
+            root.chosen = 0;
             dialog-focus.focus();
         }
     }
@@ -87,13 +112,15 @@ export component ConfirmationDialog inherits Rectangle {
                     root.cancel();
                     return accept;
                 }
-                if event.text == Key.Tab {
-                    root.confirm-selected = !root.confirm-selected;
+                if event.text == Key.Tab || event.text == Key.Backtab {
+                    root.step(event.text == Key.Backtab || event.modifiers.shift);
                     return accept;
                 }
                 if event.text == Key.Return || event.text == Key.Space {
-                    if root.confirm-selected {
+                    if root.chosen == 2 {
                         root.confirm();
+                    } else if root.chosen == 1 {
+                        root.confirm-alternative();
                     } else {
                         root.cancel();
                     }
@@ -130,10 +157,11 @@ export component ConfirmationDialog inherits Rectangle {
                 Rectangle { vertical-stretch: 1; }
 
                 GridLayout {
-                    height: panel.width < 360px ? 76px : 34px;
+                    height: root.stacked ? (root.has-alternative ? 118px : 76px) : 34px;
                     spacing: 8px;
-                    Button { row: 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.cancel-label; selected: !root.confirm-selected; clicked => { root.cancel(); } }
-                    Button { row: panel.width < 360px ? 1 : 0; col: panel.width < 360px ? 0 : 1; height: LayoutMetrics.medium-control-height; text: root.confirm-label; destructive: root.destructive; primary: !root.destructive; clicked => { root.confirm(); } }
+                    Button { row: 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.cancel-label; selected: root.chosen == 0; clicked => { root.cancel(); } }
+                    if root.has-alternative : Button { row: root.stacked ? 1 : 0; col: root.stacked ? 0 : 1; height: LayoutMetrics.medium-control-height; text: root.alternative-label; selected: root.chosen == 1; clicked => { root.confirm-alternative(); } }
+                    Button { row: root.stacked ? (root.has-alternative ? 2 : 1) : 0; col: root.stacked ? 0 : (root.has-alternative ? 2 : 1); height: LayoutMetrics.medium-control-height; text: root.confirm-label; destructive: root.destructive; primary: !root.destructive; clicked => { root.confirm(); } }
                 }
             }
         }

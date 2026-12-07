@@ -16,9 +16,10 @@ import android.os.PowerManager;
 import android.provider.Settings;
 
 /**
- * New-mail notifications for platform/android/src/notifications.rs. Rust
- * decides what to show, in the user's language; this lays each notification
- * out, and leads its tap and buttons back to Rust.
+ * New-mail notifications and reminders before events for
+ * platform/android/src/notifications.rs. Rust decides what to show, in the
+ * user's language; this lays each notification out, and leads its tap and
+ * buttons back to Rust.
  */
 final class Notifications {
     private Notifications() {}
@@ -27,6 +28,10 @@ final class Notifications {
     static final String NEW_MAIL = "new-mail";
     /** Every other new mail. */
     static final String QUIET_MAIL = "quiet-mail";
+    /** Reminders that may play the sound: the first of several, with sounds on. */
+    static final String EVENT_REMINDERS = "event-reminders";
+    /** Every other reminder. */
+    static final String QUIET_REMINDERS = "quiet-reminders";
 
     /**
      * Taps and buttons carry what they ask for as a data URI, which also
@@ -54,47 +59,67 @@ final class Notifications {
         return new Uri.Builder().scheme(SCHEME).authority(HOST).appendPath(request).build();
     }
 
-    /** Create the two channels, or rename them in the UI's language. */
-    static void nameChannels(Context context, String newMail, String quietMail) {
+    /** Create the channels, or rename them in the UI's language. */
+    static void nameChannels(
+            Context context, String newMail, String quietMail, String reminders, String quietReminders) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         // An existing channel keeps the user's choices; only its name changes.
         manager.createNotificationChannel(
                 new NotificationChannel(NEW_MAIL, newMail, NotificationManager.IMPORTANCE_DEFAULT));
         manager.createNotificationChannel(
                 new NotificationChannel(QUIET_MAIL, quietMail, NotificationManager.IMPORTANCE_LOW));
+        // A reminder pops up, as calendars' do, with or without the sound.
+        manager.createNotificationChannel(new NotificationChannel(
+                EVENT_REMINDERS, reminders, NotificationManager.IMPORTANCE_HIGH));
+        NotificationChannel quiet = new NotificationChannel(
+                QUIET_REMINDERS, quietReminders, NotificationManager.IMPORTANCE_HIGH);
+        quiet.setSound(null, null);
+        quiet.enableVibration(false);
+        manager.createNotificationChannel(quiet);
     }
 
     /**
      * Show the notification {@code tag}, replacing one shown under it, about
-     * {@code number} new messages. False when Android doesn't show the app's
+     * {@code number} new messages, or a reminder before an event. A reminder
+     * goes by itself at {@code expiresAt}, as its event ends, and a button
+     * marked in {@code actionJoins} joins the event's meeting. A secure lock
+     * screen shows only {@code hiddenTitle}, or Android's own words for hidden
+     * content without one. False when Android doesn't show the app's
      * notifications.
      */
     static boolean show(
             Context context,
             String tag,
+            boolean reminder,
             boolean sound,
             String title,
             String text,
             String details,
             String account,
             long when,
+            long expiresAt,
             int number,
             String open,
             String[] actionLabels,
             String[] actionRequests,
+            boolean[] actionJoins,
             String hiddenTitle) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (!manager.areNotificationsEnabled()) {
             return false;
         }
-        String channel = sound ? NEW_MAIL : QUIET_MAIL;
+        String channel = reminder
+                ? (sound ? EVENT_REMINDERS : QUIET_REMINDERS)
+                : (sound ? NEW_MAIL : QUIET_MAIL);
+        // Do Not Disturb lets events through where the user allows them.
+        String category = reminder ? Notification.CATEGORY_EVENT : Notification.CATEGORY_EMAIL;
         Notification.Builder builder = new Notification.Builder(context, channel)
                 .setSmallIcon(R.drawable.ic_stat_mail)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setWhen(when)
                 .setShowWhen(true)
-                .setCategory(Notification.CATEGORY_EMAIL)
+                .setCategory(category)
                 // Launchers that show a count on the app icon add these up,
                 // so a summary counts every message it sums up.
                 .setNumber(number)
@@ -103,15 +128,20 @@ final class Notifications {
                 // notification for.
                 .setAutoCancel(true)
                 .setContentIntent(opening(context, open))
-                // The lock screen shows that mail came, not from whom.
-                .setVisibility(Notification.VISIBILITY_PRIVATE)
-                .setPublicVersion(new Notification.Builder(context, channel)
-                        .setSmallIcon(R.drawable.ic_stat_mail)
-                        .setContentTitle(hiddenTitle)
-                        .setWhen(when)
-                        .setShowWhen(true)
-                        .setCategory(Notification.CATEGORY_EMAIL)
-                        .build());
+                .setVisibility(Notification.VISIBILITY_PRIVATE);
+        if (!hiddenTitle.isEmpty()) {
+            // Such as that mail came, not from whom.
+            builder.setPublicVersion(new Notification.Builder(context, channel)
+                    .setSmallIcon(R.drawable.ic_stat_mail)
+                    .setContentTitle(hiddenTitle)
+                    .setWhen(when)
+                    .setShowWhen(true)
+                    .setCategory(category)
+                    .build());
+        }
+        if (expiresAt > 0) {
+            builder.setTimeoutAfter(Math.max(1, expiresAt - System.currentTimeMillis()));
+        }
         if (!details.isEmpty()) {
             builder.setStyle(new Notification.BigTextStyle().bigText(details));
         }
@@ -120,8 +150,11 @@ final class Notifications {
         }
         Icon icon = Icon.createWithResource(context, R.drawable.ic_stat_mail);
         for (int index = 0; index < actionLabels.length; index++) {
-            builder.addAction(new Notification.Action.Builder(
-                    icon, actionLabels[index], acting(context, actionRequests[index], tag)).build());
+            PendingIntent action = actionJoins[index]
+                    ? joining(context, actionRequests[index], tag)
+                    : acting(context, actionRequests[index], tag);
+            builder.addAction(
+                    new Notification.Action.Builder(icon, actionLabels[index], action).build());
         }
         try {
             manager.notify(tag, 0, builder.build());
@@ -148,6 +181,16 @@ final class Notifications {
                 .setData(uri(request))
                 .putExtra(EXTRA_TAG, tag);
         return PendingIntent.getBroadcast(
+                context, 0, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    /** A reminder's Join, which opens the meeting from an activity of its own. */
+    private static PendingIntent joining(Context context, String request, String tag) {
+        Intent intent = new Intent(context, JoinActivity.class)
+                .setData(uri(request))
+                .putExtra(EXTRA_TAG, tag)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return PendingIntent.getActivity(
                 context, 0, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 

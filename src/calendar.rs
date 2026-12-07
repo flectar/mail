@@ -62,15 +62,25 @@ impl LocalCalendarEvent {
         time: NaiveTime,
         duration: i32,
     ) -> Result<(i64, i64), &'static str> {
-        if self.all_day && (time != NaiveTime::MIN || duration % 1440 != 0) {
-            return Err("All-day events must start at midnight and last whole days.");
+        if self.all_day {
+            // An all-day event's days begin at midnight UTC, as its copy
+            // writes them, wherever this device is, and last whole days.
+            let starts_at = if date == self.date {
+                self.occurrence_start
+            } else {
+                date.and_time(NaiveTime::MIN).and_utc().timestamp_millis()
+            };
+            let length = if duration == self.duration_minutes {
+                self.ends_at - self.occurrence_start
+            } else {
+                i64::from((duration + 1439) / 1440) * 86_400_000
+            };
+            return Ok((starts_at, starts_at + length));
         }
         let starts_at = if date == self.date
             && time.hour() as i32 * 60 + time.minute() as i32 == self.start_minutes
         {
             self.occurrence_start
-        } else if self.all_day {
-            date.and_time(NaiveTime::MIN).and_utc().timestamp_millis()
         } else {
             Local
                 .from_local_datetime(&date.and_time(time))
@@ -1108,7 +1118,10 @@ mod tests {
             all_day.edited_times(date(9), NaiveTime::MIN, 3 * 1440),
             Ok((moved, moved + 3 * 86_400_000)),
         );
-        assert!(all_day.edited_times(date(9), NaiveTime::MIN, 60).is_err());
+        assert_eq!(
+            all_day.edited_times(date(9), NaiveTime::MIN, 60),
+            Ok((moved, moved + 86_400_000)),
+        );
     }
 
     #[test]

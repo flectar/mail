@@ -152,6 +152,9 @@ slint = { version = "1.19.0", default-features = false, features = [
     "unstable-fontique-012",
     "compat-1-2",
 ] }
+# The GPU layer guard reads the device's maximum texture dimension through
+# this crate; the renderer and the app share one i-slint-core version.
+i-slint-core = { version = "=1.19.0", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "fs", "process"] }
 tracing.workspace = true
 unicode-properties = { version = "0.1", default-features = false, features = ["emoji"] }
@@ -271,7 +274,7 @@ block2 = { version = "0.6", default-features = false, features = ["std"] }
 # and reads the system's proxy settings (src/platform/system_proxy).
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFBase", "CFDate", "CFDictionary", "CFError", "CFNumber", "CFRunLoop", "CFStream", "CFString", "CFURL"] }
 objc2-core-text = { version = "0.3", default-features = false, features = ["std", "CTFont", "CTFontDescriptor"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSSet", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSCalendar", "NSDictionary", "NSError", "NSSet", "NSString", "NSTimeZone"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter", "UNError"] }
 
 # Account secrets live in the iOS Keychain (src/platform/ios/security.rs), and

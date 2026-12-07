@@ -1524,7 +1524,11 @@ fn save_event_reminders(
         reminders.get_sound(),
     ));
     match saved {
-        Ok(()) => app.set_sync_status(UiMessage::plain("Notification preferences saved.")),
+        Ok(()) => {
+            // Whether reminders keep the checks in the background going.
+            crate::notifications::preferences_changed();
+            app.set_sync_status(UiMessage::plain("Notification preferences saved."))
+        }
         Err(error) => {
             app.set_sync_status(UiMessage::detail("Could not save notifications: {}", error))
         }

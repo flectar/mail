@@ -52,6 +52,8 @@ assert_contains "$badging" "uses-permission: name='android.permission.INTERNET'"
 assert_contains "$badging" "uses-permission: name='android.permission.ACCESS_NETWORK_STATE'" 'network-state permission'
 assert_contains "$badging" "uses-permission: name='android.permission.POST_NOTIFICATIONS'" 'notification permission declaration'
 assert_contains "$badging" "uses-permission: name='android.permission.RECEIVE_BOOT_COMPLETED'" 'persisted mail check permission'
+assert_contains "$badging" "uses-permission: name='android.permission.USE_EXACT_ALARM'" 'exact reminder alarm permission'
+assert_contains "$badging" "uses-permission: name='android.permission.SCHEDULE_EXACT_ALARM' maxSdkVersion='32'" 'exact reminder alarm permission before Android 13'
 assert_contains "$badging" "native-code: 'arm64-v8a'" 'arm64 ABI'
 assert_contains "$badging" 'application-icon-' 'launcher icon'
 # Release builds may shorten resource paths, so find the network security
@@ -75,6 +77,9 @@ assert_contains "$xmltree" 'android:host(0x01010028)="com.flectar.mail"' 'Micros
 assert_contains "$xmltree" 'android:exported(0x01010010)=(type 0x12)0xffffffff' 'explicitly exported callback/launcher Activity'
 assert_contains "$xmltree" 'com.flectar.mail.FlectarActivity' 'Google AuthorizationClient Activity host'
 assert_contains "$xmltree" 'com.flectar.mail.NotificationActionReceiver' 'notification button receiver'
+assert_contains "$xmltree" 'com.flectar.mail.ReminderReceiver' 'reminder alarm receiver'
+assert_contains "$xmltree" 'android.intent.action.BOOT_COMPLETED' 'reminder alarm set again after a restart'
+assert_contains "$xmltree" 'com.flectar.mail.JoinActivity' 'reminder Join activity'
 assert_contains "$xmltree" 'com.flectar.mail.MailCheckJob' 'background mail check job'
 assert_contains "$xmltree" 'android.permission.BIND_JOB_SERVICE' 'mail check job binding permission'
 assert_contains "$xmltree" 'android:allowBackup(0x01010280)=(type 0x12)0x0' 'Android backup disabled'

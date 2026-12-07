@@ -33,6 +33,18 @@ pub struct DavItem {
     pub saw_component_set: bool,
     pub ctag: Option<String>,
     pub sync_token: Option<String>,
+    /// The principal that owns the resource (RFC 3744 §5.1).
+    pub owner: Option<String>,
+    /// What the user may do with the resource, by privilege (RFC 3744
+    /// §5.4); None when the server didn't say.
+    pub privileges: Option<Vec<String>>,
+    /// The calendar is shared, with the user or by the user, as servers
+    /// mark it: CalendarServer's shared resource type, access to read or
+    /// read and write given by another (WebDAV resource sharing), or the
+    /// people the owner invited.
+    pub shared: bool,
+    /// The resource's Schedule-Tag (RFC 6638 §3.2.10).
+    pub schedule_tag: Option<String>,
 }
 
 /// The whole multistatus: items + top-level sync-token (RFC 6578).
@@ -100,6 +112,17 @@ pub fn parse_multistatus(body: &str) -> Result<Multistatus> {
                     "current-user-principal" => href_target = Some("principal"),
                     "calendar-home-set" => href_target = Some("home"),
                     "calendar-user-address-set" => href_target = Some("addresses"),
+                    "owner" => href_target = Some("owner"),
+                    "current-user-privilege-set" => {
+                        if let Some(item) = cur.as_mut() {
+                            item.privileges = Some(Vec::new());
+                        }
+                    }
+                    "user" if path.last().is_some_and(|p| p == "invite") => {
+                        if let Some(item) = cur.as_mut() {
+                            item.shared = true;
+                        }
+                    }
                     "resourcetype" => {}
                     "supported-calendar-component-set" => {
                         if let Some(item) = cur.as_mut() {
@@ -118,6 +141,28 @@ pub fn parse_multistatus(body: &str) -> Result<Multistatus> {
                     "calendar" if path.last().is_some_and(|p| p == "resourcetype") => {
                         if let Some(item) = cur.as_mut() {
                             item.is_calendar = true;
+                        }
+                    }
+                    "shared" if path.last().is_some_and(|p| p == "resourcetype") => {
+                        if let Some(item) = cur.as_mut() {
+                            item.shared = true;
+                        }
+                    }
+                    "read" | "read-write" if path.last().is_some_and(|p| p == "share-access") => {
+                        if let Some(item) = cur.as_mut() {
+                            item.shared = true;
+                        }
+                    }
+                    "user" if path.last().is_some_and(|p| p == "invite") => {
+                        if let Some(item) = cur.as_mut() {
+                            item.shared = true;
+                        }
+                    }
+                    privilege if is_privilege(&path) => {
+                        if let Some(privileges) =
+                            cur.as_mut().and_then(|item| item.privileges.as_mut())
+                        {
+                            privileges.push(privilege.to_owned());
                         }
                     }
                     "comp" => {
@@ -188,6 +233,7 @@ pub fn parse_multistatus(body: &str) -> Result<Multistatus> {
                                 Some("addresses") => {
                                     item.calendar_user_addresses.push(value.to_owned());
                                 }
+                                Some("owner") => item.owner = Some(value.to_owned()),
                                 _ => {
                                     if item.href.is_empty() {
                                         item.href = value.to_owned();
@@ -198,7 +244,22 @@ pub fn parse_multistatus(body: &str) -> Result<Multistatus> {
                     }
                     "current-user-principal"
                     | "calendar-home-set"
-                    | "calendar-user-address-set" => href_target = None,
+                    | "calendar-user-address-set"
+                    | "owner" => href_target = None,
+                    "schedule-tag" => {
+                        if let Some(item) = cur.as_mut()
+                            && !value.is_empty()
+                        {
+                            item.schedule_tag = Some(value.to_owned());
+                        }
+                    }
+                    privilege if is_privilege(&path) => {
+                        if let Some(privileges) =
+                            cur.as_mut().and_then(|item| item.privileges.as_mut())
+                        {
+                            privileges.push(privilege.to_owned());
+                        }
+                    }
                     "status" => {
                         let code = parse_status_line(value);
                         // <status> directly under <response> is the item's
@@ -260,6 +321,12 @@ pub fn parse_multistatus(body: &str) -> Result<Multistatus> {
     Ok(out)
 }
 
+/// Whether an element at `path`, by the local names of the elements it is
+/// in, names a privilege the user has (RFC 3744 §5.4).
+fn is_privilege(path: &[String]) -> bool {
+    matches!(path, [.., set, privilege] if set == "current-user-privilege-set" && privilege == "privilege")
+}
+
 impl DavItem {
     /// A collection we can sync VEVENTs with.
     pub fn is_vevent_calendar(&self) -> bool {
@@ -291,6 +358,23 @@ pub fn propfind_collections() -> String {
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:cs="http://calendarserver.org/ns/" xmlns:a="http://apple.com/ns/ical/">
 <d:prop><d:resourcetype/><d:displayname/><a:calendar-color/><c:supported-calendar-component-set/><cs:getctag/><d:sync-token/><d:current-user-privilege-set/></d:prop>
 </d:propfind>"#
+        .into()
+}
+
+/// Who owns a calendar, what the user may do with it, and whether it is
+/// shared: the sharing CalendarServer, Nextcloud and sabre/dav write.
+pub fn propfind_access() -> String {
+    r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/" xmlns:oc="http://owncloud.org/ns">
+<d:prop><d:resourcetype/><d:owner/><d:current-user-principal/><d:current-user-privilege-set/><d:share-access/><d:invite/><cs:invite/><oc:invite/></d:prop>
+</d:propfind>"#
+        .into()
+}
+
+/// An event's Schedule-Tag (RFC 6638 §3.2.10).
+pub fn propfind_schedule_tag() -> String {
+    r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:schedule-tag/></d:prop></d:propfind>"#
         .into()
 }
 
@@ -567,6 +651,8 @@ END:VCALENDAR</c:calendar-data>
             propfind_home_set(),
             propfind_collections(),
             propfind_ctag(),
+            propfind_access(),
+            propfind_schedule_tag(),
             report_sync_collection("tok&<>"),
             report_calendar_query(),
             report_multiget(&["/a b.ics".into(), "/c&d.ics".into()]),
@@ -592,5 +678,138 @@ END:VCALENDAR</c:calendar-data>
             "</x>".repeat(MAX_XML_DEPTH + 1)
         );
         assert!(parse_multistatus(&body).is_err());
+    }
+
+    /// What Nextcloud answers the user `me` about a calendar of `owner`'s:
+    /// its owner, the user's privileges and its sharing.
+    fn access_body(owner: &str, resource_type: &str, share_access: &str, invite: &str) -> String {
+        format!(
+            r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:cal="urn:ietf:params:xml:ns:caldav" xmlns:cs="http://calendarserver.org/ns/" xmlns:oc="http://owncloud.org/ns">
+ <d:response>
+  <d:href>/remote.php/dav/calendars/me/work/</d:href>
+  <d:propstat>
+   <d:prop>
+    <d:resourcetype><d:collection/><cal:calendar/>{resource_type}</d:resourcetype>
+    <d:owner><d:href>/remote.php/dav/principals/users/{owner}/</d:href></d:owner>
+    <d:current-user-principal><d:href>/remote.php/dav/principals/users/me/</d:href></d:current-user-principal>
+    <d:current-user-privilege-set>
+     <d:privilege><d:read/></d:privilege>
+     <d:privilege><d:write/></d:privilege>
+     <d:privilege><cal:read-free-busy/></d:privilege>
+    </d:current-user-privilege-set>
+    <d:share-access>{share_access}</d:share-access>
+    {invite}
+   </d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status>
+  </d:propstat>
+  <d:propstat>
+   <d:prop><cs:invite/></d:prop>
+   <d:status>HTTP/1.1 404 Not Found</d:status>
+  </d:propstat>
+ </d:response>
+</d:multistatus>"#
+        )
+    }
+
+    #[test]
+    fn reads_who_owns_a_calendar_what_the_user_may_do_and_its_sharing() {
+        let own = "<d:invite><d:sharee><d:href>/remote.php/dav/principals/users/me/</d:href>\
+                   <d:share-access><d:shared-owner/></d:share-access></d:sharee></d:invite><oc:invite/>";
+        let mine = parse_multistatus(&access_body(
+            "me",
+            "<cs:shared-owner/>",
+            "<d:shared-owner/>",
+            own,
+        ))
+        .unwrap();
+        let item = &mine.items[0];
+        assert_eq!(
+            item.owner.as_deref(),
+            Some("/remote.php/dav/principals/users/me/")
+        );
+        assert_eq!(
+            item.current_user_principal.as_deref(),
+            Some("/remote.php/dav/principals/users/me/")
+        );
+        assert_eq!(item.href, "/remote.php/dav/calendars/me/work/");
+        assert_eq!(
+            item.privileges.as_deref(),
+            Some(
+                &[
+                    "read".to_owned(),
+                    "write".to_owned(),
+                    "read-free-busy".to_owned()
+                ][..]
+            )
+        );
+        // Every calendar its owner has is "shared-owner" to sabre/dav.
+        assert!(!item.shared);
+        assert!(item.is_calendar);
+
+        // Shared with the user, by CalendarServer's mark or by the access
+        // another gave.
+        for (resource_type, share_access) in [
+            ("<cs:shared/>", "<d:not-shared/>"),
+            ("", "<d:read/>"),
+            ("", "<d:read-write/>"),
+        ] {
+            let theirs = access_body("them", resource_type, share_access, "");
+            let item = &parse_multistatus(&theirs).unwrap().items[0];
+            assert!(item.shared, "{resource_type}{share_access}");
+            assert_eq!(
+                item.owner.as_deref(),
+                Some("/remote.php/dav/principals/users/them/")
+            );
+        }
+        // Shared by the user, with the people it invited.
+        for invite in [
+            "<oc:invite><oc:user><d:href>principal:principals/users/them</d:href>\
+             <oc:access><oc:read-write/></oc:access></oc:user></oc:invite>",
+            "<cs:invite><cs:organizer><d:href>/principals/me/</d:href></cs:organizer>\
+             <cs:user><d:href>mailto:them@example.com</d:href></cs:user></cs:invite>",
+            "<d:invite><d:sharee><d:href>/principals/them/</d:href>\
+             <d:share-access><d:read/></d:share-access></d:sharee></d:invite>",
+        ] {
+            let shared = access_body("me", "<cs:shared-owner/>", "<d:shared-owner/>", invite);
+            let item = &parse_multistatus(&shared).unwrap().items[0];
+            assert!(item.shared, "{invite}");
+        }
+    }
+
+    #[test]
+    fn what_a_server_doesnt_say_is_unknown() {
+        let body = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:cal="urn:ietf:params:xml:ns:caldav">
+ <d:response>
+  <d:href>/cal/work/a.ics</d:href>
+  <d:propstat>
+   <d:prop><d:getetag>"1"</d:getetag></d:prop>
+   <d:status>HTTP/1.1 200 OK</d:status>
+  </d:propstat>
+  <d:propstat>
+   <d:prop><d:owner/><d:current-user-privilege-set/><cal:schedule-tag/></d:prop>
+   <d:status>HTTP/1.1 404 Not Found</d:status>
+  </d:propstat>
+ </d:response>
+</d:multistatus>"#;
+        let item = &parse_multistatus(body).unwrap().items[0];
+        assert_eq!(
+            (
+                item.owner.as_ref(),
+                item.privileges.as_ref(),
+                item.schedule_tag.as_ref()
+            ),
+            (None, None, None)
+        );
+        assert!(!item.shared);
+
+        let tagged = body.replace(
+            r#"<d:getetag>"1"</d:getetag>"#,
+            r#"<d:getetag>"1"</d:getetag><cal:schedule-tag>"s-7"</cal:schedule-tag>"#,
+        );
+        let item = &parse_multistatus(&tagged).unwrap().items[0];
+        assert_eq!(item.schedule_tag.as_deref(), Some(r#""s-7""#));
+        assert_eq!(item.etag.as_deref(), Some(r#""1""#));
     }
 }

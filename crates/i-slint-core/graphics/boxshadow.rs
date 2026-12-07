@@ -5,6 +5,8 @@
 This module contains the renderer-independent geometry of a box shadow.
 */
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use crate::items::ItemRc;
 use crate::{
     Color, Coord,
@@ -13,6 +15,10 @@ use crate::{
         ScaleFactor,
     },
 };
+
+/// Whether an oversized box shadow has already been reported, so it is logged
+/// once rather than on every frame.
+static BOX_SHADOW_LIMIT_REPORTED: AtomicBool = AtomicBool::new(false);
 
 /// Struct to store options affecting the rendering of a box shadow
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -101,6 +107,26 @@ impl BoxShadowOptions {
         let height = geometry.height_length().cast() * scale_factor;
         if width.get() < 1. || height.get() < 1. {
             return None;
+        }
+        // A box shadow is cached as a texture as large as the element. Skip one
+        // that cannot fit on the device instead of failing wgpu validation and
+        // aborting the render thread; the element itself still draws.
+        let max = crate::item_rendering::max_layer_dimension();
+        if max != 0 {
+            let blur = (box_shadow.blur().cast() * scale_factor).get();
+            let spread = (box_shadow.spread().cast() * scale_factor).get();
+            let texture_width = (width.get() + 2. * spread).max(0.) + 2. * blur;
+            let texture_height = (height.get() + 2. * spread).max(0.) + 2. * blur;
+            if texture_width > max as f32 || texture_height > max as f32 {
+                if !BOX_SHADOW_LIMIT_REPORTED.swap(true, Ordering::Relaxed) {
+                    crate::debug_log!(
+                        "box shadow texture {}x{} exceeds the maximum texture dimension {max}; skipping it",
+                        texture_width,
+                        texture_height
+                    );
+                }
+                return None;
+            }
         }
         let inset = box_shadow.inset();
         let (offset_x_inset, offset_y_inset) = if inset {

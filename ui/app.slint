@@ -169,6 +169,8 @@ export global I18n {
     pure callback notification-dismiss() -> string;
     pure callback reminder-today() -> string;
     pure callback reminder-tomorrow() -> string;
+    pure callback notification-reminder-channel() -> string;
+    pure callback notification-quiet-reminder-channel() -> string;
     // The line a desktop shows for the app while it runs with its window
     // closed (GNOME's Background Apps).
     pure callback background-status() -> string;
@@ -321,6 +323,9 @@ export global I18n {
     notification-dismiss() => { return @tr("a reminder's button that takes it away" => "Dismiss"); }
     reminder-today() => { return @tr("Today"); }
     reminder-tomorrow() => { return @tr("Tomorrow"); }
+    // Android's notification channels for reminders, with and without sound.
+    notification-reminder-channel() => { return @tr("Event reminders"); }
+    notification-quiet-reminder-channel() => { return @tr("Event reminders without sound"); }
     background-status() => { return @tr("Checking for new mail"); }
     last-contacted(date) => { return @tr("Last contacted {}", date); }
     loading-local-data() => { return @tr("Loading local data…"); }
@@ -728,6 +733,7 @@ export global I18n {
         if (key == "Event duration must be a number of minutes.") { return @tr("Event duration must be a number of minutes."); }
         if (key == "Add a title and choose a duration from 15 to 1440 minutes.") { return @tr("Add a title and choose a duration from 15 to 1440 minutes."); }
         if (key == "That local time does not exist in the current time zone.") { return @tr("That local time does not exist in the current time zone."); }
+        if (key == "This event changed since you opened it. Open it again to edit it.") { return @tr("This event changed since you opened it. Open it again to edit it."); }
         if (key == "Could not save event: {}") { return @tr("Could not save event: {}", argument); }
         if (key == "Event saved, but refresh failed: {}") { return @tr("Event saved, but refresh failed: {}", argument); }
         if (key == "Event saved. Provider sync will run when enabled.") { return @tr("Event saved. Provider sync will run when enabled."); }
@@ -1313,9 +1319,13 @@ export component AppWindow inherits Window {
     callback calendar-clear-agenda-filters();
     callback calendar-today();
     callback calendar-open-editor();
-    callback calendar-edit-event(int);
-    callback calendar-delete-event(int);
-    callback calendar-save-event(string, string, string, string, int);
+    // An event by its id, and one occurrence of a repeating event by its
+    // RECURRENCE-ID (else empty).
+    callback calendar-edit-event(int, string);
+    callback calendar-delete-event(int, string);
+    // The title, date, start time, duration and color, and whether the change
+    // is for every event in a repeating series.
+    callback calendar-save-event(string, string, string, string, int, bool);
     callback select-contact(int);
     callback search-contacts(string);
     callback select-contact-scope(string);
@@ -1463,6 +1473,9 @@ export component AppWindow inherits Window {
     in-out property <string> calendar_event_time: "09:00";
     in-out property <string> calendar_event_duration: "60";
     in-out property <int> calendar_event_color: 0;
+    // The event edited is one of a repeating series, and the date it had.
+    in-out property <bool> calendar_event_repeats: false;
+    in-out property <string> calendar_event_opened_date: "";
     in property <string> selected_scope: "Unified Inbox";
     // What the mail list is called: the standard mailbox it shows, named in
     // the interface's language, or else the name of its folder, label or
@@ -2412,8 +2425,8 @@ export component AppWindow inherits Window {
             clear-agenda-filters => { root.calendar-clear-agenda-filters(); }
             today => { root.calendar-today(); }
             new-event => { root.calendar-open-editor(); }
-            edit-event(event-id) => { root.calendar-edit-event(event-id); }
-            delete-event(event-id) => { root.calendar-delete-event(event-id); }
+            edit-event(event-id, occurrence) => { root.calendar-edit-event(event-id, occurrence); }
+            delete-event(event-id, occurrence) => { root.calendar-delete-event(event-id, occurrence); }
             answer-event(event-id, response, occurrence) => { root.calendar-answer-event(event-id, response, occurrence); }
             reveal-event: root.calendar-reveal-event;
             reveal-request: root.calendar-reveal-request;
@@ -2880,8 +2893,10 @@ export component AppWindow inherits Window {
             time-placeholder: root.time_format_sample;
             calendar_event_duration <=> root.calendar_event_duration;
             calendar_event_color <=> root.calendar_event_color;
-            calendar-save-event(title, date, time, duration, color) => {
-                root.calendar-save-event(title, date, time, duration, color);
+            calendar_event_repeats: root.calendar_event_repeats;
+            calendar_event_opened_date: root.calendar_event_opened_date;
+            calendar-save-event(title, date, time, duration, color, series) => {
+                root.calendar-save-event(title, date, time, duration, color, series);
             }
         }
 

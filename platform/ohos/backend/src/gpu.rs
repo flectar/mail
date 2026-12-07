@@ -89,9 +89,21 @@ pub fn set_surface(
         i_slint_core::graphics::wgpu_30::SurfaceTarget::WindowHandle(Box::new(SurfaceHandle {
             native_window,
         }));
+    // `FemtoVGRenderer::set_surface` creates the device internally. Create it
+    // here instead so the layer limit is known before the first frame: a layer
+    // (a rounded clip, for example) must not ask for a texture larger than the
+    // GPU supports.
+    let (instance, adapter, device, queue, surface) =
+        i_slint_core::graphics::wgpu_30::init_instance_adapter_device_queue_surface(
+            target,
+            Some(requested_gl_api()),
+            i_slint_core::graphics::wgpu_30::wgpu::Backends::GL,
+        )
+        .map_err(|error| format!("{error}"))?;
+    i_slint_core::item_rendering::set_max_layer_dimension(device.limits().max_texture_dimension_2d);
     renderer
-        .set_surface(target, size, Some(requested_gl_api()), false)
-        .map_err(|error| format!("{error}"))
+        .configure_surface_from_init_result(instance, adapter, device, queue, surface, size, false);
+    Ok(())
 }
 
 /// Ask wgpu for the GL (EGL/GLES) backend explicitly.

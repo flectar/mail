@@ -1,13 +1,17 @@
 //! The mail store for what Android asks of the app without its window: a
-//! check for new mail, or a button on a notification after the app's process
-//! had ended. While the window runs, its store serves both. Otherwise one
-//! opens for the errand and closes once nothing holds it. Only one store is
-//! ever open, as two would sync the same accounts.
+//! check for new mail, a reminder's alarm, or a button on a notification
+//! after the app's process had ended. While the window runs, its store
+//! serves them all. Otherwise one opens for the errand and closes once
+//! nothing holds it. Only one store is ever open, as two would sync the same
+//! accounts.
 
-use super::{NotificationHost, Response, Window, Words, parse_payload, words::Speech};
+use super::{
+    Act, NotificationHost, Response, Window, Words, parse_payload, reminders, words::Speech,
+};
+use crate::date_format::{DateFormats, HourCycle};
 use flectar_mail_core::{
-    Core, accounts::credentials::CredentialStoreHandle, config::Paths, models::MailGrouping,
-    oauth::redirect::OAuthRedirectBrokerHandle,
+    Core, EventReminder, accounts::credentials::CredentialStoreHandle, config::Paths,
+    models::MailGrouping, oauth::redirect::OAuthRedirectBrokerHandle,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -136,11 +140,31 @@ fn open(services: impl FnOnce() -> Result<EngineServices, String>) -> Result<Hol
                     return;
                 }
             };
-        let speech = Speech::new(language(&core).await);
+        let settings = core.get_settings().await.ok();
+        let speech = Arc::new(Speech::new(language(
+            settings.as_ref().map_or("", |settings| &settings.language),
+        )));
         // Names the channels, in a process the window never ran in.
         host.set_words(&speech.fixed());
+        let hour_cycle = HourCycle::for_preference(
+            settings
+                .map(|settings| settings.time_format)
+                .unwrap_or_default(),
+        );
+        let headless = Headless {
+            formats: Arc::new(DateFormats::from_vocabulary(speech.as_ref(), hour_cycle)),
+            speech,
+        };
+        let core = Arc::new(core);
+        // Shows the reminders due and keeps the alarm set for the next.
+        reminders::spawn(
+            &handle,
+            Arc::clone(&core),
+            Arc::clone(&host),
+            headless.clone(),
+        );
         // Runs the errands that waited for the store.
-        super::dispatch_through(&handle, Arc::new(core), Some(host), Headless(speech));
+        super::dispatch_through(&handle, core, Some(host), headless);
     });
     let generation = {
         let mut generation = GENERATION.lock().unwrap_or_else(PoisonError::into_inner);
@@ -155,14 +179,10 @@ fn open(services: impl FnOnce() -> Result<EngineServices, String>) -> Result<Hol
     Ok(Hold(Some(generation)))
 }
 
-/// The UI's language, as the window chooses it.
-async fn language(core: &Core) -> &'static str {
-    let preference = core
-        .get_settings()
-        .await
-        .map(|settings| settings.language)
-        .unwrap_or_default();
-    match crate::normalized_language_preference(&preference) {
+/// The UI's language, as the window chooses it from the user's
+/// `preference`.
+fn language(preference: &str) -> &'static str {
+    match crate::normalized_language_preference(preference) {
         "system" => sys_locale::get_locale()
             .as_deref()
             .and_then(crate::bundled_language_for_locale)
@@ -215,10 +235,11 @@ pub fn window_ended() {
     }
 }
 
-/// Check every account for new mail and tell of it, as a job Android runs
-/// does: with the window's store, or one opened for the check. Returns once
-/// done, with whether every account answered: `false` when no store could
-/// open or the job was stopped.
+/// Check every account for new mail and tell of it, and sync the calendars
+/// for their reminders, as a job Android runs does: with the window's store,
+/// or one opened for the check. Returns once done, with whether every
+/// account's mail answered: `false` when no store could open or the job was
+/// stopped.
 pub fn check_for_mail(services: impl FnOnce() -> Result<EngineServices, String>, job: i32) -> bool {
     let hold = match open(services) {
         Ok(hold) => hold,
@@ -288,9 +309,75 @@ pub fn respond_in_background(
     drop(hold);
 }
 
-/// What the dispatcher asks of the window, without one: nothing is on
+/// Show the reminders due and set the system's alarm for the next, as
+/// Android asks when that alarm goes off, and after what cancels or moves
+/// it, such as a restart of the device or a change of its clock: with the
+/// window's store, or one opened for it. Returns once done, or after
+/// [`SAVE_LIMIT`].
+pub fn remind(services: impl FnOnce() -> Result<EngineServices, String>) {
+    let hold = match open(services) {
+        Ok(hold) => hold,
+        Err(error) => {
+            tracing::warn!(%error, "reminders: no mail store to remind from");
+            return;
+        }
+    };
+    reminders::alarm_lost();
+    let (sender, looked) = mpsc::channel();
+    super::with_core(move |runtime, _| {
+        runtime.spawn(async move {
+            let _ = tokio::time::timeout(reminders::LOOK_LIMIT, reminders::look_now()).await;
+            let _ = sender.send(());
+        });
+    });
+    // A store that closes under the look drops its sender.
+    let _ = looked.recv_timeout(SAVE_LIMIT);
+    drop(hold);
+}
+
+/// Join the meeting of the reminder whose Join button the user pressed, for
+/// the activity that button starts: only an activity may open the meeting.
+/// The reminder is dismissed, and the meeting link its event has now comes
+/// back, if it still has one the app opens. Returns after [`SAVE_LIMIT`] at
+/// the latest.
+pub fn join_meeting(
+    services: impl FnOnce() -> Result<EngineServices, String>,
+    request: &str,
+) -> Option<String> {
+    let (route, Act::Join) = parse_payload(request)? else {
+        return None;
+    };
+    let event = route.event?;
+    let hold = match open(services) {
+        Ok(hold) => hold,
+        Err(error) => {
+            tracing::warn!(%error, "reminders: no mail store to join from");
+            return None;
+        }
+    };
+    let (sender, joined) = mpsc::channel();
+    super::with_core(move |runtime, core| {
+        let core = Arc::clone(core);
+        runtime.spawn(async move {
+            let _ = sender.send(reminders::join(&core, event).await);
+        });
+    });
+    let link = joined.recv_timeout(SAVE_LIMIT).ok().flatten();
+    drop(hold);
+    link.as_deref()
+        .and_then(crate::mail_render_projection::external_link)
+        .map(str::to_owned)
+}
+
+/// What the dispatchers ask of the window, without one: nothing is on
 /// screen, and the words come from the catalogs.
-struct Headless(Speech);
+#[derive(Clone)]
+struct Headless {
+    speech: Arc<Speech>,
+    /// The dates reminders give, in the UI's language and on the user's
+    /// clock.
+    formats: Arc<DateFormats>,
+}
 
 impl Window for Headless {
     async fn on_screen(&self, _accounts: BTreeSet<i64>) -> Option<BTreeSet<i64>> {
@@ -302,14 +389,16 @@ impl Window for Headless {
             .into_iter()
             .map(|(count, senders)| {
                 (
-                    self.0
+                    self.speech
                         .new_messages(i32::try_from(count).unwrap_or(i32::MAX)),
-                    super::summary_body(&senders, |named, more| self.0.more_senders(&named, more)),
+                    super::summary_body(&senders, |named, more| {
+                        self.speech.more_senders(&named, more)
+                    }),
                 )
             })
             .collect();
         Some(Words {
-            fixed: self.0.fixed(),
+            fixed: self.speech.fixed(),
             summaries,
         })
     }
@@ -317,8 +406,23 @@ impl Window for Headless {
     async fn badge_description(&self, count: u32, grouping: MailGrouping) -> Option<String> {
         let count = i32::try_from(count).unwrap_or(i32::MAX);
         Some(match grouping {
-            MailGrouping::Conversations => self.0.unread_conversations(count),
-            MailGrouping::Messages => self.0.unread_count(count),
+            MailGrouping::Conversations => self.speech.unread_conversations(count),
+            MailGrouping::Messages => self.speech.unread_count(count),
+        })
+    }
+}
+
+impl reminders::Window for Headless {
+    async fn words(&self, reminders: Vec<(EventReminder, i64)>) -> Option<reminders::Words> {
+        let words = self.speech.reminder_words();
+        let days = reminders::Days {
+            today: &words.today,
+            tomorrow: &words.tomorrow,
+            all_day: &words.all_day,
+        };
+        Some(reminders::Words {
+            fixed: self.speech.fixed(),
+            texts: reminders::texts(&reminders, &self.formats, &days, &words.untitled_event),
         })
     }
 }

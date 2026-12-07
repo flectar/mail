@@ -593,3 +593,711 @@ fn lead_triggers_are_written_in_the_largest_whole_unit() {
         );
     }
 }
+
+/// A reminder of `occurrence` dismissed at `at`, or snoozed until `until`.
+fn acknowledgement(occurrence: Option<i64>, at: i64, until: Option<i64>) -> Acknowledgement {
+    Acknowledgement {
+        occurrence,
+        at,
+        until,
+    }
+}
+
+/// The lines of a calendar outside its VALARMs.
+fn outside_alarms(raw: &str) -> Vec<String> {
+    let mut depth = 0;
+    lines(raw)
+        .into_iter()
+        .filter(|line| {
+            if line == "BEGIN:VALARM" {
+                depth += 1;
+            }
+            let outside = depth == 0;
+            if line == "END:VALARM" {
+                depth -= 1;
+            }
+            outside
+        })
+        .collect()
+}
+
+#[test]
+fn a_dismissal_tells_other_devices_and_changes_nothing_else() {
+    let raw = calendar(
+        &format!(
+            "DTSTART:20261102T090000Z\r\nSUMMARY:Review\r\nX-MOZ-SNOOZE-TIME:20261102T085000Z\r\n\
+             {SERVER_ALARMS}BEGIN:VALARM\r\nUID:again\r\nACTION:DISPLAY\r\nDESCRIPTION:Soon\r\n\
+             TRIGGER;VALUE=DATE-TIME:20261102T085000Z\r\nRELATED-TO;RELTYPE=SNOOZE:quarter\r\n\
+             END:VALARM\r\n"
+        ),
+        "",
+    );
+    let now = at(2026, 11, 2, 8, 52);
+    let out = acknowledged(&raw, "a@example.com", &acknowledgement(None, now, None)).unwrap();
+    let (before, after) = (alarm_blocks(&raw), alarm_blocks(&out));
+    // Each alarm that reminds is dismissed then, the one that sends mail
+    // isn't, and the snooze is over.
+    let dismissed = format!("ACKNOWLEDGED:{}", fmt_utc(now));
+    assert_eq!(
+        after,
+        [
+            before[0].replace("ACKNOWLEDGED:20261102T074600Z", &dismissed),
+            format!("{}|{dismissed}", before[1]),
+            before[2].clone(),
+            format!("{}|{dismissed}", before[3]),
+            format!("{}|{dismissed}", before[4]),
+        ]
+    );
+    // Thunderbird's mark takes the place of its snooze, and nothing else
+    // changed.
+    let (outside_before, outside_after) = (outside_alarms(&raw), outside_alarms(&out));
+    assert_eq!(
+        only_in(&outside_after, &outside_before),
+        [format!("X-MOZ-LASTACK:{}", fmt_utc(now))]
+    );
+    assert_eq!(
+        only_in(&outside_before, &outside_after),
+        ["X-MOZ-SNOOZE-TIME:20261102T085000Z"]
+    );
+    // Said once, it isn't said again, nor taken back by an older one.
+    let again = |at| acknowledged(&out, "a@example.com", &acknowledgement(None, at, None));
+    assert_eq!(again(now), None);
+    assert_eq!(again(now - 60_000), None);
+}
+
+#[test]
+fn a_snooze_brings_the_reminder_back_by_an_alarm_of_its_own() {
+    let raw = calendar(
+        "DTSTART:20261102T090000Z\r\n\
+         BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Soon\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n\
+         BEGIN:VALARM\r\nACTION:AUDIO\r\nTRIGGER:-PT1H\r\nEND:VALARM\r\n\
+         BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Now\r\nTRIGGER:PT0S\r\nEND:VALARM\r\n",
+        "",
+    );
+    let (start, now) = (at(2026, 11, 2, 9, 0), at(2026, 11, 2, 8, 47));
+    let until = now + 5 * 60_000;
+    let snooze = |raw: &str, at, until| {
+        acknowledged(raw, "a@example.com", &acknowledgement(None, at, until)).unwrap()
+    };
+    let out = snooze(&raw, now, Some(until));
+    let blocks = alarm_blocks(&out);
+    assert_eq!(blocks.len(), 4, "{out}");
+    // Said again, as when its answer got lost, it changes nothing.
+    assert_eq!(
+        acknowledged(
+            &out,
+            "a@example.com",
+            &acknowledgement(None, now, Some(until))
+        ),
+        None
+    );
+    // The alarm that went off last by then gets a UID, which the snooze
+    // after it names.
+    let quarter: Vec<&str> = blocks[0].split('|').collect();
+    let uid = quarter[0].strip_prefix("UID:").unwrap();
+    let snoozed: Vec<&str> = blocks[1].split('|').collect();
+    assert!(snoozed[0].starts_with("UID:") && snoozed[0] != quarter[0]);
+    assert_eq!(
+        snoozed[1..],
+        [
+            "ACTION:DISPLAY",
+            "DESCRIPTION:Soon",
+            "TRIGGER;VALUE=DATE-TIME:20261102T085200Z",
+            &format!("RELATED-TO;RELTYPE=SNOOZE:{uid}"),
+        ]
+    );
+    // It reminds then, before the alarm at the start.
+    let reminding = |raw: &str| {
+        crate::calendar::alarms::parse(raw)
+            .of(None)
+            .unwrap()
+            .into_iter()
+            .filter_map(|alarm| {
+                let first = alarm.first(start, start);
+                (!alarm.acknowledged_after(first)).then_some(first)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(reminding(&out), [until, start]);
+
+    // Snoozed again when it comes back: one snooze, the newer.
+    let later = until + 5 * 60_000;
+    let again = snooze(&out, until, Some(later));
+    let blocks = alarm_blocks(&again);
+    assert_eq!(blocks.len(), 4, "{again}");
+    assert!(blocks[1].contains("TRIGGER;VALUE=DATE-TIME:20261102T085700Z"));
+    assert_eq!(reminding(&again), [later, start]);
+    // Dismissed: no snooze is left.
+    let done = snooze(&again, later, None);
+    assert_eq!(alarm_blocks(&done).len(), 3, "{done}");
+    assert_eq!(reminding(&done), [start]);
+}
+
+#[test]
+fn a_snooze_of_one_occurrence_of_a_series_goes_on_the_series_as_thunderbird_writes_it() {
+    let (day_two, day_three) = (at(2026, 11, 2, 9, 0), at(2026, 11, 3, 9, 0));
+    let snooze_of = |day: i64| format!("X-MOZ-SNOOZE-TIME-{}:", day * 1_000);
+    let raw = calendar(
+        &format!(
+            "DTSTART:20261102T090000Z\r\nRRULE:FREQ=DAILY\r\n\
+             {}20261102T085000Z\r\n{}20261103T085000Z\r\n\
+             BEGIN:VALARM\r\nUID:quarter\r\nACTION:DISPLAY\r\nDESCRIPTION:Soon\r\n\
+             TRIGGER:-PT15M\r\nEND:VALARM\r\n",
+            snooze_of(day_two),
+            snooze_of(day_three),
+        ),
+        "",
+    );
+    let acknowledge = |raw: &str, at, until| {
+        acknowledged(
+            raw,
+            "a@example.com",
+            &acknowledgement(Some(day_three), at, until),
+        )
+        .unwrap()
+    };
+    // The reminder of the occurrence, as a device reads the copy.
+    let reminds = |raw: &str| {
+        let alarm = crate::calendar::alarms::parse(raw)
+            .of(Some(day_three))
+            .unwrap()
+            .remove(0);
+        let first = alarm.first(day_three, day_three);
+        (!alarm.acknowledged_after(first)).then_some(first)
+    };
+    let thunderbird = |raw: &str| {
+        outside_alarms(raw)
+            .into_iter()
+            .filter(|line| line.starts_with("X-MOZ-"))
+            .collect::<Vec<_>>()
+    };
+
+    let now = day_three - 13 * 60_000;
+    let until = now + 5 * 60_000;
+    let out = acknowledge(&raw, now, Some(until));
+    // The series' alarms stay as they were; the snooze and the mark go on
+    // the series, in place of Thunderbird's snooze of the occurrence.
+    assert_eq!(alarm_blocks(&out), alarm_blocks(&raw));
+    assert_eq!(
+        thunderbird(&out),
+        [
+            format!("{}20261102T085000Z", snooze_of(day_two)),
+            format!("X-MOZ-LASTACK:{}", fmt_utc(now)),
+            format!("{}20261103T085200Z", snooze_of(day_three)),
+        ]
+    );
+    assert_eq!(reminds(&out), Some(until));
+
+    // Snoozed again, then dismissed: on the series' alarms, with nothing
+    // left to bring it back.
+    let later = until + 5 * 60_000;
+    let again = acknowledge(&out, until, Some(later));
+    assert_eq!(reminds(&again), Some(later));
+    let done = acknowledge(&again, later, None);
+    assert_eq!(
+        alarm_blocks(&done),
+        [format!(
+            "{}|ACKNOWLEDGED:{}",
+            alarm_blocks(&raw)[0],
+            fmt_utc(later)
+        )]
+    );
+    assert_eq!(
+        thunderbird(&done),
+        [
+            format!("{}20261102T085000Z", snooze_of(day_two)),
+            format!("X-MOZ-LASTACK:{}", fmt_utc(later)),
+        ]
+    );
+    assert_eq!(reminds(&done), None);
+}
+
+#[test]
+fn a_reminder_dismissed_or_snoozed_later_elsewhere_stays_so() {
+    let (dismissed, marked) = (
+        calendar(
+            "DTSTART:20261102T090000Z\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\n\
+             DESCRIPTION:Soon\r\nTRIGGER:-PT15M\r\nACKNOWLEDGED:20261102T085000Z\r\n\
+             END:VALARM\r\n",
+            "",
+        ),
+        calendar(
+            "DTSTART:20261102T090000Z\r\nX-MOZ-LASTACK:20261102T085000Z\r\n\
+             BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Soon\r\nTRIGGER:-PT15M\r\n\
+             END:VALARM\r\n",
+            "",
+        ),
+    );
+    let (before, after) = (at(2026, 11, 2, 8, 47), at(2026, 11, 2, 8, 51));
+    for raw in [&dismissed, &marked] {
+        for until in [None, Some(before + 5 * 60_000)] {
+            let ack = |at| acknowledged(raw, "a@example.com", &acknowledgement(None, at, until));
+            assert_eq!(ack(before), None, "{raw}");
+            assert!(ack(after).is_some(), "{raw}");
+        }
+    }
+}
+
+#[test]
+fn an_occurrence_changed_on_its_own_is_dismissed_and_snoozed_there() {
+    let raw = calendar(
+        "DTSTART:20261102T090000Z\r\nRRULE:FREQ=DAILY\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\n\
+         DESCRIPTION:Soon\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n",
+        "BEGIN:VEVENT\r\nUID:a@example.com\r\nRECURRENCE-ID:20261103T090000Z\r\n\
+         DTSTART:20261103T100000Z\r\nBEGIN:VALARM\r\nUID:moved\r\nACTION:DISPLAY\r\n\
+         DESCRIPTION:Moved\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\n",
+    );
+    let now = at(2026, 11, 3, 9, 47);
+    let out = acknowledged(
+        &raw,
+        "a@example.com",
+        &acknowledgement(Some(at(2026, 11, 3, 9, 0)), now, Some(now + 5 * 60_000)),
+    )
+    .unwrap();
+    let blocks = alarm_blocks(&out);
+    assert_eq!(blocks.len(), 3, "{out}");
+    // The series' alarm stays as it was.
+    assert_eq!(blocks[0], alarm_blocks(&raw)[0]);
+    assert_eq!(
+        blocks[1],
+        format!(
+            "UID:moved|ACTION:DISPLAY|DESCRIPTION:Moved|TRIGGER:-PT15M|ACKNOWLEDGED:{}",
+            fmt_utc(now)
+        )
+    );
+    assert!(
+        blocks[2]
+            .ends_with("TRIGGER;VALUE=DATE-TIME:20261103T095200Z|RELATED-TO;RELTYPE=SNOOZE:moved"),
+        "{}",
+        blocks[2]
+    );
+    // Thunderbird's mark goes on the series, where it reads it.
+    let all = lines(&out);
+    let occurrence = all
+        .iter()
+        .position(|line| line.starts_with("RECURRENCE-ID"))
+        .unwrap();
+    let marks: Vec<usize> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("X-MOZ-LASTACK:"))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(marks.len(), 1);
+    assert!(marks[0] < occurrence);
+}
+
+#[test]
+fn a_reminder_of_an_event_the_copy_lacks_changes_nothing() {
+    let raw = calendar(
+        "DTSTART:20261102T090000Z\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Soon\r\n\
+         TRIGGER:-PT15M\r\nEND:VALARM\r\n",
+        "",
+    );
+    let now = at(2026, 11, 2, 8, 50);
+    assert_eq!(
+        acknowledged(&raw, "b@example.com", &acknowledgement(None, now, None)),
+        None
+    );
+    assert_eq!(
+        acknowledged(
+            "not a calendar",
+            "a@example.com",
+            &acknowledgement(None, now, None)
+        ),
+        None
+    );
+}
+
+/// The VEVENT of its own that the occurrence `original` names has in `raw`.
+fn occurrence_of(raw: &str, original: i64) -> IcsEvent {
+    parse_ics(raw)
+        .into_iter()
+        .find(|event| event.is_occurrence(original))
+        .unwrap()
+}
+
+/// When the occurrences of `raw`'s series start in November 2026.
+fn november_starts(raw: &str) -> Vec<i64> {
+    let series = event_of(raw);
+    let length = series.ends_at_ms.unwrap() - series.starts_at_ms;
+    crate::caldav::rrule::expand(
+        series.rrule.as_deref().unwrap(),
+        series.starts_at_ms,
+        length,
+        series.all_day,
+        Some(raw),
+        at(2026, 11, 1, 0, 0),
+        at(2026, 12, 1, 0, 0),
+    )
+    .unwrap()
+    .into_iter()
+    .map(|occurrence| occurrence.start)
+    .collect()
+}
+
+#[test]
+fn one_occurrence_changes_in_a_vevent_of_its_own() {
+    // A weekly meeting at 10:00 in Madrid, an hour ahead of UTC in winter.
+    let raw = calendar(
+        "DTSTART;TZID=Europe/Madrid:20261102T100000\r\nDTEND;TZID=Europe/Madrid:20261102T110000\r\n\
+         RRULE:FREQ=WEEKLY\r\nSUMMARY:Planning\r\nLOCATION:Room 1\r\nSEQUENCE:2\r\n\
+         ORGANIZER:mailto:me@example.com\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:sam@example.com\r\n\
+         BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n",
+        "",
+    );
+    // Saved as it reads, an occurrence needs no VEVENT of its own.
+    let original = at(2026, 11, 9, 9, 0);
+    let mut edit = OccurrenceEdit {
+        summary: Some("Planning"),
+        location: Some("Room 1"),
+        description: None,
+        join_url: None,
+        starts_at: Some(original),
+        length: Some(3_600_000),
+        stamp_ms: at(2026, 11, 1, 0, 0),
+    };
+    assert_eq!(
+        occurrence_edited(&raw, "a@example.com", original, &edit).as_deref(),
+        Some(raw.as_str())
+    );
+    // The second one moves to 11:30, lasts longer and takes another title.
+    edit.summary = Some("Planning (long)");
+    edit.starts_at = Some(at(2026, 11, 9, 10, 30));
+    edit.length = Some(5_400_000);
+    let out = occurrence_edited(&raw, "a@example.com", original, &edit).unwrap();
+    // Made again, as when it is tried again, the change changes nothing.
+    assert_eq!(
+        occurrence_edited(&out, "a@example.com", original, &edit).as_deref(),
+        Some(out.as_str())
+    );
+    let series = event_of(&out);
+    assert_eq!(series.summary.as_deref(), Some("Planning"));
+    assert_eq!(
+        (series.starts_at_ms, series.sequence),
+        (at(2026, 11, 2, 9, 0), 2)
+    );
+    let own = occurrence_of(&out, original);
+    assert_eq!(own.summary.as_deref(), Some("Planning (long)"));
+    assert_eq!(
+        (own.starts_at_ms, own.ends_at_ms),
+        (at(2026, 11, 9, 10, 30), Some(at(2026, 11, 9, 12, 0)))
+    );
+    assert_eq!(own.location.as_deref(), Some("Room 1"));
+    assert_eq!((own.sequence, own.rrule.as_deref()), (3, None));
+    // The guests keep their answers, and the reminder comes along.
+    assert_eq!(own.attendees.len(), 1);
+    assert_eq!(own.attendees[0].partstat.as_deref(), Some("ACCEPTED"));
+    let written = lines(&out);
+    assert!(
+        written
+            .iter()
+            .any(|line| line == "RECURRENCE-ID:20261109T090000Z"),
+        "{out}"
+    );
+    assert_eq!(
+        written
+            .iter()
+            .filter(|line| *line == "BEGIN:VALARM")
+            .count(),
+        2,
+        "{out}"
+    );
+    assert_eq!(
+        november_starts(&out),
+        [
+            at(2026, 11, 2, 9, 0),
+            at(2026, 11, 9, 10, 30),
+            at(2026, 11, 16, 9, 0),
+            at(2026, 11, 23, 9, 0),
+            at(2026, 11, 30, 9, 0),
+        ]
+    );
+}
+
+#[test]
+fn an_occurrence_keeps_what_it_did_not_change_as_the_series_has_it() {
+    let raw = calendar(
+        "DTSTART;TZID=Europe/Madrid:20261102T100000\r\nDTEND;TZID=Europe/Madrid:20261102T110000\r\n\
+         RRULE:FREQ=WEEKLY\r\nSUMMARY:Planning\r\nLOCATION:Room 1\r\n",
+        "",
+    );
+    let original = at(2026, 11, 9, 9, 0);
+    let moved = OccurrenceEdit {
+        summary: None,
+        location: None,
+        description: None,
+        join_url: None,
+        starts_at: Some(at(2026, 11, 9, 10, 0)),
+        length: None,
+        stamp_ms: at(2026, 11, 1, 0, 0),
+    };
+    // Moved alone while the series was renamed and got longer elsewhere:
+    // the occurrence keeps its new time and takes the rest from the series.
+    let renamed = raw
+        .replace("SUMMARY:Planning", "SUMMARY:Review")
+        .replace("20261102T110000", "20261102T113000");
+    let out = occurrence_edited(&renamed, "a@example.com", original, &moved).unwrap();
+    let own = occurrence_of(&out, original);
+    assert_eq!(own.summary.as_deref(), Some("Review"));
+    assert_eq!(own.location.as_deref(), Some("Room 1"));
+    assert_eq!(
+        (own.starts_at_ms, own.ends_at_ms),
+        (at(2026, 11, 9, 10, 0), Some(at(2026, 11, 9, 11, 30)))
+    );
+    // An empty place removes its own.
+    let cleared = OccurrenceEdit {
+        location: Some(""),
+        starts_at: None,
+        ..moved
+    };
+    let out = occurrence_edited(&out, "a@example.com", original, &cleared).unwrap();
+    let own = occurrence_of(&out, original);
+    assert_eq!(own.location, None);
+    assert_eq!(own.starts_at_ms, at(2026, 11, 9, 10, 0));
+}
+
+#[test]
+fn an_occurrence_with_a_vevent_of_its_own_changes_there() {
+    let raw = calendar(
+        "DTSTART:20261102T090000Z\r\nDTEND:20261102T100000Z\r\nRRULE:FREQ=WEEKLY\r\nSUMMARY:Weekly\r\n",
+        "BEGIN:VEVENT\r\nUID:a@example.com\r\nRECURRENCE-ID:20261109T090000Z\r\n\
+         DTSTART:20261109T100000Z\r\nDTEND:20261109T110000Z\r\nSUMMARY:Weekly (moved)\r\n\
+         SEQUENCE:1\r\nATTENDEE;PARTSTAT=DECLINED:mailto:sam@example.com\r\n\
+         X-SERVER-KEEPS:this\r\nEND:VEVENT\r\n",
+    );
+    let original = at(2026, 11, 9, 9, 0);
+    let out = occurrence_edited(
+        &raw,
+        "a@example.com",
+        original,
+        &OccurrenceEdit {
+            summary: None,
+            location: None,
+            description: None,
+            join_url: None,
+            starts_at: Some(at(2026, 11, 9, 11, 0)),
+            length: None,
+            stamp_ms: at(2026, 11, 1, 0, 0),
+        },
+    )
+    .unwrap();
+    let copies = parse_ics(&out)
+        .into_iter()
+        .filter(|event| event.is_occurrence(original))
+        .count();
+    assert_eq!(copies, 1, "{out}");
+    let own = occurrence_of(&out, original);
+    assert_eq!(
+        (own.starts_at_ms, own.sequence),
+        (at(2026, 11, 9, 11, 0), 2)
+    );
+    let written = lines(&out);
+    for line in [
+        "SUMMARY:Weekly (moved)",
+        "X-SERVER-KEEPS:this",
+        "ATTENDEE;PARTSTAT=DECLINED:mailto:sam@example.com",
+        "DTSTART:20261109T110000Z",
+    ] {
+        assert!(written.iter().any(|written| written == line), "{out}");
+    }
+}
+
+#[test]
+fn an_occurrence_taken_out_is_left_out_of_the_series() {
+    let raw = calendar(
+        "DTSTART;TZID=Europe/Madrid:20261102T100000\r\nDTEND;TZID=Europe/Madrid:20261102T110000\r\n\
+         RRULE:FREQ=WEEKLY\r\nSUMMARY:Planning\r\nSEQUENCE:2\r\n\
+         BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n",
+        "BEGIN:VEVENT\r\nUID:a@example.com\r\nRECURRENCE-ID;TZID=Europe/Madrid:20261116T100000\r\n\
+         DTSTART;TZID=Europe/Madrid:20261116T120000\r\nDTEND;TZID=Europe/Madrid:20261116T130000\r\n\
+         SUMMARY:Planning (moved)\r\nEND:VEVENT\r\n",
+    );
+    let stamp = at(2026, 11, 1, 0, 0);
+    // The second occurrence, as the series has it.
+    let out = without_occurrence(&raw, "a@example.com", at(2026, 11, 9, 9, 0), stamp).unwrap();
+    let written = lines(&out);
+    let exdate = written
+        .iter()
+        .position(|line| line == "EXDATE;TZID=Europe/Madrid:20261109T100000")
+        .unwrap_or_else(|| panic!("{out}"));
+    let alarm = written
+        .iter()
+        .position(|line| line == "BEGIN:VALARM")
+        .unwrap();
+    assert!(exdate < alarm, "{out}");
+    assert_eq!(event_of(&out).sequence, 3);
+    // The third, which has a VEVENT of its own.
+    let third = at(2026, 11, 16, 9, 0);
+    let out = without_occurrence(&out, "a@example.com", third, stamp).unwrap();
+    let written = lines(&out);
+    assert!(
+        written
+            .iter()
+            .any(|line| line == "EXDATE;TZID=Europe/Madrid:20261116T100000"),
+        "{out}"
+    );
+    assert!(
+        !written.iter().any(|line| line.starts_with("RECURRENCE-ID")),
+        "{out}"
+    );
+    assert_eq!(event_of(&out).sequence, 4);
+    // Taking one out again changes nothing.
+    assert_eq!(
+        without_occurrence(&out, "a@example.com", third, stamp).as_deref(),
+        Some(out.as_str())
+    );
+    assert_eq!(
+        without_occurrence(&out, "b@example.com", third, stamp),
+        None
+    );
+    assert_eq!(
+        november_starts(&out),
+        [
+            at(2026, 11, 2, 9, 0),
+            at(2026, 11, 23, 9, 0),
+            at(2026, 11, 30, 9, 0),
+        ]
+    );
+}
+
+#[test]
+fn an_all_day_occurrence_is_left_out_by_its_date() {
+    let raw = calendar(
+        "DTSTART;VALUE=DATE:20261102\r\nDTEND;VALUE=DATE:20261103\r\nRRULE:FREQ=WEEKLY\r\n",
+        "",
+    );
+    let out = without_occurrence(&raw, "a@example.com", at(2026, 11, 9, 0, 0), 0).unwrap();
+    assert!(
+        lines(&out)
+            .iter()
+            .any(|line| line == "EXDATE;VALUE=DATE:20261109"),
+        "{out}"
+    );
+}
+
+/// A weekly meeting at 10:00 in Madrid from October 19, in summer time,
+/// until December 7, past the change to winter time on October 25. Two
+/// occurrences are left out, in either form, the one on November 16 has a
+/// VEVENT of its own as the series has it but for its place, and the one on
+/// November 23 was moved and renamed on its own.
+fn planning_series() -> String {
+    calendar(
+        "DTSTART;TZID=Europe/Madrid:20261019T100000\r\nDTEND;TZID=Europe/Madrid:20261019T110000\r\n\
+         RRULE:FREQ=WEEKLY;UNTIL=20261207T090000Z\r\nSUMMARY:Planning\r\n\
+         EXDATE;TZID=Europe/Madrid:20261102T100000\r\nEXDATE:20261109T090000Z\r\n",
+        "BEGIN:VEVENT\r\nUID:a@example.com\r\nRECURRENCE-ID;TZID=Europe/Madrid:20261116T100000\r\n\
+         DTSTART;TZID=Europe/Madrid:20261116T100000\r\nDTEND;TZID=Europe/Madrid:20261116T110000\r\n\
+         SUMMARY:Planning\r\nLOCATION:Room 2\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:a@example.com\r\nRECURRENCE-ID:20261123T090000Z\r\n\
+         DTSTART:20261123T110000Z\r\nDTEND:20261123T120000Z\r\nSUMMARY:Planning (moved)\r\n\
+         END:VEVENT\r\n",
+    )
+}
+
+#[test]
+fn occurrences_follow_their_series_but_keep_their_own_changes() {
+    let raw = planning_series();
+    let event = event_of(&raw);
+    // Every meeting moves to 10:30, 8:30 UTC in summer, and is renamed.
+    let mut edit = unchanged(&event);
+    edit.summary = Some("Review");
+    edit.starts_at = at(2026, 10, 19, 8, 30);
+    edit.ends_at = Some(at(2026, 10, 19, 9, 30));
+    let out = edited(&raw, &edit).unwrap();
+    let written = lines(&out);
+    for line in [
+        "DTSTART;TZID=Europe/Madrid:20261019T103000",
+        "EXDATE;TZID=Europe/Madrid:20261102T103000",
+        // 10:30 in Madrid is 9:30 UTC in winter.
+        "EXDATE:20261109T093000Z",
+        "RRULE:FREQ=WEEKLY;UNTIL=20261207T093000Z",
+        "RECURRENCE-ID;TZID=Europe/Madrid:20261116T103000",
+        "DTSTART;TZID=Europe/Madrid:20261116T103000",
+        "DTEND;TZID=Europe/Madrid:20261116T113000",
+        "LOCATION:Room 2",
+        "RECURRENCE-ID:20261123T093000Z",
+        // Moved on its own, it keeps its time and its title.
+        "DTSTART:20261123T110000Z",
+        "SUMMARY:Planning (moved)",
+    ] {
+        assert!(
+            written.iter().any(|written| written == line),
+            "{line} in {out}"
+        );
+    }
+    let renamed = written
+        .iter()
+        .filter(|line| *line == "SUMMARY:Review")
+        .count();
+    assert_eq!(renamed, 2, "{out}");
+    assert_eq!(
+        november_starts(&out),
+        [
+            at(2026, 11, 16, 9, 30),
+            at(2026, 11, 23, 11, 0),
+            at(2026, 11, 30, 9, 30),
+        ]
+    );
+}
+
+#[test]
+fn a_series_moves_its_dates_by_its_own_clock() {
+    let raw = planning_series();
+    let event = event_of(&raw);
+    // A week later, after the change to winter time: 7 days on Madrid's
+    // clock, which is 7 days and an hour in UTC.
+    let mut edit = unchanged(&event);
+    edit.starts_at = at(2026, 10, 26, 9, 0);
+    edit.ends_at = Some(at(2026, 10, 26, 10, 0));
+    let written = lines(&edited(&raw, &edit).unwrap());
+    for line in [
+        "EXDATE;TZID=Europe/Madrid:20261109T100000",
+        "EXDATE:20261116T090000Z",
+        "RECURRENCE-ID;TZID=Europe/Madrid:20261123T100000",
+        "RECURRENCE-ID:20261130T090000Z",
+        "RRULE:FREQ=WEEKLY;UNTIL=20261214T090000Z",
+    ] {
+        assert!(
+            written.iter().any(|written| written == line),
+            "{line} in {written:?}"
+        );
+    }
+}
+
+#[test]
+fn an_all_day_series_moves_its_dates_by_days() {
+    let raw = calendar(
+        "DTSTART;VALUE=DATE:20261102\r\nDTEND;VALUE=DATE:20261103\r\nRRULE:FREQ=WEEKLY\r\n\
+         EXDATE;VALUE=DATE:20261109\r\n",
+        "",
+    );
+    let event = event_of(&raw);
+    let mut edit = unchanged(&event);
+    edit.starts_at = at(2026, 11, 3, 0, 0);
+    edit.ends_at = Some(at(2026, 11, 4, 0, 0));
+    let written = lines(&edited(&raw, &edit).unwrap());
+    assert!(
+        written
+            .iter()
+            .any(|line| line == "EXDATE;VALUE=DATE:20261110"),
+        "{written:?}"
+    );
+}
+
+#[test]
+fn an_event_that_does_not_repeat_moves_alone() {
+    let raw = calendar(
+        "DTSTART:20261102T090000Z\r\nDTEND:20261102T100000Z\r\nEXDATE:20261109T090000Z\r\n",
+        "",
+    );
+    let event = event_of(&raw);
+    let mut edit = unchanged(&event);
+    edit.starts_at = at(2026, 11, 2, 10, 0);
+    edit.ends_at = Some(at(2026, 11, 2, 11, 0));
+    let written = lines(&edited(&raw, &edit).unwrap());
+    assert!(
+        written.iter().any(|line| line == "EXDATE:20261109T090000Z"),
+        "{written:?}"
+    );
+}

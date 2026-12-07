@@ -1155,6 +1155,46 @@ pub fn held_series(conn: &Connection, event_id: i64) -> Result<Option<(String, i
         .optional()?)
 }
 
+/// The event's copy with one of its occurrences changed or deleted (see
+/// [`crate::caldav::task::QueuedOccurrence`]), before it goes to the server
+/// or as it went (`etag`, its version there). The series' own fields stay as
+/// they are. Its SEQUENCE stays at least the copy's, and above it while an
+/// edit of the series is still to go up over this copy.
+pub fn set_occurrence_copy(
+    conn: &Connection,
+    event_id: i64,
+    etag: Option<&str>,
+    ical_raw: &str,
+) -> Result<()> {
+    let sequence = crate::calendar::parse_ics(ical_raw)
+        .iter()
+        .find(|event| event.recurrence_id_ms.is_none())
+        .map_or(0, |series| series.sequence);
+    conn.execute(
+        "UPDATE calendar_events SET etag = COALESCE(?2, etag), ical_raw = ?3,
+            sequence = MAX(sequence, ?4 + dirty)
+         WHERE id = ?1",
+        params![event_id, etag, ical_raw, sequence],
+    )?;
+    Ok(())
+}
+
+/// The event's copy with an edit of its series written into it before the
+/// edit goes up (see [`crate::caldav::push::edited_copy`]), and the rule it
+/// repeats by there, whose end moves with the series.
+pub fn set_series_copy(
+    conn: &Connection,
+    event_id: i64,
+    ical_raw: &str,
+    rrule: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE calendar_events SET ical_raw = ?2, rrule = COALESCE(?3, rrule) WHERE id = ?1",
+        params![event_id, ical_raw, rrule],
+    )?;
+    Ok(())
+}
+
 /// Keep the event's iCalendar text as it now reads, such as with the user's
 /// answer in it. The event isn't sent anywhere for this.
 pub fn set_ical_raw(conn: &Connection, event_id: i64, raw: &str) -> Result<()> {
@@ -2113,6 +2153,8 @@ mod tests {
                 all_day: false,
                 attendees: Vec::new(),
                 notify: false,
+                occurrence: None,
+                series: false,
             };
             update_local_fields(&c, &args, &[]).unwrap();
         }
@@ -2254,6 +2296,8 @@ mod tests {
             all_day: false,
             attendees: Vec::new(),
             notify: false,
+            occurrence: None,
+            series: false,
         };
         let edited = |c: &Connection| sync_row_for(c, id).unwrap().unwrap().edited;
         // The same address in another case is the same guest.
@@ -2315,6 +2359,8 @@ mod tests {
             all_day: false,
             attendees: Vec::new(),
             notify: false,
+            occurrence: None,
+            series: false,
         };
         update_local_fields(&c, &edit("Review", None), &[]).unwrap();
         let pushed = dirty_rows(&c, 1).unwrap().remove(0);
@@ -2372,6 +2418,8 @@ mod tests {
                 email: "bob@test.dev".into(),
             }],
             notify: true,
+            occurrence: None,
+            series: false,
         };
         let atts = vec![EventAttendee {
             email: "bob@test.dev".into(),
