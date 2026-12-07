@@ -340,8 +340,8 @@ component AnswerField inherits VerticalLayout {
 }
 
 // Display-ready metadata dialog shared by calendar collections and events.
-// Local events expose edit/delete actions; provider data remains read-only,
-// and API identifiers and credentials stay in Rust/the core.
+// The core supplies editing rights independently of where an event was
+// created. API identifiers and credentials stay in Rust/the core.
 export component CalendarDetailsDialog inherits Rectangle {
     in-out property <bool> open: false;
     in property <bool> compact: false;
@@ -373,6 +373,8 @@ export component CalendarDetailsDialog inherits Rectangle {
     // The event's web page, shown unless it is the meeting link.
     in property <string> url;
     in property <bool> editable: false;
+    // An event of the user's own made here, which they can delete.
+    in property <bool> deletable: false;
     in property <color> accent;
     in property <color> accent-soft;
     in property <color> border;
@@ -538,7 +540,7 @@ export component CalendarDetailsDialog inherits Rectangle {
 
         Rectangle { x: 0px; y: parent.height - 64px; width: parent.width; height: 1px; background: root.border-subtle; }
         Button {
-            visible: root.kind == "event" && root.editable;
+            visible: root.kind == "event" && root.deletable;
             x: 24px;
             // Centered in the 64px band under the divider.
             y: parent.height - 32px - self.height / 2;

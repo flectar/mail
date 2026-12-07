@@ -478,8 +478,10 @@ export component FunctionalCalendarView inherits Rectangle {
     callback set-source-enabled(int, bool);
     callback toggle-agenda-filter(int, bool);
     callback clear-agenda-filters;
-    callback edit-event(int);
-    callback delete-event(int);
+    // Edit or delete the event with this id, or for one occurrence of a
+    // repeating event the occurrence its RECURRENCE-ID names (else empty).
+    callback edit-event(int, string);
+    callback delete-event(int, string);
     // Answer the invitation with this id: "accepted", "tentative" or
     // "declined", and for one occurrence its RECURRENCE-ID (else empty).
     callback answer-event(int, string, string);
@@ -510,6 +512,7 @@ export component FunctionalCalendarView inherits Rectangle {
     private property <string> detail-url: "";
     private property <int> detail-event-id: 0;
     private property <bool> detail-event-editable: false;
+    private property <bool> detail-event-deletable: false;
     private property <bool> detail-answerable: false;
     private property <bool> detail-removable: false;
     private property <string> detail-my-answer: "";
@@ -566,6 +569,7 @@ export component FunctionalCalendarView inherits Rectangle {
         root.detail-url = "";
         root.detail-event-id = 0;
         root.detail-event-editable = false;
+        root.detail-event-deletable = false;
         root.detail-answerable = false;
         root.detail-removable = false;
         root.detail-my-answer = "";
@@ -595,6 +599,7 @@ export component FunctionalCalendarView inherits Rectangle {
         root.detail-url = event.url;
         root.detail-event-id = event.id;
         root.detail-event-editable = event.editable;
+        root.detail-event-deletable = event.deletable;
         root.detail-answerable = event.answerable;
         root.detail-removable = event.removable;
         root.detail-my-answer = event.rsvp-status;
@@ -1262,6 +1267,7 @@ export component FunctionalCalendarView inherits Rectangle {
         join-url: root.detail-join-url;
         url: root.detail-url;
         editable: root.detail-event-editable;
+        deletable: root.detail-event-deletable;
         answerable: root.detail-answerable;
         removable: root.detail-removable;
         my-answer: root.detail-my-answer;
@@ -1276,7 +1282,7 @@ export component FunctionalCalendarView inherits Rectangle {
         open-link(url) => { root.open-link(url); }
         edit-event => {
             root.detail-open = false;
-            root.edit-event(root.detail-event-id);
+            root.edit-event(root.detail-event-id, root.detail-repeats ? root.detail-recurrence-id : "");
         }
         delete-event => { root.delete-confirmation-open = true; }
         answer(response, whole) => {
@@ -1285,7 +1291,7 @@ export component FunctionalCalendarView inherits Rectangle {
         }
         remove-event => {
             root.detail-open = false;
-            root.delete-event(root.detail-event-id);
+            root.delete-event(root.detail-event-id, "");
         }
     }
 
@@ -1293,10 +1299,14 @@ export component FunctionalCalendarView inherits Rectangle {
         width: parent.width;
         height: parent.height;
         open <=> root.delete-confirmation-open;
-        title: @tr("Delete this event?");
-        description: @tr("This event will be removed from your calendar.");
+        // One event of a repeating series goes alone, or with all the others.
+        title: root.detail-repeats ? @tr("Delete a repeating event?") : @tr("Delete this event?");
+        description: root.detail-repeats
+            ? @tr("Delete only this event, or every event in the series?")
+            : @tr("This event will be removed from your calendar.");
         detail: @tr("This action cannot be undone.");
-        confirm-label: @tr("Delete event");
+        confirm-label: root.detail-repeats ? @tr("Delete this event") : @tr("Delete event");
+        alternative-label: root.detail-repeats ? @tr("Delete all events") : "";
         cancel-label: @tr("Keep event");
         icon: @image-url("../icons/lucide/outline/trash.svg");
         surface: root.surface-color;
@@ -1306,7 +1316,11 @@ export component FunctionalCalendarView inherits Rectangle {
         muted-color: root.secondary-color;
         confirmed => {
             root.detail-open = false;
-            root.delete-event(root.detail-event-id);
+            root.delete-event(root.detail-event-id, root.detail-repeats ? root.detail-recurrence-id : "");
+        }
+        alternative-confirmed => {
+            root.detail-open = false;
+            root.delete-event(root.detail-event-id, "");
         }
     }
 }

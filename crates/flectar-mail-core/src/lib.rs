@@ -16,6 +16,7 @@ pub mod db;
 pub mod device_sync;
 pub mod embed;
 pub mod error;
+mod event_edit;
 mod event_reminders;
 pub mod events;
 mod file_io;
@@ -8767,12 +8768,23 @@ impl Core {
     }
 
     pub async fn list_events(&self, start_ms: i64, end_ms: i64) -> Result<Vec<CalendarEvent>> {
-        let (mut events, masters) = self
+        let (mut events, masters, calendars, schedulings) = self
             .calendar_db
             .read(move |conn| {
+                let calendars = repo::caldav::list_calendars(conn, None)?;
+                let mut schedulings = HashMap::new();
+                for calendar in &calendars {
+                    if let Some((scheduling, _)) =
+                        repo::caldav::scheduling(conn, calendar.connection_id)?
+                    {
+                        schedulings.insert(calendar.connection_id, scheduling);
+                    }
+                }
                 Ok((
                     repo::calendar::list_range(conn, start_ms, end_ms)?,
                     repo::calendar::recurring_masters(conn, end_ms)?,
+                    calendars,
+                    schedulings,
                 ))
             })
             .await?;
@@ -8819,6 +8831,17 @@ impl Core {
         }
         events.sort_by_key(|e| e.starts_at);
         mark_invitations(&mut events, &own);
+        for event in &mut events {
+            let calendar = event
+                .calendar_id
+                .and_then(|id| calendars.iter().find(|calendar| calendar.id == id));
+            event.editable = event_edit::allowed(
+                event,
+                calendar,
+                own.get(&event.account_id),
+                calendar.and_then(|calendar| schedulings.get(&calendar.connection_id)),
+            );
+        }
         Ok(events)
     }
 
@@ -8944,7 +8967,7 @@ impl Core {
                 ends_at_ms: args.ends_at,
                 dtstamp_ms: now_ms(),
             });
-            let body_text = invite_body_text(&args);
+            let body_text = invite_body_text("You are invited", &args);
             self.send_calendar_mail(CalendarMail {
                 account_id,
                 from: None,
@@ -9235,27 +9258,112 @@ impl Core {
             .ok_or_else(|| CoreError::NotFound("event".into()))
     }
 
-    /// Edit an event we organize. The change is applied locally at once,
-    /// attendees get an updated REQUEST ICS (bumped SEQUENCE) when `notify`,
-    /// and CalDAV-backed events are flagged for the next push.
+    /// Edit an event: one made here, or one of the user's own on a calendar
+    /// server, as [`event_edit::allowed`] says. The change is applied here at
+    /// once and goes up to the event's server, and with `notify` the
+    /// meeting's guests that no calendar server tells hear of it by mail
+    /// (see [`Self::tell_guests`]). One occurrence of a repeating event
+    /// changes on its own, or every event of the series as it did (see
+    /// [`UpdateEventArgs::occurrence`]).
     pub async fn update_event(&self, args: UpdateEventArgs) -> Result<CalendarEvent> {
-        if args.summary.trim().is_empty() {
-            return Err(CoreError::Other("event needs a title".into()));
-        }
-        if args.ends_at <= args.starts_at {
+        if args.ends_at.is_some_and(|end| end <= args.starts_at) {
             return Err(CoreError::Other("event must end after it starts".into()));
         }
         let event_id = args.event_id;
-        let existing = self
-            .calendar_db
-            .read(move |conn| repo::calendar::get(conn, event_id))
-            .await?
-            .ok_or_else(|| CoreError::NotFound("event".into()))?;
-        if !existing.is_local {
+        let (stored, calendar, scheduling) = self.edit_context(event_id).await?;
+        let existing = stored.event.clone();
+        // An event without a title may stay so, as it came.
+        if args.summary.trim().is_empty()
+            && existing
+                .summary
+                .as_deref()
+                .is_some_and(|summary| !summary.trim().is_empty())
+        {
+            return Err(CoreError::Other("event needs a title".into()));
+        }
+        let account_id = existing.account_id;
+        let (account, config, own) = self
+            .db
+            .read(move |conn| {
+                Ok((
+                    repo::accounts::get(conn, account_id)?,
+                    repo::accounts::get_config(conn, account_id)?,
+                    repo::sender_identities::own_addresses(conn, account_id)?,
+                ))
+            })
+            .await?;
+        if !event_edit::allowed(
+            &existing,
+            calendar.as_ref(),
+            Some(&own),
+            scheduling.as_ref(),
+        ) {
             return Err(CoreError::Other(
                 "only events you organize can be edited".into(),
             ));
         }
+        if !existing.is_local
+            && stored
+                .ical_raw
+                .as_deref()
+                .is_none_or(|raw| !calendar::edit::has_series(raw, &stored.ical_uid))
+        {
+            // The edit is written into the server's copy of the event itself,
+            // never into a new one generated over a copy holding only
+            // occurrences of it, or one this app doesn't read.
+            return Err(CoreError::Other(
+                "this event's calendar copy can't be edited here".into(),
+            ));
+        }
+        // Guests told by mail need an account that sends it, and nothing
+        // changes without them hearing of it (#252): those the meeting has
+        // after the edit.
+        if args.notify
+            && let Some(account) = &account
+            && let Some(config) = &config
+            && !config.sends_mail()
+        {
+            let mut after = stored.clone();
+            after.event.attendees = guests_after_edit(&existing.attendees, &args.attendees);
+            if !guests_of(
+                &after,
+                calendar.as_ref(),
+                scheduling.as_ref(),
+                &own,
+                &account.email,
+            )
+            .is_empty()
+            {
+                return Err(receive_only_error(config));
+            }
+        }
+        let saved = args.clone();
+        let occurrence = args.occurrence.filter(|_| existing.rrule.is_some());
+        let series = match occurrence {
+            Some(occurrence) if args.series => {
+                self.series_edit_from(&existing, &args, occurrence).await?
+            }
+            _ => None,
+        };
+        let (args, own_change) = match (occurrence, series) {
+            // The occurrence on its own: as asked, or as its move to another
+            // day of the series has it (see `series_edit_from`).
+            (Some(occurrence), None) => {
+                let notify = args.notify;
+                self.change_occurrence(event_id, occurrence, Some(args))
+                    .await?;
+                if notify {
+                    self.tell_guests(event_id, &saved).await?;
+                }
+                return self
+                    .calendar_db
+                    .read(move |conn| repo::calendar::get(conn, event_id))
+                    .await?
+                    .ok_or_else(|| CoreError::NotFound("event".into()));
+            }
+            (Some(_), Some(edit)) => edit,
+            (None, _) => (args, None),
+        };
 
         let attendees = guests_after_edit(&existing.attendees, &args.attendees);
 
@@ -9266,68 +9374,451 @@ impl Core {
                 repo::calendar::update_local_fields(conn, &args_for_db, &atts_for_db)
             })
             .await?;
+        if existing.rrule.is_some() {
+            self.keep_series_copy(event_id, existing.account_id, own_change)
+                .await?;
+        }
+        self.enqueue_cal_push(event_id, existing.account_id, "cal_put")
+            .await?;
+        if args.notify {
+            self.tell_guests(event_id, &saved).await?;
+        }
+        self.bus.emit(CoreEvent::RemindersChanged);
+        self.calendar_db
+            .read(move |conn| repo::calendar::get(conn, event_id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("event".into()))
+    }
 
-        if args.notify && !args.attendees.is_empty() {
-            let account_id = existing.account_id;
-            let account = self
-                .db
-                .read(move |conn| repo::accounts::get(conn, account_id))
-                .await?
-                .ok_or_else(|| CoreError::NotFound("account".into()))?;
-            let (uid, sequence) = self
-                .calendar_db
-                .read(move |conn| repo::calendar::uid_and_sequence(conn, event_id))
-                .await?
-                .ok_or_else(|| CoreError::NotFound("event".into()))?;
-            let organizer = Address {
-                name: account.display_name.clone(),
-                email: account.email.clone(),
+    /// The event `event_id` as the push reads it, its calendar and what that
+    /// calendar's server said of its scheduling.
+    async fn edit_context(
+        &self,
+        event_id: i64,
+    ) -> Result<(
+        repo::calendar::SyncRow,
+        Option<Calendar>,
+        Option<caldav::discovery::Scheduling>,
+    )> {
+        self.calendar_db
+            .read(move |conn| {
+                let row = repo::calendar::sync_row_for(conn, event_id)?
+                    .ok_or_else(|| CoreError::NotFound("event".into()))?;
+                let calendar = row
+                    .event
+                    .calendar_id
+                    .map(|id| repo::caldav::get_calendar(conn, id))
+                    .transpose()?
+                    .flatten();
+                let scheduling = match &calendar {
+                    Some(calendar) => repo::caldav::scheduling(conn, calendar.connection_id)?
+                        .map(|(scheduling, _)| scheduling),
+                    None => None,
+                };
+                Ok((row, calendar, scheduling))
+            })
+            .await
+    }
+
+    /// Tell the guests of the meeting `event_id` of the change just made to
+    /// it, by mail (iMIP, RFC 6047): each that no calendar server tells (see
+    /// [`event_edit::guests_to_tell`]), sent the meeting as its copy here
+    /// now reads, the parts of it they are invited to (see
+    /// [`calendar::invitation_for`]), from the address that organizes it.
+    /// `saved` is the edit as saved, which the mail's text describes.
+    async fn tell_guests(&self, event_id: i64, saved: &UpdateEventArgs) -> Result<()> {
+        let (row, calendar, scheduling) = self.edit_context(event_id).await?;
+        let account_id = row.event.account_id;
+        let (account, own) = self
+            .db
+            .read(move |conn| {
+                Ok((
+                    repo::accounts::get(conn, account_id)?,
+                    repo::sender_identities::own_addresses(conn, account_id)?,
+                ))
+            })
+            .await?;
+        let account = account.ok_or_else(|| CoreError::NotFound("account".into()))?;
+        let guests = guests_of(
+            &row,
+            calendar.as_ref(),
+            scheduling.as_ref(),
+            &own,
+            &account.email,
+        );
+        if guests.is_empty() {
+            return Ok(());
+        }
+        let copy = caldav::push::build_put_body(&row, Some(&account.email));
+        let organizer = Address {
+            name: None,
+            email: row.event.organizer.clone().unwrap_or_default(),
+        };
+        let identities = self.list_sender_identities(account_id).await?;
+        let from = sender_identities::reply_sender(&identities, [&organizer]).map(|email| {
+            let name = identities
+                .iter()
+                .find(|identity| identity.email.eq_ignore_ascii_case(&email))
+                .and_then(|identity| identity.display_name.clone())
+                .or_else(|| account.display_name.clone());
+            Address { name, email }
+        });
+        // One mail for each form of the meeting, to the guests it's for.
+        let mut mails: Vec<(String, Vec<Address>)> = Vec::new();
+        for guest in guests {
+            let Some(ics) = calendar::invitation_for(&copy, "REQUEST", &guest.email) else {
+                continue;
             };
-            let ics = calendar::build_request_ics(&calendar::InviteSpec {
-                uid: &uid,
-                sequence,
-                summary: args.summary.trim(),
-                description: args.description.as_deref(),
-                location: args.location.as_deref(),
-                join_url: args.join_url.as_deref(),
-                organizer: &organizer,
-                attendees: &args.attendees,
-                starts_at_ms: args.starts_at,
-                ends_at_ms: args.ends_at,
-                dtstamp_ms: now_ms(),
-            });
-            let body = invite_body_text(&CreateEventArgs {
+            match mails.iter_mut().find(|(same, _)| *same == ics) {
+                Some((_, to)) => to.push(guest),
+                None => mails.push((ics, vec![guest])),
+            }
+        }
+        let title = match saved.summary.trim() {
+            "" => "(no title)",
+            title => title,
+        };
+        let body_text = invite_body_text(
+            "Updated invitation",
+            &CreateEventArgs {
                 account_id,
                 calendar_id: None,
-                summary: args.summary.clone(),
-                description: args.description.clone(),
-                location: args.location.clone(),
-                join_url: args.join_url.clone(),
-                starts_at: args.starts_at,
-                ends_at: args.ends_at,
-                all_day: args.all_day,
-                attendees: args.attendees.clone(),
-            });
+                summary: title.to_owned(),
+                description: saved.description.clone(),
+                location: saved.location.clone(),
+                join_url: saved.join_url.clone(),
+                starts_at: saved.starts_at,
+                ends_at: saved.ends_at.unwrap_or(saved.starts_at),
+                all_day: saved.all_day,
+                attendees: Vec::new(),
+            },
+        );
+        for (ics, to) in mails {
             self.send_calendar_mail(CalendarMail {
                 account_id,
-                from: None,
-                to: args.attendees.clone(),
-                subject: format!("Updated invitation: {}", args.summary.trim()),
-                body_text: body,
+                from: from.clone(),
+                to,
+                subject: format!("Updated invitation: {title}"),
+                body_text: body_text.clone(),
                 ics: &ics,
                 method: "REQUEST",
                 in_reply_to: None,
             })
             .await?;
         }
+        Ok(())
+    }
 
-        self.enqueue_cal_push(event_id, existing.account_id, "cal_put")
+    /// The edit of a whole series that `args` makes from its occurrence
+    /// `occurrence` (see [`UpdateEventArgs::series`]). The series moves as
+    /// far as the occurrence did, on the clock it repeats on, and takes each
+    /// field the occurrence's edit changed: its length too, as the edit
+    /// left it. With it, the change the occurrence takes on its own when it
+    /// has a VEVENT of its own, whose changes the series' edit leaves alone
+    /// (see [`calendar::edit::edited`]), so that it reads as it was saved.
+    ///
+    /// None when the series would move to another day on that clock, which
+    /// its rule doesn't follow (its BYDAY, for one): the occurrence moves on
+    /// its own then, as it does to another day here.
+    async fn series_edit_from(
+        &self,
+        existing: &CalendarEvent,
+        args: &UpdateEventArgs,
+        occurrence: i64,
+    ) -> Result<Option<(UpdateEventArgs, Option<OwnChange>)>> {
+        let event_id = existing.id;
+        let row = self
+            .calendar_db
+            .read(move |conn| repo::calendar::sync_row_for(conn, event_id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("event".into()))?;
+        let raw = row.ical_raw.as_deref();
+        let own = raw.and_then(|raw| {
+            calendar::parse_ics(raw)
+                .into_iter()
+                .find(|event| event.uid == row.ical_uid && event.is_occurrence(occurrence))
+        });
+        // How long each event of the series lasts: none take any time
+        // without an end.
+        let length = existing.ends_at.map(|end| end - existing.starts_at);
+        // The occurrence as it was shown: as its own VEVENT has it, or as
+        // the series does.
+        let (shown_start, shown_length) = match &own {
+            Some(own) => (
+                own.starts_at_ms,
+                own.ends_at_ms.map(|end| end - own.starts_at_ms).or(length),
+            ),
+            None => (occurrence, length),
+        };
+        // A field the edit changed goes to the series; the others stay as
+        // the series has them.
+        let has_own = own.is_some();
+        let pick = |saved: Option<&str>, own_text: Option<&str>, series_text: Option<&str>| {
+            let shown = if has_own { own_text } else { series_text };
+            if same_text(saved, shown) {
+                series_text.map(str::to_owned)
+            } else {
+                saved.map(str::to_owned)
+            }
+        };
+        let moved = |ms: i64| match raw {
+            Some(raw) => {
+                calendar::edit::moved_with_series(raw, &row.ical_uid, shown_start, args.starts_at)(
+                    ms,
+                )
+            }
+            None => ms + args.starts_at - shown_start,
+        };
+        let starts_at = moved(existing.starts_at);
+        if let Some(raw) = raw {
+            let (clock, _) = calendar::repetition(raw);
+            let day = |ms: i64| clock.wall(ms).map(|wall| wall.date());
+            if day(existing.starts_at) != day(starts_at) {
+                return Ok(None);
+            }
+        }
+        let saved_length = args.ends_at.map(|end| end - args.starts_at);
+        let ends_at = if saved_length == shown_length {
+            length
+        } else {
+            saved_length
+        }
+        .map(|length| starts_at + length);
+        let shown_people = match &own {
+            Some(own) => own
+                .attendees
+                .iter()
+                .map(|attendee| attendee.email.as_str())
+                .collect::<Vec<_>>(),
+            None => existing
+                .attendees
+                .iter()
+                .map(|attendee| attendee.email.as_str())
+                .collect(),
+        };
+        let same_people = args.attendees.len() == shown_people.len()
+            && args.attendees.iter().all(|address| {
+                shown_people
+                    .iter()
+                    .any(|email| email.eq_ignore_ascii_case(&address.email))
+            });
+        let attendees = if same_people {
+            existing
+                .attendees
+                .iter()
+                .map(|attendee| Address {
+                    name: attendee.name.clone(),
+                    email: attendee.email.clone(),
+                })
+                .collect()
+        } else {
+            args.attendees.clone()
+        };
+        let summary = pick(
+            Some(args.summary.trim()),
+            own.as_ref().and_then(|own| own.summary.as_deref()),
+            existing.summary.as_deref(),
+        )
+        .unwrap_or_else(|| args.summary.trim().to_owned());
+        let series = UpdateEventArgs {
+            event_id,
+            summary,
+            description: pick(
+                args.description.as_deref(),
+                own.as_ref().and_then(|own| own.description.as_deref()),
+                existing.description.as_deref(),
+            ),
+            location: pick(
+                args.location.as_deref(),
+                own.as_ref().and_then(|own| own.location.as_deref()),
+                existing.location.as_deref(),
+            ),
+            join_url: pick(
+                args.join_url.as_deref(),
+                own.as_ref().and_then(|own| own.join_url.as_deref()),
+                existing.join_url.as_deref(),
+            ),
+            starts_at,
+            ends_at,
+            all_day: existing.all_day,
+            attendees,
+            notify: args.notify,
+            occurrence: None,
+            series: false,
+        };
+        let own = own.map(|own| OwnChange {
+            original: occurrence,
+            moved: moved(occurrence),
+            change: occurrence_change(args, &own),
+        });
+        Ok(Some((series, own)))
+    }
+
+    /// Write the edit of a repeating event's series into its copy at once,
+    /// as it goes up, so that what names its occurrences moves with it here
+    /// too (see [`calendar::edit::edited`]). With `own`, one of those
+    /// occurrences then changes on its own as well (see
+    /// [`Self::series_edit_from`]).
+    async fn keep_series_copy(
+        &self,
+        event_id: i64,
+        account_id: i64,
+        own: Option<OwnChange>,
+    ) -> Result<()> {
+        let email = self
+            .db
+            .read(move |conn| Ok(repo::accounts::get(conn, account_id)?.map(|a| a.email)))
             .await?;
-        self.bus.emit(CoreEvent::RemindersChanged);
         self.calendar_db
+            .write(move |conn| {
+                let Some(row) = repo::calendar::sync_row_for(conn, event_id)? else {
+                    return Ok(());
+                };
+                let Some(mut copy) = caldav::push::edited_copy(&row, email.as_deref()) else {
+                    return Ok(());
+                };
+                if let Some(own) = own {
+                    // Changes still waiting to go up for that occurrence go
+                    // with this one, to where it moved, instead of undoing it.
+                    let waiting =
+                        repo::actions::take_waiting_occurrences(conn, event_id, own.original)?;
+                    let queued = caldav::task::QueuedOccurrence {
+                        event_id,
+                        occurrence: own.moved,
+                        change: Some(own.change),
+                        at: now_ms(),
+                    };
+                    let waited = !waiting.is_empty();
+                    let queued = queued.after(
+                        waiting
+                            .into_iter()
+                            .filter_map(|payload| serde_json::from_value(payload).ok()),
+                    );
+                    if let Some(changed) = queued.applied(&copy, &row.ical_uid) {
+                        copy = changed;
+                    }
+                    if waited && row.caldav_href.is_some() {
+                        repo::actions::enqueue(
+                            conn,
+                            account_id,
+                            caldav::task::OCCURRENCE_KIND,
+                            None,
+                            None,
+                            &serde_json::to_value(&queued)?,
+                            None,
+                        )?;
+                    }
+                }
+                let rrule = calendar::parse_ics(&copy)
+                    .into_iter()
+                    .find(|event| event.recurrence_id_ms.is_none())
+                    .and_then(|series| series.rrule);
+                repo::calendar::set_series_copy(conn, event_id, &copy, rrule.as_deref())
+            })
+            .await
+    }
+
+    /// Delete one occurrence of a repeating event, the one with this
+    /// RECURRENCE-ID (ms since the epoch, UTC): the series leaves it out from
+    /// then on (EXDATE), here at once and then on its calendar server, whose
+    /// scheduling tells its guests (RFC 6638). An event that doesn't repeat
+    /// is deleted, as [`Self::delete_event`] does without telling anyone.
+    pub async fn delete_occurrence(&self, event_id: i64, occurrence: i64) -> Result<()> {
+        let event = self
+            .calendar_db
             .read(move |conn| repo::calendar::get(conn, event_id))
             .await?
-            .ok_or_else(|| CoreError::NotFound("event".into()))
+            .ok_or_else(|| CoreError::NotFound("event".into()))?;
+        if event.rrule.is_none() {
+            return self.delete_event(event_id, false).await;
+        }
+        self.change_occurrence(event_id, occurrence, None).await
+    }
+
+    /// Change the occurrence `occurrence` of the repeating event `event_id`
+    /// on its own as `saved` has it, or delete it with None: in the event's
+    /// copy here at once, then on its calendar server (see
+    /// [`caldav::task::QueuedOccurrence`]). What goes up is what `saved`
+    /// changes in the occurrence as it reads here.
+    async fn change_occurrence(
+        &self,
+        event_id: i64,
+        occurrence: i64,
+        saved: Option<UpdateEventArgs>,
+    ) -> Result<()> {
+        let at = now_ms();
+        // One write, so that a pull can't bring a newer copy between reading
+        // the copy and writing the change into it.
+        let queued = self
+            .calendar_db
+            .write(move |conn| {
+                let row = repo::calendar::sync_row_for(conn, event_id)?
+                    .ok_or_else(|| CoreError::NotFound("event".into()))?;
+                if let Some(id) = row.event.calendar_id
+                    && repo::caldav::get_calendar(conn, id)?
+                        .is_some_and(|calendar| calendar.read_only)
+                {
+                    return Err(CoreError::Other("calendar is read-only".into()));
+                }
+                let raw = row.ical_raw.as_deref().ok_or_else(|| {
+                    CoreError::Other("the event's calendar copy isn't here yet".into())
+                })?;
+                let change = match &saved {
+                    Some(saved) => {
+                        let shown = calendar::edit::occurrence_read(raw, &row.ical_uid, occurrence)
+                            .ok_or_else(|| CoreError::NotFound("occurrence".into()))?;
+                        Some(occurrence_change(saved, &shown))
+                    }
+                    None => None,
+                };
+                let queued = caldav::task::QueuedOccurrence {
+                    event_id,
+                    occurrence,
+                    change,
+                    at,
+                };
+                let copy = queued
+                    .applied(raw, &row.ical_uid)
+                    .ok_or_else(|| CoreError::NotFound("occurrence".into()))?;
+                if copy == raw {
+                    // As it reads already, and on its way to the server if it
+                    // isn't there yet.
+                    return Ok(None);
+                }
+                repo::calendar::set_occurrence_copy(conn, event_id, None, &copy)?;
+                let account_id = row.event.account_id;
+                if row.caldav_href.is_none() {
+                    // Its first copy on the server takes the change along.
+                    return Ok(Some((account_id, false)));
+                }
+                // Changes still waiting for the same occurrence go up with
+                // this one, which keeps what they changed and it doesn't.
+                let waiting = repo::actions::take_waiting_occurrences(conn, event_id, occurrence)?;
+                let queued = queued.after(
+                    waiting
+                        .into_iter()
+                        .filter_map(|payload| serde_json::from_value(payload).ok()),
+                );
+                repo::actions::enqueue(
+                    conn,
+                    account_id,
+                    caldav::task::OCCURRENCE_KIND,
+                    None,
+                    None,
+                    &serde_json::to_value(&queued)?,
+                    None,
+                )?;
+                Ok(Some((account_id, true)))
+            })
+            .await?;
+        let Some((account_id, on_server)) = queued else {
+            return Ok(());
+        };
+        if on_server {
+            self.nudge_cal(Some(account_id)).await;
+        }
+        self.bus.emit(CoreEvent::RemindersChanged);
+        Ok(())
     }
 
     /// Delete an event. Organized events with attendees email a METHOD:CANCEL
@@ -13149,8 +13640,9 @@ fn store_discovered_calendars(
             &calendar.url,
             calendar.display_name.as_deref(),
             calendar.color.as_deref(),
-            false,
+            calendar.rights.writable == Some(false),
         )?;
+        repo::caldav::set_calendar_rights(conn, id, calendar.rights)?;
         first.get_or_insert(id);
         urls.insert(calendar.url.clone());
     }
@@ -13158,15 +13650,14 @@ fn store_discovered_calendars(
     repo::caldav::ensure_default_calendar(conn, connection.account_id, first)
 }
 
-/// Plain-text body for an outgoing invite email (the ICS carries the real
-/// event; this is what non-calendar clients show).
-/// The user's own addresses in each account that has events with guests.
+/// The user's own addresses in each account that has events with guests or
+/// an organizer to identify.
 pub(crate) async fn own_addresses_of<'a>(
     db: &Db,
     events: impl Iterator<Item = &'a CalendarEvent>,
 ) -> Result<HashMap<i64, repo::sender_identities::OwnAddresses>> {
     let accounts: Vec<i64> = events
-        .filter(|event| !event.attendees.is_empty())
+        .filter(|event| !event.attendees.is_empty() || event.organizer.is_some())
         .map(|event| event.account_id)
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
@@ -13186,6 +13677,45 @@ pub(crate) async fn own_addresses_of<'a>(
             .collect::<Result<HashMap<_, _>>>()
     })
     .await
+}
+
+/// What the edit `args` of one occurrence of a repeating event changes in
+/// it, `shown` being how it read: what differs, and nothing else.
+fn occurrence_change(
+    args: &UpdateEventArgs,
+    shown: &calendar::IcsEvent,
+) -> caldav::task::OccurrenceChange {
+    let text = |saved: Option<&str>, was: Option<&str>| {
+        (!same_text(saved, was)).then(|| saved.unwrap_or_default().trim().to_owned())
+    };
+    let length = args.ends_at.map(|end| end - args.starts_at);
+    caldav::task::OccurrenceChange {
+        summary: text(Some(&args.summary), shown.summary.as_deref()),
+        location: text(args.location.as_deref(), shown.location.as_deref()),
+        description: text(args.description.as_deref(), shown.description.as_deref()),
+        join_url: text(args.join_url.as_deref(), shown.join_url.as_deref()),
+        starts_at: (args.starts_at != shown.starts_at_ms).then_some(args.starts_at),
+        length: length
+            .filter(|length| shown.ends_at_ms.map(|end| end - shown.starts_at_ms) != Some(*length)),
+    }
+}
+
+/// The change one occurrence takes on its own with the edit of its series
+/// made from it (see [`Core::series_edit_from`]).
+struct OwnChange {
+    /// The occurrence before the edit, by its RECURRENCE-ID.
+    original: i64,
+    /// Its RECURRENCE-ID after the edit, which may move the series.
+    moved: i64,
+    change: caldav::task::OccurrenceChange,
+}
+
+/// Whether two texts are the same, an empty one being none.
+fn same_text(one: Option<&str>, other: Option<&str>) -> bool {
+    fn text(value: Option<&str>) -> Option<&str> {
+        value.map(str::trim).filter(|value| !value.is_empty())
+    }
+    text(one) == text(other)
 }
 
 /// One occurrence of the repeating `series`, with its RECURRENCE-ID. One
@@ -13268,6 +13798,28 @@ pub(crate) fn mark_invitations(
     }
 }
 
+/// The guests of the meeting `row` that this app tells of a change to it by
+/// mail, as its copy here reads (see [`event_edit::guests_to_tell`]). None
+/// for an event no one organizes.
+fn guests_of(
+    row: &repo::calendar::SyncRow,
+    calendar: Option<&Calendar>,
+    scheduling: Option<&caldav::discovery::Scheduling>,
+    own: &repo::sender_identities::OwnAddresses,
+    email: &str,
+) -> Vec<Address> {
+    let Some(organizer) = row
+        .event
+        .organizer
+        .as_deref()
+        .filter(|organizer| !organizer.trim().is_empty())
+    else {
+        return Vec::new();
+    };
+    let copy = caldav::push::build_put_body(row, Some(email));
+    event_edit::guests_to_tell(&copy, organizer, calendar.is_some(), scheduling, own)
+}
+
 /// The guests of an event after an edit to `chosen`: those it had keep their
 /// answer, role and type, and new ones are required guests yet to answer.
 fn guests_after_edit(had: &[EventAttendee], chosen: &[Address]) -> Vec<EventAttendee> {
@@ -13290,6 +13842,10 @@ fn guests_after_edit(had: &[EventAttendee], chosen: &[Address]) -> Vec<EventAtte
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "occurrence_tests.rs"]
+mod occurrence_tests;
 
 #[cfg(test)]
 mod guests_after_edit_tests {
@@ -13347,7 +13903,9 @@ mod guests_after_edit_tests {
     }
 }
 
-fn invite_body_text(args: &CreateEventArgs) -> String {
+/// The text of an invitation, for mail apps that don't show its calendar
+/// part: `heading`, then when and where the event is.
+fn invite_body_text(heading: &str, args: &CreateEventArgs) -> String {
     use chrono::TimeZone;
     let fmt = |ms: i64| {
         chrono::Local
@@ -13362,12 +13920,21 @@ fn invite_body_text(args: &CreateEventArgs) -> String {
             })
             .unwrap_or_default()
     };
+    // An all-day event ends as its last day does.
+    let last = if args.all_day {
+        args.ends_at - 86_400_000
+    } else {
+        args.ends_at
+    };
     let mut out = format!(
-        "You are invited: {}\n\nWhen: {} - {}\n",
+        "{heading}: {}\n\nWhen: {}",
         args.summary.trim(),
-        fmt(args.starts_at),
-        fmt(args.ends_at)
+        fmt(args.starts_at)
     );
+    if fmt(last) != fmt(args.starts_at) && last > args.starts_at {
+        out.push_str(&format!(" - {}", fmt(last)));
+    }
+    out.push('\n');
     if let Some(loc) = args.location.as_deref().filter(|l| !l.is_empty()) {
         out.push_str(&format!("Where: {loc}\n"));
     }
@@ -19549,6 +20116,7 @@ mod answer_route_tests {
             display_name: None,
             color: None,
             read_only: false,
+            shared_in: false,
             enabled: true,
             is_default: true,
             last_synced_at: None,

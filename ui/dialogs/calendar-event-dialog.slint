@@ -1,5 +1,6 @@
 import { HorizontalBox } from "std-widgets.slint";
 import { Button } from "../components/button.slint";
+import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { LineEdit } from "../components/controls.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
@@ -22,7 +23,21 @@ export component CalendarEventDialog inherits Rectangle {
     in property <string> time-placeholder: "13:30";
     in-out property <string> calendar_event_duration: "60";
     in-out property <int> calendar_event_color: 0;
-    callback calendar-save-event(string, string, string, string, int);
+    // One event of a repeating series is edited, from the date it had then:
+    // saving asks whether the change is for that event or for every event in
+    // the series. One moved to another day changes on its own.
+    in property <bool> calendar_event_repeats: false;
+    in property <string> calendar_event_opened_date;
+    // The event edited came without a title, and may be saved so.
+    in property <bool> calendar_event_untitled: false;
+    // The title, date, start time, duration and color, and whether the change
+    // is for every event in the series.
+    callback calendar-save-event(string, string, string, string, int, bool);
+    private property <bool> asking-series: false;
+
+    function save(series: bool) {
+        root.calendar-save-event(root.calendar_event_title, root.calendar_event_date, root.calendar_event_time, root.calendar_event_duration, root.calendar_event_color, series);
+    }
 
         Rectangle {
             visible: root.calendar_editor_open;
@@ -90,9 +105,35 @@ export component CalendarEventDialog inherits Rectangle {
                     height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                     text: root.calendar_event_editing ? @tr("Save") : @tr("Create");
                     primary: true;
-                    enabled: root.calendar_event_title != "";
-                    clicked => { root.calendar-save-event(root.calendar_event_title, root.calendar_event_date, root.calendar_event_time, root.calendar_event_duration, root.calendar_event_color); }
+                    enabled: root.calendar_event_title != "" || (root.calendar_event_editing && root.calendar_event_untitled);
+                    clicked => {
+                        if root.calendar_event_repeats && root.calendar_event_date == root.calendar_event_opened_date {
+                            root.asking-series = true;
+                        } else {
+                            root.save(!root.calendar_event_repeats);
+                        }
+                    }
                 }
             }
+        }
+
+        ConfirmationDialog {
+            width: parent.width;
+            height: parent.height;
+            open <=> root.asking-series;
+            title: @tr("Save a repeating event?");
+            description: @tr("Change only this event, or every event in the series?");
+            detail: @tr("Events changed on their own keep those changes.");
+            confirm-label: @tr("This event");
+            alternative-label: @tr("All events");
+            destructive: false;
+            icon: @image-url("../icons/lucide/outline/calendar.svg");
+            surface: root.surface;
+            dialog-border-color: root.border-subtle;
+            title-color: root.title-color;
+            body-color: root.title-color;
+            muted-color: root.muted-text;
+            confirmed => { root.save(false); }
+            alternative-confirmed => { root.save(true); }
         }
 }

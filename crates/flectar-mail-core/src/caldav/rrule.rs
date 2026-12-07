@@ -4,13 +4,15 @@
 //! and RECURRENCE-ID overrides read from the raw VCALENDAR. Anything fancier
 //! falls back to the master occurrence only.
 //!
-//! Timed expansion iterates machine-local wall-clock time, so a weekly 09:00
-//! meeting stays at 09:00 across DST transitions. All-day expansion uses UTC
-//! civil dates, matching the database's timezone-neutral DATE sentinel.
+//! Timed expansion iterates the wall-clock time of the event's start, in its
+//! own time zone (see [`SeriesClock`]), so a weekly 09:00 meeting stays at
+//! 09:00 there across DST transitions, wherever this device is. All-day
+//! expansion uses UTC civil dates, matching the database's timezone-neutral
+//! DATE sentinel.
 
-use chrono::{Datelike, Duration, NaiveDateTime, TimeZone, Weekday};
+use chrono::{Datelike, Duration, NaiveDateTime, Weekday};
 
-use crate::calendar::{parse_dt, parse_ics};
+use crate::calendar::{SeriesClock, parse_dt, parse_ics, repetition};
 
 /// Cap one requested expansion window. This must be anchored to the visible
 /// window, not DTSTART: otherwise an old birthday/anniversary master can never
@@ -113,32 +115,6 @@ fn parse_rule(rrule: &str) -> Option<Rule> {
         }
     }
     saw_freq.then_some(rule)
-}
-
-fn to_naive(ms: i64, all_day: bool) -> Option<NaiveDateTime> {
-    if all_day {
-        Some(chrono::Utc.timestamp_millis_opt(ms).earliest()?.naive_utc())
-    } else {
-        Some(
-            chrono::Local
-                .timestamp_millis_opt(ms)
-                .earliest()?
-                .naive_local(),
-        )
-    }
-}
-
-fn to_ms(naive: NaiveDateTime, all_day: bool) -> Option<i64> {
-    if all_day {
-        Some(chrono::Utc.from_utc_datetime(&naive).timestamp_millis())
-    } else {
-        Some(
-            chrono::Local
-                .from_local_datetime(&naive)
-                .earliest()?
-                .timestamp_millis(),
-        )
-    }
 }
 
 /// Nth weekday of the month (ord > 0) or from the end (ord < 0).
@@ -294,29 +270,23 @@ pub fn expand(
         return None;
     }
 
-    let dtstart = to_naive(dtstart_ms, all_day)?;
+    // The clock and EXDATEs of the raw calendar; all-day events repeat on
+    // their dates.
+    let (clock, mut exdates) = match ical_raw {
+        Some(raw) => repetition(raw),
+        None => (SeriesClock::device(), Vec::new()),
+    };
+    let clock = if all_day { SeriesClock::utc() } else { clock };
+    let dtstart = clock.wall(dtstart_ms)?;
     let horizon_anchor = window_start.max(dtstart_ms);
     let horizon_ms = horizon_anchor
         .saturating_add(MAX_HORIZON_MS)
         .min(window_end.max(dtstart_ms));
-    let horizon = to_naive(horizon_ms, all_day)?;
+    let horizon = clock.wall(horizon_ms)?;
 
-    // EXDATE + overrides from the raw calendar.
-    let mut exdates: Vec<i64> = Vec::new();
+    // Overrides from the raw calendar.
     let mut overrides: Vec<(i64, i64, i64)> = Vec::new(); // (orig_start, new_start, new_end)
     if let Some(raw) = ical_raw {
-        for line in unfolded_lines(raw) {
-            if let Some(rest) = line.strip_prefix("EXDATE:").or_else(|| {
-                line.split_once(':')
-                    .and_then(|(k, v)| k.starts_with("EXDATE;").then_some(v))
-            }) {
-                for tok in rest.split(',') {
-                    if let Some((ms, _)) = parse_dt(tok) {
-                        exdates.push(ms);
-                    }
-                }
-            }
-        }
         for ev in parse_ics(raw) {
             if let Some(orig) = ev.recurrence_id_ms {
                 let end = ev.ends_at_ms.unwrap_or(ev.starts_at_ms + duration_ms);
@@ -337,7 +307,7 @@ pub fn expand(
         {
             break;
         }
-        let Some(start) = to_ms(*cand, all_day) else {
+        let Some(start) = clock.instant(*cand) else {
             continue;
         };
         if let Some(until) = rule.until_ms
@@ -377,25 +347,10 @@ fn same_occurrence(a: i64, b: i64) -> bool {
     (a - b).abs() < 60_000
 }
 
-fn unfolded_lines(text: &str) -> Vec<std::borrow::Cow<'_, str>> {
-    let mut out: Vec<std::borrow::Cow<'_, str>> = Vec::new();
-    for raw in text.lines() {
-        let line = raw.strip_suffix('\r').unwrap_or(raw);
-        if (line.starts_with(' ') || line.starts_with('\t')) && !out.is_empty() {
-            if let Some(previous) = out.last_mut() {
-                previous.to_mut().push_str(&line[1..]);
-            }
-        } else {
-            out.push(std::borrow::Cow::Borrowed(line));
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
+    use chrono::{NaiveDate, TimeZone};
 
     fn local_ms(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> i64 {
         chrono::Local
@@ -479,7 +434,10 @@ mod tests {
         .unwrap();
         assert_eq!(occ.len(), 3);
         for (i, o) in occ.iter().enumerate() {
-            let dt = to_naive(o.start, false).unwrap();
+            let dt = chrono::Local
+                .timestamp_millis_opt(o.start)
+                .unwrap()
+                .naive_local();
             assert_eq!(
                 dt.time(),
                 chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
@@ -653,6 +611,131 @@ mod tests {
         assert!(
             starts.contains(&local_ms(2026, 7, 21, 14, 0)),
             "override present"
+        );
+    }
+
+    #[test]
+    fn a_series_repeats_on_the_clock_of_its_own_time_zone() {
+        let calendar = |start: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Madrid\r\n\
+                 BEGIN:DAYLIGHT\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\n\
+                 DTSTART:19700329T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\n\
+                 END:DAYLIGHT\r\nBEGIN:STANDARD\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\n\
+                 DTSTART:19701025T030000\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\n\
+                 END:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:m1\r\n{start}\r\n\
+                 RRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let utc = |month: u32, day: u32, hour: u32| {
+            chrono::Utc
+                .with_ymd_and_hms(2026, month, day, hour, 0, 0)
+                .unwrap()
+                .timestamp_millis()
+        };
+        let starts = |raw: &str| -> Vec<i64> {
+            expand(
+                "FREQ=WEEKLY",
+                utc(10, 19, 8),
+                HOUR,
+                false,
+                Some(raw),
+                0,
+                utc(11, 3, 0),
+            )
+            .unwrap()
+            .iter()
+            .map(|occurrence| occurrence.start)
+            .collect()
+        };
+        // Weekly at 10:00 in Madrid from October 19, in summer time: once
+        // the clocks there go back on October 25, 10:00 is an hour later in
+        // UTC, whatever this device's time zone.
+        assert_eq!(
+            starts(&calendar("DTSTART;TZID=Europe/Madrid:20261019T100000")),
+            [utc(10, 19, 8), utc(10, 26, 9), utc(11, 2, 9)]
+        );
+        // One that starts in UTC stays on UTC's clock.
+        assert_eq!(
+            starts(&calendar("DTSTART:20261019T080000Z")),
+            [utc(10, 19, 8), utc(10, 26, 8), utc(11, 2, 8)]
+        );
+    }
+
+    #[test]
+    fn a_date_left_out_is_read_in_its_own_time_zone() {
+        // Weekly at 09:00 in New York, four hours behind UTC in July,
+        // whatever this device's time zone.
+        let raw = "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n\
+                   BEGIN:DAYLIGHT\r\nDTSTART:19700308T020000\r\nTZOFFSETFROM:-0500\r\n\
+                   TZOFFSETTO:-0400\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\nEND:DAYLIGHT\r\n\
+                   BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\nTZOFFSETFROM:-0400\r\n\
+                   TZOFFSETTO:-0500\r\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\nEND:STANDARD\r\n\
+                   END:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:m1\r\n\
+                   DTSTART;TZID=America/New_York:20260706T090000\r\nRRULE:FREQ=WEEKLY\r\n\
+                   EXDATE;TZID=America/New_York:20260713T090000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let utc = |day: u32| {
+            chrono::Utc
+                .with_ymd_and_hms(2026, 7, day, 13, 0, 0)
+                .unwrap()
+                .timestamp_millis()
+        };
+        let starts: Vec<i64> = expand("FREQ=WEEKLY", utc(6), HOUR, false, Some(raw), 0, utc(21))
+            .unwrap()
+            .iter()
+            .map(|occurrence| occurrence.start)
+            .collect();
+        assert_eq!(starts, [utc(6), utc(20)]);
+    }
+
+    #[test]
+    fn a_series_keeps_its_hour_on_the_night_the_clocks_go_forward() {
+        // New York, whose clocks go from 02:00 EST to 03:00 EDT on March 8,
+        // 2026, with its summer time listed first, as calendars often do.
+        let calendar = |start: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n\
+                 BEGIN:DAYLIGHT\r\nDTSTART:19700308T020000\r\nTZOFFSETFROM:-0500\r\n\
+                 TZOFFSETTO:-0400\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\nEND:DAYLIGHT\r\n\
+                 BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\nTZOFFSETFROM:-0400\r\n\
+                 TZOFFSETTO:-0500\r\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU\r\nEND:STANDARD\r\n\
+                 END:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:m1\r\n\
+                 DTSTART;TZID=America/New_York:{start}\r\nRRULE:FREQ=WEEKLY\r\n\
+                 END:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let utc = |day: u32, hour: u32, minute: u32| {
+            chrono::Utc
+                .with_ymd_and_hms(2026, 3, day, hour, minute, 0)
+                .unwrap()
+                .timestamp_millis()
+        };
+        let starts = |start: &str, first: i64| -> Vec<i64> {
+            expand(
+                "FREQ=WEEKLY",
+                first,
+                HOUR,
+                false,
+                Some(&calendar(start)),
+                0,
+                utc(23, 0, 0),
+            )
+            .unwrap()
+            .iter()
+            .map(|occurrence| occurrence.start)
+            .collect()
+        };
+        // At 01:30 from that night, half an hour before the clocks jump: at
+        // 01:30 each week, in standard time and then in summer time.
+        assert_eq!(
+            starts("20260308T013000", utc(8, 6, 30)),
+            [utc(8, 6, 30), utc(15, 5, 30), utc(22, 5, 30)]
+        );
+        // At 02:30, which that night skips: then it reads with the offset
+        // before the gap, at 03:30 EDT (RFC 5545 section 3.3.5).
+        assert_eq!(
+            starts("20260301T023000", utc(1, 7, 30)),
+            [utc(1, 7, 30), utc(8, 7, 30), utc(15, 6, 30), utc(22, 6, 30)]
         );
     }
 

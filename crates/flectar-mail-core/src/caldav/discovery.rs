@@ -13,6 +13,7 @@ pub struct DiscoveredCalendar {
     pub url: String,
     pub display_name: Option<String>,
     pub color: Option<String>,
+    pub rights: Rights,
 }
 
 #[derive(Debug, Clone)]
@@ -171,19 +172,46 @@ pub async fn access(
     let Some(item) = ms.items.first() else {
         return Ok(Access::default());
     };
-    let writable = item.privileges.as_ref().is_none_or(|privileges| {
-        privileges
-            .iter()
-            .any(|privilege| matches!(privilege.as_str(), "write" | "write-content" | "all"))
-    });
-    let user = item.current_user_principal.as_deref().or(principal_url);
-    let private = !item.shared
-        && item
+    let rights = Rights::of(item, calendar_url, principal_url);
+    Ok(Access {
+        writable: rights.writable != Some(false),
+        private: !item.shared && rights.shared_in == Some(false),
+    })
+}
+
+/// Whose a calendar is and whether the user may change its events, as the
+/// server answers a PROPFIND of it (RFC 3744 §5.1, §5.4). Each is None when
+/// the server didn't say.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rights {
+    /// The user may change its events: write, write-content or all (RFC 3744
+    /// §3.1).
+    pub writable: Option<bool>,
+    /// Another's calendar, shared with the user: the owner it names isn't
+    /// the user.
+    pub shared_in: Option<bool>,
+}
+
+impl Rights {
+    /// From `item`, the server's answer for the calendar at `calendar_url`.
+    /// The user is the principal the server names, else `principal_url`.
+    pub fn of(item: &xml::DavItem, calendar_url: &str, principal_url: Option<&str>) -> Self {
+        let writable = item.privileges.as_ref().map(|privileges| {
+            privileges
+                .iter()
+                .any(|privilege| matches!(privilege.as_str(), "write" | "write-content" | "all"))
+        });
+        let user = item.current_user_principal.as_deref().or(principal_url);
+        let shared_in = item
             .owner
             .as_deref()
             .zip(user)
-            .is_some_and(|(owner, user)| same_resource(calendar_url, owner, user));
-    Ok(Access { writable, private })
+            .map(|(owner, user)| !same_resource(calendar_url, owner, user));
+        Self {
+            writable,
+            shared_in,
+        }
+    }
 }
 
 /// Whether `a` and `b`, hrefs from `base`, name the same resource: the same
@@ -224,6 +252,7 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
                 url: base_url.to_string(),
                 display_name: item.displayname.clone(),
                 color: item.color.clone(),
+                rights: Rights::of(item, base_url, None),
             }],
         });
     }
@@ -269,8 +298,10 @@ pub async fn discover(t: &dyn Transport, base_url: &str) -> Result<Discovery> {
         .iter()
         .filter(|i| i.is_vevent_calendar() && !i.href.is_empty())
         .map(|i| {
+            let url = resolve(&home, &i.href)?;
             Ok(DiscoveredCalendar {
-                url: resolve(&home, &i.href)?,
+                rights: Rights::of(i, &url, Some(principal.as_str())),
+                url,
                 display_name: i.displayname.clone(),
                 color: i.color.clone(),
             })
@@ -309,6 +340,7 @@ pub async fn discover_known_collection(t: &dyn Transport, url: &str) -> Result<D
             url: url.to_string(),
             display_name: item.displayname.clone(),
             color: item.color.clone(),
+            rights: Rights::of(item, url, None),
         }],
     })
 }
@@ -510,6 +542,35 @@ mod tests {
         assert_eq!(d.calendars.len(), 1);
         assert_eq!(d.calendars[0].url, "https://dav.example.com/cal/me/work/");
         assert_eq!(d.calendars[0].display_name.as_deref(), Some("Work"));
+    }
+
+    #[tokio::test]
+    async fn discovery_tells_whose_each_calendar_is_and_what_the_user_may_do() {
+        let shared = COLLECTIONS.replace(
+            "<d:displayname>Work</d:displayname>",
+            "<d:displayname>Work</d:displayname>\
+             <d:current-user-privilege-set><d:privilege><d:read/></d:privilege></d:current-user-privilege-set>\
+             <d:owner><d:href>/principals/alice/</d:href></d:owner>",
+        );
+        for (collections, rights) in [
+            (
+                shared.as_str(),
+                Rights {
+                    writable: Some(false),
+                    shared_in: Some(true),
+                },
+            ),
+            (COLLECTIONS, Rights::default()),
+        ] {
+            let t = MockTransport::new(vec![
+                ms(NOT_A_CALENDAR),
+                ms(PRINCIPAL),
+                ms(HOME),
+                ms(collections),
+            ]);
+            let d = discover(&t, "https://dav.example.com/").await.unwrap();
+            assert_eq!(d.calendars[0].rights, rights);
+        }
     }
 
     #[tokio::test]

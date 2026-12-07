@@ -638,6 +638,20 @@ CalDAV, and CardDAV. Mailbox and calendar data are stored locally, so synced
 data stays useful without a connection. Saving an event on a Google, Microsoft
 or CalDAV calendar changes only what you edited, so its time zone, its guests'
 details, its alarms and what other calendar apps keep in it stay as they were.
+Besides the events you make here, you can edit the appointments in CalDAV and
+Google calendars you may write to, and the meetings you organize in your own
+CalDAV calendars. Invitations from others, events in a calendar you can only
+read, meetings in a calendar someone shares with you, and cancelled events open
+without **Edit**. When you change a meeting, your calendar server tells its
+guests if it sends invitations for you, and Flectar Mail mails an updated
+invitation to the guests it doesn't tell.
+Saving or deleting one event of a repeating series asks whether the change is
+for **This event** or **All events**. **All events** moves every event of the
+series as far as that one moved and gives them what you changed, and events
+changed on their own keep those changes. Moving one event to another day
+changes only that event. A repeating event keeps to the clock of its own time
+zone, so a meeting at 10:00 in Madrid stays at 10:00 there when the clocks
+change, wherever you are.
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
 files offline, and previews PDFs, images and text.
 [Contacts and CardDAV](carddav-contacts.md) describes how contacts are stored

@@ -3475,6 +3475,15 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Delete one occurrence of a repeating event, the one with this
+    /// RECURRENCE-ID.
+    pub async fn delete_occurrence(&self, event_id: i64, occurrence: i64) -> Result<(), String> {
+        self.core
+            .delete_occurrence(event_id, occurrence)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn load_calendar_connections(&self) -> Result<Vec<CalendarConnection>, String> {
         self.core
             .list_calendar_connections()
