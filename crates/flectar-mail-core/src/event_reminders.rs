@@ -484,7 +484,8 @@ impl Core {
             .calendar_db
             .write(move |conn| {
                 let account = dismissed(conn, shown.as_ref(), event_id, occurrence, now)?;
-                Ok((account, repo::event_reminders::join_url(conn, event_id)?))
+                let join_url = repo::event_reminders::join_url(conn, event_id, occurrence)?;
+                Ok((account, join_url))
             })
             .await?;
         self.reminder_acknowledged(account).await;
