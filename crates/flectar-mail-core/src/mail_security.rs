@@ -121,14 +121,21 @@ pub trait OpenPGPKey {
     // Encrypt to V4 keys
     fn encrypt_v4(
         data: &'static [u8],
+        sender: SignedPublicKey,
         recipients_v4: Vec<OpenPGPRecipient>,
         symmetric_algo: SymmetricKeyAlgorithm,
     ) -> Result<Option<OpenPGPChiphertext>> {
         // Basic sanitity checks
         if recipients_v4.len() == 0 {
             return Ok(None);
-        } else if recipients_v4.len() > MAX_RECIPIENTS {
+        }
+
+        if recipients_v4.len() > MAX_RECIPIENTS {
             return Err(error("Too many recipients"));
+        }
+
+        if sender.version() != KeyVersion::V4 {
+            return Err(error("Sender key is not V4"));
         }
 
         let mut rng = thread_rng();
@@ -138,10 +145,16 @@ pub trait OpenPGPKey {
         let mut builder_v4 =
             MessageBuilder::from_bytes("", data).seipd_v1(&mut rng, symmetric_algo);
 
+        // Encrypt message to sender
+        builder_v4
+            .encrypt_to_key_anonymous(&mut rng, &sender)
+            .map_err(|e| error(&format!("Error encrypting to V4 key: {}", e).to_string()))
+            .unwrap();
+
         for pgprecipient in recipients_v4 {
             // Check if key is indeed V4
             if pgprecipient.key.version() != KeyVersion::V4 {
-                return Err(error("Key is not V4"));
+                return Err(error("Recipient key is not V4"));
             }
             // Encrypt to public key
             // TODO: Make subkey-aware
@@ -172,6 +185,7 @@ pub trait OpenPGPKey {
     // Encrypt using V6 keys
     fn encrypt_v6(
         data: &'static [u8],
+        sender: SignedPublicKey,
         recipients_v6: Vec<OpenPGPRecipient>,
         symmetric_algo: SymmetricKeyAlgorithm,
         aead_algo: AeadAlgorithm,
@@ -180,12 +194,19 @@ pub trait OpenPGPKey {
         // Basic sanitity checks
         if recipients_v6.len() == 0 {
             return Ok(None);
-        } else if recipients_v6.len() > MAX_RECIPIENTS {
+        }
+
+        if recipients_v6.len() > MAX_RECIPIENTS {
             return Err(error("Too many recipients"));
+        }
+
+        if sender.version() != KeyVersion::V6 {
+            return Err(error("Sender key is not V6"));
         }
 
         let mut rng = thread_rng();
         let mut addresses_v6: Vec<String> = Vec::new();
+
         // Set up Message
         let mut builder_v6 = MessageBuilder::from_bytes("", data).seipd_v2(
             &mut rng,
@@ -194,10 +215,15 @@ pub trait OpenPGPKey {
             chunk_size,
         );
 
+        builder_v6
+            .encrypt_to_key_anonymous(&mut rng, &sender)
+            .map_err(|e| error(&format!("Error encrypting to V6 key: {}", e).to_string()))
+            .unwrap();
+
         for pgprecipient in recipients_v6 {
             // Check if key is indeed V6
             if pgprecipient.key.version() != KeyVersion::V6 {
-                return Err(error("Key is not V6"));
+                return Err(error("Recipient key is not V6"));
             }
 
             // Encrypt to public key
