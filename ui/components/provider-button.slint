@@ -41,9 +41,13 @@ export component ProviderButton inherits Rectangle {
         cross-axis-alignment: center;
         opacity: root.enabled ? 1 : 0.5;
 
+        // The icon and the chevron keep their size when the button is
+        // narrow; only the label gives way, and it is elided.
         Rectangle {
             width: 20px;
             height: 20px;
+            min-width: 20px;
+            horizontal-stretch: 0;
             background: transparent;
 
             Image {
@@ -58,14 +62,17 @@ export component ProviderButton inherits Rectangle {
         }
         Text {
             horizontal-stretch: 1;
+            min-width: 0px;
             text: root.text;
             color: root.foreground;
             font-size: TypeScale.body-large;
             font-weight: 600;
             vertical-alignment: center;
+            wrap: no-wrap;
             overflow: elide;
         }
         Text {
+            horizontal-stretch: 0;
             text: "›";
             color: root.muted;
             font-size: TypeScale.title-large;
