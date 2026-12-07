@@ -1187,7 +1187,9 @@ export component MailListPane inherits FocusScope {
                                     height: parent.height;
                                     background: transparent;
                                     accessible-role: list-item;
-                                    accessible-label: @tr("{}, {}", mail-data.sender, mail-data.subject == "" ? @tr("(No subject)") : mail-data.subject)
+                                    // Read out first for an unread message, as its dot comes first in the row.
+                                    accessible-label: (mail-data.unread ? @tr("state of one message" => "Unread") + ", " : "")
+                                        + @tr("{}, {}", mail-data.sender, mail-data.subject == "" ? @tr("(No subject)") : mail-data.subject)
                                         + ", " + mail-row.account-name
                                         + (mail-data.account_profile == "" ? "" : ", " + @tr("Profile: {}", mail-data.account_profile))
                                         + (mail-data.message_count > 1 ? ", " + @tr("{} messages", mail-data.message_count) : "")
