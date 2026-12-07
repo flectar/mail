@@ -417,6 +417,55 @@ pub fn cancel_waiting_answers(
     )?)
 }
 
+/// Take the changes still waiting to reach the server to the occurrence
+/// `occurrence` (a RECURRENCE-ID) of event `event_id`, for a newer change
+/// that goes up with them: they are cancelled, and their payloads returned,
+/// oldest first.
+pub fn take_waiting_occurrences(
+    conn: &Connection,
+    event_id: i64,
+    occurrence: i64,
+) -> Result<Vec<serde_json::Value>> {
+    let mut statement = conn.prepare(
+        "SELECT id, payload FROM pending_actions
+         WHERE kind = 'cal_occurrence' AND state = 'pending'
+           AND json_extract(payload, '$.eventId') = ?1
+           AND json_extract(payload, '$.occurrence') = ?2
+         ORDER BY created_at ASC, id ASC",
+    )?;
+    let waiting = statement
+        .query_map(params![event_id, occurrence], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut payloads = Vec::with_capacity(waiting.len());
+    for (id, payload) in waiting {
+        conn.execute(
+            "UPDATE pending_actions SET state = 'cancelled' WHERE id = ?1",
+            params![id],
+        )?;
+        payloads.push(parse_json_column(&payload, 1)?);
+    }
+    Ok(payloads)
+}
+
+/// The payloads of the account's changes to occurrences still to reach the
+/// server, waiting or being tried, oldest first.
+pub fn waiting_occurrences(conn: &Connection, account_id: i64) -> Result<Vec<serde_json::Value>> {
+    let mut statement = conn.prepare(
+        "SELECT payload FROM pending_actions
+         WHERE account_id = ?1 AND kind = 'cal_occurrence'
+           AND state IN ('pending', 'inflight')
+         ORDER BY created_at ASC, id ASC",
+    )?;
+    let payloads = statement
+        .query_map(params![account_id], |row| {
+            parse_json_column(&row.get::<_, String>(0)?, 0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(payloads)
+}
+
 /// The messages the actions `ids` act on, each once.
 pub fn message_ids(conn: &Connection, ids: &[i64]) -> Result<Vec<i64>> {
     let mut statement = conn.prepare("SELECT message_id FROM pending_actions WHERE id = ?1")?;
