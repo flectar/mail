@@ -41,6 +41,8 @@ struct Lifecycle {
     /// read in their own windows; the application ends when the last one
     /// closes.
     quit_after_composers: Cell<bool>,
+    /// When the last click on the tray icon that counted arrived.
+    last_tray_click: Cell<Option<Instant>>,
 }
 
 pub(super) fn create_and_register_window_lifecycle(
@@ -53,20 +55,39 @@ pub(super) fn create_and_register_window_lifecycle(
     let tray: Option<FlectarTray> = None;
 
     #[cfg(mobile)]
-    app.set_close_to_tray(false);
+    {
+        app.set_close_to_tray(false);
+        app.set_show_tray_icon(false);
+        app.set_start_minimized(false);
+        app.set_integrations_available(false);
+    }
     // The Flatpak has no tray icon: closing keeps it running in the
     // background, and Settings says so.
     #[cfg(feature = "flatpak")]
     app.set_tray_supported(false);
 
     if let Some(tray) = tray.as_ref() {
-        tray.set_enabled(app.get_close_to_tray());
+        // The icon follows its setting however that changes: from Settings,
+        // a restored backup or a reset.
+        tray.set_enabled(app.get_show_tray_icon());
+        let tray_for_setting = tray.as_weak();
+        app.on_show_tray_icon_changed(move |shown| {
+            if let Some(tray) = tray_for_setting.upgrade() {
+                tray.set_enabled(shown);
+            }
+        });
         crate::tray::attach(app, tray, runtime);
 
         let app_for_tray = app.as_weak();
         tray.on_show_window(move || {
             if let Some(app) = app_for_tray.upgrade() {
                 activate(&app, None);
+            }
+        });
+        let app_for_tray_click = app.as_weak();
+        tray.on_toggle_window(move || {
+            if let Some(app) = app_for_tray_click.upgrade() {
+                toggle_from_tray(&app);
             }
         });
         let app_for_tray_quit = app.as_weak();
@@ -220,6 +241,63 @@ fn restore_window_state(app: &AppWindow, maximized: bool, fullscreen: bool) {
     let _ = (app, maximized, fullscreen);
 }
 
+/// A click on the tray icon. The window the user is looking at goes to the
+/// tray, as closing it does with close-to-tray on; a hidden, minimized or
+/// covered window comes to them instead.
+fn toggle_from_tray(app: &AppWindow) {
+    let counts = LIFECYCLE.with(|lifecycle| {
+        tray_click_counts(
+            &lifecycle.last_tray_click,
+            Instant::now(),
+            double_click_time(),
+        )
+    });
+    if !counts {
+        return;
+    }
+    let window = app.window();
+    if window.is_visible() && !window.is_minimized() && crate::window_chrome::recently_focused(app)
+    {
+        prepare_for_tray(app);
+        if let Err(error) = app.hide() {
+            eprintln!("could not hide window: {error}");
+        }
+    } else {
+        activate(app, None);
+    }
+}
+
+/// Whether a click on the tray icon at `now` counts. A double-click arrives
+/// as two clicks, and the second would undo the first, so a click within the
+/// double-click time of the last one that counted doesn't.
+fn tray_click_counts(last: &Cell<Option<Instant>>, now: Instant, double_click: Duration) -> bool {
+    if last
+        .get()
+        .is_some_and(|last| now.saturating_duration_since(last) < double_click)
+    {
+        return false;
+    }
+    last.set(Some(now));
+    true
+}
+
+/// The longest time between the two clicks of a double-click: the system's
+/// setting on Windows, and elsewhere the 500 ms Slint uses for the app's own
+/// double-clicks.
+fn double_click_time() -> Duration {
+    #[cfg(target_os = "windows")]
+    {
+        // SAFETY: takes no arguments and only reads a system setting.
+        let millis =
+            unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+        Duration::from_millis(u64::from(millis))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Duration::from_millis(500)
+    }
+}
+
 /// Bring the window to the user from the tray or another launch: show it if
 /// it is hidden, restore it if it is minimized, and ask for focus with the
 /// launcher's activation token when one was forwarded.
@@ -365,10 +443,8 @@ fn release_free_memory() {
 
 pub(super) fn register_window_preference_callbacks(
     app: &AppWindow,
-    tray: Option<&FlectarTray>,
     state: &Rc<RefCell<InboxState>>,
     runtime: &tokio::runtime::Handle,
-    ui_task_tx: &UiSender<UiTaskUpdate>,
 ) {
     // Spelling languages, the startup entry and the default email app can also
     // change in the system's own settings, so read them again whenever
@@ -421,61 +497,247 @@ pub(super) fn register_window_preference_callbacks(
         }
     });
 
-    let app_weak = app.as_weak();
-    let tray_for_close_setting = tray.map(FlectarTray::as_weak);
-    let state_for_close_setting = Rc::clone(state);
-    let runtime_for_close_setting = runtime.clone();
-    let ui_task_tx_for_close_setting = ui_task_tx.clone();
-    app.on_set_close_to_tray(move |enabled| {
-        let Some(app) = app_weak.upgrade() else {
-            return;
-        };
+    let state = Rc::clone(state);
+    let runtime = runtime.clone();
+    let choose = Rc::new(move |app: &AppWindow, choice: TrayChoice, enabled: bool| {
+        // The switch has already moved when its toggle arrives.
+        let before = choice.before(TrayPreferences::shown(app), enabled);
         if cfg!(mobile) {
-            app.set_close_to_tray(false);
+            TrayPreferences::default().show(app);
             app.set_sync_status(UiMessage::plain(
                 "System tray behavior is unavailable in this package.",
             ));
             return;
         }
-        app.set_close_to_tray(enabled);
-        if let Some(tray) = tray_for_close_setting
-            .as_ref()
-            .and_then(slint::Weak::upgrade)
-        {
-            tray.set_enabled(enabled);
+        let next = choice.applied(before, enabled);
+        next.show(app);
+        let core = state.borrow().core.clone();
+        // The Flatpak may run with its window closed only while the desktop
+        // allows it, which may first ask the user. The switches wait for the
+        // answer, so a refusal can restore them as they were.
+        #[cfg(feature = "flatpak")]
+        if next.close_to_tray && !before.close_to_tray {
+            app.set_tray_busy(true);
+            app.set_sync_status(UiMessage::plain("Saving close behavior…"));
+            let app = app.as_weak();
+            let save_runtime = runtime.clone();
+            runtime.spawn(async move {
+                let refusal = background_refusal().await;
+                let _ = app.upgrade_in_event_loop(move |app| {
+                    app.set_tray_busy(false);
+                    // A restored backup or a reset meanwhile saved its own.
+                    if TrayPreferences::shown(&app) != next {
+                        return;
+                    }
+                    match refusal {
+                        Some(message) => {
+                            before.show(&app);
+                            app.set_sync_status(message);
+                        }
+                        None => save_tray(&app, core.as_ref(), &save_runtime, choice, before, next),
+                    }
+                });
+            });
+            return;
         }
-
-        let core = state_for_close_setting.borrow().core.clone();
-        app.set_sync_status(UiMessage::plain("Saving close behavior…"));
-        let updates = ui_task_tx_for_close_setting.clone();
-        runtime_for_close_setting.spawn(async move {
-            // The Flatpak may run with its window closed only while the
-            // desktop allows it; a refusal turns the switch back off.
-            #[cfg(feature = "flatpak")]
-            if enabled && let Some(message) = background_refusal().await {
-                let _ = updates
-                    .send(close_behavior_update(message, Some(false)))
-                    .await;
-                return;
-            }
-            let update = match core {
-                None => close_behavior_update(
-                    UiMessage::plain("Close-to-tray is active for this session."),
-                    None,
-                ),
-                Some(core) => match core.set_close_to_tray(enabled).await {
-                    Ok(()) => close_behavior_update(close_behavior_saved(enabled), None),
-                    // Restore both the setting and tray visibility if the
-                    // preference could not be persisted.
-                    Err(error) => close_behavior_update(
-                        UiMessage::detail("Could not save close behavior: {}", error),
-                        Some(!enabled),
-                    ),
-                },
-            };
-            let _ = updates.send(update).await;
-        });
+        save_tray(app, core.as_ref(), &runtime, choice, before, next);
     });
+
+    for choice in [
+        TrayChoice::Icon,
+        TrayChoice::CloseToTray,
+        TrayChoice::StartMinimized,
+    ] {
+        let app_weak = app.as_weak();
+        let choose = Rc::clone(&choose);
+        let toggled = move |enabled| {
+            if let Some(app) = app_weak.upgrade() {
+                choose(&app, choice, enabled);
+            }
+        };
+        match choice {
+            TrayChoice::Icon => app.on_set_show_tray_icon(toggled),
+            TrayChoice::CloseToTray => app.on_set_close_to_tray(toggled),
+            TrayChoice::StartMinimized => app.on_set_start_minimized(toggled),
+        }
+    }
+}
+
+/// Save the tray choices Settings now shows, `next`; when they cannot be
+/// saved, show the ones from `before` the switch moved again.
+fn save_tray(
+    app: &AppWindow,
+    core: Option<&CoreMailSource>,
+    runtime: &tokio::runtime::Handle,
+    choice: TrayChoice,
+    before: TrayPreferences,
+    next: TrayPreferences,
+) {
+    let Some(core) = core else {
+        // Without local data the choices last until the app quits, which
+        // leaves the next start nothing to go by.
+        let message = match choice {
+            TrayChoice::Icon => UiMessage::plain("Tray icon updated for this session."),
+            TrayChoice::CloseToTray => {
+                UiMessage::plain("Close-to-tray is active for this session.")
+            }
+            TrayChoice::StartMinimized => {
+                before.show(app);
+                UiMessage::plain("Startup changes require local mail data.")
+            }
+        };
+        app.set_sync_status(message);
+        return;
+    };
+    let saved = runtime.block_on(core.set_tray_settings(
+        next.show_icon,
+        next.close_to_tray,
+        next.start_minimized,
+    ));
+    match saved {
+        Ok(()) => app.set_sync_status(choice.saved(next)),
+        Err(error) => {
+            before.show(app);
+            app.set_sync_status(choice.not_saved(error));
+        }
+    }
+}
+
+/// The tray choices in Settings. Closing to the tray and starting in it both
+/// need the icon, to bring the window back: turning either on shows the
+/// icon, and hiding the icon turns both off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct TrayPreferences {
+    pub(super) show_icon: bool,
+    pub(super) close_to_tray: bool,
+    pub(super) start_minimized: bool,
+}
+
+impl TrayPreferences {
+    /// The choices as saved, on platforms that have them.
+    pub(super) fn saved(settings: &Settings) -> Self {
+        if cfg!(mobile) {
+            return Self::default();
+        }
+        let start_minimized = settings.starts_minimized();
+        Self {
+            // Settings from before the icon had its own switch showed it
+            // whenever closing to the tray was on.
+            show_icon: settings.show_tray_icon || settings.close_to_tray || start_minimized,
+            close_to_tray: settings.close_to_tray,
+            start_minimized,
+        }
+    }
+
+    /// The choices as Settings shows them.
+    fn shown(app: &AppWindow) -> Self {
+        Self {
+            show_icon: app.get_show_tray_icon(),
+            close_to_tray: app.get_close_to_tray(),
+            start_minimized: app.get_start_minimized(),
+        }
+    }
+
+    pub(super) fn show(self, app: &AppWindow) {
+        app.set_show_tray_icon(self.show_icon);
+        app.set_close_to_tray(self.close_to_tray);
+        app.set_start_minimized(self.start_minimized);
+    }
+
+    fn with_icon(self, show_icon: bool) -> Self {
+        Self {
+            show_icon,
+            close_to_tray: show_icon && self.close_to_tray,
+            start_minimized: show_icon && self.start_minimized,
+        }
+    }
+
+    fn with_close_to_tray(self, close_to_tray: bool) -> Self {
+        Self {
+            show_icon: self.show_icon || close_to_tray,
+            close_to_tray,
+            ..self
+        }
+    }
+
+    fn with_start_minimized(self, start_minimized: bool) -> Self {
+        Self {
+            show_icon: self.show_icon || start_minimized,
+            start_minimized,
+            ..self
+        }
+    }
+}
+
+/// The tray switch the user turned on or off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrayChoice {
+    Icon,
+    CloseToTray,
+    StartMinimized,
+}
+
+impl TrayChoice {
+    /// The choices before this switch moved to `enabled`, given those shown
+    /// after it did.
+    fn before(self, shown: TrayPreferences, enabled: bool) -> TrayPreferences {
+        match self {
+            Self::Icon => TrayPreferences {
+                show_icon: !enabled,
+                ..shown
+            },
+            Self::CloseToTray => TrayPreferences {
+                close_to_tray: !enabled,
+                ..shown
+            },
+            Self::StartMinimized => TrayPreferences {
+                start_minimized: !enabled,
+                ..shown
+            },
+        }
+    }
+
+    /// The choices once this switch is `enabled`, with those that depend on
+    /// it.
+    fn applied(self, before: TrayPreferences, enabled: bool) -> TrayPreferences {
+        match self {
+            Self::Icon => before.with_icon(enabled),
+            Self::CloseToTray => before.with_close_to_tray(enabled),
+            Self::StartMinimized => before.with_start_minimized(enabled),
+        }
+    }
+
+    /// What the saved choice does from now on.
+    fn saved(self, next: TrayPreferences) -> UiMessage {
+        match self {
+            Self::Icon if next.show_icon => {
+                UiMessage::plain("Flectar Mail will show its icon in the system tray.")
+            }
+            Self::Icon => {
+                UiMessage::plain("Flectar Mail will no longer show its icon in the system tray.")
+            }
+            Self::CloseToTray => close_behavior_saved(next.close_to_tray),
+            Self::StartMinimized if !next.start_minimized => {
+                UiMessage::plain("Flectar Mail will open its window when you sign in.")
+            }
+            Self::StartMinimized if cfg!(feature = "flatpak") => {
+                UiMessage::plain("Flectar Mail will start in the background when you sign in.")
+            }
+            Self::StartMinimized => {
+                UiMessage::plain("Flectar Mail will start in the system tray when you sign in.")
+            }
+        }
+    }
+
+    fn not_saved(self, error: impl ToString) -> UiMessage {
+        match self {
+            Self::Icon => UiMessage::detail("Could not save tray icon preference: {}", error),
+            Self::CloseToTray => UiMessage::detail("Could not save close behavior: {}", error),
+            Self::StartMinimized => {
+                UiMessage::detail("Could not change startup behavior: {}", error)
+            }
+        }
+    }
 }
 
 /// Ask the desktop to let the Flatpak run with its window closed; what to
@@ -506,23 +768,6 @@ fn close_behavior_saved(enabled: bool) -> UiMessage {
         UiMessage::plain("Closing the window will now keep Flectar Mail running in the background.")
     } else {
         UiMessage::plain("Closing the window will now keep Flectar Mail in the tray.")
-    }
-}
-
-/// A close-behavior result for the window: what to tell the user, and the
-/// switch to restore when the change did not take.
-fn close_behavior_update(message: UiMessage, close_to_tray: Option<bool>) -> UiTaskUpdate {
-    UiTaskUpdate {
-        message,
-        accounts: None,
-        calendar_connections: None,
-        carddav_connections: None,
-        calendar_error: None,
-        account_removal: None,
-        clear_account_form: false,
-        finishes_oauth: false,
-        finishes_account_setup: false,
-        close_to_tray,
     }
 }
 
@@ -627,5 +872,98 @@ impl LaunchAtLogin {
                 });
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TrayChoice::{CloseToTray, Icon, StartMinimized};
+    use super::{TrayPreferences, tray_click_counts};
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    /// The icon, closing to the tray and starting in it.
+    const fn tray(show_icon: bool, close_to_tray: bool, start_minimized: bool) -> TrayPreferences {
+        TrayPreferences {
+            show_icon,
+            close_to_tray,
+            start_minimized,
+        }
+    }
+
+    const OFF: TrayPreferences = tray(false, false, false);
+
+    #[test]
+    fn closing_or_starting_in_the_tray_shows_its_icon() {
+        let closing = OFF.with_close_to_tray(true);
+        assert!(closing.show_icon && closing.close_to_tray && !closing.start_minimized);
+        let starting = OFF.with_start_minimized(true);
+        assert!(starting.show_icon && starting.start_minimized && !starting.close_to_tray);
+        // Turning them off again leaves the icon as the user set it.
+        assert!(closing.with_close_to_tray(false).show_icon);
+    }
+
+    #[test]
+    fn hiding_the_icon_turns_off_what_needs_it() {
+        let all = OFF.with_close_to_tray(true).with_start_minimized(true);
+        assert_eq!(all.with_icon(false), OFF);
+        assert_eq!(OFF.with_icon(true), tray(true, false, false));
+    }
+
+    #[test]
+    fn a_failed_save_restores_the_choices_from_before_the_switch_moved() {
+        let all = tray(true, true, true);
+        // (switch, before, turned on, after)
+        let cases = [
+            (Icon, all, false, OFF),
+            (CloseToTray, OFF, true, tray(true, true, false)),
+            (StartMinimized, OFF, true, tray(true, false, true)),
+            (CloseToTray, all, false, tray(true, false, true)),
+        ];
+        for (choice, before, enabled, next) in cases {
+            // Settings shows the switch in its new position by the time its
+            // toggle arrives.
+            let mut shown = before;
+            match choice {
+                Icon => shown.show_icon = enabled,
+                CloseToTray => shown.close_to_tray = enabled,
+                StartMinimized => shown.start_minimized = enabled,
+            }
+            assert_eq!(choice.before(shown, enabled), before, "{choice:?}");
+            assert_eq!(choice.applied(before, enabled), next, "{choice:?}");
+        }
+    }
+
+    #[test]
+    fn saved_choices_show_the_icon_that_brings_the_window_back() {
+        use flectar_mail_core::models::Settings;
+        let saved = |show_tray_icon, close_to_tray, start_minimized| {
+            TrayPreferences::saved(&Settings {
+                show_tray_icon,
+                close_to_tray,
+                start_minimized,
+                ..Settings::default()
+            })
+        };
+        assert_eq!(saved(false, false, None), OFF);
+        // Closing to the tray once kept the icon, and started there too.
+        assert_eq!(saved(false, true, None), tray(true, true, true));
+        assert_eq!(saved(false, false, Some(true)), tray(true, false, true));
+        assert_eq!(saved(true, true, Some(false)), tray(true, true, false));
+    }
+
+    #[test]
+    fn the_second_click_of_a_double_click_on_the_icon_does_not_count() {
+        let double_click = Duration::from_millis(500);
+        let last = Cell::new(None);
+        let first = Instant::now();
+        assert!(tray_click_counts(&last, first, double_click));
+        // The second click, and a third soon after: the time runs from the
+        // last click that counted.
+        let after = |millis| first + Duration::from_millis(millis);
+        assert!(!tray_click_counts(&last, after(200), double_click));
+        assert!(!tray_click_counts(&last, after(450), double_click));
+        assert!(tray_click_counts(&last, after(500), double_click));
+        assert!(!tray_click_counts(&last, after(700), double_click));
     }
 }
