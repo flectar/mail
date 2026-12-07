@@ -224,6 +224,10 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
                 &b"setNotificationAvailability\0"[..],
                 bridge::set_notification_availability as ffi::napi_callback,
             ),
+            (
+                &b"notificationResponse\0"[..],
+                bridge::notification_response_napi as ffi::napi_callback,
+            ),
         ] {
             let mut function: napi_value = core::ptr::null_mut();
             let rc = ffi::napi_create_function(
@@ -396,7 +400,10 @@ impl flectar_mail::NotificationHost for PageNotifications {
         Box::pin(std::future::ready(shown))
     }
 
-    fn withdraw(&self, _ids: Vec<flectar_mail::AlertId>) -> flectar_mail::HostFuture<()> {
+    fn withdraw(&self, ids: Vec<flectar_mail::AlertId>) -> flectar_mail::HostFuture<()> {
+        if let Err(error) = bridge::withdraw(&ids) {
+            tracing::warn!(%error, "notifications: could not take back the notifications");
+        }
         Box::pin(std::future::ready(()))
     }
 
@@ -417,12 +424,21 @@ impl flectar_mail::NotificationHost for PageNotifications {
     fn controls(&self) -> flectar_mail::Controls {
         flectar_mail::Controls {
             settings: true,
-            ..Default::default()
+            sound: true,
+            badge: true,
         }
     }
 
     fn open_settings(&self) {
         let _ = bridge::open_notification_settings();
+    }
+
+    fn set_badge(&self, badge: Option<flectar_mail::Badge>) -> flectar_mail::HostFuture<()> {
+        let count = badge.map_or(0, |badge| badge.count);
+        if let Err(error) = bridge::set_badge(count) {
+            tracing::warn!(%error, "notifications: could not set the app icon badge");
+        }
+        Box::pin(std::future::ready(()))
     }
 }
 

@@ -1,4 +1,4 @@
-import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility } from '@kit.AbilityKit';
+import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -6,6 +6,27 @@ import { BusinessError } from '@kit.BasicServicesKit';
 const TAG = 'FlectarOhos';
 
 export default class EntryAbility extends UIAbility {
+  onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.deliverNotification(want);
+  }
+
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.deliverNotification(want);
+  }
+
+  // A notification's tap or button carries the shared app's payload in the
+  // Want. Keep it for a page that is still being created, and hand it to one
+  // that is already listening.
+  private deliverNotification(want: Want): void {
+    const parameters = want.parameters;
+    const payload = parameters ? parameters['flectar_payload'] : undefined;
+    if (typeof payload !== 'string' || payload.length === 0) {
+      return;
+    }
+    AppStorage.setOrCreate('flectarNotificationPayload', payload);
+    this.context.eventHub.emit('flectarNotificationPayload', payload);
+  }
+
   onBackground(): void {
     // The page releases any preview resources when this event arrives; using
     // the ability lifecycle covers background paths that onPageHide misses.

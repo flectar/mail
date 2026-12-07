@@ -34,6 +34,8 @@ static HIDE_IME: AtomicUsize = AtomicUsize::new(0);
 static IME_UPDATE_CURSOR: AtomicUsize = AtomicUsize::new(0);
 static READ_CLIPBOARD: AtomicUsize = AtomicUsize::new(0);
 static NOTIFY: AtomicUsize = AtomicUsize::new(0);
+static WITHDRAW_NOTIFICATIONS: AtomicUsize = AtomicUsize::new(0);
+static SET_BADGE: AtomicUsize = AtomicUsize::new(0);
 static WITHDRAW_PRIVACY: AtomicUsize = AtomicUsize::new(0);
 static REQUEST_NOTIFICATION_PERMISSION: AtomicUsize = AtomicUsize::new(0);
 static OPEN_NOTIFICATION_SETTINGS: AtomicUsize = AtomicUsize::new(0);
@@ -44,7 +46,6 @@ static APP_LANGUAGE: OnceLock<flectar_mail::AppLanguage> = OnceLock::new();
 
 /// Request ids for the callback-based picker flows.
 static NEXT_REQUEST: AtomicI64 = AtomicI64::new(1);
-
 /// A picker's reported path and picked name, or why it failed.
 type PickerReply = Result<(String, String), String>;
 
@@ -53,14 +54,27 @@ const PICKER_TIMEOUT: Duration = Duration::from_secs(600);
 /// Several documents can be gigabytes of mail to copy.
 const SEVERAL_TIMEOUT: Duration = Duration::from_secs(3600);
 
-/// Arguments of one `notify` call: the notification's title and text, already
-/// translated, and the ids the page derives the notification id from. This
-/// bridge only marshals them to ArkTS.
+/// Arguments of one `notify` call, as JSON for the ArkTS page: the
+/// notification's localized words, stable id, actions and the payload that
+/// brings a click or a button back to the app.
 struct NotifyRequest {
     sender: String,
     subject: String,
-    thread_id: i64,
-    message_id: i64,
+    preview: String,
+    account: String,
+    count: u32,
+    received_at: i64,
+    expires_at: i64,
+    sound: bool,
+    reminder: bool,
+    group: String,
+    open: String,
+    actions: Vec<NotifyAction>,
+}
+
+struct NotifyAction {
+    title: String,
+    payload: String,
 }
 
 /// One open picker: where its result goes, and the hold that keeps the Slint
@@ -140,6 +154,14 @@ pub(super) unsafe extern "C" fn set_bridge(
             call_request_id,
         );
         install_property(env, argv[0], b"notify\0", &NOTIFY, call_notify);
+        install_property(
+            env,
+            argv[0],
+            b"withdrawNotifications\0",
+            &WITHDRAW_NOTIFICATIONS,
+            call_string_arg,
+        );
+        install_property(env, argv[0], b"setBadge\0", &SET_BADGE, call_int_arg);
         install_property(
             env,
             argv[0],
@@ -403,34 +425,102 @@ pub(super) async fn pick_save(
 /// Above any thread id: the page numbers an account's summary from here, so
 /// summaries replace each other per account and never a conversation's.
 const SUMMARY_IDS: i64 = 1 << 30;
+/// Reminders live above summaries, with a stable hash of their key: one
+/// event occurrence always takes the same notification id, so a moved
+/// reminder replaces the one shown before.
+const REMINDER_IDS: i64 = 0x3000_0000;
+const MESSAGE_IDS: i64 = 0x1fff_ffff;
+
+/// The number `notificationManager` uses for this alert. Kept in the signed
+/// 31-bit range the API accepts.
+fn notification_id(id: flectar_mail::AlertId) -> i64 {
+    use flectar_mail::AlertId;
+    match id {
+        AlertId::Message { message_id, .. } => {
+            let id = message_id & MESSAGE_IDS;
+            if id == 0 { 1 } else { id }
+        }
+        AlertId::Summary { account_id } => SUMMARY_IDS | (account_id & 0x0fff_ffff),
+        AlertId::Reminder {
+            account_id,
+            event_id,
+            occurrence,
+        } => {
+            // FNV-1a over the stable key, so the id survives a restart.
+            let mut hash: u32 = 2_166_136_261;
+            for byte in format!("reminder-{account_id}-{event_id}-{occurrence}").bytes() {
+                hash ^= u32::from(byte);
+                hash = hash.wrapping_mul(16_777_619);
+            }
+            REMINDER_IDS | i64::from(hash & 0x0fff_ffff)
+        }
+    }
+}
+
+/// The group a notification belongs to: a conversation, an account or an
+/// event, so the system can bundle and cancel it with its siblings.
+fn notification_group(id: flectar_mail::AlertId, open: flectar_mail::Route) -> String {
+    use flectar_mail::AlertId;
+    match id {
+        AlertId::Message { account_id, .. } => open.thread_id.map_or_else(
+            || format!("account-{account_id}"),
+            |thread_id| format!("thread-{thread_id}"),
+        ),
+        AlertId::Summary { account_id } => format!("account-{account_id}"),
+        AlertId::Reminder { event_id, .. } => format!("event-{event_id}"),
+    }
+}
 
 /// Publish a new-mail notification through the ArkTS NotificationKit hook.
 /// Fails while the page hasn't installed the hook, so core tries again later.
-/// The page keys a notification by its conversation, else by its message id.
+/// The page keys a notification by its stable id, and every click or button
+/// carries a payload that [`notification_response`] hands back to core.
 pub(super) fn notify(alert: &flectar_mail::Alert) -> Result<(), String> {
-    let (thread_id, message_id) = match alert.id {
-        flectar_mail::AlertId::Message { message_id, .. } => {
-            (alert.open.thread_id.unwrap_or(0), message_id)
-        }
-        flectar_mail::AlertId::Summary { account_id } => (0, SUMMARY_IDS + account_id),
-        // The app raises reminders only on the desktop.
-        flectar_mail::AlertId::Reminder { .. } => {
-            return Err("reminders are not shown on this system".into());
-        }
+    let request = NotifyRequest {
+        sender: alert.title.clone(),
+        subject: alert.body.clone(),
+        preview: alert.preview.clone().unwrap_or_default(),
+        account: alert.account.clone().unwrap_or_default(),
+        count: alert.count,
+        received_at: alert.received_at,
+        expires_at: alert.expires_at.unwrap_or(0),
+        sound: alert.sound,
+        reminder: matches!(alert.id, flectar_mail::AlertId::Reminder { .. }),
+        group: notification_group(alert.id, alert.open),
+        open: flectar_mail::payload(alert.open, flectar_mail::Act::Open),
+        actions: alert
+            .actions
+            .iter()
+            .map(|(act, title)| NotifyAction {
+                title: title.clone(),
+                payload: flectar_mail::payload(alert.open, *act),
+            })
+            .collect(),
     };
-    call_closure(
-        &NOTIFY,
-        "notify",
-        NotifyRequest {
-            sender: alert.title.clone(),
-            subject: alert.body.clone(),
-            thread_id,
-            message_id,
-        },
-    )
+    let json = serde_json::json!({
+        "id": notification_id(alert.id),
+        "key": alert.id.key(),
+        "title": request.sender,
+        "body": request.subject,
+        "preview": request.preview,
+        "account": request.account,
+        "count": request.count,
+        "receivedAt": request.received_at,
+        "expiresAt": request.expires_at,
+        "sound": request.sound,
+        "reminder": request.reminder,
+        "group": request.group,
+        "open": request.open,
+        "actions": request.actions.iter().map(|action| serde_json::json!({
+            "title": action.title,
+            "payload": action.payload,
+        })).collect::<Vec<_>>(),
+    });
+    let json = CString::new(json.to_string())
+        .map_err(|_| "the notification contains an interior NUL".to_owned())?;
+    call_closure(&NOTIFY, "notify", json)
 }
 
-/// Ask the ArkTS page to clear the stored consent and stop the app.
 pub(super) fn withdraw_privacy_consent() -> Result<(), String> {
     call_closure(&WITHDRAW_PRIVACY, "withdrawPrivacyConsent", ())
 }
@@ -835,6 +925,40 @@ pub(super) unsafe extern "C" fn ime_function(
     }
 }
 
+/// Take these notifications back from the system.
+pub(super) fn withdraw(ids: &[flectar_mail::AlertId]) -> Result<(), String> {
+    let ids = ids
+        .iter()
+        .map(|id| notification_id(*id))
+        .collect::<Vec<_>>();
+    let json = serde_json::to_string(&ids)
+        .map_err(|error| format!("could not encode notification ids: {error}"))?;
+    let json = CString::new(json)
+        .map_err(|_| "the notification ids contain an interior NUL".to_owned())?;
+    call_closure(&WITHDRAW_NOTIFICATIONS, "withdrawNotifications", json)
+}
+
+/// Show `count` on the app icon, or clear it with zero.
+pub(super) fn set_badge(count: u32) -> Result<(), String> {
+    call_closure(&SET_BADGE, "setBadge", i64::from(count))
+}
+
+/// A click or a button on a notification, from ArkTS. The shared app queues
+/// it until the window's mail store is ready, then opens the conversation or
+/// performs the action.
+pub(super) fn notification_response(payload: &str) {
+    let Some((route, act)) = flectar_mail::parse_payload(payload) else {
+        slint_ohos_backend::ohos_error!("mail: unrecognized notification payload");
+        return;
+    };
+    slint_ohos_backend::ohos_info!("mail: notification response ({act:?})");
+    flectar_mail::respond(flectar_mail::Response {
+        route,
+        act,
+        activation_token: None,
+    });
+}
+
 /// Queue one thread-safe call to an ArkTS closure, boxing `payload` for the
 /// trampoline (which owns and drops it).
 fn call_closure<T>(slot: &AtomicUsize, name: &str, payload: T) -> Result<(), String> {
@@ -1083,30 +1207,76 @@ unsafe extern "C" fn call_cursor_update(
     unsafe { call_with_args(env, js_callback, &args, "imeUpdateCursor") };
 }
 
-/// JS-thread half of [`notify`] (sender, subject, thread id, message id).
+/// JS-thread half of [`notify`] (one JSON string).
 unsafe extern "C" fn call_notify(
     env: napi_env,
     js_callback: napi_value,
     _context: *mut c_void,
     data: *mut c_void,
 ) {
-    // SAFETY: `data` is the `NotifyRequest` boxed by `call_closure`.
-    let request = unsafe { Box::from_raw(data.cast::<NotifyRequest>()) };
+    // SAFETY: `data` is the `CString` boxed by `call_closure`.
+    let request = unsafe { Box::from_raw(data.cast::<CString>()) };
+    // SAFETY: NAPI call on the JS thread; the string lives for the call.
+    if let Some(value) = unsafe { string_value(env, request.as_bytes()) } {
+        unsafe { call_with_args(env, js_callback, &[value], "notify") };
+    }
+}
+
+/// JS-thread half of [`withdraw`] (one JSON string).
+unsafe extern "C" fn call_string_arg(
+    env: napi_env,
+    js_callback: napi_value,
+    _context: *mut c_void,
+    data: *mut c_void,
+) {
+    // SAFETY: `data` is the `CString` boxed by `call_closure`.
+    let request = unsafe { Box::from_raw(data.cast::<CString>()) };
+    // SAFETY: NAPI call on the JS thread; the string lives for the call.
+    if let Some(value) = unsafe { string_value(env, request.as_bytes()) } {
+        unsafe { call_with_args(env, js_callback, &[value], "notification") };
+    }
+}
+
+/// JS-thread half of [`set_badge`] (one integer).
+unsafe extern "C" fn call_int_arg(
+    env: napi_env,
+    js_callback: napi_value,
+    _context: *mut c_void,
+    data: *mut c_void,
+) {
+    // SAFETY: `data` is the `i64` payload boxed by `call_closure`.
+    let number = unsafe { Box::from_raw(data.cast::<i64>()) };
+    // SAFETY: NAPI call on the JS thread; the number lives for the call.
+    if let Some(value) = unsafe { int_value(env, *number) } {
+        unsafe { call_with_args(env, js_callback, &[value], "setBadge") };
+    }
+}
+
+/// `notificationResponse(payload)` from the ArkTS page: a click or a button
+/// on a notification, queued until the window's mail store is ready.
+pub(super) unsafe extern "C" fn notification_response_napi(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info` from the NAPI runtime; `argv` holds one string.
     unsafe {
-        let (Some(sender), Some(subject), Some(thread), Some(message)) = (
-            string_value(env, request.sender.as_bytes()),
-            string_value(env, request.subject.as_bytes()),
-            int_value(env, request.thread_id),
-            int_value(env, request.message_id),
-        ) else {
-            return;
-        };
-        call_with_args(
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        let rc = ffi::napi_get_cb_info(
             env,
-            js_callback,
-            &[sender, subject, thread, message],
-            "notify",
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
         );
+        if rc == ffi::NAPI_OK
+            && argc >= 1
+            && let Some(payload) = read_string(env, argv[0])
+        {
+            notification_response(&payload);
+        }
+        undefined(env)
     }
 }
 
@@ -1234,5 +1404,67 @@ unsafe fn read_string(env: napi_env, value: napi_value) -> Option<String> {
         }
         buffer.truncate(length);
         String::from_utf8(buffer).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notification_ids_are_stable_and_in_range() {
+        let message = flectar_mail::AlertId::Message {
+            account_id: 1,
+            message_id: 42,
+        };
+        assert_eq!(notification_id(message), 42);
+        assert_eq!(
+            notification_id(flectar_mail::AlertId::Summary { account_id: 2 }),
+            SUMMARY_IDS | 2
+        );
+        let reminder = flectar_mail::AlertId::Reminder {
+            account_id: 1,
+            event_id: 2,
+            occurrence: 3,
+        };
+        let id = notification_id(reminder);
+        assert!((REMINDER_IDS..(REMINDER_IDS + 0x1000_0000)).contains(&id));
+        assert_eq!(id, notification_id(reminder));
+    }
+
+    #[test]
+    fn reminder_keys_round_trip() {
+        let id = flectar_mail::AlertId::Reminder {
+            account_id: 7,
+            event_id: 8,
+            occurrence: 9,
+        };
+        assert_eq!(reminder_id_from_key(&id.key()), Some(id));
+        assert_eq!(reminder_id_from_key("message-1-2"), None);
+        assert_eq!(reminder_id_from_key("reminder-1-2"), None);
+    }
+
+    #[test]
+    fn groups_follow_the_conversation_or_account() {
+        let open = flectar_mail::Route {
+            account_id: 4,
+            thread_id: Some(9),
+            message_id: None,
+            event: None,
+        };
+        assert_eq!(
+            notification_group(
+                flectar_mail::AlertId::Message {
+                    account_id: 4,
+                    message_id: 1
+                },
+                open
+            ),
+            "thread-9"
+        );
+        assert_eq!(
+            notification_group(flectar_mail::AlertId::Summary { account_id: 4 }, open),
+            "account-4"
+        );
     }
 }
