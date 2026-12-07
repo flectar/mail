@@ -1425,6 +1425,14 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
             self.assertIn("not signed with the hardened runtime", result.stderr)
             self.assertNotIn("test-pdf-preview", calls.read_text())
 
+    def test_macos_app_quarantines_the_files_it_creates(self):
+        # Gatekeeper only checks files that carry the quarantine attribute, so
+        # macOS has to quarantine what the app saves: attachments, files from
+        # the server and exports. Read the plist as package-macos.sh writes it.
+        template = (SCRIPTS.parent / "platform/macos/Info.plist.in").read_text()
+        info = plistlib.loads(template.replace("@VERSION@", "0.1.0").encode())
+        self.assertIs(info.get("LSFileQuarantineEnabled"), True)
+
     @staticmethod
     def write_ios_ipa(path, version, **changes):
         """A minimal IPA of `version`, as scripts/package-ios.sh stamps it."""
