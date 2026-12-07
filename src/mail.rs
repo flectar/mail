@@ -2591,12 +2591,8 @@ impl CoreMailSource {
         close_to_tray: bool,
         start_minimized: bool,
     ) -> Result<(), String> {
-        let mut settings = self.load_settings().await?;
-        settings.show_tray_icon = show_icon;
-        settings.close_to_tray = close_to_tray;
-        settings.start_minimized = Some(start_minimized);
         self.core
-            .set_settings(settings)
+            .set_tray_settings(show_icon, close_to_tray, start_minimized)
             .await
             .map_err(|error| error.to_string())
     }

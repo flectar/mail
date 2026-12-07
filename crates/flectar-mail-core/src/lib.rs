@@ -12240,6 +12240,26 @@ impl Core {
             .await
     }
 
+    /// Persist the system tray choices in one settings write. Read on the
+    /// writer thread so a save made meanwhile isn't overwritten by a stale
+    /// snapshot.
+    pub async fn set_tray_settings(
+        &self,
+        show_icon: bool,
+        close_to_tray: bool,
+        start_minimized: bool,
+    ) -> Result<()> {
+        self.db
+            .write(move |conn| {
+                let mut settings = repo::settings::get(conn)?;
+                settings.show_tray_icon = show_icon;
+                settings.close_to_tray = close_to_tray;
+                settings.start_minimized = Some(start_minimized);
+                repo::settings::set(conn, &settings)
+            })
+            .await
+    }
+
     /// Persist one or both OAuth registrations in a single settings write.
     /// Read on the writer thread so unrelated preferences aren't overwritten
     /// by a stale settings snapshot while this operation waits for the DB.
@@ -19930,5 +19950,30 @@ mod label_list_visibility_tests {
                 .await
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod tray_settings_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tray_choices_save_together_and_keep_other_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
+        let mut settings = core.get_settings().await.unwrap();
+        settings.theme = "dark".into();
+        core.set_settings(settings).await.unwrap();
+
+        core.set_tray_settings(false, true, false).await.unwrap();
+        let saved = core.get_settings().await.unwrap();
+        assert_eq!(saved.theme, "dark");
+        assert!(!saved.show_tray_icon && saved.close_to_tray);
+        // The saved choice wins over the default that follows closing to the tray.
+        assert!(!saved.starts_minimized());
+
+        core.set_tray_settings(true, false, true).await.unwrap();
+        let saved = core.get_settings().await.unwrap();
+        assert!(saved.show_tray_icon && !saved.close_to_tray && saved.starts_minimized());
     }
 }
