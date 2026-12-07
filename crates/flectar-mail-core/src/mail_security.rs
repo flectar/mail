@@ -484,6 +484,16 @@ pub async fn protect_draft(
     raw: Vec<u8>,
     recipients: Vec<Address>,
 ) -> Result<Vec<u8>> {
+    protect_queued(&Gpg::default(), db, account_id, draft_id, raw, recipients).await
+}
+async fn protect_queued(
+    gpg: &Gpg,
+    db: &Db,
+    account_id: i64,
+    draft_id: i64,
+    raw: Vec<u8>,
+    recipients: Vec<Address>,
+) -> Result<Vec<u8>> {
     let (policy, sender) = db.read(move |conn| {
         let config = repo::accounts::get_config(conn, account_id)?.ok_or_else(|| error("Account not found"))?;
         use rusqlite::OptionalExtension;
@@ -492,14 +502,15 @@ pub async fn protect_draft(
             let payload: serde_json::Value = serde_json::from_str(&payload)?;
             match payload.get("mailSecurity") { Some(value) => serde_json::from_value(value.clone())?, None => config.settings.security }
         } else { config.settings.security };
-        Ok((policy, config.email))
+        // The address the message goes out from, an alias or the account's
+        // own, as queue_send checked it. Protection fails without one.
+        let sender = conn.query_row("SELECT from_addr FROM messages WHERE id=?1", [draft_id], |r| r.get::<_, Option<String>>(0)).optional()?.flatten().unwrap_or_default();
+        Ok((policy, sender))
     }).await?;
     if !policy.enabled() {
         return Ok(raw);
     }
-    Gpg::default()
-        .protect(&raw, &policy, &sender, &recipients)
-        .await
+    gpg.protect(&raw, &policy, &sender, &recipients).await
 }
 
 impl Core {
@@ -1032,6 +1043,74 @@ mod tests {
                 .await
                 .unwrap()
                 .starts_with(b"-----BEGIN PGP PUBLIC KEY BLOCK-----")
+        );
+    }
+
+    #[tokio::test]
+    async fn queued_mail_from_an_alias_is_signed_for_the_alias() {
+        async fn sign_with(db: &Db, key: String) {
+            db.write(move |conn| {
+                let mut config = repo::accounts::get_config(conn, 1)?.unwrap();
+                config.settings.security = MailSecurity {
+                    signing_fingerprint: key,
+                    sign_by_default: true,
+                    ..Default::default()
+                };
+                repo::accounts::set_settings(conn, 1, &config.settings)
+            })
+            .await
+            .unwrap();
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start(crate::config::Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let gpg = Gpg {
+            home: Some(home.path().to_owned()),
+        };
+        let alias_key = generate(&gpg, "Alias <alias@example.org>").await;
+        let account_key = generate(&gpg, "Alice <alice@example.org>").await;
+        core.db.write(|conn| {
+            conn.execute_batch("INSERT INTO accounts(id,email,provider,auth_kind,username,incoming_host,incoming_port,smtp_host,smtp_port,created_at,mail_protocol,settings_json) VALUES(1,'alice@example.org','gmail','oauth2','alice','imap.example.org',993,'smtp.example.org',465,0,'gmail','{\"connection\":{\"incomingSecurity\":\"tls\",\"smtpSecurity\":\"tls\"}}');
+                INSERT OR IGNORE INTO sender_identities(account_id,email,is_primary,is_provider_default,verification_status,last_synced_at) VALUES(1,'alice@example.org',1,1,'accepted',0),(1,'alias@example.org',0,0,'accepted',0);")?;
+            Ok(())
+        }).await.unwrap();
+        let draft = core
+            .save_draft(crate::models::SaveDraftArgs {
+                draft_id: None,
+                account_id: 1,
+                from: Some(Address {
+                    name: None,
+                    email: "alias@example.org".into(),
+                }),
+                to: vec![],
+                cc: vec![],
+                bcc: vec![],
+                subject: "From the alias".into(),
+                body_text: "Hello".into(),
+                body_html: None,
+                mode: "new".into(),
+                in_reply_to_message_id: None,
+                in_reply_to_header: None,
+                attachments: vec![],
+                request_read_receipt: false,
+                importance: Default::default(),
+            })
+            .await
+            .unwrap();
+        let raw = b"From: alias@example.org\r\nSubject: From the alias\r\nContent-Type: text/plain\r\n\r\nHello\r\n".to_vec();
+        sign_with(&core.db, alias_key).await;
+        let signed = protect_queued(&gpg, &core.db, 1, draft, raw.clone(), vec![])
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&signed).contains("multipart/signed"));
+        // A key for the account's own address doesn't sign for the alias.
+        sign_with(&core.db, account_key).await;
+        assert!(
+            protect_queued(&gpg, &core.db, 1, draft, raw, vec![])
+                .await
+                .is_err()
         );
     }
 
