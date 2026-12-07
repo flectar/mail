@@ -4677,7 +4677,7 @@ msgid "Reset filters"
 msgstr ""
 
 #: ui/components/calendar-agenda.slint:299 ui/components/calendar.slint:169
-#: ui/components/calendar-agenda.slint:299 ui/components/calendar.slint:169 ui/dialogs/calendar-event-dialog.slint:66
+#: ui/components/calendar-agenda.slint:299 ui/components/calendar.slint:169 ui/dialogs/calendar-event-dialog.slint:65
 msgid "New event"
 msgstr ""
 
@@ -8107,72 +8107,72 @@ msgstr ""
 msgid "DESCRIPTION"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:54
+#: ui/dialogs/calendar-event-dialog.slint:53
 msgid "Edit calendar event"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:54
+#: ui/dialogs/calendar-event-dialog.slint:53
 msgid "New calendar event"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:66
+#: ui/dialogs/calendar-event-dialog.slint:65
 msgid "Edit event"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:67
+#: ui/dialogs/calendar-event-dialog.slint:66
 msgid "TITLE"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:68
+#: ui/dialogs/calendar-event-dialog.slint:67
 msgid "Event title"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:69
+#: ui/dialogs/calendar-event-dialog.slint:68
 msgid "DATE"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:70
+#: ui/dialogs/calendar-event-dialog.slint:69
 msgid "START TIME"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:73
+#: ui/dialogs/calendar-event-dialog.slint:72
 msgid "DURATION (MINUTES)"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:74
+#: ui/dialogs/calendar-event-dialog.slint:73
 msgid "60"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:92
+#: ui/dialogs/calendar-event-dialog.slint:90
 msgid "Blue calendar"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:92
+#: ui/dialogs/calendar-event-dialog.slint:90
 msgid "Purple calendar"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:92
+#: ui/dialogs/calendar-event-dialog.slint:90
 msgid "Orange calendar"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:92
+#: ui/dialogs/calendar-event-dialog.slint:90
 msgid "Green calendar"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:106
-#: ui/dialogs/calendar-event-dialog.slint:106
+#: ui/dialogs/calendar-event-dialog.slint:104
+#: ui/dialogs/calendar-event-dialog.slint:104
 msgid "Create"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:124
+#: ui/dialogs/calendar-event-dialog.slint:122
 msgid "Save a repeating event?"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:125
+#: ui/dialogs/calendar-event-dialog.slint:123
 msgid "Change only this event, or every event in the series?"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:126
+#: ui/dialogs/calendar-event-dialog.slint:124
 msgid "Events changed on their own keep those changes."
 msgstr ""
 
