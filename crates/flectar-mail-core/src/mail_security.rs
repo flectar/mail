@@ -141,10 +141,14 @@ impl Gpg {
                     "The digital signature is invalid, expired, or revoked",
                 ));
             }
-            let partial_recipient_success = exit.code() == Some(2)
-                && args == ["--decrypt"]
-                && partial_recipient_decryption(&status);
-            if !exit.success() && !partial_recipient_success {
+            let partial_success = exit.code() == Some(2)
+                && if args == ["--decrypt"] {
+                    decrypted_despite_exit_status(&status)
+                } else {
+                    args.first().is_some_and(|arg| arg == "--verify")
+                        && unchecked_signature_only(&status)
+                };
+            if !exit.success() && !partial_success {
                 // Do not expose arbitrary GPG diagnostics (UIDs, filenames, user data).
                 return Err(error(if status.contains("NO_SECKEY") {
                     "The private key is unavailable"
@@ -313,6 +317,8 @@ impl Gpg {
         self.preflight(policy, sender, recipients).await?;
         let (headers, mut entity) = split_entity(raw)?;
         if policy.sign_by_default {
+            entity = crate::mime::seven_bit_for_signing(&entity)
+                .ok_or_else(|| error("Malformed MIME message"))?;
             let (signature, status) = self
                 .run(
                     &[
@@ -484,6 +490,16 @@ pub async fn protect_draft(
     raw: Vec<u8>,
     recipients: Vec<Address>,
 ) -> Result<Vec<u8>> {
+    protect_queued(&Gpg::default(), db, account_id, draft_id, raw, recipients).await
+}
+async fn protect_queued(
+    gpg: &Gpg,
+    db: &Db,
+    account_id: i64,
+    draft_id: i64,
+    raw: Vec<u8>,
+    recipients: Vec<Address>,
+) -> Result<Vec<u8>> {
     let (policy, sender) = db.read(move |conn| {
         let config = repo::accounts::get_config(conn, account_id)?.ok_or_else(|| error("Account not found"))?;
         use rusqlite::OptionalExtension;
@@ -492,14 +508,15 @@ pub async fn protect_draft(
             let payload: serde_json::Value = serde_json::from_str(&payload)?;
             match payload.get("mailSecurity") { Some(value) => serde_json::from_value(value.clone())?, None => config.settings.security }
         } else { config.settings.security };
-        Ok((policy, config.email))
+        // The address the message goes out from, an alias or the account's
+        // own, as queue_send checked it. Protection fails without one.
+        let sender = conn.query_row("SELECT from_addr FROM messages WHERE id=?1", [draft_id], |r| r.get::<_, Option<String>>(0)).optional()?.flatten().unwrap_or_default();
+        Ok((policy, sender))
     }).await?;
     if !policy.enabled() {
         return Ok(raw);
     }
-    Gpg::default()
-        .protect(&raw, &policy, &sender, &recipients)
-        .await
+    gpg.protect(&raw, &policy, &sender, &recipients).await
 }
 
 impl Core {
@@ -572,6 +589,17 @@ pub struct OpenedMessage {
     /// Authenticated inner MIME, retained only in memory until explicit export.
     pub mime: Vec<u8>,
 }
+/// `data` with each line ending in CRLF.
+fn crlf(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + data.len() / 32);
+    for (i, &byte) in data.iter().enumerate() {
+        if byte == b'\n' && (i == 0 || data[i - 1] != b'\r') {
+            out.push(b'\r');
+        }
+        out.push(byte);
+    }
+    out
+}
 impl Gpg {
     pub async fn open_message(
         &self,
@@ -585,6 +613,7 @@ impl Gpg {
         let mut entity = raw.to_vec();
         let mut encrypted = false;
         let mut signature = None;
+        let mut unverified = None;
         for _ in 0..8 {
             if entity.starts_with(b"-----BEGIN PGP MESSAGE-----") {
                 let (data, status) = self.run(&["--decrypt".into()], Some(&entity)).await?;
@@ -595,6 +624,8 @@ impl Gpg {
                 }
                 if let Some(fpr) = valid_signature(&status) {
                     signature = Some(fpr);
+                } else if let Some(reason) = unverified_signature(&status) {
+                    unverified = Some(reason);
                 }
                 encrypted = true;
                 entity = data;
@@ -640,7 +671,10 @@ impl Gpg {
                     .filter(|p| p.len() == 2)
                     .ok_or_else(|| error("Signed MIME must have two parts"))?;
                 let signed = &parsed.parts[parts[0] as usize];
-                let data = &entity[signed.offset_header as usize..signed.offset_end as usize];
+                // Checked with the CRLF line endings it was signed with
+                // (RFC 3156 section 5). A mail store or a saved .eml file
+                // can hold LF ones.
+                let data = crlf(&entity[signed.offset_header as usize..signed.offset_end as usize]);
                 let sig = &parsed.parts[parts[1] as usize];
                 let file = tempfile::NamedTempFile::new()?;
                 tokio::fs::write(file.path(), sig.contents()).await?;
@@ -651,14 +685,27 @@ impl Gpg {
                             file.path().to_string_lossy().into_owned(),
                             "-".into(),
                         ],
-                        Some(data),
+                        Some(&data),
                     )
                     .await?;
                 signature = valid_signature(&status);
                 if signature.is_none() {
-                    return Err(error("The digital signature could not be verified"));
+                    unverified = unverified_signature(&status);
+                    // Decrypted mail still opens, unverified, as unsigned
+                    // mail does. Signed mail needs its signature checked.
+                    if !encrypted {
+                        return Err(match unverified {
+                            Some(Unverified::MissingKey(_)) => {
+                                error("The sender's public key is unavailable")
+                            }
+                            Some(Unverified::WeakHash { hash, .. }) => error(&format!(
+                                "The digital signature uses {hash}, a hash algorithm that can be forged"
+                            )),
+                            _ => error("The digital signature could not be verified"),
+                        });
+                    }
                 }
-                entity = data.to_vec();
+                entity = data;
                 break;
             }
             break;
@@ -690,7 +737,18 @@ impl Gpg {
             Some(fpr) => format!(
                 "Valid signature from {fpr}. The sender's identity has not been verified against this key."
             ),
-            None => "No verified digital signature; sender identity is unverified.".to_owned(),
+            None => match unverified {
+                Some(Unverified::MissingKey(key)) => format!(
+                    "The signature's key {key} is not in your GnuPG keyring, so the signature was not checked; sender identity is unverified."
+                ),
+                Some(Unverified::Unchecked(key)) => format!(
+                    "GnuPG could not check the signature from key {key}; sender identity is unverified."
+                ),
+                Some(Unverified::WeakHash { key, hash }) => format!(
+                    "The signature from key {key} uses {hash}, a hash algorithm that can be forged, so it was ignored; sender identity is unverified."
+                ),
+                None => "No verified digital signature; sender identity is unverified.".to_owned(),
+            },
         };
         Ok(OpenedMessage {
             text,
@@ -703,7 +761,7 @@ impl Gpg {
 }
 fn invalid_signature(status: &str) -> bool {
     status.lines().any(|s| {
-        ["BADSIG", "ERRSIG", "EXPKEYSIG", "REVKEYSIG", "EXPSIG"]
+        ["BADSIG", "EXPKEYSIG", "REVKEYSIG", "EXPSIG"]
             .iter()
             .any(|bad| {
                 s.strip_prefix("[GNUPG:] ")
@@ -718,11 +776,61 @@ fn valid_signature(status: &str) -> Option<String> {
     }
     status
         .lines()
-        .find_map(|s| s.strip_prefix("[GNUPG:] VALIDSIG "))
-        .and_then(|s| {
-            let fields: Vec<_> = s.split_whitespace().collect();
+        .filter_map(|s| s.strip_prefix("[GNUPG:] VALIDSIG "))
+        .map(|s| s.split_whitespace().collect::<Vec<_>>())
+        .find(|fields| fields.get(7).is_none_or(|hash| weak_hash(hash).is_none()))
+        .and_then(|fields| {
             fingerprint(fields.get(9).or_else(|| fields.first()).copied()?, false).ok()
         })
+}
+/// A hash algorithm known to be weak, by its OpenPGP ID. RFC 9580 section 9.5
+/// has signatures made with one count as none, as they can be forged, while
+/// GnuPG rejects only MD5 by default.
+fn weak_hash(id: &str) -> Option<&'static str> {
+    match id {
+        "1" => Some("MD5"),
+        "2" => Some("SHA-1"),
+        "3" => Some("RIPEMD-160"),
+        _ => None,
+    }
+}
+/// Why a signature didn't count, with the key it names. RFC 9580 section
+/// 5.2.5 has such a signature ignored, not the message refused.
+#[derive(Debug, PartialEq)]
+enum Unverified {
+    /// The key isn't in the keyring.
+    MissingKey(String),
+    /// GnuPG couldn't check it otherwise, as for an unsupported algorithm.
+    Unchecked(String),
+    /// It was made with a hash algorithm known to be weak.
+    WeakHash { key: String, hash: &'static str },
+}
+/// The first signature that didn't count: one GnuPG couldn't check (ERRSIG),
+/// or one made with a weak hash algorithm.
+fn unverified_signature(status: &str) -> Option<Unverified> {
+    status.lines().find_map(|line| {
+        let (event, rest) = line.strip_prefix("[GNUPG:] ")?.split_once(' ')?;
+        let fields: Vec<_> = rest.split_whitespace().collect();
+        let (hash, fpr) = match event {
+            "VALIDSIG" => (fields.get(7), fields.get(9)),
+            "ERRSIG" => (fields.get(2), fields.get(6)),
+            _ => return None,
+        };
+        let key = fpr
+            .filter(|fpr| matches!(fpr.len(), 40 | 64))
+            .or_else(|| fields.first())
+            .filter(|key| key.bytes().all(|b| b.is_ascii_hexdigit()))?
+            .to_ascii_uppercase();
+        if let Some(hash) = hash.and_then(|hash| weak_hash(hash)) {
+            Some(Unverified::WeakHash { key, hash })
+        } else if event == "VALIDSIG" {
+            None
+        } else if fields.get(5) == Some(&"9") {
+            Some(Unverified::MissingKey(key))
+        } else {
+            Some(Unverified::Unchecked(key))
+        }
+    })
 }
 impl Core {
     pub async fn open_openpgp_message(&self, message_id: i64) -> Result<OpenedMessage> {
@@ -780,34 +888,46 @@ fn authenticated_decryption(status: &str) -> bool {
         && !has("DECRYPTION_FAILED")
 }
 
-fn partial_recipient_decryption(status: &str) -> bool {
+fn decrypted_despite_exit_status(status: &str) -> bool {
     // Trying another anonymous recipient's ECDH key can make GnuPG exit 2
-    // despite authenticated decryption. Ubuntu's GnuPG 2.4 also appends the
-    // generic GPG_ERR_GENERAL exit status (source GPG = 2, code = 1).
+    // despite authenticated decryption, and so can a signature it couldn't
+    // check. Ubuntu's GnuPG 2.4 also appends the generic GPG_ERR_GENERAL exit
+    // status (source GPG = 2, code = 1).
     // Accept only this fallback status, never a specific operation failure,
     // and require a single complete, authenticated decryption with no bad
     // signature or malformed input.
-    let last = status.lines().last();
     authenticated_decryption(status)
         && !invalid_signature(status)
-        && status
-            .lines()
-            .any(|line| line == "[GNUPG:] NO_SECKEY 0000000000000000")
+        && status.lines().any(|line| {
+            line == "[GNUPG:] NO_SECKEY 0000000000000000" || line.starts_with("[GNUPG:] ERRSIG ")
+        })
         && ["[GNUPG:] BEGIN_DECRYPTION", "[GNUPG:] END_DECRYPTION"]
             .iter()
             .all(|tag| status.lines().filter(|line| line == tag).count() == 1)
-        && status.lines().all(|line| {
-            match line
-                .strip_prefix("[GNUPG:] ")
-                .and_then(|event| event.split_ascii_whitespace().next())
-            {
-                Some("FAILURE") => {
-                    line == "[GNUPG:] FAILURE gpg-exit 33554433" && last == Some(line)
-                }
-                Some("ERROR" | "BADARMOR" | "NODATA" | "UNEXPECTED") => false,
-                _ => true,
-            }
-        })
+        && generic_failure_only(status)
+}
+
+/// Checking a signature GnuPG couldn't check exits 2 as well.
+fn unchecked_signature_only(status: &str) -> bool {
+    !invalid_signature(status)
+        && status
+            .lines()
+            .any(|line| line.starts_with("[GNUPG:] ERRSIG "))
+        && generic_failure_only(status)
+}
+
+fn generic_failure_only(status: &str) -> bool {
+    let last = status.lines().last();
+    status.lines().all(|line| {
+        match line
+            .strip_prefix("[GNUPG:] ")
+            .and_then(|event| event.split_ascii_whitespace().next())
+        {
+            Some("FAILURE") => line == "[GNUPG:] FAILURE gpg-exit 33554433" && last == Some(line),
+            Some("ERROR" | "BADARMOR" | "NODATA" | "UNEXPECTED") => false,
+            _ => true,
+        }
+    })
 }
 
 #[cfg(test)]
@@ -827,11 +947,11 @@ mod tests {
     #[test]
     fn accepts_authenticated_anonymous_recipient_despite_generic_exit_failure() {
         // GnuPG 2.2 and upstream 2.4 can exit 2 without a FAILURE status.
-        assert!(partial_recipient_decryption(ANONYMOUS_DECRYPTION));
+        assert!(decrypted_despite_exit_status(ANONYMOUS_DECRYPTION));
         // Ubuntu 24.04 backports the generic exit status to GnuPG 2.4.4.
         let ubuntu = format!("{ANONYMOUS_DECRYPTION}[GNUPG:] FAILURE gpg-exit 33554433\n");
-        assert!(partial_recipient_decryption(&ubuntu));
-        assert!(partial_recipient_decryption(
+        assert!(decrypted_despite_exit_status(&ubuntu));
+        assert!(decrypted_despite_exit_status(
             &ubuntu.replace("DECRYPTION_INFO 2 9 0", "DECRYPTION_INFO 0 9 2")
         ));
     }
@@ -847,7 +967,7 @@ mod tests {
         ] {
             let incomplete = ANONYMOUS_DECRYPTION.replace(&format!("[GNUPG:] {tag}\n"), "");
             assert!(
-                !partial_recipient_decryption(&format!(
+                !decrypted_despite_exit_status(&format!(
                     "{incomplete}[GNUPG:] FAILURE gpg-exit 33554433\n"
                 )),
                 "{tag}"
@@ -864,7 +984,6 @@ mod tests {
             "NODATA 3",
             "UNEXPECTED 0",
             "BADSIG key uid",
-            "ERRSIG key 22 8 00 0 9",
             "EXPKEYSIG key uid",
             "REVKEYSIG key uid",
             "EXPSIG key uid",
@@ -872,14 +991,66 @@ mod tests {
             let status = format!(
                 "{ANONYMOUS_DECRYPTION}[GNUPG:] {failure}\n[GNUPG:] FAILURE gpg-exit 33554433\n"
             );
-            assert!(!partial_recipient_decryption(&status), "{failure}");
+            assert!(!decrypted_despite_exit_status(&status), "{failure}");
         }
-        assert!(!partial_recipient_decryption(
+        assert!(!decrypted_despite_exit_status(
             &ANONYMOUS_DECRYPTION.repeat(2)
         ));
-        assert!(!partial_recipient_decryption(&format!(
+        assert!(!decrypted_despite_exit_status(&format!(
             "[GNUPG:] FAILURE gpg-exit 33554433\n{ANONYMOUS_DECRYPTION}"
         )));
+    }
+
+    #[test]
+    fn a_signature_gnupg_cannot_check_is_ignored_rather_than_fatal() {
+        // As GnuPG 2.4.7 reports a signature whose key isn't in the keyring.
+        let errsig = "[GNUPG:] NEWSIG\n[GNUPG:] ERRSIG B04A309AAC471041 22 10 00 1796674912 9 786AD9EAAF46997EF170AADCB04A309AAC471041\n[GNUPG:] NO_PUBKEY B04A309AAC471041\n";
+        let exit = "[GNUPG:] FAILURE gpg-exit 33554433\n";
+        let decrypted = format!(
+            "[GNUPG:] BEGIN_DECRYPTION\n[GNUPG:] DECRYPTION_INFO 2 9 0\n{errsig}[GNUPG:] DECRYPTION_OKAY\n[GNUPG:] GOODMDC\n[GNUPG:] END_DECRYPTION\n{exit}"
+        );
+        assert!(decrypted_despite_exit_status(&decrypted));
+        assert!(decrypted_despite_exit_status(&format!(
+            "[GNUPG:] NO_SECKEY 0000000000000000\n{decrypted}"
+        )));
+        assert!(unchecked_signature_only(&format!("{errsig}{exit}")));
+        assert_eq!(
+            unverified_signature(errsig),
+            Some(Unverified::MissingKey(
+                "786AD9EAAF46997EF170AADCB04A309AAC471041".into()
+            ))
+        );
+        // Without a fingerprint, the key ID names the key.
+        assert_eq!(
+            unverified_signature("[GNUPG:] ERRSIG B04A309AAC471041 22 8 00 1796674912 4 -\n"),
+            Some(Unverified::Unchecked("B04A309AAC471041".into()))
+        );
+        for failure in [
+            "BADSIG B04A309AAC471041 Alice",
+            "EXPKEYSIG B04A309AAC471041 Alice",
+            "REVKEYSIG B04A309AAC471041 Alice",
+            "EXPSIG B04A309AAC471041 Alice",
+            "ERROR verify.findkey 33554449",
+            "BADARMOR",
+            "NODATA 4",
+        ] {
+            let status = format!("{errsig}[GNUPG:] {failure}\n{exit}");
+            assert!(!unchecked_signature_only(&status), "{failure}");
+            let status = decrypted.replace(exit, &format!("[GNUPG:] {failure}\n{exit}"));
+            assert!(!decrypted_despite_exit_status(&status), "{failure}");
+        }
+        assert!(!unchecked_signature_only(exit));
+        assert!(!unchecked_signature_only(&format!(
+            "{errsig}[GNUPG:] FAILURE verify 33554433\n{exit}"
+        )));
+        // Another signature that GnuPG could check still counts.
+        let fpr = "A".repeat(40);
+        assert_eq!(
+            valid_signature(&format!(
+                "{errsig}[GNUPG:] VALIDSIG {fpr} 2026-12-07 0 0 4 0 22 10 00 {fpr}\n"
+            )),
+            Some(fpr)
+        );
     }
 
     #[test]
@@ -901,6 +1072,84 @@ mod tests {
         let (header, entity) = split_entity(raw).unwrap();
         assert!(!String::from_utf8_lossy(&header).contains("Content-Type"));
         assert!(entity.starts_with(b"Content-Type: text/plain\r\n\r\n"));
+    }
+
+    /// Text, HTML and a forwarded message as the message builder writes
+    /// them: 8bit, with format=flowed lines ending in spaces.
+    fn eight_bit_message(text: &str) -> Vec<u8> {
+        let forwarded = "From: carol@example.org\r\nSubject: Forwarded\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\nCafé au lait  \r\nFrom the café\r\n";
+        crate::mime::build_message(&crate::mime::OutgoingMessage {
+            from: Address {
+                name: None,
+                email: "alice@example.org".into(),
+            },
+            reply_to: None,
+            to: &[],
+            cc: &[],
+            bcc: &[],
+            subject: "Signed",
+            body_text: text,
+            body_html: Some("<p>Grüße aus Berlin</p>"),
+            in_reply_to: None,
+            references: &[],
+            message_id: None,
+            message_id_domain: "example.org",
+            attachments: vec![
+                crate::mime::OutgoingAttachment {
+                    filename: "notes.txt".into(),
+                    mime_type: "text/plain".into(),
+                    bytes: "Notes  \n".as_bytes().to_vec(),
+                },
+                crate::mime::OutgoingAttachment {
+                    filename: "forwarded.eml".into(),
+                    mime_type: "message/rfc822".into(),
+                    bytes: forwarded.as_bytes().to_vec(),
+                },
+            ],
+            receipt_to: &[],
+            importance: Default::default(),
+        })
+        .unwrap()
+        .1
+    }
+
+    #[tokio::test]
+    async fn signed_mail_survives_gateways_that_trim_lines() {
+        let home = tempfile::tempdir().unwrap();
+        let gpg = Gpg {
+            home: Some(home.path().to_owned()),
+        };
+        let alice = generate(&gpg, "Alice <alice@example.org>").await;
+        let policy = MailSecurity {
+            signing_fingerprint: alice.clone(),
+            sign_by_default: true,
+            ..Default::default()
+        };
+        let paragraph = "A paragraph long enough to flow. ".repeat(6);
+        let raw = eight_bit_message(&format!("Grüße aus Berlin. {paragraph}\n"));
+        let signed = gpg
+            .protect(&raw, &policy, "alice@example.org", &[])
+            .await
+            .unwrap();
+        assert!(signed.is_ascii());
+        // A gateway that trims whitespace at line ends leaves it valid.
+        let trimmed = String::from_utf8(signed)
+            .unwrap()
+            .split("\r\n")
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        let opened = gpg
+            .open_message(trimmed.as_bytes(), Some(&alice))
+            .await
+            .unwrap();
+        assert!(opened.status.contains("verified key"), "{}", opened.status);
+        assert!(
+            opened.text.contains(paragraph.trim_end()),
+            "{}",
+            opened.text
+        );
+        assert!(opened.text.contains("Grüße"));
     }
 
     #[test]
@@ -946,6 +1195,38 @@ mod tests {
                 "[GNUPG:] REVKEYSIG key uid\n[GNUPG:] VALIDSIG {fpr} 0 0 0 0 0 0 0 0 {fpr}\n"
             ))
             .is_none()
+        );
+    }
+    #[test]
+    fn signatures_with_weak_hashes_count_as_none() {
+        let fpr = "A".repeat(40);
+        let validsig = |hash: u8| {
+            format!("[GNUPG:] VALIDSIG {fpr} 2026-12-07 1796674912 0 4 0 22 {hash} 00 {fpr}\n")
+        };
+        assert_eq!(valid_signature(&validsig(8)), Some(fpr.clone()));
+        assert_eq!(unverified_signature(&validsig(8)), None);
+        for (id, hash) in [(1, "MD5"), (2, "SHA-1"), (3, "RIPEMD-160")] {
+            assert_eq!(valid_signature(&validsig(id)), None, "{hash}");
+            assert_eq!(
+                unverified_signature(&validsig(id)),
+                Some(Unverified::WeakHash {
+                    key: fpr.clone(),
+                    hash
+                })
+            );
+        }
+        // A strong signature beside a weak one still counts.
+        assert_eq!(
+            valid_signature(&format!("{}{}", validsig(2), validsig(10))),
+            Some(fpr)
+        );
+        // GnuPG refuses MD5 itself.
+        assert_eq!(
+            unverified_signature("[GNUPG:] ERRSIG B04A309AAC471041 1 1 00 1796674912 5 -\n"),
+            Some(Unverified::WeakHash {
+                key: "B04A309AAC471041".into(),
+                hash: "MD5"
+            })
         );
     }
     async fn generate(gpg: &Gpg, uid: &str) -> String {
@@ -1018,6 +1299,74 @@ mod tests {
                 .await
                 .unwrap()
                 .starts_with(b"-----BEGIN PGP PUBLIC KEY BLOCK-----")
+        );
+    }
+
+    #[tokio::test]
+    async fn queued_mail_from_an_alias_is_signed_for_the_alias() {
+        async fn sign_with(db: &Db, key: String) {
+            db.write(move |conn| {
+                let mut config = repo::accounts::get_config(conn, 1)?.unwrap();
+                config.settings.security = MailSecurity {
+                    signing_fingerprint: key,
+                    sign_by_default: true,
+                    ..Default::default()
+                };
+                repo::accounts::set_settings(conn, 1, &config.settings)
+            })
+            .await
+            .unwrap();
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start(crate::config::Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let gpg = Gpg {
+            home: Some(home.path().to_owned()),
+        };
+        let alias_key = generate(&gpg, "Alias <alias@example.org>").await;
+        let account_key = generate(&gpg, "Alice <alice@example.org>").await;
+        core.db.write(|conn| {
+            conn.execute_batch("INSERT INTO accounts(id,email,provider,auth_kind,username,incoming_host,incoming_port,smtp_host,smtp_port,created_at,mail_protocol,settings_json) VALUES(1,'alice@example.org','gmail','oauth2','alice','imap.example.org',993,'smtp.example.org',465,0,'gmail','{\"connection\":{\"incomingSecurity\":\"tls\",\"smtpSecurity\":\"tls\"}}');
+                INSERT OR IGNORE INTO sender_identities(account_id,email,is_primary,is_provider_default,verification_status,last_synced_at) VALUES(1,'alice@example.org',1,1,'accepted',0),(1,'alias@example.org',0,0,'accepted',0);")?;
+            Ok(())
+        }).await.unwrap();
+        let draft = core
+            .save_draft(crate::models::SaveDraftArgs {
+                draft_id: None,
+                account_id: 1,
+                from: Some(Address {
+                    name: None,
+                    email: "alias@example.org".into(),
+                }),
+                to: vec![],
+                cc: vec![],
+                bcc: vec![],
+                subject: "From the alias".into(),
+                body_text: "Hello".into(),
+                body_html: None,
+                mode: "new".into(),
+                in_reply_to_message_id: None,
+                in_reply_to_header: None,
+                attachments: vec![],
+                request_read_receipt: false,
+                importance: Default::default(),
+            })
+            .await
+            .unwrap();
+        let raw = b"From: alias@example.org\r\nSubject: From the alias\r\nContent-Type: text/plain\r\n\r\nHello\r\n".to_vec();
+        sign_with(&core.db, alias_key).await;
+        let signed = protect_queued(&gpg, &core.db, 1, draft, raw.clone(), vec![])
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&signed).contains("multipart/signed"));
+        // A key for the account's own address doesn't sign for the alias.
+        sign_with(&core.db, account_key).await;
+        assert!(
+            protect_queued(&gpg, &core.db, 1, draft, raw, vec![])
+                .await
+                .is_err()
         );
     }
 
@@ -1137,6 +1486,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn signed_mail_saved_with_lf_line_endings_still_verifies() {
+        let home = tempfile::tempdir().unwrap();
+        let gpg = Gpg {
+            home: Some(home.path().to_owned()),
+        };
+        let alice = generate(&gpg, "Alice <alice@example.org>").await;
+        let policy = MailSecurity {
+            signing_fingerprint: alice.clone(),
+            sign_by_default: true,
+            ..Default::default()
+        };
+        let raw = b"From: alice@example.org\r\nTo: bob@example.org\r\nSubject: Lines\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nFirst line\r\nSecond line\r\n";
+        let signed = gpg
+            .protect(raw, &policy, "alice@example.org", &[])
+            .await
+            .unwrap();
+        let lf = String::from_utf8(signed).unwrap().replace("\r\n", "\n");
+        let opened = gpg.open_message(lf.as_bytes(), Some(&alice)).await.unwrap();
+        assert!(opened.status.contains("verified key"), "{}", opened.status);
+        assert!(opened.text.contains("Second line"));
+        // A changed line still fails, LF or not.
+        let altered = lf.replace("Second line", "Altered line");
+        assert!(
+            gpg.open_message(altered.as_bytes(), Some(&alice))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn expired_signer_never_releases_successfully_decrypted_plaintext() {
         let home = tempfile::tempdir().unwrap();
         let gpg = Gpg {
@@ -1176,5 +1555,148 @@ mod tests {
                 .contains("signature is invalid, expired, or revoked"),
             "{error}"
         );
+    }
+
+    #[tokio::test]
+    async fn decrypted_mail_whose_signing_key_is_missing_opens_unverified() {
+        let home = tempfile::tempdir().unwrap();
+        let gpg = Gpg {
+            home: Some(home.path().to_owned()),
+        };
+        let alice = generate(&gpg, "Alice <alice@example.org>").await;
+        let bob = generate(&gpg, "Bob <bob@example.org>").await;
+        let recipients = vec![Address {
+            name: None,
+            email: "bob@example.org".into(),
+        }];
+        let mut policy = MailSecurity {
+            signing_fingerprint: alice.clone(),
+            sign_by_default: true,
+            require_encryption: true,
+            recipient_keys: BTreeMap::from([("bob@example.org".into(), bob.clone())]),
+        };
+        let raw = b"From: alice@example.org\r\nTo: bob@example.org\r\nSubject: Hi\r\nContent-Type: text/plain\r\n\r\nPrivate message\r\n";
+        // Signed and then encrypted, as this app sends it, and both in one
+        // OpenPGP message.
+        let nested = gpg
+            .protect(raw, &policy, "alice@example.org", &recipients)
+            .await
+            .unwrap();
+        let (combined, _) = gpg
+            .run(
+                &[
+                    "--armor".into(),
+                    "--trust-model".into(),
+                    "always".into(),
+                    "--local-user".into(),
+                    alice.clone(),
+                    "--recipient".into(),
+                    bob.clone(),
+                    "--sign".into(),
+                    "--encrypt".into(),
+                ],
+                Some(b"Content-Type: text/plain\r\n\r\nPrivate message\r\n"),
+            )
+            .await
+            .unwrap();
+        policy.require_encryption = false;
+        let signed = gpg
+            .protect(raw, &policy, "alice@example.org", &recipients)
+            .await
+            .unwrap();
+        // Bob has his own key, and not Alice's.
+        let (secret, _) = gpg
+            .run(
+                &["--armor".into(), "--export-secret-keys".into(), bob],
+                None,
+            )
+            .await
+            .unwrap();
+        let other_home = tempfile::tempdir().unwrap();
+        let receiver = Gpg {
+            home: Some(other_home.path().to_owned()),
+        };
+        receiver.import_key(&secret).await.unwrap();
+        for message in [&nested, &combined] {
+            let opened = receiver.open_message(message, None).await.unwrap();
+            assert!(opened.text.contains("Private message"));
+            assert!(
+                opened
+                    .status
+                    .contains(&format!("key {alice} is not in your GnuPG keyring")),
+                "{}",
+                opened.status
+            );
+            assert!(!opened.status.contains("Valid signature"));
+        }
+        // Signed mail alone has nothing to show without its signature.
+        let error = receiver.open_message(&signed, None).await.err().unwrap();
+        assert!(
+            error.to_string().contains("public key is unavailable"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn sha1_signatures_are_ignored() {
+        let home = tempfile::tempdir().unwrap();
+        let gpg = Gpg {
+            home: Some(home.path().to_owned()),
+        };
+        let alice = generate(&gpg, "Alice <alice@example.org>").await;
+        let entity = b"Content-Type: text/plain\r\n\r\nPrivate message\r\n";
+        let sha1 = |more: &[&str]| -> Vec<String> {
+            [
+                "--armor",
+                "--digest-algo",
+                "SHA1",
+                "--local-user",
+                alice.as_str(),
+            ]
+            .iter()
+            .chain(more)
+            .map(|arg| arg.to_string())
+            .collect()
+        };
+        let (signature, _) = gpg
+            .run(&sha1(&["--detach-sign"]), Some(entity))
+            .await
+            .unwrap();
+        let signed = multipart(
+            "signed",
+            "application/pgp-signature",
+            Some("pgp-sha1"),
+            entity,
+            &[
+                b"Content-Type: application/pgp-signature\r\n\r\n",
+                &signature[..],
+            ]
+            .concat(),
+        );
+        let error = gpg.open_message(&signed, Some(&alice)).await.err().unwrap();
+        assert!(error.to_string().contains("uses SHA-1"), "{error}");
+        // Decrypted mail opens, with the signature ignored.
+        let (encrypted, _) = gpg
+            .run(
+                &sha1(&[
+                    "--trust-model",
+                    "always",
+                    "--recipient",
+                    alice.as_str(),
+                    "--sign",
+                    "--encrypt",
+                ]),
+                Some(entity),
+            )
+            .await
+            .unwrap();
+        let opened = gpg.open_message(&encrypted, Some(&alice)).await.unwrap();
+        assert!(opened.text.contains("Private message"));
+        assert!(
+            opened.status.contains(&format!("key {alice} uses SHA-1")),
+            "{}",
+            opened.status
+        );
+        assert!(!opened.status.contains("Valid signature"));
     }
 }
