@@ -329,6 +329,12 @@ pub struct MailConnectionSettings {
     /// the standard [`crate::net::timeouts::STANDARD`] (#252).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_timeout_secs: Option<u32>,
+    /// For delegated OAuth2 access (such as a Microsoft 365 shared mailbox),
+    /// the licensed user's address that signs in to OAuth2 and owns the
+    /// refresh token while `AccountConfig::email` and `username` hold the
+    /// shared mailbox address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_login_email: Option<String>,
 }
 
 impl MailConnectionSettings {
@@ -342,6 +348,7 @@ impl MailConnectionSettings {
             smtp_login: LoginMethod::Automatic,
             smtp_username: None,
             server_timeout_secs: None,
+            oauth_login_email: None,
         }
     }
 
@@ -1096,6 +1103,28 @@ impl AccountConfig {
             .smtp_username
             .as_deref()
             .unwrap_or(&self.username)
+    }
+
+    /// Whether this account accesses a shared/delegated mailbox using another
+    /// user's OAuth2 sign-in.
+    pub fn is_shared_mailbox(&self) -> bool {
+        self.settings
+            .connection
+            .oauth_login_email
+            .as_deref()
+            .is_some_and(|login| !login.trim().is_empty())
+    }
+
+    /// The address to use for OAuth2 `login_hint` and identity checks when
+    /// signing in or re-authenticating this account.
+    pub fn oauth_login_email(&self) -> &str {
+        self.settings
+            .connection
+            .oauth_login_email
+            .as_deref()
+            .map(str::trim)
+            .filter(|login| !login.is_empty())
+            .unwrap_or(&self.email)
     }
 
     /// Whether the account sends mail. API accounts send through their API,

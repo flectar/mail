@@ -257,6 +257,7 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
         smtp_login: Default::default(),
         smtp_username: None,
         server_timeout_secs: None,
+        oauth_login_email: None,
     };
     credentials::store_async(
         ctx.credentials.clone(),

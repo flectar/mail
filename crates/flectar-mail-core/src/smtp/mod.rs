@@ -397,7 +397,7 @@ fn smtp_auth(auth: &SmtpAuth, cfg: &AccountConfig) -> Option<(Credentials, Vec<M
             },
         )),
         SmtpAuth::XOAuth2(token) => Some((
-            Credentials::new(cfg.username.clone(), token.clone()),
+            Credentials::new(cfg.smtp_username().to_owned(), token.clone()),
             vec![Mechanism::Xoauth2],
         )),
         SmtpAuth::None => None,

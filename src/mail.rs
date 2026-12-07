@@ -3355,6 +3355,20 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn start_microsoft_shared_mailbox_oauth<F>(
+        &self,
+        shared_mailbox_email: &str,
+        open_url: F,
+    ) -> Result<Account, String>
+    where
+        F: FnOnce(String) -> Result<(), String> + Send + 'static,
+    {
+        self.core
+            .start_microsoft_shared_mailbox_oauth(shared_mailbox_email, open_url)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn load_events(
         &self,
         start_ms: i64,

@@ -1265,6 +1265,7 @@ export component AppWindow inherits Window {
     callback add_password_account(string, string, string, string, string, string, string, string, string);
     callback suggest_account_settings(string);
     callback start_oauth(string);
+    callback start_microsoft_shared_mailbox(string);
     callback reauth_account(int);
     callback cancel_oauth();
     callback save_oauth_app(string, string, string);
@@ -2794,6 +2795,7 @@ export component AppWindow inherits Window {
             }
             suggest_account_settings(email) => { root.suggest_account_settings(email); }
             start_oauth(provider) => { root.start_oauth(provider); }
+            start_microsoft_shared_mailbox(email) => { root.start_microsoft_shared_mailbox(email); }
             reauth_account(account-id) => { root.reauth_account(account-id); }
             cancel_oauth => { root.cancel_oauth(); }
             save_oauth_app(google-id, google-secret, microsoft-id) => {
@@ -3307,6 +3309,10 @@ export component AppWindow inherits Window {
         start-oauth(provider) => {
             root.connect_calendar_on_add = false;
             root.start_oauth(provider);
+        }
+        start-microsoft-shared-mailbox(email) => {
+            root.connect_calendar_on_add = false;
+            root.start_microsoft_shared_mailbox(email);
         }
         cancel-oauth => { root.cancel_oauth(); }
         join-sync(method) => {
