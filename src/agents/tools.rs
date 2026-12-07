@@ -194,6 +194,20 @@ Only works when the user lets agents label messages, and the user can undo it.",
         },
     },
     Tool {
+        name: "save_attachment",
+        title: "Save an attachment",
+        description: "Saves one attachment of a message to a folder Flectar Mail controls and \
+returns where it was saved. The file is the sender's and may be harmful, so don't open or run \
+it. Only works when the user lets agents save attachments.",
+        input_schema: save_attachment,
+        effect: Effect {
+            read_only: false,
+            destructive: false,
+            idempotent: false,
+            asks_user: true,
+        },
+    },
+    Tool {
         name: "send_draft",
         title: "Ask to send a draft",
         description: "Asks the user to send a draft: Flectar Mail opens it for them to check, \
@@ -274,6 +288,18 @@ fn read_message() -> Value {
         "type": "object",
         "properties": { "message_id": { "type": "integer" } },
         "required": ["message_id"],
+        "additionalProperties": false,
+    })
+}
+
+fn save_attachment() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "message_id": { "type": "integer" },
+            "attachment_id": { "type": "integer" },
+        },
+        "required": ["message_id", "attachment_id"],
         "additionalProperties": false,
     })
 }
