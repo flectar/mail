@@ -330,6 +330,7 @@ Le [guide d’installation](../install.md) couvre les commandes d’installation
 | 🔒 **Sécurité** | Signalez les vulnérabilités en privé en suivant [SECURITY.md](../../SECURITY.md), et n’en publiez pas les détails dans les signalements publics. |
 | 🌐 **Logiciel libre** | Une seule application libre, sans édition communautaire séparée, distribuée sous [GNU Affero General Public License v3](../../LICENSE). La [présentation des licences](../../LICENSING.md) en donne les détails pratiques. |
 | 🛠️ **Contribuer** | [CONTRIBUTING.md](../../CONTRIBUTING.md) explique comment participer au projet. |
+| 💬 **Discuter** | Posez vos questions, partagez vos idées et échangez avec l’équipe de développement et la communauté sur [Discord](https://discord.gg/Jk5TUhwdUx). |
 
 ## 🫡 Remerciements
 

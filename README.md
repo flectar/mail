@@ -357,6 +357,7 @@ signing, iOS sideloading, and building from source with
 | 🔒 **Security** | Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md), and keep their details out of public issues. |
 | 🌐 **Open source** | One open-source application with no separate community edition, licensed under the [GNU Affero General Public License v3](LICENSE). The [licensing overview](LICENSING.md) has the practical details. |
 | 🛠️ **Contribute** | [CONTRIBUTING.md](CONTRIBUTING.md) explains how to help shape the project. |
+| 💬 **Chat** | Ask questions, share ideas, and talk with the developers and the community on [Discord](https://discord.gg/Jk5TUhwdUx). |
 
 ## 🫡 Acknowledgements
 

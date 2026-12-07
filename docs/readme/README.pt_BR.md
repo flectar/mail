@@ -330,6 +330,7 @@ O [guia de instalação](../install.md) aborda os comandos de instalação, o ch
 | 🔒 **Segurança** | Relate vulnerabilidades de forma privada, conforme descrito em [SECURITY.md](../../SECURITY.md), e não publique os detalhes em issues públicas. |
 | 🌐 **Código aberto** | Um único aplicativo de código aberto, sem uma edição comunitária separada, licenciado sob a [GNU Affero General Public License v3](../../LICENSE). A [visão geral do licenciamento](../../LICENSING.md) traz os detalhes práticos. |
 | 🛠️ **Contribuir** | O [CONTRIBUTING.md](../../CONTRIBUTING.md) explica como ajudar a construir o projeto. |
+| 💬 **Chat** | Tire dúvidas, compartilhe ideias e converse com a equipe de desenvolvimento e a comunidade no [Discord](https://discord.gg/Jk5TUhwdUx). |
 
 ## 🫡 Agradecimentos
 

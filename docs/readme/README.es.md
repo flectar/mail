@@ -360,6 +360,7 @@ compilar desde el código fuente con `cargo run --bin flectar-mail`.
 | 🔒 **Seguridad** | Informa de las vulnerabilidades de forma privada como se indica en [SECURITY.md](../../SECURITY.md) y no publiques sus detalles en informes de problemas públicos. |
 | 🌐 **Código abierto** | Una única aplicación de código abierto, sin una edición comunitaria separada, distribuida bajo la [Licencia Pública General Affero de GNU v3](../../LICENSE). La [descripción de las licencias](../../LICENSING.md) recoge los detalles prácticos. |
 | 🛠️ **Contribuir** | [CONTRIBUTING.md](../../CONTRIBUTING.md) explica cómo ayudar a dar forma al proyecto. |
+| 💬 **Chat** | Haz preguntas, comparte ideas y conversa con el equipo de desarrollo y la comunidad en [Discord](https://discord.gg/Jk5TUhwdUx). |
 
 ## 🫡 Agradecimientos
 

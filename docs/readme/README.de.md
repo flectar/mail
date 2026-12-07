@@ -330,6 +330,7 @@ Die [Installationsanleitung](../install.md) behandelt Installationsbefehle, Schl
 | 🔒 **Sicherheit** | Melde Schwachstellen vertraulich, wie in [SECURITY.md](../../SECURITY.md) beschrieben, und veröffentliche keine Details dazu in öffentlichen Issues. |
 | 🌐 **Open Source** | Eine einzige Open-Source-Anwendung ohne separate Community-Ausgabe, lizenziert unter der [GNU Affero General Public License v3](../../LICENSE). Praktische Einzelheiten findest du in der [Lizenzübersicht](../../LICENSING.md). |
 | 🛠️ **Mitwirken** | Unter [CONTRIBUTING.md](../../CONTRIBUTING.md) erfährst du, wie du das Projekt mitgestalten kannst. |
+| 💬 **Chat** | Stelle Fragen, teile Ideen und tausche dich auf [Discord](https://discord.gg/Jk5TUhwdUx) mit dem Entwicklungsteam und der Community aus. |
 
 ## 🫡 Danksagungen
 
