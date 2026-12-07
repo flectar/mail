@@ -156,7 +156,7 @@ fn planning_edit(id: i64, original: i64, title: &str, start: i64, end: i64) -> U
         location: Some("Room 1".into()),
         join_url: None,
         starts_at: start,
-        ends_at: end,
+        ends_at: Some(end),
         all_day: false,
         attendees: Vec::new(),
         notify: false,
