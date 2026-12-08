@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::ffi::CString;
 use std::fs;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use slint_ohos_backend::ffi::{self, napi_env, napi_value};
@@ -617,7 +617,7 @@ pub(super) unsafe extern "C" fn clipboard_result(
                     html: read(3).filter(|html| {
                         html.len() <= flectar_mail::platform::MAX_CLIPBOARD_HTML_BYTES
                     }),
-                    image_png,
+                    image_png: image_png.map(Arc::new),
                 },
             ),
             Some(1) => slint_ohos_backend::clipboard::ReadOutcome::Refused,

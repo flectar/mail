@@ -38,6 +38,8 @@ const CLIPBOARD_FAILED = 2;
 // string has at least as many UTF-8 bytes as UTF-16 units, so longer HTML is
 // never copied into native memory. The paste then uses the text.
 const CLIPBOARD_HTML_LIMIT = 4 * 1024 * 1024;
+// The native side drops a larger staged PNG; don't write one it won't use.
+const CLIPBOARD_IMAGE_LIMIT = 32 * 1024 * 1024;
 const READ_PASTEBOARD: Permissions = 'ohos.permission.READ_PASTEBOARD';
 // A read refused this soon after a Paste from the input method came from it.
 const IME_PASTE_WINDOW = 2000;
@@ -733,9 +735,10 @@ struct Index {
     let text = '';
     let html = '';
     let imagePath = '';
+    let data: pasteboard.PasteData | undefined = undefined;
     try {
       const board = pasteboard.getSystemPasteboard();
-      const data = await board.getData();
+      data = await board.getData();
       const count = data.getRecordCount();
       if (count === 0 && await board.hasData()) {
         // Nothing although the clipboard holds data. Without the permission
@@ -786,6 +789,17 @@ struct Index {
       // The SDK documents 201 for a read without the permission.
       status = failure.code === 201 ? CLIPBOARD_REFUSED : CLIPBOARD_FAILED;
       hilog.error(0x0000, LOG_TAG, 'clipboard read failed: %{public}d', failure.code);
+    } finally {
+      if (data !== undefined) {
+        try {
+          // The records have been read; let the pasteboard release the
+          // delayed/remote data and the picture's backing memory.
+          data.pasteComplete();
+        } catch (error) {
+          hilog.error(0x0000, LOG_TAG, 'clipboard complete failed: %{public}s',
+            (error as BusinessError).message);
+        }
+      }
     }
     this.nativeModule?.clipboardResult?.(requestId, status, text, html, imagePath);
     if (status === CLIPBOARD_REFUSED) {
@@ -798,22 +812,32 @@ struct Index {
   private async packClipboardImage(
     record: pasteboard.PasteDataRecord, requestId: number): Promise<string | undefined> {
     let packer: image.ImagePacker | undefined = undefined;
+    let path = '';
     try {
       const value = await record.getData(pasteboard.MIMETYPE_PIXELMAP);
       const pixelMap = value as image.PixelMap;
       packer = image.createImagePacker();
       const png = await packer.packToData(pixelMap, { format: 'image/png', quality: 100 });
+      if (png.byteLength > CLIPBOARD_IMAGE_LIMIT) {
+        hilog.error(0x0000, LOG_TAG, 'clipboard image too large: %{public}d bytes',
+          png.byteLength);
+        return undefined;
+      }
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      const path = `${context.cacheDir}/clipboard-image-${requestId}.png`;
-      const file = fileIo.openSync(path,
+      path = `${context.cacheDir}/clipboard-image-${requestId}.png`;
+      const file = await fileIo.open(path,
         fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
       try {
-        fileIo.writeSync(file.fd, png);
+        // The write can be several MiB; keep it off the UI thread.
+        await fileIo.write(file.fd, png);
       } finally {
-        fileIo.closeSync(file);
+        await fileIo.close(file);
       }
       return path;
     } catch (error) {
+      if (path.length > 0) {
+        fileIo.unlink(path).catch((): void => {});
+      }
       hilog.error(0x0000, LOG_TAG, 'clipboard image failed: %{public}s',
         (error as BusinessError).message);
       return undefined;
