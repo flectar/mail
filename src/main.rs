@@ -4580,6 +4580,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             mail_list_refresh_requested_for_core.set(true);
             mail_metadata_refresh_requested_for_core.set(true);
         }
+        // The Scheduled view says when each draft goes out, or why it
+        // hasn't, so a send tried there reads the list again.
+        if pending.send_tried && mail_update_state.borrow().scope == Scope::Scheduled {
+            mail_list_refresh_requested_for_core.set(true);
+        }
         // The end of the list says how much older unread mail is only on
         // the server; the badge refresh brings it.
         if pending.server_only_changed {
