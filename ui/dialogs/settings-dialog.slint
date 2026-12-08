@@ -4233,8 +4233,13 @@ export component SettingsDialog inherits Rectangle {
                                             clicked => { SystemNotifications.open-app-settings(); }
                                         }
                                     }
-                                    Rectangle { height: 1px; background: root.border-subtle; }
+                                    Rectangle {
+                                        visible: !(AppIcon.platform == "ohos" && SystemNotifications.sound-fixed);
+                                        height: 1px;
+                                        background: root.border-subtle;
+                                    }
                                     SettingsSwitchRow {
+                                        visible: !(AppIcon.platform == "ohos" && SystemNotifications.sound-fixed);
                                         compact: root.compact;
                                         title: @tr("Notification sounds");
                                         description: SystemNotifications.sound-fixed

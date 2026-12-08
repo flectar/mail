@@ -2,29 +2,49 @@ import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want 
 import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { storedActionToken } from '../common/NotificationPublisher';
 
 const TAG = 'FlectarOhos';
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
-    this.deliverNotification(want);
+    this.deliverNotification(want).catch((error: BusinessError): void => {
+      hilog.error(0x0000, TAG, 'notification payload failed: %{public}s', error.message);
+    });
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
-    this.deliverNotification(want);
+    this.deliverNotification(want).catch((error: BusinessError): void => {
+      hilog.error(0x0000, TAG, 'notification payload failed: %{public}s', error.message);
+    });
   }
 
   // A notification's tap or button carries the shared app's payload in the
   // Want. Keep it for a page that is still being created, and hand it to one
-  // that is already listening.
-  private deliverNotification(want: Want): void {
+  // that is already listening. Any app can start this exported ability, so a
+  // payload is allowed to open only unless it also carries the secret a
+  // button's WantAgent was given.
+  private async deliverNotification(want: Want): Promise<void> {
     const parameters = want.parameters;
     const payload = parameters ? parameters['flectar_payload'] : undefined;
     if (typeof payload !== 'string' || payload.length === 0) {
       return;
     }
+    const token = parameters ? parameters['flectar_action_token'] : undefined;
+    let actionsAllowed = false;
+    if (typeof token === 'string' && token.length > 0) {
+      try {
+        const stored = await storedActionToken(this.context);
+        actionsAllowed = stored.length > 0 && token === stored;
+      } catch (error) {
+        hilog.error(0x0000, TAG, 'notification token read failed: %{public}s',
+          (error as BusinessError).message);
+      }
+    }
+    const openOnly = !actionsAllowed;
     AppStorage.setOrCreate('flectarNotificationPayload', payload);
-    this.context.eventHub.emit('flectarNotificationPayload', payload);
+    AppStorage.setOrCreate('flectarNotificationOpenOnly', openOnly);
+    this.context.eventHub.emit('flectarNotificationPayload', payload, openOnly);
   }
 
   onBackground(): void {

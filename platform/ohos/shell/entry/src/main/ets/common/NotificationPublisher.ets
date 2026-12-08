@@ -1,15 +1,20 @@
-// Publishing notifications from both the visible page and the headless
-// WorkScheduler extension. Rust sends the localized words and payloads as
-// JSON; this lays the notification out and carries clicks and buttons back.
+// Publishing notifications from the page. Rust sends the localized words and
+// payloads as JSON; this lays the notification out and carries clicks and
+// buttons back.
 
-import { wantAgent } from '@kit.AbilityKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { common, wantAgent } from '@kit.AbilityKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { preferences } from '@kit.ArkData';
+import { util } from '@kit.ArkTS';
 
 const LOG_TAG = 'FlectarOhos';
-const FALLBACK_TITLE = 'New mail';
-const FALLBACK_TEXT = '(No subject)';
+export const ACTION_TOKEN_STORE = 'flectar_notifications';
+export const ACTION_TOKEN_KEY = 'action_token';
+// NotificationFlagStatus.TYPE_CLOSE; the SDK does not export the enum here.
+const NOTIFICATION_FLAG_CLOSE = 2;
+let actionTokenValue: string | undefined = undefined;
 
 interface NotifyAction {
   title: string;
@@ -18,16 +23,11 @@ interface NotifyAction {
 
 interface NotifyRequest {
   id: number;
-  key: string;
   title: string;
   body: string;
   preview: string;
-  account: string;
-  count: number;
-  receivedAt: number;
   expiresAt: number;
   sound: boolean;
-  reminder: boolean;
   group: string;
   open: string;
   actions: NotifyAction[];
@@ -45,14 +45,36 @@ function requestCode(payload: string, index: number): number {
   return Math.abs((hash + index) % 2147483647);
 }
 
+// The secret a button's Want carries. Other apps can start the exported
+// ability, but they cannot guess this token, so the ability lets a Want act
+// only when the token matches the one stored for this install.
+export async function actionToken(context: common.Context): Promise<string> {
+  if (actionTokenValue !== undefined) {
+    return actionTokenValue;
+  }
+  const store = await preferences.getPreferences(context, ACTION_TOKEN_STORE);
+  let token = (await store.get(ACTION_TOKEN_KEY, '')) as string;
+  if (token.length === 0) {
+    token = util.generateRandomUUID(true);
+    await store.put(ACTION_TOKEN_KEY, token);
+    await store.flush();
+  }
+  actionTokenValue = token;
+  return token;
+}
+
+export async function storedActionToken(context: common.Context): Promise<string> {
+  const store = await preferences.getPreferences(context, ACTION_TOKEN_STORE);
+  return (await store.get(ACTION_TOKEN_KEY, '')) as string;
+}
+
 export async function publishNotification(
-  bundleName: string, abilityName: string, json: string): Promise<void> {
+  context: common.Context, bundleName: string, abilityName: string, json: string): Promise<void> {
   try {
     const request = JSON.parse(json) as NotifyRequest;
-    const title = request.title.trim().length > 0 ? request.title : FALLBACK_TITLE;
-    const text = request.body.trim().length > 0 ? request.body : FALLBACK_TEXT;
     const id = request.id;
-    const opening = await wantAgent.getWantAgent({
+    const token = await actionToken(context);
+    const opening = wantAgent.getWantAgent({
       wants: [{
         bundleName,
         abilityName,
@@ -64,44 +86,48 @@ export async function publishNotification(
       actionType: wantAgent.OperationType.START_ABILITY,
       requestCode: id,
     });
+    const actions = request.actions.slice(0, 3);
+    // Start every button's agent now; awaiting them below overlaps the calls
+    // instead of paying for one round trip after another.
+    const actionAgents = actions.map(
+      (action: NotifyAction, index: number) =>
+        wantAgent.getWantAgent({
+          wants: [{
+            bundleName,
+            abilityName,
+            parameters: {
+              flectar_payload: action.payload,
+              flectar_notification_id: id,
+              flectar_action_token: token,
+            },
+          }],
+          actionType: wantAgent.OperationType.START_ABILITY,
+          requestCode: requestCode(action.payload, index),
+        }));
+    const openingAgent = await opening;
     const actionButtons: notificationManager.NotificationActionButton[] = [];
-    for (let index = 0; index < request.actions.length && index < 3; index++) {
-      const action = request.actions[index];
-      const actionAgent = await wantAgent.getWantAgent({
-        wants: [{
-          bundleName,
-          abilityName,
-          parameters: {
-            flectar_payload: action.payload,
-            flectar_notification_id: id,
-          },
-        }],
-        actionType: wantAgent.OperationType.START_ABILITY,
-        requestCode: requestCode(action.payload, index),
-      });
-      actionButtons.push({ title: action.title, wantAgent: actionAgent });
+    for (let index = 0; index < actions.length; index++) {
+      const actionAgent = await actionAgents[index];
+      actionButtons.push({ title: actions[index].title, wantAgent: actionAgent });
     }
-    const normal: notificationManager.NotificationBasicContent = { title, text };
+    const normal: notificationManager.NotificationBasicContent = {
+      title: request.title,
+      text: request.body,
+    };
     if (request.preview.length > 0) {
       normal.additionalText = request.preview;
     }
-    // A reminder uses the service-information slot; a quiet notification the
-    // content-information slot, which shows in the center without a banner or
-    // sound.
-    const slot = request.sound
-      ? (request.reminder
-        ? notificationManager.SlotType.SERVICE_INFORMATION
-        : notificationManager.SlotType.SOCIAL_COMMUNICATION)
-      : notificationManager.SlotType.CONTENT_INFORMATION;
     const notification: notificationManager.NotificationRequest = {
       id,
-      notificationSlotType: slot,
+      // Keep the social slot so the banner, lock screen and status bar stay;
+      // a quiet notification is turned down through notificationFlags below.
+      notificationSlotType: notificationManager.SlotType.SOCIAL_COMMUNICATION,
       content: {
         notificationContentType:
           notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
         normal,
       },
-      wantAgent: opening,
+      wantAgent: openingAgent,
       groupName: request.group,
       tapDismissed: true,
     };
@@ -110,6 +136,13 @@ export async function publishNotification(
     }
     if (request.expiresAt > Date.now()) {
       notification.autoDeletedTime = request.expiresAt;
+    }
+    // notificationFlags is writable from API 23. Below it the system's own
+    // notification settings decide whether there is a sound.
+    if (!request.sound && deviceInfo.sdkApiVersion >= 23) {
+      notification.notificationFlags = {
+        soundEnabled: NOTIFICATION_FLAG_CLOSE,
+      };
     }
     await notificationManager.publish(notification);
     hilog.info(0x0000, LOG_TAG, 'notification published');

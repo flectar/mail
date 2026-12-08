@@ -12,6 +12,8 @@ unsafe extern "C" {
     fn OH_GetProductModel() -> *const c_char;
     /// The kind of device, such as "phone", "tablet" or "2in1".
     fn OH_GetDeviceType() -> *const c_char;
+    /// The SDK API level the device runs.
+    fn OH_GetSdkApiVersion() -> i32;
 }
 
 /// The device's market name, or its product model when it has none. Android
@@ -22,6 +24,12 @@ pub(super) fn name() -> Option<String> {
     let market = unsafe { text(OH_GetMarketName()) };
     // SAFETY: as above.
     market.or_else(|| unsafe { text(OH_GetProductModel()) })
+}
+
+/// The SDK API level the device runs.
+pub(super) fn sdk_api_version() -> i32 {
+    // SAFETY: the call takes nothing and returns an API level.
+    unsafe { OH_GetSdkApiVersion() }
 }
 
 /// Whether Scan Kit's scanner runs here: on phones and tablets, not on

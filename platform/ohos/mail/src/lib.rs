@@ -424,7 +424,8 @@ impl flectar_mail::NotificationHost for PageNotifications {
     fn controls(&self) -> flectar_mail::Controls {
         flectar_mail::Controls {
             settings: true,
-            sound: true,
+            // notificationFlags can turn only the sound off from API 23.
+            sound: device::sdk_api_version() >= 23,
             badge: true,
         }
     }

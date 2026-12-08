@@ -4,8 +4,6 @@
       "name": "pasteboard_permission_reason",
       "value": "用于将剪贴板中的文本粘贴到邮件正文、主题和收件人输入框。"
     },
-    { "name": "notification_new_mail", "value": "新邮件" },
-    { "name": "notification_no_subject", "value": "（无主题）" },
     { "name": "privacy_consent_title", "value": "隐私政策" },
     {
       "name": "privacy_consent_intro",

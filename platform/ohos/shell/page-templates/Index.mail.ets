@@ -1,4 +1,4 @@
-import { abilityAccessCtrl, common, ConfigurationConstant, PermissionRequestResult, Permissions, Want, wantAgent } from '@kit.AbilityKit';
+import { abilityAccessCtrl, common, ConfigurationConstant, PermissionRequestResult, Permissions, Want } from '@kit.AbilityKit';
 import { accessibility } from '@kit.AccessibilityKit';
 import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, fileUri, picker, statfs } from '@kit.CoreFileKit';
@@ -94,7 +94,7 @@ interface FlectarNativeModule {
   clipboardResult?: (requestId: number, status: number, text: string, html: string,
     imagePath: string) => void;
   setNotificationAvailability?: (state: number) => void;
-  notificationResponse?: (payload: string) => void;
+  notificationResponse?: (payload: string, openOnly: boolean) => void;
 }
 
 @Entry
@@ -130,13 +130,19 @@ struct Index {
   private appBackgroundHandler: () => void = (): void => {
     this.nativeModule?.suspendPreview?.();
   };
-  private notificationResponseHandler = (payload: string): void => {
+  private notificationResponseHandler = (payload: string, openOnly?: boolean): void => {
+    const only = openOnly === true;
     if (this.nativeModule?.notificationResponse !== undefined) {
-      this.nativeModule.notificationResponse(payload);
+      // The native side owns the payload now; clear the copy that a later
+      // XComponent load would otherwise run again.
+      AppStorage.setOrCreate('flectarNotificationPayload', '');
+      AppStorage.setOrCreate('flectarNotificationOpenOnly', false);
+      this.nativeModule.notificationResponse(payload, only);
     } else {
       // The page is still waiting for the XComponent module; keep the click
-      // until it installs the bridge.
+      // and whether it may act until it installs the bridge.
       AppStorage.setOrCreate('flectarNotificationPayload', payload);
+      AppStorage.setOrCreate('flectarNotificationOpenOnly', only);
     }
   };
   private memoryLevelHandler: (level: number) => void = (level: number): void => {
@@ -748,8 +754,10 @@ struct Index {
     if (pending === undefined || pending.length === 0) {
       return;
     }
+    const openOnly = AppStorage.get<boolean>('flectarNotificationOpenOnly') === true;
     AppStorage.setOrCreate('flectarNotificationPayload', '');
-    this.nativeModule?.notificationResponse?.(pending);
+    AppStorage.setOrCreate('flectarNotificationOpenOnly', false);
+    this.nativeModule?.notificationResponse?.(pending, openOnly);
   }
 
   private reportBridgeResult(
@@ -1614,12 +1622,11 @@ struct Index {
     }
   }
 
-  // Publish one notification through the shared ArkTS publisher, which is
-  // also used by the headless WorkScheduler extension.
+  // Publish one notification through the shared ArkTS publisher.
   private async notify(json: string): Promise<void> {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     await publishNotification(
-      context.abilityInfo.bundleName, context.abilityInfo.name, json);
+      context, context.abilityInfo.bundleName, context.abilityInfo.name, json);
   }
 
   private withdrawNotifications(idsJson: string): void {
