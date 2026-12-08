@@ -110,6 +110,9 @@ export struct MailboxRow {
     has_custom_color: bool,
     // Account rows only.
     status: AccountStatus,
+    // Account rows only: a work or school Outlook account, whose menu adds
+    // shared mailboxes.
+    opens_shared_mailboxes: bool,
 }
 
 // How Gmail's label list shows a Gmail label, Gmail's "Show in label list"

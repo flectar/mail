@@ -1561,6 +1561,7 @@ export component AppWindow inherits Window {
             root.carddav_password = "";
             root.carddav_manage_existing = false;
             SharedMailboxes.account-id = -1;
+            root.settings-add-shared-account = -1;
         }
     }
     // Settings appeared, whichever way it was opened.
@@ -1608,6 +1609,9 @@ export component AppWindow inherits Window {
     private property <int> settings-sign-in-account: -1;
     // The account whose card Settings shows open, or -1 for none.
     in-out property <int> settings-open-account: -1;
+    // A work Outlook account the sidebar asked to add a shared mailbox to,
+    // until Settings shows it.
+    private property <int> settings-add-shared-account: -1;
     changed settings_tab => { TabsUi.navigated(); }
     // The active tab saves where the mail view is once it settles.
     changed selected_scope => { TabsUi.navigated(); }
@@ -2315,6 +2319,7 @@ export component AppWindow inherits Window {
             show-settings => { root.open-settings(); }
             settings_sign_in_account <=> root.settings-sign-in-account;
             settings_open_account <=> root.settings-open-account;
+            settings_add_shared_account <=> root.settings-add-shared-account;
             accent: root.accent;
             accent-soft: root.accent-soft;
             avatar-bg: root.avatar-bg;
@@ -2661,6 +2666,7 @@ export component AppWindow inherits Window {
             settings_tab <=> root.settings_tab;
             sign-in-account <=> root.settings-sign-in-account;
             open-account <=> root.settings-open-account;
+            add-shared-account <=> root.settings-add-shared-account;
             theme_mode <=> root.theme_mode;
             show_avatars <=> root.show_avatars;
             compact_rows <=> root.mail_compact_rows;

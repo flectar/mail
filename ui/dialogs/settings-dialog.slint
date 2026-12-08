@@ -465,6 +465,9 @@ export component SettingsDialog inherits Rectangle {
     // The account whose card shows its settings, one at a time; -1 for none.
     // The card of an only account always shows them.
     in-out property <int> open-account: -1;
+    // A work Outlook account to add a shared mailbox to as soon as its card
+    // shows, as the sidebar's Add shared mailbox asks.
+    in-out property <int> add-shared-account: -1;
     // The tab the open card shows: General, Signatures, Composing, OpenPGP
     // or Automatic replies. Cards are built again when the accounts change,
     // so it's kept here, and a card opens on General.
@@ -3170,15 +3173,26 @@ export component SettingsDialog inherits Rectangle {
                             }
                             for account[account-index] in root.connected_accounts : drop-target := DropArea {
                                 private property <bool> signing-in: account.id == root.sign-in-account;
+                                private property <bool> adding-shared: account.id == root.add-shared-account;
                                 init => {
                                     self.sign-in-requested();
+                                    self.add-shared-requested();
                                     self.load-mail-settings();
                                 }
                                 changed signing-in => { self.sign-in-requested(); }
+                                changed adding-shared => { self.add-shared-requested(); }
                                 function sign-in-requested() {
                                     if self.signing-in {
                                         root.sign-in-account = -1;
                                         root.edit-account(account);
+                                    }
+                                }
+                                function add-shared-requested() {
+                                    if self.adding-shared {
+                                        root.add-shared-account = -1;
+                                        if account.opens_shared_mailboxes {
+                                            root.open-shared-mailbox(account);
+                                        }
                                     }
                                 }
                                 private property <bool> has-sent-copy: account.provider != "gmail" && account.mail_protocol == "imap" && !account.receive_only;
