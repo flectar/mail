@@ -35,6 +35,7 @@ static READ_CLIPBOARD: AtomicUsize = AtomicUsize::new(0);
 static NOTIFY: AtomicUsize = AtomicUsize::new(0);
 static WITHDRAW_PRIVACY: AtomicUsize = AtomicUsize::new(0);
 static REQUEST_NOTIFICATION_PERMISSION: AtomicUsize = AtomicUsize::new(0);
+static OPEN_NOTIFICATION_SETTINGS: AtomicUsize = AtomicUsize::new(0);
 /// 0 = not asked/unknown, 1 = allowed, 2 = denied, as the page reports it.
 static NOTIFICATION_AVAILABILITY: AtomicI32 = AtomicI32::new(0);
 static SET_APP_LANGUAGE: AtomicUsize = AtomicUsize::new(0);
@@ -151,6 +152,13 @@ pub(super) unsafe extern "C" fn set_bridge(
             b"requestNotificationPermission\0",
             &REQUEST_NOTIFICATION_PERMISSION,
             call_notification_permission,
+        );
+        install_property(
+            env,
+            argv[0],
+            b"openNotificationSettings\0",
+            &OPEN_NOTIFICATION_SETTINGS,
+            call_open_notification_settings,
         );
         install_property(
             env,
@@ -435,6 +443,11 @@ pub(super) fn request_notification_permission() -> Result<(), String> {
     )
 }
 
+/// Ask the ArkTS page to open this app's system notification settings.
+pub(super) fn open_notification_settings() -> Result<(), String> {
+    call_closure(&OPEN_NOTIFICATION_SETTINGS, "openNotificationSettings", ())
+}
+
 /// The notification state last reported by the page: 0 unknown, 1 allowed,
 /// 2 denied.
 pub(super) fn notification_availability() -> i32 {
@@ -458,11 +471,20 @@ pub(super) unsafe extern "C" fn set_notification_availability(
             core::ptr::null_mut(),
             core::ptr::null_mut(),
         );
-        if rc == ffi::NAPI_OK
+        let changed = if rc == ffi::NAPI_OK
             && argc >= 1
             && let Some(state) = read_int64(env, argv[0])
         {
-            NOTIFICATION_AVAILABILITY.store(state.clamp(0, 2) as i32, Ordering::Relaxed);
+            let state = state.clamp(0, 2) as i32;
+            NOTIFICATION_AVAILABILITY.swap(state, Ordering::Relaxed) != state
+        } else {
+            false
+        };
+        // The page reports the state asynchronously; refresh the Settings view
+        // only when it changed, so the legacy poll's unchanged reports don't
+        // each start one.
+        if changed {
+            flectar_mail::refresh_notification_availability();
         }
         undefined(env)
     }
@@ -1115,6 +1137,20 @@ unsafe extern "C" fn call_notification_permission(
     let _payload = unsafe { Box::from_raw(data.cast::<()>()) };
     // SAFETY: NAPI call on the JS thread.
     unsafe { call_with_args(env, js_callback, &[], "requestNotificationPermission") };
+}
+
+/// JS-thread half of [`open_notification_settings`].
+unsafe extern "C" fn call_open_notification_settings(
+    env: napi_env,
+    js_callback: napi_value,
+    _context: *mut c_void,
+    data: *mut c_void,
+) {
+    // SAFETY: `data` is the `()` payload boxed by `call_closure`; this callback
+    // owns it.
+    let _payload = unsafe { Box::from_raw(data.cast::<()>()) };
+    // SAFETY: NAPI call on the JS thread.
+    unsafe { call_with_args(env, js_callback, &[], "openNotificationSettings") };
 }
 
 unsafe fn string_value(env: napi_env, bytes: &[u8]) -> Option<napi_value> {
