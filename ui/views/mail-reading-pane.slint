@@ -679,10 +679,22 @@ export component MailReadingPane inherits FocusScope {
     private property <length> attachment-name-line: max(22px, attachment-name-probe.preferred-height);
     private property <length> attachment-detail-line: max(17px, attachment-detail-probe.preferred-height);
     private property <length> attachment-card-height: 5px + root.attachment-name-line + root.attachment-detail-line;
+    // 8px top padding and the heading, then each row (card + 4px) with 6px
+    // before it.
+    private property <length> attachment-rows-y: 14px + root.attachment-heading-line;
+    private property <length> attachment-row-pitch: root.attachment-card-height + 10px;
+    // A long list, such as a signature's inline images, shows its first rows
+    // and a button for the rest, so it doesn't bury the message's actions.
+    private property <int> attachment-collapsed-rows: 5;
+    private property <bool> attachments-collapsed: !MailAttachments.expanded
+        && MailAttachments.rows.length > root.attachment-collapsed-rows + 1;
+    private property <int> attachment-shown-rows: root.attachments-collapsed
+        ? root.attachment-collapsed-rows : MailAttachments.rows.length;
+    private property <length> attachment-more-button-height: root.compact
+        ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
     private property <length> attachment-section-height: MailAttachments.rows.length > 0
-        // 8px top padding and the heading, then each row (card + 4px) with
-        // the layout's 6px spacing before it.
-        ? 8px + root.attachment-heading-line + MailAttachments.rows.length * (root.attachment-card-height + 10px)
+        ? root.attachment-rows-y - 6px + root.attachment-shown-rows * root.attachment-row-pitch
+            + (root.attachments-collapsed ? 6px + root.attachment-more-button-height : 0px)
         : 0px;
     // The read receipts that came back for a message the user sent follow
     // its attachments, one line each and a button past three.
@@ -2241,117 +2253,129 @@ export component MailReadingPane inherits FocusScope {
                                 // Attachments belong to the message document. They
                                 // share its vertical scroll and appear only after
                                 // the rendered body has passed through the viewport.
-                                if MailAttachments.rows.length > 0 : VerticalBox {
+                                if MailAttachments.rows.length > 0 : Rectangle {
                                     x: -email-scroll.content-x + root.message-card-inset + root.message-card-border-width + root.card-padding;
                                     y: root.message-body-y + root.attachment-flow-y;
                                     width: max(0px, root.email-viewport-width - 2 * root.card-padding);
                                     height: root.attachment-section-height;
-                                    padding: 0px;
-                                    padding-top: 8px;
-                                    spacing: 6px;
                                     Text {
+                                        y: 8px;
                                         height: root.attachment-heading-line;
                                         text: @tr("Attachments");
                                         color: root.heading;
                                         font-weight: 600;
                                     }
-                                    for attachment in MailAttachments.rows : HorizontalBox {
+                                    // Each row sits where attachment-section-height counts it, so the
+                                    // actions below never cover a row however tall the platform draws one.
+                                    for attachment[index] in MailAttachments.rows : Rectangle {
+                                        y: root.attachment-rows-y + index * root.attachment-row-pitch;
                                         width: parent.width;
                                         height: root.attachment-card-height + 4px;
-                                        padding: 0px;
-                                        spacing: 8px;
-                                        attachment-focus := FocusVisibleScope {
-                                            min-width: 0px;
-                                            horizontal-stretch: 1;
-                                            key-pressed(event) => {
-                                                if event.text == Key.Return || event.text == Key.Space {
-                                                    MailAttachments.command(attachment.previewable ? "preview" : "download", attachment.id); return accept;
+                                        if index < root.attachment-shown-rows : HorizontalBox {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            padding: 0px;
+                                            spacing: 8px;
+                                            attachment-focus := FocusVisibleScope {
+                                                min-width: 0px;
+                                                horizontal-stretch: 1;
+                                                key-pressed(event) => {
+                                                    if event.text == Key.Return || event.text == Key.Space {
+                                                        MailAttachments.command(attachment.previewable ? "preview" : "download", attachment.id); return accept;
+                                                    }
+                                                    reject
                                                 }
-                                                reject
-                                            }
-                                            Rectangle {
-                                                width: parent.width;
-                                                height: root.attachment-card-height;
-                                                border-radius: LayoutMetrics.corner-base * 0.7;
-                                                background: attachment-hit.has-hover || attachment-focus.focus-visible
-                                                    ? root.accent-soft
-                                                    : transparent;
-
                                                 Rectangle {
-                                                    x: 4px;
-                                                    y: (parent.height - self.height) / 2;
-                                                    width: 36px;
-                                                    height: 36px;
-                                                    border-radius: LayoutMetrics.small-radius;
-                                                    border-width: 1px;
-                                                    border-color: root.border-subtle;
-                                                    background: root.control-bg;
-                                                    clip: true;
+                                                    width: parent.width;
+                                                    height: root.attachment-card-height;
+                                                    border-radius: LayoutMetrics.corner-base * 0.7;
+                                                    background: attachment-hit.has-hover || attachment-focus.focus-visible
+                                                        ? root.accent-soft
+                                                        : transparent;
 
-                                                    if attachment.has_thumbnail : Image {
-                                                        width: parent.width;
-                                                        height: parent.height;
-                                                        source: attachment.thumbnail;
-                                                        image-fit: cover;
-                                                        accessible-role: none;
-                                                    }
-                                                    if !attachment.has_thumbnail : FileTypeIcon {
-                                                        x: 9px;
-                                                        y: 9px;
-                                                        width: 18px;
-                                                        height: 18px;
-                                                        kind: attachment.kind;
-                                                    }
-                                                }
+                                                    Rectangle {
+                                                        x: 4px;
+                                                        y: (parent.height - self.height) / 2;
+                                                        width: 36px;
+                                                        height: 36px;
+                                                        border-radius: LayoutMetrics.small-radius;
+                                                        border-width: 1px;
+                                                        border-color: root.border-subtle;
+                                                        background: root.control-bg;
+                                                        clip: true;
 
-                                                Text {
-                                                    x: 48px;
-                                                    y: attachment.detail == "" ? 0px : 3px;
-                                                    width: max(0px, parent.width - self.x - 6px);
-                                                    height: attachment.detail == "" ? parent.height : root.attachment-name-line;
-                                                    text: attachment.name;
-                                                    color: root.heading;
-                                                    font-size: TypeScale.body;
-                                                    font-weight: attachment-focus.focus-visible ? 600 : 500;
-                                                    overflow: elide;
-                                                    vertical-alignment: center;
-                                                }
-                                                if attachment.detail != "" : Text {
-                                                    x: 48px;
-                                                    y: 1px + root.attachment-name-line;
-                                                    width: max(0px, parent.width - self.x - 6px);
-                                                    height: root.attachment-detail-line;
-                                                    text: attachment.detail;
-                                                    color: root.secondary-text;
-                                                    font-size: TypeScale.caption;
-                                                    overflow: elide;
-                                                    vertical-alignment: center;
-                                                }
+                                                        if attachment.has_thumbnail : Image {
+                                                            width: parent.width;
+                                                            height: parent.height;
+                                                            source: attachment.thumbnail;
+                                                            image-fit: cover;
+                                                            accessible-role: none;
+                                                        }
+                                                        if !attachment.has_thumbnail : FileTypeIcon {
+                                                            x: 9px;
+                                                            y: 9px;
+                                                            width: 18px;
+                                                            height: 18px;
+                                                            kind: attachment.kind;
+                                                        }
+                                                    }
 
-                                                attachment-hit := TouchArea {
-                                                    accessible-role: button;
-                                                    accessible-label: attachment.name;
-                                                    accessible-description: attachment.detail;
-                                                    accessible-action-default => {
-                                                        attachment-focus.focus();
-                                                        MailAttachments.command(attachment.previewable ? "preview" : "download", attachment.id);
+                                                    Text {
+                                                        x: 48px;
+                                                        y: attachment.detail == "" ? 0px : 3px;
+                                                        width: max(0px, parent.width - self.x - 6px);
+                                                        height: attachment.detail == "" ? parent.height : root.attachment-name-line;
+                                                        text: attachment.name;
+                                                        color: root.heading;
+                                                        font-size: TypeScale.body;
+                                                        font-weight: attachment-focus.focus-visible ? 600 : 500;
+                                                        overflow: elide;
+                                                        vertical-alignment: center;
                                                     }
-                                                    clicked => {
-                                                        attachment-focus.focus();
-                                                        attachment-focus.pointer-activated();
-                                                        MailAttachments.command(attachment.previewable ? "preview" : "download", attachment.id);
+                                                    if attachment.detail != "" : Text {
+                                                        x: 48px;
+                                                        y: 1px + root.attachment-name-line;
+                                                        width: max(0px, parent.width - self.x - 6px);
+                                                        height: root.attachment-detail-line;
+                                                        text: attachment.detail;
+                                                        color: root.secondary-text;
+                                                        font-size: TypeScale.caption;
+                                                        overflow: elide;
+                                                        vertical-alignment: center;
                                                     }
-                                                    mouse-cursor: pointer;
+
+                                                    attachment-hit := TouchArea {
+                                                        accessible-role: button;
+                                                        accessible-label: attachment.name;
+                                                        accessible-description: attachment.detail;
+                                                        accessible-action-default => {
+                                                            attachment-focus.focus();
+                                                            MailAttachments.command(attachment.previewable ? "preview" : "download", attachment.id);
+                                                        }
+                                                        clicked => {
+                                                            attachment-focus.focus();
+                                                            attachment-focus.pointer-activated();
+                                                            MailAttachments.command(attachment.previewable ? "preview" : "download", attachment.id);
+                                                        }
+                                                        mouse-cursor: pointer;
+                                                    }
                                                 }
                                             }
+                                            ToolbarIconButton {
+                                                compact: root.compact;
+                                                icon: @image-url("../icons/lucide/outline/download.svg");
+                                                icon-color: AppTheme.secondary;
+                                                tooltip-text: @tr("Download");
+                                                clicked => { MailAttachments.command("download", attachment.id); }
+                                            }
                                         }
-                                        ToolbarIconButton {
-                                            compact: root.compact;
-                                            icon: @image-url("../icons/lucide/outline/download.svg");
-                                            icon-color: AppTheme.secondary;
-                                            tooltip-text: @tr("Download");
-                                            clicked => { MailAttachments.command("download", attachment.id); }
-                                        }
+                                    }
+                                    if root.attachments-collapsed : Button {
+                                        x: 0px;
+                                        y: root.attachment-rows-y + root.attachment-shown-rows * root.attachment-row-pitch;
+                                        height: root.attachment-more-button-height;
+                                        text: @tr("Show all {} attachments", MailAttachments.rows.length);
+                                        clicked => { MailAttachments.expanded = true; }
                                     }
                                 }
 

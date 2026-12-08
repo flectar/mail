@@ -782,6 +782,9 @@ export global MailAttachments {
     in-out property <[MailAttachment]> rows;
     // The rows' names, for the reader's attachments menu.
     in-out property <[string]> names;
+    // Whether the reader shows every row of a long list; a new message
+    // starts collapsed.
+    in-out property <bool> expanded: false;
     in-out property <bool> open: false;
     in-out property <bool> busy: false;
     in-out property <string> name;

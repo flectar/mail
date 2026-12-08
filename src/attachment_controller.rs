@@ -43,6 +43,7 @@ pub(crate) fn clear(reader: &ReaderRef) {
     ui.invoke_command("close".into(), "".into());
     ui.set_rows(ModelRc::default());
     ui.set_names(ModelRc::default());
+    ui.set_expanded(false);
 }
 pub(crate) fn project(reader: &ReaderRef, email: &MailMessage, same: bool) {
     let previous = same.then(|| {
