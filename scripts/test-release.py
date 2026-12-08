@@ -1552,14 +1552,13 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
             # Each download comes from its own architecture's artifact.
             for download, name in (
                 ("flectar-mail-0.1.0-beta.1-linux-x64.AppImage", names[0]),
+                ("flectar-mail-0.1.0-beta.1-linux-x64.deb", names[1]),
                 ("flectar-mail-0.1.0-beta.1-linux-arm64.AppImage", names[2]),
+                ("flectar-mail-0.1.0-beta.1-linux-arm64.deb", names[3]),
                 ("flectar-mail-0.1.0-beta.1-linux-x64.rpm", names[4]),
                 ("flectar-mail-0.1.0-beta.1-linux-arm64.rpm", names[5]),
                 ("flectar-mail-0.1.0-beta.1-linux-x64.flatpak", names[6]),
                 ("flectar-mail-0.1.0-beta.1-linux-arm64.flatpak", names[7]),
-                # GitHub must not rewrite a download name after we checksum it.
-                ("flectar-mail_0.1.0.beta.1_amd64.deb", names[1]),
-                ("flectar-mail_0.1.0.beta.1_arm64.deb", names[3]),
                 ("flectar-mail-0.1.0-beta.1-windows-arm64.zip", names[10]),
                 ("flectar-mail-0.1.0-beta.1-windows-arm64-setup.exe", names[11]),
             ):
@@ -1608,8 +1607,8 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
             stable_dist = root / "stable"
             prepare(source, stable_dist, "0.1.0", "flectar/mail", "2026-11-20T10:00:00Z")
             self.assertEqual(len(list(stable_dist.iterdir())), 20)
-            self.assertTrue((stable_dist / "flectar-mail_0.1.0_amd64.deb").is_file())
-            self.assertTrue((stable_dist / "flectar-mail_0.1.0_arm64.deb").is_file())
+            self.assertTrue((stable_dist / "flectar-mail-0.1.0-linux-x64.deb").is_file())
+            self.assertTrue((stable_dist / "flectar-mail-0.1.0-linux-arm64.deb").is_file())
             self.assertTrue((stable_dist / "flectar-mail-0.1.0-android-arm64.apk").is_file())
             missing.unlink()
             with self.assertRaises(ValueError):
