@@ -1,6 +1,7 @@
 import { SavedSearchUi } from "../saved-searches.slint";
+import { SidebarViewsUi } from "../sidebar-views.slint";
 import { SidebarRowSurface, SidebarStyle } from "sidebar-row.slint";
-import { AccountProblem, AccountStatus, MailDragApi } from "../models.slint";
+import { AccountProblem, AccountStatus, MailboxRole, MailDragApi, SidebarViewChoice, SidebarVisibility } from "../models.slint";
 import { AccountStatusPanel, AccountStatusText } from "account-status.slint";
 import { ActivitySpinner } from "activity-spinner.slint";
 import { Avatar } from "avatar.slint";
@@ -88,10 +89,16 @@ export component SidebarItem inherits SidebarRowSurface {
     in property <bool> interactive: true;
     in property <string> label;
     in property <string> accessible-name: root.label;
+    // What screen readers say after the name.
+    in property <string> row-description;
     in property <string> count;
     in property <string> scope;
     in property <image> icon;
     in property <bool> selected: false;
+    // A row that shows the rows below it or hides them again, such as More,
+    // and whether they show.
+    in property <bool> disclosure: false;
+    in property <bool> disclosure-open: false;
     in property <bool> label-has-emoji: false;
     in property <string> label-path: root.label;
     in property <length> row-height: SidebarStyle.row-height;
@@ -124,6 +131,9 @@ export component SidebarItem inherits SidebarRowSurface {
     // A saved search, whose menu edits, moves and deletes it (#243). Its id
     // is `label-id`.
     in property <bool> saved-search: false;
+    // The built-in mailbox the row is, whose menu chooses when the sidebar
+    // shows it (#665). Other rows have none.
+    in property <SidebarViewChoice> view;
     in property <color> sidebar-background;
     in property <color> selection-background;
     in property <color> accent-color;
@@ -200,7 +210,7 @@ export component SidebarItem inherits SidebarRowSurface {
     }
 
     // Folder and label actions. Rows without any keep the area disabled.
-    private property <bool> row-menu-enabled: root.interactive && (root.can-mark-all-read || root.folder-menu-enabled || root.can-hide || root.can-empty-trash || root.label-manageable || root.saved-search);
+    private property <bool> row-menu-enabled: root.interactive && (root.can-mark-all-read || root.folder-menu-enabled || root.can-hide || root.can-empty-trash || root.label-manageable || root.saved-search || root.view.role != MailboxRole.none);
 
     Rectangle {
         width: parent.width;
@@ -233,6 +243,30 @@ export component SidebarItem inherits SidebarRowSurface {
                 { id: "search-up", title: @tr("Move up"), group: 1, hidden: !root.saved-search },
                 { id: "search-down", title: @tr("Move down"), group: 1, hidden: !root.saved-search },
                 { id: "delete-search", title: @tr("Delete saved search…"), group: 1, hidden: !root.saved-search },
+                // When the sidebar shows the mailbox, in every account (#665).
+                { title: @tr("Show in sidebar"), group: 2, hidden: root.view.role == MailboxRole.none, submenu: "sidebar-view" },
+                {
+                    id: "view-always",
+                    title: @tr("Always"),
+                    checkable: true,
+                    checked: root.view.visibility == SidebarVisibility.always,
+                    parent: "sidebar-view",
+                },
+                {
+                    id: "view-if-not-empty",
+                    title: @tr("If not empty"),
+                    checkable: true,
+                    checked: root.view.visibility == SidebarVisibility.if-not-empty,
+                    hidden: !root.view.offers_if_not_empty,
+                    parent: "sidebar-view",
+                },
+                {
+                    id: "view-under-more",
+                    title: @tr("Under More"),
+                    checkable: true,
+                    checked: root.view.visibility == SidebarVisibility.under-more,
+                    parent: "sidebar-view",
+                },
             ];
             activated(id, index) => {
                 if id == "mark-all-read" {
@@ -265,6 +299,12 @@ export component SidebarItem inherits SidebarRowSurface {
                     SavedSearchUi.move(root.label-id, 1);
                 } else if id == "delete-search" {
                     SavedSearchUi.start-delete(root.label-id);
+                } else if id == "view-always" {
+                    SidebarViewsUi.choose(root.view.role, SidebarVisibility.always);
+                } else if id == "view-if-not-empty" {
+                    SidebarViewsUi.choose(root.view.role, SidebarVisibility.if-not-empty);
+                } else if id == "view-under-more" {
+                    SidebarViewsUi.choose(root.view.role, SidebarVisibility.under-more);
                 }
             }
         }
@@ -274,7 +314,10 @@ export component SidebarItem inherits SidebarRowSurface {
             menu-enabled: root.row-menu-enabled;
             accessible-role: button;
             accessible-label: root.accessible-name;
+            accessible-description: root.row-description;
             accessible-checked: root.selected;
+            accessible-expandable: root.disclosure;
+            accessible-expanded: root.disclosure-open;
             accessible-action-default => { root.clicked(root.scope); }
             activated => { root.clicked(root.scope); }
             open-menu(position) => { row-menu.open-at(self.absolute-position.x + position.x, self.absolute-position.y + position.y, false); }
@@ -292,6 +335,7 @@ export component SidebarItem inherits SidebarRowSurface {
         accessible-label: root.label-tree-node
             ? (root.expanded ? @tr("Collapse label") : @tr("Expand label"))
             : (root.expanded ? @tr("Collapse folder") : @tr("Expand folder"));
+        accessible-expandable: true;
         accessible-expanded: root.expanded;
         accessible-action-default => {
             root.toggled(root.folder-id, !root.expanded);
@@ -496,6 +540,7 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
             accessible-role: button;
             accessible-label: root.label;
             accessible-description: root.status-line;
+            accessible-expandable: true;
             accessible-expanded: root.open;
             accessible-action-default => {
                 root.toggled(!root.open);

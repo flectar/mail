@@ -3130,6 +3130,20 @@ pub struct MailboxBadgeCounts {
     /// Unread per label id, ascending: manual labels count their members,
     /// categories the inbox mail routed to them.
     pub labels: Vec<(i64, i64)>,
+    /// The built-in mailboxes that hold mail, read or not.
+    pub non_empty: NonEmptyMailboxes,
+}
+
+/// Which of an account's built-in mailboxes hold mail, read or not, as
+/// their lists show it, for the sidebar's "If not empty" (#665). Drafts
+/// holds mail while [`MailboxBadgeCounts::drafts`] counts some.
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
+pub struct NonEmptyMailboxes {
+    pub starred: bool,
+    pub snoozed: bool,
+    pub scheduled: bool,
+    pub spam: bool,
+    pub trash: bool,
 }
 
 /// One deterministic action attached to an AI-matched automation. `value` is
@@ -3360,6 +3374,125 @@ impl Corners {
             "larger" => Some(Self::Larger),
             _ => None,
         }
+    }
+}
+
+/// When the sidebar shows one of its built-in mailboxes (#665). Whatever
+/// the choice, the mailbox that is open keeps its row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SidebarVisibility {
+    Always,
+    /// Only while it holds mail, as Proton Mail shows Snoozed and Scheduled.
+    IfNotEmpty,
+    /// Below the More row of its part of the sidebar, as Gmail and Proton
+    /// Mail keep the mailboxes people hide, so it stays a click away.
+    UnderMore,
+}
+
+impl SidebarVisibility {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::IfNotEmpty => "ifNotEmpty",
+            Self::UnderMore => "underMore",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "always" => Some(Self::Always),
+            "ifNotEmpty" => Some(Self::IfNotEmpty),
+            "underMore" => Some(Self::UnderMore),
+            _ => None,
+        }
+    }
+}
+
+/// The built-in mailboxes whose place in the sidebar people choose (#665),
+/// in the sidebar's order. The Inbox always shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SidebarView {
+    Starred,
+    Snoozed,
+    Sent,
+    Scheduled,
+    Archive,
+    Spam,
+    Trash,
+    Drafts,
+}
+
+impl SidebarView {
+    pub const ALL: [Self; 8] = [
+        Self::Starred,
+        Self::Snoozed,
+        Self::Sent,
+        Self::Scheduled,
+        Self::Archive,
+        Self::Spam,
+        Self::Trash,
+        Self::Drafts,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Starred => "starred",
+            Self::Snoozed => "snoozed",
+            Self::Sent => "sent",
+            Self::Scheduled => "scheduled",
+            Self::Archive => "archive",
+            Self::Spam => "spam",
+            Self::Trash => "trash",
+            Self::Drafts => "drafts",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|view| view.id() == id)
+    }
+
+    /// Snoozed and Scheduled show only while they hold mail, as in Proton
+    /// Mail, since many people never snooze or schedule. The others show.
+    pub const fn default_visibility(self) -> SidebarVisibility {
+        match self {
+            Self::Snoozed | Self::Scheduled => SidebarVisibility::IfNotEmpty,
+            _ => SidebarVisibility::Always,
+        }
+    }
+
+    /// Whether it can show only while it holds mail. Sent and Archive hold
+    /// mail from the first days of an account, so that would be Always by
+    /// another name.
+    pub const fn offers_if_not_empty(self) -> bool {
+        !matches!(self, Self::Sent | Self::Archive)
+    }
+}
+
+/// Where the sidebar shows each built-in mailbox, by [`SidebarView::id`]
+/// (#665). A mailbox missing here shows as its default says. Mailboxes and
+/// choices this version doesn't know, in whatever shape, stay as they are
+/// for the versions that do.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SidebarViews(std::collections::BTreeMap<String, serde_json::Value>);
+
+impl SidebarViews {
+    pub fn get(&self, view: SidebarView) -> SidebarVisibility {
+        self.0
+            .get(view.id())
+            .and_then(serde_json::Value::as_str)
+            .and_then(SidebarVisibility::parse)
+            .filter(|visibility| {
+                *visibility != SidebarVisibility::IfNotEmpty || view.offers_if_not_empty()
+            })
+            .unwrap_or(view.default_visibility())
+    }
+
+    /// Keeps the choice even where it is the default, so that a later
+    /// default doesn't change what someone chose.
+    pub fn set(&mut self, view: SidebarView, visibility: SidebarVisibility) {
+        self.0
+            .insert(view.id().to_owned(), visibility.as_str().into());
     }
 }
 
@@ -3721,6 +3854,9 @@ pub struct Settings {
     /// the default semantic palette.
     #[serde(default)]
     pub monochrome_sidebar_icons: bool,
+    /// Where the sidebar shows each built-in mailbox (#665).
+    #[serde(default)]
+    pub sidebar_views: SidebarViews,
     #[serde(default)]
     pub app_icon: AppIcon,
     /// UI language: "system" follows the OS locale, otherwise a code like "en".
@@ -4191,6 +4327,9 @@ pub struct StartupPresentation {
     /// Whether the first mail list, and the cached one shown before it,
     /// group conversations.
     pub grouping: MailGrouping,
+    /// Where the first sidebar, and the cached one shown before it, shows
+    /// each built-in mailbox (#665).
+    pub sidebar_views: SidebarViews,
 }
 fn default_theme_preset() -> String {
     "default".into()
@@ -4233,6 +4372,7 @@ impl Default for Settings {
             workspace_list_pane_width: default_workspace_list_pane_width(),
             window_frame: default_window_frame(),
             monochrome_sidebar_icons: false,
+            sidebar_views: SidebarViews::default(),
             app_icon: AppIcon::default(),
             language: "system".into(),
             time_format: TimeFormat::default(),
@@ -4863,6 +5003,61 @@ mod tests {
         )
         .unwrap();
         assert_eq!(chosen.spelling_languages, Some(Vec::new()));
+    }
+
+    #[test]
+    fn sidebar_views_default_and_keep_what_this_version_does_not_know() {
+        use SidebarView as View;
+        use SidebarVisibility as Shown;
+
+        // Settings saved before the choice existed: Snoozed and Scheduled
+        // show while they hold mail, the others always.
+        let saved: Settings =
+            serde_json::from_str(r#"{"theme":"system","undoSendSeconds":10}"#).unwrap();
+        for view in View::ALL {
+            assert_eq!(saved.sidebar_views.get(view), view.default_visibility());
+            assert_eq!(View::parse(view.id()), Some(view));
+        }
+        assert_eq!(saved.sidebar_views.get(View::Snoozed), Shown::IfNotEmpty);
+        assert_eq!(saved.sidebar_views.get(View::Spam), Shown::Always);
+        for shown in [Shown::Always, Shown::IfNotEmpty, Shown::UnderMore] {
+            assert_eq!(Shown::parse(shown.as_str()), Some(shown));
+        }
+
+        let mut settings: Settings = serde_json::from_str(
+            r#"{"theme":"system","undoSendSeconds":10,"sidebarViews":{
+                "spam":"underMore","trash":"pinned","reminders":"underMore",
+                "sent":"ifNotEmpty","snoozed":"always",
+                "drafts":{"shown":"underMore","order":2}}}"#,
+        )
+        .unwrap();
+        let views = &settings.sidebar_views;
+        assert_eq!(views.get(View::Spam), Shown::UnderMore);
+        assert_eq!(views.get(View::Snoozed), Shown::Always);
+        // Choices from a later version, and one Sent doesn't offer, show
+        // the default.
+        assert_eq!(views.get(View::Trash), Shown::Always);
+        assert_eq!(views.get(View::Drafts), Shown::Always);
+        assert_eq!(views.get(View::Sent), Shown::Always);
+
+        // A choice is kept even when it is the default, and what this
+        // version doesn't know goes back out as it came.
+        settings
+            .sidebar_views
+            .set(View::Scheduled, Shown::IfNotEmpty);
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(
+            json["sidebarViews"],
+            serde_json::json!({
+                "drafts": { "order": 2, "shown": "underMore" },
+                "reminders": "underMore",
+                "scheduled": "ifNotEmpty",
+                "sent": "ifNotEmpty",
+                "snoozed": "always",
+                "spam": "underMore",
+                "trash": "pinned",
+            })
+        );
     }
 
     #[test]

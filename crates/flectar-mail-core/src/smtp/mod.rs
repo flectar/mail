@@ -158,8 +158,11 @@ pub(crate) async fn password(
     if config.settings.connection.smtp_username.is_some() {
         match credentials::load_async(store.clone(), config.id, Slot::SmtpPassword).await {
             Ok(own) if !own.is_empty() => return Ok(own),
-            Err(error @ CoreError::CredentialStoreUnavailable(_)) => return Err(error),
-            _ => {}
+            Ok(_) => {}
+            Err(error) if credentials::is_missing(&error) => {}
+            // One that can't be read must not turn into the account's
+            // password, sent to the SMTP server instead.
+            Err(error) => return Err(error),
         }
     }
     credentials::load_async(store, config.id, Slot::Password).await
@@ -347,7 +350,8 @@ fn map_smtp_error(cfg: &AccountConfig, error: lettre::transport::smtp::Error) ->
 }
 
 /// A failed AUTH. Only this reply can reject credentials, and only with 535
-/// (RFC 4954), the one reply K-9 Mail also treats as a wrong password. 454 is
+/// (RFC 4954), the one reply K-9 Mail also treats as a wrong password, unless
+/// the server says sign-ins are turned off ([`smtp_auth_turned_off`]). 454 is
 /// a temporary failure, and 534 and 538 ask for a stronger mechanism or an
 /// encrypted connection. Replies after sign-in, such as a refused sender,
 /// are never about the password.
@@ -358,6 +362,11 @@ fn map_smtp_sign_in_error(
 ) -> CoreError {
     let (host, port, user) = (&cfg.smtp_host, cfg.smtp_port, cfg.smtp_username());
     match error.status().map(u16::from) {
+        // Not an Auth error, which holds a send until the account signs in
+        // again. The 535 in its text fails the send for good instead.
+        Some(535) if smtp_auth_turned_off(&error) => CoreError::Smtp(format!(
+            "{host} has Authenticated SMTP turned off for this mailbox, so apps can't send mail from it. An administrator can turn it on for the mailbox ({error})"
+        )),
         Some(535) => CoreError::Auth(match auth {
             SmtpAuth::Password(_) | SmtpAuth::None => {
                 format!("{host} rejected the username {user} or its password ({error})")
@@ -380,6 +389,19 @@ fn map_smtp_sign_in_error(
         )),
         _ => map_smtp_error(cfg, error),
     }
+}
+
+/// Exchange Online also answers 535 when SMTP AUTH is turned off for the
+/// mailbox or its whole organization, the default for organizations created
+/// after January 2020: "5.7.139 Authentication unsuccessful,
+/// SmtpClientAuthentication is disabled for the Tenant" (or "for the
+/// Mailbox"). Signing in again, with a new password or token, can't change
+/// that.
+fn smtp_auth_turned_off(error: &lettre::transport::smtp::Error) -> bool {
+    error
+        .to_string()
+        .to_ascii_lowercase()
+        .contains("smtpclientauthentication is disabled")
 }
 
 /// What `auth` signs in with, and the mechanisms the account allows, in

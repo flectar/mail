@@ -97,6 +97,7 @@ import { AccountImport, ImportDialog } from "dialogs/import-dialog.slint";
 export { LocalMailUi } from "local-mail.slint";
 export { SyncUi, SyncDeviceRow } from "device-sync.slint";
 export { SavedSearchUi } from "saved-searches.slint";
+export { SidebarViewsUi } from "sidebar-views.slint";
 export { ServerSearchUi } from "server-search.slint";
 export { Numbers } from "numbers.slint";
 export { TextLinks } from "text-links.slint";
@@ -475,6 +476,7 @@ export global I18n {
         if (key == "Corners saved.") { return @tr("Corners saved."); }
         if (key == "Corners updated for this session.") { return @tr("Corners updated for this session."); }
         if (key == "Could not save the corners: {}") { return @tr("Could not save the corners: {}", argument); }
+        if (key == "Could not save the sidebar: {}") { return @tr("Could not save the sidebar: {}", argument); }
         if (key == "Could not save theme: {}") { return @tr("Could not save theme: {}", argument); }
         if (key == "Theme palette updated for this session.") { return @tr("Theme palette updated for this session."); }
         if (key == "Theme palette saved.") { return @tr("Theme palette saved."); }

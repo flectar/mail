@@ -206,6 +206,77 @@ async fn a_send_already_past_its_deadline_writes_nothing() {
     assert!(ends.is_empty());
 }
 
+/// Sends over TLS, which an OAuth token needs, through an SMTP server that
+/// answers every sign-in with `reply`.
+async fn send_refused_sign_in(auth: SmtpAuth, reply: &str) -> Result<()> {
+    use crate::sieve::test_server::{CERT, acceptor};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let reply = format!("{reply}\r\n");
+    tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(acceptor().accept(tcp).await.unwrap());
+        stream.write_all(b"220 localhost ESMTP\r\n").await.unwrap();
+        let mut line = String::new();
+        while stream.read_line(&mut line).await.unwrap_or(0) != 0 {
+            let answer = match line.split([' ', '\r']).next().unwrap_or_default() {
+                "EHLO" => "250-localhost\r\n250 AUTH PLAIN XOAUTH2\r\n",
+                "AUTH" => reply.as_str(),
+                _ => "250 OK\r\n",
+            };
+            if stream.write_all(answer.as_bytes()).await.is_err() {
+                return;
+            }
+            line.clear();
+        }
+    });
+    let mut config = account(port);
+    config.settings.connection.smtp_security = ConnectionSecurity::Tls;
+    config.settings.connection.trusted_certificate_pem = CERT.into();
+    send_raw_before(
+        &config,
+        &auth,
+        "me@example.test",
+        &["alice@example.test".into()],
+        &message(1),
+        None,
+        Box::pin(async { Ok(()) }),
+    )
+    .await
+}
+
+/// Exchange Online answers 535 when SMTP AUTH is turned off for the mailbox
+/// or its organization. No new password or token changes that, so the send
+/// fails for good instead of waiting for the account to sign in again.
+#[tokio::test]
+async fn smtp_auth_turned_off_fails_the_send_instead_of_asking_for_a_sign_in() {
+    for (auth, scope) in [
+        (SmtpAuth::XOAuth2("token".into()), "Mailbox"),
+        (SmtpAuth::Password("secret".into()), "Tenant"),
+    ] {
+        let reply = format!(
+            "535 5.7.139 Authentication unsuccessful, SmtpClientAuthentication is disabled for the {scope}. Visit https://aka.ms/smtp_auth_disabled for more information."
+        );
+        match send_refused_sign_in(auth, &reply).await {
+            Err(CoreError::Smtp(error)) => {
+                assert!(error.contains("Authenticated SMTP turned off"), "{error}");
+                assert!(error.contains(&reply[4..]), "{error}");
+                assert!(crate::queue::has_permanent_smtp_reply(&error), "{error}");
+                // Not taken for being offline, which retries without end.
+                assert!(!crate::queue::is_connection_failure(&error), "{error}");
+            }
+            other => panic!("expected a refusal for good, got {other:?}"),
+        }
+    }
+    // Any other 535 rejects the token, which a new one can fix.
+    let result = send_refused_sign_in(
+        SmtpAuth::XOAuth2("token".into()),
+        "535 5.7.3 Authentication unsuccessful",
+    )
+    .await;
+    assert!(matches!(result, Err(CoreError::Auth(_))), "{result:?}");
+}
+
 #[tokio::test]
 async fn ehlo_never_names_the_device() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

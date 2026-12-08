@@ -148,6 +148,21 @@ export struct MailLabelRow {
     listing: LabelListing,
 }
 
+// When the sidebar shows a built-in mailbox (#665): always, only while it
+// holds mail, or below the More row of its part of the sidebar. The open
+// mailbox keeps its row whatever the choice.
+export enum SidebarVisibility { always, if-not-empty, under-more }
+
+// The choice for one built-in mailbox, which its rows and Settings offer.
+export struct SidebarViewChoice {
+    // Starred to Drafts, Snoozed and Scheduled; none for rows without a
+    // choice, such as the Inbox and folders.
+    role: MailboxRole,
+    visibility: SidebarVisibility,
+    // Sent and Archive always hold mail, so they offer no "If not empty".
+    offers_if_not_empty: bool,
+}
+
 // One visible navigation entry per list row; stable keys also identify sections.
 export enum SidebarRowKind {
     unified-heading, unified-section, unified-inbox, unified-mailbox,
@@ -158,6 +173,9 @@ export enum SidebarRowKind {
     // Shows a Gmail account's labels that its label list hides, or hides
     // them again.
     account-labels-more,
+    // Shows the built-in mailboxes chosen to go under More, of every
+    // account or of one, or hides them again (#665).
+    mailboxes-more,
     new-folder, new-label,
 }
 
@@ -166,6 +184,8 @@ export struct SidebarRow {
     kind: SidebarRowKind,
     mailbox: MailboxRow,
     label: MailLabelRow,
+    // The choice for the built-in mailbox the row is, which its menu offers.
+    view: SidebarViewChoice,
     open: bool,
     show_row: bool,
     reveal_row: bool,

@@ -363,6 +363,9 @@ pub struct MailMetadata {
     pub mailboxes: Vec<MailboxEntry>,
     pub unified_mailboxes: Vec<MailboxEntry>,
     pub sidebar_badges: SidebarBadges,
+    /// The built-in mailboxes of the shown accounts that hold mail, for the
+    /// sidebar's "If not empty" (#665).
+    pub non_empty_views: crate::sidebar_views::NonEmptyViews,
     pub saved_searches: Vec<SavedSearchEntry>,
     /// The account of local mail, which an import or its first folder
     /// creates.
@@ -1058,6 +1061,7 @@ impl CoreMailSource {
             mailboxes: mailbox_entries_with_counts(accounts, folders, local_mail, &badges),
             unified_mailboxes: unified_mailbox_entries(&badges),
             sidebar_badges: sidebar_badges(&badges),
+            non_empty_views: crate::sidebar_views::NonEmptyViews::of(&badges),
             local_mail,
             server_only_unread,
         })
@@ -5166,6 +5170,7 @@ mod tests {
                 // The Inbox row counts its view, which leaves out snoozes.
                 folders: vec![(1, 9), (2, 3), (3, 2)],
                 labels: vec![(20, 2)],
+                non_empty: Default::default(),
             },
             MailboxBadgeCounts {
                 account_id: 2,

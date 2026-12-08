@@ -253,6 +253,7 @@ handled (and asserted) in the script, do not "simplify" them away:
   the base fallback); Traditional Chinese falls back to English. The
   notification permission is requested only after consent, once an account
   exists, and the page records that it asked so the prompt shows once.
+  Settings then offers **Open system settings** so a refusal can be undone.
 - **Network proxy**: the host reads HarmonyOS's system HTTP proxy through
   Network Kit (`OH_NetConn_GetDefaultHttpProxy`) and skips it for the servers
   in its exclusion list, by the rules of the system's own HTTP client. It
