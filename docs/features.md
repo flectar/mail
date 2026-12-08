@@ -7,6 +7,7 @@ A closer look at what the [README](../README.md) summarizes.
 - [Search](#search)
 - [Checking for mail](#checking-for-mail)
 - [Server settings for new accounts](#server-settings-for-new-accounts)
+- [Editing an account](#editing-an-account)
 - [Advanced account settings](#advanced-account-settings)
 - [Special folders](#special-folders)
 - [Choosing folders](#choosing-folders)
@@ -299,6 +300,19 @@ address's domain could have been forged, so **Connect** waits until you tick
 **I checked this server and trust it**. Google and Microsoft accounts reach
 their own calendars through their sign-in, and Google accounts their contacts
 as well, so their dialogs stay empty.
+
+## Editing an account
+
+**Edit**, the pencil on an IMAP, POP3 or JMAP account's card in Settings →
+Accounts, opens the form the account was added with. Leaving the password empty
+keeps the saved one, as an empty SMTP password does. An account that shows
+**Sign-in required** is the exception, since its server refused the saved
+password or this device has none yet, as after a restore. The form then asks
+for the password, and **Sign in again** opens it that way. Flectar Mail signs in
+to the servers with the new settings before it saves them. The address stays as
+it is, because another address is another account. Other addresses an account
+sends from go on its **Signatures** tab, as
+[Sender addresses](#sender-addresses) describes.
 
 ## Advanced account settings
 
