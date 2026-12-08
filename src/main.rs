@@ -3533,6 +3533,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let calendar_for_editor = Rc::clone(&calendar_state);
+    let inbox_for_editor = Rc::clone(&state);
     let editing_event_for_new = Rc::clone(&calendar_editing_event_id);
     let editing_occurrence_for_new = Rc::clone(&calendar_editing_occurrence);
     let editing_opened_for_new = Rc::clone(&calendar_editing_opened);
@@ -3542,7 +3543,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let calendar = calendar_for_editor.borrow();
-        calendar::apply_editor_targets(&app, &calendar, None);
+        calendar::apply_editor_targets(
+            &app,
+            &calendar,
+            None,
+            &inbox_for_editor.borrow().calendar_connections,
+        );
         editing_event_for_new.set(None);
         editing_occurrence_for_new.set(None);
         editing_opened_for_new.replace(None);
@@ -3566,6 +3572,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let calendar_for_edit = Rc::clone(&calendar_state);
+    let inbox_for_edit = Rc::clone(&state);
     let editing_event_for_edit = Rc::clone(&calendar_editing_event_id);
     let editing_occurrence_for_edit = Rc::clone(&calendar_editing_occurrence);
     let editing_opened_for_edit = Rc::clone(&calendar_editing_opened);
@@ -3606,8 +3613,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_calendar_event_untitled(event.title.trim().is_empty());
         app.set_calendar_event_title(event.title.as_str().into());
         app.set_calendar_event_location(event.location.as_str().into());
-        app.set_calendar_event_keep_duration(true);
-        calendar::apply_editor_targets(&app, &calendar_for_edit.borrow(), Some(&event));
+        calendar::apply_editor_targets(
+            &app,
+            &calendar_for_edit.borrow(),
+            Some(&event),
+            &inbox_for_edit.borrow().calendar_connections,
+        );
         let date = event.date.format("%Y-%m-%d").to_string();
         app.set_calendar_event_date(date.clone().into());
         app.set_calendar_event_opened_date(date.into());

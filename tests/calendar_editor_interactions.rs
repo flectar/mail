@@ -217,6 +217,7 @@ fn editor_submits_both_endpoints_and_preserves_series_scope_and_all_day_dates() 
                 account_id: "2".into(),
                 label: "Team · owner@calendar.example".into(),
                 local: false,
+                paused: false,
             },
             CalendarEditorTarget {
                 account_id: "0".into(),

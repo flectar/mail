@@ -19,6 +19,8 @@ export struct CalendarEditorTarget {
     account-id: string,
     label: string,
     local: bool,
+    // Its account's calendar sync is turned off in Settings.
+    paused: bool,
 }
 
 export global CalendarEditorCalendars {
@@ -28,6 +30,9 @@ export global CalendarEditorCalendars {
     out property <bool> local: CalendarEditorCalendars.current-index >= 0
         && CalendarEditorCalendars.current-index < CalendarEditorCalendars.targets.length
         && CalendarEditorCalendars.targets[CalendarEditorCalendars.current-index].local;
+    out property <bool> paused: CalendarEditorCalendars.current-index >= 0
+        && CalendarEditorCalendars.current-index < CalendarEditorCalendars.targets.length
+        && CalendarEditorCalendars.targets[CalendarEditorCalendars.current-index].paused;
 }
 
 component EventTimeInput inherits Rectangle {
@@ -253,10 +258,10 @@ export component CalendarEventDialog inherits Rectangle {
                                 compact: root.compact;
                                 accessible-label: @tr("Calendar");
                             }
-                            Text {
+                            if CalendarEditorCalendars.local || CalendarEditorCalendars.paused : Text {
                                 text: CalendarEditorCalendars.local
                                     ? @tr("Saved only on this device. Not synced to a calendar server.")
-                                    : @tr("Changes are queued for this calendar's server. Sync must be enabled.");
+                                    : @tr("Sync is paused for this calendar. Changes wait until you turn it back on in Settings.");
                                 color: root.muted-text;
                                 font-size: TypeScale.caption;
                                 wrap: word-wrap;
