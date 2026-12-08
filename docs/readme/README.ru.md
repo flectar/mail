@@ -22,6 +22,7 @@
     <a href="https://github.com/flectar/mail/releases"><img src="https://img.shields.io/github/downloads/flectar/mail/total?style=flat&label=downloads&color=16a34a" alt="Загрузки всех выпусков"></a>
     <a href="https://github.com/flectar/mail/releases"><img src="https://img.shields.io/github/v/release/flectar/mail?display_name=tag&include_prereleases&sort=semver&style=flat&label=release&color=0ea5e9" alt="Последний выпуск"></a>
     <a href="https://translate.flectar.com/engage/flectar-mail/"><img src="https://translate.flectar.com/widget/flectar-mail/svg-badge.svg" alt="Состояние перевода"></a>
+    <a href="https://discord.gg/Jk5TUhwdUx"><img src="https://img.shields.io/badge/chat-Discord-5865f2?style=flat&logo=discord&labelColor=white" alt="Чат в Discord"></a>
   </p>
   <p>
     <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.95%2B-dea584?style=flat" alt="Язык: Rust 1.95+"></a>
@@ -329,6 +330,7 @@ Flectar Mail находится в разработке и пока не явл�
 | 🔒 **Безопасность** | Сообщайте об уязвимостях конфиденциально, как описано в [SECURITY.md](../../SECURITY.md), и не публикуйте сведения о них в открытых обсуждениях проблем. |
 | 🌐 **Открытый код** | Flectar Mail — единое приложение с открытым кодом, без отдельной общественной редакции, распространяемое по лицензии [GNU Affero General Public License v3](../../LICENSE). Практические подробности приведены в [обзоре лицензирования](../../LICENSING.md). |
 | 🛠️ **Участие** | Как участвовать в развитии проекта, описано в [CONTRIBUTING.md](../../CONTRIBUTING.md). |
+| 💬 **Чат** | Задавайте вопросы, делитесь идеями и общайтесь с командой разработчиков и сообществом в [Discord](https://discord.gg/Jk5TUhwdUx). |
 
 ## 🫡 Благодарности
 

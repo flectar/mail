@@ -9,6 +9,7 @@ use rusqlite::Connection;
 
 use crate::db::repo;
 use crate::db::repo::calendar::SyncRow;
+use crate::db::repo::sender_identities::OwnAddresses;
 use crate::error::Result;
 use crate::models::{Calendar, CalendarConnectionKind};
 
@@ -25,6 +26,10 @@ pub struct PendingPush {
     /// copy the server has: its reminders change apart (see
     /// [`super::task::REMINDERS_KIND`]).
     pub reminders: Vec<i64>,
+    /// The answers to the meeting heard here that go up with it, each a
+    /// guest's address and answer (see
+    /// [`crate::event_edit::answers_to_send_up`]).
+    pub answers: Vec<(String, String)>,
 }
 
 impl PendingPush {
@@ -70,8 +75,14 @@ pub fn destination<'a>(
 }
 
 /// Snapshot and route the account's pending changes. `defaults` are the
-/// default reminders (see [`PendingPush::reminders`]).
-pub fn pending(conn: &Connection, account_id: i64, defaults: &[i64]) -> Result<Routes> {
+/// default reminders (see [`PendingPush::reminders`]) and `own` the
+/// account's addresses (see [`PendingPush::answers`]).
+pub fn pending(
+    conn: &Connection,
+    account_id: i64,
+    defaults: &[i64],
+    own: &OwnAddresses,
+) -> Result<Routes> {
     let rows = repo::calendar::dirty_rows(conn, account_id)?;
     if rows.is_empty() {
         return Ok(Routes::default());
@@ -94,6 +105,8 @@ pub fn pending(conn: &Connection, account_id: i64, defaults: &[i64]) -> Result<R
             {
                 continue;
             }
+            let scheduling = repo::caldav::scheduling(conn, calendar.connection_id)?
+                .map(|(scheduling, _)| scheduling);
             routes
                 .pushes
                 .entry(calendar.connection_id)
@@ -101,6 +114,12 @@ pub fn pending(conn: &Connection, account_id: i64, defaults: &[i64]) -> Result<R
                 .push(PendingPush {
                     calendar: calendar.clone(),
                     reminders: first_reminders(&row, defaults),
+                    answers: crate::event_edit::answers_to_send_up(
+                        &row,
+                        calendar,
+                        scheduling.as_ref(),
+                        own,
+                    ),
                     row,
                 });
         }
@@ -188,7 +207,7 @@ mod tests {
         .unwrap();
         insert(&c, "on-google", Some(primary), Some("/primary/g.ics"), 1, 0);
 
-        let routes = pending(&c, 1, &[]).unwrap();
+        let routes = pending(&c, 1, &[], &OwnAddresses::default()).unwrap();
         assert_eq!(
             routed(&routes, google.id),
             vec![("mine".into(), primary), ("on-google".into(), primary)]
@@ -223,7 +242,7 @@ mod tests {
         insert(&c, "never-synced", Some(team), None, 0, 1);
         insert(&c, "clean", Some(mine), Some("/me/c.ics"), 0, 0);
 
-        let routes = pending(&c, 1, &[]).unwrap();
+        let routes = pending(&c, 1, &[], &OwnAddresses::default()).unwrap();
         assert_eq!(
             routed(&routes, own.id),
             vec![
@@ -244,7 +263,7 @@ mod tests {
         // Without a writable calendar a new event simply stays pending.
         repo::caldav::set_calendar_enabled(&c, mine, false).unwrap();
         repo::caldav::set_calendar_enabled(&c, team, false).unwrap();
-        let routes = pending(&c, 1, &[]).unwrap();
+        let routes = pending(&c, 1, &[], &OwnAddresses::default()).unwrap();
         assert!(routed(&routes, own.id).is_empty());
         assert_eq!(
             routed(&routes, shared.id),
@@ -267,7 +286,7 @@ mod tests {
         )
         .unwrap();
 
-        let routes = pending(&c, 1, &[15]).unwrap();
+        let routes = pending(&c, 1, &[15], &OwnAddresses::default()).unwrap();
         let carried = |uid: &str| {
             let push = routes.pushes[&own.id]
                 .iter()

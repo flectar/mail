@@ -35,6 +35,12 @@
   <string>@VERSION@</string>
   <key>CFBundleVersion</key>
   <string>@VERSION@</string>
+  <!-- macOS quarantines every file the app creates, so Gatekeeper checks
+       saved attachments before they run (src/documents.rs marks them on
+       Windows). Launch Services applies it when AppKit starts, and processes
+       the app starts inherit it, so a helper can't load code it unpacks. -->
+  <key>LSFileQuarantineEnabled</key>
+  <true/>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>NSHighResolutionCapable</key>

@@ -10,9 +10,10 @@ use chrono::{Duration, Local, TimeZone, Utc};
 
 use super::alarms::{AlarmKind, kind_of};
 use super::{
-    CalendarParts, Component, IcsEvent, TzObservance, cal_address, escape, fmt_utc, fmt_utc_date,
-    line_tzid, offset_for, param, param_value, parse_dt, parse_duration, parse_ics, property_is,
-    raw_parts, resolve_dt, split_prop, split_value, without_params,
+    CalendarParts, Component, IcsEvent, SeriesClock, TzObservance, cal_address, escape, fmt_utc,
+    fmt_utc_date, line_tzid, occurrence_component, offset_for, param, param_value, parse_dt,
+    parse_duration, parse_ics, property_is, raw_parts, resolve_dt, split_prop, split_value,
+    without_params,
 };
 use crate::mime::rand_token;
 use crate::models::now_ms;
@@ -65,36 +66,18 @@ pub(crate) struct EditAttendee<'a> {
 type Zones = HashMap<String, Vec<TzObservance>>;
 
 /// `raw`, the server's copy of an event, with `edit` written into the event
-/// itself (its VEVENT without a RECURRENCE-ID). None when the copy doesn't
-/// hold that event in a form this app reads.
+/// itself (its VEVENT without a RECURRENCE-ID). The occurrences of a series
+/// changed on their own follow it (see [`follow_series`]). None when the
+/// copy doesn't hold that event in a form this app reads.
 pub(crate) fn edited(raw: &str, edit: &EventEdit<'_>) -> Option<String> {
     let mut parts = CalendarParts::parse(raw);
     let zones = parts.zones();
-    let index = parts.components.iter().position(|component| {
-        component.kind == "VEVENT"
-            && !component
-                .own_lines()
-                .any(|line| property_is(line, &["RECURRENCE-ID"]))
-            && component.own_lines().any(|line| {
-                raw_parts(line).is_some_and(|(name, _, value)| {
-                    name.eq_ignore_ascii_case("UID") && value.trim() == edit.uid
-                })
-            })
-    })?;
+    let index = series_index(&parts, edit.uid)?;
     // How the event reads before the edit, to tell what it changed.
-    let alone = CalendarParts {
-        properties: Vec::new(),
-        components: parts
-            .components
-            .iter()
-            .filter(|component| component.kind == "VTIMEZONE")
-            .chain([&parts.components[index]])
-            .cloned()
-            .collect(),
-    };
-    let before = parse_ics(&alone.render()).into_iter().next()?;
+    let before = read_alone(&parts, index)?;
     parts.components[index].lines =
         edited_lines(&parts.components[index].lines, &before, edit, &zones);
+    follow_series(&mut parts, index, &before, edit, &zones);
     if edit.client_schedules {
         // Occurrences answered apart from the series too.
         for component in parts
@@ -105,7 +88,770 @@ pub(crate) fn edited(raw: &str, edit: &EventEdit<'_>) -> Option<String> {
             schedule_by_client(component);
         }
     }
-    // A calendar on a server is no scheduling message (RFC 4791 §4.1).
+    as_stored(&mut parts);
+    Some(parts.render())
+}
+
+/// Whether `raw` has the VEVENT of the event `uid` itself, apart from its
+/// occurrences, in a form [`edited`] reads: what an edit of the whole event
+/// is written into.
+pub(crate) fn has_series(raw: &str, uid: &str) -> bool {
+    let parts = CalendarParts::parse(raw);
+    series_index(&parts, uid).is_some_and(|index| read_alone(&parts, index).is_some())
+}
+
+/// The copy of the event `uid` to keep when an edit of it made here over
+/// the server's copy `was` meets a newer one, `now`, that the server changed
+/// meanwhile only in its guests' answers, as when it took one in (RFC 6638
+/// §3.2.10 has a server that keeps a Schedule-Tag merge them itself):
+/// `mine`, the copy here, with each guest's line as `now` has it, and `now`
+/// itself when `mine` is `was`. The edit then goes up over it. None when the
+/// server changed anything else of its events, which the edit would undo:
+/// their times, title, place, guests or version, or the occurrences the
+/// series leaves out.
+pub(crate) fn answered_meanwhile(mine: &str, was: &str, now: &str, uid: &str) -> Option<String> {
+    let events = |raw: &str| {
+        let mut events: Vec<IcsEvent> = parse_ics(raw)
+            .into_iter()
+            .filter(|event| event.uid == uid)
+            .collect();
+        events.sort_by_key(|event| event.recurrence_id_ms);
+        events
+    };
+    let people = |event: &IcsEvent| {
+        let mut people: Vec<String> = event
+            .attendees
+            .iter()
+            .map(|attendee| attendee.email.to_ascii_lowercase())
+            .collect();
+        people.sort();
+        people
+    };
+    let left_out = |raw: &str| {
+        let mut dates = super::repetition(raw).1;
+        dates.sort_unstable();
+        dates
+    };
+    let (before, after) = (events(was), events(now));
+    let answered_only = !before.is_empty()
+        && before.len() == after.len()
+        && before.iter().zip(&after).all(|(was, now)| {
+            was.recurrence_id_ms == now.recurrence_id_ms
+                && was.sequence == now.sequence
+                && was.summary == now.summary
+                && was.description == now.description
+                && was.location == now.location
+                && was.join_url == now.join_url
+                && was.url == now.url
+                && was.starts_at_ms == now.starts_at_ms
+                && was.ends_at_ms == now.ends_at_ms
+                && was.all_day == now.all_day
+                && was.rrule == now.rrule
+                && was.status == now.status
+                && same_name(was.organizer.as_deref(), now.organizer.as_deref())
+                && people(was) == people(now)
+        })
+        && left_out(was) == left_out(now);
+    if !answered_only {
+        return None;
+    }
+    if mine == was {
+        return Some(now.to_string());
+    }
+    // Over a copy that holds the edit already, only the guests' lines come
+    // from `now`, so nothing else of it may have changed: not even what this
+    // app doesn't read, such as alarms another app changed.
+    let besides_answers = |raw: &str| {
+        let parts = CalendarParts::parse(raw);
+        let zones = parts.zones();
+        let mut events: Vec<(Option<i64>, Vec<String>)> = parts
+            .components
+            .iter()
+            .filter_map(|component| {
+                let key = CalendarParts::event_key(component, &zones)?;
+                (key.uid == uid).then(|| {
+                    let lines = component
+                        .lines
+                        .iter()
+                        .filter(|line| {
+                            !property_is(line, &["ATTENDEE", "DTSTAMP", "LAST-MODIFIED"])
+                        })
+                        .cloned()
+                        .collect();
+                    (key.recurrence_id_ms, lines)
+                })
+            })
+            .collect();
+        events.sort_by_key(|(occurrence, _)| *occurrence);
+        events
+    };
+    if besides_answers(was) != besides_answers(now) {
+        return None;
+    }
+    // The edit may have moved the series, and the occurrences named by
+    // their start in it with it (see `follow_series`).
+    let start = |raw: &str| {
+        parse_ics(raw)
+            .into_iter()
+            .find(|event| event.uid == uid && event.recurrence_id_ms.is_none())
+            .map(|series| series.starts_at_ms)
+    };
+    let moved = match (start(was), start(mine)) {
+        (Some(from), Some(to)) => Some(moved_with_series(was, uid, from, to)),
+        _ => None,
+    };
+    let theirs = CalendarParts::parse(now);
+    let their_zones = theirs.zones();
+    let mut parts = CalendarParts::parse(mine);
+    let zones = parts.zones();
+    for component in &mut parts.components {
+        let Some(key) = CalendarParts::event_key(component, &zones).filter(|key| key.uid == uid)
+        else {
+            continue;
+        };
+        let Some(their) = theirs.components.iter().find(|their| {
+            CalendarParts::event_key(their, &their_zones).is_some_and(|their| {
+                their.uid == uid
+                    && their
+                        .recurrence_id_ms
+                        .map(|ms| moved.as_ref().map_or(ms, |moved| moved(ms)))
+                        == key.recurrence_id_ms
+            })
+        }) else {
+            continue;
+        };
+        let answers: Vec<&str> = their
+            .own_lines()
+            .filter(|line| property_is(line, &["ATTENDEE"]))
+            .collect();
+        let mut depth = 0usize;
+        for line in &mut component.lines {
+            let upper = line.to_ascii_uppercase();
+            if upper.starts_with("BEGIN:") {
+                depth += 1;
+                continue;
+            }
+            if upper.starts_with("END:") {
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            if depth != 1 || !property_is(line, &["ATTENDEE"]) {
+                continue;
+            }
+            let address =
+                split_value(line).map_or_else(String::new, |(_, value)| cal_address(value));
+            if let Some(answer) = answers.iter().find(|answer| {
+                split_value(answer)
+                    .is_some_and(|(_, value)| cal_address(value).eq_ignore_ascii_case(&address))
+            }) {
+                *line = (*answer).to_string();
+            }
+        }
+    }
+    Some(parts.render())
+}
+
+/// What one occurrence of a repeating event changes on its own: only what
+/// was changed in it. The rest stays as the occurrence has it, so that it
+/// follows the series as that changes meanwhile, here or elsewhere.
+pub(crate) struct OccurrenceEdit<'a> {
+    /// Its title, or None to keep the one it has.
+    pub summary: Option<&'a str>,
+    /// Its place: None keeps the one it has, and an empty one removes it.
+    pub location: Option<&'a str>,
+    /// Its description, as its place.
+    pub description: Option<&'a str>,
+    /// Its meeting link, as its place.
+    pub join_url: Option<&'a str>,
+    /// Its start, or None to keep the one it has.
+    pub starts_at: Option<i64>,
+    /// How long it lasts in ms, or None to keep its length.
+    pub length: Option<i64>,
+    /// When the change was made.
+    pub stamp_ms: i64,
+}
+
+/// `raw`, the server's copy of the repeating event `uid`, with the occurrence
+/// `original` names (its start in the series) changed as `edit` says, in a
+/// VEVENT of its own (RFC 5545 §3.8.4.4): the one it has, or one made from
+/// the series'. Only what changed is rewritten there, and the series and its
+/// other occurrences stay as they were. `raw` itself when the occurrence
+/// already reads so, as after the change went up. None when the copy has no
+/// such occurrence, as when the series moved since.
+pub(crate) fn occurrence_edited(
+    raw: &str,
+    uid: &str,
+    original: i64,
+    edit: &OccurrenceEdit<'_>,
+) -> Option<String> {
+    fn text<'a>(change: Option<&'a str>, now: Option<&'a str>) -> Option<&'a str> {
+        match change {
+            Some(value) => Some(value).filter(|value| !value.is_empty()),
+            None => now,
+        }
+    }
+    let mut parts = CalendarParts::parse(raw);
+    let zones = parts.zones();
+    let index = occurrence_at(&mut parts, &zones, raw, uid, original, edit.stamp_ms)?;
+    let before = read_alone(&parts, index)?;
+    let join_url = text(edit.join_url, before.join_url.as_deref());
+    // A web page that was the meeting link stays it, as an event made here
+    // keeps its meeting link there.
+    let url = if before.url.is_some() && before.url == before.join_url {
+        join_url
+    } else {
+        before.url.as_deref()
+    };
+    let starts_at = edit.starts_at.unwrap_or(before.starts_at_ms);
+    let ends_at = match edit.length {
+        Some(length) => Some(starts_at + length),
+        None => before
+            .ends_at_ms
+            .map(|end| starts_at + end - before.starts_at_ms),
+    };
+    let change = EventEdit {
+        uid,
+        sequence: before.sequence + 1,
+        stamp_ms: edit.stamp_ms,
+        starts_at,
+        ends_at,
+        all_day: before.all_day,
+        summary: text(edit.summary, before.summary.as_deref()),
+        location: text(edit.location, before.location.as_deref()),
+        description: text(edit.description, before.description.as_deref()),
+        url,
+        join_url,
+        status: before.status.as_deref(),
+        rrule: None,
+        organizer: before.organizer.as_deref(),
+        client_schedules: false,
+        attendees: kept_attendees(&before),
+    };
+    if !Changes::between(&before, &change).any() && before.ends_at_ms == ends_at {
+        return Some(raw.to_string());
+    }
+    parts.components[index].lines =
+        edited_lines(&parts.components[index].lines, &before, &change, &zones);
+    as_stored(&mut parts);
+    Some(parts.render())
+}
+
+/// The occurrence `original` names (its start in the series) of the
+/// repeating event `uid` in `raw`, as it reads: as its VEVENT of its own
+/// has it, or else as the series does. None when the copy has no such
+/// occurrence.
+pub(crate) fn occurrence_read(raw: &str, uid: &str, original: i64) -> Option<IcsEvent> {
+    let mut parts = CalendarParts::parse(raw);
+    let zones = parts.zones();
+    let index = occurrence_at(&mut parts, &zones, raw, uid, original, 0)?;
+    read_alone(&parts, index)
+}
+
+/// The index of the VEVENT of its own of the occurrence `original` names of
+/// the repeating event `uid` in `parts`, the calendar `raw`: the one it has,
+/// or else one made from the series' at `stamp_ms`, put after it. None when
+/// the series has no such occurrence.
+fn occurrence_at(
+    parts: &mut CalendarParts,
+    zones: &Zones,
+    raw: &str,
+    uid: &str,
+    original: i64,
+    stamp_ms: i64,
+) -> Option<usize> {
+    if let Some(index) = occurrence_index(parts, zones, uid, original) {
+        return Some(index);
+    }
+    let master = series_index(parts, uid)?;
+    let series = read_alone(parts, master)?;
+    if !repeats_at(raw, &series, original) {
+        return None;
+    }
+    let own = occurrence_component(&parts.components[master], &series, original, stamp_ms);
+    parts.components.insert(master + 1, own);
+    Some(master + 1)
+}
+
+/// `raw`, the server's copy of the repeating event `uid`, without the
+/// occurrence `original` names (its start in the series): the series leaves
+/// it out (EXDATE, RFC 5545 §3.8.5.1), written as the series writes its
+/// start, and the VEVENT the occurrence had of its own goes. The series'
+/// SEQUENCE goes up, as it does for any change to the dates it repeats on
+/// (§3.8.7.4). `raw` itself when the series has no such occurrence, as when
+/// it leaves it out already. None when the copy has no such series.
+pub(crate) fn without_occurrence(
+    raw: &str,
+    uid: &str,
+    original: i64,
+    stamp_ms: i64,
+) -> Option<String> {
+    let mut parts = CalendarParts::parse(raw);
+    let zones = parts.zones();
+    let master = series_index(&parts, uid)?;
+    let series = read_alone(&parts, master)?;
+    let own = occurrence_index(&parts, &zones, uid, original);
+    if own.is_none() && !repeats_at(raw, &series, original) {
+        return Some(raw.to_string());
+    }
+    let left_out = parts.components[master]
+        .left_out_dates(&zones)
+        .iter()
+        .any(|date| (date - original).abs() < 60_000);
+    let mut lines = parts.components[master].lines.clone();
+    if !left_out {
+        let start = parts.components[master]
+            .own_lines()
+            .find(|line| property_is(line, &["DTSTART"]))?
+            .to_string();
+        let (name, _, _) = raw_parts(&start)?;
+        let exdate = format!("EXDATE{}", &start[name.len()..]);
+        let at = new_property_index(&lines);
+        lines.insert(at, time_line(&exdate, original, series.all_day, &zones));
+    }
+    let change = EventEdit {
+        sequence: series.sequence + 1,
+        stamp_ms,
+        ..unchanged(&series)
+    };
+    parts.components[master].lines = edited_lines(&lines, &series, &change, &zones);
+    if let Some(index) = own {
+        parts.components.remove(index);
+    }
+    as_stored(&mut parts);
+    Some(parts.render())
+}
+
+/// Where an instant naming an occurrence of the repeating event `uid` goes
+/// when its start moves from `from` to `to`: as far on the clock it repeats
+/// on, as its RECURRENCE-IDs go (see [`follow_series`]). Each stays where it
+/// is when the copy has no such series.
+pub(crate) fn moved_with_series(raw: &str, uid: &str, from: i64, to: i64) -> impl Fn(i64) -> i64 {
+    let parts = CalendarParts::parse(raw);
+    let zones = parts.zones();
+    let shift = series_index(&parts, uid)
+        .and_then(|index| Shift::between(&parts.components[index], from, to, &zones));
+    move |ms| shift.as_ref().map_or(ms, |shift| shift.apply(ms))
+}
+
+/// Whether the series `series`, of the calendar `raw`, has an occurrence
+/// that starts at `original` as the series has it: one its rule makes, and
+/// that it doesn't leave out.
+fn repeats_at(raw: &str, series: &IcsEvent, original: i64) -> bool {
+    let Some(rule) = series.rrule.as_deref() else {
+        return false;
+    };
+    let length = series
+        .ends_at_ms
+        .map_or(0, |end| end - series.starts_at_ms)
+        .max(60_000);
+    crate::caldav::rrule::expand(
+        rule,
+        series.starts_at_ms,
+        length,
+        series.all_day,
+        Some(raw),
+        original - 60_000,
+        original + length + 60_000,
+    )
+    .is_some_and(|occurrences| {
+        occurrences
+            .iter()
+            .any(|occurrence| (occurrence.original - original).abs() < 60_000)
+    })
+}
+
+/// The occurrences of the series `parts.components[master]` changed on their
+/// own follow the change `edit` makes to it, `before` being how the series
+/// read: each takes a change where it was as the series had it, and keeps
+/// what it changed itself, such as its own title or its own time.
+///
+/// When the series' start moves, everything that names one of its
+/// occurrences by its start moves as far on the clock of the series' time
+/// zone: the occurrences' RECURRENCE-IDs, the dates the series leaves out
+/// (EXDATE) or adds (RDATE) and its end (UNTIL). Otherwise an occurrence
+/// the series left out would come back, and one changed on its own would
+/// name none.
+fn follow_series(
+    parts: &mut CalendarParts,
+    master: usize,
+    before: &IcsEvent,
+    edit: &EventEdit<'_>,
+    zones: &Zones,
+) {
+    if !repeats(&parts.components[master]) {
+        return;
+    }
+    let shift = (edit.all_day == before.all_day && edit.starts_at != before.starts_at_ms)
+        .then(|| {
+            Shift::between(
+                &parts.components[master],
+                before.starts_at_ms,
+                edit.starts_at,
+                zones,
+            )
+        })
+        .flatten();
+    if let Some(shift) = &shift {
+        let lines = &mut parts.components[master].lines;
+        let mut depth = 0usize;
+        for line in lines.iter_mut() {
+            let upper = line.to_ascii_uppercase();
+            if upper.starts_with("BEGIN:") {
+                depth += 1;
+            } else if upper.starts_with("END:") {
+                depth = depth.saturating_sub(1);
+            } else if depth == 1 && property_is(line, &["EXDATE", "RDATE"]) {
+                *line = shifted_dates(line, shift, zones);
+            } else if depth == 1 && property_is(line, &["RRULE"]) {
+                *line = shifted_until(line, shift);
+            }
+        }
+    }
+    let length = |event: &IcsEvent| event.ends_at_ms.map(|end| end - event.starts_at_ms);
+    let (was_length, new_length) = (length(before), edit.ends_at.map(|end| end - edit.starts_at));
+    for index in 0..parts.components.len() {
+        if index == master {
+            continue;
+        }
+        let Some(own) = read_alone(parts, index) else {
+            continue;
+        };
+        let Some(original) = own.recurrence_id_ms.filter(|_| own.uid == edit.uid) else {
+            continue;
+        };
+        let renamed = shift
+            .as_ref()
+            .map_or(original, |shift| shift.apply(original));
+        // One moved on its own keeps its time; the others stay on the
+        // series' time.
+        let moved_alone = (own.starts_at_ms - original).abs() >= 60_000;
+        let starts_at = if moved_alone {
+            own.starts_at_ms
+        } else {
+            renamed
+        };
+        let own_length = length(&own);
+        let ends_at = match (own_length, new_length) {
+            (Some(own_length), Some(new_length))
+                if own_length == was_length.unwrap_or(own_length) =>
+            {
+                Some(starts_at + new_length)
+            }
+            (Some(own_length), _) => Some(starts_at + own_length),
+            (None, _) => None,
+        };
+        let follows_people = same_people(&own, before);
+        let mut change = EventEdit {
+            uid: edit.uid,
+            sequence: own.sequence.max(edit.sequence - 1) + 1,
+            stamp_ms: edit.stamp_ms,
+            starts_at,
+            ends_at,
+            all_day: own.all_day,
+            summary: own.summary.as_deref(),
+            location: own.location.as_deref(),
+            description: own.description.as_deref(),
+            url: own.url.as_deref(),
+            join_url: own.join_url.as_deref(),
+            status: own.status.as_deref(),
+            rrule: None,
+            organizer: own.organizer.as_deref(),
+            client_schedules: edit.client_schedules,
+            attendees: kept_attendees(&own),
+        };
+        if follows(
+            own.summary.as_deref(),
+            before.summary.as_deref(),
+            edit.summary,
+        ) {
+            change.summary = edit.summary;
+        }
+        if follows(
+            own.location.as_deref(),
+            before.location.as_deref(),
+            edit.location,
+        ) {
+            change.location = edit.location;
+        }
+        if follows(
+            own.description.as_deref(),
+            before.description.as_deref(),
+            edit.description,
+        ) {
+            change.description = edit.description;
+        }
+        if follows(own.url.as_deref(), before.url.as_deref(), edit.url) {
+            change.url = edit.url;
+        }
+        if follows(
+            own.join_url.as_deref(),
+            before.join_url.as_deref(),
+            edit.join_url,
+        ) {
+            change.join_url = edit.join_url;
+        }
+        if same_name(own.status.as_deref(), before.status.as_deref())
+            && !same_name(edit.status, before.status.as_deref())
+        {
+            change.status = edit.status;
+        }
+        if same_name(own.organizer.as_deref(), before.organizer.as_deref())
+            && !same_name(edit.organizer, before.organizer.as_deref())
+        {
+            change.organizer = edit.organizer;
+        }
+        if follows_people {
+            // Who comes changes with the series, while each keeps the
+            // answers given to this occurrence.
+            change.attendees = edit
+                .attendees
+                .iter()
+                .map(|attendee| EditAttendee {
+                    partstat: None,
+                    ..*attendee
+                })
+                .collect();
+        }
+        let changed = Changes::between(&own, &change).any()
+            || change.ends_at != own.ends_at_ms
+            || (follows_people && !same_attendees(&own, &change.attendees));
+        let component = &mut parts.components[index];
+        if changed {
+            component.lines = edited_lines(&component.lines, &own, &change, zones);
+        }
+        if renamed != original {
+            for line in component.lines.iter_mut() {
+                if property_is(line, &["RECURRENCE-ID"]) {
+                    *line = time_line(line, renamed, own.all_day, zones);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// How far a series' start moved, on the clock it repeats on.
+struct Shift {
+    clock: SeriesClock,
+    by: Duration,
+}
+
+impl Shift {
+    /// The move of the start of `series` from `from` to `to`.
+    fn between(series: &Component, from: i64, to: i64, zones: &Zones) -> Option<Self> {
+        let clock = SeriesClock::of(series, zones);
+        let by = clock.wall(to)? - clock.wall(from)?;
+        Some(Self { clock, by })
+    }
+
+    /// `ms` moved as far.
+    fn apply(&self, ms: i64) -> i64 {
+        self.clock
+            .wall(ms)
+            .and_then(|wall| self.clock.instant(wall + self.by))
+            .unwrap_or(ms)
+    }
+}
+
+/// An EXDATE or RDATE line with each of its dates moved by `shift`, each
+/// written as it was. A period of an RDATE stays as it was.
+fn shifted_dates(line: &str, shift: &Shift, zones: &Zones) -> String {
+    let Some((head, value)) = split_value(line) else {
+        return line.to_string();
+    };
+    let tzid = line_tzid(line);
+    let moved: Vec<String> = value
+        .split(',')
+        .map(|date| {
+            moved_value(date, tzid.as_deref(), shift, zones).unwrap_or_else(|| date.to_string())
+        })
+        .collect();
+    format!("{head}:{}", moved.join(","))
+}
+
+/// An RRULE with its UNTIL moved by `shift`, written as it was.
+fn shifted_until(line: &str, shift: &Shift) -> String {
+    let Some((head, value)) = split_value(line) else {
+        return line.to_string();
+    };
+    let parts: Vec<String> = value
+        .split(';')
+        .map(|part| match part.split_once('=') {
+            Some((key, until)) if key.eq_ignore_ascii_case("UNTIL") => {
+                match moved_value(until, None, shift, &Zones::new()) {
+                    Some(moved) => format!("{key}={moved}"),
+                    None => part.to_string(),
+                }
+            }
+            _ => part.to_string(),
+        })
+        .collect();
+    format!("{head}:{}", parts.join(";"))
+}
+
+/// A date or date-time value, in the zone `tzid` names when it has no form
+/// of its own, moved by `shift` and written in its form: a date, UTC, a time
+/// in that zone, or a floating time. None for a value this app doesn't read.
+fn moved_value(value: &str, tzid: Option<&str>, shift: &Shift, zones: &Zones) -> Option<String> {
+    let value = value.trim();
+    let (ms, _) = resolve_dt(value, tzid, zones)?;
+    let moved = shift.apply(ms);
+    if !value.contains('T') {
+        return Some(fmt_utc_date(moved));
+    }
+    if value.ends_with('Z') {
+        return Some(fmt_utc(moved));
+    }
+    match tzid.and_then(|tzid| zones.get(tzid)) {
+        Some(observances) => zone_time(observances, moved),
+        None => Local
+            .timestamp_millis_opt(moved)
+            .single()
+            .map(|at| at.naive_local().format(WALL_TIME).to_string()),
+    }
+}
+
+/// Whether an occurrence's `own` text follows the series' change from `was`
+/// to `now`: it read as the series did, and the series' changed.
+fn follows(own: Option<&str>, was: Option<&str>, now: Option<&str>) -> bool {
+    !differs(own, was) && differs(now, was)
+}
+
+/// Where a new property of a component goes: before the components it
+/// holds, such as its alarms, or else before its END.
+fn new_property_index(lines: &[String]) -> usize {
+    let mut depth = 0usize;
+    for (index, line) in lines.iter().enumerate() {
+        let upper = line.to_ascii_uppercase();
+        if upper.starts_with("BEGIN:") {
+            if depth == 1 {
+                return index;
+            }
+            depth += 1;
+        } else if upper.starts_with("END:") {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return index;
+            }
+        }
+    }
+    lines.len()
+}
+
+/// The index of the event `uid` itself, its VEVENT without a RECURRENCE-ID.
+fn series_index(parts: &CalendarParts, uid: &str) -> Option<usize> {
+    parts.components.iter().position(|component| {
+        component.kind == "VEVENT"
+            && !component
+                .own_lines()
+                .any(|line| property_is(line, &["RECURRENCE-ID"]))
+            && component.own_lines().any(|line| {
+                raw_parts(line).is_some_and(|(name, _, value)| {
+                    name.eq_ignore_ascii_case("UID") && value.trim() == uid
+                })
+            })
+    })
+}
+
+/// The index of the VEVENT of its own that the occurrence `original` names
+/// of the event `uid` has, if it has one.
+fn occurrence_index(
+    parts: &CalendarParts,
+    zones: &Zones,
+    uid: &str,
+    original: i64,
+) -> Option<usize> {
+    parts.components.iter().position(|component| {
+        CalendarParts::event_key(component, zones).is_some_and(|key| {
+            key.uid == uid
+                && key
+                    .recurrence_id_ms
+                    .is_some_and(|id| (id - original).abs() < 60_000)
+        })
+    })
+}
+
+/// The event `parts.components[index]` describes, read with the time zones
+/// the calendar defines.
+fn read_alone(parts: &CalendarParts, index: usize) -> Option<IcsEvent> {
+    let component = parts.components.get(index)?;
+    if component.kind != "VEVENT" {
+        return None;
+    }
+    let alone = CalendarParts {
+        properties: Vec::new(),
+        components: parts
+            .components
+            .iter()
+            .filter(|component| component.kind == "VTIMEZONE")
+            .chain([component])
+            .cloned()
+            .collect(),
+    };
+    parse_ics(&alone.render()).into_iter().next()
+}
+
+/// An edit of `event` that changes nothing, which [`edited_lines`] leaves
+/// as it was but for when it was written.
+fn unchanged(event: &IcsEvent) -> EventEdit<'_> {
+    EventEdit {
+        uid: &event.uid,
+        sequence: event.sequence,
+        stamp_ms: event.dtstamp_ms.unwrap_or_default(),
+        starts_at: event.starts_at_ms,
+        ends_at: event.ends_at_ms,
+        all_day: event.all_day,
+        summary: event.summary.as_deref(),
+        location: event.location.as_deref(),
+        description: event.description.as_deref(),
+        url: event.url.as_deref(),
+        join_url: event.join_url.as_deref(),
+        status: event.status.as_deref(),
+        rrule: event.rrule.as_deref(),
+        organizer: event.organizer.as_deref(),
+        client_schedules: false,
+        attendees: kept_attendees(event),
+    }
+}
+
+/// The attendees of `event`, each with the answer its line gives.
+fn kept_attendees(event: &IcsEvent) -> Vec<EditAttendee<'_>> {
+    event
+        .attendees
+        .iter()
+        .map(|attendee| EditAttendee {
+            email: &attendee.email,
+            name: attendee.name.as_deref(),
+            partstat: None,
+        })
+        .collect()
+}
+
+/// Whether two events invite the same addresses.
+fn same_people(event: &IcsEvent, other: &IcsEvent) -> bool {
+    event.attendees.len() == other.attendees.len()
+        && event.attendees.iter().all(|attendee| {
+            other
+                .attendees
+                .iter()
+                .any(|them| them.email.eq_ignore_ascii_case(&attendee.email))
+        })
+}
+
+/// Whether `event` invites the addresses `attendees` lists, and no other.
+fn same_attendees(event: &IcsEvent, attendees: &[EditAttendee<'_>]) -> bool {
+    event.attendees.len() == attendees.len()
+        && attendees.iter().all(|attendee| {
+            event
+                .attendees
+                .iter()
+                .any(|them| them.email.eq_ignore_ascii_case(attendee.email))
+        })
+}
+
+/// A calendar as a server keeps it: no scheduling message (RFC 4791 §4.1),
+/// with its VERSION and PRODID.
+fn as_stored(parts: &mut CalendarParts) {
     parts
         .properties
         .retain(|line| !property_is(line, &["METHOD"]));
@@ -125,7 +871,6 @@ pub(crate) fn edited(raw: &str, edit: &EventEdit<'_>) -> Option<String> {
             .properties
             .insert(0, "PRODID:-//FlectarMail//FlectarMail Calendar//EN".into());
     }
-    Some(parts.render())
 }
 
 /// `raw`, the server's copy of an event, reminding `minutes` before each
@@ -730,6 +1475,21 @@ impl Changes {
             rrule: differs(edit.rrule, before.rrule.as_deref()),
             organizer: !same_name(edit.organizer, before.organizer.as_deref()),
         }
+    }
+}
+
+impl Changes {
+    fn any(&self) -> bool {
+        self.start
+            || self.all_day
+            || self.summary
+            || self.location
+            || self.description
+            || self.url
+            || self.links
+            || self.status
+            || self.rrule
+            || self.organizer
     }
 }
 

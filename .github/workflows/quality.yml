@@ -14,8 +14,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: quality-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # The nightly scan has a group of its own, so it never takes the place of a
+  # push run waiting on main (a group keeps only its newest waiting run).
+  group: quality-${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
+  # Only pull request runs cancel the run in progress. On main, a push or a
+  # dispatch waits for it instead of cutting it short.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always

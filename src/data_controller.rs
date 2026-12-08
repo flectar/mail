@@ -579,6 +579,18 @@ fn restore_preferences(
         settings.close_to_tray = enabled;
     }
     if let Some(enabled) = preferences
+        .get("showTrayIcon")
+        .and_then(|value| value.as_bool())
+    {
+        settings.show_tray_icon = enabled;
+    }
+    if let Some(enabled) = preferences
+        .get("startMinimized")
+        .and_then(|value| value.as_bool())
+    {
+        settings.start_minimized = Some(enabled);
+    }
+    if let Some(enabled) = preferences
         .get("showAccountMarkers")
         .and_then(|value| value.as_bool())
     {
@@ -644,15 +656,16 @@ pub(super) fn restore_account_backup(
         let has_portable_colors = portable_colors.is_some();
         let portable_colors = portable_colors.unwrap_or_default();
 
-        let mut settings = runtime.block_on(core.load_settings())?;
-        let has_preferences = backup.get("preferences").is_some();
-        if let Some(preferences) = backup.get("preferences") {
-            restore_preferences(&mut settings, preferences);
-        }
+        let preferences = backup.get("preferences").cloned();
+        let has_preferences = preferences.is_some();
 
         let backup_accounts = configs.len();
         let imported = runtime.block_on(core.import_account_configs(configs))?;
-        runtime.block_on(core.save_settings(settings.clone()))?;
+        if let Some(preferences) = preferences {
+            runtime.block_on(
+                core.update_settings(move |settings| restore_preferences(settings, &preferences)),
+            )?;
+        }
         let accounts = runtime.block_on(core.load_accounts())?;
         let configs = runtime.block_on(core.load_account_configs())?;
         // A backup address can be another spelling of an account's Gmail
@@ -714,7 +727,7 @@ pub(super) fn restore_account_backup(
                 }
             }
         }
-        settings = runtime.block_on(core.load_settings())?;
+        let settings = runtime.block_on(core.load_settings())?;
         let restore = BackupRestore {
             imported,
             already_present: backup_accounts.saturating_sub(imported),
@@ -794,7 +807,7 @@ pub(super) fn restore_account_backup(
     state.borrow_mut().mark_read = settings.mark_read;
     crate::startup::apply_reading(app, &settings);
     app.set_remote_images_enabled(settings.load_remote_images && cfg!(feature = "remote-content"));
-    app.set_close_to_tray(settings.close_to_tray && !cfg!(mobile));
+    crate::startup::apply_tray(app, &settings);
     Ok(restore)
 }
 
@@ -1450,6 +1463,8 @@ pub(super) fn register_data_management_callbacks(
                     "soundEnabled": settings.sound_enabled,
                     "syncIntervalMinutes": settings.sync_interval_minutes,
                     "closeToTray": settings.close_to_tray,
+                    "showTrayIcon": settings.show_tray_icon,
+                    "startMinimized": settings.starts_minimized(),
                     "windowFrame": settings.window_frame,
                     "showAccountMarkers": settings.show_account_badges,
                     "accountColors": account_colors,
@@ -1610,7 +1625,6 @@ pub(super) fn register_data_management_callbacks(
                             clear_account_form: false,
                             finishes_account_setup: false,
                             finishes_oauth: false,
-                            close_to_tray: None,
                         })
                         .await;
                 });
@@ -1790,6 +1804,8 @@ pub(super) fn register_data_management_callbacks(
                     app.set_mark_read("immediately".into());
                     app.set_remote_images_enabled(false);
                     app.set_close_to_tray(false);
+                    app.set_show_tray_icon(false);
+                    app.set_start_minimized(false);
                     crate::window_chrome::apply_preference(
                         &app,
                         crate::window_chrome::WindowFrame::default(),

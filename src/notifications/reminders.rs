@@ -15,9 +15,11 @@
 //! shows even while the app isn't running (see `engine::remind`). On iOS,
 //! which starts no app at a set time, it hands the system the reminders
 //! still to come, and the system shows each at its time by itself
-//! ([`hand_ahead`]). The checks in the background sync the calendars
-//! ([`sync_calendars`]), so what changed on other devices reminds as it
-//! now is.
+//! ([`hand_ahead`]). macOS and Windows are handed them too, so they show
+//! after the app quits; Windows drops one whose time passed while the
+//! computer was off, and the app shows that one itself once it runs. The
+//! checks in the background sync the calendars ([`sync_calendars`]), so
+//! what changed on other devices reminds as it now is.
 
 use std::{
     future::Future,
@@ -51,7 +53,7 @@ const SETTLE: Duration = Duration::from_secs(2);
 const RETRY_AFTER_MS: i64 = 60_000;
 /// The most reminders handed to the system at once. iOS keeps 64 scheduled
 /// notifications of an app and drops the rest without a word, so some room
-/// stays.
+/// stays; macOS and Windows are handed as many.
 const MOST_AHEAD: usize = 56;
 
 /// How long [`look_now`]'s callers wait for the look, within the time
@@ -209,8 +211,16 @@ async fn until(at: Option<i64>) {
 /// Show the reminders due now. Returns when to look again, in milliseconds.
 async fn dispatch(core: &Core, host: &dyn NotificationHost, window: &impl Window) -> Option<i64> {
     let sound = sound(core).await;
+    let shown = |handed: Vec<ReminderAhead>| {
+        host.shown_by_system(
+            handed
+                .iter()
+                .map(|ahead| (id_of(&ahead.reminder), ahead.at))
+                .collect(),
+        )
+    };
     match core
-        .dispatch_reminders(|due| present(host, window, due, sound))
+        .dispatch_reminders(shown, |due| present(host, window, due, sound))
         .await
     {
         Ok(next_at) => next_at,
@@ -437,6 +447,14 @@ pub(super) async fn answer(core: &Core, act: Act, event: EventRoute) {
     }
 }
 
+/// The user opened a reminder's event from its notification, which the
+/// system then took away: one the system showed by itself counts as shown.
+pub(super) async fn opened(core: &Core, event: EventRoute) {
+    if let Err(error) = core.reminder_opened(event.event_id, event.occurrence).await {
+        tracing::warn!(%error, "reminders: could not keep an opened reminder as shown");
+    }
+}
+
 /// Join the meeting of a reminder's event: the reminder is dismissed, and
 /// the meeting link the event has now comes back, if it still has one.
 pub(super) async fn join(core: &Core, event: EventRoute) -> Option<String> {
@@ -575,7 +593,8 @@ mod tests {
     /// A notification service that records what it shows and takes back,
     /// and when it was asked to wake the app. One that schedules holds the
     /// reminders handed to it, but for any it refuses, unless it is silent
-    /// about what it holds.
+    /// about what it holds, and shows each as it comes due, but for any it
+    /// drops.
     struct FakeHost {
         availability: Availability,
         answer: Result<(), Failure>,
@@ -587,6 +606,8 @@ mod tests {
         refuses: Option<i64>,
         silent: bool,
         scheduled: Mutex<Vec<(Alert, i64)>>,
+        drops: Option<i64>,
+        looked_up: Mutex<Vec<(AlertId, i64)>>,
     }
 
     impl FakeHost {
@@ -602,6 +623,8 @@ mod tests {
                 refuses: None,
                 silent: false,
                 scheduled: Mutex::new(Vec::new()),
+                drops: None,
+                looked_up: Mutex::new(Vec::new()),
             }
         }
 
@@ -657,6 +680,18 @@ mod tests {
                 .collect();
             *self.scheduled.lock().unwrap() = reminders;
             Box::pin(std::future::ready(Some(held)))
+        }
+
+        fn shown_by_system(
+            &self,
+            handed: Vec<(AlertId, i64)>,
+        ) -> super::super::HostFuture<Vec<bool>> {
+            let answers = handed
+                .iter()
+                .map(|(alert, _)| Some(*alert) != self.drops.map(id))
+                .collect();
+            self.looked_up.lock().unwrap().extend(handed);
+            Box::pin(std::future::ready(answers))
         }
     }
 
@@ -966,6 +1001,73 @@ mod tests {
         core.set_settings(settings).await.unwrap();
         assert!(hand_ahead(&core, &host, &FakeWindow(true)).await);
         assert!(host.scheduled.lock().unwrap().is_empty());
+    }
+
+    /// A reminder the system was handed and didn't show, as Windows drops
+    /// one whose time passed while the computer was off, shows from the
+    /// app once due; one it showed doesn't show again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reminder_the_system_dropped_shows_from_the_app() {
+        let profile = tempfile::tempdir().unwrap();
+        let core = Core::start(flectar_mail_core::config::Paths::for_tests(profile.path()))
+            .await
+            .unwrap();
+        let minute = 60_000;
+        let starts_at = now_ms() + 10 * minute;
+        let make = |summary: &str| {
+            core.create_event(flectar_mail_core::models::CreateEventArgs {
+                account_id: 0,
+                calendar_id: None,
+                summary: summary.into(),
+                description: None,
+                location: None,
+                join_url: None,
+                starts_at,
+                ends_at: starts_at + 30 * minute,
+                all_day: false,
+                attendees: Vec::new(),
+            })
+        };
+        let dropped = make("Standup").await.unwrap();
+        let showed = make("Review").await.unwrap();
+        // Both handed to show a quarter of an hour ahead, which has passed.
+        let at = starts_at - 15 * minute;
+        let ahead: Vec<ReminderAhead> = [&dropped, &showed]
+            .iter()
+            .map(|event| ReminderAhead {
+                reminder: EventReminder {
+                    account_id: 0,
+                    ends_at: starts_at + 30 * minute,
+                    ..reminder(event.id, None)
+                },
+                at,
+            })
+            .collect();
+        core.reminders_handed(&ahead).await.unwrap();
+        let host = FakeHost {
+            schedules: true,
+            drops: Some(dropped.id),
+            ..FakeHost::new(Ok(()))
+        };
+
+        dispatch(&core, &host, &FakeWindow(true)).await;
+        let looked_up: std::collections::HashSet<(AlertId, i64)> =
+            host.looked_up.lock().unwrap().iter().copied().collect();
+        assert_eq!(
+            looked_up,
+            std::collections::HashSet::from([(id(dropped.id), at), (id(showed.id), at)])
+        );
+        let shown = host.shown();
+        assert_eq!(
+            shown.iter().map(|alert| alert.id).collect::<Vec<_>>(),
+            [id(dropped.id)]
+        );
+        assert_eq!(shown[0].title, "Standup");
+
+        // Both count as shown now.
+        dispatch(&core, &host, &FakeWindow(true)).await;
+        assert_eq!(host.shown().len(), 1);
+        assert_eq!(host.looked_up.lock().unwrap().len(), 2);
     }
 
     /// The reminders the calendar store keeps as handed to the system.

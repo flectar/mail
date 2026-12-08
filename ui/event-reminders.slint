@@ -4,7 +4,7 @@ export global EventReminders {
     // The app raises reminders on this system: the desktop, with a
     // notification service, and Android.
     in property <bool> supported;
-    // The system raises them while the app isn't running too (Android).
+    // The system raises them while the app isn't running too (not Linux).
     in property <bool> while-closed;
     in-out property <bool> enabled: true;
     // The default reminders, as indexes into `lead-choices`: how long before

@@ -26,6 +26,9 @@ export component FlectarTray inherits SystemTrayIcon {
         : @tr("Flectar Mail") + "\n" + @tr("{n} unread message" | "{n} unread messages" % root.unread);
 
     callback show_window();
+    // A click on the icon: hides the window the user is looking at, or
+    // brings it back.
+    callback toggle_window();
     callback quit_app();
     // Each time the tray turns on, for Rust to draw it, which it skips while
     // the tray is off, and to name the macOS menu bar item.
@@ -37,7 +40,7 @@ export component FlectarTray inherits SystemTrayIcon {
         }
     }
 
-    clicked => { root.show_window(); }
+    clicked => { root.toggle_window(); }
 
     Menu {
         MenuItem {
