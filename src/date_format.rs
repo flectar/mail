@@ -7,7 +7,7 @@
 //! They are reloaded whenever the language or the time format changes, and
 //! the window's `date-formats-changed` callback then rebuilds its date text.
 
-use crate::{AppWindow, CalendarEditorPickers, I18n};
+use crate::{AppWindow, I18n};
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike};
 use flectar_mail_core::models::TimeFormat;
 use slint::ComponentHandle;
@@ -135,10 +135,6 @@ impl DateFormats {
             HourCycle::TwentyFour => PatternKey::Time24,
         };
         self.format(pattern, NaiveDate::MIN, hour, minute)
-    }
-
-    pub(crate) fn uses_24_hour_clock(&self) -> bool {
-        self.hour_cycle == HourCycle::TwentyFour
     }
 
     /// Reads a time typed on either clock: "14:30", "14.30", "2:30 PM", or
@@ -709,8 +705,6 @@ pub(crate) fn current() -> Rc<DateFormats> {
 pub(crate) fn reload(app: &AppWindow) {
     let preference = TimeFormat::parse(&app.get_time_format()).unwrap_or_default();
     let formats = DateFormats::load(&app.global::<I18n>(), HourCycle::for_preference(preference));
-    app.global::<CalendarEditorPickers>()
-        .set_use_24_hour_format(formats.uses_24_hour_clock());
     app.set_time_format_sample(formats.time(13, 30).into());
     let changed = CURRENT.with(|current| {
         let mut current = current.borrow_mut();

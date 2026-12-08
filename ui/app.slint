@@ -1,5 +1,5 @@
 export { AccountMailPreferences, SignatureChoice } from "components/account-mail-preferences.slint";
-export { CalendarEditorPickers, CalendarEditorCalendars, CalendarEditorTarget } from "dialogs/calendar-event-dialog.slint";
+export { CalendarEditorCalendars, CalendarEditorProblem, CalendarEditorTarget, CalendarEditorTimes } from "dialogs/calendar-event-dialog.slint";
 export { DateGridDay, DateStep, DateTimeFields } from "components/date-time-fields.slint";
 import { OpenPgpReader } from "components/account-mail-preferences.slint";
 import { MailAttachments } from "models.slint";
@@ -741,15 +741,11 @@ export global I18n {
         // Translate into: the language translations go into until one is chosen.
         if (key == "Automatic ({})") { return @tr("Automatic ({})", argument); }
         if (key == "Could not mark all as read: {}") { return @tr("Could not mark all as read: {}", argument); }
-        if (key == "Use YYYY-MM-DD for the date and a time such as {}.") { return @tr("Use YYYY-MM-DD for the date and a time such as {}.", argument); }
         if (key == "Add an event title.") { return @tr("Add an event title."); }
-        if (key == "Choose an end date and time after the start.") { return @tr("Choose an end date and time after the start."); }
-        if (key == "That local time does not exist in the current time zone.") { return @tr("That local time does not exist in the current time zone."); }
         if (key == "This event changed since you opened it. Open it again to edit it.") { return @tr("This event changed since you opened it. Open it again to edit it."); }
         if (key == "Could not save event: {}") { return @tr("Could not save event: {}", argument); }
         if (key == "Event saved, but refresh failed: {}") { return @tr("Event saved, but refresh failed: {}", argument); }
         if (key == "Event saved on this device only. It will not sync to a calendar server.") { return @tr("Event saved on this device only. It will not sync to a calendar server."); }
-        if (key == "Event saved locally. No server calendar is selected.") { return @tr("Event saved locally. No server calendar is selected."); }
         if (key == "Event saved. Changes are queued for its calendar server.") { return @tr("Event saved. Changes are queued for its calendar server."); }
         return "";
     }
@@ -1341,13 +1337,10 @@ export component AppWindow inherits Window {
     // RECURRENCE-ID (else empty).
     callback calendar-edit-event(int, string);
     callback calendar-delete-event(int, string);
-    // The title, date, start time, duration and color, and whether the change
-    // is for every event in a repeating series.
-    callback calendar-save-event(string, string, string, string, string, int, bool);
-    callback calendar-editor-start-changed;
-    callback calendar-editor-end-changed;
-    callback calendar-editor-mode-changed;
-    callback calendar-editor-lock-changed;
+    // Saves the event in the editor, whose times are in CalendarEditorTimes;
+    // the argument is whether the change is for every event in a repeating
+    // series.
+    callback calendar-save-event(bool);
     callback select-contact(int);
     callback search-contacts(string);
     callback select-contact-scope(string);
@@ -1492,13 +1485,6 @@ export component AppWindow inherits Window {
     in-out property <bool> calendar_event_editing: false;
     in-out property <string> calendar_event_title: "";
     in-out property <string> calendar_event_location: "";
-    in-out property <string> calendar_event_date: "";
-    in-out property <string> calendar_event_time: "09:00";
-    in-out property <string> calendar_event_end_date: "";
-    in-out property <string> calendar_event_end_time: "10:00";
-    in-out property <bool> calendar_event_all_day: false;
-    in-out property <bool> calendar_event_keep_duration: true;
-    in-out property <int> calendar_event_color: 0;
     // The event edited is one of a repeating series, and the date it had.
     in-out property <bool> calendar_event_repeats: false;
     in-out property <string> calendar_event_opened_date: "";
@@ -2938,24 +2924,10 @@ export component AppWindow inherits Window {
             calendar_event_editing: root.calendar_event_editing;
             calendar_event_title <=> root.calendar_event_title;
             calendar_event_location <=> root.calendar_event_location;
-            calendar_event_date <=> root.calendar_event_date;
-            calendar_event_time <=> root.calendar_event_time;
-            time-placeholder: root.time_format_sample;
-            calendar_event_end_date <=> root.calendar_event_end_date;
-            calendar_event_end_time <=> root.calendar_event_end_time;
-            calendar_event_all_day <=> root.calendar_event_all_day;
-            calendar_event_keep_duration <=> root.calendar_event_keep_duration;
-            calendar_event_color <=> root.calendar_event_color;
             calendar_event_repeats: root.calendar_event_repeats;
             calendar_event_opened_date: root.calendar_event_opened_date;
             calendar_event_untitled: root.calendar_event_untitled;
-            calendar-editor-start-changed => { root.calendar-editor-start-changed(); }
-            calendar-editor-end-changed => { root.calendar-editor-end-changed(); }
-            calendar-editor-mode-changed => { root.calendar-editor-mode-changed(); }
-            calendar-editor-lock-changed => { root.calendar-editor-lock-changed(); }
-            calendar-save-event(title, date, time, end-date, end-time, color, series) => {
-                root.calendar-save-event(title, date, time, end-date, end-time, color, series);
-            }
+            calendar-save-event(series) => { root.calendar-save-event(series); }
         }
 
         // A message on its way out, with a way to take it back. A phone's

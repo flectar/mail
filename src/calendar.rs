@@ -157,22 +157,6 @@ impl LocalCalendarEvent {
     }
 }
 
-pub(crate) fn parse_editor_endpoint(
-    date: &str,
-    time: &str,
-    all_day: bool,
-    formats: &DateFormats,
-) -> Option<NaiveDateTime> {
-    let date = NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d").ok()?;
-    let time = if all_day {
-        NaiveTime::MIN
-    } else {
-        let (hour, minute) = formats.parse_time(time)?;
-        NaiveTime::from_hms_opt(hour, minute, 0)?
-    };
-    Some(date.and_time(time))
-}
-
 #[derive(Clone)]
 pub(crate) struct LocalCalendarAccount {
     pub(crate) id: i64,
@@ -1414,12 +1398,23 @@ mod tests {
                 visible_end
             );
         }
-        let mut explicit = EditorTiming::default();
-        explicit.edit_end();
+        // A set end sets the length the end then keeps.
+        let mut explicit = EditorTiming::new(
+            opened.given_end.map(|end| end - opened.occurrence_start),
+            false,
+        );
+        let set = crate::calendar_editor::EditorFields {
+            start_date: "2026-10-06".into(),
+            start_minutes: 600,
+            end_date: "2026-10-06".into(),
+            end_minutes: 690,
+            all_day: false,
+        };
+        assert_eq!(explicit.end_changed(&set), Ok(()));
         assert!(explicit.end_edited());
         assert_eq!(
             explicit.followed_end(opened.date.and_hms_opt(12, 0, 0).unwrap()),
-            None
+            Some(opened.date.and_hms_opt(13, 30, 0).unwrap())
         );
         // Opening a different event resets the explicit-end state.
         assert!(!EditorTiming::default().end_edited());
@@ -1449,7 +1444,14 @@ mod tests {
             Some(start)
         );
         let mut explicit = EditorTiming::default();
-        explicit.edit_end();
+        let set = crate::calendar_editor::EditorFields {
+            start_date: "2026-10-09".into(),
+            start_minutes: 23 * 60 + 30,
+            end_date: "2026-10-10".into(),
+            end_minutes: 60,
+            all_day: false,
+        };
+        assert_eq!(explicit.end_changed(&set), Ok(()));
         let end = start + ChronoDuration::minutes(90);
         assert_eq!(
             explicit.new_event_times(start, end),
@@ -1495,32 +1497,6 @@ mod tests {
             assert_eq!(
                 timing.new_event_times(start, end),
                 Ok((start_ms, start_ms + 3_600_000))
-            );
-        }
-    }
-
-    #[test]
-    fn editor_endpoint_parsing_uses_either_clock_and_ignores_hidden_all_day_times() {
-        use crate::date_format::HourCycle;
-        for cycle in [HourCycle::Twelve, HourCycle::TwentyFour] {
-            let formats = DateFormats::english(cycle);
-            for time in ["14:30", "2:30 PM"] {
-                assert_eq!(
-                    parse_editor_endpoint("2026-10-08", time, false, &formats),
-                    Some(date(8).and_hms_opt(14, 30, 0).unwrap()),
-                );
-            }
-            assert_eq!(
-                parse_editor_endpoint("2026-02-30", "09:00", false, &formats),
-                None
-            );
-            assert_eq!(
-                parse_editor_endpoint("2026-10-08", "25:00", false, &formats),
-                None
-            );
-            assert_eq!(
-                parse_editor_endpoint("2026-10-08", "", true, &formats),
-                Some(date(8).and_time(NaiveTime::MIN)),
             );
         }
     }
