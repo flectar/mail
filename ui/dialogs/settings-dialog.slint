@@ -33,7 +33,8 @@ import { CopyableDiagnostic } from "../components/copyable-diagnostic.slint";
 import { AccountDiscovery, AccountDiscoveryNotice, DavLookup, DavLookupNotice } from "../account-discovery.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { ProviderButton } from "../components/provider-button.slint";
-import { FormField, SettingsCard, SettingsLinkRow, SettingsNavItem, SettingsSelectRow, SettingsSwitchRow, SettingsTextRow, ShortcutRow, ShortcutSection } from "../components/settings-components.slint";
+import { FormField, SettingsCard, SettingsLinkRow, SettingsNavItem, SettingsSelectRow, SettingsSidebarViewRow, SettingsSwitchRow, SettingsTextRow, ShortcutRow, ShortcutSection } from "../components/settings-components.slint";
+import { SidebarViewsUi } from "../sidebar-views.slint";
 import { SidebarGroupLabel, SidebarSearch } from "../components/sidebar-controls.slint";
 import { SidebarStyle } from "../components/sidebar-row.slint";
 import { Shortcuts } from "../shortcuts.slint";
@@ -1006,6 +1007,7 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("writing default text style font typeface text size")
                 + " " + @tr("send new messages from account sender address")
                 + " " + @tr("message list density compact comfortable rows preview lines")
+                + " " + @tr("sidebar mailboxes show hide more if not empty starred snoozed sent scheduled archive spam junk trash drafts")
                 + " " + @tr("mark read opened delay receipts")
                 + " " + @tr("system integration tray icon notification area close window minimized start automatically default email app mailto links")
             : section == "Accounts"
@@ -1766,6 +1768,38 @@ export component SettingsDialog inherits Rectangle {
                                             name: @tr("Minimal"); minimal: true;
                                             selected: root.workspace_layout == "minimal";
                                             chosen => { root.workspace_layout = "minimal"; root.save_workspace_layout(root.workspace_layout); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // When the sidebar shows each built-in mailbox (#665).
+                            Rectangle {
+                                height: self.preferred-height;
+                                background: root.surface;
+                                border-radius: LayoutMetrics.corner-radius;
+                                border-width: 1px;
+                                border-color: root.border-subtle;
+                                VerticalBox {
+                                    padding-top: 15px;
+                                    padding-right: 20px;
+                                    padding-bottom: 11px;
+                                    padding-left: 20px;
+                                    spacing: 5px;
+                                    Text { text: @tr("Sidebar"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
+                                    Text {
+                                        text: @tr("Choose when the sidebar shows each mailbox, in every account. The Inbox always shows, and so does the mailbox you have open.");
+                                        color: root.faint-text;
+                                        font-size: TypeScale.caption;
+                                        wrap: word-wrap;
+                                    }
+                                    VerticalLayout {
+                                        for view in SidebarViewsUi.views : SettingsSidebarViewRow {
+                                            view: view;
+                                            compact: root.compact;
+                                            monochrome: root.monochrome_sidebar_icons;
+                                            title-color: root.body-text;
+                                            neutral-icon-color: root.secondary-text;
                                         }
                                     }
                                 }

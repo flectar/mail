@@ -117,6 +117,7 @@ def event_defaults:
     .show_row = true
     | .mailbox.avatar_tone = (.mailbox.avatar_tone // -1)
     | .reveal_row = false
+    | .view = (.view // {role: "none", visibility: "always", offers_if_not_empty: false})
     | .mailbox.role = (.mailbox.role // "none")
     | .mailbox.is_selectable = (if .mailbox.is_selectable == null then true else .mailbox.is_selectable end)
     | .mailbox.can_create_children = (.mailbox.can_create_children // false)

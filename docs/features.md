@@ -10,6 +10,7 @@ A closer look at what the [README](../README.md) summarizes.
 - [Advanced account settings](#advanced-account-settings)
 - [Special folders](#special-folders)
 - [Choosing folders](#choosing-folders)
+- [Mailboxes in the sidebar](#mailboxes-in-the-sidebar)
 - [Sender addresses](#sender-addresses)
 - [Automatic Cc and Bcc](#automatic-cc-and-bcc)
 - [New-mail notifications](#new-mail-notifications)
@@ -369,6 +370,22 @@ its mail stops downloading in the background, while the mail already here
 stays. Opening the folder checks it then. Mail that's in a synced folder too
 keeps syncing. The Inbox, Sent and Drafts always sync, and each device keeps its
 own choice.
+
+## Mailboxes in the sidebar
+
+Starred, Snoozed, Sent, Scheduled, Archive, Spam, Trash and Drafts each show in
+the sidebar when you choose. **Show in sidebar** in a mailbox's menu offers
+**Always**, **If not empty**, which shows it only while it holds mail, and
+**Under More**, which keeps it under a **More** row after the other mailboxes,
+shut until you open it. **Sidebar** in Settings → General lists every mailbox
+with its choice. A choice applies to the mailbox in every account and in All
+accounts, and Flectar Mail Sync takes it to your other devices.
+
+Snoozed and Scheduled show only while they hold mail, and the others always,
+until you choose otherwise. Sent and Archive hold mail from an account's first
+days, so they offer no **If not empty**. The Inbox always shows, and so does the
+mailbox you have open, below **More** when it's under it. A mailbox with folders
+in it keeps its row while it's empty.
 
 ## Sender addresses
 
@@ -978,13 +995,16 @@ today** (in the evening, offered until 5 PM), **Tomorrow** or **Next week**
 (in the morning), **This weekend** (Saturday morning), or a date and time of
 your own. A notice says when they come back. Snoozed conversations wait in
 **Snoozed** in the sidebar, each with the time it comes back, and **Unsnooze**
-there brings one back at once.
+there brings one back at once. Snoozed shows while it holds a conversation,
+unless you [choose otherwise](#mailboxes-in-the-sidebar).
 
 ## Send later
 
 The clock beside **Send** in the composer schedules the message for
 **Tomorrow morning**, **Tomorrow afternoon**, **Monday morning**, or a date and
-time of your own. Scheduled messages wait in **Scheduled** in the sidebar.
+time of your own. Scheduled messages wait in **Scheduled** in the sidebar, which
+shows while it holds one unless you
+[choose otherwise](#mailboxes-in-the-sidebar).
 Open one to send it now, pick another time, or **Cancel send**, which makes it
 a draft again. Moving a scheduled message, or a conversation with one, to
 Trash cancels the send, so Flectar Mail asks first. **Undo** brings the mail
