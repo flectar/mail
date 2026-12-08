@@ -1523,6 +1523,13 @@ pub(super) fn refresh_rows_only(
             state.borrow().local_mail.map(|local| local.account_id) == Some(email.account_id)
         }));
     apply_label_rows(&ReaderRef::main(app), &labels, selected_email.as_ref());
+    // An open scheduled draft shows how a send tried since it opened went.
+    let reader = ReaderRef::main(app);
+    if let Some(email) = selected_email.as_ref()
+        && !reader.send_later().get_open_send_time().is_empty()
+    {
+        project_send_later(&reader, email);
+    }
     refresh_sidebar(state);
     let selected_domain = selected_email.as_ref().map(|email| {
         let state = state.borrow();
@@ -2299,6 +2306,7 @@ mod tests {
             send_at: None,
             send_error: None,
             send_uncertain: false,
+            send_waiting: false,
             reply_reminder_at: None,
             reply_reminder_due: false,
             to: String::new(),
