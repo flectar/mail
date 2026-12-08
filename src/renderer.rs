@@ -241,6 +241,9 @@ pub struct GpuEmailRenderer {
     pub(crate) activation: Option<String>,
     pub(crate) selection_anchor: Option<(NodeId, usize)>,
     pub(crate) selection_focus: Option<(NodeId, usize)>,
+    /// The word, or paragraph, a double click, triple click or long press
+    /// selected, which a drag that follows grows from and never shrinks below.
+    pub(crate) selection_unit: Option<(NodeId, usize, usize)>,
     pub(crate) click_count: u8,
     pub(crate) find_matches: Vec<FindMatch>,
     pub(crate) find_index: usize,
@@ -303,6 +306,7 @@ impl GpuEmailRenderer {
             activation: None,
             selection_anchor: None,
             selection_focus: None,
+            selection_unit: None,
             click_count: 0,
             find_matches: Vec::new(),
             find_index: 0,
@@ -508,6 +512,7 @@ impl GpuEmailRenderer {
         self.metadata_revision += 1;
         self.selection_anchor = None;
         self.selection_focus = None;
+        self.selection_unit = None;
         self.painted_marks = PaintedMarks::default();
         self.find_matches.clear();
         self.find_query.clear();

@@ -42,6 +42,7 @@ impl GpuEmailRenderer {
                 if kind == "long-press" {
                     self.click_count = 2;
                 }
+                self.selection_unit = None;
                 if let Some((id, offset)) = email.document.find_text_position(x, y) {
                     if !mods.shift || self.selection_anchor.is_none() {
                         self.selection_anchor = Some((id, offset));
@@ -49,24 +50,12 @@ impl GpuEmailRenderer {
                     self.selection_focus = Some((id, offset));
                     if self.click_count >= 2 {
                         self.press_link = None;
-                        if let Some(inline) = email
-                            .document
-                            .get_node(id)
-                            .and_then(|n| n.element_data())
-                            .and_then(|e| e.inline_layout_data.as_ref())
+                        if let Some(range) =
+                            unit_at(&email.document, id, offset, self.click_count == 3)
                         {
-                            let range = if self.click_count == 3 {
-                                0..inline.text.len()
-                            } else {
-                                inline
-                                    .text
-                                    .split_word_bound_indices()
-                                    .find(|(i, w)| *i <= offset && offset < i + w.len())
-                                    .map(|(i, w)| i..i + w.len())
-                                    .unwrap_or(offset..offset)
-                            };
                             self.selection_anchor = Some((id, range.start));
                             self.selection_focus = Some((id, range.end));
+                            self.selection_unit = Some((id, range.start, range.end));
                         }
                     }
                 } else {
@@ -90,7 +79,31 @@ impl GpuEmailRenderer {
                     self.press_section = None;
                 }
                 if let Some(pos) = email.document.find_text_position(x, y) {
-                    self.selection_focus = Some(pos);
+                    if let Some((unit, start, end)) = self.selection_unit {
+                        // After a long press or a double click the selection
+                        // grows a word (or paragraph) at a time and keeps the
+                        // first one, so a finger that shifts a little while it
+                        // lifts doesn't cut the word short.
+                        let whole = self.click_count == 3;
+                        let order = details::inline_roots(&email.document);
+                        let rank = |id: NodeId, offset: usize| {
+                            (order.iter().position(|&n| n == id).unwrap_or(usize::MAX), offset)
+                        };
+                        let here = unit_at(&email.document, pos.0, pos.1, whole)
+                            .unwrap_or(pos.1..pos.1);
+                        if rank(pos.0, pos.1) < rank(unit, start) {
+                            self.selection_anchor = Some((unit, end));
+                            self.selection_focus = Some((pos.0, here.start));
+                        } else if rank(pos.0, pos.1) >= rank(unit, end) {
+                            self.selection_anchor = Some((unit, start));
+                            self.selection_focus = Some((pos.0, here.end));
+                        } else {
+                            self.selection_anchor = Some((unit, start));
+                            self.selection_focus = Some((unit, end));
+                        }
+                    } else {
+                        self.selection_focus = Some(pos);
+                    }
                 }
             }
             "up" => {
@@ -110,6 +123,7 @@ impl GpuEmailRenderer {
                 }
             }
             "extend-start" | "extend-end" => {
+                self.selection_unit = None;
                 if let Some(pos) = email.document.find_text_position(x, y) {
                     if kind == "extend-start" {
                         self.selection_anchor = Some(pos);
@@ -156,6 +170,7 @@ impl GpuEmailRenderer {
         email.document.clear_text_selection();
         self.selection_anchor = None;
         self.selection_focus = None;
+        self.selection_unit = None;
         details::toggle(&mut email.document, section);
         self.relayout_now();
     }
@@ -176,6 +191,7 @@ impl GpuEmailRenderer {
         }
         self.selection_anchor = None;
         self.selection_focus = None;
+        self.selection_unit = None;
         self.paint_dirty = true;
     }
     pub(super) fn move_selection(&mut self, key: Key, mods: InputModifiers) {
@@ -551,3 +567,29 @@ fn text_runs(document: &blitz_dom::BaseDocument) -> Vec<(NodeId, usize)> {
         })
         .collect()
 }
+
+/// The word at `offset` in a run of text, or the whole run for a paragraph.
+fn unit_at(
+    document: &blitz_dom::BaseDocument,
+    id: NodeId,
+    offset: usize,
+    paragraph: bool,
+) -> Option<std::ops::Range<usize>> {
+    let inline = document
+        .get_node(id)?
+        .element_data()?
+        .inline_layout_data
+        .as_ref()?;
+    if paragraph {
+        return Some(0..inline.text.len());
+    }
+    Some(
+        inline
+            .text
+            .split_word_bound_indices()
+            .find(|(i, w)| *i <= offset && offset < i + w.len())
+            .map(|(i, w)| i..i + w.len())
+            .unwrap_or(offset..offset),
+    )
+}
+

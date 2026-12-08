@@ -923,6 +923,16 @@ export component MailReadingPane inherits FocusScope {
             root.email-pointer-event(root.touch-x,root.touch-y,"long-press",false,false,false,false);
         }
     }
+    // A touch screen has no right click, so lifting the finger from a long
+    // press or a selection handle offers what the selection can do: copy it,
+    // select everything, ask AI.
+    function open-selection-menu() {
+        if !root.has_selection { return; }
+        email-context.open-at(
+            email-input.absolute-position.x + EmailReader.selection-end.x * 1px,
+            email-input.absolute-position.y + (EmailReader.selection-end.y + EmailReader.selection-end.height) * 1px + 28px,
+            false);
+    }
     private property <string> drag-kind: "move";
     private property <float> drag-x: 0;
     private property <float> drag-y: 0;
@@ -1940,6 +1950,7 @@ export component MailReadingPane inherits FocusScope {
                                                         event.modifiers.alt,
                                                         event.modifiers.meta
                                                     ); }
+                                                    if event.kind == PointerEventKind.up && root.compact && root.selecting { root.open-selection-menu(); }
                                                     if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel { root.selecting = false; root.touch-pending = false; }
                                                 }
                                             }
@@ -1981,27 +1992,44 @@ export component MailReadingPane inherits FocusScope {
                                         width: 2px; height: EmailReader.selection-end.height * 1px;
                                         background: root.accent; accessible-role: none;
                                     }
+                                    // Android-style handles: the start's hangs to the left of
+                                    // its end of the selection and the end's to the right, so
+                                    // a short selection doesn't stack them into one blob.
                                     for caret[index] in [EmailReader.selection-start,EmailReader.selection-end] : Rectangle {
                                         visible: root.compact && root.has_selection && caret.valid && !root.text_mode && !root.source_mode;
-                                        x: caret.x * 1px - 18px;
-                                        y: (caret.y + caret.height) * 1px + (root.remote-images-blocked ? 60px : 0px) - 4px;
-                                        width: 36px; height: 36px;
-                                        Rectangle { x: 11px; y: 4px; width: 14px; height: 18px; border-radius: self.width / 2; background: root.accent; }
+                                        x: caret.x * 1px - (index == 0 ? 40px : 4px);
+                                        y: (caret.y + caret.height) * 1px + (root.remote-images-blocked ? 60px : 0px);
+                                        width: 44px; height: 44px;
+                                        Rectangle {
+                                            x: index == 0 ? 18px : 4px; y: 0px; width: 22px; height: 22px;
+                                            background: root.accent;
+                                            border-top-left-radius: index == 0 ? 11px : 0px;
+                                            border-top-right-radius: index == 0 ? 0px : 11px;
+                                            border-bottom-left-radius: 11px;
+                                            border-bottom-right-radius: 11px;
+                                        }
                                         TouchArea {
-                                            private property <float> origin-x;
-                                            private property <float> origin-y;
+                                            // Where the finger took the handle, from the
+                                            // middle of the caret's line.
+                                            private property <float> grab-x;
+                                            private property <float> grab-y;
                                             pointer-event(event) => {
                                                 if event.kind == PointerEventKind.down {
                                                     root.drag-kind = index == 0 ? "extend-start" : "extend-end";
-                                                    self.origin-x = self.mouse-x / 1px; self.origin-y = self.mouse-y / 1px;
+                                                    self.grab-x = (parent.x + self.mouse-x) / 1px - caret.x;
+                                                    self.grab-y = (parent.y + self.mouse-y) / 1px - (root.remote-images-blocked ? 60 : 0) - (caret.y + caret.height / 2);
                                                     root.selecting = true;
                                                 }
                                                 if event.kind == PointerEventKind.move && self.pressed {
-                                                    root.drag-x = caret.x + self.mouse-x / 1px - self.origin-x;
-                                                    root.drag-y = caret.y + self.mouse-y / 1px - self.origin-y;
-                                                    root.email-pointer-event(root.drag-x,root.drag-y,index == 0 ? "extend-start" : "extend-end",false,false,false,false);
+                                                    root.drag-x = (parent.x + self.mouse-x) / 1px - self.grab-x;
+                                                    root.drag-y = (parent.y + self.mouse-y) / 1px - (root.remote-images-blocked ? 60 : 0) - self.grab-y;
+                                                    root.email-pointer-event(root.drag-x,root.drag-y,root.drag-kind,false,false,false,false);
                                                 }
-                                                if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel { root.selecting = false; root.email-pointer-event(0,0,"up",false,false,false,false); }
+                                                if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                                                    root.selecting = false;
+                                                    root.email-pointer-event(0,0,"up",false,false,false,false);
+                                                    if event.kind == PointerEventKind.up { root.open-selection-menu(); }
+                                                }
                                             }
                                         }
                                     }

@@ -882,6 +882,18 @@ fn ctrl_a_unicode_shift_caret_and_selection_restore() {
     r.handle_pointer_event(15.0, 10.0, "long-press", InputModifiers::default());
     r.handle_pointer_event(15.0, 10.0, "up", InputModifiers::default());
     assert_eq!(r.selected_text().as_deref(), Some("Cafe\u{301}"));
+    // A finger that shifts inside the word before it lifts keeps the word.
+    r.clear_selection();
+    r.handle_pointer_event(15.0, 10.0, "long-press", InputModifiers::default());
+    r.handle_pointer_event(5.0, 10.0, "move", InputModifiers::default());
+    r.handle_pointer_event(5.0, 10.0, "up", InputModifiers::default());
+    assert_eq!(r.selected_text().as_deref(), Some("Cafe\u{301}"));
+    // Dragging on after a long press takes whole words.
+    r.clear_selection();
+    r.handle_pointer_event(15.0, 10.0, "long-press", InputModifiers::default());
+    r.handle_pointer_event(55.0, 10.0, "move", InputModifiers::default());
+    r.handle_pointer_event(55.0, 10.0, "up", InputModifiers::default());
+    assert_eq!(r.selected_text().as_deref(), Some("Cafe\u{301} hello"));
 }
 
 #[test]
