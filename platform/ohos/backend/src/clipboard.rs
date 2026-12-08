@@ -46,8 +46,7 @@ pub struct Contents {
     pub text: Option<String>,
     pub html: Option<String>,
     /// A picture on the clipboard as PNG, for the composer's image paste.
-    /// Shared so a cache lookup does not copy the picture; [`image_png`]
-    /// hands it out at most once.
+    /// Shared, so a cache lookup does not copy the picture.
     pub image_png: Option<Arc<Vec<u8>>>,
 }
 
@@ -96,25 +95,11 @@ pub fn html() -> Option<String> {
 
 /// A picture on the clipboard, as PNG, for the composer's image paste.
 ///
-/// The picture is handed out once: as soon as it belongs to the paste, the
-/// cache forgets it, so a large screenshot is not kept for the rest of the
-/// session. The next paste reads the clipboard again.
+/// The cache keeps the picture like the text. A picture the composer can't
+/// take, such as one taller than it allows, falls back to a plain paste, and
+/// that paste must find the same read: a Ctrl+V allows only one.
 pub fn image_png() -> Option<Vec<u8>> {
-    let mut contents = contents()?;
-    let image = contents.image_png.take()?;
-    // Drop the cache's reference when it still holds this picture. A newer
-    // read may have replaced it meanwhile; that one is left alone.
-    let mut cache = lock();
-    if cache
-        .contents
-        .image_png
-        .as_ref()
-        .is_some_and(|cached| Arc::ptr_eq(cached, &image))
-    {
-        cache.forget();
-    }
-    drop(cache);
-    Some(Arc::try_unwrap(image).unwrap_or_else(|image| (*image).clone()))
+    contents()?.image_png.map(Arc::unwrap_or_clone)
 }
 
 /// The host's answer to the read with this id. A late answer still updates
