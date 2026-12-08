@@ -1447,7 +1447,8 @@ stays in the system keyring. Names and addresses you list skip the proxy, and
 servers on this computer, such as a mail bridge, never use it.
 
 Each account can follow the app's choice, connect without a proxy, or use a
-proxy of its own, which its calendars, contacts and files follow too.
+proxy of its own, which its calendars, contacts and files follow too. A shared
+mailbox you add starts with the choice of the Outlook account it opens with.
 
 With a proxy in use, every connection goes through it, from mail, calendars,
 contacts, files and signing in to pictures in messages, sender icons,
