@@ -69,6 +69,9 @@ export global SendLaterUi {
     // Its send may have gone out: the mail server never confirmed it, so it
     // isn't sent again unless the user says so.
     in property <bool> open-send-uncertain;
+    // Its send was tried and is tried again by itself, as after a sign-in
+    // the server refused: open-send-error says why it hasn't gone out yet.
+    in property <bool> open-send-waiting;
     // The open scheduled draft: pick another time, send it now, or make it
     // a plain draft again.
     callback change-time();
