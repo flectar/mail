@@ -1454,25 +1454,22 @@ struct Index {
   }
 
   // Open this app's system notification settings, where a user who refused
-  // the one-time prompt can turn notifications back on. API 26 returns the
-  // setting when the semi-modal closes; older versions return when it opens,
-  // so the window-active refresh picks up the change afterwards.
+  // the one-time prompt can turn notifications back on. On API 26 the promise
+  // settles when the semi-modal closes; older versions settle when the page
+  // connects, so the short poll picks up the change after it closes.
   private openNotificationSettings(): void {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       if (deviceInfo.sdkApiVersion >= 26) {
         notificationManager.openNotificationSettingsWithResult(context)
-          .then((setting: notificationManager.NotificationSetting): void => {
-            if (setting.notificationEnabled !== undefined) {
-              this.setNotificationAvailability(setting.notificationEnabled ? 1 : 2);
-            }
+          .then((): void => {
             this.refreshNotificationAvailability();
           })
           .catch((error: BusinessError): void => {
             hilog.error(0x0000, LOG_TAG,
               'open notification settings with result failed: %{public}d %{public}s',
               error.code, error.message);
-            this.openNotificationSettingsLegacy(context);
+            this.refreshNotificationAvailability();
           });
       } else {
         this.openNotificationSettingsLegacy(context);

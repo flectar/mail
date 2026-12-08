@@ -379,9 +379,8 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     Ok(())
 }
 
-/// New-mail notifications through the page's NotificationKit hook. The page
-/// opens this app's system notification settings when the user turned them
-/// off.
+/// New-mail notifications through the page's NotificationKit hook. Settings
+/// offers the system's notification settings when they are off.
 struct PageNotifications;
 
 impl flectar_mail::NotificationHost for PageNotifications {

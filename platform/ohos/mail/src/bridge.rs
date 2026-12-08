@@ -471,15 +471,21 @@ pub(super) unsafe extern "C" fn set_notification_availability(
             core::ptr::null_mut(),
             core::ptr::null_mut(),
         );
-        if rc == ffi::NAPI_OK
+        let changed = if rc == ffi::NAPI_OK
             && argc >= 1
             && let Some(state) = read_int64(env, argv[0])
         {
-            NOTIFICATION_AVAILABILITY.store(state.clamp(0, 2) as i32, Ordering::Relaxed);
-        }
+            let state = state.clamp(0, 2) as i32;
+            NOTIFICATION_AVAILABILITY.swap(state, Ordering::Relaxed) != state
+        } else {
+            false
+        };
         // The page reports the state asynchronously; refresh the Settings view
-        // so a system-level refusal or a return from system settings shows up.
-        flectar_mail::refresh_notification_availability();
+        // only when it changed, so the legacy poll's unchanged reports don't
+        // each start one.
+        if changed {
+            flectar_mail::refresh_notification_availability();
+        }
         undefined(env)
     }
 }
