@@ -7502,8 +7502,8 @@ msgstr ""
 #: ui/device-sync.slint:661
 msgid ""
 "You get a recovery code to keep somewhere safe. Passwords sync too, and "
-"Google and Microsoft sign-ins and app keys go to your devices of the same "
-"kind."
+"Google and Microsoft sign-ins and your own app keys go to your devices of "
+"the same kind."
 msgstr ""
 
 #: ui/device-sync.slint:670
@@ -7722,9 +7722,9 @@ msgstr ""
 
 #: ui/device-sync.slint:898
 msgid ""
-"Passwords go to all your devices. Google and Microsoft sign-ins and app keys "
-"go to your devices of the same kind. Anyone with your recovery code can sign "
-"in to your accounts."
+"Passwords go to all your devices. Google and Microsoft sign-ins and your own "
+"app keys go to your devices of the same kind. Anyone with your recovery code "
+"can sign in to your accounts."
 msgstr ""
 
 #: ui/device-sync.slint:911 ui/device-sync.slint:926
@@ -9051,7 +9051,8 @@ msgstr ""
 
 #: ui/dialogs/oauth-setup-dialog.slint:141
 msgid ""
-"With Flectar Mail Sync, your other devices of this kind get these keys too."
+"With Flectar Mail Sync, the keys you save here go to your other devices of "
+"this kind too."
 msgstr ""
 
 #: ui/dialogs/oauth-setup-dialog.slint:155
