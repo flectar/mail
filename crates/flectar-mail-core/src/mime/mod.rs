@@ -80,9 +80,11 @@ pub struct ParsedAttachment {
 
 /// Schema version written into `messages.mime_plan_json`.
 /// Bumped to 3 when `is_inline` stopped treating a bare Content-ID as proof of
-/// an embedded part, and to 4 when the body began showing the messages it
-/// carries (#455): plans stored under an older rule are rebuilt on demand.
-pub const MIME_PLAN_VERSION: u8 = 4;
+/// an embedded part, to 4 when the body began showing the messages it
+/// carries (#455), and to 5 when a part that is all of its message's body
+/// began to be read through that message: plans stored under an older rule
+/// are rebuilt on demand.
+pub const MIME_PLAN_VERSION: u8 = 5;
 
 /// A compact, serializable description of the IMAP sections needed to make a
 /// message readable without downloading unrelated attachment bytes.
@@ -111,12 +113,22 @@ impl Default for MimePlan {
 }
 
 impl MimePlan {
-    /// IMAP section identifiers safe to pass to [`crate::imap::fetch_content_sections`].
-    pub fn text_section_ids(&self) -> Vec<String> {
+    /// Where IMAP finds each of `text_sections`, for
+    /// [`crate::imap::fetch_content_sections`].
+    pub fn text_parts(&self) -> Vec<PartLocation> {
         self.text_sections
             .iter()
-            .map(|part| part.section.clone())
+            .map(PlannedTextSection::location)
             .collect()
+    }
+
+    /// Where IMAP finds the planned part numbered `section`.
+    pub fn part_location(&self, section: &str) -> Option<PartLocation> {
+        self.attachments
+            .iter()
+            .map(PlannedAttachment::location)
+            .chain(self.text_sections.iter().map(PlannedTextSection::location))
+            .find(|location| location.section == section)
     }
 
     /// The paperclip signal deliberately excludes embedded CID images.
@@ -175,6 +187,33 @@ pub struct PlannedTextSection {
     /// None for the message's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<u16>,
+    /// See [`PartLocation::whole_body`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole_body: bool,
+}
+
+impl PlannedTextSection {
+    /// Where IMAP finds the part.
+    pub fn location(&self) -> PartLocation {
+        PartLocation {
+            section: self.section.clone(),
+            whole_body: self.whole_body,
+        }
+    }
+}
+
+/// Where IMAP finds a planned part's MIME header and content.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PartLocation {
+    /// Numeric IMAP BODY section, for example `1` or `2.1`.
+    pub section: String,
+    /// The part is all of its message's body, the message being the one
+    /// fetched or one inside it, rather than a part of a multipart body. Its
+    /// MIME header is then the message's header (RFC 2045 section 3), read
+    /// as that message's HEADER.FIELDS with the content as its TEXT (RFC
+    /// 3501 section 6.4.5). Servers differ on what `<section>.MIME` holds
+    /// for such a part, and some send the part's content.
+    pub whole_body: bool,
 }
 
 /// A message inside the message that its body shows (#455).
@@ -203,6 +242,19 @@ pub struct PlannedAttachment {
     /// for the message's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<u16>,
+    /// See [`PartLocation::whole_body`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole_body: bool,
+}
+
+impl PlannedAttachment {
+    /// Where IMAP finds the part.
+    pub fn location(&self) -> PartLocation {
+        PartLocation {
+            section: self.section.clone(),
+            whole_body: self.whole_body,
+        }
+    }
 }
 
 /// `text` without Unicode's bidirectional controls (its `Bidi_Control`
@@ -368,7 +420,8 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
     }
 
     /// One part. `message` is the message in `plan.messages` it belongs to,
-    /// and `unnamed` the name it has when it declares none.
+    /// `unnamed` the name it has when it declares none, and `whole_body`
+    /// whether it is all of its message's body.
     fn add_single(
         common: &BodyContentCommon<'_>,
         other: &BodyContentSinglePart<'_>,
@@ -376,6 +429,7 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
         plan: &mut MimePlan,
         message: Option<u16>,
         unnamed: Option<String>,
+        whole_body: bool,
     ) {
         let section = section(path);
         // A type stored for a part can end up in the reader's markup.
@@ -420,6 +474,7 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
                 transfer_encoding: encoding(&other.transfer_encoding),
                 size: other.octets,
                 message,
+                whole_body,
             });
         }
 
@@ -436,30 +491,33 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
                 is_inline,
                 transfer_encoding: encoding(&other.transfer_encoding),
                 message,
+                whole_body,
             });
         }
     }
 
     /// `message` is the message in `plan.messages` the part is inside of,
-    /// `depth` how many messages deep that is.
+    /// `depth` how many messages deep that is, and `whole_body` whether the
+    /// part is all of its message's body rather than a part of a multipart.
     fn walk(
         bs: &BodyStructure<'_>,
         path: &mut Vec<u32>,
         plan: &mut MimePlan,
         message: Option<u16>,
         depth: usize,
+        whole_body: bool,
     ) {
         match bs {
             BodyStructure::Multipart { bodies, .. } => {
                 for (index, body) in bodies.iter().enumerate() {
                     path.push((index + 1) as u32);
-                    walk(body, path, plan, message, depth);
+                    walk(body, path, plan, message, depth, false);
                     path.pop();
                 }
             }
             BodyStructure::Basic { common, other, .. }
             | BodyStructure::Text { common, other, .. } => {
-                add_single(common, other, path, plan, message, None);
+                add_single(common, other, path, plan, message, None, whole_body);
             }
             BodyStructure::Message {
                 common,
@@ -478,6 +536,7 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
                     plan,
                     message,
                     message_file_name(&headers.subject),
+                    whole_body,
                 );
                 // One sent as an attachment stays only that, and its bytes
                 // are fetched when it's opened. One the body shows is read as
@@ -500,10 +559,10 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
                 // it: the parts of a multipart body as N.1, N.2 and so on,
                 // and any other body as N.1.
                 if matches!(body.as_ref(), BodyStructure::Multipart { .. }) {
-                    walk(body, path, plan, Some(index), depth + 1);
+                    walk(body, path, plan, Some(index), depth + 1, true);
                 } else {
                     path.push(1);
-                    walk(body, path, plan, Some(index), depth + 1);
+                    walk(body, path, plan, Some(index), depth + 1, true);
                     path.pop();
                 }
             }
@@ -511,7 +570,9 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
     }
 
     let mut plan = MimePlan::default();
-    walk(bs, &mut Vec::new(), &mut plan, None, 0);
+    // A message that isn't multipart is all one part, its body (RFC 3501
+    // section 6.4.5).
+    walk(bs, &mut Vec::new(), &mut plan, None, 0, true);
     plan
 }
 
@@ -571,6 +632,13 @@ pub struct DecodedTextSection {
 
 fn section_entity(mime_header: &[u8], encoded_body: &[u8]) -> Vec<u8> {
     let mut raw = Vec::with_capacity(mime_header.len() + encoded_body.len() + 4);
+    // A header without fields, which a server sends as the blank line alone
+    // or as nothing, takes one line break. A second one would start the body.
+    if mime_header.iter().all(u8::is_ascii_whitespace) {
+        raw.extend_from_slice(b"\r\n");
+        raw.extend_from_slice(encoded_body);
+        return raw;
+    }
     raw.extend_from_slice(mime_header);
     if !(mime_header.ends_with(b"\r\n\r\n") || mime_header.ends_with(b"\n\n")) {
         if mime_header.ends_with(b"\r\n") {
@@ -1052,7 +1120,13 @@ mod selective_section_tests {
 
         let plan = plan_bodystructure(&structure);
         assert_eq!(plan.version, MIME_PLAN_VERSION);
-        assert_eq!(plan.text_section_ids(), vec!["1.1", "1.2", "2"]);
+        assert_eq!(
+            plan.text_parts(),
+            ["1.1", "1.2", "2"].map(|section| PartLocation {
+                section: section.into(),
+                whole_body: false,
+            })
+        );
         assert_eq!(
             plan.text_sections
                 .iter()
@@ -1076,6 +1150,108 @@ mod selective_section_tests {
 
         let json = serde_json::to_string(&plan).unwrap();
         assert_eq!(serde_json::from_str::<MimePlan>(&json).unwrap(), plan);
+        assert!(!json.contains("whole_body"), "{json}");
+    }
+
+    #[test]
+    fn a_message_of_one_part_is_read_through_the_message() {
+        // RFC 3501 section 6.4.5 gives a message that isn't multipart only
+        // a part 1, and RFC 2045 section 3 puts its MIME header fields in
+        // the message's own header.
+        let html = text(
+            "html",
+            &[("charset", "utf-8")],
+            None,
+            ContentEncoding::QuotedPrintable,
+            900,
+        );
+        let plan = plan_bodystructure(&html);
+        assert_eq!(
+            plan.text_parts(),
+            [PartLocation {
+                section: "1".into(),
+                whole_body: true,
+            }]
+        );
+        assert!(plan.attachments.is_empty());
+
+        let scan = basic(
+            "application",
+            "pdf",
+            Some(("attachment", "scan.pdf")),
+            None,
+            5_000,
+        );
+        let plan = plan_bodystructure(&scan);
+        assert!(plan.text_sections.is_empty());
+        assert_eq!(
+            plan.part_location("1"),
+            Some(PartLocation {
+                section: "1".into(),
+                whole_body: true,
+            })
+        );
+        assert_eq!(plan.part_location("2"), None);
+
+        // Each part of a multipart has a MIME header of its own, even when
+        // it is the only one.
+        let alone = BodyStructure::Multipart {
+            common: common("multipart", "mixed", &[], None),
+            bodies: vec![text("plain", &[], None, ContentEncoding::SevenBit, 20)],
+            extension: None,
+        };
+        assert_eq!(
+            plan_bodystructure(&alone).text_parts(),
+            [PartLocation {
+                section: "1".into(),
+                whole_body: false,
+            }]
+        );
+    }
+
+    #[test]
+    fn stored_plans_say_which_parts_are_a_whole_body() {
+        let plan = plan_bodystructure(&text(
+            "plain",
+            &[],
+            None,
+            ContentEncoding::QuotedPrintable,
+            10,
+        ));
+        let json = serde_json::to_string(&plan).unwrap();
+        assert!(json.contains(r#""whole_body":true"#), "{json}");
+        assert_eq!(serde_json::from_str::<MimePlan>(&json).unwrap(), plan);
+
+        // A plan stored before the field reads as parts of a multipart, and
+        // its older version has it rebuilt before use.
+        let stored = r#"{"version":4,"text_sections":[{"section":"1","kind":"plain","mime_type":"text/plain","charset":null,"transfer_encoding":"quoted-printable","size":10}]}"#;
+        let plan = serde_json::from_str::<MimePlan>(stored).unwrap();
+        assert!(!plan.text_sections[0].whole_body);
+        assert_ne!(plan.version, MIME_PLAN_VERSION);
+    }
+
+    #[test]
+    fn a_header_without_fields_leaves_the_text_as_it_is() {
+        // HEADER.FIELDS of a message with neither Content-Type nor
+        // Content-Transfer-Encoding is only the blank line.
+        for header in [&b"\r\n"[..], b"\n", b""] {
+            let plain = decode_text_section(
+                TextSectionKind::Plain,
+                Some("7bit"),
+                header,
+                b"Hello\r\nthere\r\n",
+            )
+            .unwrap();
+            assert_eq!(plain.content, "Hello\r\nthere\r\n");
+        }
+        let plain = decode_text_section(
+            TextSectionKind::Plain,
+            Some("7bit"),
+            b"\r\n",
+            b"\r\nAfter an empty line",
+        )
+        .unwrap();
+        assert_eq!(plain.content, "\r\nAfter an empty line");
     }
 
     #[test]
@@ -1278,6 +1454,7 @@ mod selective_section_tests {
             transfer_encoding: "base64".into(),
             size: encoded.len() as u32,
             message: None,
+            whole_body: false,
         };
 
         // Office 365 occasionally returns no BODY[1.MIME] data even though

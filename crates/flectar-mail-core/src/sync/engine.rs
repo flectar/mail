@@ -908,10 +908,56 @@ async fn fetch_attachment_bytes(
             "remote attachment location changed while fetching".into(),
         ));
     }
-    let fetched = imap::fetch_attachment_section(session, uid as u32, &section)
+    let uid =
+        u32::try_from(uid).map_err(|_| CoreError::NotFound("remote attachment location".into()))?;
+    let part = attachment_location(ctx, session, message_id, folder_id, uid, section).await?;
+    let fetched = imap::fetch_attachment_section(session, uid, &part)
         .await?
-        .ok_or_else(|| CoreError::NotFound(format!("attachment section {section}")))?;
+        .ok_or_else(|| CoreError::NotFound(format!("attachment section {}", part.section)))?;
     crate::mime::decode_attachment_section(&fetched.mime_header, &fetched.body)
+}
+
+/// Where IMAP finds the attachment at `section`. Only a current plan says
+/// whether the part is all of its message's body, so an older one is read
+/// again from BODYSTRUCTURE and kept. When that can't be parsed, the part is
+/// read as every part was before plans said so, as a part of a multipart.
+async fn attachment_location(
+    ctx: &SyncCtx,
+    session: &mut Session,
+    message_id: i64,
+    folder_id: i64,
+    uid: u32,
+    section: String,
+) -> Result<crate::mime::PartLocation> {
+    let stored = ctx
+        .db
+        .read(move |conn| repo::messages::mime_plan(conn, message_id))
+        .await?
+        .filter(|plan| plan.version == crate::mime::MIME_PLAN_VERSION);
+    let plan = match stored {
+        Some(plan) => Some(plan),
+        None => match imap::fetch_mime_plans_batch(session, &[uid]).await {
+            Ok(plans) => {
+                let plan = plans
+                    .into_iter()
+                    .find(|fetched| fetched.uid == uid)
+                    .map(|fetched| fetched.plan);
+                if let Some(discovered) = plan.as_ref() {
+                    keep_discovered_plan(ctx, message_id, folder_id, uid, discovered.clone())
+                        .await?;
+                }
+                plan
+            }
+            Err(CoreError::ImapParse(_)) => None,
+            Err(error) => return Err(error),
+        },
+    };
+    Ok(plan
+        .and_then(|plan| plan.part_location(&section))
+        .unwrap_or(crate::mime::PartLocation {
+            section,
+            whole_body: false,
+        }))
 }
 
 /// Fetch bodies for a set of messages, grouping by folder so each folder's UIDs
@@ -4401,6 +4447,7 @@ mod content_batch_tests {
                     transfer_encoding: "8bit".into(),
                     size,
                     message: None,
+                    whole_body: true,
                 }],
                 attachments: Vec::new(),
                 messages: Vec::new(),
@@ -4932,8 +4979,10 @@ async fn fetch_body_chunk(
     let (planned, mut failures) = prepare_body_fetches(ctx, session, chunk.folder_id, &chunk.items)
         .await
         .map_err(classify_body_chunk_error)?;
-    let mut groups: std::collections::BTreeMap<Vec<String>, Vec<PlannedBodyFetch>> =
-        std::collections::BTreeMap::new();
+    let mut groups: std::collections::BTreeMap<
+        Vec<crate::mime::PartLocation>,
+        Vec<PlannedBodyFetch>,
+    > = std::collections::BTreeMap::new();
     let mut receipts = Vec::new();
     for item in planned {
         if fetch_receipt_whole(&item.plan) {
@@ -4947,10 +4996,7 @@ async fn fetch_body_chunk(
             ));
             continue;
         }
-        groups
-            .entry(item.plan.text_section_ids())
-            .or_default()
-            .push(item);
+        groups.entry(item.plan.text_parts()).or_default().push(item);
     }
 
     record_content_failure_details(ctx, failures)
@@ -5355,6 +5401,30 @@ fn decode_selective_content(
     })
 }
 
+/// Keep a plan read from the message's BODYSTRUCTURE, with the files it
+/// lists, unless the message moved while it was read.
+async fn keep_discovered_plan(
+    ctx: &SyncCtx,
+    message_id: i64,
+    folder_id: i64,
+    uid: u32,
+    plan: crate::mime::MimePlan,
+) -> Result<()> {
+    ctx.db
+        .write(move |conn| {
+            let Some(current) = current_body_row(conn, message_id)? else {
+                return Ok(());
+            };
+            if current.folder_id != Some(folder_id) || current.uid != Some(i64::from(uid)) {
+                return Ok(());
+            }
+            repo::messages::set_mime_plan(conn, message_id, Some(&plan))?;
+            repo::messages::upsert_planned_attachments(conn, message_id, &plan.attachments)?;
+            Ok(())
+        })
+        .await
+}
+
 /// Fetch only the MIME sections required to make a message readable and
 /// searchable. Full raw MIME is a user-open fallback, and the form a small
 /// read receipt arrives in; the background path never downloads attachment
@@ -5415,24 +5485,7 @@ async fn fetch_selective_content(
             .find(|fetched| fetched.uid == uid)
             .map(|fetched| fetched.plan);
         if let Some(discovered) = plan.as_ref() {
-            let discovered = discovered.clone();
-            ctx.db
-                .write(move |conn| {
-                    let Some(current) = current_body_row(conn, message_id)? else {
-                        return Ok(());
-                    };
-                    if current.folder_id != Some(folder_id) || current.uid != Some(i64::from(uid)) {
-                        return Ok(());
-                    }
-                    repo::messages::set_mime_plan(conn, message_id, Some(&discovered))?;
-                    repo::messages::upsert_planned_attachments(
-                        conn,
-                        message_id,
-                        &discovered.attachments,
-                    )?;
-                    Ok(())
-                })
-                .await?;
+            keep_discovered_plan(ctx, message_id, folder_id, uid, discovered.clone()).await?;
         }
     }
 
@@ -5472,13 +5525,10 @@ async fn fetch_selective_content(
                 "message remote location changed before content fetch".into(),
             ));
         }
-        let section_ids = plan.text_section_ids();
-        let fetched = imap::fetch_content_sections(
-            session.as_mut().ok_or(CoreError::Offline)?,
-            uid,
-            &section_ids,
-        )
-        .await?;
+        let parts = plan.text_parts();
+        let fetched =
+            imap::fetch_content_sections(session.as_mut().ok_or(CoreError::Offline)?, uid, &parts)
+                .await?;
         decode_selective_content(
             PlannedBodyFetch {
                 message_id,

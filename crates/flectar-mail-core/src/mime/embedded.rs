@@ -843,6 +843,14 @@ mod tests {
         assert_eq!(plan.text_sections[1].section, "2.1");
         assert_eq!(plan.text_sections[1].message, Some(0));
         assert_eq!(plan.messages[0].section, "2");
+        // Its text is all of its body, read through the message at 2, while
+        // that message and the text before it are parts of the multipart.
+        assert!(plan.text_sections[1].whole_body);
+        assert!(!plan.text_sections[0].whole_body);
+        assert_eq!(
+            plan.part_location("2").map(|part| part.whole_body),
+            Some(false)
+        );
     }
 
     #[test]
