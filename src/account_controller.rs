@@ -485,6 +485,8 @@ pub(super) fn apply_connected_accounts(
                     .map(|connection| connection.username.clone())
                     .unwrap_or_else(|| config.username.clone())
                     .into(),
+                opened_with: config.shared_mailbox_owner().unwrap_or_default().into(),
+                opens_shared_mailboxes: config.opens_shared_mailboxes(),
             })
         })
         .collect::<Vec<_>>();

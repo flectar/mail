@@ -442,6 +442,11 @@ export struct AccountRow {
     carddav_status: string,
     carddav_url: string,
     carddav_username: string,
+    // A Microsoft 365 shared mailbox: the address of the Outlook account it
+    // was added from, whose sign-in opens it. Empty for other accounts.
+    opened_with: string,
+    // A work or school Outlook account, which can add shared mailboxes.
+    opens_shared_mailboxes: bool,
 }
 
 export struct EmailLink {

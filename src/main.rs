@@ -133,6 +133,7 @@ mod saved_searches;
 mod sender_picker;
 mod server_search;
 mod settings_controller;
+mod shared_mailboxes;
 #[cfg(feature = "remote-content")]
 mod signature_pictures;
 pub mod spelling;
@@ -7025,6 +7026,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     link_services::install(&app, &state, &runtime, platform.external_urls.clone());
     read_receipts::install(&app, &state, &runtime);
     folder_roles::install(&app, &state, &runtime);
+    shared_mailboxes::install(&app, &state, &runtime, &ui_task_tx);
     message_source::install(&app, &state, &runtime, platform.documents.clone());
     folder_visibility::install(&app, &state, &runtime);
     translation::install(&app, &state, &runtime);
