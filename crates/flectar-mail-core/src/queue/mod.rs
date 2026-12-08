@@ -20,6 +20,9 @@ const OFFLINE_SEND_RETRY_DELAY: Duration = Duration::from_secs(30);
 /// How long an action waits when the server asked to slow down without
 /// saying for how long. The account's own backoff decides when it asks again.
 const RATE_LIMITED_ACTION_DELAY: Duration = Duration::from_secs(60);
+/// How long mail waits after Microsoft 365 stopped an account sending for
+/// refused sends as a shared mailbox. Microsoft doesn't say for how long.
+const SEND_AS_THROTTLE_WAIT: Duration = Duration::from_secs(15 * 60);
 
 /// The server asked to wait before action `action_id` could run, with
 /// `error`. The action keeps its attempts and runs once the wait is over.
@@ -237,7 +240,12 @@ async fn execute_actions(
                     "action attempt failed",
                 );
                 if attempts >= MAX_ATTEMPTS || is_permanent(&e) {
-                    fail_action(ctx, &action, msg).await?;
+                    let holds = action.kind == "send" && holds_other_sends(&target, &e);
+                    fail_action(ctx, &action, msg.clone()).await?;
+                    if holds {
+                        hold_due_sends(ctx, account_id, &msg).await?;
+                        break;
+                    }
                 } else {
                     // Exponential backoff with jitter.
                     let delay = (1 << attempts.min(8)) * 1000 + (action_id % 997);
@@ -265,6 +273,37 @@ async fn execute_actions(
         processed,
         due_remaining: false,
     })
+}
+
+/// Whether a send refused for its sender holds the account's other sends:
+/// a shared mailbox's Send As refusal is the same for all its mail, and a
+/// run of them stops its Outlook account sending, its own mail too.
+fn holds_other_sends(target: &ActionTarget<'_>, error: &CoreError) -> bool {
+    matches!(target, ActionTarget::Submission(config) if config.is_shared_mailbox())
+        && matches!(error, CoreError::Smtp(message)
+            if crate::sender_identities::is_sender_rejection(message))
+}
+
+/// Leave the account's sends that are due now for later, without counting
+/// an attempt, and say why.
+async fn hold_due_sends(ctx: &SyncCtx, account_id: i64, reason: &str) -> Result<()> {
+    let now = now_ms();
+    let until = now.saturating_add(
+        i64::try_from(crate::shared_mailboxes::SEND_AS_HOLD.as_millis()).unwrap_or(i64::MAX),
+    );
+    let saved = reason.to_owned();
+    let held = ctx
+        .db
+        .write(move |conn| repo::actions::defer_due_sends(conn, account_id, now, until, &saved))
+        .await?;
+    for action_id in held {
+        ctx.bus.emit(CoreEvent::ActionState {
+            action_id,
+            state: "retrying".into(),
+            error: Some(reason.to_owned()),
+        });
+    }
+    Ok(())
 }
 
 fn is_permanent(error: &CoreError) -> bool {
@@ -1593,16 +1632,30 @@ async fn send_action(
     // outcome is the evidence shown next to the identity in settings.
     let (delivery, error) = match submitted {
         Ok(()) => (SenderDeliveryStatus::Confirmed, None),
+        // Microsoft stopped the signed-in account sending for a while, its
+        // own mail too: no sender is refused, and the mail goes later.
+        Err(CoreError::Smtp(message)) if crate::shared_mailboxes::send_as_throttled(&message) => {
+            return Err(CoreError::RateLimited {
+                service: config.smtp_host.clone(),
+                kind: crate::error::LimitKind::Requests,
+                retry_after: Some(SEND_AS_THROTTLE_WAIT),
+                detail: message,
+            });
+        }
         // A temporary refusal (4xx) is retried and says nothing lasting about
         // whether the server accepts this sender.
         Err(CoreError::Smtp(message))
             if crate::sender_identities::is_sender_rejection(&message)
                 && has_permanent_smtp_reply(&message) =>
         {
-            let error = CoreError::Smtp(format!(
-                "the server refused to send as {}; ask your provider to allow this address or choose another sender ({message})",
-                from
-            ));
+            let error = CoreError::Smtp(match config.shared_mailbox_owner() {
+                Some(owner) => format!(
+                    "Microsoft didn't let {owner} send as {from}: {owner} needs Send As on it. Its other mail waits an hour, as new permissions can take that long to apply ({message})"
+                ),
+                None => format!(
+                    "the server refused to send as {from}; ask your provider to allow this address or choose another sender ({message})"
+                ),
+            });
             (SenderDeliveryStatus::Rejected, Some((message, error)))
         }
         Err(error) => return Err(error),

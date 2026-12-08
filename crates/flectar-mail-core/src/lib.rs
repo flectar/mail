@@ -50,6 +50,7 @@ pub mod scheduler;
 pub mod search;
 pub mod sender_identities;
 mod server_rules;
+pub mod shared_mailboxes;
 mod sieve;
 pub mod signatures;
 pub mod smtp;
@@ -3230,6 +3231,8 @@ impl Core {
 
         let display_name = outcome.display_name.clone();
         let avatar_url = outcome.avatar_url.clone();
+        let mut settings = AccountSettings::new(servers.connection());
+        settings.microsoft_tenant = outcome.microsoft_tenant.clone();
         let id = self
             .db
             .write(move |conn| {
@@ -3250,7 +3253,7 @@ impl Core {
                         smtp_host: servers.smtp_host,
                         smtp_port: servers.smtp_port,
                     },
-                    &AccountSettings::new(servers.connection()),
+                    &settings,
                     repo::accounts::CREDENTIAL_SETUP_STATE,
                 )
             })
@@ -3303,9 +3306,17 @@ impl Core {
         account_id: i64,
         open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
     ) -> Result<Account> {
+        // A shared mailbox opens with its Outlook account's sign-in, so that
+        // account signs in again, and the shared mailbox resumes with it.
         let account = self
             .db
-            .read(move |conn| repo::accounts::get(conn, account_id))
+            .read(move |conn| {
+                let account_id = match repo::accounts::get_config(conn, account_id)? {
+                    Some(config) => repo::accounts::token_owner(conn, &config)?,
+                    None => account_id,
+                };
+                repo::accounts::get(conn, account_id)
+            })
             .await?
             .ok_or_else(|| CoreError::NotFound("account".into()))?;
         // Only OAuth mailboxes reauth through the browser; password/IMAP
@@ -3364,6 +3375,13 @@ impl Core {
     /// SyncNow; if no actor is live (e.g. right after launch), one starts so
     /// the credentials take effect.
     pub(crate) async fn resume_account(&self, account_id: i64) -> Result<()> {
+        self.resume_signed_in(account_id).await?;
+        // The shared mailboxes it opens resume with it.
+        self.wake_shared_mailboxes().await
+    }
+
+    /// [`Core::resume_account`] for the one account.
+    pub(crate) async fn resume_signed_in(&self, account_id: i64) -> Result<()> {
         self.db
             .write(move |conn| repo::accounts::set_sync_state(conn, account_id, "idle"))
             .await?;
@@ -3420,6 +3438,7 @@ impl Core {
 
         let display_name = outcome.display_name.clone();
         let avatar_url = outcome.avatar_url.clone();
+        let tenant = outcome.microsoft_tenant.clone();
         let stored = async {
             self.tokens
                 .store_initial(
@@ -3438,7 +3457,8 @@ impl Core {
                         account_id,
                         display_name.as_deref(),
                         avatar_url.as_deref(),
-                    )
+                    )?;
+                    repo::accounts::set_microsoft_tenant(conn, account_id, tenant.as_deref())
                 })
                 .await
         }
@@ -3840,6 +3860,25 @@ impl Core {
     }
 
     pub async fn remove_account(&self, account_id: i64) -> Result<()> {
+        // Shared mailboxes open with the account's sign-in, so they go with
+        // it, first, so that none is left without one.
+        let shared = self
+            .db
+            .read(
+                move |conn| match repo::accounts::get_config(conn, account_id)? {
+                    Some(config) => repo::accounts::shared_mailboxes_of(conn, &config),
+                    None => Ok(Vec::new()),
+                },
+            )
+            .await?;
+        for mailbox in shared {
+            self.remove_one_account(mailbox.id).await?;
+        }
+        self.remove_one_account(account_id).await
+    }
+
+    /// [`Core::remove_account`] for the one account.
+    async fn remove_one_account(&self, account_id: i64) -> Result<()> {
         let created_at = chrono::Utc::now().timestamp_millis();
         self.db
             .write(move |conn| {
@@ -10303,10 +10342,13 @@ impl Core {
         if account.provider != Provider::Microsoft {
             return Err(CoreError::Auth("needs a Microsoft account".into()));
         }
+        // Graph would act on the signed-in user's own mailbox, calendar and
+        // OneDrive, which a shared mailbox's Outlook account signs in as.
         if config.is_shared_mailbox() {
-            return Err(CoreError::Auth(
-                "Microsoft Graph features (calendar, Teams, rules, auto-replies, OneDrive) are not supported for shared mailboxes".into(),
-            ));
+            return Err(CoreError::Other(format!(
+                "{} is a shared mailbox, which opens for mail only: its calendar, Teams meetings, automatic replies and OneDrive aren't available here",
+                config.email
+            )));
         }
 
         match self
@@ -17552,7 +17594,8 @@ mod account_backup_import_tests {
             .err()
             .unwrap();
         assert!(
-            err.to_string().contains("shared mailboxes"),
+            err.to_string()
+                .starts_with("shared@contoso.com is a shared mailbox, which opens for mail only"),
             "unexpected error: {err}"
         );
     }

@@ -1235,7 +1235,7 @@ async fn run_actor(
                     crate::events::sync_diagnostic("imap_connect", Some(account_id), e.code());
                     tracing::warn!(account_id, "imap connect failed: {e}");
                     ctx.bus.emit(CoreEvent::NetworkState { online: false });
-                    let message = e.to_string();
+                    let message = crate::shared_mailboxes::sync_failure(&config, &e);
                     set_state_error(&ctx, account_id, "offline", &message).await;
                     // As do checks of an account that can't be reached.
                     for waiter in sync_waiters.drain(..) {
@@ -1405,7 +1405,7 @@ async fn run_actor(
                 tracing::warn!(account_id, "sync cycle error: {e}");
                 imap::logout(s).await;
                 ctx.bus.emit(CoreEvent::NetworkState { online: false });
-                let message = e.to_string();
+                let message = crate::shared_mailboxes::sync_failure(&config, &e);
                 set_state_error(&ctx, account_id, "offline", &message).await;
                 for waiter in sync_waiters.drain(..) {
                     let _ = waiter.send(Err(message.clone()));
@@ -1998,7 +1998,7 @@ async fn sign_in(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
                 invalidate_rejected(ctx, config, used_token).await?;
             }
             let creds = imap_credentials(ctx, config).await?;
-            imap::connect_as(
+            match imap::connect_as(
                 config.proxy_owner(),
                 &config.incoming_host,
                 config.incoming_port,
@@ -2006,6 +2006,19 @@ async fn sign_in(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
                 &config.settings.connection,
             )
             .await
+            {
+                // Refused with a fresh token from a working sign-in: the
+                // Outlook account can't open the shared mailbox, which
+                // signing in again won't change.
+                Err(error @ (CoreError::NeedsReauth | CoreError::Auth(_)))
+                    if config.is_shared_mailbox() =>
+                {
+                    Err(CoreError::Other(crate::shared_mailboxes::sync_failure(
+                        config, &error,
+                    )))
+                }
+                result => result,
+            }
         }
         result => result,
     }

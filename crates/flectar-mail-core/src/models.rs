@@ -626,6 +626,40 @@ pub struct AccountSettings {
     /// `mail_history`.
     #[serde(default)]
     pub unsynced_folders: std::collections::BTreeSet<String>,
+    /// The Microsoft Entra tenant a Microsoft account signed in from, as its
+    /// ID token's `tid` claim names it. Every personal Microsoft account
+    /// shares one, [`PERSONAL_MICROSOFT_TENANT`]. Accounts that last signed
+    /// in before it was kept have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub microsoft_tenant: Option<String>,
+}
+
+/// The tenant of every personal Microsoft account (Outlook.com, Hotmail),
+/// as Microsoft documents it for the ID token's `tid` claim.
+pub const PERSONAL_MICROSOFT_TENANT: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
+
+/// Whether `email` is at one of Outlook.com's own domains, such as
+/// outlook.com, hotmail.co.uk or live.fr, which only personal Microsoft
+/// accounts have. Work domains merely starting with one, such as a
+/// university's live.example.edu, aren't.
+pub fn personal_microsoft_address(email: &str) -> bool {
+    let domain = email
+        .rsplit_once('@')
+        .map_or("", |(_, domain)| domain)
+        .trim()
+        .to_ascii_lowercase();
+    let Some((brand, rest)) = domain.split_once('.') else {
+        return false;
+    };
+    let country = |code: &str| code.len() == 2 && code.bytes().all(|b| b.is_ascii_lowercase());
+    let suffix = match rest.split_once('.') {
+        None => rest == "com" || country(rest),
+        Some((second, code)) => matches!(second, "co" | "com") && country(code),
+    };
+    matches!(
+        domain.as_str(),
+        "msn.com" | "passport.com" | "windowslive.com"
+    ) || (matches!(brand, "outlook" | "hotmail" | "live") && suffix)
 }
 
 const fn plain_text_replies_default() -> bool {
@@ -660,6 +694,7 @@ impl AccountSettings {
             unsynced_folders: std::collections::BTreeSet::new(),
             copies: AutomaticCopies::default(),
             identity_copies: std::collections::BTreeMap::new(),
+            microsoft_tenant: None,
         }
     }
 
@@ -1150,6 +1185,20 @@ impl AccountConfig {
         self.shared_mailbox_owner().is_some()
     }
 
+    /// Whether shared mailboxes can be added from this account: a work or
+    /// school Microsoft 365 account that signs in with Microsoft. Personal
+    /// Microsoft accounts have none.
+    pub fn opens_shared_mailboxes(&self) -> bool {
+        self.provider == Provider::Microsoft
+            && self.auth_kind == AuthKind::Oauth2
+            && self.mail_protocol == MailProtocol::Imap
+            && !self.is_shared_mailbox()
+            && match self.settings.microsoft_tenant.as_deref() {
+                Some(tenant) => !tenant.eq_ignore_ascii_case(PERSONAL_MICROSOFT_TENANT),
+                None => !personal_microsoft_address(&self.email),
+            }
+    }
+
     /// For a Microsoft 365 shared mailbox, the address of the Outlook account
     /// whose sign-in opens it.
     pub fn shared_mailbox_owner(&self) -> Option<&str> {
@@ -1159,6 +1208,17 @@ impl AccountConfig {
             .as_deref()
             .map(str::trim)
             .filter(|owner| !owner.is_empty())
+    }
+
+    /// Whether this is the Outlook account that `shared`, a Microsoft 365
+    /// shared mailbox, was added from, whose sign-in opens it.
+    pub fn opens_shared_mailbox(&self, shared: &AccountConfig) -> bool {
+        shared.shared_mailbox_owner().is_some_and(|owner| {
+            self.provider == Provider::Microsoft
+                && self.auth_kind == AuthKind::Oauth2
+                && !self.is_shared_mailbox()
+                && crate::accounts::same_mailbox(&self.email, owner)
+        })
     }
 
     /// The username of an OAuth sign-in to the SMTP server. Microsoft 365

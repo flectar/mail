@@ -136,15 +136,6 @@ pub fn find_by_mailbox(conn: &Connection, email: &str) -> Result<Option<Account>
     }
 }
 
-/// Whether `account` is the Outlook account whose sign-in opens shared
-/// mailboxes added from the address `owner`.
-fn opens_shared_mailboxes_of(account: &AccountConfig, owner: &str) -> bool {
-    account.provider == Provider::Microsoft
-        && account.auth_kind == AuthKind::Oauth2
-        && !account.is_shared_mailbox()
-        && same_mailbox(&account.email, owner)
-}
-
 /// The account whose OAuth sign-in `config` uses: its own, or for a
 /// Microsoft 365 shared mailbox, the Outlook account it was added from.
 /// That account keeps the only tokens, refreshed for both.
@@ -154,10 +145,10 @@ pub fn token_owner(conn: &Connection, config: &AccountConfig) -> Result<i64> {
     };
     list_configs(conn)?
         .iter()
-        .find(|account| opens_shared_mailboxes_of(account, owner))
+        .find(|account| account.opens_shared_mailbox(config))
         .map(|account| account.id)
         .ok_or_else(|| {
-            crate::error::CoreError::Auth(format!(
+            crate::error::CoreError::Other(format!(
                 "{} opens with the Outlook account {owner}, which isn't on this device. Add {owner} to open it.",
                 config.email
             ))
@@ -167,19 +158,9 @@ pub fn token_owner(conn: &Connection, config: &AccountConfig) -> Result<i64> {
 /// The shared mailboxes added from the Outlook account `owner`, which open
 /// with its sign-in, in the order of the account list.
 pub fn shared_mailboxes_of(conn: &Connection, owner: &AccountConfig) -> Result<Vec<AccountConfig>> {
-    if owner.provider != Provider::Microsoft
-        || owner.auth_kind != AuthKind::Oauth2
-        || owner.is_shared_mailbox()
-    {
-        return Ok(Vec::new());
-    }
     Ok(list_configs(conn)?
         .into_iter()
-        .filter(|account| {
-            account
-                .shared_mailbox_owner()
-                .is_some_and(|address| same_mailbox(address, &owner.email))
-        })
+        .filter(|account| owner.opens_shared_mailbox(account))
         .collect())
 }
 
@@ -518,6 +499,22 @@ pub fn update_oauth_identity(
         params![id, display_name, avatar_url],
     )?;
     Ok(())
+}
+
+/// Keeps the tenant a Microsoft account signed in from, when its sign-in
+/// named one; see [`AccountSettings::microsoft_tenant`].
+pub fn set_microsoft_tenant(conn: &Connection, id: i64, tenant: Option<&str>) -> Result<()> {
+    let Some(tenant) = tenant else {
+        return Ok(());
+    };
+    let Some(mut config) = get_config(conn, id)? else {
+        return Ok(());
+    };
+    if config.settings.microsoft_tenant.as_deref() == Some(tenant) {
+        return Ok(());
+    }
+    config.settings.microsoft_tenant = Some(tenant.to_owned());
+    set_settings(conn, id, &config.settings)
 }
 
 /// Stores the spelling of an OAuth account's address that its provider
