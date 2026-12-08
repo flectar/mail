@@ -101,8 +101,9 @@ const MIGRATIONS: &[Migration] = &[
         "migrations/079_gmail_label_list_visibility.sql"
     )),
     Migration::Plain(include_str!("migrations/080_server_rule_mirrors.sql")),
+    Migration::Plain(include_str!("migrations/081_starred_conversations.sql")),
     Migration::Plain(include_str!(
-        "migrations/081_whole_bodies_to_read_again.sql"
+        "migrations/082_whole_bodies_to_read_again.sql"
     )),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -115,7 +116,7 @@ fn convert(conn: &Connection, version: i64) -> Result<()> {
         19 => clean_snippets(conn),
         21 => find_verification_codes(conn),
         55 => sync_existing_snoozes(conn),
-        81 => fetch_quoted_printable_bodies_now(conn),
+        82 => fetch_quoted_printable_bodies_now(conn),
         _ => Ok(()),
     }
 }
@@ -2136,7 +2137,7 @@ mod tests {
             (13, 1, "cached", 0, one_part(4)),
             (14, 1, "cached", 0, one_part(4)),
         ];
-        let mut conn = staged(80);
+        let mut conn = staged(81);
         conn.execute_batch(
             "INSERT INTO accounts (
                id, email, provider, auth_kind, mail_protocol, username, incoming_host,
@@ -2209,7 +2210,7 @@ mod tests {
             .unwrap();
         }
 
-        upgrade_to(&mut conn, 81).unwrap();
+        upgrade_to(&mut conn, 82).unwrap();
 
         let ids = |sql: &str| -> Vec<i64> {
             conn.prepare(sql)

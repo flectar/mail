@@ -220,6 +220,7 @@ export component MailAdvancedFields inherits VerticalBox {
             enabled: root.enabled;
             accessible-role: button;
             accessible-label: @tr("Advanced settings");
+            accessible-expandable: true;
             accessible-expanded: root.expanded;
             accessible-action-default => { root.expanded = !root.expanded; }
             key-pressed(event) => {

@@ -1,5 +1,8 @@
-import { HorizontalBox, VerticalBox } from "std-widgets.slint";
-import { LayoutMetrics } from "../design-system.slint";
+import { HorizontalBox, StyleMetrics, VerticalBox } from "std-widgets.slint";
+import { LayoutMetrics, MailIconPalette } from "../design-system.slint";
+import { MailboxWords } from "../mailbox-words.slint";
+import { MailboxRole, SidebarViewChoice, SidebarVisibility } from "../models.slint";
+import { SidebarViewsUi } from "../sidebar-views.slint";
 import { Select } from "select.slint";
 import { LineEdit, Switch } from "controls.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
@@ -175,6 +178,92 @@ export component SettingsSelect inherits Select {
 
     selected(value) => {
         root.selection-changed(root.selected-index, value);
+    }
+}
+
+// A built-in mailbox in the Sidebar card (#665): its icon and name, and
+// when the sidebar shows it.
+export component SettingsSidebarViewRow inherits Rectangle {
+    in property <SidebarViewChoice> view;
+    in property <bool> compact: false;
+    // Mailbox icons in one neutral color, as the sidebar shows them.
+    in property <bool> monochrome: false;
+    in property <color> title-color;
+    in property <color> neutral-icon-color;
+
+    pure function index-of(view: SidebarViewChoice) -> int {
+        return view.visibility == SidebarVisibility.always ? 0
+            : view.visibility == SidebarVisibility.if-not-empty ? 1
+            : view.offers_if_not_empty ? 2 : 1;
+    }
+
+    // The select follows the choice made in a row's menu, or on another
+    // device, while Settings shows it.
+    changed view => { select.selected-index = root.index-of(root.view); }
+
+    height: LayoutMetrics.touch-target + 4px;
+    vertical-stretch: 0;
+
+    // In line with the other cards' rows, whose titles sit in two boxes
+    // and selects in one, or in one box on a phone.
+    HorizontalLayout {
+        padding-left: (root.compact ? 1 : 2) * StyleMetrics.layout-padding;
+        padding-right: StyleMetrics.layout-padding;
+        spacing: 12px;
+        Image {
+            width: 18px;
+            source: root.view.role == MailboxRole.starred ? @image-url("../icons/lucide/filled/star.svg")
+                : root.view.role == MailboxRole.snoozed ? @image-url("../icons/lucide/filled/alarm-clock.svg")
+                : root.view.role == MailboxRole.sent ? @image-url("../icons/lucide/filled/paper-airplane.svg")
+                : root.view.role == MailboxRole.scheduled ? @image-url("../icons/lucide/filled/clock.svg")
+                : root.view.role == MailboxRole.archive ? @image-url("../icons/lucide/filled/archive.svg")
+                : root.view.role == MailboxRole.spam ? @image-url("../icons/lucide/filled/alert.svg")
+                : root.view.role == MailboxRole.trash ? @image-url("../icons/lucide/filled/trash.svg")
+                : @image-url("../icons/lucide/filled/draft.svg");
+            colorize: root.monochrome ? root.neutral-icon-color
+                : root.view.role == MailboxRole.starred ? MailIconPalette.starred
+                : root.view.role == MailboxRole.snoozed ? MailIconPalette.snoozed
+                : root.view.role == MailboxRole.sent ? MailIconPalette.sent
+                : root.view.role == MailboxRole.scheduled ? MailIconPalette.scheduled
+                : root.view.role == MailboxRole.archive ? MailIconPalette.archive
+                : root.view.role == MailboxRole.spam ? MailIconPalette.spam
+                : root.view.role == MailboxRole.trash ? MailIconPalette.trash
+                : MailIconPalette.drafts;
+            image-fit: contain;
+            accessible-role: none;
+        }
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: MailboxWords.name(root.view.role);
+            color: root.title-color;
+            font-size: TypeScale.body;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        VerticalLayout {
+            alignment: center;
+            select := SettingsSelect {
+                // Room for the name beside it on a phone.
+                min-width: root.compact ? 150px : 210px;
+                max-width: self.min-width;
+                compact: root.compact;
+                accessible-label: MailboxWords.name(root.view.role);
+                choices: root.view.offers_if_not_empty
+                    ? [@tr("Always"), @tr("If not empty"), @tr("Under More")]
+                    : [@tr("Always"), @tr("Under More")];
+                selected-index: root.index-of(root.view);
+                selection-changed(index, value) => {
+                    SidebarViewsUi.choose(
+                        root.view.role,
+                        index == 0 ? SidebarVisibility.always
+                            : index == 1 && root.view.offers_if_not_empty ? SidebarVisibility.if-not-empty
+                            : SidebarVisibility.under-more,
+                    );
+                }
+            }
+        }
     }
 }
 

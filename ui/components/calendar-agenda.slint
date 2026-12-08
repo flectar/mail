@@ -39,6 +39,7 @@ export component CalendarAgendaFilter inherits Rectangle {
         active-background: AppTheme.accent-soft;
         tooltip-text: root.filter-count > 0 ? @tr("Filter calendars · {} hidden", root.filter-count) : @tr("Filter calendars");
         accessible-id: "calendar-agenda-filter";
+        accessible-expandable: true;
         accessible-expanded: popup.is-open;
         clicked => { if popup.is-open { popup.close(); } else { popup.show(); } }
     }

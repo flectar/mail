@@ -353,7 +353,8 @@ const AUTO_BUCKET: &str = "(SELECT m.is_automated FROM messages m
 
 /// A send queued for a time the user chose, not just the undo-send window:
 /// waiting, under way, or failed and waiting for the user.
-const SCHEDULED_SEND: &str = "pa.kind = 'send' AND pa.state IN ('pending', 'inflight', 'failed')
+pub(super) const SCHEDULED_SEND: &str =
+    "pa.kind = 'send' AND pa.state IN ('pending', 'inflight', 'failed')
     AND json_extract(pa.payload, '$.scheduled') = 1";
 
 /// Message `m` is a draft in Drafts. Its own folder decides, not its Gmail
