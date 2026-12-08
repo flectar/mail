@@ -2746,9 +2746,6 @@ impl Core {
         if args.connection.incoming_login == LoginMethod::None {
             args.connection.incoming_login = LoginMethod::Automatic;
         }
-        if args.password.is_empty() {
-            return Err(CoreError::Auth("email and password are required".into()));
-        }
         if args.username.len() > 512
             || args
                 .connection
@@ -2801,6 +2798,26 @@ impl Core {
                 existing.email
             )));
         }
+        // An edit that leaves the password blank keeps the one saved (#584).
+        if args.password.is_empty()
+            && let Some(existing) = &existing
+        {
+            args.password = match credentials::load_async(
+                self.credentials.clone(),
+                existing.id,
+                Slot::Password,
+            )
+            .await
+            {
+                Ok(saved) => saved,
+                // None saved, as on a restored device: it's typed again.
+                Err(error) if credentials::is_missing(&error) => String::new(),
+                Err(error) => return Err(error),
+            };
+        }
+        if args.password.is_empty() {
+            return Err(CoreError::Auth("email and password are required".into()));
+        }
         // POP3 mail exists only on this device, so it can't move to or from
         // a protocol that keeps mail on the server.
         if let Some(existing) = &existing
@@ -2839,10 +2856,11 @@ impl Core {
                     .await
                     {
                         Ok(saved) if !saved.is_empty() => Some(saved),
-                        Err(error @ CoreError::CredentialStoreUnavailable(_)) => {
-                            return Err(error);
-                        }
-                        _ => None,
+                        Ok(_) => None,
+                        Err(error) if credentials::is_missing(&error) => None,
+                        // One that can't be read must not turn into the
+                        // account's password, sent to the SMTP server instead.
+                        Err(error) => return Err(error),
                     };
                 }
                 id

@@ -158,8 +158,11 @@ pub(crate) async fn password(
     if config.settings.connection.smtp_username.is_some() {
         match credentials::load_async(store.clone(), config.id, Slot::SmtpPassword).await {
             Ok(own) if !own.is_empty() => return Ok(own),
-            Err(error @ CoreError::CredentialStoreUnavailable(_)) => return Err(error),
-            _ => {}
+            Ok(_) => {}
+            Err(error) if credentials::is_missing(&error) => {}
+            // One that can't be read must not turn into the account's
+            // password, sent to the SMTP server instead.
+            Err(error) => return Err(error),
         }
     }
     credentials::load_async(store, config.id, Slot::Password).await

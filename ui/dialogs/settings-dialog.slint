@@ -585,6 +585,10 @@ export component SettingsDialog inherits Rectangle {
     in-out property <bool> custom_oauth_open: false;
     in-out property <bool> account_form_open: false;
     private property <bool> account_editing: false;
+    // An edit left without a password keeps the saved one, unless the
+    // account has to sign in again: its server refused that password, or
+    // this device has none yet, as after a restore.
+    private property <bool> keeps_account_password: false;
     private property <bool> show_account_status: false;
     in-out property <bool> delete_data_confirmation: false;
     in-out property <bool> delete_account_confirmation: false;
@@ -1196,7 +1200,7 @@ export component SettingsDialog inherits Rectangle {
     }
 
     private property <bool> account_form_valid: root.account_email != ""
-        && root.account_password != ""
+        && (root.account_password != "" || root.keeps_account_password)
         && AccountDiscovery.ready
         && (root.account_protocol == "jmap" || (
             root.incoming_host != ""
@@ -1230,6 +1234,7 @@ export component SettingsDialog inherits Rectangle {
                 || account.smtp_login != "automatic"
                 || account.smtp_username != "";
             root.account_password = "";
+            root.keeps_account_password = account.status != "needs_reauth";
             root.account_editing = true;
             root.show_account_status = false;
             root.account_form_open = true;
@@ -1272,6 +1277,7 @@ export component SettingsDialog inherits Rectangle {
 
     function open_new_mail_account() {
         root.account_editing = false;
+        root.keeps_account_password = false;
         root.account_email = "";
         AccountDiscovery.state = "";
         AccountDiscovery.confirmed = false;
@@ -5145,22 +5151,25 @@ export component SettingsDialog inherits Rectangle {
                                 height: self.preferred-height;
                                 padding-right: 4px;
                                 spacing: 10px;
+                                // An edit keeps the account's address: edits
+                                // find the account by it, so another address
+                                // would add another account.
                                 if !root.compact : HorizontalBox {
                                     padding: 0px;
                                     height: 57px;
                                     spacing: 10px;
-                                    FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: @tr("Email address"); value <=> root.account_email; placeholder: @tr("name@example.com"); label-color: root.secondary-text; edited(value) => { root.suggest-servers(value); } }
+                                    FormField { enabled: !root.account_setup_in_progress && !root.account_editing; horizontal-stretch: 1; label: @tr("Email address"); value <=> root.account_email; placeholder: @tr("name@example.com"); label-color: root.secondary-text; edited(value) => { root.suggest-servers(value); } }
                                     FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: @tr("Username"); value <=> root.account_username; placeholder: @tr("Usually your email address"); label-color: root.secondary-text; }
                                 }
                                 if root.compact : VerticalBox {
                                     padding: 0px;
                                     height: 124px;
                                     spacing: 10px;
-                                    FormField { enabled: !root.account_setup_in_progress; height: 57px; label: @tr("Email address"); value <=> root.account_email; placeholder: @tr("name@example.com"); label-color: root.secondary-text; edited(value) => { root.suggest-servers(value); } }
+                                    FormField { enabled: !root.account_setup_in_progress && !root.account_editing; height: 57px; label: @tr("Email address"); value <=> root.account_email; placeholder: @tr("name@example.com"); label-color: root.secondary-text; edited(value) => { root.suggest-servers(value); } }
                                     FormField { enabled: !root.account_setup_in_progress; height: 57px; label: @tr("Username"); value <=> root.account_username; placeholder: @tr("Usually your email address"); label-color: root.secondary-text; }
                                 }
                                 if !root.account_editing && AccountDiscovery.state != "" : AccountDiscoveryNotice { enabled: !root.account_setup_in_progress; text-color: root.secondary-text; }
-                                FormField { enabled: !root.account_setup_in_progress; height: 57px; label: root.account_protocol == "jmap" ? @tr("Password, app password, or API token") : @tr("Password or app password"); value <=> root.account_password; placeholder: @tr("Stored securely in your system keyring"); input-type: password; label-color: root.secondary-text; }
+                                FormField { enabled: !root.account_setup_in_progress; height: 57px; label: root.account_protocol == "jmap" ? @tr("Password, app password, or API token") : @tr("Password or app password"); value <=> root.account_password; placeholder: root.keeps_account_password ? @tr("Leave blank to keep the current one") : @tr("Stored securely in your system keyring"); input-type: password; label-color: root.secondary-text; }
                                 // POP3 mail exists only on this device, so an account
                                 // never switches to or from POP3.
                                 if !(root.account_editing && root.account_protocol == "pop3") : HorizontalBox {
