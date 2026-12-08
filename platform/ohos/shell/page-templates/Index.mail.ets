@@ -792,8 +792,9 @@ struct Index {
     } finally {
       if (data !== undefined) {
         try {
-          // The records have been read; let the pasteboard release the
-          // delayed/remote data and the picture's backing memory.
+          // The records have been read. A copy from another device keeps the
+          // pasteboard's link to that device open until the paste completes;
+          // a local copy needs nothing.
           data.pasteComplete();
         } catch (error) {
           hilog.error(0x0000, LOG_TAG, 'clipboard complete failed: %{public}s',
@@ -811,11 +812,12 @@ struct Index {
   // side reads it when the paste uses it and removes the staging file.
   private async packClipboardImage(
     record: pasteboard.PasteDataRecord, requestId: number): Promise<string | undefined> {
+    let pixelMap: image.PixelMap | undefined = undefined;
     let packer: image.ImagePacker | undefined = undefined;
     let path = '';
     try {
       const value = await record.getData(pasteboard.MIMETYPE_PIXELMAP);
-      const pixelMap = value as image.PixelMap;
+      pixelMap = value as image.PixelMap;
       packer = image.createImagePacker();
       const png = await packer.packToData(pixelMap, { format: 'image/png', quality: 100 });
       if (png.byteLength > CLIPBOARD_IMAGE_LIMIT) {
@@ -843,6 +845,8 @@ struct Index {
       return undefined;
     } finally {
       packer?.release();
+      // Let go of the picture's pixels now rather than at garbage collection.
+      pixelMap?.release();
     }
   }
 
