@@ -18,6 +18,7 @@ use std::{cell::RefCell, ops::ControlFlow, rc::Rc};
 slint::slint! {
     #[edition = "1.19"]
     import { SettingsDialog } from "../ui/dialogs/settings-dialog.slint";
+    import { AccountRow } from "../ui/models.slint";
 
     export component AccountFormHarness inherits Window {
         preferred-width: 1320px;
@@ -62,6 +63,57 @@ slint::slint! {
             }
         }
     }
+
+    export component EditAccountHarness inherits Window {
+        preferred-width: 1320px;
+        preferred-height: 800px;
+        in-out property <int> edit-account: -1;
+        in-out property <string> password;
+        in-out property <bool> compact;
+        callback connect(string, string);
+
+        SettingsDialog {
+            width: parent.width;
+            height: parent.height;
+            settings_tab: "Accounts";
+            compact: root.compact;
+            sign-in-account <=> root.edit-account;
+            account_password <=> root.password;
+            connected_accounts: [{
+                id: 7,
+                email: "me@example.com",
+                provider: "generic",
+                mail_protocol: "imap",
+                username: "me",
+                incoming_security: "tls",
+                smtp_security: "tls",
+                incoming_host: "imap.example.com",
+                incoming_port: "993",
+                smtp_host: "smtp.example.com",
+                smtp_port: "465",
+                incoming_login: "automatic",
+                smtp_login: "automatic",
+            }, {
+                id: 8,
+                email: "refused@example.com",
+                provider: "generic",
+                mail_protocol: "imap",
+                username: "refused",
+                status: "needs_reauth",
+                incoming_security: "tls",
+                smtp_security: "tls",
+                incoming_host: "imap.example.com",
+                incoming_port: "993",
+                smtp_host: "smtp.example.com",
+                smtp_port: "465",
+                incoming_login: "automatic",
+                smtp_login: "automatic",
+            }];
+            add_password_account(protocol, email, username, password, jmap-url, incoming-host, incoming-port, smtp-host, smtp-port) => {
+                root.connect(email, password);
+            }
+        }
+    }
 }
 
 struct Headless;
@@ -90,8 +142,8 @@ fn shown(window: &slint::Window, property: AccessibleStringProperty, value: &str
 
 /// The shown text input whose placeholder reads `placeholder`. The
 /// placeholder is its own element, just ahead of the input in the tree.
-fn field(ui: &AccountFormHarness, placeholder: &str) -> ItemRc {
-    let inner = WindowInner::from_pub(ui.window());
+fn field(window: &slint::Window, placeholder: &str) -> ItemRc {
+    let inner = WindowInner::from_pub(window);
     let mut after_placeholder = false;
     ItemRc::new_root(inner.component())
         .visit_descendants(|item| {
@@ -115,11 +167,11 @@ fn field(ui: &AccountFormHarness, placeholder: &str) -> ItemRc {
 
 /// Replaces the field's text the way typing does.
 fn type_into(ui: &AccountFormHarness, placeholder: &str, text: &str) {
-    field(ui, placeholder).accessible_action(&AccessibilityAction::SetValue(text.into()));
+    field(ui.window(), placeholder).accessible_action(&AccessibilityAction::SetValue(text.into()));
 }
 
 fn shows(ui: &AccountFormHarness, placeholder: &str) -> String {
-    field(ui, placeholder)
+    field(ui.window(), placeholder)
         .accessible_string_property(AccessibleStringProperty::Value)
         .unwrap_or_default()
         .to_string()
@@ -195,6 +247,7 @@ fn shows_label(window: &slint::Window, label: &str) -> bool {
 
 const EMAIL: &str = "name@example.com";
 const PASSWORD: &str = "Stored securely in your system keyring";
+const KEEP_PASSWORD: &str = "Leave blank to keep the current one";
 
 #[test]
 fn account_form_fields_follow_their_values() {
@@ -303,4 +356,120 @@ fn an_account_that_only_receives_needs_no_smtp_server() {
     assert!(!shows_label(ui.window(), "SMTP sign-in"));
     press(ui.window(), "Connect account");
     assert_eq!(submitted.borrow().len(), 1);
+}
+
+/// Editing an account keeps its saved password when the field is left
+/// blank, so Save works without typing it again (#584).
+#[test]
+fn an_edit_saves_without_the_password_again() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let ui = EditAccountHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(1320, 800));
+    ui.show().unwrap();
+    let submitted = Rc::new(RefCell::new(Vec::new()));
+    let recorded = submitted.clone();
+    ui.on_connect(move |email, password| {
+        recorded
+            .borrow_mut()
+            .push((email.to_string(), password.to_string()));
+    });
+
+    ui.set_edit_account(7);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(ui.get_password(), "");
+    assert!(shows_label(ui.window(), KEEP_PASSWORD));
+    press(ui.window(), "Save account");
+    assert_eq!(
+        submitted.borrow().as_slice(),
+        [("me@example.com".to_owned(), String::new())]
+    );
+}
+
+/// An account that has to sign in again, because its server refused the
+/// saved password or this device has none, asks for the password, as a new
+/// account does (#584).
+#[test]
+fn an_account_that_has_to_sign_in_again_asks_for_its_password() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let ui = EditAccountHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(1320, 800));
+    ui.show().unwrap();
+    let submitted = Rc::new(RefCell::new(Vec::new()));
+    let recorded = submitted.clone();
+    ui.on_connect(move |email, password| {
+        recorded
+            .borrow_mut()
+            .push((email.to_string(), password.to_string()));
+    });
+
+    ui.set_edit_account(8);
+    slint::platform::update_timers_and_animations();
+    assert!(shows_label(ui.window(), PASSWORD));
+    assert!(!shows_label(ui.window(), KEEP_PASSWORD));
+    press(ui.window(), "Save account");
+    assert!(submitted.borrow().is_empty());
+
+    ui.set_password("new-secret".into());
+    press(ui.window(), "Save account");
+    assert_eq!(
+        submitted.borrow().as_slice(),
+        [("refused@example.com".to_owned(), "new-secret".to_owned())]
+    );
+
+    // Each edit decides for its own account, and a new account always
+    // needs a password.
+    ui.set_edit_account(7);
+    slint::platform::update_timers_and_animations();
+    assert!(shows_label(ui.window(), KEEP_PASSWORD));
+    press(ui.window(), "Add mail account");
+    assert!(shows_label(ui.window(), PASSWORD));
+    assert!(!shows_label(ui.window(), KEEP_PASSWORD));
+}
+
+/// An edit keeps the account's address. Edits find the account by it, so
+/// another address would add another account.
+#[test]
+fn an_edit_keeps_the_accounts_address() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let ui = EditAccountHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(1320, 800));
+    ui.show().unwrap();
+    let address = |window: &slint::Window, property| {
+        field(window, EMAIL)
+            .accessible_string_property(property)
+            .unwrap_or_default()
+            .to_string()
+    };
+
+    ui.set_edit_account(7);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(
+        address(ui.window(), AccessibleStringProperty::Value),
+        "me@example.com"
+    );
+    assert_eq!(
+        address(ui.window(), AccessibleStringProperty::Enabled),
+        "false"
+    );
+
+    // A new account's address is typed in.
+    press(ui.window(), "Add mail account");
+    assert_eq!(address(ui.window(), AccessibleStringProperty::Value), "");
+    assert_eq!(
+        address(ui.window(), AccessibleStringProperty::Enabled),
+        "true"
+    );
+
+    // The phone layout has a field of its own.
+    ui.set_compact(true);
+    ui.set_edit_account(7);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(
+        address(ui.window(), AccessibleStringProperty::Value),
+        "me@example.com"
+    );
+    assert_eq!(
+        address(ui.window(), AccessibleStringProperty::Enabled),
+        "false"
+    );
 }
