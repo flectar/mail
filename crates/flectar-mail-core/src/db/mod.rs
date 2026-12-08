@@ -249,6 +249,10 @@ pub(crate) fn startup_presentation(path: &Path) -> StartupPresentation {
             Some(false) => MailGrouping::Messages,
             _ => MailGrouping::Conversations,
         },
+        sidebar_views: value
+            .get("sidebarViews")
+            .and_then(|views| serde_json::from_value(views.clone()).ok())
+            .unwrap_or_default(),
     }
 }
 
@@ -920,6 +924,27 @@ mod startup_preference_tests {
         assert_eq!(
             startup_presentation(&temp.path().join("missing.db")).grouping,
             MailGrouping::Conversations
+        );
+    }
+
+    #[test]
+    fn startup_sidebar_shows_the_mailboxes_where_they_were_chosen() {
+        use crate::models::{SidebarView, SidebarVisibility};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO app_settings (key, value)
+             VALUES ('settings', '{\"sidebarViews\": {\"spam\": \"underMore\"}}');",
+        )
+        .unwrap();
+        drop(conn);
+        let views = startup_presentation(&path).sidebar_views;
+        assert_eq!(views.get(SidebarView::Spam), SidebarVisibility::UnderMore);
+        assert_eq!(
+            views.get(SidebarView::Snoozed),
+            SidebarVisibility::IfNotEmpty
         );
     }
 

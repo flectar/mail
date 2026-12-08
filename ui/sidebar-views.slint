@@ -1,0 +1,11 @@
+import { MailboxRole, SidebarViewChoice, SidebarVisibility } from "models.slint";
+
+// Where the sidebar shows each built-in mailbox (src/sidebar_views.rs,
+// #665). A choice applies to the mailbox of every account and of All
+// accounts, and syncs to the other devices.
+export global SidebarViewsUi {
+    // Every built-in mailbox with a choice, in the sidebar's order.
+    in property <[SidebarViewChoice]> views;
+    // Shows the mailbox with this role where the visibility says.
+    callback choose(MailboxRole, SidebarVisibility);
+}
