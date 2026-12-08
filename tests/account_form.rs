@@ -18,6 +18,7 @@ use std::{cell::RefCell, ops::ControlFlow, rc::Rc};
 slint::slint! {
     #[edition = "1.19"]
     import { SettingsDialog } from "../ui/dialogs/settings-dialog.slint";
+    import { AccountRow } from "../ui/models.slint";
 
     export component AccountFormHarness inherits Window {
         preferred-width: 1320px;
@@ -59,6 +60,40 @@ slint::slint! {
             account_sends_mail <=> root.sends-mail;
             add_password_account(protocol, email, username, password, jmap-url, incoming-host, incoming-port, smtp-host, smtp-port) => {
                 root.connect(smtp-host, smtp-port);
+            }
+        }
+    }
+
+    export component EditAccountHarness inherits Window {
+        preferred-width: 1320px;
+        preferred-height: 800px;
+        in-out property <int> edit-account: -1;
+        in-out property <string> password;
+        callback connect(string, string);
+
+        SettingsDialog {
+            width: parent.width;
+            height: parent.height;
+            settings_tab: "Accounts";
+            sign-in-account <=> root.edit-account;
+            account_password <=> root.password;
+            connected_accounts: [{
+                id: 7,
+                email: "me@example.com",
+                provider: "generic",
+                mail_protocol: "imap",
+                username: "me",
+                incoming_security: "tls",
+                smtp_security: "tls",
+                incoming_host: "imap.example.com",
+                incoming_port: "993",
+                smtp_host: "smtp.example.com",
+                smtp_port: "465",
+                incoming_login: "automatic",
+                smtp_login: "automatic",
+            }];
+            add_password_account(protocol, email, username, password, jmap-url, incoming-host, incoming-port, smtp-host, smtp-port) => {
+                root.connect(email, password);
             }
         }
     }
@@ -303,4 +338,34 @@ fn an_account_that_only_receives_needs_no_smtp_server() {
     assert!(!shows_label(ui.window(), "SMTP sign-in"));
     press(ui.window(), "Connect account");
     assert_eq!(submitted.borrow().len(), 1);
+}
+
+/// Editing an account keeps its saved password when the field is left
+/// blank, so Save works without typing it again (#584).
+#[test]
+fn an_edit_saves_without_the_password_again() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let ui = EditAccountHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(1320, 800));
+    ui.show().unwrap();
+    let submitted = Rc::new(RefCell::new(Vec::new()));
+    let recorded = submitted.clone();
+    ui.on_connect(move |email, password| {
+        recorded
+            .borrow_mut()
+            .push((email.to_string(), password.to_string()));
+    });
+
+    ui.set_edit_account(7);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(ui.get_password(), "");
+    assert!(shows_label(
+        ui.window(),
+        "Leave blank to keep the current one"
+    ));
+    press(ui.window(), "Save account");
+    assert_eq!(
+        submitted.borrow().as_slice(),
+        [("me@example.com".to_owned(), String::new())]
+    );
 }

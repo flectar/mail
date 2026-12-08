@@ -6212,6 +6212,7 @@ msgid "SMTP password"
 msgstr ""
 
 #: ui/components/mail-security-fields.slint:325
+#: ui/components/mail-security-fields.slint:325
 msgid "Leave blank to keep the current one"
 msgstr ""
 

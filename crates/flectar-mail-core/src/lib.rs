@@ -2701,9 +2701,6 @@ impl Core {
         if args.connection.incoming_login == LoginMethod::None {
             args.connection.incoming_login = LoginMethod::Automatic;
         }
-        if args.password.is_empty() {
-            return Err(CoreError::Auth("email and password are required".into()));
-        }
         if args.username.len() > 512
             || args
                 .connection
@@ -2755,6 +2752,25 @@ impl Core {
                 "{} is already added",
                 existing.email
             )));
+        }
+        // An edit that leaves the password blank keeps the one saved (#584).
+        if args.password.is_empty()
+            && let Some(existing) = &existing
+        {
+            args.password = match credentials::load_async(
+                self.credentials.clone(),
+                existing.id,
+                Slot::Password,
+            )
+            .await
+            {
+                Ok(saved) => saved,
+                Err(error @ CoreError::CredentialStoreUnavailable(_)) => return Err(error),
+                Err(_) => String::new(),
+            };
+        }
+        if args.password.is_empty() {
+            return Err(CoreError::Auth("email and password are required".into()));
         }
         // POP3 mail exists only on this device, so it can't move to or from
         // a protocol that keeps mail on the server.

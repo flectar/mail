@@ -527,6 +527,62 @@ async fn an_account_is_added_and_edited_next_to_mail_kept_on_this_device() {
     assert_eq!(edited.id, account.id);
 }
 
+/// An edit that leaves the password blank signs in with the saved one and
+/// keeps it, while a new account still needs one (#584).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_without_the_password_keeps_the_saved_one() {
+    let (pop3_port, commands) = pop3_server(Vec::new()).await;
+    let (smtp_port, _delivered, sign_ins) = recording_smtp_server().await;
+    let temp = tempfile::tempdir().unwrap();
+    let credentials = Arc::new(DevelopmentFileCredentialStore::new(
+        temp.path().join("credentials.json"),
+    ));
+    let core = Core::start_mail_ui_with_credentials(Paths::for_tests(temp.path()), credentials)
+        .await
+        .unwrap();
+
+    let mut args = pop3_args(pop3_port, smtp_port);
+    args.password = String::new();
+    let error = core.add_account_password(args.clone()).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "auth failed: email and password are required"
+    );
+    assert!(core.list_accounts().await.unwrap().is_empty());
+
+    args.password = "secret".into();
+    let account = core.add_account_password(args.clone()).await.unwrap();
+    commands.lock().unwrap().clear();
+    sign_ins.lock().unwrap().clear();
+
+    args.password = String::new();
+    args.display_name = Some("Me, edited".into());
+    let edited = core.add_account_password(args.clone()).await.unwrap();
+    assert_eq!(edited.id, account.id);
+    assert!(
+        commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|command| command == "PASS secret")
+    );
+    assert_eq!(
+        sign_ins.lock().unwrap().as_slice(),
+        [auth_plain("me", "secret")]
+    );
+
+    // The saved password is still there for the next edit.
+    commands.lock().unwrap().clear();
+    core.add_account_password(args).await.unwrap();
+    assert!(
+        commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|command| command == "PASS secret")
+    );
+}
+
 /// An SMTP server can sign in with its own username and password, kept
 /// through edits that don't repeat the password, or take mail with no
 /// sign-in, and an account without one only receives mail (#252).
