@@ -3,9 +3,13 @@
 //! of a message another device scheduled.
 
 use flectar_mail_core::Core;
-use flectar_mail_core::accounts::credentials::DevelopmentFileCredentialStore;
+use flectar_mail_core::accounts::credentials::{
+    CredentialStore, DevelopmentFileCredentialStore, Slot,
+};
 use flectar_mail_core::config::Paths;
+use flectar_mail_core::error::{CoreError, Result};
 use flectar_mail_core::models::*;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -581,6 +585,87 @@ async fn an_edit_without_the_password_keeps_the_saved_one() {
             .iter()
             .any(|command| command == "PASS secret")
     );
+}
+
+/// Secrets saved in memory, where one of them can be made unreadable, as
+/// when two keyring entries match it.
+#[derive(Default)]
+struct Secrets {
+    saved: Mutex<HashMap<(i64, Slot), String>>,
+    unreadable: Mutex<Option<(i64, Slot)>>,
+}
+
+impl CredentialStore for Secrets {
+    fn store(&self, account_id: i64, slot: Slot, secret: &str) -> Result<()> {
+        self.saved
+            .lock()
+            .unwrap()
+            .insert((account_id, slot), secret.into());
+        Ok(())
+    }
+
+    fn load(&self, account_id: i64, slot: Slot) -> Result<String> {
+        if *self.unreadable.lock().unwrap() == Some((account_id, slot)) {
+            return Err(CoreError::Keyring(
+                "Entry is matched by 2 credentials".into(),
+            ));
+        }
+        self.saved
+            .lock()
+            .unwrap()
+            .get(&(account_id, slot))
+            .cloned()
+            .ok_or_else(|| CoreError::Auth("no stored credential".into()))
+    }
+
+    fn delete(&self, account_id: i64, slot: Slot) -> Result<()> {
+        self.saved.lock().unwrap().remove(&(account_id, slot));
+        Ok(())
+    }
+
+    fn delete_all(&self, account_id: i64) -> Result<()> {
+        self.saved
+            .lock()
+            .unwrap()
+            .retain(|(id, _), _| *id != account_id);
+        Ok(())
+    }
+}
+
+/// An edit without the password needs one when this device has none saved,
+/// as after a restore, and reports a saved one it can't read rather than
+/// asking for it again (#584).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_without_the_password_needs_a_saved_one_it_can_read() {
+    let (pop3_port, _) = pop3_server(Vec::new()).await;
+    let (smtp_port, _delivered, sign_ins) = recording_smtp_server().await;
+    let temp = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(Secrets::default());
+    let core = Core::start_mail_ui_with_credentials(Paths::for_tests(temp.path()), secrets.clone())
+        .await
+        .unwrap();
+    let mut args = pop3_args(pop3_port, smtp_port);
+    let account = core.add_account_password(args.clone()).await.unwrap();
+    sign_ins.lock().unwrap().clear();
+    args.password = String::new();
+
+    *secrets.unreadable.lock().unwrap() = Some((account.id, Slot::Password));
+    let error = core.add_account_password(args.clone()).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "keyring error: Entry is matched by 2 credentials"
+    );
+
+    *secrets.unreadable.lock().unwrap() = None;
+    secrets.delete(account.id, Slot::Password).unwrap();
+    let error = core.add_account_password(args).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "auth failed: email and password are required"
+    );
+
+    // Neither edit got as far as signing in.
+    assert!(sign_ins.lock().unwrap().is_empty());
 }
 
 /// An SMTP server can sign in with its own username and password, kept

@@ -2765,8 +2765,9 @@ impl Core {
             .await
             {
                 Ok(saved) => saved,
-                Err(error @ CoreError::CredentialStoreUnavailable(_)) => return Err(error),
-                Err(_) => String::new(),
+                // None saved, as on a restored device: it's typed again.
+                Err(error) if credentials::is_missing(&error) => String::new(),
+                Err(error) => return Err(error),
             };
         }
         if args.password.is_empty() {
