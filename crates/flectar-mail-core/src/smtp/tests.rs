@@ -209,6 +209,15 @@ async fn a_send_already_past_its_deadline_writes_nothing() {
 /// Sends over TLS, which an OAuth token needs, through an SMTP server that
 /// answers every sign-in with `reply`.
 async fn send_refused_sign_in(auth: SmtpAuth, reply: &str) -> Result<()> {
+    send_refused_sign_in_from(|_| {}, auth, reply).await
+}
+
+/// [`send_refused_sign_in`] from the test account as `adjust` leaves it.
+async fn send_refused_sign_in_from(
+    adjust: impl FnOnce(&mut AccountConfig),
+    auth: SmtpAuth,
+    reply: &str,
+) -> Result<()> {
     use crate::sieve::test_server::{CERT, acceptor};
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -233,6 +242,7 @@ async fn send_refused_sign_in(auth: SmtpAuth, reply: &str) -> Result<()> {
     let mut config = account(port);
     config.settings.connection.smtp_security = ConnectionSecurity::Tls;
     config.settings.connection.trusted_certificate_pem = CERT.into();
+    adjust(&mut config);
     send_raw_before(
         &config,
         &auth,
@@ -275,6 +285,38 @@ async fn smtp_auth_turned_off_fails_the_send_instead_of_asking_for_a_sign_in() {
     )
     .await;
     assert!(matches!(result, Err(CoreError::Auth(_))), "{result:?}");
+}
+
+/// A shared mailbox signs in to SMTP as its Outlook account, which is the
+/// one Exchange checks, so that's the account an administrator turns SMTP
+/// AUTH on for.
+#[tokio::test]
+async fn smtp_auth_turned_off_for_a_shared_mailbox_names_its_outlook_account() {
+    let reply = "535 5.7.139 Authentication unsuccessful, SmtpClientAuthentication is disabled for the Mailbox. Visit https://aka.ms/smtp_auth_disabled for more information.";
+    let shared = |config: &mut AccountConfig| {
+        config.provider = Provider::Microsoft;
+        config.auth_kind = AuthKind::Oauth2;
+        config.email = "sales@contoso.test".into();
+        config.username = "sales@contoso.test".into();
+        config.settings.connection.oauth_login_email = Some("megan@contoso.test".into());
+    };
+    match send_refused_sign_in_from(shared, SmtpAuth::XOAuth2("token".into()), reply).await {
+        Err(CoreError::Smtp(error)) => {
+            assert!(
+                error.contains("Authenticated SMTP turned off for megan@contoso.test"),
+                "{error}"
+            );
+            assert!(
+                error.contains("turn it on for megan@contoso.test"),
+                "{error}"
+            );
+            assert!(!error.contains("this mailbox"), "{error}");
+            assert!(error.contains(&reply[4..]), "{error}");
+            assert!(crate::queue::has_permanent_smtp_reply(&error), "{error}");
+            assert!(!crate::queue::is_connection_failure(&error), "{error}");
+        }
+        other => panic!("expected a refusal for good, got {other:?}"),
+    }
 }
 
 #[tokio::test]
