@@ -147,6 +147,18 @@ pub(crate) fn load_tab(app: &AppWindow, runtime: &Handle, core: Arc<Core>, confi
     let ui = app.global::<AccountMailPreferences>();
     ui.set_auto_reply_status("".into());
     ui.set_auto_reply_saving(false);
+    // The app sets Outlook's through Microsoft Graph as the user who signed
+    // in, which for a shared mailbox is the Outlook account it opens with.
+    if config.is_shared_mailbox() {
+        ui.set_auto_reply_supported(false);
+        ui.set_auto_reply_unsupported_text(translated(
+            app,
+            &UiMessage::plain(
+                "Flectar Mail can't set a shared mailbox's automatic replies. In Outlook on the web, open the mailbox with Open another mailbox, then set them in its settings.",
+            ),
+        ));
+        return;
+    }
     let cant = match config.mail_protocol {
         MailProtocol::Pop3 => UiMessage::plain(
             "POP3 accounts can't have automatic replies from Flectar Mail. Your provider's webmail may offer them.",
