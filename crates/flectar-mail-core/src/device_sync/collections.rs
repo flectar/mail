@@ -73,6 +73,7 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "keepMessagesOpen",
     "workspaceLayout",
     "monochromeSidebarIcons",
+    "sidebarViews",
     "corners",
     "language",
     "timeFormat",

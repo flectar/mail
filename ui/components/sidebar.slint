@@ -337,6 +337,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                             || entry.mailbox.scope == "Unified Spam"
                             || entry.mailbox.scope == "Unified Trash";
                         mail-drop-copies: entry.mailbox.scope == "Unified Starred";
+                        view: entry.view;
                         icon: entry.mailbox.scope == "Unified Starred" ? @image-url("../icons/lucide/filled/star.svg")
                             : entry.mailbox.scope == "Unified Sent" ? @image-url("../icons/lucide/filled/paper-airplane.svg")
                             : entry.mailbox.scope == "Unified Spam" ? @image-url("../icons/lucide/filled/alert.svg")
@@ -369,6 +370,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         row-height: root.touch-row;
                         label: MailboxWords.name(MailboxRole.snoozed);
                         scope: "Snoozed";
+                        view: entry.view;
                         icon: @image-url("../icons/lucide/filled/alarm-clock.svg");
                         selected: root.selected-scope == "Snoozed";
                         sidebar-background: root.background-color;
@@ -388,6 +390,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         row-height: root.touch-row;
                         label: MailboxWords.name(MailboxRole.scheduled);
                         scope: "Scheduled";
+                        view: entry.view;
                         icon: @image-url("../icons/lucide/filled/clock.svg");
                         selected: root.selected-scope == "Scheduled";
                         sidebar-background: root.background-color;
@@ -673,6 +676,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                             && entry.mailbox.role != MailboxRole.drafts)
                             || entry.mailbox.role == MailboxRole.starred);
                         mail-drop-copies: entry.mailbox.role == MailboxRole.starred;
+                        view: entry.view;
                         left-padding: SidebarStyle.icon-left + entry.mailbox.depth * SidebarStyle.branch-indent;
                         icon: entry.mailbox.role == MailboxRole.inbox ? @image-url("../icons/lucide/filled/inbox-flectar.svg")
                             : entry.mailbox.role == MailboxRole.starred ? @image-url("../icons/lucide/filled/star.svg")
@@ -787,8 +791,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         set-label-listed(id, listed) => { root.request-set-label-listed(id, listed); }
                     }
 
-                    // The labels Gmail's label list doesn't show open between
-                    // More and Less, as in Gmail (#253).
+                    // The labels Gmail's label list doesn't show open below
+                    // More, which turns into Less, as in Gmail (#253).
                     if entry.kind == SidebarRowKind.account-labels-more: SidebarItem {
                         x: 0px;
                         interactive: entry.show_row;
@@ -796,9 +800,34 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         width: parent.width;
                         row-height: root.touch-row;
                         label: entry.open ? @tr("Less") : @tr("More");
-                        accessible-name: entry.open ? @tr("Show fewer labels") : @tr("Show more labels");
+                        row-description: @tr("Labels Gmail's label list doesn't show");
+                        disclosure: true;
+                        disclosure-open: entry.open;
                         scope: "";
                         left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
+                        icon: entry.open ? @image-url("../icons/lucide/outline/chevron-up.svg") : @image-url("../icons/lucide/outline/chevron-down.svg");
+                        sidebar-background: root.background-color;
+                        selection-background: root.selection-background;
+                        accent-color: root.accent-color;
+                        body-color: root.body-color;
+                        muted-color: root.muted-color;
+                        icon-color: root.muted-color;
+                        clicked(scope) => { root.toggle-section(entry.key, !entry.open); }
+                    }
+
+                    // The mailboxes chosen to wait under More open below it,
+                    // as in Gmail and Proton Mail (#665).
+                    if entry.kind == SidebarRowKind.mailboxes-more: SidebarItem {
+                        x: 0px;
+                        interactive: entry.show_row;
+                        y: 0px;
+                        width: parent.width;
+                        row-height: root.touch-row;
+                        label: entry.open ? @tr("Less") : @tr("More");
+                        row-description: @tr("Mailboxes kept under More");
+                        disclosure: true;
+                        disclosure-open: entry.open;
+                        scope: "";
                         icon: entry.open ? @image-url("../icons/lucide/outline/chevron-up.svg") : @image-url("../icons/lucide/outline/chevron-down.svg");
                         sidebar-background: root.background-color;
                         selection-background: root.selection-background;
