@@ -3146,8 +3146,7 @@ impl Core {
         provider: Provider,
         open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
     ) -> Result<Account> {
-        self.start_oauth_with_scopes(provider, &[], None, open_url)
-            .await
+        self.start_oauth_with_scopes(provider, &[], open_url).await
     }
 
     /// Connect mail and, when explicitly requested in account settings,
@@ -3164,7 +3163,7 @@ impl Core {
     {
         let consent_extra = oauth_calendar_scopes(provider, connect_calendar);
         let account = self
-            .start_oauth_with_scopes(provider, consent_extra, None, open_url.clone())
+            .start_oauth_with_scopes(provider, consent_extra, open_url.clone())
             .await?;
         if connect_calendar {
             match provider {
@@ -3184,31 +3183,10 @@ impl Core {
         Ok(account)
     }
 
-    /// Connect a Microsoft 365 shared mailbox via OAuth2 (XOAUTH2). The user
-    /// signs in as their licensed Microsoft 365 account (which must have Full
-    /// Access and Send As permissions on the shared mailbox), and Flectar Mail
-    /// authenticates IMAP and SMTP with `user=<shared_mailbox_email>` and the
-    /// delegate user's OAuth2 access token.
-    pub async fn start_microsoft_shared_mailbox_oauth<F>(
-        &self,
-        shared_mailbox_email: &str,
-        open_url: F,
-    ) -> Result<Account>
-    where
-        F: FnOnce(String) -> std::result::Result<(), String> + Send,
-    {
-        let shared_email = normalize_account_email(shared_mailbox_email).ok_or_else(|| {
-            CoreError::Auth("enter a valid shared mailbox email address".into())
-        })?;
-        self.start_oauth_with_scopes(Provider::Microsoft, &[], Some(&shared_email), open_url)
-            .await
-    }
-
     async fn start_oauth_with_scopes(
         &self,
         provider: Provider,
         consent_extra: &[&str],
-        shared_mailbox: Option<&str>,
         open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
     ) -> Result<Account> {
         let servers = match provider {
@@ -3216,11 +3194,6 @@ impl Core {
             Provider::Microsoft => &accounts::providers::MICROSOFT,
             Provider::Generic => return Err(CoreError::Auth("not an oauth provider".into())),
         };
-        if shared_mailbox.is_some() && provider != Provider::Microsoft {
-            return Err(CoreError::Auth(
-                "shared mailbox OAuth sign-in is only supported for Microsoft 365".into(),
-            ));
-        }
         credentials::check_available_async(self.credentials.clone()).await?;
         self.recover_incomplete_account_credentials().await?;
 
@@ -3236,11 +3209,7 @@ impl Core {
                 return Err(CoreError::Auth("sign-in cancelled".into()));
             }
         };
-        let is_shared = shared_mailbox
-            .is_some_and(|shared| !shared.eq_ignore_ascii_case(&outcome.email));
-        let email = shared_mailbox
-            .map(str::to_owned)
-            .unwrap_or_else(|| outcome.email.clone());
+        let email = outcome.email.clone();
         let existing = self
             .db
             .read({
@@ -3259,20 +3228,8 @@ impl Core {
             return self.reconnect(existing, outcome).await;
         }
 
-        let display_name = if is_shared {
-            None
-        } else {
-            outcome.display_name.clone()
-        };
-        let avatar_url = if is_shared {
-            None
-        } else {
-            outcome.avatar_url.clone()
-        };
-        let mut connection = servers.connection();
-        if is_shared {
-            connection.oauth_login_email = Some(outcome.email.clone());
-        }
+        let display_name = outcome.display_name.clone();
+        let avatar_url = outcome.avatar_url.clone();
         let id = self
             .db
             .write(move |conn| {
@@ -3293,7 +3250,7 @@ impl Core {
                         smtp_host: servers.smtp_host,
                         smtp_port: servers.smtp_port,
                     },
-                    &AccountSettings::new(connection),
+                    &AccountSettings::new(servers.connection()),
                     repo::accounts::CREDENTIAL_SETUP_STATE,
                 )
             })
@@ -3346,22 +3303,15 @@ impl Core {
         account_id: i64,
         open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
     ) -> Result<Account> {
-        let (account, config) = self
+        let account = self
             .db
-            .read(move |conn| {
-                Ok((
-                    repo::accounts::get(conn, account_id)?,
-                    repo::accounts::get_config(conn, account_id)?,
-                ))
-            })
-            .await?;
-        let account = account.ok_or_else(|| CoreError::NotFound("account".into()))?;
-        let config = config.ok_or_else(|| CoreError::NotFound("account".into()))?;
+            .read(move |conn| repo::accounts::get(conn, account_id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))?;
         // Only OAuth mailboxes reauth through the browser; password/IMAP
         // accounts recover by re-entering credentials in the account editor.
         let google_scopes;
         let consent_extra: &[&str] = match account.provider {
-            Provider::Microsoft if config.is_shared_mailbox() => &[],
             Provider::Microsoft => &[
                 oauth::providers::MS_ONLINE_MEETINGS_SCOPE,
                 oauth::providers::MS_CALENDARS_SCOPE,
@@ -3375,16 +3325,14 @@ impl Core {
             Provider::Generic => return Err(CoreError::Auth("not an oauth provider".into())),
         };
         credentials::check_available_async(self.credentials.clone()).await?;
-        let login_hint = config.oauth_login_email().to_owned();
         let outcome = tokio::select! {
             // Hint the provider at the account being repaired so the browser
             // preselects it instead of silently reusing whatever session is
-            // active (which then fails the mailbox check). For a shared
-            // mailbox, hint the licensed delegate user who owns the OAuth token.
+            // active (which then fails the mailbox check).
             r = oauth::flow::authorize_with_broker(
                 account.provider,
                 consent_extra,
-                Some(&login_hint),
+                Some(&account.email),
                 self.oauth_redirects.clone(),
                 open_url,
             ) => r?,
@@ -3457,15 +3405,8 @@ impl Core {
         outcome: oauth::flow::OAuthOutcome,
     ) -> Result<()> {
         let account_id = account.id;
-        let config = self
-            .db
-            .read(move |conn| repo::accounts::get_config(conn, account_id))
-            .await?
-            .ok_or_else(|| CoreError::NotFound("account".into()))?;
-        let is_shared = config.is_shared_mailbox();
-        let expected_login = config.oauth_login_email();
-        let respelled = sign_in_respells(account.provider, expected_login, &outcome.email)?;
-        if respelled && !is_shared {
+        let respelled = sign_in_respells(account.provider, &account.email, &outcome.email)?;
+        if respelled {
             let email = outcome.email.clone();
             self.db
                 .write(move |conn| {
@@ -3490,26 +3431,23 @@ impl Core {
                     outcome.client_secret,
                 )
                 .await?;
-            if !is_shared {
-                self.db
-                    .write(move |conn| {
-                        repo::accounts::update_oauth_identity(
-                            conn,
-                            account_id,
-                            display_name.as_deref(),
-                            avatar_url.as_deref(),
-                        )
-                    })
-                    .await?;
-            }
-            Ok(())
+            self.db
+                .write(move |conn| {
+                    repo::accounts::update_oauth_identity(
+                        conn,
+                        account_id,
+                        display_name.as_deref(),
+                        avatar_url.as_deref(),
+                    )
+                })
+                .await
         }
         .await;
         // Only an account that never signed in can have another spelling of
         // its Gmail address, so its worker waits paused with no work in
         // flight. It restarts with the new spelling even when the tokens
         // could not be stored.
-        if respelled && !is_shared {
+        if respelled {
             self.restart_actor(account_id).await;
         }
         if stored.is_ok() {
@@ -17579,17 +17517,11 @@ mod account_backup_import_tests {
     }
 
     #[tokio::test]
-    async fn microsoft_shared_mailbox_rejects_invalid_email_and_guards_graph() {
+    async fn imported_shared_mailboxes_keep_graph_features_off() {
         let temp = tempfile::tempdir().unwrap();
         let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
             .await
             .unwrap();
-
-        assert!(
-            core.start_microsoft_shared_mailbox_oauth("not-an-email", |_| Ok(()))
-                .await
-                .is_err()
-        );
 
         let mut shared = portable_imap("shared@contoso.com");
         shared.provider = Provider::Microsoft;

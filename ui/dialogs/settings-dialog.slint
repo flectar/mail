@@ -674,10 +674,7 @@ export component SettingsDialog inherits Rectangle {
     callback add_password_account(string, string, string, string, string, string, string, string, string);
     callback suggest_account_settings(string);
     callback start_oauth(string);
-    callback start_microsoft_shared_mailbox(string);
     callback reauth_account(int);
-    private property <bool> shared_mailbox_open: false;
-    private property <string> shared_mailbox_email: "";
     callback cancel_oauth();
     callback save_oauth_app(string, string, string);
     // Sign-in settings, shared with the welcome screen's. Saving closes it.
@@ -3088,7 +3085,7 @@ export component SettingsDialog inherits Rectangle {
                                 }
                             }
                             Rectangle {
-                                height: root.compact ? (root.oauth_in_progress ? 316px : 264px) : (root.oauth_in_progress ? 152px : 92px);
+                                height: root.compact ? (root.oauth_in_progress ? 260px : 208px) : (root.oauth_in_progress ? 152px : 92px);
                                 background: root.surface;
                                 border-radius: LayoutMetrics.container-radius;
                                 border-width: 1px;
@@ -3125,19 +3122,6 @@ export component SettingsDialog inherits Rectangle {
                                     }
                                     ProviderButton {
                                         horizontal-stretch: 1;
-                                        text: @tr("Shared mailbox");
-                                        icon: @image-url("../icons/brand/outlook.svg");
-                                        enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.microsoft_oauth_available;
-                                        tooltip-text: root.microsoft_oauth_available ? "" : @tr("Add app keys in Sign-in settings to enable this provider.");
-                                        foreground: root.body-text;
-                                        muted: root.muted-text;
-                                        surface: root.surface-raised;
-                                        hover-surface: root.accent-soft;
-                                        button-border: root.border-subtle;
-                                        clicked => { root.shared_mailbox_open = !root.shared_mailbox_open; }
-                                    }
-                                    ProviderButton {
-                                        horizontal-stretch: 1;
                                         text: @tr("Add mail account");
                                         icon: @image-url("../icons/lucide/outline/mail.svg");
                                         colorize-icon: true;
@@ -3160,61 +3144,8 @@ export component SettingsDialog inherits Rectangle {
                                     spacing: 8px;
                                     ProviderButton { text: @tr("Add Gmail"); icon: @image-url("../icons/brand/gmail.svg"); enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.google_oauth_available; tooltip-text: root.google_oauth_available ? "" : @tr("Add app keys in Sign-in settings to enable this provider."); foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.start_oauth("gmail"); } }
                                     ProviderButton { text: @tr("Add Outlook"); icon: @image-url("../icons/brand/outlook.svg"); enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.microsoft_oauth_available; tooltip-text: root.microsoft_oauth_available ? "" : @tr("Add app keys in Sign-in settings to enable this provider."); foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.start_oauth("microsoft"); } }
-                                    ProviderButton { text: @tr("Add Outlook shared mailbox"); icon: @image-url("../icons/brand/outlook.svg"); enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.microsoft_oauth_available; tooltip-text: root.microsoft_oauth_available ? "" : @tr("Add app keys in Sign-in settings to enable this provider."); foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.shared_mailbox_open = !root.shared_mailbox_open; } }
                                     ProviderButton { text: @tr("Add mail account"); icon: @image-url("../icons/lucide/outline/mail.svg"); colorize-icon: true; enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.open_new_mail_account(); } }
                                     if root.oauth_in_progress : Button { height: LayoutMetrics.touch-target; text: @tr("Cancel sign-in"); clicked => { root.cancel_oauth(); } }
-                                }
-                            }
-                            if root.shared_mailbox_open : Rectangle {
-                                border-radius: LayoutMetrics.corner-base;
-                                border-width: 1px;
-                                border-color: root.border-subtle;
-                                background: root.surface-raised;
-                                VerticalBox {
-                                    padding: 14px;
-                                    spacing: 10px;
-                                    Text {
-                                        text: @tr("Connect Microsoft 365 shared mailbox");
-                                        color: root.body-text;
-                                        font-size: TypeScale.body;
-                                        font-weight: 600;
-                                    }
-                                    Text {
-                                        text: @tr("Enter the shared mailbox address, then sign in with your licensed Microsoft 365 account that has Full Access and Send As permissions.");
-                                        color: root.muted-text;
-                                        font-size: TypeScale.caption;
-                                        wrap: word-wrap;
-                                        height: self.preferred-height;
-                                    }
-                                    LineEdit {
-                                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-                                        enabled: !root.oauth_in_progress;
-                                        input-label: @tr("Shared mailbox email address");
-                                        text <=> root.shared_mailbox_email;
-                                        placeholder-text: @tr("shared@company.com");
-                                    }
-                                    HorizontalBox {
-                                        padding: 0px;
-                                        spacing: 8px;
-                                        Button {
-                                            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-                                            text: @tr("Cancel");
-                                            enabled: !root.oauth_in_progress;
-                                            clicked => {
-                                                root.shared_mailbox_open = false;
-                                                root.shared_mailbox_email = "";
-                                            }
-                                        }
-                                        Button {
-                                            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-                                            primary: true;
-                                            text: @tr("Sign in with Microsoft");
-                                            enabled: !root.oauth_in_progress && !root.account_setup_in_progress && root.shared_mailbox_email != "";
-                                            clicked => {
-                                                root.start_microsoft_shared_mailbox(root.shared_mailbox_email);
-                                            }
-                                        }
-                                    }
                                 }
                             }
                             if root.oauth_in_progress && root.oauth_authorization_url != "" : OAuthBrowserHelp {

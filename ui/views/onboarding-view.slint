@@ -68,10 +68,7 @@ export component OnboardingView inherits Rectangle {
     callback add-password-account(string, string, string, string, string, string, string, string, string);
     callback suggest-account-settings(string);
     callback start-oauth(string);
-    callback start-microsoft-shared-mailbox(string);
     callback cancel-oauth();
-    private property <bool> shared-mailbox-open: false;
-    private property <string> shared-mailbox-email: "";
     callback import-accounts();
     // Join Flectar Mail Sync with a code from another device or the recovery
     // code: "code" or "recovery".
@@ -205,71 +202,6 @@ export component OnboardingView inherits Rectangle {
                     hover-surface: root.hover-surface;
                     button-border: root.ui-border;
                     clicked => { root.start-oauth("microsoft"); }
-                }
-                ProviderButton {
-                    text: @tr("Connect Outlook shared mailbox");
-                    icon: @image-url("../icons/brand/outlook.svg");
-                    enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving && root.microsoft-available;
-                    tooltip-text: root.microsoft-available ? "" : @tr("Add app keys in Sign-in settings to enable this provider.");
-                    foreground: root.body-text;
-                    muted: root.muted-text;
-                    surface: root.surface;
-                    hover-surface: root.hover-surface;
-                    button-border: root.ui-border;
-                    clicked => { root.shared-mailbox-open = !root.shared-mailbox-open; }
-                }
-                if root.shared-mailbox-open : Rectangle {
-                    border-radius: LayoutMetrics.corner-base;
-                    border-width: 1px;
-                    border-color: root.ui-border;
-                    background: root.surface;
-                    VerticalBox {
-                        padding: 12px;
-                        spacing: 8px;
-                        Text {
-                            text: @tr("Shared mailbox address");
-                            color: root.body-text;
-                            font-size: TypeScale.body;
-                            font-weight: 600;
-                        }
-                        LineEdit {
-                            height: root.button-height;
-                            enabled: !root.oauth-in-progress;
-                            input-label: @tr("Shared mailbox email address");
-                            text <=> root.shared-mailbox-email;
-                            placeholder-text: @tr("shared@company.com");
-                        }
-                        Text {
-                            text: @tr("Sign in with your Microsoft 365 account that has Full Access and Send As permissions for this shared mailbox.");
-                            color: root.muted-text;
-                            font-size: TypeScale.caption;
-                            wrap: word-wrap;
-                            height: self.preferred-height;
-                        }
-                        HorizontalBox {
-                            padding: 0px;
-                            spacing: 8px;
-                            Button {
-                                height: root.button-height;
-                                text: @tr("Cancel");
-                                enabled: !root.oauth-in-progress;
-                                clicked => {
-                                    root.shared-mailbox-open = false;
-                                    root.shared-mailbox-email = "";
-                                }
-                            }
-                            Button {
-                                horizontal-stretch: 1;
-                                height: root.button-height;
-                                primary: true;
-                                text: @tr("Sign in with Microsoft");
-                                enabled: !root.oauth-in-progress && !root.account-setup-in-progress && root.shared-mailbox-email != "";
-                                clicked => {
-                                    root.start-microsoft-shared-mailbox(root.shared-mailbox-email);
-                                }
-                            }
-                        }
-                    }
                 }
                 ProviderButton {
                     text: @tr("Connect another provider");
