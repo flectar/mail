@@ -821,8 +821,7 @@ struct Index {
       packer = image.createImagePacker();
       const png = await packer.packToData(pixelMap, { format: 'image/png', quality: 100 });
       if (png.byteLength > CLIPBOARD_IMAGE_LIMIT) {
-        hilog.error(0x0000, LOG_TAG, 'clipboard image too large: %{public}d bytes',
-          png.byteLength);
+        hilog.error(0x0000, LOG_TAG, 'clipboard image too large');
         return undefined;
       }
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
