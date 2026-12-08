@@ -667,8 +667,10 @@ mod tests {
         let mut account = shared(None);
         account.email = "megan@contoso.test".into();
         assert!(account.opens_shared_mailboxes());
+        assert!(!account.personal_microsoft_account());
         // Personal Microsoft accounts, by their tenant or else their domain.
         account.settings.microsoft_tenant = Some(PERSONAL_MICROSOFT_TENANT.into());
+        assert!(account.personal_microsoft_account());
         assert!(!account.opens_shared_mailboxes());
         account.settings.microsoft_tenant = Some("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".into());
         assert!(account.opens_shared_mailboxes());
@@ -681,14 +683,18 @@ mod tests {
             "someone@msn.com",
         ] {
             account.email = personal.into();
+            assert!(account.personal_microsoft_account(), "{personal}");
             assert!(!account.opens_shared_mailboxes(), "{personal}");
         }
         // A school's domain on Microsoft 365 that starts like one.
         account.email = "student@live.example.edu".into();
+        assert!(!account.personal_microsoft_account());
         assert!(account.opens_shared_mailboxes());
         // Nor do shared mailboxes themselves, or other accounts.
         assert!(!shared(Some("megan@contoso.test")).opens_shared_mailboxes());
         account.provider = Provider::Gmail;
+        account.email = "someone@outlook.com".into();
+        assert!(!account.personal_microsoft_account());
         assert!(!account.opens_shared_mailboxes());
     }
 }

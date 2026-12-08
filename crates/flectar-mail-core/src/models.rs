@@ -1185,6 +1185,17 @@ impl AccountConfig {
         self.shared_mailbox_owner().is_some()
     }
 
+    /// Whether this is a personal Microsoft account, such as an Outlook.com
+    /// one, rather than a work or school one: by the tenant it last signed in
+    /// from, or else by its address.
+    pub fn personal_microsoft_account(&self) -> bool {
+        self.provider == Provider::Microsoft
+            && match self.settings.microsoft_tenant.as_deref() {
+                Some(tenant) => tenant.eq_ignore_ascii_case(PERSONAL_MICROSOFT_TENANT),
+                None => personal_microsoft_address(&self.email),
+            }
+    }
+
     /// Whether shared mailboxes can be added from this account: a work or
     /// school Microsoft 365 account that signs in with Microsoft. Personal
     /// Microsoft accounts have none.
@@ -1193,10 +1204,7 @@ impl AccountConfig {
             && self.auth_kind == AuthKind::Oauth2
             && self.mail_protocol == MailProtocol::Imap
             && !self.is_shared_mailbox()
-            && match self.settings.microsoft_tenant.as_deref() {
-                Some(tenant) => !tenant.eq_ignore_ascii_case(PERSONAL_MICROSOFT_TENANT),
-                None => !personal_microsoft_address(&self.email),
-            }
+            && !self.personal_microsoft_account()
     }
 
     /// For a Microsoft 365 shared mailbox, the address of the Outlook account

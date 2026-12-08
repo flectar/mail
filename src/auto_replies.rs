@@ -216,7 +216,7 @@ pub(crate) fn load_tab(app: &AppWindow, runtime: &Handle, core: Arc<Core>, confi
     // JMAP and Sieve replies go to every sender. Work accounts can keep
     // Gmail's and Outlook's inside the organization, and Outlook always
     // answers it.
-    let work = !personal_account(&config.email);
+    let work = !personal_account(config);
     let senders = matches!(kind, Server::Gmail | Server::Outlook);
     ui.set_auto_reply_contacts_available(senders);
     ui.set_auto_reply_domain_available(work && senders);
@@ -284,18 +284,21 @@ enum Server {
     Sieve,
 }
 
-/// Whether `email` is a personal Google or Microsoft account, which has no
-/// organization to keep replies inside.
-fn personal_account(email: &str) -> bool {
-    let domain = email
-        .rsplit_once('@')
-        .map_or("", |(_, domain)| domain)
-        .to_ascii_lowercase();
-    let first = domain.split('.').next().unwrap_or_default();
-    matches!(
-        domain.as_str(),
-        "gmail.com" | "googlemail.com" | "msn.com" | "passport.com"
-    ) || matches!(first, "outlook" | "hotmail" | "live" | "windowslive")
+/// Whether the account is a personal Google or Microsoft one, which has no
+/// organization to keep replies inside. A Microsoft account's tenant tells,
+/// once it has signed in.
+fn personal_account(config: &AccountConfig) -> bool {
+    match config.provider {
+        Provider::Microsoft => config.personal_microsoft_account(),
+        _ => {
+            let domain = config
+                .email
+                .rsplit_once('@')
+                .map_or("", |(_, domain)| domain)
+                .to_ascii_lowercase();
+            matches!(domain.as_str(), "gmail.com" | "googlemail.com")
+        }
+    }
 }
 
 fn show_form(app: &AppWindow, reply: &AutoReply) {
@@ -536,24 +539,62 @@ impl Saver {
 mod tests {
     use super::*;
 
+    fn account(provider: Provider, email: &str) -> AccountConfig {
+        use flectar_mail_core::models::{
+            AccountSettings, AuthKind, ConnectionSecurity, MailConnectionSettings,
+        };
+        AccountConfig {
+            id: 1,
+            email: email.into(),
+            display_name: None,
+            name: None,
+            avatar_url: None,
+            provider,
+            auth_kind: AuthKind::Oauth2,
+            mail_protocol: MailProtocol::Imap,
+            username: email.into(),
+            jmap_url: String::new(),
+            jmap_account_id: None,
+            incoming_host: String::new(),
+            incoming_port: 993,
+            smtp_host: String::new(),
+            smtp_port: 587,
+            settings: AccountSettings::new(MailConnectionSettings::new(
+                ConnectionSecurity::Tls,
+                ConnectionSecurity::Starttls,
+            )),
+        }
+    }
+
     #[test]
     fn personal_accounts_have_no_organization() {
-        for email in [
-            "a@gmail.com",
-            "a@outlook.com",
-            "a@hotmail.co.uk",
-            "a@live.de",
-            "a@msn.com",
+        let gmail = |email: &str| account(Provider::Gmail, email);
+        let outlook = |email: &str| account(Provider::Microsoft, email);
+        for personal in [
+            gmail("a@gmail.com"),
+            outlook("a@outlook.com"),
+            outlook("a@hotmail.co.uk"),
+            outlook("a@live.de"),
+            outlook("a@msn.com"),
         ] {
-            assert!(personal_account(email), "{email}");
+            assert!(personal_account(&personal), "{}", personal.email);
         }
-        for email in [
-            "a@flectar.com",
-            "a@contoso.onmicrosoft.com",
-            "a@liverpool.ac.uk",
+        for work in [
+            gmail("a@flectar.com"),
+            outlook("a@contoso.onmicrosoft.com"),
+            outlook("a@liverpool.ac.uk"),
+            // A university's Microsoft 365 domain that starts like
+            // Outlook.com's.
+            outlook("a@live.example.ac.uk"),
         ] {
-            assert!(!personal_account(email), "{email}");
+            assert!(!personal_account(&work), "{}", work.email);
         }
+        // A personal account at a domain of its own, once it has signed in.
+        let mut own_domain = outlook("a@example.net");
+        assert!(!personal_account(&own_domain));
+        own_domain.settings.microsoft_tenant =
+            Some(flectar_mail_core::models::PERSONAL_MICROSOFT_TENANT.into());
+        assert!(personal_account(&own_domain));
     }
 
     #[test]
