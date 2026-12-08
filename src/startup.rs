@@ -45,6 +45,9 @@ const MAX_WARM_START_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_WARM_START_ACCOUNTS: usize = 64;
 const MAX_WARM_START_MESSAGES: usize = 25;
 const MAX_WARM_START_MAILBOXES: usize = 512;
+/// Each account's built-in mailboxes that hold mail.
+const MAX_WARM_START_NON_EMPTY: usize =
+    MAX_WARM_START_ACCOUNTS * flectar_mail_core::models::SidebarView::ALL.len();
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct WarmStartMessage {
@@ -311,6 +314,11 @@ pub(crate) struct WarmStartSnapshot {
     pub(crate) messages: Vec<WarmStartMessage>,
     pub(crate) mailboxes: Vec<WarmStartMailbox>,
     pub(crate) unified_mailboxes: Vec<WarmStartMailbox>,
+    /// The built-in mailboxes that held mail, by account and
+    /// `SidebarView::id`, so the sidebar shows those that show only while
+    /// they hold mail at once (#665).
+    #[serde(default)]
+    pub(crate) non_empty_views: Vec<(i64, String)>,
 }
 
 pub(crate) struct WarmStartProjection<'a> {
@@ -324,6 +332,7 @@ pub(crate) struct WarmStartProjection<'a> {
     pub(crate) messages: &'a [mail::MailMessage],
     pub(crate) mailboxes: &'a [mail::MailboxEntry],
     pub(crate) unified_mailboxes: &'a [mail::MailboxEntry],
+    pub(crate) non_empty_views: &'a crate::sidebar_views::NonEmptyViews,
 }
 
 impl WarmStartSnapshot {
@@ -370,6 +379,13 @@ impl WarmStartSnapshot {
                 .take(MAX_WARM_START_MAILBOXES)
                 .map(WarmStartMailbox::from)
                 .collect(),
+            non_empty_views: projection
+                .non_empty_views
+                .saved()
+                .into_iter()
+                .filter(|(account_id, _)| connected(*account_id))
+                .take(MAX_WARM_START_NON_EMPTY)
+                .collect(),
         }
     }
 
@@ -380,6 +396,7 @@ impl WarmStartSnapshot {
             && self.messages.len() <= MAX_WARM_START_MESSAGES
             && self.mailboxes.len() <= MAX_WARM_START_MAILBOXES
             && self.unified_mailboxes.len() <= MAX_WARM_START_MAILBOXES
+            && self.non_empty_views.len() <= MAX_WARM_START_NON_EMPTY
     }
 }
 
@@ -446,6 +463,8 @@ pub(crate) fn apply_warm_start_snapshot(
             .into_iter()
             .map(MailboxEntry::from)
             .collect();
+        state.non_empty_views =
+            crate::sidebar_views::NonEmptyViews::from_saved(&snapshot.non_empty_views);
         state.preview_closed = true;
     }
     // The mailbox is a conditional element keyed on Slint's account model.
@@ -1294,6 +1313,7 @@ mod warm_start_tests {
             messages: &[message()],
             mailboxes: &mailboxes,
             unified_mailboxes: &[],
+            non_empty_views: &Default::default(),
         })
     }
 
@@ -1553,6 +1573,7 @@ mod warm_start_tests {
             messages: &messages,
             mailboxes: &mailboxes,
             unified_mailboxes: &[],
+            non_empty_views: &Default::default(),
         });
 
         write_warm_start_snapshot(&path, &snapshot).await.unwrap();
@@ -1633,6 +1654,7 @@ mod warm_start_tests {
             messages: &messages,
             mailboxes: &mailboxes,
             unified_mailboxes: &[],
+            non_empty_views: &Default::default(),
         });
 
         assert_eq!(snapshot.messages.len(), MAX_WARM_START_MESSAGES);

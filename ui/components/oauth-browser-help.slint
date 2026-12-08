@@ -50,6 +50,7 @@ export component OAuthBrowserHelp inherits VerticalBox {
         header-focus := FocusVisibleScope {
             accessible-role: button;
             accessible-label: root.launch-failed ? @tr("Browser did not open — show sign-in help") : @tr("Having trouble with browser sign-in?");
+            accessible-expandable: true;
             accessible-expanded: root.expanded;
             accessible-action-default => { root.expanded = !root.expanded; }
             key-pressed(event) => {
