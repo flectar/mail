@@ -29,12 +29,12 @@ pub enum SharedMailboxRefusal {
     /// The account needs to sign in again first.
     NeedsSignIn,
     /// Microsoft signed the account in but didn't open the mailbox. Full
-    /// Access is missing or hasn't applied yet, or the address is an alias
-    /// rather than the mailbox's own. Admins also report it for Full Access
-    /// given only through a group, which Microsoft hasn't confirmed.
+    /// Access is missing or hasn't applied yet, the address is an alias
+    /// rather than the mailbox's own, or no mailbox has it, as after a typo:
+    /// Exchange answers that one the same way. Admins also report it for Full
+    /// Access given only through a group, which Microsoft hasn't confirmed.
     NotOpened,
-    /// Microsoft refused the sign-in to the address with a working token:
-    /// there's no such mailbox, or the account can't open it.
+    /// Microsoft refused the sign-in to the address even with a fresh token.
     Refused,
 }
 
