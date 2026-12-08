@@ -763,6 +763,44 @@ async fn the_smtp_server_signs_in_on_its_own_or_not_at_all() {
     assert_eq!(sign_ins.lock().unwrap().len(), signed_in);
 }
 
+/// A saved SMTP password that can't be read stops sending and edits, rather
+/// than signing in to the SMTP server with the account's password instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_smtp_password_that_cant_be_read_is_not_replaced_by_the_accounts() {
+    let (pop3_port, _) = pop3_server(Vec::new()).await;
+    let (smtp_port, _delivered, sign_ins) = recording_smtp_server().await;
+    let temp = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(Secrets::default());
+    let core = Core::start_mail_ui_with_credentials(Paths::for_tests(temp.path()), secrets.clone())
+        .await
+        .unwrap();
+    let mut args = pop3_args(pop3_port, smtp_port);
+    args.connection.smtp_username = Some("relay-user".into());
+    args.smtp_password = Some("relay-pass".into());
+    let account = core.add_account_password(args.clone()).await.unwrap();
+    sign_ins.lock().unwrap().clear();
+    *secrets.unreadable.lock().unwrap() = Some((account.id, Slot::SmtpPassword));
+
+    let error = send(&core, account.id, "Not as the account")
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Entry is matched by 2 credentials"),
+        "{error}"
+    );
+
+    args.smtp_password = None;
+    let error = core.add_account_password(args).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "keyring error: Entry is matched by 2 credentials"
+    );
+
+    assert!(sign_ins.lock().unwrap().is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn how_long_mail_stays_on_the_server_applies_at_once() {
     let (pop3_port, pop3_commands) = pop3_server(vec![incoming("hello", "Hello there")]).await;

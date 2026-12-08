@@ -2811,10 +2811,11 @@ impl Core {
                     .await
                     {
                         Ok(saved) if !saved.is_empty() => Some(saved),
-                        Err(error @ CoreError::CredentialStoreUnavailable(_)) => {
-                            return Err(error);
-                        }
-                        _ => None,
+                        Ok(_) => None,
+                        Err(error) if credentials::is_missing(&error) => None,
+                        // One that can't be read must not turn into the
+                        // account's password, sent to the SMTP server instead.
+                        Err(error) => return Err(error),
                     };
                 }
                 id
