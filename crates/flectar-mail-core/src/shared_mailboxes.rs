@@ -703,6 +703,8 @@ mod tests {
     enum Submission {
         /// The account that signed in has no Send As on the sender.
         SendAsDenied,
+        /// A run of those stopped the account sending for a while.
+        Throttled,
     }
 
     /// A TLS SMTP server that takes any XOAUTH2 sign-in and answers the end
@@ -758,6 +760,7 @@ mod tests {
                                     Submission::SendAsDenied => format!(
                                         "554 5.2.252 SendAsDenied; megan@contoso.test not allowed to send as {sender}; STOREDRV.Submission.Exception:SendAsDeniedException.MapiExceptionSendAsDenied\r\n"
                                     ),
+                                    Submission::Throttled => "550 5.2.252 SendAsDenied; Sender throttled due to continuous send as denied errors.\r\n".to_owned(),
                                 }
                             }
                             "QUIT" => {
@@ -970,6 +973,64 @@ mod tests {
             ]
         );
         // Nothing else is due, so nothing more reaches Microsoft.
+        let again = crate::queue::execute_due_sends(&ctx, &shared)
+            .await
+            .unwrap();
+        assert_eq!(again.processed, 0);
+        assert!(messages.try_recv().is_err());
+    }
+
+    /// After a run of Send As refusals Microsoft stops the Outlook account
+    /// sending for a while, without saying how long. The SMTP worker would go
+    /// on to the next message at once, so all of the mailbox's due mail
+    /// waits, and none of it fails.
+    #[tokio::test]
+    async fn a_send_as_throttle_holds_all_the_shared_mailboxs_mail() {
+        let directory = tempfile::tempdir().unwrap();
+        let (core, owner) = outlook(&directory, 993).await;
+        let (port, mut messages) = exchange_smtp(Submission::Throttled).await;
+        let shared = shared_mailbox(&core, owner, port).await;
+        let first = queue_message(&core, shared.id, "Monday plans").await;
+        let second = queue_message(&core, shared.id, "Tuesday plans").await;
+        let mut events = core.bus.subscribe();
+        let ctx = core.sync_ctx();
+
+        let before = now_ms();
+        let ran = crate::queue::execute_due_sends(&ctx, &shared).await;
+        let after = now_ms();
+        let wait = std::time::Duration::from_secs(15 * 60);
+        assert!(
+            matches!(
+                ran,
+                Err(CoreError::RateLimited { retry_after: Some(named), .. }) if named == wait
+            ),
+            "{ran:?}"
+        );
+        assert_eq!(messages.try_recv().unwrap(), "sales@contoso.test");
+        assert!(messages.try_recv().is_err());
+
+        let wait = i64::try_from(wait.as_millis()).unwrap();
+        let mut until = Vec::new();
+        for id in [first, second] {
+            let (state, attempts, not_before, reason) = action(&core, id).await;
+            assert_eq!((state.as_str(), attempts), ("pending", 0), "{id}");
+            let not_before = not_before.unwrap();
+            assert!((before + wait..=after + wait).contains(&not_before), "{id}");
+            until.push(not_before);
+            let reason = reason.unwrap();
+            assert!(
+                reason.contains("throttled due to continuous send as denied"),
+                "{reason}"
+            );
+        }
+        assert_eq!(until[0], until[1]);
+        assert_eq!(
+            action_states(&mut events),
+            [
+                (first, "retrying".to_owned()),
+                (second, "retrying".to_owned())
+            ]
+        );
         let again = crate::queue::execute_due_sends(&ctx, &shared)
             .await
             .unwrap();

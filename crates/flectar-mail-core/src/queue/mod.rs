@@ -25,8 +25,9 @@ const RATE_LIMITED_ACTION_DELAY: Duration = Duration::from_secs(60);
 const SEND_AS_THROTTLE_WAIT: Duration = Duration::from_secs(15 * 60);
 
 /// The server asked to wait before action `action_id` could run, with
-/// `error`. The action keeps its attempts and runs once the wait is over.
-pub(crate) async fn defer_limited(ctx: &SyncCtx, action_id: i64, error: &CoreError) -> Result<()> {
+/// `error`. The action keeps its attempts and runs once the wait is over,
+/// at the time returned.
+pub(crate) async fn defer_limited(ctx: &SyncCtx, action_id: i64, error: &CoreError) -> Result<i64> {
     let wait = match error {
         CoreError::RateLimited {
             retry_after: Some(wait),
@@ -45,7 +46,7 @@ pub(crate) async fn defer_limited(ctx: &SyncCtx, action_id: i64, error: &CoreErr
         state: "retrying".into(),
         error: Some(message),
     });
-    Ok(())
+    Ok(retry_at)
 }
 
 /// Outcome of one fair pending-action execution slice.
@@ -192,7 +193,13 @@ async fn execute_actions(
             }
             Err(e @ CoreError::RateLimited { .. }) => {
                 // This slice stops so the account backs off as a whole.
-                defer_limited(ctx, action_id, &e).await?;
+                let until = defer_limited(ctx, action_id, &e).await?;
+                // The SMTP worker goes on to the next due send by itself, so
+                // the account's other sends wait as long, or each would meet
+                // the limit in turn.
+                if matches!(target, ActionTarget::Submission(_)) {
+                    hold_due_sends(ctx, account_id, until, &e.to_string()).await?;
+                }
                 return Err(e);
             }
             Err(e @ CoreError::SendUncertain(_)) => {
@@ -243,7 +250,11 @@ async fn execute_actions(
                     let holds = action.kind == "send" && holds_other_sends(&target, &e);
                     fail_action(ctx, &action, msg.clone()).await?;
                     if holds {
-                        hold_due_sends(ctx, account_id, &msg).await?;
+                        let until = now_ms().saturating_add(
+                            i64::try_from(crate::shared_mailboxes::SEND_AS_HOLD.as_millis())
+                                .unwrap_or(i64::MAX),
+                        );
+                        hold_due_sends(ctx, account_id, until, &msg).await?;
                         break;
                     }
                 } else {
@@ -284,13 +295,10 @@ fn holds_other_sends(target: &ActionTarget<'_>, error: &CoreError) -> bool {
             if crate::sender_identities::is_sender_rejection(message))
 }
 
-/// Leave the account's sends that are due now for later, without counting
-/// an attempt, and say why.
-async fn hold_due_sends(ctx: &SyncCtx, account_id: i64, reason: &str) -> Result<()> {
+/// Leave the account's sends that are due now until `until`, without
+/// counting an attempt, and say why.
+async fn hold_due_sends(ctx: &SyncCtx, account_id: i64, until: i64, reason: &str) -> Result<()> {
     let now = now_ms();
-    let until = now.saturating_add(
-        i64::try_from(crate::shared_mailboxes::SEND_AS_HOLD.as_millis()).unwrap_or(i64::MAX),
-    );
     let saved = reason.to_owned();
     let held = ctx
         .db
