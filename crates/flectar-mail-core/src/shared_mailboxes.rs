@@ -697,4 +697,306 @@ mod tests {
         assert!(!account.personal_microsoft_account());
         assert!(!account.opens_shared_mailboxes());
     }
+
+    /// How the stand-in Exchange answers the end of every message.
+    #[derive(Clone, Copy)]
+    enum Submission {
+        /// The account that signed in has no Send As on the sender.
+        SendAsDenied,
+    }
+
+    /// A TLS SMTP server that takes any XOAUTH2 sign-in and answers the end
+    /// of every message as `answers` says. It sends the sender of each
+    /// message that reached its end.
+    async fn exchange_smtp(
+        answers: Submission,
+    ) -> (u16, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (ended, messages) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let ended = ended.clone();
+                tokio::spawn(async move {
+                    let tls = crate::sieve::test_server::acceptor()
+                        .accept(tcp)
+                        .await
+                        .unwrap();
+                    let mut stream = BufReader::new(tls);
+                    stream.write_all(b"220 Exchange ready\r\n").await.unwrap();
+                    let mut sender = String::new();
+                    loop {
+                        let mut line = String::new();
+                        if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let verb = line.split([' ', '\r']).next().unwrap_or_default();
+                        let reply = match verb.to_ascii_uppercase().as_str() {
+                            "EHLO" => "250-Exchange\r\n250 AUTH LOGIN XOAUTH2\r\n".to_owned(),
+                            "AUTH" => "235 2.7.0 Authentication successful\r\n".to_owned(),
+                            "MAIL" => {
+                                sender = line
+                                    .split_once('<')
+                                    .and_then(|(_, rest)| rest.split_once('>'))
+                                    .map(|(address, _)| address.to_owned())
+                                    .unwrap_or_default();
+                                "250 2.1.0 Sender OK\r\n".to_owned()
+                            }
+                            "DATA" => {
+                                stream.write_all(b"354 Start mail input\r\n").await.unwrap();
+                                loop {
+                                    let mut next = String::new();
+                                    if stream.read_line(&mut next).await.unwrap_or(0) == 0 {
+                                        return;
+                                    }
+                                    if next == ".\r\n" {
+                                        break;
+                                    }
+                                }
+                                let _ = ended.send(sender.clone());
+                                match answers {
+                                    Submission::SendAsDenied => format!(
+                                        "554 5.2.252 SendAsDenied; megan@contoso.test not allowed to send as {sender}; STOREDRV.Submission.Exception:SendAsDeniedException.MapiExceptionSendAsDenied\r\n"
+                                    ),
+                                }
+                            }
+                            "QUIT" => {
+                                let _ = stream.write_all(b"221 2.0.0 Service closing\r\n").await;
+                                return;
+                            }
+                            _ => "250 2.0.0 OK\r\n".to_owned(),
+                        };
+                        if stream.write_all(reply.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (port, messages)
+    }
+
+    /// Account `id` as the SMTP worker has it, sending through the stand-in
+    /// SMTP server at `port`, with the folders a send needs.
+    async fn sends_through(core: &Core, id: i64, port: u16) -> AccountConfig {
+        core.db
+            .write(move |conn| {
+                for (path, role) in [
+                    ("INBOX", roles::INBOX),
+                    ("Sent Items", roles::SENT),
+                    ("Drafts", roles::DRAFTS),
+                ] {
+                    repo::folders::upsert(conn, id, path, None, Some(role))?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let mut config = core
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, id))
+            .await
+            .unwrap()
+            .unwrap();
+        config.smtp_port = port;
+        config.settings.connection.smtp_security = ConnectionSecurity::Tls;
+        config
+    }
+
+    /// The shared mailbox sales@contoso.test, with the settings adding it
+    /// from the Outlook account `owner` gives it, sending through the
+    /// stand-in SMTP server at `port`. It has no worker, so only the test
+    /// sends its mail.
+    async fn shared_mailbox(core: &Core, owner: i64, port: u16) -> AccountConfig {
+        let mut settings = core
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, owner))
+            .await
+            .unwrap()
+            .unwrap()
+            .settings;
+        settings.connection.oauth_login_email = Some("megan@contoso.test".into());
+        let id = core
+            .db
+            .write(move |conn| {
+                repo::accounts::insert(
+                    conn,
+                    &repo::accounts::NewAccount {
+                        email: "sales@contoso.test",
+                        display_name: None,
+                        avatar_url: None,
+                        provider: Provider::Microsoft,
+                        auth_kind: AuthKind::Oauth2,
+                        mail_protocol: MailProtocol::Imap,
+                        username: "sales@contoso.test",
+                        jmap_url: "",
+                        jmap_account_id: None,
+                        incoming_host: "127.0.0.1",
+                        incoming_port: 993,
+                        smtp_host: "127.0.0.1",
+                        smtp_port: 587,
+                    },
+                    &settings,
+                )
+            })
+            .await
+            .unwrap();
+        sends_through(core, id, port).await
+    }
+
+    /// A message from account `id` to Alice in the outbox, past the time to
+    /// undo it.
+    async fn queue_message(core: &Core, id: i64, subject: &str) -> i64 {
+        let draft_id = core
+            .save_draft(SaveDraftArgs {
+                draft_id: None,
+                account_id: id,
+                from: None,
+                to: vec![Address {
+                    name: None,
+                    email: "alice@example.test".into(),
+                }],
+                cc: vec![],
+                bcc: vec![],
+                subject: subject.into(),
+                body_text: "See you then.".into(),
+                body_html: None,
+                mode: "new".into(),
+                in_reply_to_message_id: None,
+                in_reply_to_header: None,
+                attachments: vec![],
+                request_read_receipt: false,
+                importance: Default::default(),
+            })
+            .await
+            .unwrap();
+        let action = core
+            .queue_send(QueueSendArgs {
+                draft_id,
+                send_at: None,
+                remind_at: None,
+            })
+            .await
+            .unwrap()
+            .action_id;
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE pending_actions SET not_before = ?2 WHERE id = ?1",
+                    rusqlite::params![action, now_ms() - 1],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        action
+    }
+
+    /// Action `id`'s state, its attempts, when it may run next and why it
+    /// last didn't.
+    async fn action(core: &Core, id: i64) -> (String, i64, Option<i64>, Option<String>) {
+        core.db
+            .read(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT state, attempts, not_before, last_error FROM pending_actions
+                     WHERE id = ?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )?)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// The action states told since `events` began.
+    fn action_states(
+        events: &mut tokio::sync::broadcast::Receiver<crate::events::CoreEvent>,
+    ) -> Vec<(i64, String)> {
+        let mut states = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let crate::events::CoreEvent::ActionState {
+                action_id, state, ..
+            } = event
+            {
+                states.push((action_id, state));
+            }
+        }
+        states
+    }
+
+    /// Microsoft refuses all of a shared mailbox's mail alike when the
+    /// Outlook account has no Send As on it, and a run of refusals stops the
+    /// account sending. So the first refusal fails its message, and the
+    /// mailbox's other mail waits an hour without being tried.
+    #[tokio::test]
+    async fn a_send_as_refusal_holds_the_shared_mailboxs_other_mail() {
+        let directory = tempfile::tempdir().unwrap();
+        let (core, owner) = outlook(&directory, 993).await;
+        let (port, mut messages) = exchange_smtp(Submission::SendAsDenied).await;
+        let shared = shared_mailbox(&core, owner, port).await;
+        let first = queue_message(&core, shared.id, "Monday plans").await;
+        let second = queue_message(&core, shared.id, "Tuesday plans").await;
+        let mut events = core.bus.subscribe();
+        let ctx = core.sync_ctx();
+
+        let before = now_ms();
+        let ran = crate::queue::execute_due_sends(&ctx, &shared)
+            .await
+            .unwrap();
+        let after = now_ms();
+        assert_eq!(ran.processed, 1);
+        assert!(!ran.due_remaining);
+        assert_eq!(messages.try_recv().unwrap(), "sales@contoso.test");
+        assert!(messages.try_recv().is_err());
+
+        let (state, _, _, error) = action(&core, first).await;
+        assert_eq!(state, "failed");
+        let error = error.unwrap();
+        assert!(
+            error.contains("megan@contoso.test needs Send As on it"),
+            "{error}"
+        );
+        let (state, attempts, not_before, reason) = action(&core, second).await;
+        assert_eq!((state.as_str(), attempts), ("pending", 0));
+        let hold = i64::try_from(SEND_AS_HOLD.as_millis()).unwrap();
+        assert!((before + hold..=after + hold).contains(&not_before.unwrap()));
+        assert_eq!(reason, Some(error));
+        // One error to show, for the message tried.
+        assert_eq!(
+            action_states(&mut events),
+            [
+                (first, "failed".to_owned()),
+                (second, "retrying".to_owned())
+            ]
+        );
+        // Nothing else is due, so nothing more reaches Microsoft.
+        let again = crate::queue::execute_due_sends(&ctx, &shared)
+            .await
+            .unwrap();
+        assert_eq!(again.processed, 0);
+        assert!(messages.try_recv().is_err());
+    }
+
+    /// A refused sender on an account's own mail is about that message, as
+    /// when it goes from an address the server doesn't allow, so the
+    /// account's other mail still goes.
+    #[tokio::test]
+    async fn a_refused_sender_holds_no_other_mail_of_an_account_of_its_own() {
+        let directory = tempfile::tempdir().unwrap();
+        let (core, owner) = outlook(&directory, 993).await;
+        let (port, mut messages) = exchange_smtp(Submission::SendAsDenied).await;
+        let account = sends_through(&core, owner, port).await;
+        let first = queue_message(&core, owner, "Monday plans").await;
+        let second = queue_message(&core, owner, "Tuesday plans").await;
+        let ctx = core.sync_ctx();
+
+        let ran = crate::queue::execute_due_sends(&ctx, &account)
+            .await
+            .unwrap();
+        assert_eq!(ran.processed, 2);
+        for id in [first, second] {
+            assert_eq!(messages.try_recv().unwrap(), "megan@contoso.test");
+            assert_eq!(action(&core, id).await.0, "failed", "{id}");
+        }
+    }
 }
