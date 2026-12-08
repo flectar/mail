@@ -831,7 +831,12 @@ struct Index {
         fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
       try {
         // The write can be several MiB; keep it off the UI thread.
-        await fileIo.write(file.fd, png);
+        const written = await fileIo.write(file.fd, png);
+        // A full disk cuts the write short without an error, and the
+        // composer only reads a PNG's header.
+        if (written !== png.byteLength) {
+          throw new Error('clipboard image written only in part');
+        }
       } finally {
         await fileIo.close(file);
       }
