@@ -91,6 +91,21 @@ slint::slint! {
                 smtp_port: "465",
                 incoming_login: "automatic",
                 smtp_login: "automatic",
+            }, {
+                id: 8,
+                email: "refused@example.com",
+                provider: "generic",
+                mail_protocol: "imap",
+                username: "refused",
+                status: "needs_reauth",
+                incoming_security: "tls",
+                smtp_security: "tls",
+                incoming_host: "imap.example.com",
+                incoming_port: "993",
+                smtp_host: "smtp.example.com",
+                smtp_port: "465",
+                incoming_login: "automatic",
+                smtp_login: "automatic",
             }];
             add_password_account(protocol, email, username, password, jmap-url, incoming-host, incoming-port, smtp-host, smtp-port) => {
                 root.connect(email, password);
@@ -230,6 +245,7 @@ fn shows_label(window: &slint::Window, label: &str) -> bool {
 
 const EMAIL: &str = "name@example.com";
 const PASSWORD: &str = "Stored securely in your system keyring";
+const KEEP_PASSWORD: &str = "Leave blank to keep the current one";
 
 #[test]
 fn account_form_fields_follow_their_values() {
@@ -359,13 +375,51 @@ fn an_edit_saves_without_the_password_again() {
     ui.set_edit_account(7);
     slint::platform::update_timers_and_animations();
     assert_eq!(ui.get_password(), "");
-    assert!(shows_label(
-        ui.window(),
-        "Leave blank to keep the current one"
-    ));
+    assert!(shows_label(ui.window(), KEEP_PASSWORD));
     press(ui.window(), "Save account");
     assert_eq!(
         submitted.borrow().as_slice(),
         [("me@example.com".to_owned(), String::new())]
     );
+}
+
+/// An account that has to sign in again, because its server refused the
+/// saved password or this device has none, asks for the password, as a new
+/// account does (#584).
+#[test]
+fn an_account_that_has_to_sign_in_again_asks_for_its_password() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let ui = EditAccountHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(1320, 800));
+    ui.show().unwrap();
+    let submitted = Rc::new(RefCell::new(Vec::new()));
+    let recorded = submitted.clone();
+    ui.on_connect(move |email, password| {
+        recorded
+            .borrow_mut()
+            .push((email.to_string(), password.to_string()));
+    });
+
+    ui.set_edit_account(8);
+    slint::platform::update_timers_and_animations();
+    assert!(shows_label(ui.window(), PASSWORD));
+    assert!(!shows_label(ui.window(), KEEP_PASSWORD));
+    press(ui.window(), "Save account");
+    assert!(submitted.borrow().is_empty());
+
+    ui.set_password("new-secret".into());
+    press(ui.window(), "Save account");
+    assert_eq!(
+        submitted.borrow().as_slice(),
+        [("refused@example.com".to_owned(), "new-secret".to_owned())]
+    );
+
+    // Each edit decides for its own account, and a new account always
+    // needs a password.
+    ui.set_edit_account(7);
+    slint::platform::update_timers_and_animations();
+    assert!(shows_label(ui.window(), KEEP_PASSWORD));
+    press(ui.window(), "Add mail account");
+    assert!(shows_label(ui.window(), PASSWORD));
+    assert!(!shows_label(ui.window(), KEEP_PASSWORD));
 }
