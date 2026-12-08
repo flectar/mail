@@ -358,10 +358,10 @@ accounts.
 
 A Gmail account's labels show as Gmail's own label list shows them, which
 **Show in label list** in Gmail's settings sets. A label Gmail hides waits under
-**More** below the account's other labels, and one Gmail shows only while it
-has unread mail waits there while it has none. **Hide label** and **Show label**
-in a label's menu change it in Gmail too, so Gmail on the web and your other
-devices follow.
+**More**, after the account's other labels, and opening **More** lists it below.
+One Gmail shows only while it has unread mail waits there while it has none.
+**Hide label** and **Show label** in a label's menu change it in Gmail too, so
+Gmail on the web and your other devices follow.
 
 An IMAP or JMAP account can also leave folders out of what this device syncs,
 such as a large archive. Turn off a folder's **Sync** switch in **Folders**, and

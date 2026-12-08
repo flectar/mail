@@ -787,8 +787,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         set-label-listed(id, listed) => { root.request-set-label-listed(id, listed); }
                     }
 
-                    // The labels Gmail's label list doesn't show open between
-                    // More and Less, as in Gmail (#253).
+                    // The labels Gmail's label list doesn't show open below
+                    // More, which turns into Less, as in Gmail (#253).
                     if entry.kind == SidebarRowKind.account-labels-more: SidebarItem {
                         x: 0px;
                         interactive: entry.show_row;

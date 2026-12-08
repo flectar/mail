@@ -77,6 +77,7 @@ fn accordion_changed(before: &[SidebarRow], after: &[SidebarRow]) -> bool {
                     | SidebarRowKind::CategoriesSection
                     | SidebarRowKind::GlobalLabelsSection
                     | SidebarRowKind::AccountLabelsSection
+                    | SidebarRowKind::AccountLabelsMore
             ) && old.open != row.open)
                 || (row.kind == SidebarRowKind::Folder
                     && old.mailbox.expanded != row.mailbox.expanded)
@@ -608,12 +609,10 @@ fn account_label_rows(
         .partition(|label| more.contains(&label.id));
     let mut rows = label_tree_rows(listed, account_id, collapsed);
     if !under_more.is_empty() {
-        // Shut at first, and below the labels it shows, as in Gmail.
+        // Shut at first, below the labels it shows, and the others open
+        // below it, as in Gmail.
         let key = format!("account-labels-more:{account_id}");
         let open = !collapsed.contains(&key);
-        if open {
-            rows.extend(label_tree_rows(under_more, account_id, collapsed));
-        }
         rows.push(SidebarRow {
             open,
             mailbox: MailboxRow {
@@ -622,6 +621,9 @@ fn account_label_rows(
             },
             ..row(Kind::AccountLabelsMore, &key)
         });
+        if open {
+            rows.extend(label_tree_rows(under_more, account_id, collapsed));
+        }
     }
     rows
 }
@@ -1576,16 +1578,16 @@ mod tests {
             rows(&HashSet::from(["account-labels-more:1".to_owned()])),
             ["Work", "Travel", "account-labels-more:1 open=false"]
         );
-        // Open, the rest show above it, as a tree of their own.
+        // Open, the rest show below it, as a tree of their own.
         assert_eq!(
             rows(&HashSet::new()),
             [
                 "Work",
                 "Travel",
+                "account-labels-more:1 open=true",
                 "Old",
                 "2019",
                 "Receipts",
-                "account-labels-more:1 open=true"
             ]
         );
         // Other accounts' labels show whatever their listing.
