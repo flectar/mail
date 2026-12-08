@@ -18,10 +18,7 @@ use rmcp::{
     },
     service::RequestContext,
 };
-use std::{io, path::PathBuf, sync::Arc, time::Duration};
-
-/// How long a tool call may take in the app.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
+use std::{io, path::PathBuf, sync::Arc};
 
 const NOT_REACHABLE: &str = "Flectar Mail isn't running, or agent access is off. Open Flectar \
 Mail and turn on AI agents in Settings, then try again.";
@@ -174,7 +171,7 @@ async fn forward(data_dir: &std::path::Path, request: &Request) -> Response {
         return Response::error(NOT_REACHABLE);
     }
     match tokio::time::timeout(
-        ANSWER_TIMEOUT,
+        protocol::ANSWER_TIMEOUT,
         protocol::read_line::<Response>(reader, protocol::MAX_RESPONSE),
     )
     .await
@@ -195,6 +192,7 @@ async fn forward(data_dir: &std::path::Path, request: &Request) -> Response {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+    use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 
     async fn send(host: &mut (impl tokio::io::AsyncWrite + Unpin), message: Value) {

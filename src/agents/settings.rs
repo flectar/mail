@@ -72,6 +72,10 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime
         callbacks.change(move |access| access.can_write_drafts = allowed);
     });
     let callbacks = Rc::clone(&page);
+    ui.on_set_can_save_attachments(move |allowed| {
+        callbacks.change(move |access| access.can_save_attachments = allowed);
+    });
+    let callbacks = Rc::clone(&page);
     ui.on_set_can_mark(move |allowed| {
         callbacks.change(move |access| access.can_mark = allowed);
     });
@@ -251,6 +255,7 @@ impl Page {
             .collect::<Vec<_>>();
         ui.set_enabled(access.enabled);
         ui.set_can_write_drafts(access.can_write_drafts);
+        ui.set_can_save_attachments(access.can_save_attachments);
         ui.set_can_mark(access.can_mark);
         ui.set_can_move(access.can_move);
         ui.set_can_label(access.can_label);
@@ -410,6 +415,7 @@ fn activity_row(
         "list_messages" => UiMessage::plain("Listed messages"),
         "search_messages" => UiMessage::plain("Searched messages"),
         "read_message" => UiMessage::plain("Read a message"),
+        "save_attachment" => UiMessage::plain("Saved an attachment"),
         "read_conversation" => UiMessage::plain("Read a conversation"),
         "search_contacts" => UiMessage::plain("Searched contacts"),
         "list_events" => UiMessage::plain("Listed calendar events"),
@@ -436,7 +442,7 @@ fn activity_row(
     }
     match entry.outcome {
         AgentOutcome::Refused => {
-            let refused = if changes_mail(&entry.tool) {
+            let refused = if changes_mail(&entry.tool) || entry.tool == "save_attachment" {
                 UiMessage::plain("Refused, outside what agents can do")
             } else {
                 UiMessage::plain("Refused, outside what agents can read")
@@ -455,6 +461,8 @@ fn activity_row(
             let messages = UiMessage::detail("{} messages", entry.items);
             detail.push(translated(app, &messages).into());
         }
+        // Like a read, it is about one message.
+        AgentOutcome::Done if entry.tool == "save_attachment" => {}
         AgentOutcome::Done if !entry.tool.starts_with("read_") => {
             let results = UiMessage::detail("{} results", entry.items);
             detail.push(translated(app, &results).into());

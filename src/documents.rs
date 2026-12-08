@@ -357,7 +357,7 @@ impl DocumentProvider for DesktopDocuments {
 /// and Office opens its documents in Protected View. Drives without
 /// alternate data streams, such as most USB sticks, keep files unmarked.
 #[cfg(windows)]
-fn mark_of_the_web(path: &Path) {
+pub(crate) fn mark_of_the_web(path: &Path) {
     let mut stream = path.as_os_str().to_owned();
     stream.push(":Zone.Identifier");
     // Zone 3 is the internet.

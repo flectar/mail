@@ -75,17 +75,6 @@ pub(crate) fn project(reader: &ReaderRef, email: &MailMessage, same: bool) {
     }
 }
 
-fn visible_attachment(attachment: &flectar_mail_core::models::AttachmentMeta) -> bool {
-    !attachment.is_inline
-        || attachment
-            .filename
-            .as_ref()
-            .is_some_and(|name| !name.trim().is_empty())
-        // A message forwarded inside this one is a file as well as what the
-        // body shows, as mail apps list it (#455).
-        || is_message(attachment)
-}
-
 fn is_message(attachment: &flectar_mail_core::models::AttachmentMeta) -> bool {
     attachment
         .mime_type
@@ -101,7 +90,7 @@ fn thumbnail_ids(
 ) -> Vec<slint::SharedString> {
     attachments
         .iter()
-        .filter(|attachment| visible_attachment(attachment))
+        .filter(|attachment| attachment.is_file())
         .zip(rows)
         .filter(|(attachment, row)| thumbnail_candidate(attachment) && !row.has_thumbnail)
         .take(4)
@@ -153,7 +142,7 @@ fn attachment_rows(
 ) -> Vec<MailAttachment> {
     attachments
         .iter()
-        .filter(|a| visible_attachment(a))
+        .filter(|a| a.is_file())
         .map(|a| {
             let name = file_name(a);
             let media = media_type(a);

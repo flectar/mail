@@ -187,6 +187,16 @@ export component AgentAccessPage inherits VerticalLayout {
             Rectangle { height: 1px; background: root.card-border-color; }
             SettingsSwitchRow {
                 compact: root.compact;
+                title: @tr("Save attachments");
+                description: @tr("Agents can save the files attached to messages as new files on your computer. They never replace a file, and never save in hidden folders or in folders that start programs.");
+                checked <=> AgentAccess.can-save-attachments;
+                title-color: root.body-text;
+                description-color: root.faint-text;
+                toggled(checked) => { AgentAccess.set-can-save-attachments(checked); }
+            }
+            Rectangle { height: 1px; background: root.card-border-color; }
+            SettingsSwitchRow {
+                compact: root.compact;
                 title: @tr("Mark messages");
                 description: @tr("Agents can mark messages read or unread, and flag them.");
                 checked <=> AgentAccess.can-mark;

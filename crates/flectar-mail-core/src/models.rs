@@ -1762,6 +1762,24 @@ pub struct AttachmentMeta {
     pub is_inline: bool,
 }
 
+impl AttachmentMeta {
+    /// Tells if the part is a file of the message, and not only an image that
+    /// the text shows. Some apps send files with a name as inline parts.
+    pub fn is_file(&self) -> bool {
+        !self.is_inline
+            || self
+                .filename
+                .as_ref()
+                .is_some_and(|name| !name.trim().is_empty())
+            // A message forwarded inside this one is a file as well as what the
+            // body shows, as mail apps list it (#455).
+            || self
+                .mime_type
+                .as_deref()
+                .is_some_and(crate::mime::is_message_type)
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageDetail {
@@ -4044,6 +4062,8 @@ pub struct AgentAccess {
     pub shown_folders: Vec<i64>,
     /// Write drafts for the user to review and send. Agents never send them.
     pub can_write_drafts: bool,
+    /// Save the attachments of messages as new files on this computer.
+    pub can_save_attachments: bool,
     /// Mark messages read or unread, flagged or not.
     pub can_mark: bool,
     /// Move messages between folders, to the archive or to the trash.
@@ -5002,5 +5022,21 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
         assert_eq!(saved.start_minimized, Some(false));
         assert!(!saved.starts_minimized());
+    }
+
+    /// Settings saved before agents could save attachments keep them off.
+    #[test]
+    fn saving_attachments_is_off_until_the_user_turns_it_on() {
+        assert!(!AgentAccess::default().can_save_attachments);
+        let saved: AgentAccess =
+            serde_json::from_str(r#"{"enabled":true,"canWriteDrafts":true}"#).unwrap();
+        assert!(saved.enabled && saved.can_write_drafts);
+        assert!(!saved.can_save_attachments);
+        let on = AgentAccess {
+            can_save_attachments: true,
+            ..AgentAccess::default()
+        };
+        let text = serde_json::to_string(&on).unwrap();
+        assert!(text.contains(r#""canSaveAttachments":true"#), "{text}");
     }
 }

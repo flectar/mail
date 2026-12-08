@@ -14,6 +14,7 @@ use crate::models::{
 };
 use crate::search::{Filter, ParsedQuery};
 use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
 
 impl Core {
     /// Messages matching `query` in any of `folder_ids`, newest first, that
@@ -147,6 +148,23 @@ impl Core {
         self.db
             .read(move |conn| repo::agent_drafts::unchanged(conn, draft_id))
             .await
+    }
+
+    /// Tells if `path` is in a folder where Flectar Mail keeps mail, keys
+    /// and settings. Agents cannot save files there. A path can name these
+    /// folders as the app names them, or with their links resolved.
+    pub async fn keeps_file(&self, path: &Path) -> bool {
+        for folder in [&self.paths.data_dir, &self.paths.cache_dir] {
+            if path.starts_with(folder) {
+                return true;
+            }
+            if let Ok(folder) = tokio::fs::canonicalize(folder).await
+                && path.starts_with(folder)
+            {
+                return true;
+            }
+        }
+        false
     }
 
     /// Changes what agents may do, read and written on the writer thread so

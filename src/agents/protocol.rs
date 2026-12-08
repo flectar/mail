@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
-use std::io;
+use std::{io, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 /// Raised whenever a request or response changes incompatibly.
@@ -14,6 +14,8 @@ pub(crate) const PROTOCOL: u32 = 1;
 pub(crate) const MAX_REQUEST: u64 = 2 * 1024 * 1024;
 /// Larger than any answer the tools give.
 pub(crate) const MAX_RESPONSE: u64 = 4 * 1024 * 1024;
+/// How long a tool call may take in the app.
+pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// One tool call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
