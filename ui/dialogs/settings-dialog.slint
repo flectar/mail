@@ -3357,6 +3357,7 @@ export component SettingsDialog inherits Rectangle {
                                                 ghost: true;
                                                 hover-background: AppTheme.muted-control-bg;
                                                 tooltip-text: drop-target.expanded ? @tr("Hide account settings") : @tr("Show account settings");
+                                                accessible-expandable: true;
                                                 accessible-expanded: drop-target.expanded;
                                                 clicked => { drop-target.toggle(); }
                                             }

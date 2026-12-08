@@ -88,10 +88,16 @@ export component SidebarItem inherits SidebarRowSurface {
     in property <bool> interactive: true;
     in property <string> label;
     in property <string> accessible-name: root.label;
+    // What screen readers say after the name.
+    in property <string> row-description;
     in property <string> count;
     in property <string> scope;
     in property <image> icon;
     in property <bool> selected: false;
+    // A row that shows the rows below it or hides them again, such as More,
+    // and whether they show.
+    in property <bool> disclosure: false;
+    in property <bool> disclosure-open: false;
     in property <bool> label-has-emoji: false;
     in property <string> label-path: root.label;
     in property <length> row-height: SidebarStyle.row-height;
@@ -274,7 +280,10 @@ export component SidebarItem inherits SidebarRowSurface {
             menu-enabled: root.row-menu-enabled;
             accessible-role: button;
             accessible-label: root.accessible-name;
+            accessible-description: root.row-description;
             accessible-checked: root.selected;
+            accessible-expandable: root.disclosure;
+            accessible-expanded: root.disclosure-open;
             accessible-action-default => { root.clicked(root.scope); }
             activated => { root.clicked(root.scope); }
             open-menu(position) => { row-menu.open-at(self.absolute-position.x + position.x, self.absolute-position.y + position.y, false); }
@@ -292,6 +301,7 @@ export component SidebarItem inherits SidebarRowSurface {
         accessible-label: root.label-tree-node
             ? (root.expanded ? @tr("Collapse label") : @tr("Expand label"))
             : (root.expanded ? @tr("Collapse folder") : @tr("Expand folder"));
+        accessible-expandable: true;
         accessible-expanded: root.expanded;
         accessible-action-default => {
             root.toggled(root.folder-id, !root.expanded);
@@ -490,6 +500,7 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
             accessible-role: button;
             accessible-label: root.label;
             accessible-description: root.status-line;
+            accessible-expandable: true;
             accessible-expanded: root.open;
             accessible-action-default => {
                 root.toggled(!root.open);

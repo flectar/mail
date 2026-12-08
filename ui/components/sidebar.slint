@@ -796,7 +796,9 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         width: parent.width;
                         row-height: root.touch-row;
                         label: entry.open ? @tr("Less") : @tr("More");
-                        accessible-name: entry.open ? @tr("Show fewer labels") : @tr("Show more labels");
+                        row-description: @tr("Labels Gmail's label list doesn't show");
+                        disclosure: true;
+                        disclosure-open: entry.open;
                         scope: "";
                         left-padding: SidebarStyle.icon-left + SidebarStyle.branch-indent;
                         icon: entry.open ? @image-url("../icons/lucide/outline/chevron-up.svg") : @image-url("../icons/lucide/outline/chevron-down.svg");
