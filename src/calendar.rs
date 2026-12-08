@@ -6,7 +6,8 @@ use crate::calendar_editor::editor_timestamp;
 use crate::calendar_editor::new_event_times;
 use crate::{
     AppWindow, CalendarAgendaFilterRow, CalendarAgendaRow, CalendarBar, CalendarDay,
-    CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, I18n,
+    CalendarEditorCalendars, CalendarEditorTarget, CalendarEventRow, CalendarSourceRow,
+    CalendarTimedBlock, CalendarWeekDay, I18n,
     calendar_layout::{self, EventSpan},
     date_format::{self, DateFormats, DateStyle},
 };
@@ -286,6 +287,87 @@ pub(crate) fn calendar_sources(calendars: Vec<Calendar>) -> Vec<LocalCalendarSou
             last_synced_at: calendar.last_synced_at,
         })
         .collect()
+}
+
+/// Snapshot the editor's destinations so a background refresh cannot change
+/// what its selected index means. Existing events stay in their own calendar.
+pub(crate) fn editor_targets(
+    state: &LocalCalendarState,
+    editing: Option<&LocalCalendarEvent>,
+    calendar_label: &str,
+    local_label: &str,
+) -> Vec<CalendarEditorTarget> {
+    let mut sources = state
+        .sources
+        .iter()
+        .filter(|source| match editing {
+            Some(event) => event.calendar_id == Some(source.id),
+            None => source.enabled && !source.read_only,
+        })
+        .collect::<Vec<_>>();
+    if editing.is_none() {
+        sources.sort_by_key(|source| !source.is_default);
+    }
+    let mut targets = sources
+        .into_iter()
+        .map(|source| {
+            let name = if source.name.is_empty() {
+                calendar_label
+            } else {
+                &source.name
+            };
+            let account = state
+                .accounts
+                .iter()
+                .find(|account| account.id == source.account_id)
+                .map(|account| account.email.as_str())
+                .unwrap_or_default();
+            CalendarEditorTarget {
+                calendar_id: source.id.to_string().into(),
+                account_id: source.account_id.to_string().into(),
+                label: if account.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{name} · {account}")
+                }
+                .into(),
+                local: false,
+            }
+        })
+        .collect::<Vec<_>>();
+    if editing.is_none_or(|event| event.calendar_id.is_none()) {
+        targets.push(CalendarEditorTarget {
+            calendar_id: "".into(),
+            // Account zero is deliberately local: a real account without a
+            // calendar id would route to that account's server default.
+            account_id: "0".into(),
+            label: local_label.into(),
+            local: true,
+        });
+    }
+    targets
+}
+
+pub(crate) fn apply_editor_targets(
+    app: &AppWindow,
+    state: &LocalCalendarState,
+    editing: Option<&LocalCalendarEvent>,
+) {
+    let words = app.global::<I18n>();
+    let calendar_label =
+        words.invoke_ui_message_calendar("Calendar".into(), "".into(), "".into(), "".into());
+    let local_label = words.invoke_ui_message_calendar(
+        "On this device only".into(),
+        "".into(),
+        "".into(),
+        "".into(),
+    );
+    let targets = editor_targets(state, editing, &calendar_label, &local_label);
+    let labels = targets.iter().map(|target| target.label.clone()).collect::<Vec<_>>();
+    let editor = app.global::<CalendarEditorCalendars>();
+    editor.set_targets(ModelRc::new(VecModel::from(targets)));
+    editor.set_labels(ModelRc::new(VecModel::from(labels)));
+    editor.set_current_index(0);
 }
 
 /// Map arbitrary provider colors onto the four event palettes currently used
@@ -1111,6 +1193,70 @@ mod tests {
 
     fn date(day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 10, day).unwrap()
+    }
+
+    #[test]
+    fn editor_destinations_use_each_calendars_account_and_exclude_unwritable_ones() {
+        let mut state = LocalCalendarState::new(date(8));
+        state.accounts = vec![
+            LocalCalendarAccount {
+                id: 1,
+                name: "Mail only".into(),
+                email: "mail@first.example".into(),
+                provider: "generic".into(),
+            },
+            LocalCalendarAccount {
+                id: 2,
+                name: "Calendar account".into(),
+                email: "owner@calendar.example".into(),
+                provider: "generic".into(),
+            },
+        ];
+        let source = |id, read_only, enabled, is_default| LocalCalendarSource {
+            id,
+            account_id: 2,
+            provider: "generic",
+            name: format!("Calendar {id}"),
+            color: String::new(),
+            read_only,
+            enabled,
+            is_default,
+            last_synced_at: None,
+        };
+        state.sources = vec![
+            source(7, false, true, false),
+            source(8, false, true, true),
+            source(9, true, true, false),
+            source(10, false, false, false),
+        ];
+        let targets = editor_targets(&state, None, "Calendar", "On this device only");
+        assert_eq!(targets.len(), 3);
+        assert_eq!(targets[0].calendar_id, "8");
+        assert_eq!(targets[1].calendar_id, "7");
+        for target in &targets[..2] {
+            assert_eq!(target.account_id, "2", "never the first mail account");
+            assert!(target.label.ends_with("owner@calendar.example"));
+            assert!(!target.local);
+        }
+        assert!(targets[2].local);
+        assert_eq!(targets[2].account_id, "0");
+        assert!(targets[2].calendar_id.is_empty());
+        // The snapshot used by an open editor keeps its meaning during sync.
+        state.sources.reverse();
+        assert_eq!(targets[0].calendar_id, "8");
+        let mut editing = event(1, 8, 540, 60, false);
+        editing.calendar_id = Some(7);
+        let targets = editor_targets(&state, Some(&editing), "Calendar", "Local");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].calendar_id, "7", "an edit never moves calendars");
+        editing.calendar_id = None;
+        let targets = editor_targets(&state, Some(&editing), "Calendar", "Local");
+        assert_eq!(targets.len(), 1);
+        assert!(targets[0].local);
+        state.sources.clear();
+        let targets = editor_targets(&state, None, "Calendar", "Local");
+        assert_eq!(targets.len(), 1);
+        assert!(targets[0].local);
     }
 
     fn event(id: i32, day: u32, start: i32, duration: i64, all_day: bool) -> LocalCalendarEvent {

@@ -16,13 +16,14 @@ use std::{
 };
 #[path = "../src/calendar_editor.rs"]
 mod editor_timing;
-use chrono::{NaiveDate, NaiveTime};
+use chrono::{Datelike, NaiveDate, NaiveTime};
 use editor_timing::EditorTiming;
 
 slint::slint! {
     #[edition = "1.19"]
     import { Palette } from "std-widgets.slint";
     import { CalendarEventDialog } from "../ui/dialogs/calendar-event-dialog.slint";
+    export { CalendarEditorCalendars, CalendarEditorTarget, CalendarEditorPickers } from "../ui/dialogs/calendar-event-dialog.slint";
     import { AppTheme } from "../ui/design-system.slint";
     export { MotionSettings } from "../ui/design-system.slint";
     export component CalendarEditorHarness inherits Window {
@@ -33,8 +34,10 @@ slint::slint! {
         in property <bool> compact;
         in property <bool> editing;
         in property <bool> repeats;
-        in property <bool> all-day;
+        in-out property <bool> all-day;
+        in-out property <bool> keep-duration: true;
         in-out property <string> event-title: "Planning session";
+        in-out property <string> location;
         in-out property <string> start-date: "2026-12-10";
         in-out property <string> start-time: "09:00";
         in-out property <string> end-date: "2026-12-10";
@@ -42,6 +45,8 @@ slint::slint! {
         callback saved(string, string, string, string, string, int, bool);
         callback start-changed;
         callback end-changed;
+        callback mode-changed;
+        callback lock-changed;
         init => { Palette.color-scheme = ColorScheme.light; }
         changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
         background: AppTheme.surface;
@@ -59,15 +64,19 @@ slint::slint! {
             calendar_editor_open <=> root.open;
             calendar_event_editing: root.editing;
             calendar_event_title <=> root.event-title;
+            calendar_event_location <=> root.location;
             calendar_event_date <=> root.start-date;
             calendar_event_time <=> root.start-time;
             calendar_event_end_date <=> root.end-date;
             calendar_event_end_time <=> root.end-time;
             calendar_event_repeats: root.repeats;
             calendar_event_opened_date: "2026-12-10";
-            calendar_event_all_day: root.all-day;
+            calendar_event_all_day <=> root.all-day;
+            calendar_event_keep_duration <=> root.keep-duration;
             calendar-editor-start-changed => { root.start-changed(); }
             calendar-editor-end-changed => { root.end-changed(); }
+            calendar-editor-mode-changed => { root.mode-changed(); }
+            calendar-editor-lock-changed => { root.lock-changed(); }
             calendar-save-event(title, date, time, end-date, end-time, color, series) => {
                 root.saved(title, date, time, end-date, end-time, color, series);
             }
@@ -119,24 +128,32 @@ fn render(window: &Rc<MinimalSoftwareWindow>, name: &str) {
 
 fn labelled(ui: &CalendarEditorHarness, label: &str) -> Option<ItemRc> {
     let inner = WindowInner::from_pub(ui.window());
-    ItemRc::new_root(inner.component()).visit_descendants(|item| {
-        if item.is_visible()
-            && item
-                .accessible_string_property(AccessibleStringProperty::Label)
-                .as_deref()
-                == Some(label)
-        {
-            ControlFlow::Break(item.clone())
-        } else {
-            ControlFlow::Continue(())
+    let find = |root: ItemRc| {
+        root.visit_descendants(|item| {
+            if item.is_visible()
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some(label)
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+    };
+    for popup in inner.active_popups().iter().rev() {
+        if let Some(item) = find(ItemRc::new_root(popup.component.clone())) {
+            return Some(item);
         }
-    })
+    }
+    find(ItemRc::new_root(inner.component()))
 }
 
 fn click(ui: &CalendarEditorHarness, label: &str) {
     let item = labelled(ui, label).unwrap_or_else(|| panic!("no control labelled {label}"));
     let rect = item.geometry();
-    let origin = item.map_to_window(rect.origin);
+    let origin = item.map_to_native_window(rect.origin);
     let position = slint::LogicalPosition::new(
         origin.x + rect.size.width / 2.,
         origin.y + rect.size.height / 2.,
@@ -188,6 +205,55 @@ fn editor_submits_both_endpoints_and_preserves_series_scope_and_all_day_dates() 
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
     let ui = CalendarEditorHarness::new().unwrap();
+    ui.global::<CalendarEditorCalendars>()
+        .set_labels(slint::ModelRc::new(slint::VecModel::from(vec![
+            "Team · owner@calendar.example".into(),
+            "On this device only".into(),
+        ])));
+    ui.global::<CalendarEditorCalendars>()
+        .set_targets(slint::ModelRc::new(slint::VecModel::from(vec![
+            CalendarEditorTarget {
+                calendar_id: "8".into(),
+                account_id: "2".into(),
+                label: "Team · owner@calendar.example".into(),
+                local: false,
+            },
+            CalendarEditorTarget {
+                account_id: "0".into(),
+                label: "On this device only".into(),
+                local: true,
+                ..Default::default()
+            },
+        ])));
+    ui.global::<CalendarEditorPickers>()
+        .on_date_part(|text, part| {
+            let date = NaiveDate::parse_from_str(&text, "%Y-%m-%d")
+                .unwrap_or_else(|_| NaiveDate::from_ymd_opt(2026, 12, 10).unwrap());
+            match part {
+                0 => date.year(),
+                1 => date.month() as i32,
+                _ => date.day() as i32,
+            }
+        });
+    ui.global::<CalendarEditorPickers>()
+        .on_date_text(|year, month, day| {
+            NaiveDate::from_ymd_opt(year, month as u32, day as u32)
+                .unwrap()
+                .format("%Y-%m-%d")
+                .to_string()
+                .into()
+        });
+    ui.global::<CalendarEditorPickers>()
+        .on_time_part(|text, part| {
+            let (hour, minute) = text.split_once(':').unwrap_or(("9", "0"));
+            if part == 0 {
+                hour.parse().unwrap_or(9)
+            } else {
+                minute.parse().unwrap_or(0)
+            }
+        });
+    ui.global::<CalendarEditorPickers>()
+        .on_time_text(|hour, minute| format!("{hour:02}:{minute:02}").into());
     ui.global::<MotionSettings>().set_enabled(false);
     let saved = Rc::new(RefCell::new(Vec::new()));
     let result = saved.clone();
@@ -209,11 +275,61 @@ fn editor_submits_both_endpoints_and_preserves_series_scope_and_all_day_dates() 
         };
         if let Some(end) = timing_for_start.borrow().followed_end(date.and_time(time)) {
             ui.set_end_date(end.date().format("%Y-%m-%d").to_string().into());
-            ui.set_end_time(end.time().format("%H:%M").to_string().into());
+            if !ui.get_all_day() {
+                ui.set_end_time(end.time().format("%H:%M").to_string().into());
+            }
         }
     });
     let timing_for_end = timing.clone();
-    ui.on_end_changed(move || timing_for_end.borrow_mut().edit_end());
+    let weak = ui.as_weak();
+    ui.on_end_changed(move || {
+        timing_for_end.borrow_mut().edit_end();
+        weak.upgrade().unwrap().set_keep_duration(false);
+    });
+    let timing_for_mode = timing.clone();
+    let weak = ui.as_weak();
+    ui.on_mode_changed(move || {
+        let ui = weak.upgrade().unwrap();
+        let endpoint = |date: SharedString, time: SharedString| {
+            let date = NaiveDate::parse_from_str(&date, "%Y-%m-%d").unwrap();
+            let time = if ui.get_all_day() {
+                NaiveTime::MIN
+            } else {
+                NaiveTime::parse_from_str(&time, "%H:%M").unwrap()
+            };
+            date.and_time(time)
+        };
+        timing_for_mode
+            .borrow_mut()
+            .set_all_day(
+                ui.get_all_day(),
+                endpoint(ui.get_start_date(), ui.get_start_time()),
+                endpoint(ui.get_end_date(), ui.get_end_time()),
+            )
+            .unwrap();
+    });
+    let timing_for_lock = timing.clone();
+    let weak = ui.as_weak();
+    ui.on_lock_changed(move || {
+        let ui = weak.upgrade().unwrap();
+        let endpoint = |date: SharedString, time: SharedString| {
+            NaiveDate::parse_from_str(&date, "%Y-%m-%d")
+                .unwrap()
+                .and_time(if ui.get_all_day() {
+                    NaiveTime::MIN
+                } else {
+                    NaiveTime::parse_from_str(&time, "%H:%M").unwrap()
+                })
+        };
+        timing_for_lock
+            .borrow_mut()
+            .set_locked(
+                ui.get_keep_duration(),
+                endpoint(ui.get_start_date(), ui.get_start_time()),
+                endpoint(ui.get_end_date(), ui.get_end_time()),
+            )
+            .unwrap();
+    });
     ui.on_saved(
         move |title, start_date, start_time, end_date, end_time, _, series| {
             result.borrow_mut().push(Saved {
@@ -263,9 +379,103 @@ fn editor_submits_both_endpoints_and_preserves_series_scope_and_all_day_dates() 
             assert_eq!(last.end_time, "10:00");
         }
     }
+    ui.window().set_size(slint::PhysicalSize::new(1320, 1000));
+    ui.set_compact(false);
+    ui.set_dark(false);
+    render(&window, "calendar-before-selection");
+    click(&ui, "Calendar");
+    render(&window, "calendar-selection");
+    key(&ui, Key::End.into());
+    key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.global::<CalendarEditorCalendars>().get_current_index(),
+        1
+    );
+    assert!(ui.global::<CalendarEditorCalendars>().get_local());
+    render(&window, "local-calendar");
+    click(&ui, "Calendar");
+    key(&ui, Key::Home.into());
+    key(&ui, Key::Return.into());
+    assert_eq!(
+        ui.global::<CalendarEditorCalendars>().get_current_index(),
+        0
+    );
+    assert!(!ui.global::<CalendarEditorCalendars>().get_local());
+    replace(&ui, "Location", "Room 2");
+    assert_eq!(ui.get_location(), "Room 2");
+
+    click(&ui, "Choose start date");
+    render(&window, "date-picker-light");
+    click(&ui, "11");
+    click(&ui, "OK");
+    assert_eq!(ui.get_start_date(), "2026-12-11");
+    assert_eq!(ui.get_end_date(), "2026-12-11");
+    render(&window, "date-selected");
+    click(&ui, "Choose end date");
+    render(&window, "date-picker-cancel");
+    click(&ui, "12");
+    click(&ui, "Cancel");
+    assert_eq!(ui.get_end_date(), "2026-12-11");
+    render(&window, "date-picker-cancelled");
+
+    click(&ui, "Choose start time");
+    render(&window, "time-picker-light");
+    click(&ui, "Toggle input picker");
+    render(&window, "time-picker-input");
+    replace(&ui, "hour", "11");
+    replace(&ui, "minute", "30");
+    click(&ui, "OK");
+    assert_eq!(ui.get_start_time(), "11:30");
+    assert_eq!(ui.get_end_time(), "12:30");
+    ui.set_dark(true);
+    render(&window, "time-selected-dark");
+    click(&ui, "Choose end time");
+    render(&window, "time-picker-dark");
+    click(&ui, "Cancel");
+    assert_eq!(ui.get_end_time(), "12:30");
+    render(&window, "time-picker-cancelled");
+    click(&ui, "Keep duration when changing the start");
+    assert!(!ui.get_keep_duration());
+    replace(&ui, "Start time", "10:30");
+    assert_eq!(ui.get_end_time(), "12:30");
+    click(&ui, "Keep duration when changing the start");
+    assert!(ui.get_keep_duration());
+    replace(&ui, "Start time", "09:30");
+    assert_eq!(ui.get_end_time(), "11:30");
+    click(&ui, "All day");
+    render(&window, "all-day-toggled-on");
+    assert!(ui.get_all_day());
+    assert!(labelled(&ui, "Start time").is_none());
+    let (start, end) = timing
+        .borrow()
+        .new_event_times(
+            NaiveDate::from_ymd_opt(2026, 12, 11)
+                .unwrap()
+                .and_time(NaiveTime::MIN),
+            NaiveDate::from_ymd_opt(2026, 12, 11)
+                .unwrap()
+                .and_time(NaiveTime::MIN),
+        )
+        .unwrap();
+    assert_eq!(end - start, 86_400_000);
+    replace(&ui, "Start date", "2026-12-12");
+    assert_eq!(ui.get_end_date(), "2026-12-12");
+    assert_eq!(ui.get_start_time(), "09:30");
+    assert_eq!(ui.get_end_time(), "11:30");
+    click(&ui, "All day");
+    render(&window, "all-day-toggled-off");
+    assert!(!ui.get_all_day());
+    assert_eq!(ui.get_start_time(), "09:30");
+    assert_eq!(ui.get_end_time(), "11:30");
+    assert!(labelled(&ui, "End time").is_some());
+
     for editing in [false, true] {
+        ui.window().set_size(slint::PhysicalSize::new(1320, 1000));
+        ui.set_compact(false);
+        render(&window, "desktop-before-typing");
         ui.set_editing(editing);
         timing.replace(EditorTiming::default());
+        ui.set_keep_duration(true);
         ui.set_start_date("2026-12-08".into()); // Tuesday
         ui.set_start_time("09:00".into());
         ui.set_end_date("2026-12-08".into());
@@ -307,10 +517,14 @@ fn editor_submits_both_endpoints_and_preserves_series_scope_and_all_day_dates() 
     }
     ui.set_editing(false);
     timing.replace(EditorTiming::default());
+    ui.set_keep_duration(true);
     ui.set_start_date("2026-12-10".into());
     ui.set_start_time("09:00".into());
     ui.set_end_date("2026-12-10".into());
     ui.set_end_time("10:00".into());
+    ui.window().set_size(slint::PhysicalSize::new(390, 844));
+    ui.set_compact(true);
+    render(&window, "phone-before-overnight");
     // Both rows are editable with the keyboard, including an overnight range.
     replace(&ui, "Start time", "23:30");
     replace(&ui, "End date", "2026-12-12");
@@ -371,6 +585,10 @@ fn editor_submits_both_endpoints_and_preserves_series_scope_and_all_day_dates() 
         assert!(labelled(&ui, "End date").is_some());
     }
     // Actions remain reachable when the keyboard reduces the available height.
+    // Keep the title in view for the gutter measurement below; the previous
+    // edit otherwise scrolls the focused start date into view after resizing.
+    click(&ui, "Event title");
+    ui.set_compact(true);
     ui.window().set_size(slint::PhysicalSize::new(390, 400));
     for dark in [false, true] {
         ui.set_dark(dark);
