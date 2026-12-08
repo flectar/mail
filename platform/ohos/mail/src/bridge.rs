@@ -601,13 +601,15 @@ pub(super) unsafe extern "C" fn clipboard_result(
                 .flatten()
                 .filter(|value| !value.is_empty())
         };
-        // The page packs a clipboard picture into a cache file; keep only a
+        // The page packs a clipboard picture into a cache file; read only a
         // bounded one and remove the staging file either way.
-        const MAX_CLIPBOARD_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+        const MAX_CLIPBOARD_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
         let image_png = read(4).and_then(|path| {
-            let image = fs::read(&path).ok();
+            let bounded =
+                fs::metadata(&path).is_ok_and(|file| file.len() <= MAX_CLIPBOARD_IMAGE_BYTES);
+            let image = if bounded { fs::read(&path).ok() } else { None };
             let _ = fs::remove_file(&path);
-            image.filter(|image| image.len() <= MAX_CLIPBOARD_IMAGE_BYTES)
+            image
         });
         let outcome = match read_int64(env, argv[1]) {
             // HTML longer than a formatted paste uses is not kept.
