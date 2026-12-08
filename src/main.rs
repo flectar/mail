@@ -37,6 +37,8 @@ mod contact_import;
 mod contacts;
 mod corners;
 mod data_controller;
+mod date_fields;
+mod date_fields_ui;
 mod date_format;
 mod dav_discovery;
 #[cfg(desktop)]
@@ -3316,6 +3318,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .unwrap_or_default()
                 .into()
         });
+    // Date and time fields write and read the UI language's formats.
+    date_fields_ui::install(&app, date_format::current);
+    date_fields_ui::set_today(&app, Local::now().date_naive());
 
     // Counts group their digits the way the UI language does.
     app.global::<Numbers>()
@@ -8626,6 +8631,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             {
                 refresh_rows_only(&app, &date_refresh_state, &date_refresh_runtime);
                 apply_calendar(&app, &date_refresh_calendar.borrow(), today);
+                date_fields_ui::set_today(&app, today);
             } else if let Some(app) = date_refresh_app.upgrade()
                 && app.get_active_view() == "calendar"
                 && app.get_calendar_view_mode() == "agenda"

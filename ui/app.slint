@@ -1,5 +1,6 @@
 export { AccountMailPreferences, SignatureChoice } from "components/account-mail-preferences.slint";
 export { CalendarEditorPickers, CalendarEditorCalendars, CalendarEditorTarget } from "dialogs/calendar-event-dialog.slint";
+export { DateGridDay, DateStep, DateTimeFields } from "components/date-time-fields.slint";
 import { OpenPgpReader } from "components/account-mail-preferences.slint";
 import { MailAttachments } from "models.slint";
 import { ReaderUi } from "reader-ui.slint";
@@ -1115,8 +1116,10 @@ export component ComposerWindow inherits Window {
 
     init => {
         root.apply-theme();
+        PopupMenuSpace.window-width = self.width;
         PopupMenuSpace.window-height = self.height;
     }
+    changed width => { PopupMenuSpace.window-width = self.width; }
     changed height => { PopupMenuSpace.window-height = self.height; }
     changed theme => { root.apply-theme(); }
     request-close => { composer.back-requested(); }
@@ -2134,9 +2137,13 @@ export component AppWindow inherits Window {
     };
     changed appearance => { root.appearance-changed(); }
 
-    changed width => { root.sync-window-chrome(); }
-    // Menus open above their button when there's no room below it. No init
-    // sets it, as scripts/generate-screenshots.sh adds this window's init.
+    changed width => {
+        root.sync-window-chrome();
+        PopupMenuSpace.window-width = self.width;
+    }
+    // Menus open above their button when there's no room below it, and a
+    // phone's date picker centers on the window. No init sets the size, as
+    // scripts/generate-screenshots.sh adds this window's init.
     changed height => { PopupMenuSpace.window-height = self.height; }
     changed full-screen => { root.sync-window-chrome(); }
     changed compact-layout => { root.sync-window-chrome(); }
