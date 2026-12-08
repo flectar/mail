@@ -6082,7 +6082,13 @@ impl Core {
             },
             AuthKind::Oauth2 => imap::ImapCredentials::XOAuth2 {
                 user: config.username.clone(),
-                access_token: self.tokens.access_token(config.id, config.provider).await?,
+                access_token: self
+                    .tokens
+                    .access_token(
+                        sync::engine::token_owner(&self.db, config).await?,
+                        config.provider,
+                    )
+                    .await?,
             },
         };
         imap::connect_as(
@@ -17534,7 +17540,7 @@ mod account_backup_import_tests {
             .find(|c| c.email == "shared@contoso.com")
             .unwrap();
         assert!(cfg.is_shared_mailbox());
-        assert_eq!(cfg.oauth_login_email(), "delegate@contoso.com");
+        assert_eq!(cfg.shared_mailbox_owner(), Some("delegate@contoso.com"));
 
         // Graph features (e.g., Teams meetings) must be blocked on shared mailboxes
         // so they never act on the delegate user's personal /me resources.

@@ -1090,14 +1090,41 @@ async fn imap_credentials(ctx: &SyncCtx, config: &AccountConfig) -> Result<ImapC
                 password,
             })
         }
-        AuthKind::Oauth2 => {
-            let token = ctx.tokens.access_token(config.id, config.provider).await?;
-            Ok(ImapCredentials::XOAuth2 {
-                user: config.username.clone(),
-                access_token: token,
-            })
-        }
+        AuthKind::Oauth2 => Ok(ImapCredentials::XOAuth2 {
+            user: config.username.clone(),
+            access_token: access_token(ctx, config).await?,
+        }),
     }
+}
+
+/// The account whose OAuth tokens `config` signs in with; see
+/// [`repo::accounts::token_owner`].
+pub(crate) async fn token_owner(db: &Db, config: &AccountConfig) -> Result<i64> {
+    if !config.is_shared_mailbox() {
+        return Ok(config.id);
+    }
+    let config = config.clone();
+    db.read(move |conn| repo::accounts::token_owner(conn, &config))
+        .await
+}
+
+/// The OAuth access token `config` signs in with: its own, or a shared
+/// mailbox's Outlook account's.
+pub(crate) async fn access_token(ctx: &SyncCtx, config: &AccountConfig) -> Result<String> {
+    let owner = token_owner(&ctx.db, config).await?;
+    ctx.tokens.access_token(owner, config.provider).await
+}
+
+/// Drop the access token a server rejected for `config`, so the next sign-in
+/// refreshes it, unless another connection did already.
+pub(crate) async fn invalidate_rejected(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    rejected: &str,
+) -> Result<()> {
+    let owner = token_owner(&ctx.db, config).await?;
+    ctx.tokens.invalidate_rejected(owner, rejected).await;
+    Ok(())
 }
 
 async fn run_actor(
@@ -1943,6 +1970,7 @@ async fn connect_in_background(ctx: &SyncCtx, config: &AccountConfig) -> Result<
 async fn sign_in(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
     crate::events::sync_diagnostic("imap_credentials", Some(config.id), "loading");
     let creds = imap_credentials(ctx, config).await?;
+    let used_token = creds.access_token().map(str::to_owned);
     crate::events::sync_diagnostic("imap_connect", Some(config.id), "connecting");
     match imap::connect_as(
         config.proxy_owner(),
@@ -1966,7 +1994,9 @@ async fn sign_in(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
                 provider = ?config.provider,
                 "IMAP rejected cached OAuth token; refreshing once"
             );
-            ctx.tokens.invalidate(config.id).await;
+            if let Some(used_token) = &used_token {
+                invalidate_rejected(ctx, config, used_token).await?;
+            }
             let creds = imap_credentials(ctx, config).await?;
             imap::connect_as(
                 config.proxy_owner(),

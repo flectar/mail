@@ -1164,10 +1164,7 @@ async fn went_out(ctx: &SyncCtx, config: &AccountConfig, message_id: &str) -> Re
     imap::select(&mut session, &sent.path).await?;
     let copies = sent_uids(&mut session, message_id).await;
     let _ = session.logout().await;
-    let files_sent_mail = !config
-        .settings
-        .sent_copy_policy
-        .should_append(config.provider);
+    let files_sent_mail = !config.appends_sent_copies();
     Ok(match copies?.is_empty() {
         false => Some(true),
         true if files_sent_mail => Some(false),
@@ -1573,10 +1570,11 @@ async fn send_action(
                     provider = ?config.provider,
                     "SMTP rejected cached OAuth token; refreshing once"
                 );
-                ctx.tokens.invalidate(config.id).await;
-                let retry_auth = smtp::SmtpAuth::XOAuth2(
-                    ctx.tokens.access_token(config.id, config.provider).await?,
-                );
+                if let smtp::SmtpAuth::XOAuth2(rejected) = &auth {
+                    crate::sync::engine::invalidate_rejected(ctx, config, rejected).await?;
+                }
+                let retry_auth =
+                    smtp::SmtpAuth::XOAuth2(crate::sync::engine::access_token(ctx, config).await?);
                 smtp::send_raw_before(
                     config,
                     &retry_auth,
@@ -1653,10 +1651,7 @@ async fn send_action(
             let current = repo::accounts::get_config(&tx, account_id)?
                 .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
             let should_append_sent = match current.mail_protocol {
-                MailProtocol::Imap => current
-                    .settings
-                    .sent_copy_policy
-                    .should_append(current.provider),
+                MailProtocol::Imap => current.appends_sent_copies(),
                 // The local Sent folder is the only one a POP3 account has.
                 MailProtocol::Pop3 => false,
                 // Mail kept on this device is never sent.

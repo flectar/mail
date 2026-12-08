@@ -140,7 +140,7 @@ pub(crate) async fn account_auth(
 ) -> Result<SmtpAuth> {
     Ok(match config.auth_kind {
         AuthKind::Oauth2 => {
-            SmtpAuth::XOAuth2(ctx.tokens.access_token(config.id, config.provider).await?)
+            SmtpAuth::XOAuth2(crate::sync::engine::access_token(ctx, config).await?)
         }
         AuthKind::Password if config.settings.connection.smtp_login == LoginMethod::None => {
             SmtpAuth::None
@@ -365,7 +365,7 @@ fn map_smtp_sign_in_error(
             SmtpAuth::XOAuth2(_) => {
                 format!(
                     "{host} rejected the OAuth sign-in for {} ({error})",
-                    cfg.username
+                    cfg.smtp_oauth_username()
                 )
             }
         }),
@@ -397,7 +397,7 @@ fn smtp_auth(auth: &SmtpAuth, cfg: &AccountConfig) -> Option<(Credentials, Vec<M
             },
         )),
         SmtpAuth::XOAuth2(token) => Some((
-            Credentials::new(cfg.smtp_username().to_owned(), token.clone()),
+            Credentials::new(cfg.smtp_oauth_username().to_owned(), token.clone()),
             vec![Mechanism::Xoauth2],
         )),
         SmtpAuth::None => None,

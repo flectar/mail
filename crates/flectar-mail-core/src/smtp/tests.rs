@@ -395,3 +395,29 @@ async fn eight_bit_content_goes_as_base64_where_the_server_takes_only_seven_bit(
         Some("Grüße aus \r\nBerlin\r\n")
     );
 }
+
+/// Microsoft 365 refuses a shared mailbox's address as the SMTP sign-in
+/// (535 5.7.3). Its mail goes out under the Outlook account it was added
+/// from, which also signs in to its own SMTP server with its username.
+#[test]
+fn a_shared_mailbox_signs_in_to_smtp_as_its_outlook_account() {
+    let mut config = account(587);
+    config.provider = Provider::Microsoft;
+    config.auth_kind = AuthKind::Oauth2;
+    config.username = "shared@contoso.test".into();
+    let auth = SmtpAuth::XOAuth2("token".into());
+    let sign_in = |config: &AccountConfig| {
+        let (credentials, mechanisms) = smtp_auth(&auth, config).unwrap();
+        assert_eq!(mechanisms, [Mechanism::Xoauth2]);
+        Mechanism::Xoauth2.response(&credentials, None).unwrap()
+    };
+    assert_eq!(
+        sign_in(&config),
+        "user=shared@contoso.test\x01auth=Bearer token\x01\x01"
+    );
+    config.settings.connection.oauth_login_email = Some(" delegate@contoso.test ".into());
+    assert_eq!(
+        sign_in(&config),
+        "user=delegate@contoso.test\x01auth=Bearer token\x01\x01"
+    );
+}

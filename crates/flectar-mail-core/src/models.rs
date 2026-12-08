@@ -329,10 +329,10 @@ pub struct MailConnectionSettings {
     /// the standard [`crate::net::timeouts::STANDARD`] (#252).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_timeout_secs: Option<u32>,
-    /// For delegated OAuth2 access (such as a Microsoft 365 shared mailbox),
-    /// the licensed user's address that signs in to OAuth2 and owns the
-    /// refresh token while `AccountConfig::email` and `username` hold the
-    /// shared mailbox address.
+    /// For a Microsoft 365 shared mailbox, the address of the Outlook
+    /// account it was added from. The mailbox opens with that account's
+    /// sign-in and keeps no tokens of its own, while
+    /// [`AccountConfig::email`] and `username` hold the shared address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_login_email: Option<String>,
 }
@@ -767,6 +767,45 @@ mod account_settings_tests {
         assert!(!SentCopyPolicy::Server.should_append(Provider::Generic));
     }
 
+    /// Microsoft 365 files the copy of a shared mailbox's mail in the Sent
+    /// Items of the user who signed in, so the app files the shared
+    /// mailbox's own, unless the account says the server does.
+    #[test]
+    fn shared_mailboxes_file_their_own_sent_copies() {
+        let mut config = AccountConfig {
+            id: 2,
+            email: "sales@contoso.test".into(),
+            display_name: None,
+            name: None,
+            avatar_url: None,
+            provider: Provider::Microsoft,
+            auth_kind: AuthKind::Oauth2,
+            mail_protocol: MailProtocol::Imap,
+            username: "sales@contoso.test".into(),
+            jmap_url: String::new(),
+            jmap_account_id: None,
+            incoming_host: "outlook.office365.com".into(),
+            incoming_port: 993,
+            smtp_host: "smtp.office365.com".into(),
+            smtp_port: 587,
+            settings: serde_json::from_str(MINIMAL_SETTINGS).unwrap(),
+        };
+        assert!(!config.is_shared_mailbox());
+        assert!(!config.appends_sent_copies());
+        assert_eq!(config.smtp_oauth_username(), "sales@contoso.test");
+
+        config.settings.connection.oauth_login_email = Some(" ".into());
+        assert!(!config.is_shared_mailbox());
+        config.settings.connection.oauth_login_email = Some("megan@contoso.test".into());
+        assert_eq!(config.shared_mailbox_owner(), Some("megan@contoso.test"));
+        assert_eq!(config.smtp_oauth_username(), "megan@contoso.test");
+        assert!(config.appends_sent_copies());
+        config.settings.sent_copy_policy = SentCopyPolicy::Server;
+        assert!(!config.appends_sent_copies());
+        config.settings.sent_copy_policy = SentCopyPolicy::Client;
+        assert!(config.appends_sent_copies());
+    }
+
     fn address(name: Option<&str>, email: &str) -> Address {
         Address {
             name: name.map(str::to_owned),
@@ -1105,26 +1144,39 @@ impl AccountConfig {
             .unwrap_or(&self.username)
     }
 
-    /// Whether this account accesses a shared/delegated mailbox using another
-    /// user's OAuth2 sign-in.
+    /// Whether this is a Microsoft 365 shared mailbox, which opens with the
+    /// sign-in of the Outlook account it was added from.
     pub fn is_shared_mailbox(&self) -> bool {
-        self.settings
-            .connection
-            .oauth_login_email
-            .as_deref()
-            .is_some_and(|login| !login.trim().is_empty())
+        self.shared_mailbox_owner().is_some()
     }
 
-    /// The address to use for OAuth2 `login_hint` and identity checks when
-    /// signing in or re-authenticating this account.
-    pub fn oauth_login_email(&self) -> &str {
+    /// For a Microsoft 365 shared mailbox, the address of the Outlook account
+    /// whose sign-in opens it.
+    pub fn shared_mailbox_owner(&self) -> Option<&str> {
         self.settings
             .connection
             .oauth_login_email
             .as_deref()
             .map(str::trim)
-            .filter(|login| !login.is_empty())
-            .unwrap_or(&self.email)
+            .filter(|owner| !owner.is_empty())
+    }
+
+    /// The username of an OAuth sign-in to the SMTP server. Microsoft 365
+    /// takes a shared mailbox's mail from the user who signed in, with the
+    /// shared address as the sender, and refuses the shared address itself.
+    pub fn smtp_oauth_username(&self) -> &str {
+        self.shared_mailbox_owner().unwrap_or(&self.username)
+    }
+
+    /// Whether the app files a copy in the Sent folder after sending through
+    /// SMTP, as [`SentCopyPolicy`] says. Microsoft 365 files its own copy in
+    /// the Sent Items of the user who signed in, so a shared mailbox's Sent
+    /// folder gets one only from the app.
+    pub fn appends_sent_copies(&self) -> bool {
+        match self.settings.sent_copy_policy {
+            SentCopyPolicy::Auto if self.is_shared_mailbox() => true,
+            policy => policy.should_append(self.provider),
+        }
     }
 
     /// Whether the account sends mail. API accounts send through their API,
