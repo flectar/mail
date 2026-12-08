@@ -49,6 +49,33 @@ pub(crate) fn main_window() -> Option<windows_sys::Win32::Foundation::HWND> {
     windows::main_window()
 }
 
+/// How long the main window still counts as the one the user is looking at
+/// after it lost the focus. Trays that take the focus when clicked (Windows,
+/// some X11 panels) have taken it by the time the click arrives.
+const RECENT_FOCUS: std::time::Duration = std::time::Duration::from_millis(500);
+
+thread_local! {
+    /// When the main window last lost the focus.
+    static FOCUS_LOST: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+}
+
+/// Whether the main window has the focus, or had it a moment ago.
+pub(crate) fn recently_focused(app: &AppWindow) -> bool {
+    focus_is_recent(
+        app.global::<WindowChrome>().get_active(),
+        FOCUS_LOST.with(Cell::get),
+        std::time::Instant::now(),
+    )
+}
+
+fn focus_is_recent(
+    active: bool,
+    lost: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> bool {
+    active || lost.is_some_and(|lost| now.saturating_duration_since(lost) < RECENT_FOCUS)
+}
+
 /// The integrated frame is the default; unknown saved values fall back to the
 /// system frame so a window can never start without any controls.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -308,6 +335,9 @@ fn register_desktop_events(app: &AppWindow) {
             winit::event::WindowEvent::Focused(focused) => {
                 let chrome = app.global::<WindowChrome>();
                 chrome.set_active(*focused);
+                if !*focused {
+                    FOCUS_LOST.with(|lost| lost.set(Some(std::time::Instant::now())));
+                }
                 if *focused {
                     crate::default_email_app::window_focused(&app);
                     crate::notifications::ui::refresh_availability();
@@ -518,5 +548,24 @@ mod tests {
         assert!(!is_quit(&q, control | ModifiersState::ALT));
         assert!(!is_quit(&Key::Character("w".into()), control));
         assert!(!is_quit(&Key::Named(NamedKey::Escape), control));
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::{RECENT_FOCUS, focus_is_recent};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_tray_that_took_the_focus_a_moment_ago_still_counts_it() {
+        let now = Instant::now();
+        assert!(focus_is_recent(true, None, now));
+        assert!(!focus_is_recent(false, None, now));
+        assert!(focus_is_recent(
+            false,
+            Some(now - Duration::from_millis(100)),
+            now
+        ));
+        assert!(!focus_is_recent(false, Some(now - RECENT_FOCUS), now));
     }
 }

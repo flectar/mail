@@ -988,6 +988,12 @@ pub(crate) fn apply_reading(app: &AppWindow, settings: &Settings) {
     crate::plain_text_view::apply_settings(settings.message_view, settings.plain_text_fixed_width);
 }
 
+/// The saved tray choices, which the tray icon follows.
+pub(crate) fn apply_tray(app: &AppWindow, settings: &Settings) {
+    crate::window_controller::TrayPreferences::saved(settings).show(app);
+    app.set_integrations_available(!cfg!(mobile));
+}
+
 pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     app.global::<MessageColors>()
         .set_preference(settings.message_appearance.as_str().into());
@@ -1041,7 +1047,7 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     );
     crate::spelling::apply_to_window(app);
     app.set_suggest_learned_contacts(settings.suggest_learned_contacts);
-    app.set_close_to_tray(settings.close_to_tray && !cfg!(mobile));
+    apply_tray(app, settings);
     crate::window_chrome::apply_preference(
         app,
         crate::window_chrome::WindowFrame::parse(&settings.window_frame),
