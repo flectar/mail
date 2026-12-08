@@ -138,6 +138,7 @@ mod signature_pictures;
 pub mod spelling;
 pub use spelling::{SpellingHost, SpellingSession};
 mod sidebar_model;
+mod sidebar_views;
 #[cfg(desktop)]
 mod single_instance;
 mod startup;
@@ -750,6 +751,10 @@ struct InboxState {
     mailboxes: Vec<MailboxEntry>,
     unified_mailboxes: Vec<MailboxEntry>,
     sidebar_badges: SidebarBadges,
+    /// Where the sidebar shows each built-in mailbox (#665).
+    sidebar_views: flectar_mail_core::models::SidebarViews,
+    /// The built-in mailboxes of the shown accounts that hold mail.
+    non_empty_views: sidebar_views::NonEmptyViews,
     /// Unread mail only on the server of the scope it was counted for.
     server_only: Option<(Scope, u32)>,
     /// The searches the sidebar keeps, with their unread mail.
@@ -1420,6 +1425,8 @@ impl InboxState {
             mailboxes: Vec::new(),
             unified_mailboxes: Vec::new(),
             sidebar_badges: SidebarBadges::default(),
+            sidebar_views: Default::default(),
+            non_empty_views: Default::default(),
             server_only: None,
             saved_searches: Vec::new(),
             server_search: Default::default(),
@@ -1428,6 +1435,8 @@ impl InboxState {
             collapsed_sidebar_sections: HashSet::from([
                 "categories".into(),
                 "global-labels".into(),
+                // The mailboxes under More wait there, as in Gmail.
+                sidebar_views::UNIFIED_MORE.into(),
             ]),
             initialized_sidebar_accounts: HashSet::new(),
             initialized_sidebar_folders: HashSet::new(),
@@ -1547,6 +1556,7 @@ impl InboxState {
         self.mailboxes = metadata.mailboxes;
         self.unified_mailboxes = metadata.unified_mailboxes;
         self.sidebar_badges = metadata.sidebar_badges;
+        self.non_empty_views = metadata.non_empty_views;
         self.saved_searches = metadata.saved_searches;
         self.inbox_count = metadata.inbox_count;
         self.server_only = Some((metadata.scope, metadata.server_only_unread));
@@ -1699,6 +1709,7 @@ impl InboxState {
                 messages: &self.messages,
                 mailboxes: &self.mailboxes,
                 unified_mailboxes: &self.unified_mailboxes,
+                non_empty_views: &self.non_empty_views,
             }));
     }
 }
@@ -2219,6 +2230,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         false,
         warm_start_cache,
     );
+    // The first sidebar, and the cached one, show the mailboxes where they
+    // were chosen.
+    initial_state.sidebar_views = startup_presentation.sidebar_views.clone();
     let kept_resource_wake = resource_wake.clone();
     initial_state
         .kept
@@ -4580,6 +4594,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             mail_list_refresh_requested_for_core.set(true);
             mail_metadata_refresh_requested_for_core.set(true);
         }
+        // The Scheduled view says when each draft goes out, or why it
+        // hasn't, so a send tried there reads the list again.
+        if pending.send_tried && mail_update_state.borrow().scope == Scope::Scheduled {
+            mail_list_refresh_requested_for_core.set(true);
+        }
         // The end of the list says how much older unread mail is only on
         // the server; the badge refresh brings it.
         if pending.server_only_changed {
@@ -5228,6 +5247,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
                     if let Some(settings) = settings.as_ref() {
                         apply_settings(&app, settings);
+                        sidebar_views::apply(&app, &startup_state, &settings.sidebar_views);
                         // A start in the background, now in the user's
                         // language.
                         #[cfg(feature = "flatpak")]
@@ -7033,6 +7053,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     network::install(&app, &state, &runtime);
     block_sender::install(&app, &state, &runtime);
     saved_searches::install(&app, &state, &runtime);
+    sidebar_views::install(&app, &state, &runtime);
     server_search::install(&app, &state, &runtime);
     mail_rules::install(&app, &state, &runtime, platform.external_urls.clone());
     invitation::install(&app, &state, &calendar_state, &runtime);

@@ -90,6 +90,9 @@ pub struct MailMessage {
     /// Its send may have gone out: the mail server never confirmed it, so
     /// it isn't sent again by itself.
     pub send_uncertain: bool,
+    /// Its send was tried and is tried again by itself, as after a sign-in
+    /// the server refused: `send_error` says why it hasn't gone out yet.
+    pub send_waiting: bool,
     /// When the user asked to be reminded unless someone replies.
     pub reply_reminder_at: Option<i64>,
     /// That time came with no reply.
@@ -167,6 +170,7 @@ impl MailMessage {
             send_at: None,
             send_error: None,
             send_uncertain: false,
+            send_waiting: false,
             reply_reminder_at: None,
             reply_reminder_due: false,
             to: email.to.to_owned(),
@@ -363,6 +367,9 @@ pub struct MailMetadata {
     pub mailboxes: Vec<MailboxEntry>,
     pub unified_mailboxes: Vec<MailboxEntry>,
     pub sidebar_badges: SidebarBadges,
+    /// The built-in mailboxes of the shown accounts that hold mail, for the
+    /// sidebar's "If not empty" (#665).
+    pub non_empty_views: crate::sidebar_views::NonEmptyViews,
     pub saved_searches: Vec<SavedSearchEntry>,
     /// The account of local mail, which an import or its first folder
     /// creates.
@@ -1058,6 +1065,7 @@ impl CoreMailSource {
             mailboxes: mailbox_entries_with_counts(accounts, folders, local_mail, &badges),
             unified_mailboxes: unified_mailbox_entries(&badges),
             sidebar_badges: sidebar_badges(&badges),
+            non_empty_views: crate::sidebar_views::NonEmptyViews::of(&badges),
             local_mail,
             server_only_unread,
         })
@@ -4430,10 +4438,14 @@ fn shown_times(mut message: MailMessage, view: View, sends: &[ScheduledSend]) ->
         })
         .min_by_key(|send| send.send_at);
     message.send_at = send.map(|send| send.send_at);
+    // A send that was tried and waits to be tried again keeps the reason it
+    // hasn't gone out yet.
+    let waiting = send.is_some_and(|send| send.state == "pending" && send.error.is_some());
     message.send_error = send
-        .filter(|send| matches!(send.state.as_str(), "failed" | "uncertain"))
+        .filter(|send| waiting || matches!(send.state.as_str(), "failed" | "uncertain"))
         .map(|send| send.error.clone().unwrap_or_default());
     message.send_uncertain = send.is_some_and(|send| send.state == "uncertain");
+    message.send_waiting = waiting;
     message
 }
 
@@ -4487,6 +4499,7 @@ fn summary_to_message(
         send_at: None,
         send_error: None,
         send_uncertain: false,
+        send_waiting: false,
         reply_reminder_at: thread.reply_reminder_at,
         reply_reminder_due: thread.reply_reminder_due,
         to: String::new(),
@@ -4615,6 +4628,7 @@ fn message_summary_to_message(
         send_at: None,
         send_error: None,
         send_uncertain: false,
+        send_waiting: false,
         reply_reminder_at: message.reply_reminder_at,
         reply_reminder_due: message.reply_reminder_due,
         to: recipients_line(&message.to, &[]),
@@ -4732,6 +4746,7 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         send_at: row.send_at.filter(|_| scheduled),
         send_error: row.send_error.clone().filter(|_| scheduled),
         send_uncertain: row.send_uncertain && scheduled,
+        send_waiting: row.send_waiting && scheduled,
         reply_reminder_at: row.reply_reminder_at,
         reply_reminder_due: row.reply_reminder_due,
         to: recipients_line(&message.to, &message.cc),
@@ -5030,13 +5045,13 @@ mod tests {
         ComposeMessage, MailTarget, SidebarBadges, compose_args, display_thread_subject,
         mailbox_entries, mailbox_entries_with_counts, markdown_to_html, markdown_to_plain_text,
         message_summary_to_message, readable_message_html, recipients_line, resolve_scope,
-        server_only_folders, sidebar_badges, summary_to_message, unified_mailbox_entries,
-        validated_startup_scope, with_local_mail,
+        server_only_folders, shown_times, sidebar_badges, summary_to_message,
+        unified_mailbox_entries, validated_startup_scope, with_local_mail,
     };
     use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
     use flectar_mail_core::models::{
         Account, ActionTarget, Address, AuthKind, FolderInfo, Importance, Label, MailProtocol,
-        MailboxBadgeCounts, MessageSummary, Provider, ThreadSummary, View,
+        MailboxBadgeCounts, MessageSummary, Provider, ScheduledSend, ThreadSummary, View,
     };
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -5152,6 +5167,7 @@ mod tests {
                 // The Inbox row counts its view, which leaves out snoozes.
                 folders: vec![(1, 9), (2, 3), (3, 2)],
                 labels: vec![(20, 2)],
+                non_empty: Default::default(),
             },
             MailboxBadgeCounts {
                 account_id: 2,
@@ -5445,6 +5461,41 @@ mod tests {
         let row = message_summary_to_message(sent, &[test_account()], "Sent").unwrap();
         assert_eq!(row.sender, "maya@example.com, alex@example.com");
         assert_eq!(row.address, "maya@example.com");
+    }
+
+    /// A scheduled draft says when it goes out, why it hasn't yet while its
+    /// send is tried again, or why it didn't.
+    #[test]
+    fn a_scheduled_draft_says_why_its_send_waits() {
+        let shown = |state: &str, error: Option<&str>| {
+            let mut draft = message_summary("person@example.com", &["maya@example.com"], true);
+            draft.is_draft = true;
+            let row = message_summary_to_message(draft, &[test_account()], "Scheduled").unwrap();
+            let send = ScheduledSend {
+                action_id: 9,
+                draft_id: 41,
+                thread_id: Some(22),
+                account_id: 1,
+                send_at: 1_000,
+                state: state.into(),
+                error: error.map(str::to_owned),
+            };
+            shown_times(row, View::Scheduled, &[send])
+        };
+        let refused = "smtp.example.com rejected the username person or its password";
+        let waiting = shown("pending", Some(refused));
+        assert_eq!(waiting.send_at, Some(1_000));
+        assert_eq!(waiting.send_error.as_deref(), Some(refused));
+        assert!(waiting.send_waiting && !waiting.send_uncertain);
+        // Not tried yet, or being tried right now: only its time.
+        for (state, error) in [("pending", None), ("inflight", Some(refused))] {
+            let row = shown(state, error);
+            assert_eq!((row.send_error, row.send_waiting), (None, false), "{state}");
+        }
+        // A send that failed waits for the user instead.
+        let failed = shown("failed", Some(refused));
+        assert_eq!(failed.send_error.as_deref(), Some(refused));
+        assert!(!failed.send_waiting);
     }
 
     #[test]

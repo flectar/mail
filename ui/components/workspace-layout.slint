@@ -431,6 +431,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
                 active-background: root.filter-active ? AppTheme.accent-soft : AppTheme.muted-control-bg;
                 tooltip-text: root.filter-tooltip;
                 accessible-id: root.filter-accessible-id;
+                accessible-expandable: true;
                 accessible-expanded: filter-menu.is-open;
                 clicked => {
                     filter-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible);

@@ -1,7 +1,7 @@
 # Installing Flectar Mail
 
 Flectar Mail is in development and isn't stable yet. Preview builds are
-published on [GitHub Releases](https://github.com/flectar/mail/releases). The
+published on [GitHub Releases](https://github.com/flectar/mail/releases/latest). The
 [README](../README.md#-get-flectar-mail) lists the files for each platform.
 
 The builds from GitHub Releases tell you when a newer version is out. Once a
@@ -59,11 +59,14 @@ The commands below install the x64 files, and the arm64 files install the same
 way.
 
 ```bash
+sudo apt install ./flectar-mail-<version>-linux-x64.deb
 sudo dnf install ./flectar-mail-<version>-linux-x64.rpm
 sudo zypper install ./flectar-mail-<version>-linux-x64.rpm
 flatpak install --user ./flectar-mail-<version>-linux-x64.flatpak
 flatpak run com.flectar.mail
 ```
+
+The Debian package needs Debian 12 or later, or Ubuntu 22.04 or later.
 
 ### Raspberry Pi
 
@@ -204,7 +207,7 @@ ID:
   it.
 - [Sideloadly](https://sideloadly.io) on Windows or macOS: install
   `flectar-mail-<version>-ios-arm64.ipa` from the
-  [release](https://github.com/flectar/mail/releases) with your Apple ID.
+  [release](https://github.com/flectar/mail/releases/latest) with your Apple ID.
 
 After the first install, turn on **Settings > Privacy & Security > Developer
 Mode**. With a free Apple ID, sideloaded apps stop opening after 7 days unless

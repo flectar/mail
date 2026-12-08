@@ -126,6 +126,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     send_later.set_open_send_time(Default::default());
     send_later.set_open_send_error(Default::default());
     send_later.set_open_send_uncertain(false);
+    send_later.set_open_send_waiting(false);
     let reminder = host.reminder();
     reminder.set_open_remind_time(Default::default());
     reminder.set_open_due(false);
@@ -177,6 +178,21 @@ pub(super) fn mailbox_text(name: &str, address: &str) -> String {
         let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
         format!("\"{quoted}\" <{address}>")
     }
+}
+
+/// In the Scheduled view: when the open draft goes out, or why it hasn't.
+pub(super) fn project_send_later(host: &ReaderRef, email: &MailMessage) {
+    let send_later = host.send_later();
+    send_later.set_open_send_time(
+        email
+            .send_at
+            .map(|at| mail_view_model::upcoming_time(at, &Local::now()))
+            .unwrap_or_default()
+            .into(),
+    );
+    send_later.set_open_send_error(email.send_error.clone().unwrap_or_default().into());
+    send_later.set_open_send_uncertain(email.send_uncertain);
+    send_later.set_open_send_waiting(email.send_waiting);
 }
 
 /// Who a message is from and to, each with their address, and when it was
@@ -234,17 +250,7 @@ pub(super) fn apply_email(
     ui.set_selected_is_draft(
         email.folder == "Drafts" || email.send_at.is_some() || email.label == "DRAFT",
     );
-    // In the Scheduled view: when the draft goes out, or why it did not.
-    let send_later = host.send_later();
-    send_later.set_open_send_time(
-        email
-            .send_at
-            .map(|at| mail_view_model::upcoming_time(at, &Local::now()))
-            .unwrap_or_default()
-            .into(),
-    );
-    send_later.set_open_send_error(email.send_error.clone().unwrap_or_default().into());
-    send_later.set_open_send_uncertain(email.send_uncertain);
+    project_send_later(host, &email);
     ui.set_selected_initials(email.initials.clone().into());
     ui.set_selected_avatar_tone(crate::avatar_tone::avatar_tone(&email.address));
     ui.set_selected_starred(email.starred);
