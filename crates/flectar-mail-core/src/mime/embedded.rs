@@ -843,6 +843,62 @@ mod tests {
         assert_eq!(plan.text_sections[1].section, "2.1");
         assert_eq!(plan.text_sections[1].message, Some(0));
         assert_eq!(plan.messages[0].section, "2");
+        // Its text is all of its body, read through the message at 2, while
+        // that message and the text before it are parts of the multipart.
+        assert!(plan.text_sections[1].whole_body);
+        assert!(!plan.text_sections[0].whole_body);
+        assert_eq!(
+            plan.part_location("2").map(|part| part.whole_body),
+            Some(false)
+        );
+    }
+
+    /// A message whose body is a message is all one part, part 1, and the
+    /// parts of that message are 1.1 and on (RFC 3501 section 6.4.5).
+    #[test]
+    fn the_imap_plan_numbers_a_message_of_only_a_forward_below_1() {
+        let parts = |plan: &MimePlan| {
+            let texts = plan
+                .text_sections
+                .iter()
+                .map(|part| (part.section.clone(), part.message, part.whole_body));
+            let files = plan
+                .attachments
+                .iter()
+                .map(|part| (part.section.clone(), part.message, part.whole_body));
+            texts.chain(files).collect::<Vec<_>>()
+        };
+
+        let single = b"* 1 FETCH (UID 7 BODYSTRUCTURE (\"message\" \"rfc822\" NIL NIL NIL \"7bit\" 300 (NIL \"Original\" NIL NIL NIL NIL NIL NIL NIL NIL) \
+            (\"text\" \"plain\" NIL NIL NIL \"7bit\" 16 1 NIL NIL NIL NIL) 6 NIL NIL NIL NIL))\r\n";
+        let plan = plan_of(single);
+        assert_eq!(
+            parts(&plan),
+            [
+                ("1.1".to_owned(), Some(0), true),
+                ("1".to_owned(), None, true)
+            ]
+        );
+        assert_eq!(plan.messages[0].section, "1");
+        assert_eq!(
+            plan.attachments[0].filename.as_deref(),
+            Some("Original.eml")
+        );
+
+        let multipart = b"* 1 FETCH (UID 7 BODYSTRUCTURE (\"message\" \"rfc822\" NIL NIL NIL \"7bit\" 300 (NIL \"Original\" NIL NIL NIL NIL NIL NIL NIL NIL) \
+            ((\"text\" \"plain\" NIL NIL NIL \"7bit\" 16 1 NIL NIL NIL NIL)\
+            (\"application\" \"pdf\" (\"name\" \"a.pdf\") NIL NIL \"base64\" 12 NIL (\"attachment\" (\"filename\" \"a.pdf\")) NIL NIL) \"mixed\" (\"boundary\" \"b\") NIL NIL NIL) \
+            6 NIL NIL NIL NIL))\r\n";
+        let plan = plan_of(multipart);
+        assert_eq!(
+            parts(&plan),
+            [
+                ("1.1".to_owned(), Some(0), false),
+                ("1".to_owned(), None, true),
+                ("1.2".to_owned(), Some(0), false),
+            ]
+        );
+        assert_eq!(plan.messages[0].section, "1");
     }
 
     #[test]
