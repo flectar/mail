@@ -1,4 +1,3 @@
-import { HorizontalBox } from "std-widgets.slint";
 import { Button } from "../components/button.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { LineEdit } from "../components/controls.slint";
@@ -73,20 +72,19 @@ export component CalendarEventDialog inherits Rectangle {
                 duration-label := Text { x: 24px; y: date-field.y + 54px; width: (parent.width - 56px) / 2; height: max(18px, max(self.preferred-height, calendar-label.preferred-height)); wrap: word-wrap; text: @tr("DURATION (MINUTES)"); color: root.muted-text; font-size: TypeScale.caption; font-weight: 700; }
                 duration-field := LineEdit { x: 24px; y: duration-label.y + duration-label.height + 4px; width: (parent.width - 56px) / 2; height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height; text <=> root.calendar_event_duration; placeholder-text: @tr("60"); input-type: InputType.number; }
                 calendar-label := Text { x: parent.width / 2 + 4px; y: duration-label.y; width: (parent.width - 56px) / 2; height: duration-label.height; wrap: word-wrap; text: @tr("CALENDAR"); color: root.muted-text; font-size: TypeScale.caption; font-weight: 700; }
-                HorizontalBox {
+                // The swatches share the column evenly, edge to edge with the fields.
+                HorizontalLayout {
                     x: parent.width / 2 + 4px;
                     y: duration-field.y;
                     width: (parent.width - 56px) / 2;
                     height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                     spacing: 8px;
                     for color in [0, 1, 2, 3] : Rectangle {
-                        width: max(30px, (parent.width - 24px) / 4);
-                        height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
                         border-radius: LayoutMetrics.corner-radius;
                         border-width: root.calendar_event_color == color ? 2px : 0px;
                         border-color: root.accent;
                         background: root.control-bg;
-                        Rectangle { x: 10px; y: 10px; width: 16px; height: 16px; border-radius: LayoutMetrics.corner-base * 0.5; background: color == 0 ? #3478f6 : color == 1 ? #8b5cf6 : color == 2 ? #e87924 : #26a269; }
+                        Rectangle { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 16px; height: 16px; border-radius: LayoutMetrics.corner-base * 0.5; background: color == 0 ? #3478f6 : color == 1 ? #8b5cf6 : color == 2 ? #e87924 : #26a269; }
                         TouchArea {
                             accessible-role: radio-button;
                             accessible-label: color == 0 ? @tr("Blue calendar") : color == 1 ? @tr("Purple calendar") : color == 2 ? @tr("Orange calendar") : @tr("Green calendar");
