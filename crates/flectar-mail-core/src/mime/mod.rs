@@ -121,7 +121,7 @@ impl MimePlan {
 
     /// The paperclip signal deliberately excludes embedded CID images.
     pub fn has_file_attachments(&self) -> bool {
-        self.attachments.iter().any(|part| !part.is_inline)
+        self.attachments.iter().any(PlannedAttachment::is_file)
     }
 
     /// The message carries a read receipt's report (RFC 8098). The part is
@@ -321,6 +321,45 @@ pub fn part_is_inline(disposition: Option<&str>, has_content_id: bool) -> bool {
         Some(value) if value.eq_ignore_ascii_case("attachment") => false,
         Some(value) if value.eq_ignore_ascii_case("inline") => true,
         _ => has_content_id,
+    }
+}
+
+/// Whether a part counts as a file where no body is drawn: for the
+/// paperclip, the chips, the Files library and agents. That is every part
+/// but an inline image with a Content-ID, which an HTML body shows through a
+/// `cid:` link (RFC 2392) and mail apps leave out of their lists. The reader,
+/// which draws the body, knows which parts it shows
+/// ([`crate::models::AttachmentMeta::in_body`]).
+/// `crate::db::repo::is_a_file!` is the same rule in SQL.
+pub fn is_file_part(is_inline: bool, content_id: Option<&str>, mime_type: Option<&str>) -> bool {
+    !(is_inline
+        && content_id.is_some_and(|id| !id.is_empty())
+        && mime_type.is_some_and(|mime| {
+            mime.as_bytes()
+                .get(..6)
+                .is_some_and(|family| family.eq_ignore_ascii_case(b"image/"))
+        }))
+}
+
+impl ParsedAttachment {
+    /// Whether the part is a file of its own, by [`is_file_part`].
+    pub fn is_file(&self) -> bool {
+        is_file_part(
+            self.is_inline,
+            self.content_id.as_deref(),
+            self.mime_type.as_deref(),
+        )
+    }
+}
+
+impl PlannedAttachment {
+    /// Whether the part is a file of its own, by [`is_file_part`].
+    pub fn is_file(&self) -> bool {
+        is_file_part(
+            self.is_inline,
+            self.content_id.as_deref(),
+            Some(&self.mime_type),
+        )
     }
 }
 

@@ -1036,6 +1036,30 @@ pub fn mime_plan(conn: &Connection, id: i64) -> Result<Option<MimePlan>> {
         .map_err(Into::into)
 }
 
+/// Whether `message_id`'s stored attachment rows hold a file, by the rule
+/// lists without a body follow ([`super::is_a_file!`]).
+pub fn carries_files(conn: &Connection, message_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        concat!(
+            "SELECT EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = ?1 AND ",
+            super::is_a_file!("a"),
+            ")"
+        ),
+        params![message_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Sets the paperclip of `message_id` by its attachment rows
+/// ([`carries_files`]). Says whether that changed it.
+pub fn set_has_attachments_from_rows(conn: &Connection, message_id: i64) -> Result<bool> {
+    let carries = carries_files(conn, message_id)?;
+    Ok(conn.execute(
+        "UPDATE messages SET has_attachments = ?2 WHERE id = ?1 AND has_attachments IS NOT ?2",
+        params![message_id, carries],
+    )? > 0)
+}
+
 pub fn store_body(
     conn: &Connection,
     id: i64,

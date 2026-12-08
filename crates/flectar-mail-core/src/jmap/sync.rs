@@ -1823,7 +1823,10 @@ async fn persist_emails(
                            is_read=CASE WHEN ?22 THEN is_read ELSE ?12 END,
                            is_starred=CASE WHEN ?22 THEN is_starred ELSE ?13 END,
                            is_draft=?14, is_outgoing=?15, is_automated=?16,
-                           has_attachments=?17, size=?18, snippet=?19, jmap_blob_id=?20,
+                           has_attachments=CASE WHEN jmap_blob_id IS ?20
+                               AND (jmap_attachments_blob_id IS ?20 OR body_state='cached')
+                               THEN has_attachments ELSE ?17 END,
+                           size=?18, snippet=?19, jmap_blob_id=?20,
                            verification_code=CASE WHEN jmap_blob_id IS NOT ?20 THEN ?23 ELSE verification_code END,
                            body_state=CASE WHEN jmap_blob_id IS NOT ?20 THEN 'none' ELSE body_state END,
                            raw_path=CASE WHEN jmap_blob_id IS NOT ?20 THEN NULL ELSE raw_path END
@@ -2318,6 +2321,7 @@ async fn store_attachments(
         .write(move |conn| {
             let tx = conn.transaction()?;
             let mut changed_threads = HashSet::new();
+            let mut recount = HashSet::new();
             for message in &batch {
                 let current = tx
                     .query_row(
@@ -2345,12 +2349,21 @@ async fn store_attachments(
                         message.message_id,
                         email.attachments().unwrap_or_default(),
                     )?;
+                    // The files listed decide the paperclip, by the rule
+                    // the other protocols follow: RFC 8621 lets a server
+                    // count the images a body shows in hasAttachment or not.
+                    if repo::messages::set_has_attachments_from_rows(&tx, message.message_id)? {
+                        recount.extend(thread_id);
+                    }
                     changed_threads.extend(thread_id);
                 }
                 tx.execute(
                     "UPDATE messages SET jmap_attachments_blob_id=?2 WHERE id=?1",
                     params![message.message_id, message.blob_id],
                 )?;
+            }
+            for thread_id in recount {
+                repo::threads::recompute(&tx, thread_id)?;
             }
             tx.commit()?;
             Ok(changed_threads.into_iter().collect::<Vec<_>>())
@@ -2717,13 +2730,13 @@ async fn persist_bodies(ctx: &SyncCtx, account_id: i64, bodies: Vec<DownloadedBo
                 // Changed or opened meanwhile: header sync or the open has it.
                 let current = tx
                     .query_row(
-                        "SELECT thread_id, has_attachments FROM messages
+                        "SELECT thread_id FROM messages
                          WHERE id=?1 AND jmap_id=?2 AND jmap_blob_id=?3 AND body_state='none'",
                         params![body.message_id, body.remote_id, body.blob_id],
-                        |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, bool>(1)?)),
+                        |row| row.get::<_, Option<i64>>(0),
                     )
                     .optional()?;
-                let Some((thread_id, has_attachments)) = current else {
+                let Some(thread_id) = current else {
                     continue;
                 };
                 let message_id = body.message_id;
@@ -2756,14 +2769,15 @@ async fn persist_bodies(ctx: &SyncCtx, account_id: i64, bodies: Vec<DownloadedBo
                         repo::messages::vouched(&tx, account_id, headers.sender_verification)?,
                     )?;
                 }
-                // The paperclip stays the server's call (RFC 8621 hasAttachment).
+                // The files listed with the body decide the paperclip, as
+                // when the attachments are listed on their own.
                 repo::messages::store_body(
                     &tx,
                     message_id,
                     body.text.as_deref(),
                     body.html.as_deref(),
                     None,
-                    has_attachments,
+                    repo::messages::carries_files(&tx, message_id)?,
                     Some(&body.snippet),
                 )?;
                 if let Some(headers) = &body.headers {
