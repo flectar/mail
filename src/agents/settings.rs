@@ -72,6 +72,10 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime
         callbacks.change(move |access| access.can_write_drafts = allowed);
     });
     let callbacks = Rc::clone(&page);
+    ui.on_set_can_attach_files(move |allowed| {
+        callbacks.change(move |access| access.can_attach_files = allowed);
+    });
+    let callbacks = Rc::clone(&page);
     ui.on_set_can_save_attachments(move |allowed| {
         callbacks.change(move |access| access.can_save_attachments = allowed);
     });
@@ -255,6 +259,7 @@ impl Page {
             .collect::<Vec<_>>();
         ui.set_enabled(access.enabled);
         ui.set_can_write_drafts(access.can_write_drafts);
+        ui.set_can_attach_files(access.can_attach_files);
         ui.set_can_save_attachments(access.can_save_attachments);
         ui.set_can_mark(access.can_mark);
         ui.set_can_move(access.can_move);

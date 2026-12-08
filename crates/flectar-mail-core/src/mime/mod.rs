@@ -287,6 +287,11 @@ pub fn shown_attachment_name(stored: &str) -> String {
     without_bidi_controls(&decode_encoded_words(stored)).into_owned()
 }
 
+/// The name that the app gives attachment `id` when its shown name is empty.
+pub(crate) fn unnamed_attachment_name(id: i64) -> String {
+    format!("attachment-{id}")
+}
+
 /// A sender's or recipient's display name the way it is stored.
 pub(crate) fn display_name(name: &str) -> Option<String> {
     Some(without_bidi_controls(name).trim().to_owned()).filter(|name| !name.is_empty())

@@ -185,6 +185,18 @@ export component AgentAccessPage inherits VerticalLayout {
                 toggled(checked) => { AgentAccess.set-can-write-drafts(checked); }
             }
             Rectangle { height: 1px; background: root.card-border-color; }
+            // Only drafts take files, thus the switch works with Write drafts.
+            SettingsSwitchRow {
+                compact: root.compact;
+                title: @tr("Attach files");
+                description: @tr("Agents can attach files from your computer to their drafts. Links, hidden files and folders, and the files of Flectar Mail stay closed to them.");
+                enabled: AgentAccess.can-write-drafts;
+                checked <=> AgentAccess.can-attach-files;
+                title-color: root.body-text;
+                description-color: root.faint-text;
+                toggled(checked) => { AgentAccess.set-can-attach-files(checked); }
+            }
+            Rectangle { height: 1px; background: root.card-border-color; }
             SettingsSwitchRow {
                 compact: root.compact;
                 title: @tr("Save attachments");

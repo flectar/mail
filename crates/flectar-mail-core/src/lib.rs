@@ -104,8 +104,10 @@ impl InlineImageLimits {
         images: MAX_INLINE_CID_IMAGES_PER_MESSAGE,
     };
 }
-const MAX_DRAFT_ATTACHMENTS: usize = 32;
-const MAX_DRAFT_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
+/// The most files one draft carries.
+pub const MAX_DRAFT_ATTACHMENTS: usize = 32;
+/// The most a draft's files and images take in all.
+pub const MAX_DRAFT_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
 const MAX_DRAFT_BODY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CACHED_MESSAGE_BYTES: usize = 128 * 1024 * 1024;
 /// Notification rows one database write settles; a dispatch keeps going until
@@ -7207,6 +7209,7 @@ impl Core {
             .iter()
             .map(|attachment| attachment.file_path.clone())
             .collect();
+        let by_agent = agent.is_some();
         let save_result = self
             .db
             .write(move |conn| {
@@ -7397,6 +7400,14 @@ impl Core {
                         rusqlite::params![draft_id, att.file_path, att.filename, att.mime_type],
                     )?;
                 }
+                // `get_draft` gave the files that sync stored for the draft
+                // to the composer as attachments, thus the saved files replace
+                // them. If they stay, a draft without files gets them back
+                // when the app uploads or sends it.
+                tx.execute(
+                    "DELETE FROM attachments WHERE message_id = ?1 AND is_inline = 0",
+                    rusqlite::params![draft_id],
+                )?;
                 tx.execute(
                     "UPDATE messages SET has_attachments = ?2 WHERE id = ?1",
                     rusqlite::params![draft_id, (!staged.is_empty()) as i64],
@@ -7459,9 +7470,15 @@ impl Core {
                 return Err(error);
             }
         };
-        for path in old_paths {
-            if !retained_paths.contains(&path) {
-                remove_staged_attachment(&staging_root, &path).await;
+        // An agent saves while the draft can be open in a composer, or in
+        // another call of the agent, that still uses the old files. Thus an
+        // agent's save keeps them, and the cleanup at the next start removes
+        // the files that no draft uses.
+        if !by_agent {
+            for path in old_paths {
+                if !retained_paths.contains(&path) {
+                    remove_staged_attachment(&staging_root, &path).await;
+                }
             }
         }
         if let Some(thread_id) = thread_id {
@@ -7576,8 +7593,9 @@ impl Core {
             let file_path = self.get_attachment(attachment_id).await?;
             draft.attachments.push(crate::models::DraftAttachmentIn {
                 file_path,
-                filename: if filename.is_empty() {
-                    format!("attachment-{attachment_id}")
+                // `stored_message` gives agents the same names.
+                filename: if crate::mime::shown_attachment_name(&filename).is_empty() {
+                    crate::mime::unnamed_attachment_name(attachment_id)
                 } else {
                     crate::mime::decode_encoded_words(&filename)
                 },
@@ -8211,7 +8229,7 @@ impl Core {
             &filename
                 .or(parsed_name)
                 .map(|name| crate::mime::shown_attachment_name(&name))
-                .unwrap_or_else(|| format!("attachment-{attachment_id}")),
+                .unwrap_or_else(|| crate::mime::unnamed_attachment_name(attachment_id)),
         );
         // Invites and other body parts often carry no filename; give the temp
         // file an extension from its MIME type so opening it hands off to the
@@ -16398,6 +16416,64 @@ mod draft_staging_tests {
     }
 
     #[tokio::test]
+    async fn a_file_removed_from_a_synced_draft_does_not_come_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let source = temp.path().join("note.txt");
+        tokio::fs::write(&source, b"note").await.unwrap();
+        let without_files = SaveDraftArgs {
+            attachments: Vec::new(),
+            ..draft_args(None, &source, "note.txt")
+        };
+        let id = core.save_draft(without_files.clone()).await.unwrap();
+        // Sync stores the parts of the draft, as for a draft from another
+        // client: a file and an image that the text shows.
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "INSERT INTO attachments (message_id, filename, mime_type, size, is_inline)
+                     VALUES (?1, 'old.pdf', 'application/pdf', 5, 0),
+                            (?1, 'logo.png', 'image/png', 3, 1)",
+                    [id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        // The user removes the file and saves the draft.
+        core.save_draft(SaveDraftArgs {
+            draft_id: Some(id),
+            ..without_files
+        })
+        .await
+        .unwrap();
+        assert!(core.get_draft(id).await.unwrap().attachments.is_empty());
+        let parts = core
+            .db
+            .read(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT filename FROM attachments WHERE message_id = ?1 ORDER BY id",
+                )?;
+                Ok(statement
+                    .query_map([id], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(parts, ["logo.png"]);
+    }
+
+    #[tokio::test]
     async fn replies_join_threads_of_their_own_account_only() {
         let temp = tempfile::tempdir().unwrap();
         let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
@@ -16554,6 +16630,49 @@ mod draft_staging_tests {
             .await
             .unwrap();
         assert_ne!(first_staged, second_staged);
+        assert!(!std::path::Path::new(&first_staged).exists());
+        assert_eq!(std::fs::read(second_staged).unwrap(), b"second");
+    }
+
+    /// An agent's save keeps the files that it replaces, because a composer
+    /// can still use them. The cleanup at the next start removes them.
+    #[tokio::test]
+    async fn the_cleanup_removes_the_files_that_an_agent_replaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        core.db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let first_source = temp.path().join("first.txt");
+        let second_source = temp.path().join("second.txt");
+        tokio::fs::write(&first_source, b"first").await.unwrap();
+        tokio::fs::write(&second_source, b"second").await.unwrap();
+
+        let draft_id = core
+            .save_agent_draft(
+                draft_args(None, &first_source, "first.txt"),
+                "Test agent".into(),
+            )
+            .await
+            .unwrap();
+        let first_staged = staged_path(&core, draft_id).await;
+        core.save_agent_draft(
+            draft_args(Some(draft_id), &second_source, "second.txt"),
+            "Test agent".into(),
+        )
+        .await
+        .unwrap();
+        let second_staged = staged_path(&core, draft_id).await;
+        assert_ne!(first_staged, second_staged);
+        assert_eq!(std::fs::read(&first_staged).unwrap(), b"first");
+
+        assert_eq!(core.cleanup_orphaned_draft_files().await.unwrap(), 1);
         assert!(!std::path::Path::new(&first_staged).exists());
         assert_eq!(std::fs::read(second_staged).unwrap(), b"second");
     }

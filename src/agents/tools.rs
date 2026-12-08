@@ -2,6 +2,7 @@
 //! so both read the same definitions. Descriptions never name the user's
 //! accounts, folders or labels, which could carry instructions of their own.
 
+use flectar_mail_core::MAX_DRAFT_ATTACHMENTS;
 use serde_json::{Value, json};
 
 /// What every agent is told about the server.
@@ -20,8 +21,11 @@ pub(crate) const MAX_RECIPIENT_CHARS: usize = 998;
 /// limit still fits in `protocol::MAX_REQUEST`.
 pub(crate) const MAX_SUBJECT_CHARS: usize = 998;
 pub(crate) const MAX_DRAFT_CHARS: usize = 100_000;
-/// The longest path of a file that a tool takes.
+/// The longest path or name of a file that a tool takes.
 pub(crate) const MAX_PATH_CHARS: usize = 1024;
+/// What the draft tools tell agents about the files they can attach.
+const ATTACH_RULES: &str = "Only works when the user lets agents attach files. Links, hidden \
+files, files in hidden folders, and the files of Flectar Mail and of the system are refused.";
 
 pub(crate) struct Tool {
     pub(crate) name: &'static str,
@@ -32,9 +36,9 @@ pub(crate) struct Tool {
 }
 
 /// What a tool does to the user's mail, as MCP's annotations tell hosts.
-/// None reaches past the user's own mail, except that save_attachment saves
-/// files on the user's computer. It only adds new files, so it is not
-/// destructive.
+/// None reaches past the user's own mail, except that the draft tools attach
+/// files from the user's computer, and save_attachment saves files there. It
+/// only adds new files, so it is not destructive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Effect {
     pub(crate) read_only: bool,
@@ -150,6 +154,7 @@ when the user allows it, from their mail.",
         title: "Write a draft",
         description: "Saves a new plain-text draft in Drafts for the user to review and send in \
 Flectar Mail. Pass reply_to_message_id to answer a message, and it goes in that conversation. \
+Pass attach to add files from the user's computer, when the user also lets agents attach files. \
 Agents can't send. Only works when the user lets agents write drafts.",
         input_schema: create_draft,
         effect: Effect {
@@ -164,7 +169,8 @@ Agents can't send. Only works when the user lets agents write drafts.",
         title: "Change a draft",
         description: "Changes a draft an agent wrote, while the user hasn't changed it or moved \
 it to Trash or Spam. If the user changed or discarded it in another app, the change can still be \
-dropped. Only the fields given change.",
+dropped. Only the fields given change. attach adds files from the user's computer, when the \
+user lets agents attach files, and remove_attachments takes attachments off.",
         input_schema: update_draft,
         effect: Effect {
             read_only: false,
@@ -348,6 +354,15 @@ fn recipients(description: &str) -> Value {
     })
 }
 
+fn files(description: &str) -> Value {
+    json!({
+        "type": "array",
+        "items": { "type": "string", "minLength": 1, "maxLength": MAX_PATH_CHARS },
+        "maxItems": MAX_DRAFT_ATTACHMENTS,
+        "description": description,
+    })
+}
+
 fn create_draft() -> Value {
     json!({
         "type": "object",
@@ -364,6 +379,8 @@ fn create_draft() -> Value {
             "bcc": recipients("Like to."),
             "subject": { "type": "string", "maxLength": MAX_SUBJECT_CHARS },
             "text": { "type": "string", "maxLength": MAX_DRAFT_CHARS },
+            "attach": files(&format!("Absolute paths of files on the user's computer to \
+    attach, 25 MB in all at most. {ATTACH_RULES}")),
         },
         "required": ["subject", "text"],
         "additionalProperties": false,
@@ -380,6 +397,10 @@ fn update_draft() -> Value {
             "bcc": recipients("Replaces the draft's bcc."),
             "subject": { "type": "string", "maxLength": MAX_SUBJECT_CHARS },
             "text": { "type": "string", "maxLength": MAX_DRAFT_CHARS },
+            "attach": files(&format!("Absolute paths of files on the user's computer to \
+    attach, 25 MB in all at most with the files the draft has. A file replaces an attachment of \
+    the same name. {ATTACH_RULES}")),
+            "remove_attachments": files("File names of the draft's attachments to take off."),
         },
         "required": ["draft_id"],
         "additionalProperties": false,

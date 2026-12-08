@@ -150,6 +150,8 @@ export component Switch inherits Rectangle {
         accessible-role: switch;
         accessible-label: root.control-label == "" ? (root.checked ? @tr("On") : @tr("Off")) : root.control-label;
         accessible-checked: root.checked;
+        // A screen reader tells that a closed switch can't change.
+        accessible-enabled: root.enabled;
         accessible-action-default => {
             if root.enabled {
                 root.checked = !root.checked;
