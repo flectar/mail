@@ -1,9 +1,9 @@
 //! Exact sidebar badges, sharing the predicate shapes of `threads::list`.
 //! Kept out of threads.rs so the two evolve independently.
 
-use super::threads::in_drafts;
+use super::threads::{SCHEDULED_SEND, in_drafts};
 use crate::error::Result;
-use crate::models::{MailGrouping, MailboxBadgeCounts, Settings, roles};
+use crate::models::{MailGrouping, MailboxBadgeCounts, NonEmptyMailboxes, Settings, roles};
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
 use std::collections::HashMap;
@@ -393,11 +393,49 @@ fn drafts_sql(messages: bool) -> String {
     )
 }
 
+/// Which built-in mailboxes of each account hold mail, read or not, as
+/// `threads::list` lists them in either grouping (#665). Each answer stops
+/// at the first mail an index finds: a starred conversation, a message in a
+/// Spam or Trash folder, or one of the few snoozes and scheduled sends.
+fn non_empty_sql() -> String {
+    let in_folders = |role: &str| {
+        format!(
+            "EXISTS (SELECT 1 FROM folders f CROSS JOIN messages m ON m.folder_id = f.id
+                     WHERE f.account_id = a.id AND f.role = '{role}'
+                       AND m.thread_id IS NOT NULL)
+             OR (a.provider = 'gmail' AND EXISTS (
+                     SELECT 1 FROM folders f
+                     CROSS JOIN message_folders mf ON mf.folder_id = f.id
+                     CROSS JOIN messages m ON m.id = mf.message_id
+                     WHERE f.account_id = a.id AND f.role = '{role}'
+                       AND m.thread_id IS NOT NULL))"
+        )
+    };
+    format!(
+        "SELECT a.id,
+                EXISTS (SELECT 1 FROM threads t INDEXED BY idx_threads_starred
+                        WHERE t.account_id = a.id AND t.starred_count > 0),
+                EXISTS (SELECT 1 FROM snoozes s CROSS JOIN threads t ON t.id = s.thread_id
+                        WHERE t.account_id = a.id
+                          AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id)),
+                EXISTS (SELECT 1 FROM pending_actions pa
+                        CROSS JOIN messages m ON m.id = pa.message_id
+                        WHERE m.account_id = a.id AND m.is_draft = 1
+                          AND m.thread_id IS NOT NULL AND {SCHEDULED_SEND}),
+                {},
+                {}
+         FROM accounts a",
+        in_folders(roles::SPAM),
+        in_folders(roles::TRASH),
+    )
+}
+
 /// Return the sidebar's badges for every account. One pass over the unread
 /// mail fills in the folders, mailboxes and inbox tabs of all accounts, so a
 /// refresh does not grow with the number of accounts or folders, and costs
 /// nothing for mail that is read. Badges count what the mail list shows:
-/// conversations, or messages.
+/// conversations, or messages. Which mailboxes hold any mail takes a few
+/// index lookups per account.
 pub fn mailbox_badge_counts(
     conn: &Connection,
     grouping: MailGrouping,
@@ -424,6 +462,26 @@ pub fn mailbox_badge_counts(
         let (account_id, value) = row?;
         if let Some(index) = tally.positions.get(&account_id) {
             tally.counts[*index].drafts = value;
+        }
+    }
+
+    let mut non_empty = conn.prepare(&non_empty_sql())?;
+    let rows = non_empty.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            NonEmptyMailboxes {
+                starred: row.get(1)?,
+                snoozed: row.get(2)?,
+                scheduled: row.get(3)?,
+                spam: row.get(4)?,
+                trash: row.get(5)?,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (account_id, value) = row?;
+        if let Some(index) = tally.positions.get(&account_id) {
+            tally.counts[*index].non_empty = value;
         }
     }
 
@@ -585,6 +643,10 @@ mod tests {
                     drafts: 1,
                     important: 1,
                     folders: vec![(1, 1)],
+                    non_empty: NonEmptyMailboxes {
+                        starred: true,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
                 MailboxBadgeCounts {
@@ -602,6 +664,11 @@ mod tests {
             MailboxBadgeCounts {
                 account_id: 1,
                 drafts: 1,
+                // Starred holds the conversation, read now.
+                non_empty: NonEmptyMailboxes {
+                    starred: true,
+                    ..Default::default()
+                },
                 ..Default::default()
             }
         );
@@ -677,6 +744,11 @@ mod tests {
                     important: 1,
                     // The folder lists the snoozed conversation too.
                     folders: vec![(1, 2)],
+                    non_empty: NonEmptyMailboxes {
+                        starred: true,
+                        snoozed: true,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
                 MailboxBadgeCounts {
@@ -686,6 +758,10 @@ mod tests {
                     drafts: 1,
                     important: 1,
                     folders: vec![(2, 1), (3, 1)],
+                    non_empty: NonEmptyMailboxes {
+                        starred: true,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
             ]
@@ -1065,6 +1141,109 @@ mod tests {
             ] {
                 assert!(count > 0, "{grouping:?}: no unread {case} mail to compare");
             }
+        }
+    }
+
+    #[test]
+    fn a_mailbox_holds_mail_exactly_while_its_list_shows_some() {
+        use crate::db::repo::threads::{self, ListArgs};
+        use crate::models::View;
+
+        let shows = |conn: &Connection, grouping, account_id, view| {
+            let args = ListArgs {
+                view,
+                tab: None,
+                account_id: Some(account_id),
+                account_ids: None,
+                folder_id: None,
+                cursor: None,
+                limit: 1,
+                order: crate::models::ListOrder::NewestFirst,
+            };
+            if grouping == MailGrouping::Messages {
+                !threads::list_messages(conn, &args, None)
+                    .unwrap()
+                    .messages
+                    .is_empty()
+            } else {
+                !threads::list(conn, &args).unwrap().threads.is_empty()
+            }
+        };
+        // Whether each mailbox of each account holds mail, checked against
+        // its list in both groupings.
+        let compare = |conn: &Connection| {
+            let mut held = Vec::new();
+            for grouping in [MailGrouping::Conversations, MailGrouping::Messages] {
+                for badge in mailbox_badge_counts(conn, grouping).unwrap() {
+                    let account = badge.account_id;
+                    let non_empty = badge.non_empty;
+                    for (view, holds) in [
+                        (View::Starred, non_empty.starred),
+                        (View::Snoozed, non_empty.snoozed),
+                        (View::Scheduled, non_empty.scheduled),
+                        (View::Spam, non_empty.spam),
+                        (View::Trash, non_empty.trash),
+                    ] {
+                        assert_eq!(
+                            holds,
+                            shows(conn, grouping, account, view),
+                            "{grouping:?}, account {account}, {view:?}"
+                        );
+                        held.push(holds);
+                    }
+                }
+            }
+            held
+        };
+
+        let conn = varied_mailbox();
+        assert!(
+            compare(&conn).into_iter().all(|holds| holds),
+            "each mailbox of both accounts holds mail to compare"
+        );
+
+        // The sends went out, the snoozes and stars ended, and Spam and
+        // Trash were emptied into the archives.
+        conn.execute_batch(
+            "UPDATE pending_actions SET state = 'done';
+             DELETE FROM snoozes;
+             UPDATE messages SET is_starred = 0;
+             UPDATE threads SET starred_count = 0;
+             UPDATE messages SET folder_id = 3 WHERE folder_id IN (4, 5, 6);
+             UPDATE messages SET folder_id = 11 WHERE folder_id IN (14, 15);
+             UPDATE message_folders SET folder_id = 17 WHERE folder_id IN (14, 15);",
+        )
+        .unwrap();
+        assert!(
+            compare(&conn).into_iter().all(|holds| !holds),
+            "every mailbox is empty now"
+        );
+    }
+
+    #[test]
+    fn mailboxes_hold_mail_by_index_lookups() {
+        let conn = varied_mailbox();
+        conn.execute_batch("ANALYZE").unwrap();
+        let plan = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", non_empty_sql()))
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+            .join("\n");
+        // Starred reads only the starred conversations, and Spam and Trash
+        // a folder's first message. Only the small tables are read through:
+        // the accounts, their folders, and the few snoozes and actions.
+        assert!(plan.contains("idx_threads_starred"), "{plan}");
+        for line in plan.lines() {
+            let scanned = line
+                .strip_prefix("SCAN ")
+                .and_then(|scan| scan.split_whitespace().next());
+            assert!(
+                scanned.is_none_or(|table| ["a", "f", "s", "pa"].contains(&table)),
+                "{line} in\n{plan}"
+            );
         }
     }
 
