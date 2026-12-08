@@ -82,8 +82,9 @@ pub struct ParsedAttachment {
 /// Bumped to 3 when `is_inline` stopped treating a bare Content-ID as proof of
 /// an embedded part, to 4 when the body began showing the messages it
 /// carries (#455), and to 5 when a part that is all of its message's body
-/// began to be read through that message: plans stored under an older rule
-/// are rebuilt on demand.
+/// began to be read through that message, and a message that is all a
+/// forwarded message began to number that message's parts below 1: plans
+/// stored under an older rule are rebuilt on demand.
 pub const MIME_PLAN_VERSION: u8 = 5;
 
 /// A compact, serializable description of the IMAP sections needed to make a
@@ -557,12 +558,20 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
                 });
                 // RFC 3501 section 6.4.5 numbers a message part's body below
                 // it: the parts of a multipart body as N.1, N.2 and so on,
-                // and any other body as N.1.
+                // and any other body as N.1. A message that is all of the
+                // message fetched is its part 1, so its parts are 1.1 and on.
+                let alone = path.is_empty();
+                if alone {
+                    path.push(1);
+                }
                 if matches!(body.as_ref(), BodyStructure::Multipart { .. }) {
                     walk(body, path, plan, Some(index), depth + 1, true);
                 } else {
                     path.push(1);
                     walk(body, path, plan, Some(index), depth + 1, true);
+                    path.pop();
+                }
+                if alone {
                     path.pop();
                 }
             }
