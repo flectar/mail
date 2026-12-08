@@ -782,6 +782,10 @@ export global MailAttachments {
     in-out property <[MailAttachment]> rows;
     // The rows' names, for the reader's attachments menu.
     in-out property <[string]> names;
+    // The body shows as the message draws it, so the rows leave out the
+    // images it shows. Views that show it as text list every file.
+    in-out property <bool> body-drawn: true;
+    callback view-changed();
     in-out property <bool> open: false;
     in-out property <bool> busy: false;
     in-out property <string> name;

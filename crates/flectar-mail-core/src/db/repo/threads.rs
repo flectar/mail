@@ -40,6 +40,7 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
                 mime_type,
                 size,
                 is_inline: false,
+                in_body: false,
             }),
         attachment_total: row.get("attachment_total")?,
     })
@@ -691,6 +692,7 @@ fn message_summary_from_row(row: &Row) -> rusqlite::Result<MessageSummary> {
                 mime_type,
                 size,
                 is_inline: false,
+                in_body: false,
             }),
         attachment_total: row.get("attachment_total")?,
     })

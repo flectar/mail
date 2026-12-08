@@ -662,6 +662,9 @@ export component MailReadingPane inherits FocusScope {
     private property <length> message-card-border-width: 1px;
     private property <length> thread-item-gap: 6px;
     private property <bool> alternate-body-active: root.text_mode || root.source_mode || EmailReader.reader-mode || MessageSource.shown;
+    // Whether the body draws the images it shows, which the attachments
+    // then leave out.
+    private property <bool> body-drawn: !root.alternate-body-active && !EmailReader.plain-text;
     out property <length> email-viewport-width: max(
         0px,
         email-scroll.visible-width - 2 * (root.message-card-inset + root.message-card-border-width)
@@ -878,6 +881,10 @@ export component MailReadingPane inherits FocusScope {
         root.accordion-scroll-y = -root.accordion-selected-index * root.thread-item-stride
             - root.kept-open-above(root.thread-messages[root.accordion-selected-index]);
         root.syncing-accordion-scroll = false;
+    }
+    changed body-drawn => {
+        MailAttachments.body-drawn = self.body-drawn;
+        MailAttachments.view-changed();
     }
     changed alternate-body-active => {
         root.syncing-accordion-scroll = true;

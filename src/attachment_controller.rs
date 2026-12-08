@@ -56,7 +56,8 @@ pub(crate) fn project(reader: &ReaderRef, email: &MailMessage, same: bool) {
     if !same {
         clear(reader);
     }
-    let mut rows = attachment_rows(&email.attachments);
+    let body_drawn = reader.global::<MailAttachments>().get_body_drawn();
+    let mut rows = attachment_rows(&email.attachments, body_drawn);
     if let Some(previous) = previous {
         for row in &mut rows {
             if let Some(thumbnail) = previous.get(row.id.as_str()) {
@@ -65,7 +66,7 @@ pub(crate) fn project(reader: &ReaderRef, email: &MailMessage, same: bool) {
             }
         }
     }
-    let thumbnail_ids = thumbnail_ids(&email.attachments, &rows);
+    let thumbnail_ids = thumbnail_ids(&email.attachments, &rows, body_drawn);
     let ui = reader.global::<MailAttachments>();
     let names: Vec<slint::SharedString> = rows.iter().map(|row| row.name.clone()).collect();
     ui.set_names(ModelRc::new(VecModel::from(names)));
@@ -75,15 +76,16 @@ pub(crate) fn project(reader: &ReaderRef, email: &MailMessage, same: bool) {
     }
 }
 
-fn visible_attachment(attachment: &flectar_mail_core::models::AttachmentMeta) -> bool {
-    !attachment.is_inline
-        || attachment
-            .filename
-            .as_ref()
-            .is_some_and(|name| !name.trim().is_empty())
-        // A message forwarded inside this one is a file as well as what the
-        // body shows, as mail apps list it (#455).
-        || is_message(attachment)
+/// Whether the reader lists a file: every one but those the body shows
+/// while it's drawn (`body_drawn`), whatever their disposition says, as
+/// mail apps do. A view that shows the body as text lists them all. A
+/// message forwarded inside this one is a file as well as what the body
+/// shows (#455): the body never draws one as an image.
+fn visible_attachment(
+    attachment: &flectar_mail_core::models::AttachmentMeta,
+    body_drawn: bool,
+) -> bool {
+    !(body_drawn && attachment.in_body)
 }
 
 fn is_message(attachment: &flectar_mail_core::models::AttachmentMeta) -> bool {
@@ -98,10 +100,11 @@ fn is_message(attachment: &flectar_mail_core::models::AttachmentMeta) -> bool {
 fn thumbnail_ids(
     attachments: &[flectar_mail_core::models::AttachmentMeta],
     rows: &[MailAttachment],
+    body_drawn: bool,
 ) -> Vec<slint::SharedString> {
     attachments
         .iter()
-        .filter(|attachment| visible_attachment(attachment))
+        .filter(|attachment| visible_attachment(attachment, body_drawn))
         .zip(rows)
         .filter(|(attachment, row)| thumbnail_candidate(attachment) && !row.has_thumbnail)
         .take(4)
@@ -150,10 +153,11 @@ async fn read_preview_bytes(file: tokio::fs::File, max_bytes: usize) -> Result<V
 }
 fn attachment_rows(
     attachments: &[flectar_mail_core::models::AttachmentMeta],
+    body_drawn: bool,
 ) -> Vec<MailAttachment> {
     attachments
         .iter()
-        .filter(|a| visible_attachment(a))
+        .filter(|a| visible_attachment(a, body_drawn))
         .map(|a| {
             let name = file_name(a);
             let media = media_type(a);
@@ -585,6 +589,19 @@ pub(crate) fn register(
             }
         }
     });
+    // The body switched between drawing its images and showing as text: the
+    // rows follow, keeping the thumbnails they have.
+    let state = inbox.clone();
+    let shown = host.clone();
+    reader.global::<MailAttachments>().on_view_changed(move || {
+        let Some(reader) = shown.upgrade() else {
+            return;
+        };
+        let message = reader.global::<EmailReader>().get_message_id();
+        if let Some(email) = crate::reader_host::kept_message(&state, key, message) {
+            project(&reader, &email, true);
+        }
+    });
     let state = inbox.clone();
     let handle = runtime.clone();
     let pending_thumbnails = thumbnail_pending.clone();
@@ -810,11 +827,13 @@ mod tests {
                 mime_type: Some("image/png".into()),
                 size: Some(42),
                 is_inline: id == 0,
+                // The body shows the first.
+                in_body: id == 0,
             })
             .collect::<Vec<_>>();
-        let mut rows = attachment_rows(&files);
+        let mut rows = attachment_rows(&files, true);
         rows[0].has_thumbnail = true;
-        let ids = thumbnail_ids(&files, &rows);
+        let ids = thumbnail_ids(&files, &rows, true);
         assert_eq!(
             ids.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
             ["2", "3", "4", "5"]
@@ -872,6 +891,7 @@ mod tests {
             mime_type: Some("application/zip".into()),
             size: Some(9000),
             is_inline: false,
+            in_body: false,
         });
         assert_eq!(chip.id, "7");
         assert_eq!(chip.stem, "portfolio");
@@ -890,6 +910,7 @@ mod tests {
                 mime_type: None,
                 size: Some(1024),
                 is_inline: false,
+                in_body: false,
             },
             AttachmentMeta {
                 id: 2,
@@ -897,6 +918,7 @@ mod tests {
                 mime_type: Some("image/png".into()),
                 size: Some(42),
                 is_inline: false,
+                in_body: false,
             },
             AttachmentMeta {
                 id: 3,
@@ -904,6 +926,7 @@ mod tests {
                 mime_type: Some("image/png".into()),
                 size: Some(42),
                 is_inline: true,
+                in_body: true,
             },
             AttachmentMeta {
                 id: 4,
@@ -911,9 +934,10 @@ mod tests {
                 mime_type: Some("application/zip".into()),
                 size: Some(42),
                 is_inline: false,
+                in_body: false,
             },
         ];
-        let rows = attachment_rows(&files);
+        let rows = attachment_rows(&files, true);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].id.as_str(), i64::MAX.to_string());
         assert!(rows[0].previewable && rows[1].previewable);
@@ -937,9 +961,13 @@ mod tests {
             mime_type: Some("message/rfc822".into()),
             size: Some(300),
             is_inline: true,
+            in_body: false,
         };
         set_unnamed_message("Mensaje reenviado");
-        let rows = attachment_rows(&[message(1, Some("Original message.eml")), message(2, None)]);
+        let rows = attachment_rows(
+            &[message(1, Some("Original message.eml")), message(2, None)],
+            true,
+        );
         set_unnamed_message("Forwarded message");
         let rows: Vec<_> = rows
             .iter()
@@ -952,5 +980,45 @@ mod tests {
                 ("Mensaje reenviado.eml", "message", false),
             ]
         );
+    }
+
+    /// A signature's logo shows in the body and isn't listed, whatever its
+    /// disposition says, while every file the body doesn't show is, named or
+    /// not. Views that show the body as text list them all.
+    #[test]
+    fn files_the_body_shows_are_listed_only_in_text_views() {
+        use flectar_mail_core::models::AttachmentMeta;
+        let file =
+            |id, filename: Option<&str>, mime_type: &str, is_inline, in_body| AttachmentMeta {
+                id,
+                filename: filename.map(str::to_owned),
+                mime_type: Some(mime_type.into()),
+                size: Some(42),
+                is_inline,
+                in_body,
+            };
+        let files = [
+            file(1, Some("image001.png"), "image/png", true, true),
+            file(2, Some("banner.jpg"), "image/jpeg", false, true),
+            file(3, Some("chart.png"), "image/png", true, false),
+            file(4, None, "image/gif", true, false),
+            file(5, Some("report.pdf"), "application/pdf", false, false),
+        ];
+        let listed = |body_drawn| {
+            attachment_rows(&files, body_drawn)
+                .iter()
+                .map(|row| (row.name.to_string(), row.detail.to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            listed(true),
+            [
+                ("chart.png".to_owned(), "image/png".to_owned()),
+                ("attachment".to_owned(), "image/gif".to_owned()),
+                ("report.pdf".to_owned(), "application/pdf".to_owned()),
+            ]
+        );
+        assert_eq!(listed(false).len(), files.len());
+        assert_eq!(listed(false)[0].0, "image001.png");
     }
 }

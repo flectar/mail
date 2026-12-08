@@ -1820,10 +1820,15 @@ const DETAIL_MESSAGE_COLS: &str = "
     EXISTS (SELECT 1 FROM blocked_senders b WHERE b.address = LOWER(m.from_addr))
         AS sender_blocked";
 
+/// An attachment from its id, filename, mime_type, size, is_inline and
+/// content_id, in that order from `first_col`.
 fn attachment_meta_from_row(
     row: &rusqlite::Row,
     first_col: usize,
 ) -> rusqlite::Result<AttachmentMeta> {
+    let mime_type: Option<String> = row.get(first_col + 2)?;
+    let is_inline = row.get::<_, i64>(first_col + 4)? != 0;
+    let content_id: Option<String> = row.get(first_col + 5)?;
     Ok(AttachmentMeta {
         id: row.get(first_col)?,
         // Cleaned at read time, so rows stored by older versions show the
@@ -1831,9 +1836,10 @@ fn attachment_meta_from_row(
         filename: row
             .get::<_, Option<String>>(first_col + 1)?
             .map(|name| crate::mime::shown_attachment_name(&name)),
-        mime_type: row.get(first_col + 2)?,
+        in_body: !crate::mime::is_file_part(is_inline, content_id.as_deref(), mime_type.as_deref()),
+        mime_type,
         size: row.get(first_col + 3)?,
-        is_inline: row.get::<_, i64>(first_col + 4)? != 0,
+        is_inline,
     })
 }
 
@@ -1882,7 +1888,8 @@ pub fn detail(conn: &Connection, id: i64) -> Result<MessageDetail> {
         .ok_or_else(|| CoreError::NotFound(format!("message {id}")))?;
 
     let mut astmt = conn.prepare(
-        "SELECT id, filename, mime_type, size, is_inline FROM attachments WHERE message_id = ?1",
+        "SELECT id, filename, mime_type, size, is_inline, content_id
+         FROM attachments WHERE message_id = ?1",
     )?;
     let atts = astmt.query_map(params![id], |row| attachment_meta_from_row(row, 0))?;
     for a in atts {
@@ -1963,7 +1970,7 @@ pub fn list_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageD
     }
 
     let mut astmt = conn.prepare(
-        "SELECT a.message_id, a.id, a.filename, a.mime_type, a.size, a.is_inline
+        "SELECT a.message_id, a.id, a.filename, a.mime_type, a.size, a.is_inline, a.content_id
          FROM attachments a JOIN messages m ON m.id = a.message_id
          WHERE m.thread_id = ?1",
     )?;

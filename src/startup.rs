@@ -1507,6 +1507,7 @@ mod warm_start_tests {
                 mime_type: Some("application/pdf".into()),
                 size: Some(42),
                 is_inline: false,
+                in_body: false,
             }),
             attachment_total: 1,
         }
