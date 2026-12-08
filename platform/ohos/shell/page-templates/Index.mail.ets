@@ -3,6 +3,7 @@ import { accessibility } from '@kit.AccessibilityKit';
 import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, fileUri, picker, statfs } from '@kit.CoreFileKit';
 import { inputMethod } from '@kit.IMEKit';
+import { image } from '@kit.ImageKit';
 import { i18n } from '@kit.LocalizationKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { preferences } from '@kit.ArkData';
@@ -85,7 +86,8 @@ interface FlectarNativeModule {
   suspendPreview?: () => void;
   memoryLevel?: (level: number) => void;
   reduceMotion?: (reduced: boolean) => void;
-  clipboardResult?: (requestId: number, status: number, text: string, html: string) => void;
+  clipboardResult?: (requestId: number, status: number, text: string, html: string,
+    imagePath: string) => void;
   setNotificationAvailability?: (state: number) => void;
 }
 
@@ -730,6 +732,7 @@ struct Index {
     let status = CLIPBOARD_FAILED;
     let text = '';
     let html = '';
+    let imagePath = '';
     try {
       const board = pasteboard.getSystemPasteboard();
       const data = await board.getData();
@@ -740,12 +743,17 @@ struct Index {
         // copy failed or ran out of time, which the next paste tries again.
         status = this.pasteboardAllowed() ? CLIPBOARD_FAILED : CLIPBOARD_REFUSED;
       } else {
-        // Like getPrimaryText and getPrimaryHtml, take the first text and the
-        // first HTML of all records, extra entries included. The records'
-        // getData fetches delayed and remote entries off this thread.
-        const types: Array<string> = [pasteboard.MIMETYPE_TEXT_PLAIN, pasteboard.MIMETYPE_TEXT_HTML];
+        // Take the first text, HTML and picture of all records, extra
+        // entries included. The records' getData fetches delayed and remote
+        // entries off this thread.
+        const types: Array<string> = [
+          pasteboard.MIMETYPE_TEXT_PLAIN,
+          pasteboard.MIMETYPE_TEXT_HTML,
+          pasteboard.MIMETYPE_PIXELMAP,
+        ];
         let textFailed = false;
-        for (let index = 0; index < count && (text === '' || html === ''); index++) {
+        for (let index = 0; index < count
+          && (text === '' || html === '' || imagePath === ''); index++) {
           const record: pasteboard.PasteDataRecord = data.getRecord(index);
           const valid: Array<string> = record.getValidTypes(types);
           if (text === '' && valid.includes(pasteboard.MIMETYPE_TEXT_PLAIN)) {
@@ -762,6 +770,12 @@ struct Index {
               html = value;
             }
           }
+          if (imagePath === '' && valid.includes(pasteboard.MIMETYPE_PIXELMAP)) {
+            const imagePathValue = await this.packClipboardImage(record, requestId);
+            if (imagePathValue !== undefined) {
+              imagePath = imagePathValue;
+            }
+          }
         }
         // HTML that could not be had leaves a plain paste. Text that could
         // not be had is tried again by the next paste.
@@ -773,9 +787,38 @@ struct Index {
       status = failure.code === 201 ? CLIPBOARD_REFUSED : CLIPBOARD_FAILED;
       hilog.error(0x0000, LOG_TAG, 'clipboard read failed: %{public}d', failure.code);
     }
-    this.nativeModule?.clipboardResult?.(requestId, status, text, html);
+    this.nativeModule?.clipboardResult?.(requestId, status, text, html, imagePath);
     if (status === CLIPBOARD_REFUSED) {
       this.askForPasteboard();
+    }
+  }
+
+  // A picture on the clipboard, packed into the cache as PNG. The native
+  // side reads it when the paste uses it and removes the staging file.
+  private async packClipboardImage(
+    record: pasteboard.PasteDataRecord, requestId: number): Promise<string | undefined> {
+    let packer: image.ImagePacker | undefined = undefined;
+    try {
+      const value = await record.getData(pasteboard.MIMETYPE_PIXELMAP);
+      const pixelMap = value as image.PixelMap;
+      packer = image.createImagePacker();
+      const png = await packer.packToData(pixelMap, { format: 'image/png', quality: 100 });
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const path = `${context.cacheDir}/clipboard-image-${requestId}.png`;
+      const file = fileIo.openSync(path,
+        fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      try {
+        fileIo.writeSync(file.fd, png);
+      } finally {
+        fileIo.closeSync(file);
+      }
+      return path;
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'clipboard image failed: %{public}s',
+        (error as BusinessError).message);
+      return undefined;
+    } finally {
+      packer?.release();
     }
   }
 

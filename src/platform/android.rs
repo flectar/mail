@@ -131,6 +131,12 @@ pub(crate) fn clipboard_html() -> Option<String> {
     None
 }
 
+/// The host does not read a picture from the clipboard; pictures paste as
+/// files picked through the document picker.
+pub(crate) fn clipboard_image_png() -> Option<Vec<u8>> {
+    None
+}
+
 static SELLS_SYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Whether this copy may send people to the web checkout for Flectar Mail

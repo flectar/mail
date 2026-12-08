@@ -14,6 +14,7 @@
 use core::ffi::c_void;
 use std::collections::HashMap;
 use std::ffi::CString;
+use std::fs;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -566,18 +567,19 @@ pub(super) fn read_clipboard(id: u64) -> bool {
     call_closure(&READ_CLIPBOARD, "readClipboard", id).is_ok()
 }
 
-/// `clipboardResult(requestId, status, text, html)`: the page's answer to
-/// `readClipboard`. Status 0 is a read, 1 a read the system refused, and
-/// anything else a failure.
+/// `clipboardResult(requestId, status, text, html, imagePath)`: the page's
+/// answer to `readClipboard`. Status 0 is a read, 1 a read the system refused,
+/// and anything else a failure. `imagePath` is a cache file the page staged
+/// for a picture, which the host removes after reading it.
 pub(super) unsafe extern "C" fn clipboard_result(
     env: napi_env,
     info: ffi::napi_callback_info,
 ) -> napi_value {
-    // SAFETY: live `env`/`info` from the NAPI runtime; `argv` holds the four
+    // SAFETY: live `env`/`info` from the NAPI runtime; `argv` holds the five
     // expected arguments.
     unsafe {
-        let mut argc: usize = 4;
-        let mut argv: [napi_value; 4] = [core::ptr::null_mut(); 4];
+        let mut argc: usize = 5;
+        let mut argv: [napi_value; 5] = [core::ptr::null_mut(); 5];
         let rc = ffi::napi_get_cb_info(
             env,
             info,
@@ -599,6 +601,14 @@ pub(super) unsafe extern "C" fn clipboard_result(
                 .flatten()
                 .filter(|value| !value.is_empty())
         };
+        // The page packs a clipboard picture into a cache file; keep only a
+        // bounded one and remove the staging file either way.
+        const MAX_CLIPBOARD_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+        let image_png = read(4).and_then(|path| {
+            let image = fs::read(&path).ok();
+            let _ = fs::remove_file(&path);
+            image.filter(|image| image.len() <= MAX_CLIPBOARD_IMAGE_BYTES)
+        });
         let outcome = match read_int64(env, argv[1]) {
             // HTML longer than a formatted paste uses is not kept.
             Some(0) => slint_ohos_backend::clipboard::ReadOutcome::Read(
@@ -607,6 +617,7 @@ pub(super) unsafe extern "C" fn clipboard_result(
                     html: read(3).filter(|html| {
                         html.len() <= flectar_mail::platform::MAX_CLIPBOARD_HTML_BYTES
                     }),
+                    image_png,
                 },
             ),
             Some(1) => slint_ohos_backend::clipboard::ReadOutcome::Refused,

@@ -45,6 +45,8 @@ const PASTE_MEMORY: Duration = Duration::from_millis(500);
 pub struct Contents {
     pub text: Option<String>,
     pub html: Option<String>,
+    /// A picture on the clipboard as PNG, for the composer's image paste.
+    pub image_png: Option<Vec<u8>>,
 }
 
 /// The host's answer to a read.
@@ -88,6 +90,11 @@ pub(crate) fn text() -> Option<String> {
 /// The clipboard's HTML, for a formatted paste.
 pub fn html() -> Option<String> {
     contents()?.html
+}
+
+/// A picture on the clipboard, as PNG, for the composer's image paste.
+pub fn image_png() -> Option<Vec<u8>> {
+    contents()?.image_png
 }
 
 /// The host's answer to the read with this id. A late answer still updates
@@ -154,8 +161,9 @@ fn contents() -> Option<Contents> {
     let (count, remote) = {
         let board = Board::open()?;
         // Asking about types, counts and changes needs no permission and
-        // reads nothing.
-        if !board.has_text() {
+        // reads nothing. A picture-only clipboard is read too, for the
+        // composer's image paste.
+        if !board.has_text() && !board.has_image() {
             // Cleared, expired, or the pasteboard service restarted, which
             // also starts its count again.
             lock().forget();
@@ -271,7 +279,7 @@ impl Board {
         unsafe { ffi::OH_Pasteboard_GetChangeCount(self.0) }
     }
 
-    /// Whether the pasteboard holds text or HTML, which is all a paste uses.
+    /// Whether the pasteboard holds text or HTML, which a text paste uses.
     fn has_text(&self) -> bool {
         // SAFETY: `self.0` is a live handle and the types are NUL-terminated
         // literals.
@@ -279,6 +287,13 @@ impl Board {
             ffi::OH_Pasteboard_HasType(self.0, c"text/plain".as_ptr())
                 || ffi::OH_Pasteboard_HasType(self.0, c"text/html".as_ptr())
         }
+    }
+
+    /// Whether the pasteboard holds a picture, which an image paste uses.
+    fn has_image(&self) -> bool {
+        // SAFETY: `self.0` is a live handle and the type is a NUL-terminated
+        // literal; `pixelMap` is the pasteboard's own MIME name.
+        unsafe { ffi::OH_Pasteboard_HasType(self.0, c"pixelMap".as_ptr()) }
     }
 }
 
@@ -373,6 +388,7 @@ impl Cache {
             contents: Contents {
                 text: None,
                 html: None,
+                image_png: None,
             },
             mark: None,
             reading: None,
@@ -419,6 +435,7 @@ impl Cache {
         self.contents = Contents {
             text: Some(text.to_owned()),
             html: None,
+            image_png: None,
         };
         self.mark = mark;
         self.reading = None;
@@ -530,6 +547,7 @@ mod tests {
         Contents {
             text: Some(value.to_owned()),
             html: None,
+            image_png: None,
         }
     }
 
@@ -537,7 +555,27 @@ mod tests {
         Contents {
             text: Some(value.to_owned()),
             html: Some(html.to_owned()),
+            image_png: None,
         }
+    }
+
+    #[test]
+    fn an_image_only_read_is_kept_for_the_next_paste() {
+        let mut cache = Cache::new();
+        let now = Instant::now();
+        cache.begin(1, at(3), LOCAL, now);
+        let image = Contents {
+            text: None,
+            html: None,
+            image_png: Some(vec![0x89, b'P', b'N', b'G']),
+        };
+        assert!(cache.finish(1, ReadOutcome::Read(image.clone()), now));
+        assert_eq!(cache.lookup(at(3), LOCAL, now), Lookup::Current(image));
+        cache.wrote("text", at(4));
+        assert_eq!(
+            cache.lookup(at(4), LOCAL, now),
+            Lookup::Current(text("text"))
+        );
     }
 
     #[test]
