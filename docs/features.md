@@ -976,8 +976,9 @@ brings it back to the top. Choose **Snooze…** in a message's menu or the mail
 list's, also for several checked conversations at once, and pick **Later
 today** (in the evening, offered until 5 PM), **Tomorrow** or **Next week**
 (in the morning), **This weekend** (Saturday morning), or a date and time of
-your own. Snoozed conversations wait in **Snoozed** in the sidebar, each with
-the time it comes back, and **Unsnooze** there brings one back at once.
+your own. A notice says when they come back. Snoozed conversations wait in
+**Snoozed** in the sidebar, each with the time it comes back, and **Unsnooze**
+there brings one back at once.
 
 ## Send later
 
