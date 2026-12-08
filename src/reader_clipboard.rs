@@ -96,7 +96,7 @@ pub fn html() -> Option<String> {
         slot.as_mut()?.get().html().ok()
     });
     #[cfg(mobile)]
-    None
+    crate::platform::clipboard_html()
 }
 
 /// A picture on the clipboard, such as a screenshot, as a PNG file.

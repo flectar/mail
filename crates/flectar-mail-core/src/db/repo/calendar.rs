@@ -25,7 +25,7 @@ macro_rules! sync_event_select {
             "description, attendees_json, join_url, url, rsvp_status, is_local, ",
             "calendar_id, rrule, starts_at, ends_at, all_day, status, method, ",
             "ical_uid, sequence, caldav_href, etag, ical_raw, deleted, chosen_reminders, ",
-            "edited_fields ",
+            "edited_fields, server_raw ",
             "FROM calendar_events ",
             $tail
         )
@@ -51,6 +51,7 @@ fn from_row(row: &Row) -> rusqlite::Result<CalendarEvent> {
         url: row.get("url")?,
         rsvp_status: row.get("rsvp_status")?,
         is_local: row.get::<_, i64>("is_local")? != 0,
+        editable: false,
         calendar_id: row.get("calendar_id")?,
         rrule: row.get("rrule")?,
         starts_at: row.get("starts_at")?,
@@ -72,6 +73,9 @@ pub struct SyncRow {
     pub caldav_href: Option<String>,
     pub etag: Option<String>,
     pub ical_raw: Option<String>,
+    /// The server's copy while an edit of the series, written into
+    /// `ical_raw` already, waits to go up (see [`set_series_copy`]).
+    pub server_raw: Option<String>,
     pub deleted: bool,
     /// The reminders chosen for it here that its calendar's server doesn't
     /// have yet (see [`super::event_reminders::choose`]).
@@ -88,6 +92,7 @@ fn sync_row(row: &Row) -> rusqlite::Result<SyncRow> {
         caldav_href: row.get("caldav_href")?,
         etag: row.get("etag")?,
         ical_raw: row.get("ical_raw")?,
+        server_raw: row.get("server_raw")?,
         deleted: row.get::<_, i64>("deleted")? != 0,
         chosen_reminders: super::event_reminders::minutes_column(row.get("chosen_reminders")?),
         edited: EditedFields::from_bits(row.get("edited_fields")?),
@@ -168,7 +173,7 @@ impl EditedFields {
         note(
             Self::TIMES,
             event.starts_at != args.starts_at
-                || event.ends_at != Some(args.ends_at)
+                || event.ends_at != args.ends_at
                 || event.all_day != args.all_day,
         );
         note(
@@ -201,6 +206,41 @@ fn attendees_to_json(list: &[EventAttendee]) -> Result<Option<String>> {
         return Ok(None);
     }
     Ok(Some(serde_json::to_string(list)?))
+}
+
+/// The guests of `ev`, the server's copy of the event `event_id`, as the
+/// event keeps them: one whose answer there is the one heard here keeps when
+/// they wrote it, so an older answer read later still can't undo it (see
+/// [`apply_reply`]).
+fn attendees_over(conn: &Connection, event_id: i64, ev: &IcsEvent) -> Result<Option<String>> {
+    let had: Vec<EventAttendee> = conn
+        .query_row(
+            "SELECT attendees_json FROM calendar_events WHERE id = ?1",
+            params![event_id],
+            |row| row.get::<_, Option<String>>(0),
+        )?
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
+    let list: Vec<EventAttendee> = ev
+        .attendees
+        .iter()
+        .map(|attendee| {
+            let mut guest = EventAttendee::from(attendee);
+            guest.answered_at = had
+                .iter()
+                .find(|old| {
+                    old.email.eq_ignore_ascii_case(&guest.email)
+                        && old
+                            .partstat
+                            .as_deref()
+                            .zip(guest.partstat.as_deref())
+                            .is_some_and(|(old, new)| old.eq_ignore_ascii_case(new))
+                })
+                .and_then(|old| old.answered_at);
+            guest
+        })
+        .collect();
+    attendees_to_json(&list)
 }
 
 /// Pick the one row an email invitation is allowed to update. Prefer the row
@@ -670,7 +710,9 @@ fn apply_occurrences(
 /// An attendee's answer to an event the user organizes: their status in it
 /// follows the newest answer heard from them, so an older one read later
 /// can't undo it (RFC 5546 §2.1.5). Answers to an earlier version of the
-/// event, or for single occurrences, change nothing.
+/// event, or for single occurrences, change nothing. The answer goes up to
+/// the event's copy on its calendar server too, unless the server takes it
+/// in itself (see [`send_answers_up`]).
 fn apply_reply(
     conn: &Connection,
     account_id: i64,
@@ -735,8 +777,59 @@ fn apply_reply(
                 "UPDATE calendar_events SET attendees_json = ?2 WHERE id = ?1",
                 params![id, attendees_to_json(&attendees)?],
             )?;
+            send_answers_up(conn, account_id, id, own)?;
         }
     }
+    Ok(())
+}
+
+/// Have the answers to the meeting `event_id` heard here go up to its copy
+/// on its CalDAV server with the next push, those its server leaves to the
+/// organizer's side (see [`crate::event_edit::answers_to_send_up`]), so
+/// that the user's other calendars see them and a pull doesn't take them
+/// back. Until then the event waits to go up, as after an edit.
+fn send_answers_up(
+    conn: &Connection,
+    account_id: i64,
+    event_id: i64,
+    own: &OwnAddresses,
+) -> Result<()> {
+    let Some(row) = sync_row_for(conn, event_id)? else {
+        return Ok(());
+    };
+    let Some(calendar) = row
+        .event
+        .calendar_id
+        .map(|id| super::caldav::get_calendar(conn, id))
+        .transpose()?
+        .flatten()
+    else {
+        return Ok(());
+    };
+    let scheduling =
+        super::caldav::scheduling(conn, calendar.connection_id)?.map(|(scheduling, _)| scheduling);
+    if crate::event_edit::answers_to_send_up(&row, &calendar, scheduling.as_ref(), own).is_empty() {
+        return Ok(());
+    }
+    // One push takes every answer heard before it.
+    let waiting: bool = conn.query_row(
+        "SELECT dirty FROM calendar_events WHERE id = ?1",
+        params![event_id],
+        |row| row.get(0),
+    )?;
+    if waiting {
+        return Ok(());
+    }
+    mark_dirty(conn, event_id)?;
+    super::actions::enqueue(
+        conn,
+        account_id,
+        "cal_put",
+        None,
+        None,
+        &serde_json::json!({ "eventId": event_id }),
+        None,
+    )?;
     Ok(())
 }
 
@@ -788,6 +881,7 @@ pub fn upsert_remote(
         // tombstone; the event demonstrably exists on the server, so the
         // server wins and the update below revives it (deleted = 0).
         Some((id, _, _, _, choice_waits)) => {
+            let attendees = attendees_over(conn, id, ev)?;
             conn.execute(
                 "UPDATE calendar_events SET
                     deleted = 0,
@@ -796,7 +890,7 @@ pub fn upsert_remote(
                     description = ?10, attendees_json = ?11, join_url = ?12,
                     sequence = ?13, rrule = ?14, tzid = ?15, starts_at = ?16,
                     ends_at = ?17, all_day = ?18, status = ?19, url = ?20,
-                    reminder_minutes = ?21
+                    reminder_minutes = ?21, server_raw = NULL
                  WHERE id = ?1",
                 params![
                     id,
@@ -809,7 +903,7 @@ pub fn upsert_remote(
                     ev.location,
                     ev.organizer,
                     ev.description,
-                    attendees_json(ev)?,
+                    attendees,
                     ev.join_url,
                     ev.sequence,
                     ev.rrule,
@@ -988,10 +1082,179 @@ pub fn clear_dirty_set_etag(
         "UPDATE calendar_events SET
             dirty = CASE WHEN sequence = ?6 THEN 0 ELSE dirty END,
             edited_fields = CASE WHEN sequence = ?6 THEN 0 ELSE edited_fields END,
-            calendar_id = ?2, caldav_href = ?3, etag = COALESCE(?4, etag), ical_raw = ?5
+            calendar_id = ?2, caldav_href = ?3, etag = COALESCE(?4, etag), ical_raw = ?5,
+            server_raw = NULL
          WHERE id = ?1",
         params![event_id, calendar_id, href, etag, ical_raw, sequence],
     )?;
+    Ok(())
+}
+
+/// The server's newer copy of an event whose edit here waits to go up, when
+/// the server changed it meanwhile only in its guests' answers (see
+/// [`crate::calendar::edit::answered_meanwhile`]): `copy`, the event's copy
+/// here with those answers, at the server's version `etag`, which reads
+/// `server`. The edit stays to go up over it, and the event's guests take
+/// those answers, but for the ones heard here that go up with it, `heard`
+/// (each a guest's address and answer).
+pub fn take_answers(
+    conn: &Connection,
+    event_id: i64,
+    etag: &str,
+    copy: &str,
+    server: &str,
+    heard: &[(String, String)],
+) -> Result<()> {
+    let Some(event) = get(conn, event_id)? else {
+        return Ok(());
+    };
+    let answers: Vec<EventAttendee> = crate::calendar::parse_ics(server)
+        .iter()
+        .find(|series| series.recurrence_id_ms.is_none())
+        .map(|series| series.attendees.iter().map(EventAttendee::from).collect())
+        .unwrap_or_default();
+    let attendees: Vec<EventAttendee> = event
+        .attendees
+        .into_iter()
+        .map(|guest| {
+            let heard_here = heard
+                .iter()
+                .any(|(email, _)| email.eq_ignore_ascii_case(&guest.email));
+            match answers
+                .iter()
+                .find(|answer| answer.email.eq_ignore_ascii_case(&guest.email))
+            {
+                Some(answer) if !heard_here => EventAttendee {
+                    partstat: answer.partstat.clone(),
+                    ..guest
+                },
+                _ => guest,
+            }
+        })
+        .collect();
+    conn.execute(
+        "UPDATE calendar_events SET etag = ?2, ical_raw = ?3, attendees_json = ?4,
+            server_raw = CASE WHEN server_raw IS NULL THEN NULL ELSE ?5 END
+         WHERE id = ?1",
+        params![event_id, etag, copy, attendees_to_json(&attendees)?, server],
+    )?;
+    Ok(())
+}
+
+/// Whether the event `row` still waits to go up as it was routed, with
+/// answers heard here alone: nothing of it was edited here since (see
+/// [`crate::caldav::route::PendingPush::answers`]).
+fn waits_with_answers_alone(conn: &Connection, row: &SyncRow) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT dirty = 1 AND deleted = 0 AND edited_fields = 0
+                AND server_raw IS NULL AND sequence = ?2
+             FROM calendar_events WHERE id = ?1",
+            params![row.event.id, row.sequence],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// The server's newer copy of the event `row`, which went up with answers
+/// heard here alone, `heard` (each a guest's address and answer), when the
+/// server changed it meanwhile in more than its guests' answers: the event
+/// takes that copy, `server` at its version `etag`, as a pull would. The
+/// answers stay to go up over it when they answer the same version of the
+/// event as before (RFC 5546 §2.1.5), and the event as it then reads is
+/// returned. None when the server's copy was rescheduled meanwhile, which
+/// asks its guests anew (RFC 6638 §3.2.8), and when the event was edited
+/// here meanwhile, which then goes up as edits do.
+#[allow(clippy::too_many_arguments)]
+pub fn take_copy(
+    conn: &Connection,
+    account_id: i64,
+    row: &SyncRow,
+    calendar_id: i64,
+    href: &str,
+    etag: &str,
+    server: &str,
+    heard: &[(String, String)],
+) -> Result<Option<SyncRow>> {
+    if !waits_with_answers_alone(conn, row)? {
+        return Ok(None);
+    }
+    let event_id = row.event.id;
+    let events = crate::calendar::parse_ics(server);
+    let series = events
+        .iter()
+        .find(|event| event.recurrence_id_ms.is_none())
+        .or_else(|| events.first());
+    conn.execute(
+        "UPDATE calendar_events SET dirty = 0 WHERE id = ?1",
+        params![event_id],
+    )?;
+    let Some(series) = series else {
+        return Ok(None);
+    };
+    upsert_remote(conn, account_id, calendar_id, href, etag, server, series)?;
+    if series.recurrence_id_ms.is_some() || series.sequence != row.sequence {
+        return Ok(None);
+    }
+    let Some(event) = get(conn, event_id)? else {
+        return Ok(None);
+    };
+    let attendees: Vec<EventAttendee> = event
+        .attendees
+        .into_iter()
+        .map(|guest| {
+            match heard
+                .iter()
+                .find(|(email, _)| email.eq_ignore_ascii_case(&guest.email))
+            {
+                Some((_, answer)) => EventAttendee {
+                    partstat: Some(answer.clone()),
+                    answered_at: row
+                        .event
+                        .attendees
+                        .iter()
+                        .find(|had| had.email.eq_ignore_ascii_case(&guest.email))
+                        .and_then(|had| had.answered_at),
+                    ..guest
+                },
+                None => guest,
+            }
+        })
+        .collect();
+    conn.execute(
+        "UPDATE calendar_events SET attendees_json = ?2, dirty = 1 WHERE id = ?1",
+        params![event_id, attendees_to_json(&attendees)?],
+    )?;
+    sync_row_for(conn, event_id)
+}
+
+/// The event `row`, which went up with answers heard here alone, when its
+/// server's copy, `href` in calendar `calendar_id`, was removed meanwhile:
+/// the event goes too, as a pull would take it away, unless it was edited
+/// here meanwhile.
+pub fn take_removal(conn: &Connection, row: &SyncRow, calendar_id: i64, href: &str) -> Result<()> {
+    if !waits_with_answers_alone(conn, row)? {
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE calendar_events SET dirty = 0 WHERE id = ?1",
+        params![row.event.id],
+    )?;
+    delete_by_href(conn, calendar_id, href)
+}
+
+/// The event `row`, which went up with answers heard here alone, when its
+/// server refused them: the answers stay here alone, and the event stops
+/// waiting to go up, so that pulls bring the server's changes to it again,
+/// unless it was edited here meanwhile.
+pub fn keep_answers_here(conn: &Connection, row: &SyncRow) -> Result<()> {
+    if waits_with_answers_alone(conn, row)? {
+        conn.execute(
+            "UPDATE calendar_events SET dirty = 0 WHERE id = ?1",
+            params![row.event.id],
+        )?;
+    }
     Ok(())
 }
 
@@ -1005,7 +1268,8 @@ pub fn set_server_copy(
     ical_raw: &str,
 ) -> Result<()> {
     conn.execute(
-        "UPDATE calendar_events SET etag = COALESCE(?2, etag), ical_raw = ?3 WHERE id = ?1",
+        "UPDATE calendar_events SET etag = COALESCE(?2, etag), ical_raw = ?3, server_raw = NULL
+         WHERE id = ?1",
         params![event_id, etag, ical_raw],
     )?;
     Ok(())
@@ -1152,6 +1416,52 @@ pub fn held_series(conn: &Connection, event_id: i64) -> Result<Option<(String, i
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?)
+}
+
+/// The event's copy with one of its occurrences changed or deleted (see
+/// [`crate::caldav::task::QueuedOccurrence`]), before it goes to the server
+/// or as it went (`etag`, its version there). The series' own fields stay as
+/// they are. Its SEQUENCE stays at least the copy's, and above it while an
+/// edit of the series is still to go up over this copy.
+pub fn set_occurrence_copy(
+    conn: &Connection,
+    event_id: i64,
+    etag: Option<&str>,
+    ical_raw: &str,
+) -> Result<()> {
+    let sequence = crate::calendar::parse_ics(ical_raw)
+        .iter()
+        .find(|event| event.recurrence_id_ms.is_none())
+        .map_or(0, |series| series.sequence);
+    conn.execute(
+        "UPDATE calendar_events SET etag = COALESCE(?2, etag), ical_raw = ?3,
+            sequence = MAX(sequence, ?4 + dirty),
+            server_raw = CASE WHEN ?2 IS NULL THEN server_raw ELSE NULL END
+         WHERE id = ?1",
+        params![event_id, etag, ical_raw, sequence],
+    )?;
+    Ok(())
+}
+
+/// The event's copy with an edit of its series written into it before the
+/// edit goes up (see [`crate::caldav::push::edited_copy`]), and the rule it
+/// repeats by there, whose end moves with the series. The server's copy it
+/// was written over is kept until the edit is up, to tell what the server
+/// changed meanwhile (see [`rebase_edit`]).
+pub fn set_series_copy(
+    conn: &Connection,
+    event_id: i64,
+    ical_raw: &str,
+    rrule: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE calendar_events SET ical_raw = ?2, rrule = COALESCE(?3, rrule),
+            server_raw = CASE WHEN caldav_href IS NULL THEN NULL
+                              ELSE COALESCE(server_raw, ical_raw) END
+         WHERE id = ?1",
+        params![event_id, ical_raw, rrule],
+    )?;
+    Ok(())
 }
 
 /// Keep the event's iCalendar text as it now reads, such as with the user's
@@ -1784,6 +2094,198 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_heard_by_mail_goes_up_unless_the_server_takes_it_in() {
+        let c = testutil::calendar_conn();
+        c.execute_batch(
+            "INSERT INTO calendar_connections
+                 (id, account_id, kind, base_url,
+                  auto_schedule, schedule_addresses, schedule_checked_at)
+             VALUES (1, 1, 'generic', 'https://dav.example.com/',
+                     1, '[\"me@test.dev\"]', 1);
+             INSERT INTO calendars (id, account_id, connection_id, url)
+             VALUES (1, 1, 1, 'https://dav.example.com/cal/');",
+        )
+        .unwrap();
+        let copy = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:meet-2\r\n\
+            SEQUENCE:0\r\nDTSTAMP:20261101T080000Z\r\nDTSTART:20261110T090000Z\r\n\
+            SUMMARY:Review\r\nORGANIZER:mailto:me@test.dev\r\n\
+            ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:server@example.org\r\n\
+            ATTENDEE;SCHEDULE-AGENT=CLIENT;PARTSTAT=NEEDS-ACTION:mailto:client@example.org\r\n\
+            END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let event = crate::calendar::parse_ics(copy).remove(0);
+        upsert_remote(&c, 1, 1, "/cal/meet-2.ics", "\"one\"", copy, &event).unwrap();
+        let id: i64 = c
+            .query_row(
+                "SELECT id FROM calendar_events WHERE ical_uid = 'meet-2'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let reply = |guest: &str, partstat: &str, dtstamp: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:meet-2\r\nSEQUENCE:0\r\n\
+                 DTSTAMP:{dtstamp}\r\nORGANIZER:mailto:me@test.dev\r\n\
+                 ATTENDEE;PARTSTAT={partstat}:mailto:{guest}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        // Whether the event waits to go up, and how many pushes were asked.
+        let waiting = |c: &Connection| {
+            let dirty: bool = c
+                .query_row(
+                    "SELECT dirty FROM calendar_events WHERE id = ?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let asked: i64 = c
+                .query_row(
+                    "SELECT COUNT(*) FROM pending_actions WHERE kind = 'cal_put'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            (dirty, asked)
+        };
+        let answer = |c: &Connection, guest: &str| {
+            get(c, id)
+                .unwrap()
+                .unwrap()
+                .attendees
+                .into_iter()
+                .find(|attendee| attendee.email == guest)
+                .unwrap()
+                .partstat
+        };
+
+        // The server schedules for the organizer, so it takes in the answers
+        // of the guests it tells itself.
+        apply_from(
+            &c,
+            90,
+            &reply("server@example.org", "ACCEPTED", "20261102T080000Z"),
+            "server@example.org",
+            true,
+        );
+        assert_eq!(
+            answer(&c, "server@example.org").as_deref(),
+            Some("ACCEPTED")
+        );
+        assert_eq!(waiting(&c), (false, 0));
+        // A guest marked for the organizer's app answers to it alone.
+        apply_from(
+            &c,
+            91,
+            &reply("client@example.org", "TENTATIVE", "20261102T080000Z"),
+            "client@example.org",
+            true,
+        );
+        assert_eq!(
+            answer(&c, "client@example.org").as_deref(),
+            Some("TENTATIVE")
+        );
+        assert_eq!(waiting(&c), (true, 1));
+        // One push takes every answer heard before it.
+        apply_from(
+            &c,
+            93,
+            &reply("client@example.org", "ACCEPTED", "20261102T090000Z"),
+            "client@example.org",
+            true,
+        );
+        assert_eq!(
+            answer(&c, "client@example.org").as_deref(),
+            Some("ACCEPTED")
+        );
+        assert_eq!(waiting(&c), (true, 1));
+        // One that doesn't schedule takes in no one's.
+        c.execute_batch(
+            "UPDATE calendar_events SET dirty = 0;
+             DELETE FROM pending_actions;
+             UPDATE calendar_connections SET auto_schedule = 0;",
+        )
+        .unwrap();
+        apply_from(
+            &c,
+            92,
+            &reply("server@example.org", "DECLINED", "20261103T080000Z"),
+            "server@example.org",
+            true,
+        );
+        assert_eq!(waiting(&c), (true, 1));
+    }
+
+    #[test]
+    fn an_older_answer_read_after_a_pull_still_cant_undo_a_newer_one() {
+        let c = testutil::calendar_conn();
+        c.execute_batch(
+            "INSERT INTO calendar_connections
+                 (id, account_id, kind, base_url,
+                  auto_schedule, schedule_addresses, schedule_checked_at)
+             VALUES (1, 1, 'generic', 'https://dav.example.com/', 0, '[]', 1);
+             INSERT INTO calendars (id, account_id, connection_id, url)
+             VALUES (1, 1, 1, 'https://dav.example.com/cal/');",
+        )
+        .unwrap();
+        let copy = |partstat: &str, summary: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:meet-3\r\n\
+                 SEQUENCE:0\r\nDTSTAMP:20261101T080000Z\r\nDTSTART:20261110T090000Z\r\n\
+                 SUMMARY:{summary}\r\nORGANIZER:mailto:me@test.dev\r\n\
+                 ATTENDEE;PARTSTAT={partstat}:mailto:guest@example.org\r\n\
+                 END:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let pull = |c: &Connection, raw: String, etag: &str| {
+            let event = crate::calendar::parse_ics(&raw).remove(0);
+            upsert_remote(c, 1, 1, "/cal/meet-3.ics", etag, &raw, &event).unwrap();
+        };
+        let reply = |partstat: &str, dtstamp: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:meet-3\r\nSEQUENCE:0\r\n\
+                 DTSTAMP:{dtstamp}\r\nORGANIZER:mailto:me@test.dev\r\n\
+                 ATTENDEE;PARTSTAT={partstat}:mailto:guest@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        pull(&c, copy("NEEDS-ACTION", "Review"), "\"one\"");
+        apply_from(
+            &c,
+            94,
+            &reply("ACCEPTED", "20261103T080000Z"),
+            "guest@example.org",
+            true,
+        );
+        // The answer went up, and the event was renamed elsewhere since.
+        c.execute("UPDATE calendar_events SET dirty = 0", [])
+            .unwrap();
+        pull(&c, copy("ACCEPTED", "Review in room 4"), "\"two\"");
+        // Their older answer, read only now, changes nothing.
+        apply_from(
+            &c,
+            95,
+            &reply("DECLINED", "20261102T080000Z"),
+            "guest@example.org",
+            true,
+        );
+        let (id, dirty): (i64, bool) = c
+            .query_row(
+                "SELECT id, dirty FROM calendar_events WHERE ical_uid = 'meet-3'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        let guest = get(&c, id).unwrap().unwrap().attendees.remove(0);
+        assert_eq!(guest.partstat.as_deref(), Some("ACCEPTED"));
+        assert!(!dirty);
+        // An answer the server changed elsewhere is the server's.
+        pull(&c, copy("TENTATIVE", "Review in room 4"), "\"three\"");
+        let guest = get(&c, id).unwrap().unwrap().attendees.remove(0);
+        assert_eq!(
+            (guest.partstat.as_deref(), guest.answered_at),
+            (Some("TENTATIVE"), None)
+        );
+    }
+
+    #[test]
     fn an_organizer_or_attendee_is_one_plain_address() {
         let ics = MEETING
             .replace(
@@ -2108,10 +2610,12 @@ mod tests {
                 location: None,
                 join_url: Some("https://acme.zoom.us/j/1".into()),
                 starts_at: 5_000,
-                ends_at: 6_000,
+                ends_at: Some(6_000),
                 all_day: false,
                 attendees: Vec::new(),
                 notify: false,
+                occurrence: None,
+                series: false,
             };
             update_local_fields(&c, &args, &[]).unwrap();
         }
@@ -2249,10 +2753,12 @@ mod tests {
             location: location.map(Into::into),
             join_url: Some(String::new()),
             starts_at: 5_000,
-            ends_at,
+            ends_at: Some(ends_at),
             all_day: false,
             attendees: Vec::new(),
             notify: false,
+            occurrence: None,
+            series: false,
         };
         let edited = |c: &Connection| sync_row_for(c, id).unwrap().unwrap().edited;
         // The same address in another case is the same guest.
@@ -2310,10 +2816,12 @@ mod tests {
             location: location.map(Into::into),
             join_url: None,
             starts_at: 5_000,
-            ends_at: 6_000,
+            ends_at: Some(6_000),
             all_day: false,
             attendees: Vec::new(),
             notify: false,
+            occurrence: None,
+            series: false,
         };
         update_local_fields(&c, &edit("Review", None), &[]).unwrap();
         let pushed = dirty_rows(&c, 1).unwrap().remove(0);
@@ -2364,13 +2872,15 @@ mod tests {
             location: Some("Room 1".into()),
             join_url: None,
             starts_at: 7_000,
-            ends_at: 8_000,
+            ends_at: Some(8_000),
             all_day: false,
             attendees: vec![Address {
                 name: None,
                 email: "bob@test.dev".into(),
             }],
             notify: true,
+            occurrence: None,
+            series: false,
         };
         let atts = vec![EventAttendee {
             email: "bob@test.dev".into(),

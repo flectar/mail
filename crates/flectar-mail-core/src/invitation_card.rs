@@ -129,17 +129,14 @@ impl Shown {
         }
     }
 
-    /// When the event happens next: a repeating event's next occurrence once
-    /// its first is over, else its own time.
-    fn upcoming(&self, now: i64) -> (i64, Option<i64>) {
+    /// The occurrence a repeating event shows in its place once its first
+    /// is over: its next.
+    fn next_occurrence(&self, now: i64) -> Option<caldav::rrule::Occurrence> {
         let over = self.ends_at.unwrap_or(self.starts_at) <= now;
-        let Some(rrule) = self
+        let rrule = self
             .rrule
             .as_deref()
-            .filter(|_| over && self.recurrence_id.is_none())
-        else {
-            return (self.starts_at, self.ends_at);
-        };
+            .filter(|_| over && self.recurrence_id.is_none())?;
         let duration = self.ends_at.map_or(0, |end| end - self.starts_at);
         caldav::rrule::expand(
             rrule,
@@ -149,11 +146,17 @@ impl Shown {
             self.calendar.as_deref(),
             now,
             now + NEXT_OCCURRENCE_WITHIN_MS,
-        )
-        .and_then(|occurrences| occurrences.into_iter().min_by_key(|next| next.start))
-        .map_or((self.starts_at, self.ends_at), |next| {
-            (next.start, self.ends_at.map(|_| next.end))
-        })
+        )?
+        .into_iter()
+        .min_by_key(|next| next.start)
+    }
+
+    /// The VEVENT the message's calendar holds of the occurrence `original`
+    /// names, when that occurrence was changed on its own.
+    fn changed_occurrence(&self, original: i64) -> Option<calendar::IcsEvent> {
+        calendar::parse_ics(self.calendar.as_deref()?)
+            .into_iter()
+            .find(|vevent| vevent.is_occurrence(original))
     }
 }
 
@@ -400,7 +403,18 @@ impl Core {
             || stored
                 .as_ref()
                 .is_some_and(|stored| stored.event.status.as_deref() == Some("CANCELLED"));
-        let (starts_at, ends_at) = shown.upcoming(now_ms());
+        // A repeating event whose first occurrence is over shows its next,
+        // as that occurrence's own VEVENT has it when it was changed on its
+        // own.
+        let next = shown.next_occurrence(now_ms());
+        if let Some(vevent) = next.and_then(|next| shown.changed_occurrence(next.original)) {
+            shown.title = vevent.summary;
+            shown.location = vevent.location;
+            shown.join_url = vevent.join_url;
+        }
+        let (starts_at, ends_at) = next.map_or((shown.starts_at, shown.ends_at), |next| {
+            (next.start, shown.ends_at.map(|_| next.end))
+        });
         let conflicts = match kind {
             InvitationKind::Request | InvitationKind::Publish
                 if !cancelled && !organized && !kept_out && starts_at != 0 =>

@@ -1930,12 +1930,12 @@ impl Core {
     /// the setting syncs too. Off, their records go from the server; on,
     /// each device reads its credential store again and shares them.
     pub async fn device_sync_set_sign_ins(&self, on: bool) -> Result<()> {
-        let mut settings = self.get_settings().await?;
-        if settings.sync_sign_ins == on {
+        let was = self
+            .update_settings(move |settings| std::mem::replace(&mut settings.sync_sign_ins, on))
+            .await?;
+        if was == on {
             return Ok(());
         }
-        settings.sync_sign_ins = on;
-        self.set_settings(settings).await?;
         if on {
             self.db
                 .write(|conn| {

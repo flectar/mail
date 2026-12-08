@@ -558,6 +558,14 @@ export global I18n {
         if (key == "System tray behavior is unavailable in this package.") { return @tr("System tray behavior is unavailable in this package."); }
         if (key == "Close-to-tray is active for this session.") { return @tr("Close-to-tray is active for this session."); }
         if (key == "Saving close behavior…") { return @tr("Saving close behavior…"); }
+        if (key == "Tray icon updated for this session.") { return @tr("Tray icon updated for this session."); }
+        if (key == "Startup changes require local mail data.") { return @tr("Startup changes require local mail data."); }
+        if (key == "Flectar Mail will show its icon in the system tray.") { return @tr("Flectar Mail will show its icon in the system tray."); }
+        if (key == "Flectar Mail will no longer show its icon in the system tray.") { return @tr("Flectar Mail will no longer show its icon in the system tray."); }
+        if (key == "Could not save tray icon preference: {}") { return @tr("Could not save tray icon preference: {}", argument); }
+        if (key == "Flectar Mail will start in the system tray when you sign in.") { return @tr("Flectar Mail will start in the system tray when you sign in."); }
+        if (key == "Flectar Mail will start in the background when you sign in.") { return @tr("Flectar Mail will start in the background when you sign in."); }
+        if (key == "Flectar Mail will open its window when you sign in.") { return @tr("Flectar Mail will open its window when you sign in."); }
         if (key == "Closing the window will now keep Flectar Mail in the tray.") { return @tr("Closing the window will now keep Flectar Mail in the tray."); }
         if (key == "Closing the window will now quit Flectar Mail.") { return @tr("Closing the window will now quit Flectar Mail."); }
         if (key == "Closing the window will now keep Flectar Mail running in the background.") { return @tr("Closing the window will now keep Flectar Mail running in the background."); }
@@ -693,7 +701,6 @@ export global I18n {
         if (key == "Calendar shown and syncing.") { return @tr("Calendar shown and syncing."); }
         if (key == "Calendar hidden and sync paused.") { return @tr("Calendar hidden and sync paused."); }
         if (key == "Calendar update failed: {}") { return @tr("Calendar update failed: {}", argument); }
-        if (key == "Only events created in Flectar Mail can be edited.") { return @tr("Only events created in Flectar Mail can be edited."); }
         if (key == "Only events created in Flectar Mail can be deleted.") { return @tr("Only events created in Flectar Mail can be deleted."); }
         if (key == "Calendar storage is unavailable.") { return @tr("Calendar storage is unavailable."); }
         if (key == "Could not delete event: {}") { return @tr("Could not delete event: {}", argument); }
@@ -733,6 +740,7 @@ export global I18n {
         if (key == "Event duration must be a number of minutes.") { return @tr("Event duration must be a number of minutes."); }
         if (key == "Add a title and choose a duration from 15 to 1440 minutes.") { return @tr("Add a title and choose a duration from 15 to 1440 minutes."); }
         if (key == "That local time does not exist in the current time zone.") { return @tr("That local time does not exist in the current time zone."); }
+        if (key == "This event changed since you opened it. Open it again to edit it.") { return @tr("This event changed since you opened it. Open it again to edit it."); }
         if (key == "Could not save event: {}") { return @tr("Could not save event: {}", argument); }
         if (key == "Event saved, but refresh failed: {}") { return @tr("Event saved, but refresh failed: {}", argument); }
         if (key == "Event saved. Provider sync will run when enabled.") { return @tr("Event saved. Provider sync will run when enabled."); }
@@ -1259,6 +1267,8 @@ export component AppWindow inherits Window {
     callback save_contact_discovery_settings(bool, bool, bool, bool);
     callback clear_contact_suggestions() -> bool;
     callback set_close_to_tray(bool);
+    callback set_show_tray_icon(bool);
+    callback set_start_minimized(bool);
     callback set_launch_at_login(bool);
     // A new message, to the recipients given, if any.
     callback open_compose(string);
@@ -1318,9 +1328,13 @@ export component AppWindow inherits Window {
     callback calendar-clear-agenda-filters();
     callback calendar-today();
     callback calendar-open-editor();
-    callback calendar-edit-event(int);
-    callback calendar-delete-event(int);
-    callback calendar-save-event(string, string, string, string, int);
+    // An event by its id, and one occurrence of a repeating event by its
+    // RECURRENCE-ID (else empty).
+    callback calendar-edit-event(int, string);
+    callback calendar-delete-event(int, string);
+    // The title, date, start time, duration and color, and whether the change
+    // is for every event in a repeating series.
+    callback calendar-save-event(string, string, string, string, int, bool);
     callback select-contact(int);
     callback search-contacts(string);
     callback select-contact-scope(string);
@@ -1468,6 +1482,11 @@ export component AppWindow inherits Window {
     in-out property <string> calendar_event_time: "09:00";
     in-out property <string> calendar_event_duration: "60";
     in-out property <int> calendar_event_color: 0;
+    // The event edited is one of a repeating series, and the date it had.
+    in-out property <bool> calendar_event_repeats: false;
+    in-out property <string> calendar_event_opened_date: "";
+    // The event edited came without a title, and may be saved so.
+    in-out property <bool> calendar_event_untitled: false;
     in property <string> selected_scope: "Unified Inbox";
     // What the mail list is called: the standard mailbox it shows, named in
     // the interface's language, or else the name of its folder, label or
@@ -1647,6 +1666,17 @@ export component AppWindow inherits Window {
     in-out property <bool> contact_suggest_all_accounts: false;
     in-out property <bool> suggest_learned_contacts: true;
     in-out property <bool> close_to_tray: false;
+    in-out property <bool> show_tray_icon: false;
+    // The tray icon follows its setting however that changes: from
+    // Settings, a restored backup or a reset.
+    callback show_tray_icon_changed(bool);
+    changed show_tray_icon => { root.show_tray_icon_changed(root.show_tray_icon); }
+    in-out property <bool> start_minimized: false;
+    // While the desktop is asked to let the app run in the background (the
+    // Flatpak), the tray switches wait for its answer.
+    in property <bool> tray_busy: false;
+    // False where there is no system integration to set (phones).
+    in property <bool> integrations_available: true;
     in-out property <bool> launch_at_login: false;
     in property <bool> launch_at_login_available: false;
     // False where closing to the background shows no tray icon (the Flatpak).
@@ -2417,8 +2447,8 @@ export component AppWindow inherits Window {
             clear-agenda-filters => { root.calendar-clear-agenda-filters(); }
             today => { root.calendar-today(); }
             new-event => { root.calendar-open-editor(); }
-            edit-event(event-id) => { root.calendar-edit-event(event-id); }
-            delete-event(event-id) => { root.calendar-delete-event(event-id); }
+            edit-event(event-id, occurrence) => { root.calendar-edit-event(event-id, occurrence); }
+            delete-event(event-id, occurrence) => { root.calendar-delete-event(event-id, occurrence); }
             answer-event(event-id, response, occurrence) => { root.calendar-answer-event(event-id, response, occurrence); }
             reveal-event: root.calendar-reveal-event;
             reveal-request: root.calendar-reveal-request;
@@ -2655,6 +2685,10 @@ export component AppWindow inherits Window {
             contact_suggest_all_accounts <=> root.contact_suggest_all_accounts;
             suggest_learned_contacts <=> root.suggest_learned_contacts;
             close_to_tray <=> root.close_to_tray;
+            show_tray_icon <=> root.show_tray_icon;
+            start_minimized <=> root.start_minimized;
+            tray_busy: root.tray_busy;
+            integrations_available: root.integrations_available;
             launch_at_login <=> root.launch_at_login;
             launch_at_login_available: root.launch_at_login_available;
             tray_supported: root.tray_supported;
@@ -2776,6 +2810,8 @@ export component AppWindow inherits Window {
             }
             clear_contact_suggestions => { return root.clear_contact_suggestions(); }
             set_close_to_tray(enabled) => { root.set_close_to_tray(enabled); }
+            set_show_tray_icon(enabled) => { root.set_show_tray_icon(enabled); }
+            set_start_minimized(enabled) => { root.set_start_minimized(enabled); }
             set_launch_at_login(enabled) => { root.set_launch_at_login(enabled); }
             sync_mail => { root.sync_mail(); }
             sync_account(account-id) => { root.sync_account(account-id); }
@@ -2885,8 +2921,11 @@ export component AppWindow inherits Window {
             time-placeholder: root.time_format_sample;
             calendar_event_duration <=> root.calendar_event_duration;
             calendar_event_color <=> root.calendar_event_color;
-            calendar-save-event(title, date, time, duration, color) => {
-                root.calendar-save-event(title, date, time, duration, color);
+            calendar_event_repeats: root.calendar_event_repeats;
+            calendar_event_opened_date: root.calendar_event_opened_date;
+            calendar_event_untitled: root.calendar_event_untitled;
+            calendar-save-event(title, date, time, duration, color, series) => {
+                root.calendar-save-event(title, date, time, duration, color, series);
             }
         }
 
