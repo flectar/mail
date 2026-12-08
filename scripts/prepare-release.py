@@ -23,17 +23,18 @@ ios_release = _ios_release()
 
 
 def prepare(source: Path, destination: Path, version: str, repository: str, date: str) -> None:
+    # build-deb.sh names the package by its Debian version, in which '~' sorts
+    # previews before the final release. The download is named like the other
+    # Linux packages instead, since GitHub lists a release's files by name and
+    # a Debian-style name would sort it apart from them.
     deb_version = version.replace("-", "~", 1)
-    # GitHub rewrites '~' in asset filenames. Normalize before checksumming;
-    # the package's internal Debian version keeps '~' for prerelease ordering.
-    deb_filename_version = deb_version.replace("~", ".")
     # Each workflow artifact unpacks into source/<artifact name>.
     packages = (
         # (workflow artifact, package file, download name)
         ("flectar-mail-linux-x64", "flectar-mail.AppImage", f"flectar-mail-{version}-linux-x64.AppImage"),
-        ("flectar-mail-linux-x64", f"flectar-mail_{deb_version}_amd64.deb", f"flectar-mail_{deb_filename_version}_amd64.deb"),
+        ("flectar-mail-linux-x64", f"flectar-mail_{deb_version}_amd64.deb", f"flectar-mail-{version}-linux-x64.deb"),
         ("flectar-mail-linux-arm64", "flectar-mail.AppImage", f"flectar-mail-{version}-linux-arm64.AppImage"),
-        ("flectar-mail-linux-arm64", f"flectar-mail_{deb_version}_arm64.deb", f"flectar-mail_{deb_filename_version}_arm64.deb"),
+        ("flectar-mail-linux-arm64", f"flectar-mail_{deb_version}_arm64.deb", f"flectar-mail-{version}-linux-arm64.deb"),
         ("flectar-mail-rpm-x64", "flectar-mail.rpm", f"flectar-mail-{version}-linux-x64.rpm"),
         ("flectar-mail-rpm-arm64", "flectar-mail.rpm", f"flectar-mail-{version}-linux-arm64.rpm"),
         ("flectar-mail-flatpak-x64", "flectar-mail.flatpak", f"flectar-mail-{version}-linux-x64.flatpak"),
@@ -86,6 +87,9 @@ def release_notes(version: str) -> str:
         "Desktop builds for Linux and Windows on x64 and arm64, and macOS Apple "
         "silicon and Intel. Linux testers can choose AppImage, Debian, RPM, or "
         "Flatpak on either architecture.\n\n"
+        "The Debian packages need Debian 12 or later, or Ubuntu 22.04 or later. "
+        f"Install one with `sudo apt install ./flectar-mail-{version}-linux-x64.deb` "
+        "(or `-linux-arm64.deb`).\n\n"
         "The RPMs support Fedora 43 and 44, openSUSE Tumbleweed and Leap 16.0, and "
         "Red Hat Enterprise Linux 10 and its rebuilds, on x86_64 and aarch64. Each "
         "package is built on Fedora 43 and tested in clean containers on all of "
