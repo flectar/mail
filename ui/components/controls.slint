@@ -11,6 +11,9 @@ export component TextEdit inherits Rectangle {
     in property <string> placeholder-text;
     in property <bool> enabled: true;
     in property <bool> read-only: false;
+    // A document reader rather than a form field: no field border or shadow,
+    // and the surface behind it shows through.
+    in property <bool> flat: false;
     in property <color> text-color: AppTheme.heading;
     in property <color> background-color: AppTheme.input-bg;
     in property <length> font-size: TypeScale.body;
@@ -24,7 +27,7 @@ export component TextEdit inherits Rectangle {
     forward-focus: editor;
 
     min-height: 80px;
-    border-radius: LayoutMetrics.corner-radius;
+    border-radius: root.flat ? 0px : LayoutMetrics.corner-radius;
 
     // The face draws the control and the root stays a plain box. A root with
     // a shadow, an opacity or an animated color makes Slint copy the whole
@@ -34,18 +37,19 @@ export component TextEdit inherits Rectangle {
         width: parent.width;
         height: parent.height;
         border-radius: root.border-radius;
-        border-width: 1px;
-        border-color: editor.has-focus ? AppTheme.focus-ring : AppTheme.input-border;
-        background: root.background-color;
-        drop-shadow-blur: 2px;
-        drop-shadow-offset-y: 1px;
-        drop-shadow-color: AppTheme.control-shadow;
+        border-width: root.flat ? 0px : 1px;
+        border-color: root.flat ? transparent
+            : editor.has-focus ? AppTheme.focus-ring : AppTheme.input-border;
+        background: root.flat ? transparent : root.background-color;
+        drop-shadow-blur: root.flat ? 0px : 2px;
+        drop-shadow-offset-y: root.flat ? 0px : 1px;
+        drop-shadow-color: root.flat ? transparent : AppTheme.control-shadow;
         opacity: root.enabled ? 1 : 0.5;
 
         Text {
-            x: 12px;
+            x: root.flat ? 0px : 12px;
             y: 10px;
-            width: parent.width - 24px;
+            width: parent.width - (root.flat ? 0px : 24px);
             visible: root.text == "";
             text: root.placeholder-text;
             color: AppTheme.placeholder;
@@ -58,9 +62,9 @@ export component TextEdit inherits Rectangle {
 
         // Longer text scrolls inside the field, and the caret stays in view.
         editor-scroll := ScrollView {
-            x: 12px;
+            x: root.flat ? 0px : 12px;
             y: 10px;
-            width: parent.width - 24px;
+            width: parent.width - (root.flat ? 0px : 24px);
             height: parent.height - 20px;
             content-width: self.visible-width;
             content-height: editor.height;
@@ -95,7 +99,9 @@ export component TextEdit inherits Rectangle {
     copy => { editor.copy(); }
     set-selection(anchor, cursor) => { editor.set-selection-offsets(anchor, cursor); }
 
-    if editor.has-focus : FocusRing {
+    // A flat reader shows its focus with the caret and the selection, as
+    // a document does, rather than with a ring around the text.
+    if editor.has-focus && !root.flat : FocusRing {
         radius: root.border-radius;
         around-width: root.width;
         around-height: root.height;

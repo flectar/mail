@@ -263,6 +263,12 @@ impl OwnAddresses {
                 .rsplit_once('@')
                 .is_some_and(|(local, domain)| !local.is_empty() && self.domains.contains(domain))
     }
+
+    /// Whether `email` is one of these addresses itself, not one that a
+    /// wildcard identity covers along with everyone else at its domain.
+    pub fn contains_exactly(&self, email: &str) -> bool {
+        self.exact.contains(&email.trim().to_ascii_lowercase())
+    }
 }
 
 pub fn own_addresses(conn: &Connection, account_id: i64) -> Result<OwnAddresses> {

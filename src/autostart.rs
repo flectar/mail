@@ -8,8 +8,8 @@
 //! read the host's autostart directory, keeps its own record of the request.
 //!
 //! Entries launch the application with [`BACKGROUND_ARGUMENT`]. Startup keeps
-//! the window hidden for that launch only when close-to-tray is enabled and a
-//! tray is available; otherwise it opens the window as usual.
+//! the window hidden for that launch only when starting minimized is enabled
+//! and a tray is available; otherwise it opens the window as usual.
 //!
 //! In the Flatpak the same Background portal also decides whether the app may
 //! keep running with its window closed, which is how it closes to the

@@ -86,6 +86,16 @@ pub struct IcsEvent {
     pub reminder_minutes: Option<i64>,
 }
 
+impl IcsEvent {
+    /// Whether this is the VEVENT of the occurrence that `original` names
+    /// (its RECURRENCE-ID), as one of a repeating event changed on its own
+    /// has. It describes that occurrence wholly (RFC 5545 section 3.8.4.4).
+    pub fn is_occurrence(&self, original: i64) -> bool {
+        self.recurrence_id_ms
+            .is_some_and(|id| (id - original).abs() < 60_000)
+    }
+}
+
 /// Unfold RFC 5545 folded lines (continuations start with space or tab).
 fn unfold(text: &str) -> Vec<Cow<'_, str>> {
     let mut out: Vec<Cow<'_, str>> = Vec::new();
@@ -382,13 +392,18 @@ fn offset_for(obs: &[TzObservance], local: NaiveDateTime) -> Option<i32> {
             with_trans.sort_by_key(|(dt, _)| *dt);
             // Latest transition at or before `local`; before the year's first
             // transition, the last one (previous year's) is still in effect.
-
-            with_trans
-                .iter()
-                .rev()
-                .find(|(dt, _)| *dt <= local)
-                .or_else(|| with_trans.last())
-                .map(|(_, off)| *off)
+            let Some(index) = with_trans.iter().rposition(|(dt, _)| *dt <= local) else {
+                return with_trans.last().map(|(_, off)| *off);
+            };
+            let (at, offset) = with_trans[index];
+            let before = with_trans[index.checked_sub(1).unwrap_or(with_trans.len() - 1)].1;
+            // A time the clocks skip as they go forward reads with the offset
+            // before the gap (RFC 5545 §3.3.5): 02:30 on that night in New
+            // York is 03:30 EDT.
+            if offset > before && local < at + Duration::seconds(i64::from(offset - before)) {
+                return Some(before);
+            }
+            Some(offset)
         }
     }
 }
@@ -1001,6 +1016,147 @@ impl Component {
             }
         })
     }
+
+    /// The dates this event leaves out of its series (EXDATE), each read in
+    /// the time zone it names.
+    fn left_out_dates(&self, zones: &HashMap<String, Vec<TzObservance>>) -> Vec<i64> {
+        self.own_lines()
+            .filter(|line| property_is(line, &["EXDATE"]))
+            .flat_map(|line| {
+                let tzid = line_tzid(line);
+                let value = split_value(line).map_or("", |(_, value)| value);
+                value
+                    .split(',')
+                    .filter_map(|date| resolve_dt(date, tzid.as_deref(), zones).map(|(ms, _)| ms))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+}
+
+/// How the repeating event in the calendar `raw` repeats in time: on the
+/// clock of its start (see [`SeriesClock`]), and leaving out the dates its
+/// EXDATEs name, each read in the time zone it names.
+pub(crate) fn repetition(raw: &str) -> (SeriesClock, Vec<i64>) {
+    let parts = CalendarParts::parse(raw);
+    let zones = parts.zones();
+    let events = || {
+        parts
+            .components
+            .iter()
+            .filter(|component| component.kind == "VEVENT")
+    };
+    let clock = events()
+        .find(|event| {
+            !event
+                .own_lines()
+                .any(|line| property_is(line, &["RECURRENCE-ID"]))
+        })
+        .map_or(SeriesClock(Clock::Device), |series| {
+            SeriesClock::of(series, &zones)
+        });
+    let left_out = events()
+        .flat_map(|event| event.left_out_dates(&zones))
+        .collect();
+    (clock, left_out)
+}
+
+/// The clock a repeating event repeats on (RFC 5545 §3.3.10): the time zone
+/// of its start, so that a meeting at 10:00 stays at 10:00 there when clocks
+/// change, UTC for a start in UTC or on a date, and this device's for a
+/// floating start or a time zone the calendar doesn't define.
+pub(crate) struct SeriesClock(Clock);
+
+enum Clock {
+    Utc,
+    Zone(Vec<TzObservance>),
+    Device,
+}
+
+impl SeriesClock {
+    /// UTC, the clock of an all-day event's dates.
+    pub(crate) fn utc() -> Self {
+        Self(Clock::Utc)
+    }
+
+    /// This device's clock.
+    pub(crate) fn device() -> Self {
+        Self(Clock::Device)
+    }
+
+    /// The clock of the series `component`, in a calendar that defines the
+    /// time zones `zones`.
+    fn of(component: &Component, zones: &HashMap<String, Vec<TzObservance>>) -> Self {
+        let Some(start) = component
+            .own_lines()
+            .find(|line| property_is(line, &["DTSTART"]))
+        else {
+            return Self(Clock::Device);
+        };
+        let value = raw_parts(start).map_or("", |(_, _, value)| value).trim();
+        if value.ends_with('Z') || !value.contains('T') {
+            return Self(Clock::Utc);
+        }
+        // A time zone the calendar doesn't define is read as this device's
+        // (see `resolve_dt`).
+        match line_tzid(start).and_then(|tzid| zones.get(&tzid)) {
+            Some(observances) => Self(Clock::Zone(observances.clone())),
+            None => Self(Clock::Device),
+        }
+    }
+
+    /// The time `ms` reads on this clock.
+    pub(crate) fn wall(&self, ms: i64) -> Option<NaiveDateTime> {
+        match &self.0 {
+            Clock::Utc => Some(Utc.timestamp_millis_opt(ms).single()?.naive_utc()),
+            Clock::Zone(observances) => zone_wall(observances, ms),
+            Clock::Device => Some(
+                chrono::Local
+                    .timestamp_millis_opt(ms)
+                    .single()?
+                    .naive_local(),
+            ),
+        }
+    }
+
+    /// The instant at which this clock reads `wall`. The earlier one, when
+    /// it reads so twice as clocks go back.
+    pub(crate) fn instant(&self, wall: NaiveDateTime) -> Option<i64> {
+        match &self.0 {
+            Clock::Utc => Some(Utc.from_utc_datetime(&wall).timestamp_millis()),
+            Clock::Zone(observances) => zone_instant(observances, wall),
+            Clock::Device => Some(
+                chrono::Local
+                    .from_local_datetime(&wall)
+                    .earliest()?
+                    .timestamp_millis(),
+            ),
+        }
+    }
+}
+
+/// The time `ms` reads in the zone `observances` describe: the one that zone
+/// reads back as `ms`. In the hour clocks go back over, the later offset's.
+fn zone_wall(observances: &[TzObservance], ms: i64) -> Option<NaiveDateTime> {
+    let utc = Utc.timestamp_millis_opt(ms).single()?.naive_utc();
+    let at = |offset: i32| utc + Duration::seconds(offset.into());
+    observances
+        .iter()
+        .map(|observance| observance.offset_to)
+        .find(|&offset| offset_for(observances, at(offset)) == Some(offset))
+        .or_else(|| {
+            observances
+                .iter()
+                .map(|observance| observance.offset_to)
+                .min()
+        })
+        .map(at)
+}
+
+/// The instant at which the zone `observances` describe reads `wall`.
+fn zone_instant(observances: &[TzObservance], wall: NaiveDateTime) -> Option<i64> {
+    let offset = offset_for(observances, wall)?;
+    Some(Utc.from_utc_datetime(&wall).timestamp_millis() - i64::from(offset) * 1000)
 }
 
 /// What identifies a VEVENT among the versions of an event, and orders
@@ -1397,10 +1553,25 @@ pub(crate) fn with_occurrence_partstat(
     let series = parse_ics(calendar)
         .into_iter()
         .find(|event| event.recurrence_id_ms.is_none())?;
-    let source = &parts.components[master];
-    // The occurrence's times are written as the series writes its start: a
-    // date, a floating local time, or else UTC, which RFC 5545 section
-    // 3.8.4.4 allows beside a start in a time zone.
+    let mut occurrence = occurrence_component(&parts.components[master], &series, original, now_ms);
+    if !set_partstat(&mut occurrence, attendee, partstat) {
+        return None;
+    }
+    parts.components.insert(master + 1, occurrence);
+    Some(parts.render())
+}
+
+/// A VEVENT of its own for the occurrence `original` names of `series`,
+/// whose VEVENT is `source`: the series' with the occurrence's times, and
+/// without what makes it repeat. The occurrence's times are written as the
+/// series writes its start: a date, a floating local time, or else UTC,
+/// which RFC 5545 section 3.8.4.4 allows beside a start in a time zone.
+fn occurrence_component(
+    source: &Component,
+    series: &IcsEvent,
+    original: i64,
+    now_ms: i64,
+) -> Component {
     let floating = source.own_lines().any(|line| {
         split_prop(line).is_some_and(|(name, params, value)| {
             name == "DTSTART"
@@ -1458,14 +1629,149 @@ pub(crate) fn with_occurrence_partstat(
             lines.extend(added.iter().cloned());
         }
     }
-    let mut occurrence = Component {
+    Component {
         kind: "VEVENT".into(),
         lines,
+    }
+}
+
+/// Who tells a guest of a meeting of changes to it, as the organizer's
+/// copy marks the guest (SCHEDULE-AGENT, RFC 6638 §7.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScheduleAgent {
+    /// The organizer's calendar server, when it schedules: the default.
+    Server,
+    /// The organizer's calendar app, by mail.
+    Client,
+    /// No one.
+    None,
+}
+
+/// A guest of a meeting, as the organizer's copy lists them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Invitee {
+    pub address: Address,
+    pub agent: ScheduleAgent,
+}
+
+/// The guests of the meeting `calendar` holds that mail reaches, each once,
+/// those of its occurrences changed on their own too.
+pub(crate) fn invitees(calendar: &str) -> Vec<Invitee> {
+    let parts = CalendarParts::parse(calendar);
+    let mut out: Vec<Invitee> = Vec::new();
+    let lines = parts
+        .components
+        .iter()
+        .filter(|component| component.kind == "VEVENT")
+        .flat_map(Component::own_lines);
+    for line in lines {
+        let Some((name, params, value)) = split_prop(line) else {
+            continue;
+        };
+        let email = cal_address(value);
+        if name != "ATTENDEE"
+            || !email.contains('@')
+            || email.contains(':')
+            || out
+                .iter()
+                .any(|invitee| invitee.address.email.eq_ignore_ascii_case(&email))
+        {
+            continue;
+        }
+        let agent = match param(&params, "SCHEDULE-AGENT") {
+            Some(agent) if agent.eq_ignore_ascii_case("CLIENT") => ScheduleAgent::Client,
+            Some(agent) if agent.eq_ignore_ascii_case("NONE") => ScheduleAgent::None,
+            _ => ScheduleAgent::Server,
+        };
+        let name = param(&params, "CN")
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+        out.push(Invitee {
+            address: Address { name, email },
+            agent,
+        });
+    }
+    out
+}
+
+/// The meeting `calendar` holds as the invitation with `method` (RFC 5546
+/// §3.2) that its guest `guest` is sent: the events of it they are invited
+/// to, and the occurrences they were taken off left out of its series
+/// (RFC 6638 §3.2.6). Without the alarms, which are the organizer's own
+/// (RFC 9671 §4), and without what only the organizer's calendar server
+/// reads, which a calendar app doesn't send (RFC 6638 §7). None when they
+/// are invited to none of it.
+pub(crate) fn invitation_for(calendar: &str, method: &str, guest: &str) -> Option<String> {
+    let mut parts = CalendarParts::parse(&stored_form(calendar));
+    let invites = |component: &Component| {
+        component.own_lines().any(|line| {
+            split_prop(line).is_some_and(|(name, _, value)| {
+                name == "ATTENDEE" && cal_address(value).eq_ignore_ascii_case(guest.trim())
+            })
+        })
     };
-    if !set_partstat(&mut occurrence, attendee, partstat) {
+    let recurrence_id = |component: &Component| {
+        component
+            .own_lines()
+            .find(|line| property_is(line, &["RECURRENCE-ID"]))
+            .map(str::to_owned)
+    };
+    let series = parts
+        .components
+        .iter()
+        .position(|component| component.kind == "VEVENT" && recurrence_id(component).is_none());
+    let in_series = series.is_some_and(|index| invites(&parts.components[index]));
+    let mut taken_off = Vec::new();
+    let mut kept = Vec::with_capacity(parts.components.len());
+    for (index, component) in std::mem::take(&mut parts.components)
+        .into_iter()
+        .enumerate()
+    {
+        if component.kind != "VEVENT" || invites(&component) {
+            kept.push(component);
+        } else if in_series
+            && Some(index) != series
+            && let Some(line) = recurrence_id(&component)
+            && let Some((name, _, _)) = raw_parts(&line)
+        {
+            // An occurrence they were taken off, which their series leaves
+            // out instead.
+            let date = format!("EXDATE{}", &line[name.len()..]);
+            taken_off.push(without_params(&date, |param| {
+                param.eq_ignore_ascii_case("RANGE")
+            }));
+        }
+    }
+    parts.components = kept;
+    if !parts
+        .components
+        .iter()
+        .any(|component| component.kind == "VEVENT")
+    {
         return None;
     }
-    parts.components.insert(master + 1, occurrence);
+    parts.properties.push(format!("METHOD:{method}"));
+    for component in &mut parts.components {
+        if component.kind != "VEVENT" {
+            continue;
+        }
+        for line in &mut component.lines {
+            if property_is(line, &["ORGANIZER", "ATTENDEE"]) {
+                *line = without_params(line, is_server_scheduling_param);
+            }
+        }
+        // When the organizer last dismissed or snoozed its reminders.
+        component.lines.retain(|line| {
+            !raw_parts(line).is_some_and(|(name, _, _)| {
+                let name = name.to_ascii_uppercase();
+                name == "X-MOZ-LASTACK" || name.starts_with("X-MOZ-SNOOZE-TIME")
+            })
+        });
+        if recurrence_id(component).is_none() && !taken_off.is_empty() {
+            let end = component.lines.len().saturating_sub(1);
+            component.lines.splice(end..end, taken_off.drain(..));
+        }
+    }
     Some(parts.render())
 }
 
@@ -1810,6 +2116,23 @@ mod tests {
                 .unwrap()
                 .timestamp_millis()
         );
+        // The clocks go from 02:00 EST to 03:00 EDT on March 8, 2026: 01:30
+        // is still EST, and 02:30, which that night skips, reads with the
+        // offset before the gap, 03:30 EDT (RFC 5545 §3.3.5).
+        for (wall, utc_hour, utc_minute) in
+            [("013000", 6, 30), ("023000", 7, 30), ("033000", 7, 30)]
+        {
+            let night = format!(
+                "BEGIN:VCALENDAR\r\n{vtz}BEGIN:VEVENT\r\nUID:e\r\nDTSTART;TZID=Eastern Standard Time:20260308T{wall}\r\nEND:VEVENT\r\nEND:VCALENDAR"
+            );
+            assert_eq!(
+                parse_ics(&night)[0].starts_at_ms,
+                Utc.with_ymd_and_hms(2026, 3, 8, utc_hour, utc_minute, 0)
+                    .unwrap()
+                    .timestamp_millis(),
+                "{wall}"
+            );
+        }
     }
 
     #[test]
@@ -2385,5 +2708,83 @@ mod tests {
         assert_eq!(stands_for(occurrences), Some(first));
         assert_eq!(occurrence_start(occurrences, first), Some(moved));
         assert_eq!(stands_for(WEEKLY), None);
+    }
+
+    #[test]
+    fn guests_are_read_with_who_tells_them() {
+        let calendar = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:g@example.com\r\n\
+            DTSTART:20261210T090000Z\r\nRRULE:FREQ=WEEKLY\r\nORGANIZER:mailto:me@example.com\r\n\
+            ATTENDEE;CN=\"Doe, Ann\";PARTSTAT=ACCEPTED:mailto:ann@example.com\r\n\
+            ATTENDEE;SCHEDULE-AGENT=CLIENT:MAILTO:Bob@example.com\r\n\
+            ATTENDEE;SCHEDULE-AGENT=NONE:mailto:carol@example.com\r\n\
+            ATTENDEE;CUTYPE=ROOM:urn:uuid:room-4\r\nBEGIN:VALARM\r\n\
+            ATTENDEE:mailto:alarm@example.com\r\nEND:VALARM\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:g@example.com\r\nRECURRENCE-ID:20261217T090000Z\r\n\
+            DTSTART:20261217T100000Z\r\nATTENDEE:mailto:ANN@example.com\r\n\
+            ATTENDEE:mailto:dan@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let guests: Vec<_> = invitees(calendar)
+            .into_iter()
+            .map(|guest| (guest.address.email, guest.address.name, guest.agent))
+            .collect();
+        assert_eq!(
+            guests,
+            [
+                (
+                    "ann@example.com".to_owned(),
+                    Some("Doe, Ann".to_owned()),
+                    ScheduleAgent::Server
+                ),
+                ("Bob@example.com".to_owned(), None, ScheduleAgent::Client),
+                ("carol@example.com".to_owned(), None, ScheduleAgent::None),
+                ("dan@example.com".to_owned(), None, ScheduleAgent::Server),
+            ]
+        );
+    }
+
+    #[test]
+    fn each_guest_is_sent_the_events_they_are_invited_to() {
+        let calendar = "BEGIN:VCALENDAR\r\nPRODID:-//Example//EN\r\nVERSION:2.0\r\n\
+            BEGIN:VTIMEZONE\r\nTZID:Europe/Madrid\r\nBEGIN:STANDARD\r\nDTSTART:16010101T000000\r\n\
+            TZOFFSETFROM:+0100\r\nTZOFFSETTO:+0100\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n\
+            BEGIN:VEVENT\r\nUID:w@example.com\r\nSEQUENCE:3\r\n\
+            DTSTART;TZID=Europe/Madrid:20261207T100000\r\nRRULE:FREQ=WEEKLY\r\n\
+            ORGANIZER;SCHEDULE-AGENT=SERVER:mailto:me@example.com\r\n\
+            ATTENDEE;PARTSTAT=ACCEPTED;SCHEDULE-STATUS=2.0:mailto:ann@example.com\r\n\
+            ATTENDEE:mailto:bob@example.com\r\nX-MOZ-LASTACK:20261207T090000Z\r\n\
+            BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:w@example.com\r\n\
+            RECURRENCE-ID;TZID=Europe/Madrid:20261214T100000\r\nSEQUENCE:4\r\n\
+            DTSTART;TZID=Europe/Madrid:20261214T120000\r\nORGANIZER:mailto:me@example.com\r\n\
+            ATTENDEE:mailto:ann@example.com\r\nATTENDEE:mailto:carol@example.com\r\n\
+            END:VEVENT\r\nEND:VCALENDAR\r\n";
+        // Ann is invited to all of it.
+        let ann = invitation_for(calendar, "REQUEST", "ANN@example.com").unwrap();
+        assert!(ann.contains("METHOD:REQUEST"), "{ann}");
+        assert_eq!(ann.matches("BEGIN:VEVENT").count(), 2, "{ann}");
+        assert!(
+            ann.contains("ATTENDEE;PARTSTAT=ACCEPTED:mailto:ann@example.com"),
+            "{ann}"
+        );
+        assert!(ann.contains("ORGANIZER:mailto:me@example.com"), "{ann}");
+        for gone in ["SCHEDULE-", "VALARM", "X-MOZ-LASTACK", "EXDATE"] {
+            assert!(!ann.contains(gone), "{gone}: {ann}");
+        }
+        // Bob to the series, but not to the occurrence he was taken off.
+        let bob = invitation_for(calendar, "REQUEST", "bob@example.com").unwrap();
+        assert_eq!(bob.matches("BEGIN:VEVENT").count(), 1, "{bob}");
+        assert!(
+            bob.contains("EXDATE;TZID=Europe/Madrid:20261214T100000\r\nEND:VEVENT"),
+            "{bob}"
+        );
+        assert!(bob.contains("TZID:Europe/Madrid"), "{bob}");
+        // Carol to that occurrence alone.
+        let carol = invitation_for(calendar, "REQUEST", "carol@example.com").unwrap();
+        assert_eq!(carol.matches("BEGIN:VEVENT").count(), 1, "{carol}");
+        assert!(
+            carol.contains("RECURRENCE-ID;TZID=Europe/Madrid:20261214T100000"),
+            "{carol}"
+        );
+        assert!(!carol.contains("RRULE"), "{carol}");
+        assert_eq!(invitation_for(calendar, "REQUEST", "dan@example.com"), None);
     }
 }

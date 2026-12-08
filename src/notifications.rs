@@ -138,8 +138,9 @@ pub trait NotificationHost: Send + Sync + 'static {
     /// set the system's alarm for it here; each call replaces the last.
     fn wake_for_reminders(&self, _at: Option<i64>) {}
     /// Whether the system shows reminders handed to it ahead, each at its
-    /// time, by itself, while the app may not be running (iOS): the app
-    /// then hands it the ones still to come ([`Self::schedule_reminders`]).
+    /// time, by itself, while the app may not be running (iOS, macOS and
+    /// Windows): the app then hands it the ones still to come
+    /// ([`Self::schedule_reminders`]).
     fn schedules_reminders(&self) -> bool {
         false
     }
@@ -152,6 +153,14 @@ pub trait NotificationHost: Send + Sync + 'static {
         _reminders: Vec<(Alert, i64)>,
     ) -> HostFuture<Option<Vec<(AlertId, i64)>>> {
         Box::pin(std::future::ready(None))
+    }
+    /// Of these reminders handed to the system that came due, by id and the
+    /// time each was to show at, whether the system showed each, in order.
+    /// One it still holds is taken back. The app shows the ones it didn't,
+    /// as Windows drops one whose time passed while the computer was off;
+    /// other systems show each by itself.
+    fn shown_by_system(&self, handed: Vec<(AlertId, i64)>) -> HostFuture<Vec<bool>> {
+        Box::pin(std::future::ready(vec![true; handed.len()]))
     }
 }
 
@@ -477,7 +486,18 @@ fn request(request: Request) {
 /// goes to the window; a button's action needs only the mail store.
 pub fn respond(response: Response) {
     match (response.act, response.route.event) {
-        (Act::Open, _) => request(Request::Respond(response)),
+        (Act::Open, _) => {
+            #[cfg(any(desktop, background_checks))]
+            if let Some(event) = response.route.event {
+                with_core(move |runtime, core| {
+                    let core = Arc::clone(core);
+                    runtime.spawn(async move {
+                        reminders::opened(&core, event).await;
+                    });
+                });
+            }
+            request(Request::Respond(response));
+        }
         #[cfg(desktop)]
         (act, Some(event)) if act.answers_reminder() => {
             with_core(move |runtime, core| {
@@ -1473,6 +1493,13 @@ pub struct FixedWords {
 /// conversations.
 #[path = "notifications/ui.rs"]
 pub(crate) mod ui;
+
+/// Refresh the Settings view's notification availability after a host reports
+/// a change. The host may report on another thread, so run the refresh on the
+/// UI thread where the window lives. A no-op before the window exists.
+pub fn refresh_notification_availability() {
+    let _ = slint::invoke_from_event_loop(ui::refresh_availability);
+}
 
 /// Reminders before events, which the app raises on the desktop, on Android
 /// with the system's alarm, and on iOS through notifications scheduled

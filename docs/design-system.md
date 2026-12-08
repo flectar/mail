@@ -77,7 +77,8 @@ pointer is on it, for toolbar actions such as Previous and Next. `primary` fills
 it, as for the floating New email button. Every icon button has a tooltip.
 It is a 36 px square, as tall as a control (`LayoutMetrics.desktop-icon-button-size`,
 shadcn's `icon` size), so a toolbar's buttons and fields share one height, and
-44 px on a phone.
+44 px on a phone. In a dense row, such as a mail row's quick actions, it is a
+32 px square with a 16 px icon (`LayoutMetrics.small-icon-size`).
 
 **Tabs** (`tabs.slint`) switch between views or sections, such as Week, Month
 and Agenda, or the sections of an account's settings. The chosen tab is raised

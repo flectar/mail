@@ -1,0 +1,203 @@
+//! Who may edit an event here. That follows from the event's calendar and
+//! what its server says, not from which client made the event.
+
+use crate::caldav::discovery::Scheduling;
+use crate::calendar::{ScheduleAgent, invitees, parse_ics};
+use crate::db::repo::calendar::SyncRow;
+use crate::db::repo::sender_identities::OwnAddresses;
+use crate::models::{Address, Calendar, CalendarConnectionKind, CalendarEvent};
+
+/// Whether the user may edit `event` here: one made here, or one in a
+/// calendar of its account that the user may write and that isn't an
+/// invitation to them.
+///
+/// That is an appointment no one else is invited to, or a meeting the user
+/// organizes, in the user's own calendar on a CalDAV server whose
+/// scheduling is known, so that its guests hear of the change from the
+/// server or from this app (see [`crate::Core::update_event`]). The user's
+/// meetings in another's calendar are that person's copies of them, which
+/// only they change. A cancelled event is only taken off the calendar, and
+/// one occurrence of a series whose rule isn't here can't be edited apart.
+///
+/// `own` are the account's addresses and `scheduling` what the calendar's
+/// server said of its scheduling, with the addresses it schedules for. The
+/// same check serves the event list and the write API.
+pub(crate) fn allowed(
+    event: &CalendarEvent,
+    calendar: Option<&Calendar>,
+    own: Option<&OwnAddresses>,
+    scheduling: Option<&Scheduling>,
+) -> bool {
+    if event.calendar_id.is_some()
+        && !calendar.is_some_and(|calendar| {
+            calendar.account_id == event.account_id && !calendar.read_only && calendar.enabled
+        })
+    {
+        return false;
+    }
+    if event.is_local {
+        return true;
+    }
+    let Some(calendar) = calendar.filter(|calendar| {
+        matches!(
+            calendar.kind,
+            CalendarConnectionKind::Generic | CalendarConnectionKind::Google
+        )
+    }) else {
+        return false;
+    };
+    if event
+        .status
+        .as_deref()
+        .is_some_and(|status| status.eq_ignore_ascii_case("CANCELLED"))
+        || (event.rrule.is_none() && event.recurrence_id.is_some())
+    {
+        return false;
+    }
+    // The addresses themselves: a wildcard identity covers colleagues too.
+    let is_own = |address: &str| {
+        own.is_some_and(|own| own.contains_exactly(address))
+            || scheduling.is_some_and(|scheduling| {
+                scheduling
+                    .addresses
+                    .iter()
+                    .any(|own| own.eq_ignore_ascii_case(address.trim()))
+            })
+    };
+    let organizer = event
+        .organizer
+        .as_deref()
+        .map(str::trim)
+        .filter(|organizer| !organizer.is_empty());
+    if organizer.is_some_and(|organizer| !is_own(organizer)) {
+        return false;
+    }
+    let invites = event
+        .attendees
+        .iter()
+        .any(|attendee| !is_own(&attendee.email));
+    !invites
+        || (organizer.is_some()
+            && calendar.kind == CalendarConnectionKind::Generic
+            && !calendar.shared_in
+            && scheduling.is_some())
+}
+
+/// The guests that this app tells of a change to the meeting `organizer`
+/// organizes, whose copy here reads `copy`, by mail: those the copy marks
+/// for the organizer's app to tell (SCHEDULE-AGENT=CLIENT, RFC 6638 §7.1),
+/// and all but those marked for no one when no calendar server tells them.
+/// That is when the meeting isn't on one (`on_server`), or the server
+/// doesn't schedule for its organizer (RFC 6638 §3.1), as `scheduling`
+/// says. Never the user's own addresses, `own` and those the server knows.
+pub(crate) fn guests_to_tell(
+    copy: &str,
+    organizer: &str,
+    on_server: bool,
+    scheduling: Option<&Scheduling>,
+    own: &OwnAddresses,
+) -> Vec<Address> {
+    let server_has = |address: &str| {
+        scheduling.is_some_and(|scheduling| {
+            scheduling
+                .addresses
+                .iter()
+                .any(|own| own.eq_ignore_ascii_case(address.trim()))
+        })
+    };
+    let server_tells = on_server
+        && scheduling.is_some_and(|scheduling| scheduling.auto_schedule)
+        && server_has(organizer);
+    invitees(copy)
+        .into_iter()
+        .filter(|invitee| match invitee.agent {
+            ScheduleAgent::Client => true,
+            ScheduleAgent::Server => !server_tells,
+            ScheduleAgent::None => false,
+        })
+        .map(|invitee| invitee.address)
+        .filter(|guest| !own.contains_exactly(&guest.email) && !server_has(&guest.email))
+        .collect()
+}
+
+/// The answers to the meeting `row` heard here, by mail, that its copy on
+/// the CalDAV server of `calendar` doesn't have yet. Only those whose
+/// answers the server leaves to the organizer's side go up: guests marked
+/// for the organizer's app or for no one (RFC 6638 §7.1), and any guest
+/// when the server doesn't schedule for the organizer, as `scheduling`
+/// says. A server that does may refuse the organizer changing the others'
+/// answers (§3.2.1), and takes them in itself, and so may one that hasn't
+/// said yet. Each is a guest's address and answer (PARTSTAT).
+///
+/// None for a meeting the user, `own`, doesn't organize, in a calendar the
+/// user may only read, and in a Google or Microsoft 365 calendar, whose
+/// servers take their guests' answers in themselves.
+pub(crate) fn answers_to_send_up(
+    row: &SyncRow,
+    calendar: &Calendar,
+    scheduling: Option<&Scheduling>,
+    own: &OwnAddresses,
+) -> Vec<(String, String)> {
+    let Some(copy) = row.ical_raw.as_deref().filter(|_| {
+        calendar.kind == CalendarConnectionKind::Generic && calendar.enabled && !calendar.read_only
+    }) else {
+        return Vec::new();
+    };
+    let Some(organizer) = row
+        .event
+        .organizer
+        .as_deref()
+        .map(str::trim)
+        .filter(|organizer| !organizer.is_empty())
+        .filter(|organizer| row.event.is_local || own.contains(organizer))
+    else {
+        return Vec::new();
+    };
+    let server_has = |address: &str| {
+        scheduling.is_some_and(|scheduling| {
+            scheduling
+                .addresses
+                .iter()
+                .any(|own| own.eq_ignore_ascii_case(address.trim()))
+        })
+    };
+    // Guests the server tells of the meeting answer it there, when it
+    // schedules for the organizer, and may when it hasn't said whether it
+    // does.
+    let server_answers = match scheduling {
+        Some(scheduling) => scheduling.auto_schedule && server_has(organizer),
+        None => true,
+    };
+    let invited = invitees(copy);
+    let theirs = parse_ics(copy)
+        .into_iter()
+        .find(|event| event.uid == row.ical_uid && event.recurrence_id_ms.is_none())
+        .map(|event| event.attendees)
+        .unwrap_or_default();
+    row.event
+        .attendees
+        .iter()
+        .filter(|guest| !own.contains_exactly(&guest.email) && !server_has(&guest.email))
+        // Heard here: answers this copy only took from its server stay there.
+        .filter(|guest| guest.answered_at.is_some())
+        .filter_map(|guest| {
+            let answer = guest.partstat.as_deref()?;
+            let invitee = invited
+                .iter()
+                .find(|invitee| invitee.address.email.eq_ignore_ascii_case(&guest.email))?;
+            if invitee.agent == ScheduleAgent::Server && server_answers {
+                return None;
+            }
+            let had = theirs
+                .iter()
+                .find(|attendee| attendee.email.eq_ignore_ascii_case(&guest.email))
+                .and_then(|attendee| attendee.partstat.as_deref())
+                .unwrap_or("NEEDS-ACTION");
+            (!answer.eq_ignore_ascii_case(had)).then(|| (guest.email.clone(), answer.to_owned()))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "event_edit_tests.rs"]
+mod tests;

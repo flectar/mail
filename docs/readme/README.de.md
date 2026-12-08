@@ -22,6 +22,7 @@
     <a href="https://github.com/flectar/mail/releases"><img src="https://img.shields.io/github/downloads/flectar/mail/total?style=flat&label=downloads&color=16a34a" alt="Downloads aller Versionen"></a>
     <a href="https://github.com/flectar/mail/releases"><img src="https://img.shields.io/github/v/release/flectar/mail?display_name=tag&include_prereleases&sort=semver&style=flat&label=release&color=0ea5e9" alt="Neueste Version"></a>
     <a href="https://translate.flectar.com/engage/flectar-mail/"><img src="https://translate.flectar.com/widget/flectar-mail/svg-badge.svg" alt="Übersetzungsstand"></a>
+    <a href="https://discord.gg/Jk5TUhwdUx"><img src="https://img.shields.io/badge/chat-Discord-5865f2?style=flat&logo=discord&labelColor=white" alt="Chat auf Discord"></a>
   </p>
   <p>
     <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.95%2B-dea584?style=flat" alt="Sprache: Rust 1.95+"></a>
@@ -329,6 +330,7 @@ Die [Installationsanleitung](../install.md) behandelt Installationsbefehle, Schl
 | 🔒 **Sicherheit** | Melde Schwachstellen vertraulich, wie in [SECURITY.md](../../SECURITY.md) beschrieben, und veröffentliche keine Details dazu in öffentlichen Issues. |
 | 🌐 **Open Source** | Eine einzige Open-Source-Anwendung ohne separate Community-Ausgabe, lizenziert unter der [GNU Affero General Public License v3](../../LICENSE). Praktische Einzelheiten findest du in der [Lizenzübersicht](../../LICENSING.md). |
 | 🛠️ **Mitwirken** | Unter [CONTRIBUTING.md](../../CONTRIBUTING.md) erfährst du, wie du das Projekt mitgestalten kannst. |
+| 💬 **Chat** | Stelle Fragen, teile Ideen und tausche dich auf [Discord](https://discord.gg/Jk5TUhwdUx) mit dem Entwicklungsteam und der Community aus. |
 
 ## 🫡 Danksagungen
 

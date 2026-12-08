@@ -425,8 +425,9 @@ an archive, without opening the window. A notification goes away by itself once
 its message is read, leaves the Inbox, is snoozed, or is deleted, here or on
 another device. Only mail from people plays a sound, once per batch; turn it off
 with **Notification sounds** in Settings → Notifications. To keep getting
-notifications with the window closed, turn on **Keep running in system tray** in
-Settings → General, or **Keep running in the background** in the Flatpak.
+notifications with the window closed, turn on **Minimize to tray on close** in
+Settings → General → System integration, or **Keep running in the background**
+in the Flatpak.
 
 macOS asks for permission the first time Flectar Mail has a notification to
 show. If notifications are turned off for Flectar Mail in the system's settings,
@@ -460,15 +461,15 @@ turn it off with **Unread count on the app icon** in Settings → Notifications.
 macOS shows it on the Dock and iOS on the Home Screen icon when badges are
 allowed for Flectar Mail in its notification settings, Windows on the taskbar
 button, and Linux on docks that show counts, such as KDE Plasma's, Ubuntu Dock
-and Dash to Dock, elementary OS's and Plank. With **Keep running in system
-tray** on, the tray icon shows the count too on Windows and Linux, so it stays
-in sight while the window is closed. Pointing at the tray icon shows the number
+and Dash to Dock, elementary OS's and Plank. With **Show tray icon** on, the
+tray icon shows the count too on Windows and Linux, so it stays in sight while
+the window is closed. Pointing at the tray icon shows the number
 as well, except in GNOME, whose top bar has no tooltips.
 
 ## Event reminders
 
-On Windows, macOS and Linux, Flectar Mail reminds you of events before they
-start while it's running, and on Android and iOS even when it isn't, with a
+Flectar Mail reminds you of events before they start, on Windows, macOS,
+Android and iOS even when it isn't running and on Linux while it is, with a
 notification that says when the event is and where. **Join** opens the event's
 online meeting, when it has one, **Snooze** shows the reminder again a few
 minutes later, and **Dismiss** takes it away. Click the reminder to see the
@@ -516,8 +517,15 @@ closed. It checks your calendars when iOS lets it, as it checks for new mail, so
 an event added, moved or cancelled on another device reminds you as it now is
 once it has checked. While Low Power Mode is on or Background App Refresh is off
 for Flectar Mail, the reminders it scheduled still come, and the rest wait until
-you open the app. To get reminders on a computer with the window closed, turn on
-**Keep running in system tray** in Settings → General, or **Keep running in the
+you open the app. On Windows and macOS, Flectar Mail schedules its next 56
+reminders with the system, which shows each at its time even after you quit the
+app, and answering one then starts Flectar Mail to carry out your answer. The
+system shows them as they were when Flectar Mail last ran, so an event added,
+moved or cancelled on another device after you quit reminds you as it now is
+once the app runs again. If Windows can't show a reminder at its time, as when
+the computer is off, Flectar Mail shows it once it runs, until the event ends.
+On Linux, to get reminders with the window closed, turn on **Minimize to tray
+on close** in Settings → General → System integration, or **Keep running in the
 background** in the Flatpak.
 
 ## Profiles and account colors
@@ -624,6 +632,35 @@ message moved into a window of its own opens at the size the last one had. With
 replies, forwards and drafts open in a window of their own, so your mail stays
 in view while you write.
 
+## System integration
+
+**Show tray icon** in Settings → General → System integration keeps a Flectar
+Mail icon in the system tray, or in the menu bar on macOS. On Windows and Linux,
+clicking the icon hides the window you're looking at, and brings it back
+otherwise. Its menu shows the window or quits Flectar Mail. With **Minimize to
+tray on close** on, closing the window keeps Flectar Mail running in the tray,
+so mail keeps syncing and notifications keep coming until you choose **Quit**
+there. Opening Flectar Mail again also brings the window back. On Linux the
+icon needs a desktop with a tray, which GNOME has only with an extension such as
+AppIndicator.
+
+**Start automatically** opens Flectar Mail when you sign in, and is also listed
+in your system's startup apps. With **Start minimized to tray** on too, it
+starts with its window closed while mail syncs, unless Linux has no tray to
+bring the window back from. Opening Flectar Mail yourself always shows the
+window. Closing to the tray and starting in it both need the icon, so turning
+either on shows it, and hiding the icon turns both off.
+
+The Flatpak has no tray icon. **Keep running in the background** and **Start in
+the background** keep it running with the window closed instead, once the
+desktop's Background portal allows it, and opening Flectar Mail again brings the
+window back.
+
+**Make default** under **Default email app** has Flectar Mail open the email
+links in browsers and other apps, as a new message for you to review. Windows
+opens Default apps in Windows Settings for you to choose Flectar Mail there, and
+macOS asks you to confirm the change.
+
 ## Calendar, contacts, and files
 
 Mail, calendars, and contacts sit side by side, synced over Google, Microsoft,
@@ -631,6 +668,20 @@ CalDAV, and CardDAV. Mailbox and calendar data are stored locally, so synced
 data stays useful without a connection. Saving an event on a Google, Microsoft
 or CalDAV calendar changes only what you edited, so its time zone, its guests'
 details, its alarms and what other calendar apps keep in it stay as they were.
+Besides the events you make here, you can edit the appointments in CalDAV and
+Google calendars you may write to, and the meetings you organize in your own
+CalDAV calendars. Invitations from others, events in a calendar you can only
+read, meetings in a calendar someone shares with you, and cancelled events open
+without **Edit**. When you change a meeting, your calendar server tells its
+guests if it sends invitations for you, and Flectar Mail mails an updated
+invitation to the guests it doesn't tell.
+Saving or deleting one event of a repeating series asks whether the change is
+for **This event** or **All events**. **All events** moves every event of the
+series as far as that one moved and gives them what you changed, and events
+changed on their own keep those changes. Moving one event to another day
+changes only that event. A repeating event keeps to the clock of its own time
+zone, so a meeting at 10:00 in Madrid stays at 10:00 there when the clocks
+change, wherever you are.
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
 files offline, and previews PDFs, images and text.
 [Contacts and CardDAV](carddav-contacts.md) describes how contacts are stored
@@ -942,9 +993,9 @@ Deleting a scheduled message for good, also by emptying Trash, cancels its
 send. A message that is being sent can't be deleted until it has gone out.
 
 The device you scheduled a message on sends it at its time, as long as
-Flectar Mail runs there. With **Keep running in system tray** (**Keep running
-in the background** where there is no tray) in Settings → General, closing
-the window keeps it running. If Flectar Mail isn't running at the time, the
+Flectar Mail runs there. With **Minimize to tray on close** (**Keep running in
+the background** in the Flatpak) in Settings → General → System integration,
+closing the window keeps it running. If Flectar Mail isn't running at the time, the
 message goes out as soon as it starts again. A JMAP server that holds
 scheduled mail itself, in a Scheduled mailbox, sends the message even with
 all your devices off.
@@ -1151,7 +1202,10 @@ with web and email addresses as links. Click one, or reach it with Tab and
 press Enter. **Join meeting** opens the event's online meeting, which comes
 from the conference link its calendar gives or from a link to a meeting
 service such as Zoom, Google Meet, Microsoft Teams, Webex or Yandex Telemost.
-An event's own web page shows under **Link**.
+An event's own web page shows under **Link**. One meeting of a repeating series
+changed on its own, such as one moved to another room or given another meeting
+link, shows its own title, place and link in its details and its reminder, and
+**Join** opens that link.
 
 ## Translation
 

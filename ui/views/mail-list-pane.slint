@@ -3,7 +3,7 @@ import { HorizontalBox, ListView, VerticalBox } from "std-widgets.slint";
 import { EmailRow, ListAttachment, MailAttachments, MailDragApi, MailListEntry, MailListNavigation, MailNavigationTarget } from "../models.slint";
 import { Avatar } from "../components/avatar.slint";
 import { Button } from "../components/button.slint";
-import { FloatingActionButton, SelectionCheckBox, ToolbarIconButton } from "../components/controls.slint";
+import { FloatingActionButton, IconButton, SelectionCheckBox, ToolbarIconButton } from "../components/controls.slint";
 import { FileTypeIcon } from "../components/file-type-icon.slint";
 import { FocusVisibleScope } from "../components/focus-visible-scope.slint";
 import { LabelChip } from "../components/label-chip.slint";
@@ -1159,6 +1159,13 @@ export component MailListPane inherits FocusScope {
                                     && mail-row.label-room >= 2 * root.label-least-width + (mail-data.labels.length > 2 ? 26px : 0px) ? 2
                                     : mail-row.label-room >= root.label-least-width + (mail-data.labels.length > 1 ? 26px : 0px) ? 1
                                     : 0;
+                                // The pointer is on the row, which then shows its quick
+                                // actions. Touch layouts have no hover.
+                                private property <bool> hovered: !root.compact && row-hit.has-hover;
+                                private property <color> fill: mail-data.checked ? root.accent-soft
+                                    : mail-data.selected ? root.selected-row
+                                    : self.hovered ? root.muted-control-bg
+                                    : root.surface;
                                 private property <bool> reveal-ready: !entry.reveal_row;
                                 private property <bool> touch-pending: false;
                                 private property <bool> long-press-triggered: false;
@@ -1174,7 +1181,7 @@ export component MailListPane inherits FocusScope {
                                 border-radius: LayoutMetrics.small-radius;
                                 clip: true;
                                 opacity: !entry.is_header && row-drag.dragging ? 0.55 : 1;
-                                background: entry.is_header ? root.surface : mail-data.checked ? root.accent-soft : mail-data.selected ? root.selected-row : root.surface;
+                                background: entry.is_header ? root.surface : mail-row.fill;
                                 border-width: !entry.is_header && entry.show_row && list-keyboard.focus-visible && root.keyboard-email-id == mail-data.id ? 2px : 0px;
                                 border-color: root.accent;
                                 animate opacity { duration: 120ms; }
@@ -1187,7 +1194,9 @@ export component MailListPane inherits FocusScope {
                                     height: parent.height;
                                     background: transparent;
                                     accessible-role: list-item;
-                                    accessible-label: @tr("{}, {}", mail-data.sender, mail-data.subject == "" ? @tr("(No subject)") : mail-data.subject)
+                                    // Read out first for an unread message, as its dot comes first in the row.
+                                    accessible-label: (mail-data.unread ? @tr("state of one message" => "Unread") + ", " : "")
+                                        + @tr("{}, {}", mail-data.sender, mail-data.subject == "" ? @tr("(No subject)") : mail-data.subject)
                                         + ", " + mail-row.account-name
                                         + (mail-data.account_profile == "" ? "" : ", " + @tr("Profile: {}", mail-data.account_profile))
                                         + (mail-data.message_count > 1 ? ", " + @tr("{} messages", mail-data.message_count) : "")
@@ -1239,9 +1248,22 @@ export component MailListPane inherits FocusScope {
                                     accessible-role: none;
                                 }
 
+                                // Unread mail is marked at the start of the sender's
+                                // line, in the same place in every row.
+                                Rectangle {
+                                    visible: !entry.is_header && entry.show_row && mail-data.unread;
+                                    x: 6px;
+                                    y: root.dense ? (root.message-row-height - self.height) / 2
+                                        : root.row-top + (root.sender-line - self.height) / 2;
+                                    width: 8px;
+                                    height: 8px;
+                                    border-radius: self.height / 2;
+                                    background: root.accent;
+                                }
+
                                 Avatar {
                                     visible: !entry.is_header && root.show-avatars;
-                                    x: 14px;
+                                    x: 20px;
                                     y: root.avatar-top;
                                     size: root.avatar-size;
                                     source: root.dense ? mail-data.favicon_small : mail-data.favicon;
@@ -1351,8 +1373,10 @@ export component MailListPane inherits FocusScope {
                                                 property <length> dense-detail-x: self.dense-subject-x + self.dense-subject-width + 12px;
                                                 // Beside the subject, the chips take at most this much.
                                                 property <length> inline-detail-width: max(0px, self.width * 0.45);
+                                                // Quick actions take the place of the time.
+                                                property <bool> show-actions: mail-row.hovered && !root.selection-mode;
                                                 visible: !entry.is_header;
-                                                x: root.show-avatars ? (root.dense ? 52px : 26px + root.avatar-size) : 14px;
+                                                x: root.show-avatars ? (root.dense ? 58px : 32px + root.avatar-size) : 20px;
                                                 y: root.dense ? 0px : root.row-top;
                                                 // The row already ends before the scrollbar
                                                 // gutter, so only its 12px padding remains.
@@ -1360,6 +1384,7 @@ export component MailListPane inherits FocusScope {
                                                 height: root.message-row-height - (root.dense ? 0px : 2 * root.row-top);
 
                                                 sender-time := Text {
+                                                    visible: !message-content.show-actions;
                                                     x: parent.width - self.width;
                                                     y: 0px;
                                                     // Room for when snoozed mail comes back or a
@@ -1389,6 +1414,7 @@ export component MailListPane inherits FocusScope {
                                                     // Sent with high importance, as a red mark the way
                                                     // Outlook shows it.
                                                     if mail-data.high_importance : Text {
+                                                        visible: !message-content.show-actions;
                                                         width: 14px;
                                                         text: "!";
                                                         color: AppTheme.destructive;
@@ -1399,6 +1425,7 @@ export component MailListPane inherits FocusScope {
                                                         accessible-role: none;
                                                     }
                                                     if mail-data.has_attachments : Image {
+                                                        visible: !message-content.show-actions;
                                                         width: 14px;
                                                         height: 14px;
                                                         source: @image-url("../icons/lucide/outline/paperclip.svg");
@@ -1407,6 +1434,7 @@ export component MailListPane inherits FocusScope {
                                                         accessible-role: none;
                                                     }
                                                     if mail-data.has_replied && mail-data.message_count <= 1 : Image {
+                                                        visible: !message-content.show-actions;
                                                         width: 14px;
                                                         height: 14px;
                                                         source: @image-url("../icons/lucide/outline/reply.svg");
@@ -1416,7 +1444,7 @@ export component MailListPane inherits FocusScope {
                                                     }
                                                 }
                                                 thread-count := Rectangle {
-                                                    visible: mail-data.message_count > 1;
+                                                    visible: mail-data.message_count > 1 && !message-content.show-actions;
                                                     x: sender-time.x - self.width - 8px;
                                                     y: root.dense ? 10px : 2px + (root.sender-line - 22px) / 2;
                                                     width: mail-data.message_count >= 100 ? 48px : mail-data.message_count >= 10 ? 42px : 36px;
@@ -1449,9 +1477,9 @@ export component MailListPane inherits FocusScope {
                                                     }
                                                 }
                                                 sender-title := Text {
-                                                    // An unread dot follows the name, so a name too long
-                                                    // for the line ends before the dot.
-                                                    property <length> room: root.dense ? min(170px, max(0px, parent.width - 190px))
+                                                    x: 0px;
+                                                    y: 0px;
+                                                    width: root.dense ? min(170px, max(0px, parent.width - 190px))
                                                         : root.inline-detail && account-label.text != ""
                                                             ? max(0px, account-label.x - 8px)
                                                         : mail-data.message_count > 1
@@ -1459,9 +1487,6 @@ export component MailListPane inherits FocusScope {
                                                         : mail-data.has_attachments || mail-data.has_replied || mail-data.high_importance
                                                             ? max(0px, sender-indicators.x - 8px)
                                                             : max(0px, sender-time.x - 22px);
-                                                    x: 0px;
-                                                    y: 0px;
-                                                    width: mail-data.unread ? max(0px, self.room - 13px) : self.room;
                                                     height: root.dense ? 44px : root.sender-line;
                                                     text: mail-data.sender;
                                                     color: root.heading;
@@ -1469,15 +1494,6 @@ export component MailListPane inherits FocusScope {
                                                     font-weight: mail-data.unread ? 700 : 500;
                                                     overflow: elide;
                                                     vertical-alignment: center;
-                                                }
-                                                Rectangle {
-                                                    visible: mail-data.unread;
-                                                    x: min(sender-title.preferred-width, sender-title.width) + 6px;
-                                                    y: root.dense ? 18px : 8px + (root.sender-line - 22px) / 2;
-                                                    width: 7px;
-                                                    height: 7px;
-                                                    border-radius: self.height / 2;
-                                                    background: root.accent;
                                                 }
                                                 subject-label := Text {
                                                     x: root.dense ? message-content.dense-subject-x : 0px;
@@ -1497,7 +1513,7 @@ export component MailListPane inherits FocusScope {
                                                 // Without a preview, the account moves up beside the
                                                 // time, and the subject and chips get the line below.
                                                 account-label := Text {
-                                                    visible: !root.dense;
+                                                    visible: !root.dense && !(root.inline-detail && message-content.show-actions);
                                                     x: root.inline-detail ? message-content.line-one-end - 8px - self.width : parent.width - 88px;
                                                     y: root.inline-detail ? 0px : root.sender-line + root.subject-line + 2 * root.line-gap;
                                                     width: root.inline-detail ? min(88px, self.preferred-width) : 88px;
@@ -1712,13 +1728,86 @@ export component MailListPane inherits FocusScope {
                                                         }
                                                     }
                                                 }
+
+                                                // The actions end where the time ended, and a name
+                                                // running under them fades out before them.
+                                                if message-content.show-actions : Rectangle {
+                                                    x: parent.width - self.width + (LayoutMetrics.small-control-height - LayoutMetrics.small-icon-size) / 2;
+                                                    y: 0px;
+                                                    width: 24px + hover-actions.preferred-width;
+                                                    height: root.dense ? 44px : root.sender-line;
+
+                                                    Rectangle {
+                                                        width: 24px;
+                                                        background: @linear-gradient(90deg, mail-row.fill.with-alpha(0) 0%, mail-row.fill 100%);
+                                                    }
+                                                    Rectangle {
+                                                        x: 24px;
+                                                        width: parent.width - self.x;
+                                                        background: mail-row.fill;
+                                                    }
+                                                    hover-actions := HorizontalLayout {
+                                                        x: 24px;
+                                                        // Centered on the line, and inside the row when its
+                                                        // top is tight.
+                                                        y: root.dense ? (parent.height - self.height) / 2
+                                                            : max(-root.row-top, (parent.height - self.height) / 2);
+                                                        height: LayoutMetrics.small-control-height;
+
+                                                        IconButton {
+                                                            ghost: true;
+                                                            icon-size: LayoutMetrics.small-icon-size;
+                                                            icon: mail-data.starred
+                                                                ? @image-url("../icons/lucide/filled/star.svg")
+                                                                : @image-url("../icons/lucide/outline/star.svg");
+                                                            icon-color: mail-data.starred ? MailIconPalette.starred : root.secondary-text;
+                                                            // The text color at the hover step, over the row's own fill.
+                                                            hover-background: AppTheme.title.with-alpha(0.075);
+                                                            tooltip-text: mail-data.starred ? @tr("Remove star") : @tr("Star message");
+                                                            clicked => { root.message_action_for_email(mail-data.id, mail-data.starred ? "unstar" : "star"); }
+                                                        }
+                                                        IconButton {
+                                                            ghost: true;
+                                                            icon-size: LayoutMetrics.small-icon-size;
+                                                            icon: mail-data.unread
+                                                                ? @image-url("../icons/lucide/outline/mail-open.svg")
+                                                                : @image-url("../icons/lucide/outline/mail.svg");
+                                                            icon-color: root.secondary-text;
+                                                            hover-background: AppTheme.title.with-alpha(0.075);
+                                                            tooltip-text: mail-data.unread ? @tr("Mark as read") : @tr("Mark as unread");
+                                                            clicked => {
+                                                                root.message_action_for_email(mail-data.id, mail-data.unread ? "mark_read" : "mark_unread");
+                                                            }
+                                                        }
+                                                        if !mail-row.local-mail : IconButton {
+                                                            ghost: true;
+                                                            icon-size: LayoutMetrics.small-icon-size;
+                                                            icon: @image-url("../icons/lucide/outline/archive.svg");
+                                                            icon-color: root.secondary-text;
+                                                            hover-background: AppTheme.title.with-alpha(0.075);
+                                                            tooltip-text: @tr("Archive");
+                                                            clicked => { root.message_action_for_email(mail-data.id, "archive"); }
+                                                        }
+                                                        IconButton {
+                                                            ghost: true;
+                                                            icon-size: LayoutMetrics.small-icon-size;
+                                                            icon: @image-url("../icons/lucide/outline/trash.svg");
+                                                            icon-color: root.secondary-text;
+                                                            hover-background: AppTheme.title.with-alpha(0.075);
+                                                            tooltip-text: root.trash_view ? @tr("Delete permanently…") : @tr("Move to trash");
+                                                            clicked => {
+                                                                root.message_action_for_email(mail-data.id, root.trash_view ? "delete_permanently" : "trash");
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             }
 
                                             row-check := SelectionCheckBox {
                                                 // Keep the control in the keyboard focus order even before hover.
                                                 opacity: mail-data.checked || root.selection-mode || (!root.compact && (row-hit.has-hover || self.focus-visible)) ? 1 : 0;
                                                 enabled: !root.compact || root.selection-mode || mail-data.checked;
-                                                x: root.show-avatars ? 14px : 0px;
+                                                x: root.show-avatars ? 20px : 0px;
                                                 // Over the avatar, in every list density.
                                                 y: root.show-avatars ? root.avatar-top : (parent.height - self.height) / 2;
                                                 width: root.show-avatars ? root.avatar-size : 32px;
