@@ -59,11 +59,14 @@ The commands below install the x64 files, and the arm64 files install the same
 way.
 
 ```bash
+sudo apt install ./flectar-mail-<version>-linux-x64.deb
 sudo dnf install ./flectar-mail-<version>-linux-x64.rpm
 sudo zypper install ./flectar-mail-<version>-linux-x64.rpm
 flatpak install --user ./flectar-mail-<version>-linux-x64.flatpak
 flatpak run com.flectar.mail
 ```
+
+The Debian package needs Debian 12 or later, or Ubuntu 22.04 or later.
 
 ### Raspberry Pi
 

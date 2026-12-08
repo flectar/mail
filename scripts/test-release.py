@@ -1622,6 +1622,7 @@ for name in ("FlectarMail", "Frameworks/PDFium.framework/PDFium"):
         self.assertIn("Apple silicon and Intel", release_assets.release_notes("0.1.0-beta.1"))
         self.assertIn("Linux and Windows on x64 and arm64", release_assets.release_notes("0.1.0-beta.1"))
         self.assertIn("-linux-arm64.rpm", release_assets.release_notes("0.1.0-beta.1"))
+        self.assertIn("sudo apt install ./flectar-mail-0.1.0-beta.1-linux-x64.deb", release_assets.release_notes("0.1.0-beta.1"))
         self.assertIn("Sideload it with AltStore", release_assets.release_notes("0.1.0-beta.1"))
         self.assertIn(ios_release.source_address("flectar/mail"), release_assets.release_notes("0.1.0-beta.1"))
 
