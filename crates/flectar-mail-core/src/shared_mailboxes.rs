@@ -31,8 +31,9 @@ pub enum SharedMailboxRefusal {
     /// Microsoft signed the account in but didn't open the mailbox. Full
     /// Access is missing or hasn't applied yet, the address is an alias
     /// rather than the mailbox's own, or no mailbox has it, as after a typo:
-    /// Exchange answers that one the same way. Admins also report it for Full
-    /// Access given only through a group, which Microsoft hasn't confirmed.
+    /// Exchange answers that one the same way. Full Access through a
+    /// mail-enabled security group opens it too, though Outlook doesn't add
+    /// such a mailbox by itself.
     NotOpened,
     /// Microsoft refused the sign-in to the address even with a fresh token.
     Refused,

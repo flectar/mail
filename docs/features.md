@@ -434,9 +434,9 @@ such as Outlook.com ones, have no shared mailboxes.
 
 Opening the mailbox takes Full Access to it, which the Microsoft 365 admin
 center calls Read and manage, and sending from it takes Send As. New
-permissions can take up to an hour to apply. Type the mailbox's main address,
-as an alias doesn't open it. If your Full Access comes only through a group and
-the mailbox doesn't open, ask your admin to give it to your account directly.
+permissions can take up to an hour to apply. Full Access given to a
+mail-enabled security group you're in works too. Type the mailbox's main
+address, as an alias doesn't open it.
 
 Mail you send from the shared mailbox goes out under its address. Microsoft
 keeps a copy in the Outlook account's Sent Items, and Flectar Mail files one in
