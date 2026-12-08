@@ -195,6 +195,7 @@ export component ProfileSwitcher inherits Rectangle {
         accessible-role: button;
         accessible-label: @tr("Profile");
         accessible-value: root.label;
+        accessible-expandable: true;
         accessible-expanded: root.menu-open;
         accessible-action-default => { root.toggle-menu(); }
         clicked => { root.toggle-menu(); }

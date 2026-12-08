@@ -297,6 +297,10 @@ pub(super) fn reconcile_removed_account(state: &mut InboxState, account_id: i64)
     state
         .collapsed_sidebar_sections
         .remove(&format!("account-labels-more:{account_id}"));
+    state
+        .collapsed_sidebar_sections
+        .remove(&crate::sidebar_views::account_more_key(account_id));
+    state.non_empty_views.remove_account(account_id);
     state.collapsed_folder_ids.retain(|id| {
         state
             .mailboxes
