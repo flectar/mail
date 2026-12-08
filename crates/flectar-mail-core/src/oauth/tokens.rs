@@ -558,18 +558,42 @@ fn refresh_response_error(body: &str, scoped: bool) -> CoreError {
     if token_error_is_transient(body) {
         return CoreError::Network("OAuth token service is temporarily unavailable".into());
     }
-    // Distinguish a structured provider error from an invalid response without
-    // including the raw body or deserializer error in either diagnostic.
-    let message = if scoped {
-        "scoped token request failed"
-    } else if serde_json::from_str::<serde_json::Value>(body)
-        .is_ok_and(|error| error["error"].as_str().is_some_and(|code| !code.is_empty()))
-    {
-        TOKEN_REFRESH_REJECTED
+    let (rejected, invalid) = if scoped {
+        (
+            "OAuth provider rejected the scoped token request",
+            "scoped token request failed",
+        )
     } else {
-        "token refresh returned an invalid response"
+        (
+            TOKEN_REFRESH_REJECTED,
+            "token refresh returned an invalid response",
+        )
     };
-    CoreError::Auth(message.into())
+    token_response_error(body, rejected, invalid)
+}
+
+pub(super) fn token_response_error(body: &str, rejected: &str, invalid: &str) -> CoreError {
+    // Only fixed codes leave this boundary. Even a short ASCII value in the
+    // provider's error field could contain sensitive data.
+    const KNOWN_CODES: &[&str] = &[
+        "invalid_request",
+        "invalid_client",
+        "invalid_grant",
+        "unauthorized_client",
+        "unsupported_grant_type",
+        "invalid_scope",
+        "redirect_uri_mismatch",
+        "interaction_required",
+        "consent_required",
+    ];
+    let response: Option<serde_json::Value> = serde_json::from_str(body).ok();
+    let code = response.as_ref().and_then(|value| value["error"].as_str());
+    let message = match code.filter(|code| !code.is_empty()) {
+        Some(code) if KNOWN_CODES.contains(&code) => format!("{rejected} ({code})"),
+        Some(_) => rejected.into(),
+        None => invalid.into(),
+    };
+    CoreError::Auth(message)
 }
 
 fn token_error_requires_reauth(body: &str) -> bool {
@@ -805,11 +829,18 @@ mod tests {
     #[test]
     fn refresh_errors_do_not_include_the_response() {
         let rejection = r#"{"error":"invalid_client","error_description":"fictional-value"}"#;
-        assert!(
-            matches!(refresh_response_error(rejection, false), CoreError::Auth(message) if message == TOKEN_REFRESH_REJECTED)
+        assert_eq!(
+            refresh_response_error(rejection, false).to_string(),
+            "auth failed: OAuth provider rejected the token refresh (invalid_client)"
         );
-        assert!(
-            matches!(refresh_response_error(rejection, true), CoreError::Auth(message) if message == "scoped token request failed")
+        assert_eq!(
+            refresh_response_error(rejection, true).to_string(),
+            "auth failed: OAuth provider rejected the scoped token request (invalid_client)"
+        );
+        let unknown = r#"{"error":"fictional_value","error_description":"reader@example.test"}"#;
+        assert_eq!(
+            refresh_response_error(unknown, false).to_string(),
+            format!("auth failed: {TOKEN_REFRESH_REJECTED}")
         );
         let invalid = r#"{"refresh_token":"fictional-value""#;
         assert!(

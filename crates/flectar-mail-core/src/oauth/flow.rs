@@ -267,9 +267,13 @@ pub async fn authorize_with_broker(
 }
 
 fn parse_exchange_response(body: &str) -> Result<ExchangeResponse> {
-    // A response that fails to decode can still contain credentials.
-    serde_json::from_str(body)
-        .map_err(|_| CoreError::Auth("token exchange returned an invalid response".into()))
+    serde_json::from_str(body).map_err(|_| {
+        super::tokens::token_response_error(
+            body,
+            "OAuth provider rejected the token exchange",
+            "token exchange returned an invalid response",
+        )
+    })
 }
 
 async fn google_identity_from_access_token(access_token: &str) -> Result<OAuthIdentity> {
@@ -354,12 +358,25 @@ mod tests {
 
     #[test]
     fn exchange_errors_do_not_include_the_response() {
-        let body = r#"{"access_token":"fictional-value","expires_in":"invalid"}"#;
-        let error = parse_exchange_response(body).err().unwrap();
-        assert_eq!(
-            error.to_string(),
-            "auth failed: token exchange returned an invalid response"
-        );
+        for (body, expected) in [
+            (
+                r#"{"access_token":"fictional-value","expires_in":"invalid"}"#,
+                "auth failed: token exchange returned an invalid response",
+            ),
+            (
+                r#"{"error":"redirect_uri_mismatch","error_description":"reader@example.test"}"#,
+                "auth failed: OAuth provider rejected the token exchange (redirect_uri_mismatch)",
+            ),
+            (
+                r#"{"error":"fictional_value"}"#,
+                "auth failed: OAuth provider rejected the token exchange",
+            ),
+        ] {
+            assert_eq!(
+                parse_exchange_response(body).err().unwrap().to_string(),
+                expected
+            );
+        }
     }
 
     #[test]

@@ -161,7 +161,9 @@ fn travels(kind: Kind, secret: &str) -> bool {
 fn is_rejection(error: &CoreError) -> bool {
     match error {
         CoreError::NeedsReauth => true,
-        CoreError::Auth(message) => message == crate::oauth::tokens::TOKEN_REFRESH_REJECTED,
+        CoreError::Auth(message) => message
+            .strip_prefix(crate::oauth::tokens::TOKEN_REFRESH_REJECTED)
+            .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(" (")),
         _ => false,
     }
 }
@@ -878,6 +880,10 @@ mod tests {
         assert!(is_rejection(&CoreError::Auth(
             crate::oauth::tokens::TOKEN_REFRESH_REJECTED.into()
         )));
+        assert!(is_rejection(&CoreError::Auth(format!(
+            "{} (invalid_client)",
+            crate::oauth::tokens::TOKEN_REFRESH_REJECTED
+        ))));
         // A captive portal's or a proxy's page is not the provider.
         assert!(!is_rejection(&CoreError::Auth(
             "token refresh returned an invalid response".into()
