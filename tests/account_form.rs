@@ -69,12 +69,14 @@ slint::slint! {
         preferred-height: 800px;
         in-out property <int> edit-account: -1;
         in-out property <string> password;
+        in-out property <bool> compact;
         callback connect(string, string);
 
         SettingsDialog {
             width: parent.width;
             height: parent.height;
             settings_tab: "Accounts";
+            compact: root.compact;
             sign-in-account <=> root.edit-account;
             account_password <=> root.password;
             connected_accounts: [{
@@ -140,8 +142,8 @@ fn shown(window: &slint::Window, property: AccessibleStringProperty, value: &str
 
 /// The shown text input whose placeholder reads `placeholder`. The
 /// placeholder is its own element, just ahead of the input in the tree.
-fn field(ui: &AccountFormHarness, placeholder: &str) -> ItemRc {
-    let inner = WindowInner::from_pub(ui.window());
+fn field(window: &slint::Window, placeholder: &str) -> ItemRc {
+    let inner = WindowInner::from_pub(window);
     let mut after_placeholder = false;
     ItemRc::new_root(inner.component())
         .visit_descendants(|item| {
@@ -165,11 +167,11 @@ fn field(ui: &AccountFormHarness, placeholder: &str) -> ItemRc {
 
 /// Replaces the field's text the way typing does.
 fn type_into(ui: &AccountFormHarness, placeholder: &str, text: &str) {
-    field(ui, placeholder).accessible_action(&AccessibilityAction::SetValue(text.into()));
+    field(ui.window(), placeholder).accessible_action(&AccessibilityAction::SetValue(text.into()));
 }
 
 fn shows(ui: &AccountFormHarness, placeholder: &str) -> String {
-    field(ui, placeholder)
+    field(ui.window(), placeholder)
         .accessible_string_property(AccessibleStringProperty::Value)
         .unwrap_or_default()
         .to_string()
@@ -422,4 +424,52 @@ fn an_account_that_has_to_sign_in_again_asks_for_its_password() {
     press(ui.window(), "Add mail account");
     assert!(shows_label(ui.window(), PASSWORD));
     assert!(!shows_label(ui.window(), KEEP_PASSWORD));
+}
+
+/// An edit keeps the account's address. Edits find the account by it, so
+/// another address would add another account.
+#[test]
+fn an_edit_keeps_the_accounts_address() {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let ui = EditAccountHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(1320, 800));
+    ui.show().unwrap();
+    let address = |window: &slint::Window, property| {
+        field(window, EMAIL)
+            .accessible_string_property(property)
+            .unwrap_or_default()
+            .to_string()
+    };
+
+    ui.set_edit_account(7);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(
+        address(ui.window(), AccessibleStringProperty::Value),
+        "me@example.com"
+    );
+    assert_eq!(
+        address(ui.window(), AccessibleStringProperty::Enabled),
+        "false"
+    );
+
+    // A new account's address is typed in.
+    press(ui.window(), "Add mail account");
+    assert_eq!(address(ui.window(), AccessibleStringProperty::Value), "");
+    assert_eq!(
+        address(ui.window(), AccessibleStringProperty::Enabled),
+        "true"
+    );
+
+    // The phone layout has a field of its own.
+    ui.set_compact(true);
+    ui.set_edit_account(7);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(
+        address(ui.window(), AccessibleStringProperty::Value),
+        "me@example.com"
+    );
+    assert_eq!(
+        address(ui.window(), AccessibleStringProperty::Enabled),
+        "false"
+    );
 }
