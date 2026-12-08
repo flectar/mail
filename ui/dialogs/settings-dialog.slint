@@ -595,6 +595,8 @@ export component SettingsDialog inherits Rectangle {
     in-out property <string> delete_account_name: "";
     // The account being removed keeps its mail only on this device (POP3).
     private property <bool> delete_account_device_mail: false;
+    // The shared mailboxes that go with the account.
+    private property <int> delete_account_shared_mailboxes: 0;
     private property <bool> delete_local_mail_confirmation: false;
     private property <bool> withdraw_privacy_confirmation: false;
     // Some account keeps its mail only on this device (POP3).
@@ -1253,6 +1255,7 @@ export component SettingsDialog inherits Rectangle {
         root.delete_account_id = account.id;
         root.delete_account_name = account.email;
         root.delete_account_device_mail = account.mail_protocol == "pop3";
+        root.delete_account_shared_mailboxes = account.shared_mailbox_count;
         root.delete_account_confirmation = true;
     }
 
@@ -5652,7 +5655,9 @@ export component SettingsDialog inherits Rectangle {
             open <=> root.delete_account_confirmation;
             title: @tr("Remove account?");
             subject: root.delete_account_name;
-            description: @tr("Remove this account and its downloaded mail from this device.");
+            description: root.delete_account_shared_mailboxes > 0
+                ? @tr("Remove this account and its downloaded mail from this device, with the shared mailbox it opens." | "Remove this account and its downloaded mail from this device, with the {n} shared mailboxes it opens." % root.delete_account_shared_mailboxes)
+                : @tr("Remove this account and its downloaded mail from this device.");
             detail: root.delete_account_device_mail
                 ? @tr("This account's mail is stored only on this device. Export it first to keep a copy.")
                 : @tr("Messages on the mail server will not be deleted.");

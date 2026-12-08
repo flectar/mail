@@ -5567,12 +5567,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 app.set_oauth_authorization_url("".into());
                 app.set_oauth_browser_error(false);
             }
-            let removed_account_id = update
+            // The account, once removed, and the shared mailboxes that went
+            // with it.
+            let removed_account_ids = update
                 .account_removal
                 .as_ref()
-                .filter(|removal| removal.removed)
-                .map(|removal| removal.account_id);
-            if let Some(account_id) = removed_account_id {
+                .map(AccountRemovalUpdate::removed_accounts)
+                .unwrap_or_default();
+            for account_id in removed_account_ids {
                 // Tabs look up the account's mailboxes before they are dropped.
                 app.global::<TabsUi>()
                     .invoke_account_removed(account_id.to_string().into());
@@ -5844,7 +5846,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
         let account_id = i64::from(account_id);
         let calendar_month = calendar_for_account_delete.borrow().visible_month;
-        let (core, view, local) = {
+        let (core, view, local, shared_mailboxes) = {
             let state = state_for_account_delete.borrow();
             let Some(core) = state.core.clone() else {
                 return;
@@ -5861,10 +5863,31 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             {
                 return;
             }
+            // The shared mailboxes that open with an Outlook account's
+            // sign-in go with it.
+            let shared_mailboxes = state
+                .account_configs
+                .iter()
+                .find(|config| config.id == account_id)
+                .map(|owner| {
+                    state
+                        .account_configs
+                        .iter()
+                        .filter(|shared| owner.opens_shared_mailbox(shared))
+                        .map(|shared| shared.id)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let going = shared_mailboxes
+                .iter()
+                .copied()
+                .chain([account_id])
+                .collect::<Vec<_>>();
             (
                 core,
-                RemovalView::of(&state, account_id, calendar_month),
+                RemovalView::of(&state, &going, calendar_month),
                 local,
+                shared_mailboxes,
             )
         };
         app.set_account_setup_in_progress(true);
@@ -5889,8 +5912,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             } else {
                 account_was_removed(account_id, &result, accounts.as_ref())
             };
-            let removal =
-                read_account_removal(&core, account_id, removed, accounts.as_ref(), view).await;
+            let removed_with = shared_mailboxes
+                .into_iter()
+                .filter(|shared| account_was_removed(*shared, &result, accounts.as_ref()))
+                .collect();
+            let removal = read_account_removal(
+                &core,
+                account_id,
+                removed,
+                removed_with,
+                accounts.as_ref(),
+                view,
+            )
+            .await;
             let incomplete = removal.metadata.is_none() || removal.page.is_none();
             let message = match result {
                 Ok(()) if local && incomplete => {

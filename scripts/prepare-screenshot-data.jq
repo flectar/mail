@@ -103,6 +103,7 @@ def event_defaults:
     | .resume_at = (.resume_at // "")
     | .opened_with = (.opened_with // "")
     | .opens_shared_mailboxes = (.opens_shared_mailboxes // false)
+    | .shared_mailbox_count = (.shared_mailbox_count // 0)
   )
 | .calendar_month_bars |= map(.event |= event_defaults)
 | .calendar_week_bars |= map(.event |= event_defaults)

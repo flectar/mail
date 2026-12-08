@@ -450,6 +450,9 @@ export struct AccountRow {
     opened_with: string,
     // A work or school Outlook account, which can add shared mailboxes.
     opens_shared_mailboxes: bool,
+    // The shared mailboxes that open with this account's sign-in, which go
+    // when it's removed.
+    shared_mailbox_count: int,
 }
 
 export struct EmailLink {
