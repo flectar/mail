@@ -379,9 +379,8 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     Ok(())
 }
 
-/// New-mail notifications through the page's NotificationKit hook. HarmonyOS
-/// grants apps notifications without asking; the page doesn't take them back
-/// yet.
+/// New-mail notifications through the page's NotificationKit hook. Settings
+/// offers the system's notification settings when they are off.
 struct PageNotifications;
 
 impl flectar_mail::NotificationHost for PageNotifications {
@@ -412,6 +411,17 @@ impl flectar_mail::NotificationHost for PageNotifications {
     fn request_permission(&self) -> flectar_mail::HostFuture<flectar_mail::Availability> {
         let _ = bridge::request_notification_permission();
         self.availability()
+    }
+
+    fn controls(&self) -> flectar_mail::Controls {
+        flectar_mail::Controls {
+            settings: true,
+            ..Default::default()
+        }
+    }
+
+    fn open_settings(&self) {
+        let _ = bridge::open_notification_settings();
     }
 }
 

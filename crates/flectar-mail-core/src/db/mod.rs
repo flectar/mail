@@ -219,6 +219,10 @@ pub(crate) fn startup_presentation(path: &Path) -> StartupPresentation {
     let Some(value) = startup_settings_value(path) else {
         return StartupPresentation::default();
     };
+    let close_to_tray = value
+        .get("closeToTray")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or_default();
     StartupPresentation {
         workspace_list_pane_width: value
             .get("workspaceListPaneWidth")
@@ -228,10 +232,11 @@ pub(crate) fn startup_presentation(path: &Path) -> StartupPresentation {
             .get("windowFrame")
             .and_then(serde_json::Value::as_str)
             .map(|frame| normalized_window_frame(frame).to_owned()),
-        close_to_tray: value
-            .get("closeToTray")
+        close_to_tray,
+        start_minimized: value
+            .get("startMinimized")
             .and_then(serde_json::Value::as_bool)
-            .unwrap_or_default(),
+            .unwrap_or(close_to_tray),
         app_icon: value
             .get("appIcon")
             .and_then(serde_json::Value::as_str)
@@ -988,6 +993,32 @@ mod startup_preference_tests {
             conn.execute("UPDATE app_settings SET value = ?1", [value])
                 .unwrap();
             assert!(!startup_presentation(&path).close_to_tray, "{value}");
+        }
+    }
+
+    #[test]
+    fn startup_minimized_follows_close_to_tray_until_chosen() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO app_settings (key, value) VALUES ('settings', '{}');",
+        )
+        .unwrap();
+        for (value, minimized) in [
+            ("{}", false),
+            ("{\"closeToTray\": true}", true),
+            ("{\"closeToTray\": true, \"startMinimized\": false}", false),
+            ("{\"closeToTray\": false, \"startMinimized\": true}", true),
+        ] {
+            conn.execute("UPDATE app_settings SET value = ?1", [value])
+                .unwrap();
+            assert_eq!(
+                startup_presentation(&path).start_minimized,
+                minimized,
+                "{value}"
+            );
         }
     }
 

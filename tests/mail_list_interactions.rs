@@ -1,6 +1,6 @@
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::ItemRc;
-use i_slint_core::items::AccessibleRole;
+use i_slint_core::items::{AccessibleRole, BasicBorderRectangle, BorderRectangle, Rectangle};
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -28,8 +28,11 @@ slint::slint! {
         in-out property <[MailListEntry]> entries: [];
         in-out property <bool> dense-rows: false;
         in-out property <bool> compact-rows: false;
+        in-out property <bool> show-avatars: true;
         in-out property <int> selection-count: 0;
+        in-out property <bool> trash-view: false;
         callback selected(int);
+        callback row-action(int, string);
         init => { MotionSettings.enabled = false; }
 
         MailListPane {
@@ -39,7 +42,9 @@ slint::slint! {
             list_entries: root.entries;
             dense: root.dense-rows;
             compact-rows: root.compact-rows;
+            show-avatars: root.show-avatars;
             selection-count: root.selection-count;
+            trash_view: root.trash-view;
             surface: #18191a;
             heading: white;
             body-text: white;
@@ -49,6 +54,7 @@ slint::slint! {
             border-subtle: #303030;
             accent: #5ca3ff;
             select_email(id) => { root.selected(id); }
+            message_action_for_email(id, action) => { root.row-action(id, action); }
         }
     }
 
@@ -239,6 +245,7 @@ struct DesktopList {
     clipboard: Rc<RefCell<String>>,
     opened: Rc<Cell<i32>>,
     file_commands: Rc<RefCell<Vec<(String, String)>>>,
+    row_actions: Rc<RefCell<Vec<(i32, String)>>>,
 }
 
 fn desktop_list(email: EmailRow) -> DesktopList {
@@ -247,13 +254,7 @@ fn desktop_list(email: EmailRow) -> DesktopList {
     slint::platform::set_platform(Box::new(Desktop(window.clone(), clipboard.clone()))).unwrap();
     let ui = DesktopListHarness::new().unwrap();
     ui.window().set_size(slint::PhysicalSize::new(397, 260));
-    ui.set_emails(ModelRc::new(VecModel::from(vec![email.clone()])));
-    ui.set_entries(ModelRc::new(VecModel::from(vec![MailListEntry {
-        show_row: true,
-        email_index: 0,
-        email,
-        ..Default::default()
-    }])));
+    show_row(&ui, email);
     let opened = Rc::new(Cell::new(-1));
     let target = opened.clone();
     ui.on_selected(move |id| target.set(id));
@@ -263,6 +264,9 @@ fn desktop_list(email: EmailRow) -> DesktopList {
         .on_command(move |command, id| {
             log.borrow_mut().push((command.to_string(), id.to_string()));
         });
+    let row_actions = Rc::new(RefCell::new(Vec::new()));
+    let log = row_actions.clone();
+    ui.on_row_action(move |id, action| log.borrow_mut().push((id, action.to_string())));
     ui.show().unwrap();
     settle(&window, Duration::ZERO);
     DesktopList {
@@ -271,7 +275,19 @@ fn desktop_list(email: EmailRow) -> DesktopList {
         clipboard,
         opened,
         file_commands,
+        row_actions,
     }
+}
+
+/// Puts `email` in the list as its only row.
+fn show_row(ui: &DesktopListHarness, email: EmailRow) {
+    ui.set_emails(ModelRc::new(VecModel::from(vec![email.clone()])));
+    ui.set_entries(ModelRc::new(VecModel::from(vec![MailListEntry {
+        show_row: true,
+        email_index: 0,
+        email,
+        ..Default::default()
+    }])));
 }
 
 fn settle(window: &MinimalSoftwareWindow, advance: Duration) {
@@ -313,11 +329,60 @@ fn labelled(window: &slint::Window, label: &str, role: Option<AccessibleRole>) -
     })
 }
 
+/// The shown element with this accessible id.
+fn with_id(window: &slint::Window, id: &str) -> Option<ItemRc> {
+    let inner = WindowInner::from_pub(window);
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item.is_visible()
+            && item
+                .accessible_string_property(AccessibleStringProperty::Id)
+                .as_deref()
+                == Some(id)
+        {
+            ControlFlow::Break(item.clone())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+}
+
+/// The shown dot in the list's accent color, as an unread row has.
+fn unread_dot(window: &slint::Window) -> Option<ItemRc> {
+    let accent = slint::Color::from_rgb_u8(0x5c, 0xa3, 0xff);
+    let inner = WindowInner::from_pub(window);
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        let background = if let Some(rect) = item.downcast::<Rectangle>() {
+            Some(rect.as_pin_ref().background())
+        } else if let Some(rect) = item.downcast::<BasicBorderRectangle>() {
+            Some(rect.as_pin_ref().background())
+        } else {
+            item.downcast::<BorderRectangle>()
+                .map(|rect| rect.as_pin_ref().background())
+        };
+        let size = item.geometry().size;
+        if item.is_visible()
+            && background.is_some_and(|background| background.color() == accent)
+            && size.width == size.height
+            && size.width <= 12.0
+        {
+            ControlFlow::Break(item.clone())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+}
+
 /// Left edge, top, width and height in the window.
 fn bounds(item: &ItemRc) -> (f32, f32, f32, f32) {
     let geometry = item.geometry();
     let origin = item.map_to_window(geometry.origin);
     (origin.x, origin.y, geometry.width(), geometry.height())
+}
+
+fn hover(window: &slint::Window, x: f32, y: f32) {
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(x, y),
+    });
 }
 
 fn click(window: &slint::Window, x: f32, y: f32) {
@@ -635,4 +700,230 @@ fn selection_checkbox_sits_on_the_avatar_in_every_density() {
             (ax, ay, aw, ah)
         );
     }
+}
+
+/// The center of the shown button with this label.
+fn button_center(window: &slint::Window, label: &str) -> (f32, f32) {
+    let button = labelled(window, label, Some(AccessibleRole::Button))
+        .unwrap_or_else(|| panic!("the {label} button is shown"));
+    let (x, y, width, height) = bounds(&button);
+    (x + width / 2.0, y + height / 2.0)
+}
+
+#[test]
+fn hover_actions_take_the_place_of_the_time() {
+    let email = EmailRow {
+        id: 7,
+        sender: "GitHub".into(),
+        subject: "Dependabot resolved 3 alerts".into(),
+        time: "8:16 AM".into(),
+        unread: true,
+        ..Default::default()
+    };
+    let list = desktop_list(email.clone());
+    let window = list.ui.window();
+    let actions = ["Star message", "Mark as read", "Archive", "Move to trash"];
+    let time = labelled(window, "8:16 AM", Some(AccessibleRole::Text)).expect("the time");
+    let (time_x, _, time_width, _) = bounds(&time);
+    assert!(
+        actions
+            .iter()
+            .all(|action| labelled(window, action, Some(AccessibleRole::Button)).is_none()),
+        "the actions wait for the pointer"
+    );
+
+    for (case, dense, compact) in [
+        ("comfortable", false, false),
+        ("compact", false, true),
+        ("dense", true, false),
+    ] {
+        list.ui.set_dense_rows(dense);
+        list.ui.set_compact_rows(compact);
+        settle(&list.window, Duration::ZERO);
+        let row = with_id(window, "mail-row-7").expect("the row");
+        let (_, row_y, _, row_height) = bounds(&row);
+        let sender = labelled(window, "GitHub", Some(AccessibleRole::Text)).expect("the sender");
+        let (_, sender_y, _, sender_height) = bounds(&sender);
+        hover(window, 200.0, row_y + row_height / 2.0);
+        settle(&list.window, Duration::ZERO);
+
+        assert!(
+            labelled(window, "8:16 AM", Some(AccessibleRole::Text)).is_none(),
+            "{case}: the actions take the time's place"
+        );
+        let mut end = f32::MIN;
+        for action in actions {
+            let button = labelled(window, action, Some(AccessibleRole::Button))
+                .unwrap_or_else(|| panic!("{case}: {action} shows on hover"));
+            let (x, y, width, height) = bounds(&button);
+            assert!(
+                x >= end - 0.5,
+                "{case}: {action} follows the action before it"
+            );
+            assert!(
+                y >= row_y - 0.5 && y + height <= row_y + row_height + 0.5,
+                "{case}: {action} stays inside its row"
+            );
+            assert!(
+                (y + height / 2.0 - (sender_y + sender_height / 2.0)).abs() < 1.5,
+                "{case}: {action} sits on the sender's line"
+            );
+            end = x + width;
+        }
+        // The glyph inside the last button, 16 px in 32, ends where the time did.
+        assert!(
+            (end - 8.0 - (time_x + time_width)).abs() < 0.5,
+            "{case}: the actions end at {}, the time at {}",
+            end - 8.0,
+            time_x + time_width
+        );
+    }
+
+    for action in actions {
+        let (x, y) = button_center(window, action);
+        click(window, x, y);
+        settle(&list.window, Duration::ZERO);
+    }
+    assert_eq!(
+        *list.row_actions.borrow(),
+        [
+            (7, "star".to_string()),
+            (7, "mark_read".to_string()),
+            (7, "archive".to_string()),
+            (7, "trash".to_string()),
+        ]
+    );
+    assert_eq!(list.opened.get(), -1, "an action doesn't open the message");
+
+    // A starred message that was read offers the opposite actions, and
+    // the trash deletes for good.
+    list.row_actions.borrow_mut().clear();
+    show_row(
+        &list.ui,
+        EmailRow {
+            starred: true,
+            unread: false,
+            ..email
+        },
+    );
+    list.ui.set_trash_view(true);
+    settle(&list.window, Duration::ZERO);
+    let row = with_id(window, "mail-row-7").expect("the row");
+    let (_, row_y, _, row_height) = bounds(&row);
+    hover(window, 201.0, row_y + row_height / 2.0);
+    settle(&list.window, Duration::ZERO);
+    for action in [
+        "Remove star",
+        "Mark as unread",
+        "Delete permanently\u{2026}",
+    ] {
+        let (x, y) = button_center(window, action);
+        click(window, x, y);
+        settle(&list.window, Duration::ZERO);
+    }
+    assert_eq!(
+        *list.row_actions.borrow(),
+        [
+            (7, "unstar".to_string()),
+            (7, "mark_unread".to_string()),
+            (7, "delete_permanently".to_string()),
+        ]
+    );
+
+    // Checked messages act from the toolbar instead.
+    list.ui.set_selection_count(1);
+    settle(&list.window, Duration::ZERO);
+    assert!(labelled(window, "Remove star", Some(AccessibleRole::Button)).is_none());
+    list.ui.set_selection_count(0);
+
+    // The time comes back when the pointer leaves.
+    hover(window, 200.0, row_y + row_height + 40.0);
+    settle(&list.window, Duration::ZERO);
+    assert!(labelled(window, "Remove star", Some(AccessibleRole::Button)).is_none());
+    assert!(labelled(window, "8:16 AM", Some(AccessibleRole::Text)).is_some());
+}
+
+#[test]
+fn unread_dot_keeps_its_place_whatever_the_name() {
+    let unread = |sender: &str| EmailRow {
+        id: 1,
+        sender: sender.into(),
+        initials: "QZ".into(),
+        subject: "Subject".into(),
+        time: "8:16 AM".into(),
+        unread: true,
+        ..Default::default()
+    };
+    let list = desktop_list(unread("Bo"));
+    let window = list.ui.window();
+    for (case, dense, compact, avatars) in [
+        ("comfortable", false, false, true),
+        ("compact", false, true, true),
+        ("dense", true, false, true),
+        ("comfortable avatar-less", false, false, false),
+        ("dense avatar-less", true, false, false),
+    ] {
+        list.ui.set_dense_rows(dense);
+        list.ui.set_compact_rows(compact);
+        list.ui.set_show_avatars(avatars);
+        let mut lefts = Vec::new();
+        for name in ["Bo", "Maximilian Alexander von Hohenberg"] {
+            show_row(&list.ui, unread(name));
+            settle(&list.window, Duration::ZERO);
+            let dot = unread_dot(window)
+                .unwrap_or_else(|| panic!("{case} rows mark {name}'s mail as unread"));
+            let sender = labelled(window, name, Some(AccessibleRole::Text))
+                .unwrap_or_else(|| panic!("{case} rows show {name}"));
+            let (x, y, width, height) = bounds(&dot);
+            let (sender_x, sender_y, _, sender_height) = bounds(&sender);
+            assert!(
+                (y + height / 2.0 - (sender_y + sender_height / 2.0)).abs() < 0.5,
+                "{case} rows should center the dot on the sender's line: dot {:?}, {name} {:?}",
+                (y, height),
+                (sender_y, sender_height)
+            );
+            // The avatar's initials fill its circle.
+            let next = if avatars {
+                bounds(&labelled(window, "QZ", Some(AccessibleRole::Text)).expect("the avatar")).0
+            } else {
+                sender_x
+            };
+            assert!(
+                next - (x + width) >= 4.0,
+                "{case} rows crowd the dot: it ends at {}px and the next item starts at {next}px",
+                x + width
+            );
+            lefts.push(x);
+        }
+        assert!(
+            (lefts[0] - lefts[1]).abs() < 0.5,
+            "{case} rows move the dot with the name: {lefts:?}"
+        );
+    }
+
+    let row_label = || {
+        with_id(window, "mail-row-1")
+            .and_then(|row| row.accessible_string_property(AccessibleStringProperty::Label))
+            .expect("the row's label")
+            .to_string()
+    };
+    assert!(
+        row_label().starts_with("Unread, Maximilian Alexander von Hohenberg, Subject"),
+        "a screen reader hears that the mail is unread first: {}",
+        row_label()
+    );
+    show_row(
+        &list.ui,
+        EmailRow {
+            unread: false,
+            ..unread("Bo")
+        },
+    );
+    settle(&list.window, Duration::ZERO);
+    assert!(unread_dot(window).is_none(), "a read row has no dot");
+    assert!(
+        row_label().starts_with("Bo, Subject"),
+        "a read row isn't called unread: {}",
+        row_label()
+    );
 }

@@ -1494,6 +1494,13 @@ pub struct FixedWords {
 #[path = "notifications/ui.rs"]
 pub(crate) mod ui;
 
+/// Refresh the Settings view's notification availability after a host reports
+/// a change. The host may report on another thread, so run the refresh on the
+/// UI thread where the window lives. A no-op before the window exists.
+pub fn refresh_notification_availability() {
+    let _ = slint::invoke_from_event_loop(ui::refresh_availability);
+}
+
 /// Reminders before events, which the app raises on the desktop, on Android
 /// with the system's alarm, and on iOS through notifications scheduled
 /// ahead.

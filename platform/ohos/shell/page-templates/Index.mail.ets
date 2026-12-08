@@ -56,6 +56,7 @@ interface FlectarBridge {
   notify: (sender: string, subject: string, threadId: number, messageId: number) => void;
   withdrawPrivacyConsent: () => void;
   requestNotificationPermission: () => void;
+  openNotificationSettings: () => void;
   setAppPreferredLanguage: (language: string) => void;
 }
 
@@ -115,6 +116,7 @@ struct Index {
     if (type === window.WindowEventType.WINDOW_ACTIVE) {
       this.imeReattachTried = false;
       this.reattachIme();
+      this.refreshNotificationAvailability();
     }
   };
   private appBackgroundHandler: () => void = (): void => {
@@ -135,6 +137,8 @@ struct Index {
   @State private privacyChecked: boolean = false;
   @State private privacyAccepted: boolean = false;
   private notificationAsked: boolean = false;
+  private notificationPollTimer: number | undefined = undefined;
+  private lastNotificationState: number = -1;
   private pasteboardAsking: boolean = false;
   private pasteboardSettingsOffered: boolean = false;
   aboutToAppear(): void {
@@ -178,6 +182,10 @@ struct Index {
   // they are released when the page goes away (they are also re-registered
   // idempotently on every attach).
   aboutToDisappear(): void {
+    if (this.notificationPollTimer !== undefined) {
+      clearInterval(this.notificationPollTimer);
+      this.notificationPollTimer = undefined;
+    }
     try {
       const controller = inputMethod.getController();
       controller.off('insertText');
@@ -577,6 +585,9 @@ struct Index {
       this.privacyAccepted = false;
     } finally {
       this.privacyChecked = true;
+      // The persisted "asked" flag decides whether an off system switch means
+      // "denied"; refresh once it has loaded, not only on page show.
+      this.refreshNotificationAvailability();
     }
   }
 
@@ -690,6 +701,9 @@ struct Index {
       },
       requestNotificationPermission: (): void => {
         this.requestNotificationPermission();
+      },
+      openNotificationSettings: (): void => {
+        this.openNotificationSettings();
       },
       setAppPreferredLanguage: (language: string): void => {
         this.updateAppPreferredLanguage(language);
@@ -1336,13 +1350,43 @@ struct Index {
   private refreshNotificationAvailability(): void {
     notificationManager.isNotificationEnabled()
       .then((enabled: boolean): void => {
-        this.setNotificationAvailability(enabled ? 1 : (this.notificationAsked ? 2 : 0));
+        const state = enabled ? 1 : (this.notificationAsked ? 2 : 0);
+        if (state !== this.lastNotificationState) {
+          this.lastNotificationState = state;
+          hilog.info(0x0000, LOG_TAG,
+            'notification availability: enabled=%{public}d asked=%{public}d state=%{public}d',
+            enabled ? 1 : 0, this.notificationAsked ? 1 : 0, state);
+        }
+        this.setNotificationAvailability(state);
+        if (enabled && this.notificationPollTimer !== undefined) {
+          clearInterval(this.notificationPollTimer);
+          this.notificationPollTimer = undefined;
+        }
       })
       .catch((error: BusinessError): void => {
         hilog.error(0x0000, LOG_TAG,
           'isNotificationEnabled failed: %{public}d %{public}s', error.code, error.message);
         this.setNotificationAvailability(0);
       });
+  }
+
+  // The legacy settings page resolves when it opens, not when it closes. Poll
+  // briefly so enabling notifications there still clears the blocked banner
+  // without restarting the app. The timer stops as soon as notifications are
+  // allowed, or after two minutes.
+  private startNotificationPoll(): void {
+    if (this.notificationPollTimer !== undefined) {
+      clearInterval(this.notificationPollTimer);
+    }
+    let attempts = 0;
+    this.notificationPollTimer = setInterval((): void => {
+      attempts += 1;
+      this.refreshNotificationAvailability();
+      if (attempts >= 120 && this.notificationPollTimer !== undefined) {
+        clearInterval(this.notificationPollTimer);
+        this.notificationPollTimer = undefined;
+      }
+    }, 1000);
   }
 
   private async persistNotificationAsked(asked: boolean): Promise<void> {
@@ -1407,6 +1451,46 @@ struct Index {
       hilog.error(0x0000, LOG_TAG, 'notification permission request failed: %{public}s',
         (error as BusinessError).message);
     }
+  }
+
+  // Open this app's system notification settings, where a user who refused
+  // the one-time prompt can turn notifications back on. On API 26 the promise
+  // settles when the semi-modal closes; older versions settle when the page
+  // connects, so the short poll picks up the change after it closes.
+  private openNotificationSettings(): void {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      if (deviceInfo.sdkApiVersion >= 26) {
+        notificationManager.openNotificationSettingsWithResult(context)
+          .then((): void => {
+            this.refreshNotificationAvailability();
+          })
+          .catch((error: BusinessError): void => {
+            hilog.error(0x0000, LOG_TAG,
+              'open notification settings with result failed: %{public}d %{public}s',
+              error.code, error.message);
+            this.refreshNotificationAvailability();
+          });
+      } else {
+        this.openNotificationSettingsLegacy(context);
+      }
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'open notification settings failed: %{public}s',
+        (error as BusinessError).message);
+    }
+  }
+
+  private openNotificationSettingsLegacy(context: common.UIAbilityContext): void {
+    notificationManager.openNotificationSettings(context)
+      .then((): void => {
+        this.refreshNotificationAvailability();
+        this.startNotificationPoll();
+      })
+      .catch((error: BusinessError): void => {
+        hilog.error(0x0000, LOG_TAG,
+          'open notification settings failed: %{public}d %{public}s',
+          error.code, error.message);
+      });
   }
 
   // Keep ArkTS resource loading aligned with the Slint language setting. The

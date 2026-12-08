@@ -3689,6 +3689,15 @@ pub struct Settings {
     /// closed. Disabled by default so close retains normal desktop semantics.
     #[serde(default)]
     pub close_to_tray: bool,
+    /// Show the tray icon while the window is open. Closing to the tray
+    /// always keeps the icon, whatever this says.
+    #[serde(default)]
+    pub show_tray_icon: bool,
+    /// Start in the tray, without the window, when launched at sign-in.
+    /// Unset in settings saved before it existed, where closing to the tray
+    /// decided it: see [`Settings::starts_minimized`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_minimized: Option<bool>,
     /// After archiving from a conversation, open the next thread (vs. back to list).
     #[serde(default = "default_true")]
     pub auto_advance: bool,
@@ -4023,9 +4032,12 @@ pub fn normalized_window_frame(frame: &str) -> &'static str {
 pub struct StartupPresentation {
     pub workspace_list_pane_width: Option<i64>,
     pub window_frame: Option<String>,
-    /// Whether a background launch may stay in the system tray without
-    /// first showing the window.
+    /// Whether a launch for a notification may stay in the system tray
+    /// without first showing the window.
     pub close_to_tray: bool,
+    /// Whether a launch at sign-in stays in the system tray without first
+    /// showing the window.
+    pub start_minimized: bool,
     pub app_icon: AppIcon,
     /// Whether the first mail list, and the cached one shown before it,
     /// group conversations.
@@ -4037,6 +4049,14 @@ fn default_theme_preset() -> String {
 
 fn default_preview_lines() -> u8 {
     1
+}
+
+impl Settings {
+    /// Whether a launch at sign-in starts in the tray. Settings saved before
+    /// the choice existed started there whenever closing to the tray was on.
+    pub fn starts_minimized(&self) -> bool {
+        self.start_minimized.unwrap_or(self.close_to_tray)
+    }
 }
 
 impl Default for Settings {
@@ -4098,6 +4118,8 @@ impl Default for Settings {
             sync_interval_minutes: default_sync_interval_minutes(),
             sound_enabled: true,
             close_to_tray: false,
+            show_tray_icon: false,
+            start_minimized: None,
             auto_advance: true,
             select_advance: true,
             auto_labels_enabled: true,
@@ -4332,7 +4354,9 @@ pub struct CreateEventArgs {
     pub ends_at: i64,
     #[serde(default)]
     pub all_day: bool,
-    /// Invites are emailed (ICS METHOD:REQUEST) to every attendee.
+    /// Each is invited once: by the server of the event's calendar when it
+    /// invites guests itself (a CalDAV server that schedules, or Exchange),
+    /// else by mail (ICS METHOD:REQUEST).
     #[serde(default)]
     pub attendees: Vec<Address>,
 }
@@ -4760,5 +4784,28 @@ mod tests {
             normalized_workspace_list_pane_width(i64::MAX),
             MAX_WORKSPACE_LIST_PANE_WIDTH
         );
+    }
+
+    #[test]
+    fn a_start_in_the_tray_follows_the_choice_or_else_closing_to_the_tray() {
+        // Settings saved before the choice existed follow closing to the tray.
+        let mut settings = Settings {
+            close_to_tray: true,
+            ..Settings::default()
+        };
+        assert_eq!(settings.start_minimized, None);
+        assert!(settings.starts_minimized());
+        settings.close_to_tray = false;
+        assert!(!settings.starts_minimized());
+
+        // A saved choice wins either way, and is kept when saved.
+        settings.start_minimized = Some(true);
+        assert!(settings.starts_minimized());
+        settings.close_to_tray = true;
+        settings.start_minimized = Some(false);
+        let saved: Settings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert_eq!(saved.start_minimized, Some(false));
+        assert!(!saved.starts_minimized());
     }
 }

@@ -49,8 +49,11 @@ struct Dirs {
     data: Vec<PathBuf>,
     /// `$XDG_CURRENT_DESKTOP`, lowercased: their own lists come first.
     desktops: Vec<String>,
-    /// The AppImage this process runs from.
-    appimage: Option<PathBuf>,
+    /// The program that starts this copy: the AppImage it runs from, or its
+    /// own executable, as an entry of the user's own names it.
+    program: Option<PathBuf>,
+    /// `$PATH`, where desktops find a command an entry names alone.
+    search: Vec<PathBuf>,
 }
 
 impl Dirs {
@@ -91,14 +94,23 @@ impl Dirs {
             .filter(|desktop| !desktop.is_empty())
             .map(str::to_lowercase)
             .collect();
-        let appimage = std::env::var_os("APPIMAGE")
+        let program = std::env::var_os("APPIMAGE")
             .map(PathBuf::from)
-            .filter(|path| path.is_absolute());
+            .filter(|path| path.is_absolute())
+            .or_else(|| std::env::current_exe().ok());
+        let search = std::env::var_os("PATH")
+            .map(|path| {
+                std::env::split_paths(&path)
+                    .filter(|directory| directory.is_absolute())
+                    .collect()
+            })
+            .unwrap_or_default();
         Ok(Self {
             config,
             data,
             desktops,
-            appimage,
+            program,
+            search,
         })
     }
 
@@ -137,9 +149,9 @@ impl Dirs {
 
     /// The desktop entry that starts this copy for a mail link. An AppImage
     /// that an AppImage manager added gets an entry of another name whose
-    /// command is the image itself. An entry written before this release
-    /// passes no link, so it does not count until the AppImage is added
-    /// again.
+    /// command is the image itself, as does a copy installed by hand. An
+    /// entry written before this release passes no link, so it does not
+    /// count until the AppImage is added again.
     fn own_desktop_id(&self) -> Option<String> {
         // The first entry of that name is the one the desktop uses.
         if let Some(path) = self
@@ -150,7 +162,7 @@ impl Dirs {
         {
             return opens_mail_links(&KeyFile::read(&path).ok()??).then(|| DESKTOP_ID.to_owned());
         }
-        let image = self.appimage.as_deref()?;
+        let own = self.program.as_deref()?;
         let applications = self.data.first()?.join("applications");
         fs::read_dir(applications)
             .ok()?
@@ -162,11 +174,27 @@ impl Dirs {
                     entry
                         .get("Desktop Entry", "Exec")
                         .and_then(exec_program)
-                        .is_some_and(|program| Path::new(&program) == image)
+                        .and_then(|program| self.command(&program))
+                        .is_some_and(|program| same_file(&program, own))
                         && opens_mail_links(&entry)
                 })
             })
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
+    }
+
+    /// The file an `Exec` line's program starts: its full path, or for a
+    /// name alone the first executable of that name on `$PATH`, as the
+    /// Desktop Entry specification has desktops look it up.
+    fn command(&self, program: &str) -> Option<PathBuf> {
+        if program.contains('/') {
+            return Path::new(program)
+                .is_absolute()
+                .then(|| PathBuf::from(program));
+        }
+        self.search
+            .iter()
+            .map(|directory| directory.join(program))
+            .find(|path| executable(path))
     }
 
     /// The application that opens mail links: the first installed default
@@ -243,6 +271,22 @@ fn opens_mail_links(entry: &KeyFile) -> bool {
             .any(|argument| argument.eq_ignore_ascii_case("%u"))
     });
     declared && passes
+}
+
+/// Whether two paths name one file, also through a symbolic link.
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (fs::canonicalize(a), fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
+/// A file the user may run.
+fn executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
 /// The program an `Exec` line starts, unquoted.
@@ -408,7 +452,8 @@ mod tests {
                     .iter()
                     .map(|desktop| (*desktop).to_owned())
                     .collect(),
-                appimage: None,
+                program: None,
+                search: Vec::new(),
             };
             Self { _root: root, dirs }
         }
@@ -546,7 +591,7 @@ mod tests {
         assert_eq!(fixture.dirs.own_desktop_id(), None);
         assert!(fixture.dirs.set_default().is_err());
 
-        fixture.dirs.appimage = Some(PathBuf::from("/home/me/Apps/Flectar \"Mail\".AppImage"));
+        fixture.dirs.program = Some(PathBuf::from("/home/me/Apps/Flectar \"Mail\".AppImage"));
         fixture.install(
             0,
             "appimagekit_0123-Flectar_Mail.desktop",
@@ -564,6 +609,72 @@ mod tests {
         // The entry the packages install is preferred when there is one.
         fixture.install(1, DESKTOP_ID, ENTRY);
         assert_eq!(fixture.dirs.own_desktop_id().as_deref(), Some(DESKTOP_ID));
+    }
+
+    #[test]
+    fn a_copy_installed_by_hand_is_found_through_a_link_to_it() {
+        let mut fixture = Fixture::new(&[]);
+        let bin = fixture._root.path().join("opt/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let executable = bin.join("flectar-mail");
+        fs::write(&executable, "").unwrap();
+        let link = fixture._root.path().join("flectar-mail-dev");
+        std::os::unix::fs::symlink(&executable, &link).unwrap();
+        fixture.dirs.program = Some(executable);
+        fixture.install(
+            0,
+            "flectar-mail-dev.desktop",
+            &format!(
+                "[Desktop Entry]\nExec={} %U\nMimeType=x-scheme-handler/mailto;\n",
+                link.display()
+            ),
+        );
+        assert_eq!(
+            fixture.dirs.own_desktop_id().as_deref(),
+            Some("flectar-mail-dev.desktop")
+        );
+    }
+
+    #[test]
+    fn an_entry_that_names_the_command_alone_is_found_on_the_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut fixture = Fixture::new(&[]);
+        let root = fixture._root.path().to_owned();
+        let command = |directory: &str, mode: u32| {
+            let path = root.join(directory).join("flectar-mail");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            path
+        };
+        // A file that is not executable is passed over, as desktops do.
+        command("docs", 0o644);
+        let own = command("home/me/.local/bin", 0o755);
+        fixture.dirs.program = Some(own.clone());
+        fixture.dirs.search = vec![root.join("docs"), own.parent().unwrap().to_owned()];
+        fixture.install(
+            0,
+            "flectar-mail.desktop",
+            "[Desktop Entry]\nExec=flectar-mail %U\nMimeType=x-scheme-handler/mailto;\n",
+        );
+        assert_eq!(
+            fixture.dirs.own_desktop_id().as_deref(),
+            Some("flectar-mail.desktop")
+        );
+
+        // The name starts whichever copy comes first on the path.
+        let other = command("usr/bin", 0o755);
+        let search = &mut fixture.dirs.search;
+        search.insert(0, other.parent().unwrap().to_owned());
+        assert_eq!(fixture.dirs.own_desktop_id(), None);
+        // A relative path names no file of its own.
+        fixture.dirs.search.clear();
+        fixture.install(
+            0,
+            "flectar-mail.desktop",
+            "[Desktop Entry]\nExec=bin/flectar-mail %U\nMimeType=x-scheme-handler/mailto;\n",
+        );
+        assert_eq!(fixture.dirs.own_desktop_id(), None);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { HorizontalBox, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Button } from "../components/button.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
 import { LineEdit } from "../components/controls.slint";
@@ -15,6 +15,7 @@ component EventTimeFields inherits VerticalLayout {
     in property <color> label-color;
     in-out property <string> date;
     in-out property <string> time;
+    callback edited;
     spacing: 4px;
     Text {
         text: root.label;
@@ -30,12 +31,14 @@ component EventTimeFields inherits VerticalLayout {
             text <=> root.date;
             placeholder-text: @tr("YYYY-MM-DD");
             input-label: root.date-label;
+            edited => { root.edited(); }
         }
         if !root.all-day : LineEdit {
             height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
             text <=> root.time;
             placeholder-text: root.time-placeholder;
             input-label: root.time-label;
+            edited => { root.edited(); }
         }
     }
 }
@@ -70,6 +73,8 @@ export component CalendarEventDialog inherits Rectangle {
     in property <bool> calendar_event_untitled: false;
     // Title, start date/time, end date/time, color, and series scope.
     callback calendar-save-event(string, string, string, string, string, int, bool);
+    callback calendar-editor-start-changed;
+    callback calendar-editor-end-changed;
     private property <bool> asking-series: false;
 
     function save(series: bool) {
@@ -103,7 +108,8 @@ export component CalendarEventDialog inherits Rectangle {
                 fields-scroll := ScrollView {
                     x: 20px;
                     y: event-heading.y + event-heading.height + 12px;
-                    width: parent.width - 40px;
+                    // The scrollbar occupies the margin, not the fields' edge.
+                    width: parent.width - 24px;
                     height: max(0px, event-divider.y - self.y - 12px);
                     content-width: self.visible-width;
                     horizontal-scrollbar-policy: always-off;
@@ -111,7 +117,7 @@ export component CalendarEventDialog inherits Rectangle {
                     event-fields := VerticalLayout {
                         x: 0px;
                         y: 0px;
-                        width: fields-scroll.visible-width;
+                        width: max(0px, fields-scroll.visible-width - 16px);
                         height: self.preferred-height;
                         padding: 4px;
                         spacing: 16px;
@@ -141,6 +147,7 @@ export component CalendarEventDialog inherits Rectangle {
                             date <=> root.calendar_event_date;
                             time <=> root.calendar_event_time;
                             time-placeholder: root.time-placeholder;
+                            edited => { root.calendar-editor-start-changed(); }
                         }
                         EventTimeFields {
                             label: @tr("TO");
@@ -152,12 +159,12 @@ export component CalendarEventDialog inherits Rectangle {
                             date <=> root.calendar_event_end_date;
                             time <=> root.calendar_event_end_time;
                             time-placeholder: root.time-placeholder;
+                            edited => { root.calendar-editor-end-changed(); }
                         }
                         VerticalLayout {
                             spacing: 4px;
                             Text { text: @tr("CALENDAR"); color: root.muted-text; font-size: TypeScale.caption; font-weight: 700; wrap: word-wrap; }
-                            HorizontalBox {
-                                padding: 0px;
+                            HorizontalLayout {
                                 spacing: 8px;
                                 for color in [0, 1, 2, 3] : Rectangle {
                                     height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;

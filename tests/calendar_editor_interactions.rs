@@ -1,6 +1,7 @@
 //! Render and drive the production start/end editor without an account or display.
 use i_slint_core::accessibility::AccessibleStringProperty;
-use i_slint_core::item_tree::ItemRc;
+use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
+use i_slint_core::items::Flickable;
 use i_slint_core::window::WindowInner;
 use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
@@ -13,6 +14,10 @@ use std::{
     rc::Rc,
     time::Duration,
 };
+#[path = "../src/calendar_editor.rs"]
+mod editor_timing;
+use chrono::{NaiveDate, NaiveTime};
+use editor_timing::EditorTiming;
 
 slint::slint! {
     #[edition = "1.19"]
@@ -35,6 +40,8 @@ slint::slint! {
         in-out property <string> end-date: "2026-12-10";
         in-out property <string> end-time: "10:00";
         callback saved(string, string, string, string, string, int, bool);
+        callback start-changed;
+        callback end-changed;
         init => { Palette.color-scheme = ColorScheme.light; }
         changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
         background: AppTheme.surface;
@@ -59,6 +66,8 @@ slint::slint! {
             calendar_event_repeats: root.repeats;
             calendar_event_opened_date: "2026-12-10";
             calendar_event_all_day: root.all-day;
+            calendar-editor-start-changed => { root.start-changed(); }
+            calendar-editor-end-changed => { root.end-changed(); }
             calendar-save-event(title, date, time, end-date, end-time, color, series) => {
                 root.saved(title, date, time, end-date, end-time, color, series);
             }
@@ -182,6 +191,29 @@ fn editor_submits_both_endpoints_and_preserves_series_scope_and_all_day_dates() 
     ui.global::<MotionSettings>().set_enabled(false);
     let saved = Rc::new(RefCell::new(Vec::new()));
     let result = saved.clone();
+    let timing = Rc::new(RefCell::new(EditorTiming::default()));
+    let timing_for_start = timing.clone();
+    let weak = ui.as_weak();
+    ui.on_start_changed(move || {
+        let ui = weak.upgrade().unwrap();
+        let Ok(date) = NaiveDate::parse_from_str(&ui.get_start_date(), "%Y-%m-%d") else {
+            return;
+        };
+        let time = if ui.get_all_day() {
+            NaiveTime::MIN
+        } else {
+            let Ok(time) = NaiveTime::parse_from_str(&ui.get_start_time(), "%H:%M") else {
+                return;
+            };
+            time
+        };
+        if let Some(end) = timing_for_start.borrow().followed_end(date.and_time(time)) {
+            ui.set_end_date(end.date().format("%Y-%m-%d").to_string().into());
+            ui.set_end_time(end.time().format("%H:%M").to_string().into());
+        }
+    });
+    let timing_for_end = timing.clone();
+    ui.on_end_changed(move || timing_for_end.borrow_mut().edit_end());
     ui.on_saved(
         move |title, start_date, start_time, end_date, end_time, _, series| {
             result.borrow_mut().push(Saved {
@@ -231,6 +263,54 @@ fn editor_submits_both_endpoints_and_preserves_series_scope_and_all_day_dates() 
             assert_eq!(last.end_time, "10:00");
         }
     }
+    for editing in [false, true] {
+        ui.set_editing(editing);
+        timing.replace(EditorTiming::default());
+        ui.set_start_date("2026-12-08".into()); // Tuesday
+        ui.set_start_time("09:00".into());
+        ui.set_end_date("2026-12-08".into());
+        ui.set_end_time("10:00".into());
+        replace(&ui, "Start date", "2026-12-07"); // Monday
+        assert_eq!(ui.get_end_date(), "2026-12-07");
+        assert_eq!(ui.get_end_time(), "10:00");
+        replace(&ui, "Start date", "2026-12-09"); // Wednesday
+        assert_eq!(ui.get_end_date(), "2026-12-09");
+        replace(&ui, "Start time", "09:30");
+        assert_eq!(ui.get_end_time(), "10:30");
+        replace(&ui, "Start time", "not a time");
+        assert_eq!(ui.get_end_time(), "10:30");
+        replace(&ui, "Start time", "23:30");
+        assert_eq!(ui.get_end_date(), "2026-12-10");
+        assert_eq!(ui.get_end_time(), "00:30");
+        let start = NaiveDate::from_ymd_opt(2026, 12, 9)
+            .unwrap()
+            .and_hms_opt(23, 30, 0)
+            .unwrap();
+        let end = timing.borrow().followed_end(start).unwrap();
+        let (start_ms, end_ms) = timing.borrow().new_event_times(start, end).unwrap();
+        assert_eq!(end_ms - start_ms, 3_600_000);
+        replace(&ui, "End time", "01:15");
+        assert!(timing.borrow().end_edited());
+        replace(&ui, "Start time", "22:00");
+        assert_eq!(ui.get_end_date(), "2026-12-10");
+        assert_eq!(ui.get_end_time(), "01:15");
+        render(
+            &window,
+            if editing {
+                "moved-existing"
+            } else {
+                "moved-new"
+            },
+        );
+        click(&ui, if editing { "Save" } else { "Create" });
+        assert_eq!(saved.borrow().last().unwrap().end_time, "01:15");
+    }
+    ui.set_editing(false);
+    timing.replace(EditorTiming::default());
+    ui.set_start_date("2026-12-10".into());
+    ui.set_start_time("09:00".into());
+    ui.set_end_date("2026-12-10".into());
+    ui.set_end_time("10:00".into());
     // Both rows are editable with the keyboard, including an overnight range.
     replace(&ui, "Start time", "23:30");
     replace(&ui, "End date", "2026-12-12");
@@ -270,6 +350,15 @@ fn editor_submits_both_endpoints_and_preserves_series_scope_and_all_day_dates() 
     assert!(!saved.borrow().last().unwrap().series);
     ui.set_repeats(false);
     ui.set_all_day(true);
+    ui.set_start_date("2026-12-10".into());
+    ui.set_end_date("2026-12-12".into());
+    timing.replace(EditorTiming::new(Some(3 * 86_400_000), true));
+    render(&window, "all-day-before-move");
+    replace(&ui, "Start date", "2026-12-09");
+    assert_eq!(ui.get_end_date(), "2026-12-11");
+    replace(&ui, "End date", "2026-12-12");
+    replace(&ui, "Start date", "2026-12-08");
+    assert_eq!(ui.get_end_date(), "2026-12-12");
     for dark in [false, true] {
         ui.set_dark(dark);
         render(
@@ -283,7 +372,34 @@ fn editor_submits_both_endpoints_and_preserves_series_scope_and_all_day_dates() 
     }
     // Actions remain reachable when the keyboard reduces the available height.
     ui.window().set_size(slint::PhysicalSize::new(390, 400));
-    render(&window, "phone-short");
+    for dark in [false, true] {
+        ui.set_dark(dark);
+        render(
+            &window,
+            if dark {
+                "phone-short-dark"
+            } else {
+                "phone-short-light"
+            },
+        );
+        let title = labelled(&ui, "Event title").unwrap();
+        let rect = title.geometry();
+        let text_right = title.map_to_window(rect.origin).x + rect.size.width;
+        assert!(text_right <= 355.);
+        let mut ancestor = title.parent_item(ParentItemTraversalMode::StopAtPopups);
+        let mut scroll_right = None;
+        while let Some(item) = ancestor {
+            if item.downcast::<Flickable>().is_some() {
+                let rect = item.geometry();
+                scroll_right = Some(item.map_to_window(rect.origin).x + rect.size.width);
+                break;
+            }
+            ancestor = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+        }
+        // The text's 12px inset plus a separate scrollbar gutter. The old
+        // layout left only 16px here, drawing the bar over the field border.
+        assert!(scroll_right.unwrap() - text_right >= 28.);
+    }
     click(&ui, "Save");
     click(&ui, "Cancel");
     assert!(!ui.get_open());
