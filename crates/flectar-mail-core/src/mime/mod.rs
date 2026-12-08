@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 mod embedded;
 pub mod flowed;
+mod html_text;
 mod nesting;
 mod seven_bit;
 
@@ -16,6 +17,7 @@ pub use seven_bit::{seven_bit, seven_bit_for_signing};
 
 pub use embedded::{EmbeddedHeaders, is_message_type, message_file_name, message_file_stem};
 pub(crate) use embedded::{planned_messages, shows_in_body, with_messages};
+pub(crate) use html_text::html_to_text;
 
 /// Retains our submission identity when a provider replaces Message-ID.
 pub const SUBMISSION_ID_HEADER: &str = "X-Flectar-Submission-ID";
@@ -1516,7 +1518,7 @@ pub fn sanitize_html(html: &str) -> String {
     sanitized_document(html).unwrap_or_else(|| {
         // Markup nested deeper than that keeps only its text, which is flat,
         // so it never comes back here.
-        let text = mail_parser::decoders::html::html_to_text(html);
+        let text = html_to_text(html);
         sanitized_document(&mail_parser::decoders::html::text_to_html(&text)).unwrap_or_default()
     })
 }
@@ -1783,7 +1785,7 @@ pub fn make_snippet(text: &str) -> String {
 /// length and whitespace rules. `ammonia::clean_text` is an HTML *escaper*,
 /// not a tag stripper, and caused previews such as `&#10;&lt;div...`.
 pub fn make_html_snippet(html: &str) -> String {
-    make_snippet(&mail_parser::decoders::html::html_to_text(html))
+    make_snippet(&html_to_text(html))
 }
 
 /// Build a preview with the same precedence everywhere. A whitespace-only
@@ -1801,11 +1803,7 @@ pub fn body_text<'a>(
 ) -> Option<std::borrow::Cow<'a, str>> {
     text.filter(|value| !value.trim().is_empty())
         .map(std::borrow::Cow::Borrowed)
-        .or_else(|| {
-            html.map(|html| {
-                std::borrow::Cow::Owned(mail_parser::decoders::html::html_to_text(html))
-            })
-        })
+        .or_else(|| html.map(|html| std::borrow::Cow::Owned(html_to_text(html))))
 }
 
 /// A `cid:` reference to an inline image in a body: an image's `src` or a
@@ -3524,14 +3522,20 @@ pub fn preview(raw: &[u8], text: &str) -> Vec<u8> {
     out
 }
 
-/// The text of `message`'s first text body, as `body_text(0)` gives it, with
-/// a format=flowed part's paragraphs each back on one line (RFC 3676).
+/// The text of `message`'s first text body, with a format=flowed part's
+/// paragraphs each back on one line (RFC 3676). A message without a plain
+/// part reads as its HTML, converted as every HTML body is.
 pub(crate) fn first_body_text(message: &mail_parser::Message<'_>) -> Option<String> {
-    let text = message.body_text(0)?;
-    let format = message.text_part(0).map_or(flowed::Format::Fixed, |part| {
-        flowed::Format::of(part.content_type())
-    });
-    Some(format.read(&text).into_owned())
+    let part = message.text_part(0)?;
+    match &part.body {
+        mail_parser::PartType::Text(text) => Some(
+            flowed::Format::of(part.content_type())
+                .read(text)
+                .into_owned(),
+        ),
+        mail_parser::PartType::Html(html) => Some(html_to_text(html)),
+        _ => None,
+    }
 }
 
 pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
@@ -5163,6 +5167,32 @@ mod tests {
         assert_eq!(
             make_body_snippet(Some("\r\n\t"), Some("<p>HTML fallback</p>")),
             "HTML fallback"
+        );
+    }
+
+    #[test]
+    fn html_only_mail_keeps_its_words_apart() {
+        // As a Google Scholar alert comes: no plain part, a style sheet with
+        // a type in a head with a language, and blocks with nothing between.
+        let raw = "From: Scholar Alerts <alerts@scholar.example>\r\n\
+            MIME-Version: 1.0\r\n\
+            Content-Type: text/html; charset=utf-8\r\n\
+            \r\n\
+            <html><head lang=\"en\"><style type=\"text/css\">.gse{padding:0}</style></head>\
+            <body><h3>Sparse attention</h3><div>A Smith&nbsp;- arXiv, 2026</div>\
+            <table><tr><td>Save</td><td>Twitter</td></tr></table></body></html>";
+        let parsed = parse_message(raw.as_bytes()).unwrap();
+        assert_eq!(
+            parsed.text.as_deref(),
+            Some("Sparse attention\nA Smith\u{a0}- arXiv, 2026\nSave Twitter\n")
+        );
+        assert_eq!(
+            parsed.snippet,
+            "Sparse attention A Smith - arXiv, 2026 Save Twitter"
+        );
+        assert_eq!(
+            make_html_snippet("<div>New articles</div><div>Citations</div>"),
+            "New articles Citations"
         );
     }
 
