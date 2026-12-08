@@ -7,11 +7,18 @@ use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 slint::slint! {
     #[edition = "1.19"]
     import { SidebarItem, SidebarSectionHeader } from "../ui/components/sidebar-controls.slint";
+    import { MailboxRole, SidebarVisibility } from "../ui/models.slint";
+    export { MailboxRole, SidebarVisibility }
+    export { SidebarViewsUi } from "../ui/sidebar-views.slint";
 
     export component SidebarRowHarness inherits Window {
         width: 260px;
@@ -43,6 +50,20 @@ slint::slint! {
             account-menu: true;
             toggled(open) => { root.account-toggles += 1; }
             check-mail => { root.checks += 1; }
+        }
+        SidebarItem {
+            y: 120px;
+            width: parent.width;
+            label: "Spam";
+            scope: "Spam";
+            view: { role: MailboxRole.spam, visibility: SidebarVisibility.always, offers-if-not-empty: true };
+        }
+        SidebarItem {
+            y: 160px;
+            width: parent.width;
+            label: "Sent";
+            scope: "Sent";
+            view: { role: MailboxRole.sent, visibility: SidebarVisibility.always, offers-if-not-empty: false };
         }
     }
 }
@@ -149,4 +170,25 @@ fn rows_take_taps_and_open_their_menus_on_right_click_or_hold() {
     run_first_menu_item(ui.window());
     assert_eq!(ui.get_checks(), 1, "a right-click opens the account's menu");
     assert_eq!(ui.get_account_toggles(), 1, "without folding the account");
+
+    // A built-in mailbox's menu opens a page of choices for when the sidebar
+    // shows it, where Sent has no "If not empty", which it would never be.
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    ui.global::<SidebarViewsUi>().on_choose({
+        let chosen = chosen.clone();
+        move |role, visibility| chosen.borrow_mut().push((role, visibility))
+    });
+    for y in [134.0, 174.0] {
+        click(ui.window(), 150.0, y, PointerEventButton::Right);
+        // "Show in sidebar", then the choice after "Always".
+        run_first_menu_item(ui.window());
+        run_first_menu_item(ui.window());
+    }
+    assert_eq!(
+        *chosen.borrow(),
+        [
+            (MailboxRole::Spam, SidebarVisibility::IfNotEmpty),
+            (MailboxRole::Sent, SidebarVisibility::UnderMore),
+        ]
+    );
 }

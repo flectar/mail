@@ -651,18 +651,19 @@ fn snooze(
     let Some(core) = state.borrow().core.clone() else {
         return false;
     };
+    // A notice tells when the mail comes back, or why it couldn't wait.
     match mail_work::enqueue(state, core, operations) {
         Ok(()) => {
             if let Some(at) = at {
-                app.set_render_status(UiMessage::detail(
-                    "Snoozed until {}",
-                    when_label(at, Local::now()),
-                ));
+                crate::undo::tell(
+                    app,
+                    UiMessage::detail("Snoozed until {}", when_label(at, Local::now())),
+                );
             }
             true
         }
         Err(error) => {
-            app.set_render_status(UiMessage::detail("Could not snooze mail: {}", error));
+            crate::undo::tell(app, UiMessage::detail("Could not snooze mail: {}", error));
             false
         }
     }
