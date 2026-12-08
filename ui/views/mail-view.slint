@@ -38,6 +38,8 @@ export component MailView inherits FocusScope {
     in property <bool> profiles-in-sidebar: false;
     in property <MailProfileRow> active_mail_profile;
     in property <int> account_count;
+    // Whether the list can hold more than one account's mail.
+    in property <bool> spans_accounts: true;
     callback select_mail_profile(string);
     callback create_mail_profile();
     in-out property <string> folder_filter_query: "";
@@ -384,7 +386,7 @@ export component MailView inherits FocusScope {
             }
 
             desktop-list-pane := MailListPane {
-                account-count: root.account_count;
+                spans-accounts: root.spans_accounts;
                 restores-scroll: !root.single-pane;
                 width: root.effective-list-pane-width;
                 show-avatars: root.show-avatars;
@@ -580,7 +582,7 @@ export component MailView inherits FocusScope {
             }
 
             compact-list-pane := MailListPane {
-                account-count: root.account_count;
+                spans-accounts: root.spans_accounts;
                 restores-scroll: root.single-pane;
                 loading: root.loading;
                 visible: root.compact-page == "list";
