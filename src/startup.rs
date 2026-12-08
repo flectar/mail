@@ -136,6 +136,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             send_at: None,
             send_error: None,
             send_uncertain: false,
+            send_waiting: false,
             reply_reminder_at: None,
             reply_reminder_due: false,
             to: String::new(),
@@ -650,6 +651,8 @@ pub(crate) struct PendingCoreUpdates {
     pub(crate) action_error: Option<String>,
     /// A send ended without the mail server confirming it.
     pub(crate) send_uncertain: bool,
+    /// A send was tried, so the Scheduled view shows how it went.
+    pub(crate) send_tried: bool,
     /// What became of the latest mail copied or moved to other accounts.
     pub(crate) transfers: Option<TransferReport>,
     /// A sync counted older unread mail only on the server again.
@@ -873,18 +876,31 @@ pub(crate) fn spawn_core_event_listener(
                     error: Some(error),
                     ..
                 }) if state == "failed" => {
-                    pending
+                    let mut pending = pending
                         .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .action_error = Some(error);
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    pending.action_error = Some(error);
+                    pending.send_tried = true;
                     true
                 }
                 // A send the mail server may have taken without saying so.
                 Ok(CoreEvent::ActionState { state, .. }) if state == "uncertain" => {
+                    let mut pending = pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    pending.send_uncertain = true;
+                    pending.send_tried = true;
+                    true
+                }
+                // An action waits to be tried again, as a send after a
+                // sign-in the server refused.
+                Ok(CoreEvent::ActionState { state, .. })
+                    if state == "paused" || state == "retrying" =>
+                {
                     pending
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .send_uncertain = true;
+                        .send_tried = true;
                     true
                 }
                 Ok(CoreEvent::TransfersFinished(report)) => {
@@ -1473,6 +1489,7 @@ mod warm_start_tests {
             send_at: None,
             send_error: None,
             send_uncertain: false,
+            send_waiting: false,
             reply_reminder_at: None,
             reply_reminder_due: false,
             to: "secret-recipient@example.com".into(),

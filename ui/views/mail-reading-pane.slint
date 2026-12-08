@@ -559,6 +559,9 @@ export component MailReadingPane inherits FocusScope {
     private property <string> waiting-text: root.scheduled
         ? (SendLaterUi.open-send-uncertain
             ? @tr("May have gone out. Check Sent first.")
+            : SendLaterUi.open-send-waiting && SendLaterUi.open-send-error != ""
+            // The send is tried again later. {} says why it hasn't gone out yet.
+            ? @tr("Not sent yet: {}", SendLaterUi.open-send-error)
             : SendLaterUi.open-send-error != ""
             ? @tr("Not sent: {}", SendLaterUi.open-send-error)
             : @tr("Sends {}", SendLaterUi.open-send-time))
