@@ -1988,16 +1988,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // a launch that only forwards to a running instance should exit before
     // any renderer or window is initialized. Everything that uses it is
     // declared later and dropped first, so the runtime shuts down last.
-    let app_runtime = app_runtime::AppRuntime::new(
-        tokio::runtime::Builder::new_multi_thread()
-            // Mail sync is I/O-bound. Avoid reserving one Tokio worker per
-            // logical CPU in a desktop shell while leaving room for the UI,
-            // Blitz renderer, and the core's dedicated DB threads.
-            .worker_threads(2)
-            .max_blocking_threads(2)
-            .enable_all()
-            .build()?,
-    );
+    let app_runtime = app_runtime::AppRuntime::start()?;
     let runtime = app_runtime.handle().clone();
     #[cfg(desktop)]
     let launch_links = mailto_links::launch_links(std::env::args_os().skip(1));
