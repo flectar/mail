@@ -782,6 +782,7 @@ mod tests {
                 )
                 .unwrap();
             }
+            pixels
         };
         for (device, width, height) in [
             ("desktop", 1320, 1000),
@@ -791,21 +792,32 @@ mod tests {
         ] {
             for mode in ["light", "dark"] {
                 app.set_theme_mode(mode.into());
-                capture(&format!("{device}-{mode}-fields"), width, height);
+                let fields = capture(&format!("{device}-{mode}-fields"), width, height);
+                // Use the outer scroll gutter, not the fixed heading or the
+                // description's nested scroll surface on a short window.
+                let scroll_at = slint::LogicalPosition::new(
+                    if device == "desktop" {
+                        width as f32 / 2. + 270.
+                    } else {
+                        width as f32 - 10.
+                    },
+                    height as f32 / 2.,
+                );
                 app.window()
                     .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
-                        position: slint::LogicalPosition::new(width as f32 / 2., 110.),
+                        position: scroll_at,
                         delta_x: 0.,
                         delta_y: -3000.,
                     });
-                capture(&format!("{device}-{mode}-description"), width, height);
+                let details = capture(&format!("{device}-{mode}-description"), width, height);
+                assert!(fields != details, "the form scrolls to the description");
                 assert!(
                     description.get_tiles().row_count() > 0,
                     "native description is painted"
                 );
                 app.window()
                     .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
-                        position: slint::LogicalPosition::new(width as f32 / 2., 110.),
+                        position: scroll_at,
                         delta_x: 0.,
                         delta_y: 3000.,
                     });
