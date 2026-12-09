@@ -36,6 +36,10 @@ pub struct TokenProvider {
 }
 
 const PLATFORM_GOOGLE_PREFIX: &str = "flectar-platform-google-v1:";
+/// What a Play services sign-in stores as its OAuth client. Play services
+/// picks the client from the app's signing certificate and doesn't say which
+/// it was. Nothing reads it back, since a refresh asks Play services again.
+pub(crate) const PLATFORM_GOOGLE_CLIENT: &str = "flectar-platform-google";
 const MAX_OAUTH_TOKEN_BYTES: usize = 256 * 1024;
 const MAX_OAUTH_REGISTRATION_BYTES: usize = 64 * 1024;
 const MAX_TOKEN_LIFETIME_SECONDS: i64 = 366 * 24 * 60 * 60;
