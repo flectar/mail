@@ -2,7 +2,7 @@ use crate::error::Result;
 use crate::models::*;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use super::{parse_addrs, parse_json_column};
+use super::{is_a_file, parse_addrs, parse_json_column};
 
 fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
     Ok(ThreadSummary {
@@ -40,6 +40,7 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
                 mime_type,
                 size,
                 is_inline: false,
+                in_body: false,
             }),
         attachment_total: row.get("attachment_total")?,
     })
@@ -52,7 +53,8 @@ fn parse_id_list(csv: &str) -> Vec<i64> {
         .collect()
 }
 
-const SUMMARY_SELECT: &str = "
+const SUMMARY_SELECT: &str = concat!(
+    "
     SELECT t.id, t.account_id, a.email AS account_email,
            COALESCE((SELECT json_group_array(si.email)
                      FROM sender_identities si
@@ -84,14 +86,19 @@ const SUMMARY_SELECT: &str = "
              AS verification_code,
            (SELECT json_array(f.id, f.filename, f.mime_type, f.size)
               FROM messages fm JOIN attachments f ON f.message_id = fm.id
-              WHERE fm.thread_id = t.id AND f.is_inline = 0
+              WHERE fm.thread_id = t.id AND ",
+    is_a_file!("f"),
+    "
               ORDER BY fm.date DESC, f.id LIMIT 1) AS first_attachment,
            (SELECT COUNT(*)
               FROM messages fm JOIN attachments f ON f.message_id = fm.id
-              WHERE fm.thread_id = t.id AND f.is_inline = 0) AS attachment_total
+              WHERE fm.thread_id = t.id AND ",
+    is_a_file!("f"),
+    ") AS attachment_total
     FROM threads t
     JOIN accounts a ON a.id = t.account_id
-    LEFT JOIN snoozes s ON s.thread_id = t.id";
+    LEFT JOIN snoozes s ON s.thread_id = t.id"
+);
 
 pub fn create(
     conn: &Connection,
@@ -685,6 +692,7 @@ fn message_summary_from_row(row: &Row) -> rusqlite::Result<MessageSummary> {
                 mime_type,
                 size,
                 is_inline: false,
+                in_body: false,
             }),
         attachment_total: row.get("attachment_total")?,
     })
@@ -692,7 +700,8 @@ fn message_summary_from_row(row: &Row) -> rusqlite::Result<MessageSummary> {
 
 /// A message as a list row, with its conversation joined as `t` for the
 /// conversation-level filters `build_filter` shares between groupings.
-const MESSAGE_SUMMARY_SELECT: &str = "
+const MESSAGE_SUMMARY_SELECT: &str = concat!(
+    "
     SELECT m.id, m.thread_id, m.account_id, a.email AS account_email,
            COALESCE((SELECT json_group_array(si.email)
                      FROM sender_identities si
@@ -722,14 +731,19 @@ const MESSAGE_SUMMARY_SELECT: &str = "
            m.verification_code,
            (SELECT json_array(f.id, f.filename, f.mime_type, f.size)
               FROM attachments f
-              WHERE f.message_id = m.id AND f.is_inline = 0
+              WHERE f.message_id = m.id AND ",
+    is_a_file!("f"),
+    "
               ORDER BY f.id LIMIT 1) AS first_attachment,
            (SELECT COUNT(*) FROM attachments f
-              WHERE f.message_id = m.id AND f.is_inline = 0) AS attachment_total
+              WHERE f.message_id = m.id AND ",
+    is_a_file!("f"),
+    ") AS attachment_total
     FROM messages m
     JOIN threads t ON t.id = m.thread_id
     JOIN accounts a ON a.id = m.account_id
-    LEFT JOIN snoozes s ON s.thread_id = m.thread_id";
+    LEFT JOIN snoozes s ON s.thread_id = m.thread_id"
+);
 
 /// One page of the message timeline for the scope in `args`, in
 /// `args.order`. `args.cursor` is ignored; messages page by `cursor`.
@@ -1006,13 +1020,19 @@ mod tests {
             conn.last_insert_rowid()
         };
 
-        // Inline images belong to the body.
-        add_file(first, "logo.png", Some(900), true);
+        // Images the body shows through `cid:` links belong to it.
+        conn.execute(
+            "INSERT INTO attachments (message_id, filename, mime_type, size, content_id, is_inline)
+             VALUES (?1, 'logo.png', 'image/png', 900, 'logo@acme.test', 1)",
+            [first],
+        )
+        .unwrap();
         assert!(summary().first_attachment.is_none());
         assert_eq!(summary().attachment_total, 0);
 
         let invoice = add_file(first, "invoice.pdf", Some(52_000), false);
-        add_file(first, "terms.pdf", Some(8_000), false);
+        // An inline file the body doesn't show is a file all the same.
+        add_file(first, "terms.pdf", Some(8_000), true);
         let file = summary().first_attachment.unwrap();
         assert_eq!(file.id, invoice);
         assert_eq!(file.filename.as_deref(), Some("invoice.pdf"));

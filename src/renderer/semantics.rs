@@ -258,6 +258,22 @@ impl GpuEmailRenderer {
         let hit = email.document.hit(x / self.zoom, y / self.zoom)?;
         anchor_url_for_node(&email.document, hit.node_id)
     }
+    /// The attachment that the image at a point shows, when it is one of
+    /// the message's own: the core names it on each image it draws in.
+    pub fn image_at(&self, x: f32, y: f32) -> Option<i64> {
+        let email = self.email.as_ref()?;
+        let hit = email.document.hit(x / self.zoom, y / self.zoom)?;
+        let node = email.document.get_node(hit.node_id)?;
+        if !node.data.is_element_with_tag_name(&local_name!("img")) {
+            return None;
+        }
+        node.data
+            .attr(blitz_dom::LocalName::from(
+                flectar_mail_core::mime::IMAGE_ATTACHMENT_ATTRIBUTE,
+            ))?
+            .parse()
+            .ok()
+    }
     /// Where a link to `fragment` within the message scrolls to. Like a
     /// browser, it targets the first element with that id, or else the first
     /// `<a>` with that name, and opens the closed sections around it.

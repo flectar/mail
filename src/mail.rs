@@ -1437,14 +1437,22 @@ impl CoreMailSource {
             self.answering_account(message).await?;
         // The original's own images come inline, fetched now if they weren't
         // yet: the thread leaves those still downloading as cid: links, which
-        // a reply or forward could not carry.
-        let html_body =
-            match tokio::time::timeout(COMPOSE_IMAGES_WAIT, self.core.get_body(message.id)).await {
-                Ok(Ok(detail)) => detail.html_body,
-                _ => None,
-            }
-            .or_else(|| message.html_body.clone())
-            .filter(|html| !html.trim().is_empty());
+        // a reply or forward could not carry. Its files are those the HTML
+        // it carries doesn't show, whatever their disposition says.
+        let (html_body, attachments) = match tokio::time::timeout(
+            COMPOSE_IMAGES_WAIT,
+            self.core.get_body_for_compose(message.id),
+        )
+        .await
+        {
+            Ok(Ok(detail)) if detail.html_body.is_some() => (detail.html_body, detail.attachments),
+            _ => (message.html_body.clone(), message.attachments.clone()),
+        };
+        let html_body = html_body.filter(|html| !html.trim().is_empty());
+        let attachments = attachments
+            .into_iter()
+            .filter(|attachment| html_body.is_none() || !attachment.in_body)
+            .collect();
 
         Ok(ComposeSource {
             message_id: message.id,
@@ -1463,13 +1471,7 @@ impl CoreMailSource {
                 .filter(|body| !body.trim().is_empty())
                 .unwrap_or_else(|| message.snippet.clone()),
             html_body,
-            // Images shown in the text are part of it, not files.
-            attachments: message
-                .attachments
-                .iter()
-                .filter(|attachment| !attachment.is_inline)
-                .cloned()
-                .collect(),
+            attachments,
         })
     }
 
@@ -5576,6 +5578,7 @@ mod tests {
                 mime_type: Some("application/pdf".into()),
                 size: Some(2048),
                 is_inline: false,
+                in_body: false,
             }),
             attachment_total: 2,
         };

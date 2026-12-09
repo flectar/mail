@@ -2478,6 +2478,7 @@ mod tests {
             mime_type: Some("text/plain".into()),
             size: Some(42),
             is_inline: false,
+            in_body: false,
         }];
         let html_ptr = old[0].html.as_ref().unwrap().as_ptr();
         let text_ptr = old[0].text.as_ref().unwrap().as_ptr();
@@ -2707,6 +2708,7 @@ mod tests {
             mime_type: Some("application/pdf".into()),
             size: Some(2048),
             is_inline: false,
+            in_body: false,
         });
         email.attachment_total = 3;
         let row = project_row(&email);
