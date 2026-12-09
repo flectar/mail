@@ -120,7 +120,7 @@ pub fn image_png() -> Option<Vec<u8>> {
         Some(png)
     });
     #[cfg(mobile)]
-    None
+    crate::platform::clipboard_image_png()
 }
 
 pub fn set_primary(text: &str) {

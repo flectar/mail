@@ -3248,6 +3248,7 @@ mod tests {
                 transfer_encoding: "quoted-printable".into(),
                 size: 42,
                 message: None,
+                whole_body: false,
             }],
             attachments: Vec::new(),
             messages: Vec::new(),
@@ -3271,6 +3272,7 @@ mod tests {
             is_inline: false,
             transfer_encoding: "base64".into(),
             message: None,
+            whole_body: false,
         };
         assert_eq!(
             upsert_planned_attachments(&c, message_id, std::slice::from_ref(&planned)).unwrap(),

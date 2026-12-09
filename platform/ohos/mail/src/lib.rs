@@ -347,6 +347,7 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     // from the same read.
     slint_ohos_backend::clipboard::set_read_hook(bridge::read_clipboard);
     flectar_mail::platform::configure_clipboard_html(slint_ohos_backend::clipboard::html);
+    flectar_mail::platform::configure_clipboard_image(slint_ohos_backend::clipboard::image_png);
     let mut platform =
         flectar_mail::PlatformContext::app_private(internal, cache, documents, credentials, oauth);
     platform.external_urls = flectar_mail::ExternalUrlOpener::new(bridge::open_url);

@@ -3,6 +3,7 @@ import { accessibility } from '@kit.AccessibilityKit';
 import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, fileUri, picker, statfs } from '@kit.CoreFileKit';
 import { inputMethod } from '@kit.IMEKit';
+import { image } from '@kit.ImageKit';
 import { i18n } from '@kit.LocalizationKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { preferences } from '@kit.ArkData';
@@ -37,6 +38,8 @@ const CLIPBOARD_FAILED = 2;
 // string has at least as many UTF-8 bytes as UTF-16 units, so longer HTML is
 // never copied into native memory. The paste then uses the text.
 const CLIPBOARD_HTML_LIMIT = 4 * 1024 * 1024;
+// The native side drops a larger staged PNG; don't write one it won't use.
+const CLIPBOARD_IMAGE_LIMIT = 32 * 1024 * 1024;
 const READ_PASTEBOARD: Permissions = 'ohos.permission.READ_PASTEBOARD';
 // A read refused this soon after a Paste from the input method came from it.
 const IME_PASTE_WINDOW = 2000;
@@ -85,7 +88,8 @@ interface FlectarNativeModule {
   suspendPreview?: () => void;
   memoryLevel?: (level: number) => void;
   reduceMotion?: (reduced: boolean) => void;
-  clipboardResult?: (requestId: number, status: number, text: string, html: string) => void;
+  clipboardResult?: (requestId: number, status: number, text: string, html: string,
+    imagePath: string) => void;
   setNotificationAvailability?: (state: number) => void;
 }
 
@@ -730,9 +734,11 @@ struct Index {
     let status = CLIPBOARD_FAILED;
     let text = '';
     let html = '';
+    let imagePath = '';
+    let data: pasteboard.PasteData | undefined = undefined;
     try {
       const board = pasteboard.getSystemPasteboard();
-      const data = await board.getData();
+      data = await board.getData();
       const count = data.getRecordCount();
       if (count === 0 && await board.hasData()) {
         // Nothing although the clipboard holds data. Without the permission
@@ -740,12 +746,17 @@ struct Index {
         // copy failed or ran out of time, which the next paste tries again.
         status = this.pasteboardAllowed() ? CLIPBOARD_FAILED : CLIPBOARD_REFUSED;
       } else {
-        // Like getPrimaryText and getPrimaryHtml, take the first text and the
-        // first HTML of all records, extra entries included. The records'
-        // getData fetches delayed and remote entries off this thread.
-        const types: Array<string> = [pasteboard.MIMETYPE_TEXT_PLAIN, pasteboard.MIMETYPE_TEXT_HTML];
+        // Take the first text, HTML and picture of all records, extra
+        // entries included. The records' getData fetches delayed and remote
+        // entries off this thread.
+        const types: Array<string> = [
+          pasteboard.MIMETYPE_TEXT_PLAIN,
+          pasteboard.MIMETYPE_TEXT_HTML,
+          pasteboard.MIMETYPE_PIXELMAP,
+        ];
         let textFailed = false;
-        for (let index = 0; index < count && (text === '' || html === ''); index++) {
+        for (let index = 0; index < count
+          && (text === '' || html === '' || imagePath === ''); index++) {
           const record: pasteboard.PasteDataRecord = data.getRecord(index);
           const valid: Array<string> = record.getValidTypes(types);
           if (text === '' && valid.includes(pasteboard.MIMETYPE_TEXT_PLAIN)) {
@@ -762,6 +773,12 @@ struct Index {
               html = value;
             }
           }
+          if (imagePath === '' && valid.includes(pasteboard.MIMETYPE_PIXELMAP)) {
+            const imagePathValue = await this.packClipboardImage(record, requestId);
+            if (imagePathValue !== undefined) {
+              imagePath = imagePathValue;
+            }
+          }
         }
         // HTML that could not be had leaves a plain paste. Text that could
         // not be had is tried again by the next paste.
@@ -772,10 +789,68 @@ struct Index {
       // The SDK documents 201 for a read without the permission.
       status = failure.code === 201 ? CLIPBOARD_REFUSED : CLIPBOARD_FAILED;
       hilog.error(0x0000, LOG_TAG, 'clipboard read failed: %{public}d', failure.code);
+    } finally {
+      if (data !== undefined) {
+        try {
+          // The records have been read. A copy from another device keeps the
+          // pasteboard's link to that device open until the paste completes;
+          // a local copy needs nothing.
+          data.pasteComplete();
+        } catch (error) {
+          hilog.error(0x0000, LOG_TAG, 'clipboard complete failed: %{public}s',
+            (error as BusinessError).message);
+        }
+      }
     }
-    this.nativeModule?.clipboardResult?.(requestId, status, text, html);
+    this.nativeModule?.clipboardResult?.(requestId, status, text, html, imagePath);
     if (status === CLIPBOARD_REFUSED) {
       this.askForPasteboard();
+    }
+  }
+
+  // A picture on the clipboard, packed into the cache as PNG. The native
+  // side reads it when the paste uses it and removes the staging file.
+  private async packClipboardImage(
+    record: pasteboard.PasteDataRecord, requestId: number): Promise<string | undefined> {
+    let pixelMap: image.PixelMap | undefined = undefined;
+    let packer: image.ImagePacker | undefined = undefined;
+    let path = '';
+    try {
+      const value = await record.getData(pasteboard.MIMETYPE_PIXELMAP);
+      pixelMap = value as image.PixelMap;
+      packer = image.createImagePacker();
+      const png = await packer.packToData(pixelMap, { format: 'image/png', quality: 100 });
+      if (png.byteLength > CLIPBOARD_IMAGE_LIMIT) {
+        hilog.error(0x0000, LOG_TAG, 'clipboard image too large');
+        return undefined;
+      }
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      path = `${context.cacheDir}/clipboard-image-${requestId}.png`;
+      const file = await fileIo.open(path,
+        fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      try {
+        // The write can be several MiB; keep it off the UI thread.
+        const written = await fileIo.write(file.fd, png);
+        // A full disk cuts the write short without an error, and the
+        // composer only reads a PNG's header.
+        if (written !== png.byteLength) {
+          throw new Error('clipboard image written only in part');
+        }
+      } finally {
+        await fileIo.close(file);
+      }
+      return path;
+    } catch (error) {
+      if (path.length > 0) {
+        fileIo.unlink(path).catch((): void => {});
+      }
+      hilog.error(0x0000, LOG_TAG, 'clipboard image failed: %{public}s',
+        (error as BusinessError).message);
+      return undefined;
+    } finally {
+      packer?.release();
+      // Let go of the picture's pixels now rather than at garbage collection.
+      pixelMap?.release();
     }
   }
 
