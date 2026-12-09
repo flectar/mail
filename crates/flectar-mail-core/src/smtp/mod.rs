@@ -346,7 +346,42 @@ fn expect_smtp_status(response: &str, expected: &str, stage: &str) -> Result<()>
 /// TLS is negotiated before lettre sees the connection, so its errors are
 /// protocol and sign-in failures.
 fn map_smtp_error(cfg: &AccountConfig, error: lettre::transport::smtp::Error) -> CoreError {
-    CoreError::Smtp(format!("{}:{}: {error}", cfg.smtp_host, cfg.smtp_port))
+    let full = error.to_string();
+    let reply = without_exchange_diagnostics(&full);
+    if reply.len() < full.len() {
+        // Only Microsoft can read the diagnostics, so only the log keeps them.
+        tracing::warn!(account_id = cfg.id, reply = %full, "SMTP reply with Exchange diagnostics");
+    }
+    CoreError::Smtp(format!("{}:{}: {reply}", cfg.smtp_host, cfg.smtp_port))
+}
+
+/// `reply` without the diagnostics Exchange Online adds when it refuses a
+/// message: its internal exception ("STOREDRV.Submission.Exception:..."),
+/// hundreds of hex codes after "[BeginDiagnosticData]" and its server's
+/// name. They run to thousands of characters and tell the person sending
+/// nothing. The cause stays: the clause before the exception, as in
+/// "5.2.252 SendAsDenied; megan@contoso.com not allowed to send as
+/// sales@contoso.com", or the exception itself when the reply starts with
+/// it, as Exchange's older "5.2.0 STOREDRV.Submission.Exception:
+/// SendAsDeniedException.MapiExceptionSendAsDenied" does.
+fn without_exchange_diagnostics(reply: &str) -> &str {
+    let exception = reply.find("STOREDRV.").map(|start| {
+        if reply[..start].trim_end().ends_with(';') {
+            start
+        } else {
+            reply[start..]
+                .find(';')
+                .map_or(reply.len(), |end| start + end)
+        }
+    });
+    let marker = ["[BeginDiagnosticData]", "[Hostname="]
+        .into_iter()
+        .filter_map(|marker| reply.find(marker))
+        .min();
+    match exception.into_iter().chain(marker).min() {
+        Some(end) => reply[..end].trim_end_matches(|c: char| c.is_whitespace() || c == ';'),
+        None => reply,
+    }
 }
 
 /// A failed AUTH. Only this reply can reject credentials, and only with 535
