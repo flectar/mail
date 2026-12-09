@@ -43,3 +43,8 @@ rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384", "-C", "link-arg=-Wl,-z
 
 [target.x86_64-linux-android]
 rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384", "-C", "link-arg=-Wl,-z,defs"]
+
+# OpenHarmony's loader supports packed relative relocations. The Rust cdylib
+# carries a large .rela.dyn, so encode relative relocations with RELR.
+[target.aarch64-unknown-linux-ohos]
+rustflags = ["-C", "link-arg=-Wl,-z,pack-relative-relocs"]
