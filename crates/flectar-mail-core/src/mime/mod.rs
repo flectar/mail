@@ -4776,16 +4776,29 @@ pub fn quote_body(original_text: &str, from: &Address, date_ms: i64) -> String {
     quoted
 }
 
+/// The Re:/Fwd: prefixes a subject starts with.
+static SUBJECT_PREFIX: Lazy<regex::Regex> =
+    Lazy::new(|| regex::Regex::new(r"(?i)^\s*((re|fwd?|fw|aw|sv)\s*(\[\d+\])?\s*:\s*)+").unwrap());
+/// The tag a subject starts with, such as a mailing list's `[name]`.
+static SUBJECT_TAG: Lazy<regex::Regex> =
+    Lazy::new(|| regex::Regex::new(r"^\s*\[[^\]]{1,60}\]\s*").unwrap());
+
 /// Strip Re:/Fwd: prefixes and normalize whitespace/case for subject threading.
 pub fn normalize_subject(subject: &str) -> String {
-    static PREFIX: Lazy<regex::Regex> = Lazy::new(|| {
-        regex::Regex::new(r"(?i)^\s*((re|fwd?|fw|aw|sv)\s*(\[\d+\])?\s*:\s*)+").unwrap()
-    });
-    static BRACKETS: Lazy<regex::Regex> =
-        Lazy::new(|| regex::Regex::new(r"^\s*\[[^\]]{1,60}\]\s*").unwrap());
-    let s = PREFIX.replace(subject, "");
-    let s = BRACKETS.replace(&s, "");
+    let s = SUBJECT_PREFIX.replace(subject, "");
+    let s = SUBJECT_TAG.replace(&s, "");
     s.trim().to_lowercase()
+}
+
+/// Whether a subject says its message answers or forwards another one: it
+/// has a Re:/Fwd: prefix, after the tags it starts with if it has any. A
+/// tag alone says nothing of the kind, as new mail carries one too.
+pub(crate) fn subject_is_reply(subject: &str) -> bool {
+    let mut rest = subject;
+    while let Some(tag) = SUBJECT_TAG.find(rest) {
+        rest = &rest[tag.end()..];
+    }
+    SUBJECT_PREFIX.is_match(rest)
 }
 
 #[cfg(test)]
@@ -5018,6 +5031,24 @@ mod tests {
         assert_eq!(normalize_subject("Re: Re: Hello World"), "hello world");
         assert_eq!(normalize_subject("Fwd: [team] Standup"), "standup");
         assert_eq!(normalize_subject("FW: RE: x"), "x");
+    }
+
+    #[test]
+    fn a_prefix_makes_a_subject_a_reply_and_a_tag_does_not() {
+        for reply in ["Re: Hello", "RE[2]: x", "Fwd: [team] Standup", "AW: Hallo"] {
+            assert!(subject_is_reply(reply), "{reply}");
+        }
+        // A list may write its tags before the prefix.
+        assert!(subject_is_reply("[team] Re: Standup"));
+        assert!(subject_is_reply("[lists] [team] Fwd: Standup"));
+        for new in [
+            "Hello",
+            "[team] Standup",
+            "[Shop A] [#42] Shipped",
+            "[team]",
+        ] {
+            assert!(!subject_is_reply(new), "{new}");
+        }
     }
 
     #[test]
