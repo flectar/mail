@@ -1487,7 +1487,7 @@ export component MailListPane inherits FocusScope {
                                                     text: mail-data.sender;
                                                     color: root.heading;
                                                     font-size: root.dense ? TypeScale.body : TypeScale.body-large;
-                                                    font-weight: mail-data.unread ? 700 : 500;
+                                                    font-weight: mail-data.unread ? 700 : 400;
                                                     overflow: elide;
                                                     vertical-alignment: center;
                                                 }
@@ -1502,7 +1502,7 @@ export component MailListPane inherits FocusScope {
                                                     text: mail-data.subject == "" ? @tr("(No subject)") : mail-data.subject;
                                                     color: root.body-text;
                                                     font-size: TypeScale.body;
-                                                    font-weight: mail-data.unread ? 700 : 500;
+                                                    font-weight: mail-data.unread ? 700 : 400;
                                                     overflow: elide;
                                                     vertical-alignment: center;
                                                 }
