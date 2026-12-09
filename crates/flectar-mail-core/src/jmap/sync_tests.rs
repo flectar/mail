@@ -2619,6 +2619,137 @@ async fn a_hold_cancelled_elsewhere_leaves_its_message_where_the_server_keeps_it
     }
 }
 
+/// A draft the server holds on a server that guards its Scheduled mailbox
+/// as Cyrus does, or not, and the send that waits for it.
+async fn held_draft(guarded: bool) -> (tempfile::TempDir, SyncCtx, AccountConfig, Mock, i64, i64) {
+    let (dir, ctx, config, mock, draft) = with_draft(MockJmap {
+        max_delayed_send: 30 * 86_400,
+        guard_scheduled: guarded,
+        places: draft_e1(),
+        ..MockJmap::default()
+    })
+    .await;
+    let send = scheduled_on_server(&ctx, draft, now_ms() + 3_600_000).await;
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(action(&ctx, send).await.0, "pending");
+    (dir, ctx, config, mock, draft, send)
+}
+
+#[tokio::test]
+async fn a_hold_the_server_forgot_ends_as_its_message_shows() {
+    let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
+    let waiting = json!({"mailboxIds": {"scheduled-remote": true}, "keywords": {}});
+    // On a server that guards Scheduled or not, where the message is,
+    // whether its time came, and how its send ended.
+    let cases = [
+        // Sent and filed, its submission deleted, as Cyrus does.
+        (true, Some(sent), false, "done", roles::SENT),
+        // Cancelled by another app, or failed, as a draft in Drafts again.
+        (
+            true,
+            Some(draft_in("drafts-remote")),
+            true,
+            "cancelled",
+            roles::DRAFTS,
+        ),
+        // Cancelled and left in Scheduled, a draft still: it never went out.
+        (
+            true,
+            Some(draft_in("scheduled-remote")),
+            true,
+            "cancelled",
+            roles::SCHEDULED,
+        ),
+        // Sent and left in Scheduled, as Stalwart does, which purged the
+        // submission since.
+        (false, Some(waiting.clone()), true, "done", roles::SENT),
+        // Before its time nothing sent it.
+        (false, Some(waiting), false, "cancelled", roles::DRAFTS),
+        // Gone from the server: its time says.
+        (true, None, true, "done", roles::SENT),
+        (true, None, false, "cancelled", roles::DRAFTS),
+    ];
+    for (guarded, place, time_came, state, role) in cases {
+        let (_dir, ctx, config, mock, draft, send) = held_draft(guarded).await;
+        mock.submissions.lock().unwrap().clear();
+        match place.clone() {
+            Some(place) => mock.places.lock().unwrap().insert("E1".into(), place),
+            None => mock.places.lock().unwrap().remove("E1"),
+        };
+        if time_came {
+            ctx.db
+                .write(move |conn| {
+                    conn.execute(
+                        "UPDATE pending_actions SET payload = json_set(payload, '$.sendAt', ?2)
+                         WHERE id = ?1",
+                        params![send, now_ms() - 60_000],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+        super::super::held::reconcile(&ctx, &config, &mock.connected)
+            .await
+            .unwrap();
+        let case = format!("{place:?}, time came: {time_came}");
+        assert_eq!(action(&ctx, send).await.0, state, "{case}");
+        assert_eq!(
+            folder_role_of(&ctx, draft).await.as_deref(),
+            Some(role),
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_hold_cancelled_to_send_now_elsewhere_stays_sent() {
+    let (_dir, ctx, config, mock, draft, send) = held_draft(true).await;
+    // Another device took the hold back and sent the message now.
+    mock.submissions.lock().unwrap()[0]["undoStatus"] = json!("canceled");
+    let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
+    mock.places
+        .lock()
+        .unwrap()
+        .insert("E1".into(), sent.clone());
+    super::super::held::reconcile(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(action(&ctx, send).await.0, "done");
+    assert_eq!(
+        folder_role_of(&ctx, draft).await.as_deref(),
+        Some(roles::SENT)
+    );
+    // Never a draft again.
+    assert_eq!(mock.places.lock().unwrap()["E1"], sent);
+}
+
+#[tokio::test]
+async fn cancelling_a_send_the_server_sent_and_forgot_says_it_went_out() {
+    let (_dir, ctx, config, mock, draft, send) = held_draft(true).await;
+    mock.submissions.lock().unwrap().clear();
+    let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
+    mock.places
+        .lock()
+        .unwrap()
+        .insert("E1".into(), sent.clone());
+    ctx.db
+        .write(move |conn| repo::actions::request_unsend(conn, send, now_ms()))
+        .await
+        .unwrap();
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    assert_eq!(action(&ctx, send).await.0, "done");
+    assert_eq!(
+        folder_role_of(&ctx, draft).await.as_deref(),
+        Some(roles::SENT)
+    );
+    assert_eq!(mock.places.lock().unwrap()["E1"], sent);
+}
+
 #[tokio::test]
 async fn held_mail_follows_the_server_on_every_device() {
     let (_dir, ctx, config, mock, draft) = holding(30 * 86_400).await;
