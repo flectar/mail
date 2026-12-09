@@ -1,4 +1,6 @@
 //! Optional desktop formats; the Slint text clipboard remains the fallback.
+use std::sync::Arc;
+
 #[cfg(desktop)]
 thread_local! {
     static CLIPBOARD: std::cell::RefCell<Option<arboard::Clipboard>> = const { std::cell::RefCell::new(None) };
@@ -111,7 +113,7 @@ pub fn html() -> Option<String> {
 }
 
 /// A picture on the clipboard, such as a screenshot, as a PNG file.
-pub fn image_png() -> Option<Vec<u8>> {
+pub fn image_png() -> Option<Arc<[u8]>> {
     #[cfg(desktop)]
     return CLIPBOARD.with(|slot| {
         let mut slot = slot.borrow_mut();
@@ -128,7 +130,7 @@ pub fn image_png() -> Option<Vec<u8>> {
         image::DynamicImage::ImageRgba8(pixels)
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .ok()?;
-        Some(png)
+        Some(Arc::from(png))
     });
     #[cfg(mobile)]
     crate::platform::clipboard_image_png()

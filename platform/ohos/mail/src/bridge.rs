@@ -1042,7 +1042,7 @@ pub(super) unsafe extern "C" fn clipboard_result(
                     html: read(3).filter(|html| {
                         html.len() <= flectar_mail::platform::MAX_CLIPBOARD_HTML_BYTES
                     }),
-                    image_png: image_png.map(Arc::new),
+                    image_png: image_png.map(Arc::from),
                 },
             ),
             Some(1) => slint_ohos_backend::clipboard::ReadOutcome::Refused,
