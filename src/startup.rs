@@ -1024,6 +1024,18 @@ pub(crate) fn custom_oauth_configured(google_client_id: &str, ms_client_id: &str
     google || !ms_client_id.trim().is_empty()
 }
 
+/// What Sign-in settings show of the key that signed this copy.
+pub(crate) fn show_app_signing(app: &AppWindow) {
+    let Some(signing) = crate::platform::app_signing() else {
+        return;
+    };
+    let global = app.global::<crate::AndroidSigning>();
+    global.set_flectar_key(signing.flectar_key);
+    global.set_sha1(signing.sha1.as_str().into());
+    global.set_sha1_shown(signing.sha1_shown().into());
+    global.set_microsoft_hash(signing.microsoft_hash.as_str().into());
+}
+
 /// How messages show when they open, and how plain text looks (#544).
 pub(crate) fn apply_reading(app: &AppWindow, settings: &Settings) {
     app.set_message_view(settings.message_view.as_str().into());

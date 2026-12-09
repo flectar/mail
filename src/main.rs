@@ -2265,6 +2265,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     app.set_microsoft_oauth_bundled(
         flectar_mail_core::oauth::providers::has_bundled_credentials(Provider::Microsoft),
     );
+    startup::show_app_signing(&app);
     // A start in the tray needs its icon now; a visible start registers it
     // once full settings are applied, after the first frame.
     if start_hidden {
