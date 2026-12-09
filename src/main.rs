@@ -159,6 +159,8 @@ mod theme;
 mod translation;
 mod tray;
 mod ui_dispatch;
+mod ui_language;
+use ui_language::normalized_language_preference;
 mod ui_message;
 mod undo;
 mod unsubscribe;
@@ -215,7 +217,7 @@ use mail_groups::{
     same_mail_list_entry, server_only_entry,
 };
 use mail_render_projection::*;
-use mail_scope::{Scope, StandardMailbox, accounts_to_check};
+use mail_scope::{Scope, StandardMailbox, accounts_to_check, spans_accounts};
 use mail_view_model::*;
 use reader_host::{PerReader, ReaderHost, ReaderKey, ReaderRef};
 use renderer::{GpuEmailRenderer, RenderedEmail};
@@ -1325,45 +1327,6 @@ fn parse_preview_window_size(value: &str) -> Result<slint::LogicalSize, String> 
     Ok(slint::LogicalSize::new(width as f32, height as f32))
 }
 
-fn normalized_language_preference(language: &str) -> &'static str {
-    match language {
-        "en" => "en",
-        "es" => "es",
-        "tr" => "tr",
-        "ru" | "ru-RU" | "ru_RU" => "ru",
-        "zh" | "zh-Hans" | "zh_Hans" => "zh_Hans",
-        _ => "system",
-    }
-}
-
-fn bundled_language_for_locale(locale: &str) -> Option<&'static str> {
-    let mut subtags = locale
-        .split(['-', '_', '.', '@'])
-        .filter(|part| !part.is_empty());
-    let language = subtags.next()?;
-    if language.eq_ignore_ascii_case("es") {
-        return Some("es");
-    }
-    if language.eq_ignore_ascii_case("tr") {
-        return Some("tr");
-    }
-    if language.eq_ignore_ascii_case("ru") {
-        return Some("ru");
-    }
-    if !language.eq_ignore_ascii_case("zh") {
-        return None;
-    }
-
-    // Bare `zh` defaults to Hans. A Hant script or Traditional Chinese region
-    // must not fall back to the Simplified Chinese catalog.
-    let is_traditional = subtags.next().is_some_and(|subtag| {
-        ["hant", "tw", "hk", "mo"]
-            .iter()
-            .any(|value| subtag.eq_ignore_ascii_case(value))
-    });
-    (!is_traditional).then_some("zh_Hans")
-}
-
 /// The app's privacy policy on flectar.com, in the UI language when the site
 /// has that translation and in English otherwise.
 fn privacy_policy_url(language: &str) -> &'static str {
@@ -1378,14 +1341,7 @@ fn privacy_policy_url(language: &str) -> &'static str {
 
 fn apply_language(app: &AppWindow, preference: &str) {
     let language_mode = normalized_language_preference(preference);
-    let system_locale = sys_locale::get_locale();
-    let selected = match language_mode {
-        "system" => system_locale
-            .as_deref()
-            .and_then(bundled_language_for_locale)
-            .unwrap_or("en"),
-        language => language,
-    };
+    let selected = ui_language::selected_language(language_mode);
     number_format::set_language(selected);
     spelling::apply_display_language(language_mode);
     // Before the translation, whose text is laid out again with these fonts.
@@ -1408,6 +1364,7 @@ fn apply_language(app: &AppWindow, preference: &str) {
         &UiMessage::plain("Forwarded message"),
     ));
     app.set_language_mode(language_mode.into());
+    ui_language::show_choices(app, language_mode);
     app.set_privacy_policy_url(privacy_policy_url(selected).into());
     app.invoke_app_language_changed(language_mode.into(), selected.into());
     date_format::reload(app);
@@ -1630,6 +1587,22 @@ impl InboxState {
             .map(|account| account.id)
             .collect::<Vec<_>>();
         accounts_to_check(owner, &connected, self.profile_accounts.as_deref())
+    }
+
+    /// Whether the mail view can hold more than one account's mail, so its
+    /// rows name each message's account.
+    fn view_spans_accounts(&self) -> bool {
+        let connected = self
+            .connected_accounts
+            .iter()
+            .map(|account| account.id)
+            .collect::<Vec<_>>();
+        spans_accounts(
+            self.scope_account(),
+            &connected,
+            self.profile_accounts.as_deref(),
+            self.local_mail.is_some(),
+        )
     }
 
     /// Whether there is any mail to show: an account's, or mail kept on this
@@ -9086,42 +9059,6 @@ mod tests {
     }
 
     #[test]
-    fn language_preferences_use_the_bundled_catalog_name() {
-        assert_eq!(normalized_language_preference("ru"), "ru");
-        assert_eq!(normalized_language_preference("ru-RU"), "ru");
-        assert_eq!(normalized_language_preference("ru_RU"), "ru");
-        assert_eq!(normalized_language_preference("zh_Hans"), "zh_Hans");
-        assert_eq!(normalized_language_preference("zh-Hans"), "zh_Hans");
-        assert_eq!(normalized_language_preference("zh"), "zh_Hans");
-        assert_eq!(normalized_language_preference("unknown"), "system");
-    }
-
-    #[test]
-    fn language_system_locales_select_only_compatible_bundled_catalogs() {
-        for (locale, expected) in [
-            ("es_MX.UTF-8", Some("es")),
-            ("tr-TR", Some("tr")),
-            ("ru", Some("ru")),
-            ("ru_RU.UTF-8", Some("ru")),
-            ("ru-RU", Some("ru")),
-            ("ru_UA", Some("ru")),
-            ("RU-ru", Some("ru")),
-            ("zh", Some("zh_Hans")),
-            ("zh_CN.UTF-8", Some("zh_Hans")),
-            ("zh-Hans-CN", Some("zh_Hans")),
-            ("zh_SG", Some("zh_Hans")),
-            ("zh-Hans-TW", Some("zh_Hans")),
-            ("zh_TW", None),
-            ("zh_HK", None),
-            ("zh_MO", None),
-            ("zh-Hant-CN", None),
-            ("en_US", None),
-        ] {
-            assert_eq!(bundled_language_for_locale(locale), expected, "{locale}");
-        }
-    }
-
-    #[test]
     fn standard_mailboxes_are_named_in_the_selected_language() {
         use slint::platform::{
             Platform, WindowAdapter,
@@ -9185,7 +9122,7 @@ mod tests {
 
         // Chosen in Settings, or followed from the system.
         let chosen = normalized_language_preference("zh_Hans");
-        let system = bundled_language_for_locale("zh-Hans-CN").unwrap();
+        let system = ui_language::bundled_language_for_locale("zh-Hans-CN").unwrap();
         for language in [chosen, system] {
             slint::select_bundled_translation(language).unwrap();
             let inbox = words.invoke_name(MailboxRole::Inbox);

@@ -41,7 +41,10 @@ def rust_string(value):
 def app_languages():
     """The app's languages as CLDR locales, with the code the app uses for each."""
     codes = ["en"] + sorted(path.name for path in (ROOT / "lang").iterdir() if path.is_dir())
-    return [(code, code.replace("_", "-")) for code in codes]
+    # CLDR files a language's default variant under the bare language: Brazilian Portuguese
+    # is "pt", and "pt-BR" has no files of its own.
+    defaults = {"pt_BR": "pt"}
+    return [(code, defaults.get(code, code.replace("_", "-"))) for code in codes]
 
 
 def main():
@@ -61,8 +64,7 @@ def main():
     for code, locale in app_languages():
         names = fetch(f"cldr-localenames-full/main/{locale}/languages.json")
         if names is None:
-            print(f"no CLDR names for {locale}", file=sys.stderr)
-            continue
+            sys.exit(f"no CLDR names for {locale}")
         names = names["main"][locale]["localeDisplayNames"]["languages"]
         lines.append(f'    ("{code}", &[')
         for tag in wanted:

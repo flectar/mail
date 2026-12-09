@@ -602,6 +602,7 @@ pub(super) fn render_current(
     saved_searches::show(app, &state.borrow());
     let title = list_title(&state.borrow());
     show_list_title(app, &title);
+    app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
     app.set_trash_view(is_trash_scope(scope));
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
@@ -1635,6 +1636,7 @@ pub(super) fn refresh_list_metadata(app: &AppWindow, state: &Rc<RefCell<InboxSta
     saved_searches::show(app, &state.borrow());
     let title = list_title(&state.borrow());
     show_list_title(app, &title);
+    app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
     app.set_trash_view(is_trash_scope(scope));
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);

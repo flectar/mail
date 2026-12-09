@@ -751,6 +751,8 @@ export global I18n {
         if (key == "The text changed while the AI server worked, so it stays as it is.") { return @tr("The text changed while the AI server worked, so it stays as it is."); }
         if (key == "Changed by AI. Check it before you send it. Undo restores your text.") { return @tr("Changed by AI. Check it before you send it. Undo restores your text."); }
         if (key == "The AI server found nothing to change.") { return @tr("The AI server found nothing to change."); }
+        // Display language: the first choice, which follows the system.
+        if (key == "System language") { return @tr("System language"); }
         // Translate into: the language translations go into until one is chosen.
         if (key == "Automatic ({})") { return @tr("Automatic ({})", argument); }
         if (key == "Could not mark all as read: {}") { return @tr("Could not mark all as read: {}", argument); }
@@ -1410,6 +1412,9 @@ export component AppWindow inherits Window {
     in property <[SidebarRow]> sidebar_rows: [];
     in-out property <string> folder_filter_query: "";
     in property <[AccountRow]> connected_accounts: [];
+    // Whether the mail list can hold more than one account's mail, so its
+    // rows name each message's account.
+    in property <bool> mail_spans_accounts: true;
     in property <bool> has_device_mail: false;
     in property <bool> mail_export_running: false;
     in property <LocalizedMessage> mail-export-message;
@@ -1665,6 +1670,10 @@ export component AppWindow inherits Window {
     in-out property <string> workspace_layout: "default";
     in-out property <length> workspace_list_pane_width: LayoutMetrics.list-pane-width;
     in-out property <string> language_mode: "system";
+    // Settings' Display language choices, "system" first, with their codes.
+    in property <[string]> language_choices;
+    in property <[string]> language_codes;
+    in property <int> language_index;
     // "automatic" follows the regional clock; "12h" and "24h" fix it.
     in-out property <string> time_format: "automatic";
     in property <string> time_format_sample: "13:30";
@@ -2293,6 +2302,7 @@ export component AppWindow inherits Window {
             profiles-in-sidebar: !root.top-bar && !root.compact-layout;
             active_mail_profile: root.active_mail_profile;
             account_count: root.connected_accounts.length;
+            spans_accounts: root.mail_spans_accounts;
             select_mail_profile(id) => { root.select_mail_profile(id); }
             create_mail_profile => {
                 root.settings_tab = "Accounts";
@@ -2692,6 +2702,9 @@ export component AppWindow inherits Window {
             show_account_markers <=> root.show_account_markers;
             workspace_layout <=> root.workspace_layout;
             language_mode <=> root.language_mode;
+            language-choices: root.language_choices;
+            language-codes: root.language_codes;
+            language-index: root.language_index;
             time_format <=> root.time_format;
             time_format_sample: root.time_format_sample;
             monochrome_sidebar_icons <=> root.monochrome_sidebar_icons;
