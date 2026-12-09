@@ -383,8 +383,8 @@ An IMAP or JMAP account can also leave folders out of what this device syncs,
 such as a large archive. Turn off a folder's **Sync** switch in **Folders**, and
 its mail stops downloading in the background, while the mail already here
 stays. Opening the folder checks it then. Mail that's in a synced folder too
-keeps syncing. The Inbox, Sent and Drafts always sync, and each device keeps its
-own choice.
+keeps syncing. The Inbox, Sent, Drafts and Scheduled always sync, and each
+device keeps its own choice.
 
 ## Mailboxes in the sidebar
 
@@ -1076,7 +1076,9 @@ the background** in the Flatpak) in Settings → General → System integration,
 closing the window keeps it running. If Flectar Mail isn't running at the time, the
 message goes out as soon as it starts again. A JMAP server that holds
 scheduled mail itself, in a Scheduled mailbox, sends the message even with
-all your devices off.
+all your devices off. **Scheduled** shows what waits in that mailbox, also
+messages scheduled in another app, so the mailbox has no folder row of its
+own.
 
 With [Flectar Mail Sync](#flectar-mail-sync), scheduled messages show on all
 your devices, and any of them that is running sends a message when the device

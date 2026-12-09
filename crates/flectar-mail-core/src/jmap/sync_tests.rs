@@ -905,6 +905,64 @@ async fn run_live_sync(
     .expect("sync timed out")
 }
 
+/// Mail another app scheduled waits in the server's Scheduled mailbox with
+/// no `$draft`, as Fastmail schedules it: a draft here, at home in Scheduled
+/// even with a label, and never unread mail.
+#[tokio::test]
+async fn mail_in_scheduled_is_a_draft_at_home_there() {
+    let (_dir, ctx, config) = fixture().await;
+    ctx.db
+        .write(|conn| {
+            conn.execute_batch(
+                "INSERT INTO jmap_sync_state(account_id,email_state) VALUES(1,'state-0');
+                 INSERT INTO folders (id, account_id, path, role, jmap_id)
+                   VALUES (2, 1, 'Projects', NULL, 'projects-remote'),
+                          (3, 1, 'Scheduled', 'scheduled', 'scheduled-remote');",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut waiting = email("waiting", "conversation-waiting");
+    waiting["mailboxIds"] = json!({"scheduled-remote": true});
+    waiting["keywords"] = json!({"$seen": true});
+    let mut labelled = email("labelled", "conversation-labelled");
+    labelled["mailboxIds"] = json!({"projects-remote": true, "scheduled-remote": true});
+    let changes = json!({"created": ["waiting", "labelled"], "updated": [], "destroyed": []});
+    let (connected, task) = server(vec![waiting, labelled], Some(changes), None).await;
+    run_sync(&ctx, &config, &connected).await.unwrap();
+    task.abort();
+
+    let stored = ctx
+        .db
+        .read(|conn| {
+            Ok(conn
+                .prepare(
+                    "SELECT m.jmap_id, m.folder_id, m.is_draft, t.unread_count
+                     FROM messages m JOIN threads t ON t.id = m.thread_id
+                     WHERE m.jmap_id IS NOT NULL ORDER BY m.jmap_id",
+                )?
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, bool>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        stored,
+        [
+            ("labelled".to_owned(), 3, true, 0),
+            ("waiting".to_owned(), 3, true, 0)
+        ]
+    );
+}
+
 #[tokio::test]
 async fn a_blocked_senders_new_mail_goes_to_spam_unannounced() {
     let (_dir, ctx, config) = fixture().await;

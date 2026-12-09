@@ -1565,11 +1565,13 @@ fn primary(folders: &[repo::folders::Folder]) -> Option<&repo::folders::Folder> 
     folders.iter().min_by_key(|f| match f.role.as_deref() {
         Some(roles::INBOX) => 0,
         Some(roles::DRAFTS) => 1,
-        Some(roles::SENT) => 2,
-        Some(roles::ARCHIVE) => 3,
-        Some(roles::TRASH) => 5,
-        Some(roles::SPAM) => 6,
-        _ => 4,
+        // Mail that waits to go out is at home there, labels or not.
+        Some(roles::SCHEDULED) => 2,
+        Some(roles::SENT) => 3,
+        Some(roles::ARCHIVE) => 4,
+        Some(roles::TRASH) => 6,
+        Some(roles::SPAM) => 7,
+        _ => 5,
     })
 }
 
@@ -1715,8 +1717,13 @@ async fn persist_emails(
                 let is_read = keywords.iter().any(|value| value == "$seen");
                 let is_starred = keywords.iter().any(|value| value == "$flagged");
                 let receipt_answered = keywords.iter().any(|value| value == MDN_SENT);
+                // Mail in Scheduled has not gone out yet, though the app
+                // that scheduled it may take `$draft` away, as Fastmail does.
                 let is_draft = keywords.iter().any(|value| value == "$draft")
-                    || primary_folder.role.as_deref() == Some(roles::DRAFTS);
+                    || matches!(
+                        primary_folder.role.as_deref(),
+                        Some(roles::DRAFTS | roles::SCHEDULED)
+                    );
                 let is_outgoing = primary_folder.role.as_deref() == Some(roles::SENT);
                 let is_automated = automated_email(&email);
                 let references = email.references().unwrap_or_default().to_vec();

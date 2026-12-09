@@ -106,6 +106,7 @@ const MIGRATIONS: &[Migration] = &[
         "migrations/082_whole_bodies_to_read_again.sql"
     )),
     Migration::Plain(include_str!("migrations/083_files_by_their_headers.sql")),
+    Migration::Plain(include_str!("migrations/084_scheduled_mail_as_drafts.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -2571,6 +2572,48 @@ mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         assert_eq!(counts, [(1, 2), (2, 0)]);
+    }
+
+    #[test]
+    fn mail_in_scheduled_becomes_a_draft_at_home_there() {
+        let mut conn = staged(83);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role)
+             VALUES (3, 1, 'Scheduled', 'scheduled'), (4, 1, 'Projects', NULL);
+             INSERT INTO threads (id, account_id, subject_norm, unread_count)
+             VALUES (2, 1, 'later', 2);
+             UPDATE threads SET unread_count = 1 WHERE id = 1;
+             INSERT INTO messages (id, account_id, thread_id, folder_id, subject, date,
+                                   is_read, is_draft)
+             VALUES (2, 1, 2, 3, 'Waiting', 2, 0, 0),
+                    (3, 1, 2, 4, 'Waiting with a label', 3, 0, 0),
+                    (4, 1, 1, 1, 'Waiting in the inbox too', 4, 1, 0);
+             INSERT INTO message_folders (message_id, folder_id)
+             VALUES (2, 3), (3, 3), (3, 4), (4, 1), (4, 3);",
+        )
+        .unwrap();
+        upgrade_to(&mut conn, 84).unwrap();
+        let messages: Vec<(i64, i64, bool)> = conn
+            .prepare("SELECT id, folder_id, is_draft FROM messages ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        // A label leaves it at home in Scheduled, the inbox doesn't.
+        assert_eq!(
+            messages,
+            [(1, 1, false), (2, 3, true), (3, 3, true), (4, 1, false)]
+        );
+        let counts: Vec<(i64, i64)> = conn
+            .prepare("SELECT id, unread_count FROM threads ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(counts, [(1, 1), (2, 0)]);
     }
 
     #[test]

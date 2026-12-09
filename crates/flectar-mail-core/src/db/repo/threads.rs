@@ -440,15 +440,27 @@ fn build_filter(
         View::Starred if messages => where_clauses.push("m.is_starred = 1".into()),
         View::Starred => where_clauses.push("t.starred_count > 0".into()),
         View::Snoozed => where_clauses.push("s.thread_id IS NOT NULL".into()),
-        // From the few scheduled sends, rather than every conversation.
+        // From the few scheduled sends and the mail in a server's Scheduled
+        // mailbox, rather than every conversation.
         View::Scheduled if messages => where_clauses.push(format!(
-            "m.is_draft = 1 AND m.id IN (SELECT pa.message_id FROM pending_actions pa
-               WHERE {SCHEDULED_SEND})"
+            "m.id IN (SELECT pa.message_id FROM pending_actions pa
+                        JOIN messages draft ON draft.id = pa.message_id
+                        WHERE draft.is_draft = 1 AND {SCHEDULED_SEND}
+                      UNION
+                      SELECT held.id FROM folders f
+                        JOIN messages held ON held.folder_id = f.id
+                        WHERE f.role = '{}')",
+            roles::SCHEDULED
         )),
         View::Scheduled => where_clauses.push(format!(
             "t.id IN (SELECT m.thread_id FROM pending_actions pa
-               JOIN messages m ON m.id = pa.message_id
-               WHERE m.is_draft = 1 AND {SCHEDULED_SEND})"
+                        JOIN messages m ON m.id = pa.message_id
+                        WHERE m.is_draft = 1 AND {SCHEDULED_SEND}
+                      UNION
+                      SELECT m.thread_id FROM folders f
+                        JOIN messages m ON m.folder_id = f.id
+                        WHERE f.role = '{}')",
+            roles::SCHEDULED
         )),
         View::Sent => {
             let c = role_exists(roles::SENT, &mut bind);
