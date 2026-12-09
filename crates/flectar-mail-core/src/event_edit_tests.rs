@@ -911,7 +911,19 @@ async fn a_new_meetings_guests_are_invited_by_its_server_or_from_here() {
         })
         .await
         .unwrap();
-    core.create_event(planning(None)).await.unwrap();
+    let mut args = planning(None);
+    args.description = Some("Agenda".into());
+    core.create_event_with_details(
+        args,
+        calendar::editor::EventEditorPatch {
+            categories: Some(vec!["Planning".into()]),
+            html: Some("<p><b>Agenda</b></p>".into()),
+            rrule: Some("FREQ=WEEKLY;COUNT=3".into()),
+            reminders: Some(vec![15]),
+        },
+    )
+    .await
+    .unwrap();
     let mailed = mailed(&core).await;
     assert_eq!(mailed.len(), 1, "{mailed:?}");
     let (to, subject, invitation) = &mailed[0];
@@ -920,6 +932,19 @@ async fn a_new_meetings_guests_are_invited_by_its_server_or_from_here() {
     assert_eq!(subject, "Invitation: Planning");
     assert!(invitation.contains("METHOD:REQUEST"), "{invitation}");
     assert!(invitation.contains("SUMMARY:Planning"), "{invitation}");
+    assert!(invitation.contains("CATEGORIES:Planning"), "{invitation}");
+    assert!(
+        invitation.contains("X-ALT-DESC;FMTTYPE=text/html:"),
+        "{invitation}"
+    );
+    assert!(
+        invitation.contains("RRULE:FREQ=WEEKLY;COUNT=3"),
+        "{invitation}"
+    );
+    assert!(
+        !invitation.contains("BEGIN:VALARM"),
+        "invitations do not send the organizer's private alarms"
+    );
 }
 
 #[derive(Default)]

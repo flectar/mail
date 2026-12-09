@@ -171,6 +171,8 @@ pub(crate) struct CalendarForm {
     document: RichComposeDocument,
     surface: LazyComposeEditor,
     opened_categories: String,
+    opened_text: String,
+    opened_html: Option<String>,
     opened_repeat: Option<RepeatForm>,
     opened_reminders: Vec<i64>,
     reminders: Vec<i64>,
@@ -198,6 +200,8 @@ impl CalendarForm {
             self.document.load(description, 0, 0);
         }
         self.document.mark_saved();
+        self.opened_text = self.document.text().to_owned();
+        self.opened_html = self.document.body_html();
         app.global::<CalendarDescription>().set_preedit("".into());
         app.global::<CalendarDescription>().set_scroll_y(0.0);
         self.opened_categories = details.categories.join("; ");
@@ -264,8 +268,7 @@ impl CalendarForm {
                     .collect()
             }),
             html: self
-                .document
-                .changed_since_saved()
+                .description_changed()
                 .then(|| self.document.body_html().unwrap_or_default()),
             rrule,
             reminders: (self.creating || self.reminders != self.opened_reminders)
@@ -274,9 +277,14 @@ impl CalendarForm {
     }
 
     pub(crate) fn changed_description(&self) -> Option<String> {
-        self.document
-            .changed_since_saved()
+        self.description_changed()
             .then(|| self.document.plain_text())
+    }
+
+    fn description_changed(&self) -> bool {
+        self.document.changed_since_saved()
+            && (self.document.text() != self.opened_text
+                || self.document.body_html() != self.opened_html)
     }
 
     fn style(app: &AppWindow) -> ComposeEditorStyle {
@@ -621,12 +629,21 @@ mod tests {
         );
     }
 
+    thread_local! {
+        static CLOCK: std::cell::Cell<std::time::Duration> = const {
+            std::cell::Cell::new(std::time::Duration::ZERO)
+        };
+    }
+
     struct Headless(Rc<slint::platform::software_renderer::MinimalSoftwareWindow>);
     impl slint::platform::Platform for Headless {
         fn create_window_adapter(
             &self,
         ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
             Ok(self.0.clone())
+        }
+        fn duration_since_start(&self) -> std::time::Duration {
+            CLOCK.with(std::cell::Cell::get)
         }
     }
 
@@ -636,6 +653,11 @@ mod tests {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
         let app = AppWindow::new().unwrap();
+        app.set_startup_ready(true);
+        app.set_startup_hydrated(true);
+        app.global::<crate::LocalMailUi>().set_account_id(0);
+        crate::date_fields_ui::install(&app, crate::date_format::current);
+        crate::date_fields_ui::set_today(&app, NaiveDate::from_ymd_opt(2026, 12, 10).unwrap());
         app.global::<crate::CalendarEditorTimes>()
             .set_start_date("2026-12-10".into());
         app.global::<crate::ComposerUi>()
@@ -737,6 +759,7 @@ mod tests {
                 .set_size(slint::PhysicalSize::new(width, height));
             let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
             for _ in 0..3 {
+                CLOCK.with(|clock| clock.set(clock.get() + std::time::Duration::from_secs(1)));
                 slint::platform::update_timers_and_animations();
                 app.window().request_redraw();
                 window.draw_if_needed(|renderer| {

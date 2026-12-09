@@ -386,7 +386,9 @@ pub(crate) fn apply_editor_targets(
         .map(|connection| connection.id)
         .collect();
     let targets = editor_targets(state, editing, &paused, &calendar_label, &local_label);
-    let microsoft = targets.first().is_some_and(|target| target.provider == "microsoft");
+    let microsoft = targets
+        .first()
+        .is_some_and(|target| target.provider == "microsoft");
     let labels = targets
         .iter()
         .map(|target| target.label.clone())

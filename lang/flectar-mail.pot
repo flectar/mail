@@ -4879,11 +4879,11 @@ msgstr ""
 msgid "Apply"
 msgstr ""
 
-#: ui/components/calendar-description.slint:143
+#: ui/components/calendar-description.slint:146
 msgid "Add a description"
 msgstr ""
 
-#: ui/components/calendar-description.slint:160
+#: ui/components/calendar-description.slint:165
 msgid "Event description"
 msgstr ""
 

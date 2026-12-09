@@ -140,7 +140,12 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
             changed logical-width => { CalendarDescription.editor-width = self.logical-width; CalendarDescription.repaint(); }
             changed logical-height => { CalendarDescription.viewport-height = self.logical-height; CalendarDescription.repaint(); }
             changed logical-y => { CalendarDescription.scroll-y = self.logical-y; CalendarDescription.repaint(); }
-            Text { visible: CalendarDescription.text == "" && CalendarDescription.preedit == ""; text: @tr("Add a description"); color: AppTheme.placeholder; font-size: TypeScale.body; }
+            Text {
+                x: 0px; y: 0px; width: scroll.visible-width; height: self.preferred-height;
+                visible: CalendarDescription.text == "" && CalendarDescription.preedit == "";
+                text: @tr("Add a description"); color: AppTheme.placeholder; font-size: TypeScale.body;
+                horizontal-alignment: left; vertical-alignment: top;
+            }
             for tile in CalendarDescription.tiles : Image {
                 x: 0px; y: tile.y * 1px; width: scroll.visible-width; height: tile.height * 1px;
                 source: tile.image; image-fit: fill; accessible-role: none;

@@ -520,8 +520,9 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-        let all = crate::db::repo::calendar::EditedFields::ALL.bits();
-        assert_eq!(edited, [all, 0, 0]);
+        // This historical migration marks the six fields its editor knew.
+        // Newly supported metadata must not be sent as an explicit empty edit.
+        assert_eq!(edited, [(1 << 6) - 1, 0, 0]);
     }
 
     #[test]

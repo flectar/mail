@@ -53,14 +53,13 @@ pub(crate) fn apply_in(
         calendar.as_ref().map(|c| c.kind),
         row.event.starts_at,
     )?;
-    if let Some(rule) = &patch.rrule {
-        if let Some(until) = rule.split(';').find_map(|p| p.strip_prefix("UNTIL="))
-            && calendar::parse_dt(until).is_some_and(|(until, _)| until < row.event.starts_at)
-        {
-            return Err(CoreError::Other(
-                "the last repeat date is before the event starts".into(),
-            ));
-        }
+    if let Some(rule) = &patch.rrule
+        && let Some(until) = rule.split(';').find_map(|p| p.strip_prefix("UNTIL="))
+        && calendar::parse_dt(until).is_some_and(|(until, _)| until < row.event.starts_at)
+    {
+        return Err(CoreError::Other(
+            "the last repeat date is before the event starts".into(),
+        ));
     }
     if let Some(minutes) = &patch.reminders {
         repo::event_reminders::choose(conn, event_id, minutes)?;

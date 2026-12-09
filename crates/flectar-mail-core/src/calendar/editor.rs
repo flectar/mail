@@ -514,6 +514,30 @@ pub(crate) fn apply(
         }
     };
     let before = values(&parts.components[selected]);
+    let inherited = if occurrence.is_none() {
+        parts
+            .components
+            .iter()
+            .filter_map(|component| {
+                let key = CalendarParts::event_key(component, &zones)?;
+                let original = key.recurrence_id_ms.filter(|_| key.uid == uid)?;
+                let own = values(component);
+                Some((
+                    original,
+                    EventEditorPatch {
+                        categories: patch
+                            .categories
+                            .clone()
+                            .filter(|_| own.categories == before.categories),
+                        html: patch.html.clone().filter(|_| own.html == before.html),
+                        ..Default::default()
+                    },
+                ))
+            })
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let mut additions = Vec::new();
     if let Some(categories) = &patch.categories
         && !categories.is_empty()
@@ -588,7 +612,13 @@ pub(crate) fn apply(
         lines.push(line);
     }
     parts.components[selected].lines = lines;
-    Ok(parts.render())
+    let mut result = parts.render();
+    for (original, patch) in inherited {
+        if !patch.is_empty() {
+            result = apply(&result, uid, Some(original), &patch)?;
+        }
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -734,5 +764,28 @@ mod tests {
             .is_ok()
         );
         assert!(!read(&raw, "test", None).has_overrides);
+    }
+
+    #[test]
+    fn series_metadata_follows_inherited_overrides_but_keeps_their_own_changes() {
+        let overrides = "BEGIN:VEVENT\r\nUID:test\r\nRECURRENCE-ID:20261211T090000Z\r\nDTSTART:20261211T090000Z\r\nCATEGORIES:Old\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:test\r\nRECURRENCE-ID:20261212T090000Z\r\nDTSTART:20261212T090000Z\r\nCATEGORIES:Own\r\nEND:VEVENT\r\nEND:VCALENDAR";
+        let raw = RAW.replace("END:VCALENDAR", overrides);
+        let changed = apply(
+            &raw,
+            "test",
+            None,
+            &EventEditorPatch {
+                categories: Some(vec!["New".into()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let inherited = super::super::parse_dt("20261211T090000Z").unwrap().0;
+        let own = super::super::parse_dt("20261212T090000Z").unwrap().0;
+        assert_eq!(
+            read(&changed, "test", Some(inherited)).categories,
+            vec!["New"]
+        );
+        assert_eq!(read(&changed, "test", Some(own)).categories, vec!["Own"]);
     }
 }
