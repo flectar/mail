@@ -317,7 +317,7 @@ O Flectar Mail está em desenvolvimento e ainda não é estável. As versões de
 | iOS 17+ (iPhone e iPad) | `.ipa` sem assinatura | Instale com AltStore, SideStore ou Sideloadly usando seu ID Apple. |
 | HarmonyOS e OpenHarmony | [Adaptação comunitária](../../platform/ohos/README.md) de [springmin](https://github.com/springmin) | Não faz parte dos lançamentos no GitHub; compile a partir do código-fonte. |
 
-Compilações sem chaves de aplicativo OAuth mantêm o login do Gmail e Outlook desativado. Use a engrenagem de **Configurações de login** na tela de boas-vindas para adicionar seu próprio registro de aplicativo do Google ou da Microsoft, ou conecte uma conta IMAP, POP3 ou JMAP.
+Compilações sem chaves de aplicativo OAuth mantêm o login do Gmail e Outlook desativado. Use a engrenagem de **Configurações de login** na tela de boas-vindas para adicionar seu próprio registro de aplicativo do Google ou da Microsoft, ou conecte uma conta IMAP, POP3 ou JMAP. No Android, o login do Gmail pelo seu próprio projeto do Google precisa de uma cópia do aplicativo assinada com a sua própria chave, como explica o [guia de instalação](../install.md#using-your-own-google-cloud-project).
 
 O [guia de instalação](../install.md) aborda os comandos de instalação, o chaveiro e o portal do desktop no Linux, observações sobre Flatpak e RPM, a verificação de downloads, a assinatura do Android, a instalação no iOS e a compilação a partir do código-fonte com `cargo run --bin flectar-mail`.
 
