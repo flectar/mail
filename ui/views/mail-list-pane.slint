@@ -1367,7 +1367,11 @@ export component MailListPane inherits FocusScope {
                                                     : mail-data.message_count > 1 ? thread-count.x : sender-time.x;
                                                 property <length> dense-account-x: self.line-one-end - (root.spans-accounts ? 54px : 0px);
                                                 property <length> dense-subject-x: min(220px, sender-time.x);
-                                                property <length> dense-subject-width: min(260px, max(0px, self.dense-account-x - self.dense-subject-x - 2px));
+                                                // The subject keeps its own length, up to most of the
+                                                // line, and the preview follows it.
+                                                property <length> dense-subject-room: max(0px, self.dense-account-x - self.dense-subject-x - 2px);
+                                                property <length> dense-subject-width: min(subject-label.preferred-width,
+                                                    max(min(260px, self.dense-subject-room), self.dense-subject-room * 0.6));
                                                 property <length> dense-detail-x: self.dense-subject-x + self.dense-subject-width + 12px;
                                                 // Beside the subject, the chips take at most this much.
                                                 property <length> inline-detail-width: max(0px, self.width * 0.45);

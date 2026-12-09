@@ -1000,3 +1000,61 @@ fn unread_dot_keeps_its_place_whatever_the_name() {
         row_label()
     );
 }
+
+#[test]
+fn a_dense_subject_takes_the_room_it_needs() {
+    let preview = "Security updates were merged into main";
+    let row = |subject: &str| EmailRow {
+        id: 1,
+        sender: "GitHub".into(),
+        subject: subject.into(),
+        preview: preview.into(),
+        time: "8:16 AM".into(),
+        account: "Work".into(),
+        ..Default::default()
+    };
+    let short = "Hello";
+    let long = "Quarterly planning notes for the design, engineering and marketing teams, \
+        with the agenda and the budget attached";
+    let list = desktop_list(row(short));
+    list.ui.set_dense_rows(true);
+    list.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1100, 260));
+    settle(&list.window, Duration::ZERO);
+    let window = list.ui.window();
+    let shown = |text: &str| {
+        bounds(
+            &labelled(window, text, Some(AccessibleRole::Text))
+                .unwrap_or_else(|| panic!("{text} shows")),
+        )
+    };
+
+    // A short subject keeps its own length, and its preview follows it.
+    let (subject_x, _, subject_width, _) = shown(short);
+    let (preview_x, ..) = shown(preview);
+    assert!(subject_width < 100.0, "{short} takes {subject_width}px");
+    assert!(
+        (preview_x - (subject_x + subject_width + 12.0)).abs() < 0.5,
+        "the preview starts at {preview_x}, {short} ends at {}",
+        subject_x + subject_width
+    );
+
+    // A long one takes most of the line, past the 260px it once had, and
+    // leaves the rest to its preview.
+    show_row(&list.ui, row(long));
+    settle(&list.window, Duration::ZERO);
+    let (subject_x, _, subject_width, _) = shown(long);
+    let (account_x, ..) = shown("Account: Work");
+    let room = account_x - subject_x - 2.0;
+    assert!(
+        subject_width > 260.0 && (subject_width - room * 0.6).abs() < 0.5,
+        "the subject takes {subject_width}px of {room}px"
+    );
+    let (preview_x, ..) = shown(preview);
+    assert!(
+        (preview_x - (subject_x + subject_width + 12.0)).abs() < 0.5,
+        "the preview starts at {preview_x}, the subject ends at {}",
+        subject_x + subject_width
+    );
+}
