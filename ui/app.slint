@@ -9,6 +9,8 @@ export { ReaderWindow } from "reader-window.slint";
 export { ZoomApi } from "components/zoom-controls.slint";
 export { ReadReceipts, ReturnedReceipt } from "read-receipts.slint";
 export { FolderRoles, FolderRoleRow } from "folder-roles.slint";
+export { SharedMailboxes } from "shared-mailboxes.slint";
+import { SharedMailboxes } from "shared-mailboxes.slint";
 export { MessageSource } from "message-source.slint";
 export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
 export { Translation, TranslationLanguage } from "translation.slint";
@@ -648,6 +650,16 @@ export global I18n {
         if (key == "No folder") { return @tr("special folder" => "No folder"); }
         if (key == "Could not read the folders: {}") { return @tr("Could not read the folders: {}", argument); }
         if (key == "Could not choose the folder: {}") { return @tr("Could not choose the folder: {}", argument); }
+        // Adding a Microsoft 365 shared mailbox to an Outlook account.
+        if (key == "Enter the shared mailbox's email address.") { return @tr("Enter the shared mailbox's email address."); }
+        if (key == "Only work or school Outlook accounts open shared mailboxes.") { return @tr("Only work or school Outlook accounts open shared mailboxes."); }
+        if (key == "That's this account's own address. Enter the shared mailbox's.") { return @tr("That's this account's own address. Enter the shared mailbox's."); }
+        if (key == "{} is added already.") { return @tr("{} is added already.", argument); }
+        if (key == "{} is already an account on this device. Remove it first to add it as a shared mailbox.") { return @tr("{} is already an account on this device. Remove it first to add it as a shared mailbox.", argument); }
+        if (key == "{} needs to sign in again first. Choose Reconnect on its card, then add the mailbox.") { return @tr("{} needs to sign in again first. Choose Reconnect on its card, then add the mailbox.", argument); }
+        if (key == "Microsoft signed in {} but didn't open {}. Check that it's the mailbox's main address, not an alias, and that this account has Full Access to it.") { return @tr("Microsoft signed in {} but didn't open {}. Check that it's the mailbox's main address, not an alias, and that this account has Full Access to it.", argument, second-argument); }
+        if (key == "Microsoft refused to open {}. Check the address, and that this account has Full Access to it.") { return @tr("Microsoft refused to open {}. Check the address, and that this account has Full Access to it.", argument); }
+        if (key == "Could not add the shared mailbox: {}") { return @tr("Could not add the shared mailbox: {}", argument); }
         return "";
     }
 
@@ -1020,6 +1032,7 @@ export global I18n {
         if (key == "{} · from {}") { return @tr("{} · from {}", argument, second-argument); }
         if (key == "{} · until {}") { return @tr("{} · until {}", argument, second-argument); }
         if (key == "POP3 accounts can't have automatic replies from Flectar Mail. Your provider's webmail may offer them.") { return @tr("POP3 accounts can't have automatic replies from Flectar Mail. Your provider's webmail may offer them."); }
+        if (key == "Flectar Mail can't set a shared mailbox's automatic replies. In Outlook on the web, open the mailbox with Open another mailbox, then set them in its settings.") { return @tr("Flectar Mail can't set a shared mailbox's automatic replies. In Outlook on the web, open the mailbox with Open another mailbox, then set them in its settings."); }
         if (key == "Flectar Mail can't set this account's automatic replies yet. Your provider's webmail can.") { return @tr("Flectar Mail can't set this account's automatic replies yet. Your provider's webmail can."); }
         if (key == "Gmail answers each sender once, and again after four days. Mailing lists and spam get no reply.") { return @tr("Gmail answers each sender once, and again after four days. Mailing lists and spam get no reply."); }
         if (key == "Outlook answers each sender once while replies are on.") { return @tr("Outlook answers each sender once while replies are on."); }
@@ -1550,6 +1563,8 @@ export component AppWindow inherits Window {
             root.carddav_account_id = -1;
             root.carddav_password = "";
             root.carddav_manage_existing = false;
+            SharedMailboxes.account-id = -1;
+            root.settings-add-shared-account = -1;
         }
     }
     // Settings appeared, whichever way it was opened.
@@ -1597,6 +1612,9 @@ export component AppWindow inherits Window {
     private property <int> settings-sign-in-account: -1;
     // The account whose card Settings shows open, or -1 for none.
     in-out property <int> settings-open-account: -1;
+    // A work Outlook account the sidebar asked to add a shared mailbox to,
+    // until Settings shows it.
+    private property <int> settings-add-shared-account: -1;
     changed settings_tab => { TabsUi.navigated(); }
     // The active tab saves where the mail view is once it settles.
     changed selected_scope => { TabsUi.navigated(); }
@@ -2304,6 +2322,7 @@ export component AppWindow inherits Window {
             show-settings => { root.open-settings(); }
             settings_sign_in_account <=> root.settings-sign-in-account;
             settings_open_account <=> root.settings-open-account;
+            settings_add_shared_account <=> root.settings-add-shared-account;
             accent: root.accent;
             accent-soft: root.accent-soft;
             avatar-bg: root.avatar-bg;
@@ -2650,6 +2669,7 @@ export component AppWindow inherits Window {
             settings_tab <=> root.settings_tab;
             sign-in-account <=> root.settings-sign-in-account;
             open-account <=> root.settings-open-account;
+            add-shared-account <=> root.settings-add-shared-account;
             theme_mode <=> root.theme_mode;
             show_avatars <=> root.show_avatars;
             compact_rows <=> root.mail_compact_rows;

@@ -1946,8 +1946,10 @@ pub(super) fn make_mailbox_rows(
                 .into(),
                 color: custom_color.unwrap_or_default(),
                 has_custom_color: custom_color.is_some(),
-                // The sidebar sets each account's status.
+                // The sidebar sets each account's status, and whether its
+                // menu adds shared mailboxes.
                 status: AccountStatus::default(),
+                opens_shared_mailboxes: false,
             }
         })
         .collect()

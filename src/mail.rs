@@ -2517,6 +2517,20 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Add the Microsoft 365 shared mailbox at `address` to the Outlook
+    /// account `owner_id`, whose sign-in opens it.
+    pub async fn add_microsoft_shared_mailbox(
+        &self,
+        owner_id: i64,
+        address: &str,
+    ) -> Result<Result<Account, flectar_mail_core::shared_mailboxes::SharedMailboxRefusal>, String>
+    {
+        self.core
+            .add_microsoft_shared_mailbox(owner_id, address)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn remove_account(&self, account_id: i64) -> Result<(), String> {
         let result = self
             .core

@@ -17,6 +17,9 @@ pub struct OAuthOutcome {
     pub email: String,
     pub display_name: Option<String>,
     pub avatar_url: Option<String>,
+    /// The tenant a Microsoft account signed in from; see
+    /// [`crate::models::AccountSettings::microsoft_tenant`].
+    pub microsoft_tenant: Option<String>,
     pub access_token: String,
     pub expires_in: Option<i64>,
     pub refresh_token: Option<String>,
@@ -116,6 +119,7 @@ pub async fn authorize_with_broker(
             email: identity.email,
             display_name: identity.display_name,
             avatar_url: identity.avatar_url,
+            microsoft_tenant: None,
             access_token: token.access_token,
             expires_in: token.expires_in,
             refresh_token: Some(
@@ -233,6 +237,7 @@ pub async fn authorize_with_broker(
         ))
     })?;
     let verified = super::id_token::verify(provider, id_token, &client_id, &nonce).await?;
+    let microsoft_tenant = verified.tenant;
     // Microsoft profile photos require a separate Graph token and are
     // deliberately left to the initials fallback. Google picture claims are
     // provider-scoped again before they reach the UI image loader.
@@ -261,6 +266,7 @@ pub async fn authorize_with_broker(
         email: identity.email,
         display_name: identity.display_name,
         avatar_url: identity.avatar_url,
+        microsoft_tenant,
         access_token: tok.access_token,
         expires_in: tok.expires_in,
         refresh_token: tok.refresh_token,

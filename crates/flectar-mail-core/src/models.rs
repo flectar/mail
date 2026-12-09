@@ -329,6 +329,12 @@ pub struct MailConnectionSettings {
     /// the standard [`crate::net::timeouts::STANDARD`] (#252).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_timeout_secs: Option<u32>,
+    /// For a Microsoft 365 shared mailbox, the address of the Outlook
+    /// account it was added from. The mailbox opens with that account's
+    /// sign-in and keeps no tokens of its own, while
+    /// [`AccountConfig::email`] and `username` hold the shared address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_login_email: Option<String>,
 }
 
 impl MailConnectionSettings {
@@ -342,6 +348,7 @@ impl MailConnectionSettings {
             smtp_login: LoginMethod::Automatic,
             smtp_username: None,
             server_timeout_secs: None,
+            oauth_login_email: None,
         }
     }
 
@@ -619,6 +626,40 @@ pub struct AccountSettings {
     /// `mail_history`.
     #[serde(default)]
     pub unsynced_folders: std::collections::BTreeSet<String>,
+    /// The Microsoft Entra tenant a Microsoft account signed in from, as its
+    /// ID token's `tid` claim names it. Every personal Microsoft account
+    /// shares one, [`PERSONAL_MICROSOFT_TENANT`]. Accounts that last signed
+    /// in before it was kept have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub microsoft_tenant: Option<String>,
+}
+
+/// The tenant of every personal Microsoft account (Outlook.com, Hotmail),
+/// as Microsoft documents it for the ID token's `tid` claim.
+pub const PERSONAL_MICROSOFT_TENANT: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
+
+/// Whether `email` is at one of Outlook.com's own domains, such as
+/// outlook.com, hotmail.co.uk or live.fr, which only personal Microsoft
+/// accounts have. Work domains merely starting with one, such as a
+/// university's live.example.edu, aren't.
+pub fn personal_microsoft_address(email: &str) -> bool {
+    let domain = email
+        .rsplit_once('@')
+        .map_or("", |(_, domain)| domain)
+        .trim()
+        .to_ascii_lowercase();
+    let Some((brand, rest)) = domain.split_once('.') else {
+        return false;
+    };
+    let country = |code: &str| code.len() == 2 && code.bytes().all(|b| b.is_ascii_lowercase());
+    let suffix = match rest.split_once('.') {
+        None => rest == "com" || country(rest),
+        Some((second, code)) => matches!(second, "co" | "com") && country(code),
+    };
+    matches!(
+        domain.as_str(),
+        "msn.com" | "passport.com" | "windowslive.com"
+    ) || (matches!(brand, "outlook" | "hotmail" | "live") && suffix)
 }
 
 const fn plain_text_replies_default() -> bool {
@@ -653,6 +694,7 @@ impl AccountSettings {
             unsynced_folders: std::collections::BTreeSet::new(),
             copies: AutomaticCopies::default(),
             identity_copies: std::collections::BTreeMap::new(),
+            microsoft_tenant: None,
         }
     }
 
@@ -758,6 +800,45 @@ mod account_settings_tests {
         }
         assert!(SentCopyPolicy::Client.should_append(Provider::Microsoft));
         assert!(!SentCopyPolicy::Server.should_append(Provider::Generic));
+    }
+
+    /// Microsoft 365 files the copy of a shared mailbox's mail in the Sent
+    /// Items of the user who signed in, so the app files the shared
+    /// mailbox's own, unless the account says the server does.
+    #[test]
+    fn shared_mailboxes_file_their_own_sent_copies() {
+        let mut config = AccountConfig {
+            id: 2,
+            email: "sales@contoso.test".into(),
+            display_name: None,
+            name: None,
+            avatar_url: None,
+            provider: Provider::Microsoft,
+            auth_kind: AuthKind::Oauth2,
+            mail_protocol: MailProtocol::Imap,
+            username: "sales@contoso.test".into(),
+            jmap_url: String::new(),
+            jmap_account_id: None,
+            incoming_host: "outlook.office365.com".into(),
+            incoming_port: 993,
+            smtp_host: "smtp.office365.com".into(),
+            smtp_port: 587,
+            settings: serde_json::from_str(MINIMAL_SETTINGS).unwrap(),
+        };
+        assert!(!config.is_shared_mailbox());
+        assert!(!config.appends_sent_copies());
+        assert_eq!(config.smtp_oauth_username(), "sales@contoso.test");
+
+        config.settings.connection.oauth_login_email = Some(" ".into());
+        assert!(!config.is_shared_mailbox());
+        config.settings.connection.oauth_login_email = Some("megan@contoso.test".into());
+        assert_eq!(config.shared_mailbox_owner(), Some("megan@contoso.test"));
+        assert_eq!(config.smtp_oauth_username(), "megan@contoso.test");
+        assert!(config.appends_sent_copies());
+        config.settings.sent_copy_policy = SentCopyPolicy::Server;
+        assert!(!config.appends_sent_copies());
+        config.settings.sent_copy_policy = SentCopyPolicy::Client;
+        assert!(config.appends_sent_copies());
     }
 
     fn address(name: Option<&str>, email: &str) -> Address {
@@ -1096,6 +1177,74 @@ impl AccountConfig {
             .smtp_username
             .as_deref()
             .unwrap_or(&self.username)
+    }
+
+    /// Whether this is a Microsoft 365 shared mailbox, which opens with the
+    /// sign-in of the Outlook account it was added from.
+    pub fn is_shared_mailbox(&self) -> bool {
+        self.shared_mailbox_owner().is_some()
+    }
+
+    /// Whether this is a personal Microsoft account, such as an Outlook.com
+    /// one, rather than a work or school one: by the tenant it last signed in
+    /// from, or else by its address.
+    pub fn personal_microsoft_account(&self) -> bool {
+        self.provider == Provider::Microsoft
+            && match self.settings.microsoft_tenant.as_deref() {
+                Some(tenant) => tenant.eq_ignore_ascii_case(PERSONAL_MICROSOFT_TENANT),
+                None => personal_microsoft_address(&self.email),
+            }
+    }
+
+    /// Whether shared mailboxes can be added from this account: a work or
+    /// school Microsoft 365 account that signs in with Microsoft. Personal
+    /// Microsoft accounts have none.
+    pub fn opens_shared_mailboxes(&self) -> bool {
+        self.provider == Provider::Microsoft
+            && self.auth_kind == AuthKind::Oauth2
+            && self.mail_protocol == MailProtocol::Imap
+            && !self.is_shared_mailbox()
+            && !self.personal_microsoft_account()
+    }
+
+    /// For a Microsoft 365 shared mailbox, the address of the Outlook account
+    /// whose sign-in opens it.
+    pub fn shared_mailbox_owner(&self) -> Option<&str> {
+        self.settings
+            .connection
+            .oauth_login_email
+            .as_deref()
+            .map(str::trim)
+            .filter(|owner| !owner.is_empty())
+    }
+
+    /// Whether this is the Outlook account that `shared`, a Microsoft 365
+    /// shared mailbox, was added from, whose sign-in opens it.
+    pub fn opens_shared_mailbox(&self, shared: &AccountConfig) -> bool {
+        shared.shared_mailbox_owner().is_some_and(|owner| {
+            self.provider == Provider::Microsoft
+                && self.auth_kind == AuthKind::Oauth2
+                && !self.is_shared_mailbox()
+                && crate::accounts::same_mailbox(&self.email, owner)
+        })
+    }
+
+    /// The username of an OAuth sign-in to the SMTP server. Microsoft 365
+    /// takes a shared mailbox's mail from the user who signed in, with the
+    /// shared address as the sender, and refuses the shared address itself.
+    pub fn smtp_oauth_username(&self) -> &str {
+        self.shared_mailbox_owner().unwrap_or(&self.username)
+    }
+
+    /// Whether the app files a copy in the Sent folder after sending through
+    /// SMTP, as [`SentCopyPolicy`] says. Microsoft 365 files its own copy in
+    /// the Sent Items of the user who signed in, so a shared mailbox's Sent
+    /// folder gets one only from the app.
+    pub fn appends_sent_copies(&self) -> bool {
+        match self.settings.sent_copy_policy {
+            SentCopyPolicy::Auto if self.is_shared_mailbox() => true,
+            policy => policy.should_append(self.provider),
+        }
     }
 
     /// Whether the account sends mail. API accounts send through their API,

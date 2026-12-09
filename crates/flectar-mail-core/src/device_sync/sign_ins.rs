@@ -38,7 +38,7 @@ use crate::accounts::credentials::{self, Slot};
 use crate::db::repo;
 use crate::db::repo::sign_ins::{Arrival, Share};
 use crate::error::{CoreError, Result};
-use crate::models::{AuthKind, Provider, now_ms};
+use crate::models::{AccountConfig, AuthKind, Provider, now_ms};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use flectar_mail_sync_client::{Secrets, SyncClient};
@@ -365,9 +365,16 @@ impl Core {
                 // Accounts this device had before it joined share only once
                 // the user says so.
                 let held = repo::sign_ins::held(conn)?;
+                // A shared mailbox has no sign-in of its own: it opens with
+                // its Outlook account's.
+                let shared: std::collections::HashSet<i64> = repo::accounts::list_configs(conn)?
+                    .into_iter()
+                    .filter(AccountConfig::is_shared_mailbox)
+                    .map(|config| config.id)
+                    .collect();
                 let candidates = repo::accounts::list(conn)?
                     .into_iter()
-                    .filter(|account| !held.contains(&account.id))
+                    .filter(|account| !held.contains(&account.id) && !shared.contains(&account.id))
                     .filter_map(|account| {
                         Some(Candidate {
                             id: account.id,
