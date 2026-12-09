@@ -218,10 +218,12 @@ pub(crate) fn graph_recurrence_in(
         .timestamp_millis_opt(start)
         .single()
         .ok_or_else(|| CoreError::Other("invalid recurrence start".into()))?;
-    let zone = zone.and_then(|id| id.parse::<chrono_tz::Tz>().ok());
-    let start = zone.map_or(start.naive_utc(), |zone| {
-        start.with_timezone(&zone).naive_local()
-    });
+    let zone = zone.and_then(|id| jiff::tz::db().get(id).ok().map(|zone| (id, zone)));
+    let start = match &zone {
+        Some((_, zone)) => super::iana_wall(zone, start.timestamp_millis())
+            .ok_or_else(|| CoreError::Other("invalid recurrence start".into()))?,
+        None => start.naive_utc(),
+    };
     let interval = fields
         .get("INTERVAL")
         .and_then(|v| v.parse::<i32>().ok())
@@ -296,7 +298,7 @@ pub(crate) fn graph_recurrence_in(
         }
         _ => return Err(CoreError::Other("unsupported Outlook recurrence".into())),
     }
-    let mut range = serde_json::json!({"type":"noEnd","startDate":start.format("%Y-%m-%d").to_string(),"recurrenceTimeZone":zone.map_or("UTC".to_owned(),|zone| zone.to_string())});
+    let mut range = serde_json::json!({"type":"noEnd","startDate":start.format("%Y-%m-%d").to_string(),"recurrenceTimeZone":zone.as_ref().map_or("UTC", |(id, _)| *id)});
     if let Some(count) = fields.get("COUNT") {
         range["type"] = "numbered".into();
         range["numberOfOccurrences"] = count.parse::<u32>().unwrap_or(1).into();
@@ -305,13 +307,12 @@ pub(crate) fn graph_recurrence_in(
             .and_then(|(ms, _)| Utc.timestamp_millis_opt(ms).single())
             .ok_or_else(|| CoreError::Other("invalid recurrence end".into()))?;
         range["type"] = "endDate".into();
-        range["endDate"] = zone
-            .map_or(end.naive_utc(), |zone| {
-                end.with_timezone(&zone).naive_local()
-            })
-            .format("%Y-%m-%d")
-            .to_string()
-            .into();
+        let end = match &zone {
+            Some((_, zone)) => super::iana_wall(zone, end.timestamp_millis())
+                .ok_or_else(|| CoreError::Other("invalid recurrence end".into()))?,
+            None => end.naive_utc(),
+        };
+        range["endDate"] = end.format("%Y-%m-%d").to_string().into();
     }
     Ok(serde_json::json!({"pattern":pattern,"range":range}))
 }
@@ -569,11 +570,11 @@ pub(crate) fn apply(
         .then(|| {
             std::env::var("TZ")
                 .ok()
-                .filter(|id| id.parse::<chrono_tz::Tz>().is_ok())
+                .filter(|id| jiff::tz::db().get(id).is_ok())
                 .or_else(|| iana_time_zone::get_timezone().ok())
         })
         .flatten()
-        .and_then(|id| id.parse::<chrono_tz::Tz>().ok());
+        .and_then(|id| jiff::tz::db().get(&id).ok().map(|zone| (id, zone)));
     let mut depth = 0usize;
     let mut lines = Vec::new();
     for line in &parts.components[selected].lines {
@@ -593,15 +594,15 @@ pub(crate) fn apply(
         }
         let mut line = line.clone();
         if own
-            && let Some(zone) = zone
+            && let Some((id, zone)) = &zone
             && let Some((name, params, value)) = split_prop(&line)
             && matches!(name.as_str(), "DTSTART" | "DTEND")
             && super::param(&params, "TZID").is_none()
             && value.ends_with('Z')
             && let Some((at, false)) = super::parse_dt(value)
-            && let Some(local) = zone.timestamp_millis_opt(at).single()
+            && let Some(local) = super::iana_wall(zone, at)
         {
-            line = format!("{name};TZID={zone}:{}", local.format("%Y%m%dT%H%M%S"));
+            line = format!("{name};TZID={id}:{}", local.format("%Y%m%dT%H%M%S"));
         }
         if own && line.eq_ignore_ascii_case("END:VEVENT") {
             lines.append(&mut additions);
@@ -711,10 +712,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(occurrences.len(), 3);
-        let zone: chrono_tz::Tz = "Europe/Copenhagen".parse().unwrap();
+        let zone = jiff::tz::db().get("Europe/Copenhagen").unwrap();
         for occurrence in &occurrences {
             assert_eq!(
-                zone.timestamp_millis_opt(occurrence.start)
+                super::super::iana_wall(&zone, occurrence.start)
                     .unwrap()
                     .format("%H:%M")
                     .to_string(),
@@ -745,6 +746,13 @@ mod tests {
             recurrence["range"]["recurrenceTimeZone"],
             "Europe/Copenhagen"
         );
+        let until = graph_recurrence_in(
+            Some("FREQ=WEEKLY;UNTIL=20261230T230000Z"),
+            start,
+            Some("Europe/Copenhagen"),
+        )
+        .unwrap();
+        assert_eq!(until["range"]["endDate"], "2026-12-31");
         assert!(graph_recurrence(None, start).unwrap().is_null());
     }
 

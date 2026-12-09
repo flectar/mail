@@ -277,10 +277,9 @@ fn event_payload(ev: &GraphEvent<'_>) -> Result<serde_json::Value> {
                 .time_zone
                 .as_deref()
                 .filter(|_| !times.all_day)
-                .and_then(|id| id.parse::<chrono_tz::Tz>().ok());
-            let time = match zone {
-                Some(zone) => chrono::TimeZone::timestamp_millis_opt(&zone, ms)
-                    .single()
+                .and_then(|id| jiff::tz::db().get(id).ok().map(|zone| (id, zone)));
+            let time = match &zone {
+                Some((_, zone)) => crate::calendar::iana_wall(zone, ms)
                     .ok_or_else(|| CoreError::Other("invalid event time".into()))?
                     .format("%Y-%m-%dT%H:%M:%S")
                     .to_string(),
@@ -288,7 +287,7 @@ fn event_payload(ev: &GraphEvent<'_>) -> Result<serde_json::Value> {
             };
             Ok(serde_json::json!({
                 "dateTime": time,
-                "timeZone": zone.map_or("UTC".to_owned(),|zone| zone.to_string()),
+                "timeZone": zone.as_ref().map_or("UTC", |(id, _)| *id),
             }))
         };
         payload.insert("isAllDay".into(), times.all_day.into());

@@ -430,10 +430,10 @@ fn resolve_dt(
         let as_utc = Utc.from_utc_datetime(&naive).timestamp_millis();
         return Some((as_utc - off as i64 * 1000, false));
     }
-    if let Some(zone) = tzid.and_then(|id| id.parse::<chrono_tz::Tz>().ok())
+    if let Some(zone) = tzid.and_then(|id| jiff::tz::db().get(id).ok())
         && let Ok(wall) = NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M%S")
     {
-        return iana_instant(zone, wall).map(|ms| (ms, false));
+        return iana_instant(&zone, wall).map(|ms| (ms, false));
     }
     parse_dt(v)
 }
@@ -1076,7 +1076,7 @@ pub(crate) struct SeriesClock(Clock);
 enum Clock {
     Utc,
     Zone(Vec<TzObservance>),
-    Iana(chrono_tz::Tz),
+    Iana(jiff::tz::TimeZone),
     Device,
 }
 
@@ -1109,7 +1109,7 @@ impl SeriesClock {
         match line_tzid(start).and_then(|tzid| zones.get(&tzid)) {
             Some(observances) => Self(Clock::Zone(observances.clone())),
             None => line_tzid(start)
-                .and_then(|id| id.parse().ok())
+                .and_then(|id| jiff::tz::db().get(&id).ok())
                 .map_or(Self(Clock::Device), |zone| Self(Clock::Iana(zone))),
         }
     }
@@ -1119,7 +1119,7 @@ impl SeriesClock {
         match &self.0 {
             Clock::Utc => Some(Utc.timestamp_millis_opt(ms).single()?.naive_utc()),
             Clock::Zone(observances) => zone_wall(observances, ms),
-            Clock::Iana(zone) => Some(zone.timestamp_millis_opt(ms).single()?.naive_local()),
+            Clock::Iana(zone) => iana_wall(zone, ms),
             Clock::Device => Some(
                 chrono::Local
                     .timestamp_millis_opt(ms)
@@ -1135,7 +1135,7 @@ impl SeriesClock {
         match &self.0 {
             Clock::Utc => Some(Utc.from_utc_datetime(&wall).timestamp_millis()),
             Clock::Zone(observances) => zone_instant(observances, wall),
-            Clock::Iana(zone) => iana_instant(*zone, wall),
+            Clock::Iana(zone) => iana_instant(zone, wall),
             Clock::Device => Some(
                 chrono::Local
                     .from_local_datetime(&wall)
@@ -1146,18 +1146,33 @@ impl SeriesClock {
     }
 }
 
-fn iana_instant(zone: chrono_tz::Tz, wall: NaiveDateTime) -> Option<i64> {
-    use chrono::Offset;
-    if let Some(at) = zone.from_local_datetime(&wall).earliest() {
-        return Some(at.timestamp_millis());
-    }
-    // RFC 5545: a skipped wall time uses the offset before the gap.
-    let before = zone
-        .from_local_datetime(&(wall - Duration::days(1)))
-        .earliest()?;
+pub(crate) fn iana_wall(zone: &jiff::tz::TimeZone, ms: i64) -> Option<NaiveDateTime> {
+    let at = jiff::Timestamp::from_millisecond(ms).ok()?;
+    Utc.timestamp_millis_opt(ms)
+        .single()?
+        .naive_utc()
+        .checked_add_signed(Duration::seconds(i64::from(zone.to_offset(at).seconds())))
+}
+
+fn iana_instant(zone: &jiff::tz::TimeZone, wall: NaiveDateTime) -> Option<i64> {
+    use chrono::Timelike;
+    let wall = jiff::civil::DateTime::new(
+        wall.year().try_into().ok()?,
+        wall.month().try_into().ok()?,
+        wall.day().try_into().ok()?,
+        wall.hour().try_into().ok()?,
+        wall.minute().try_into().ok()?,
+        wall.second().try_into().ok()?,
+        wall.nanosecond().try_into().ok()?,
+    )
+    .ok()?;
+    // RFC 5545: use the earlier instant in a fold and the offset before a
+    // gap, including non-hour and whole-day transitions.
     Some(
-        wall.and_utc().timestamp_millis()
-            - i64::from(before.offset().fix().local_minus_utc()) * 1000,
+        zone.to_ambiguous_timestamp(wall)
+            .compatible()
+            .ok()?
+            .as_millisecond(),
     )
 }
 
@@ -2172,6 +2187,24 @@ mod tests {
                 .unwrap()
                 .timestamp_millis()
         );
+    }
+
+    #[test]
+    fn named_zones_without_vtimezone_follow_rfc_5545_at_gaps_and_folds() {
+        for (zone, wall, utc) in [
+            ("America/New_York", "20260308T023000", "20260308T073000Z"),
+            ("America/New_York", "20261101T013000", "20261101T053000Z"),
+            ("Australia/Lord_Howe", "20261004T021500", "20261003T154500Z"),
+            ("Pacific/Apia", "20111230T120000", "20111230T220000Z"),
+        ] {
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:named-zone\r\nDTSTART;TZID={zone}:{wall}\r\nEND:VEVENT\r\nEND:VCALENDAR"
+            );
+            assert_eq!(parse_ics(&raw)[0].starts_at_ms, parse_dt(utc).unwrap().0);
+            let (clock, _) = repetition(&raw);
+            let wall = NaiveDateTime::parse_from_str(wall, "%Y%m%dT%H%M%S").unwrap();
+            assert_eq!(clock.instant(wall), Some(parse_dt(utc).unwrap().0));
+        }
     }
 
     #[test]

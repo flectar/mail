@@ -28,7 +28,7 @@ thiserror.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 chrono.workspace = true
-chrono-tz = "0.10"
+jiff = { version = "1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 iana-time-zone = "0.1"
 
 # email protocols
