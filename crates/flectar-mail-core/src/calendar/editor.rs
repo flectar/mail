@@ -73,8 +73,8 @@ impl EventEditorPatch {
                 ));
             }
             *html = ammonia::Builder::default()
-                .add_tags(["u", "s"].into_iter())
-                .add_generic_attributes(["style"].into_iter())
+                .add_tags(["u", "s"])
+                .add_generic_attributes(["style"])
                 .attribute_filter(|_, name, value| {
                     if name == "style" {
                         let safe = value
