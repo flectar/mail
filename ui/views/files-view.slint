@@ -408,7 +408,7 @@ export component FilesView inherits Rectangle {
                         placeholder-text: @tr("Search files");
                         refresh-enabled: !FilesUi.busy;
                         refresh-tooltip: @tr("Refresh"); refresh-accessible-id: "files-refresh-button";
-                        filter-tooltip: @tr("Filter and sort files"); filter-accessible-id: "files-filter-button";
+                        filter-tooltip: @tr("Filter and sort files"); filter-accessible-id: "files-filter-button"; clear-accessible-id: "files-clear-search-button";
                         filter-active: FilesUi.attachments ? FilesUi.server-attachments : FilesUi.file-kind != 0 || FilesUi.file-sort != 0 || FilesUi.descending || FilesUi.min-size != "" || FilesUi.max-size != "";
                         private property <[PopupMenuEntry]> attachment-filters: [
                             { id: "local", title: @tr("Synchronized mail") },

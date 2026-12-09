@@ -138,7 +138,8 @@ them the UI language's formats, today and the picker's days through the
 **Search fields** are text fields with `filled`: a soft `fill-subtle` with no
 edge at rest, which becomes an outlined field while it has the focus, as the
 search fields of macOS, Android and GNOME do. The list's search is 36 px, as
-tall as the icon buttons beside it, with the filter button inside it; a
+tall as the icon buttons beside it, with the filter button inside it and, while
+it has text and the field is wide enough, a clear button before the filter; a
 sidebar's is 32 px. A toolbar's 40 px row centers them.
 
 **Menu** (`PopupMenu` in `popup-menu.slint`) is the app's one menu, for a

@@ -331,6 +331,7 @@ export component ContactsView inherits Rectangle {
                         filter-active: root.filter != "all";
                         filter-tooltip: @tr("Filter contacts");
                         filter-accessible-id: "contacts-filter-button";
+                        clear-accessible-id: "contacts-clear-search-button";
                         refresh-tooltip: @tr("Reload contacts");
                         refresh-accessible-id: "contacts-refresh-button";
                         leading-clicked => { root.sidebar-collapsed = !root.sidebar-collapsed; }

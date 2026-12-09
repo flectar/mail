@@ -881,6 +881,7 @@ export component MailListPane inherits FocusScope {
                             filter-active: root.search_filter != "All mail" || root.oldest_first;
                             filter-tooltip: @tr("Filter and sort mail");
                             filter-accessible-id: "mail-filter-button";
+                            clear-accessible-id: "mail-clear-search-button";
                             show-save-search: true;
                             show-search-tips: true;
                             show-refresh: !root.pull-refreshes;
