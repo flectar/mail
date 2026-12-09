@@ -717,6 +717,28 @@ impl MockJmap {
                 );
                 continue;
             }
+            // Like Cyrus: a keyword or mailbox is only ever true (RFC 8621),
+            // and a patch takes one away with null (RFC 8620 section 5.3).
+            let invalid = patch
+                .as_object()
+                .into_iter()
+                .flatten()
+                .find(|(path, value)| match path.split_once('/') {
+                    Some(("keywords" | "mailboxIds", _)) => {
+                        *value != &json!(true) && !value.is_null()
+                    }
+                    None if *path == "keywords" || *path == "mailboxIds" => !value
+                        .as_object()
+                        .is_some_and(|set| set.values().all(|value| value == &json!(true))),
+                    _ => false,
+                });
+            if let Some((path, _)) = invalid {
+                not_updated.insert(
+                    id.clone(),
+                    json!({"type": "invalidProperties", "properties": [path]}),
+                );
+                continue;
+            }
             if let Some(place) = places.get_mut(id) {
                 // Into or out of Scheduled, by name or by a whole new set
                 // of mailboxes.
@@ -3314,6 +3336,64 @@ async fn a_draft_moved_before_its_first_upload_stays_moved() {
     assert_eq!(
         folder_role_of(&ctx, draft).await.as_deref(),
         Some(roles::INBOX)
+    );
+}
+
+#[tokio::test]
+async fn taking_a_keyword_off_sends_null() {
+    let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+        places: draft_e1(),
+        ..MockJmap::default()
+    })
+    .await;
+    mock.places.lock().unwrap().insert(
+        "E1".into(),
+        json!({
+            "mailboxIds": {"drafts-remote": true},
+            "keywords": {"$draft": true, "$seen": true, "$flagged": true, "work": true}
+        }),
+    );
+    for (kind, payload) in [
+        ("mark_unread", json!({})),
+        ("unstar", json!({})),
+        ("remove_label", json!({"keyword": "work"})),
+    ] {
+        ctx.db
+            .write(move |conn| {
+                repo::actions::enqueue(
+                    conn,
+                    1,
+                    kind,
+                    Some(draft),
+                    Some(40),
+                    &payload,
+                    Some(now_ms()),
+                )
+            })
+            .await
+            .unwrap();
+    }
+    execute_actions(&ctx, &config, &mock.connected)
+        .await
+        .unwrap();
+    let mut removals = mock
+        .calls("Email/set")
+        .into_iter()
+        .map(|call| call["update"]["E1"].to_string())
+        .collect::<Vec<_>>();
+    removals.sort();
+    assert_eq!(
+        removals,
+        [
+            r#"{"keywords/$flagged":null}"#,
+            r#"{"keywords/$seen":null}"#,
+            r#"{"keywords/work":null}"#
+        ]
+    );
+    // A server that allows only true took each off.
+    assert_eq!(
+        mock.places.lock().unwrap()["E1"]["keywords"],
+        json!({"$draft": true})
     );
 }
 
