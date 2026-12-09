@@ -29,6 +29,7 @@ slint::slint! {
         in-out property <bool> dense-rows: false;
         in-out property <bool> compact-rows: false;
         in-out property <bool> show-avatars: true;
+        in-out property <bool> spans-accounts: true;
         in-out property <int> selection-count: 0;
         in-out property <bool> trash-view: false;
         callback selected(int);
@@ -43,6 +44,7 @@ slint::slint! {
             dense: root.dense-rows;
             compact-rows: root.compact-rows;
             show-avatars: root.show-avatars;
+            spans-accounts: root.spans-accounts;
             selection-count: root.selection-count;
             trash_view: root.trash-view;
             surface: #18191a;
@@ -292,11 +294,13 @@ fn show_row(ui: &DesktopListHarness, email: EmailRow) {
 
 fn settle(window: &MinimalSoftwareWindow, advance: Duration) {
     CLOCK.set(CLOCK.get() + advance);
-    let mut pixels = vec![slint::Rgb8Pixel::default(); 397 * 260];
+    let size = window.size();
+    let width = size.width as usize;
+    let mut pixels = vec![slint::Rgb8Pixel::default(); width * size.height as usize];
     for _ in 0..3 {
         slint::platform::update_timers_and_animations();
         window.draw_if_needed(|renderer| {
-            renderer.render(&mut pixels, 397);
+            renderer.render(&mut pixels, width);
         });
     }
 }
@@ -841,6 +845,75 @@ fn hover_actions_take_the_place_of_the_time() {
     settle(&list.window, Duration::ZERO);
     assert!(labelled(window, "Remove star", Some(AccessibleRole::Button)).is_none());
     assert!(labelled(window, "8:16 AM", Some(AccessibleRole::Text)).is_some());
+}
+
+#[test]
+fn rows_name_their_account_only_in_a_view_across_accounts() {
+    let preview = "Security updates were merged into main";
+    let list = desktop_list(EmailRow {
+        id: 3,
+        sender: "GitHub".into(),
+        subject: "Dependabot".into(),
+        preview: preview.into(),
+        time: "8:16 AM".into(),
+        account: "Work".into(),
+        ..Default::default()
+    });
+    list.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1000, 260));
+    let window = list.ui.window();
+    let shown = |text: &str| {
+        bounds(
+            &labelled(window, text, Some(AccessibleRole::Text))
+                .unwrap_or_else(|| panic!("{text} shows")),
+        )
+    };
+    let row_label = || {
+        with_id(window, "mail-row-3")
+            .and_then(|row| row.accessible_string_property(AccessibleStringProperty::Label))
+            .expect("the row's label")
+            .to_string()
+    };
+    for (case, dense, compact) in [
+        ("comfortable", false, false),
+        ("compact", false, true),
+        ("dense", true, false),
+    ] {
+        list.ui.set_dense_rows(dense);
+        list.ui.set_compact_rows(compact);
+        // Dense rows give the account a column of its own.
+        let account = if dense { "Account: Work" } else { "Work" };
+        for spans in [true, false] {
+            list.ui.set_spans_accounts(spans);
+            settle(&list.window, Duration::ZERO);
+            assert_eq!(
+                labelled(window, account, Some(AccessibleRole::Text)).is_some(),
+                spans,
+                "{case} rows name the account only in a view across accounts"
+            );
+            assert_eq!(
+                row_label().contains("Work"),
+                spans,
+                "{case}: a screen reader hears what the row shows: {}",
+                row_label()
+            );
+            // The preview takes the room the account leaves.
+            let (time_x, _, time_width, _) = shown("8:16 AM");
+            let (preview_x, _, preview_width, _) = shown(preview);
+            let end = preview_x + preview_width;
+            let expected = match (dense, spans) {
+                (true, true) => time_x - 54.0 - 12.0,
+                (true, false) => time_x - 12.0,
+                (false, true) => time_x + time_width - 98.0,
+                (false, false) => time_x + time_width,
+            };
+            assert!(
+                (end - expected).abs() < 0.5,
+                "{case}: the preview ends at {end}, not {expected}"
+            );
+        }
+    }
 }
 
 #[test]

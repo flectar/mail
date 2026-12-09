@@ -1412,6 +1412,9 @@ export component AppWindow inherits Window {
     in property <[SidebarRow]> sidebar_rows: [];
     in-out property <string> folder_filter_query: "";
     in property <[AccountRow]> connected_accounts: [];
+    // Whether the mail list can hold more than one account's mail, so its
+    // rows name each message's account.
+    in property <bool> mail_spans_accounts: true;
     in property <bool> has_device_mail: false;
     in property <bool> mail_export_running: false;
     in property <LocalizedMessage> mail-export-message;
@@ -2299,6 +2302,7 @@ export component AppWindow inherits Window {
             profiles-in-sidebar: !root.top-bar && !root.compact-layout;
             active_mail_profile: root.active_mail_profile;
             account_count: root.connected_accounts.length;
+            spans_accounts: root.mail_spans_accounts;
             select_mail_profile(id) => { root.select_mail_profile(id); }
             create_mail_profile => {
                 root.settings_tab = "Accounts";

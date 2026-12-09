@@ -217,7 +217,7 @@ use mail_groups::{
     same_mail_list_entry, server_only_entry,
 };
 use mail_render_projection::*;
-use mail_scope::{Scope, StandardMailbox, accounts_to_check};
+use mail_scope::{Scope, StandardMailbox, accounts_to_check, spans_accounts};
 use mail_view_model::*;
 use reader_host::{PerReader, ReaderHost, ReaderKey, ReaderRef};
 use renderer::{GpuEmailRenderer, RenderedEmail};
@@ -1587,6 +1587,22 @@ impl InboxState {
             .map(|account| account.id)
             .collect::<Vec<_>>();
         accounts_to_check(owner, &connected, self.profile_accounts.as_deref())
+    }
+
+    /// Whether the mail view can hold more than one account's mail, so its
+    /// rows name each message's account.
+    fn view_spans_accounts(&self) -> bool {
+        let connected = self
+            .connected_accounts
+            .iter()
+            .map(|account| account.id)
+            .collect::<Vec<_>>();
+        spans_accounts(
+            self.scope_account(),
+            &connected,
+            self.profile_accounts.as_deref(),
+            self.local_mail.is_some(),
+        )
     }
 
     /// Whether there is any mail to show: an account's, or mail kept on this
