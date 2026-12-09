@@ -224,7 +224,11 @@ export component AccountCalendars inherits VerticalLayout {
     callback remove(CalendarConnectionRow);
     callback set-enabled(int, bool);
 
-    private property <bool> can-connect-provider: (root.account.provider == "gmail" || root.account.provider == "microsoft") && !root.account.provider-calendar-connected;
+    // A shared mailbox opens for mail only: its Outlook calendar would be
+    // the calendar of the account it opens with.
+    private property <bool> can-connect-provider: (root.account.provider == "gmail" || root.account.provider == "microsoft")
+        && !root.account.provider-calendar-connected
+        && root.account.opened-with == "";
     private property <string> provider-label: root.account.provider-calendar-error != "" ? @tr("Retry calendar")
         : root.account.provider == "gmail" ? @tr("Connect Google Calendar") : @tr("Connect Outlook calendar");
 

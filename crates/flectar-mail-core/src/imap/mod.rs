@@ -51,6 +51,16 @@ pub enum ImapCredentials {
     XOAuth2 { user: String, access_token: String },
 }
 
+impl ImapCredentials {
+    /// The OAuth access token these credentials sign in with.
+    pub fn access_token(&self) -> Option<&str> {
+        match self {
+            Self::Password { .. } => None,
+            Self::XOAuth2 { access_token, .. } => Some(access_token),
+        }
+    }
+}
+
 struct XOAuth2Authenticator {
     response: String,
     /// The initial client response is sent exactly once. Any further challenge

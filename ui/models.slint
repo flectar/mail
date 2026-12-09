@@ -110,6 +110,9 @@ export struct MailboxRow {
     has_custom_color: bool,
     // Account rows only.
     status: AccountStatus,
+    // Account rows only: a work or school Outlook account, whose menu adds
+    // shared mailboxes.
+    opens_shared_mailboxes: bool,
 }
 
 // How Gmail's label list shows a Gmail label, Gmail's "Show in label list"
@@ -462,6 +465,14 @@ export struct AccountRow {
     carddav_status: string,
     carddav_url: string,
     carddav_username: string,
+    // A Microsoft 365 shared mailbox: the address of the Outlook account it
+    // was added from, whose sign-in opens it. Empty for other accounts.
+    opened_with: string,
+    // A work or school Outlook account, which can add shared mailboxes.
+    opens_shared_mailboxes: bool,
+    // The shared mailboxes that open with this account's sign-in, which go
+    // when it's removed.
+    shared_mailbox_count: int,
 }
 
 export struct EmailLink {

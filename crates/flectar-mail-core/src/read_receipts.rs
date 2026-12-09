@@ -139,7 +139,9 @@ pub(crate) async fn send_by_smtp(
             // A rejected token fails before MAIL FROM, so one retry with a
             // fresh one can't deliver the receipt twice.
             Err(CoreError::Auth(_)) if attempt == 0 && config.auth_kind == AuthKind::Oauth2 => {
-                ctx.tokens.invalidate(config.id).await;
+                if let smtp::SmtpAuth::XOAuth2(rejected) = &auth {
+                    crate::sync::engine::invalidate_rejected(ctx, config, rejected).await?;
+                }
                 auth = smtp::account_auth(ctx, config).await?;
             }
             result => return result,
