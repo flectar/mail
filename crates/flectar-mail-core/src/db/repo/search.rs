@@ -177,7 +177,12 @@ fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>
         Filter::Anywhere => "1".to_owned(),
         Filter::Unread => "m.is_read = 0".to_owned(),
         Filter::Starred => "m.is_starred = 1".to_owned(),
-        Filter::HasAttachment => "m.has_attachments = 1".to_owned(),
+        // The files that the composer attached to a draft are not in
+        // `attachments`, and the Gmail sync of an older version could clear
+        // the flag of a draft.
+        Filter::HasAttachment => "(m.has_attachments = 1 OR EXISTS (
+            SELECT 1 FROM draft_attachments d WHERE d.draft_id = m.id))"
+            .to_owned(),
         Filter::Before(at) => {
             bind.push(Box::new(*at));
             format!("m.date < ?{}", bind.len())
@@ -202,8 +207,10 @@ fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>
         Filter::Filename(name) => {
             bind.push(Box::new(containing(name)));
             format!(
-                "EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id
-                         AND LOWER(COALESCE(a.filename,'')) LIKE ?{} ESCAPE '\\')",
+                "(EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id
+                          AND LOWER(COALESCE(a.filename,'')) LIKE ?{0} ESCAPE '\\')
+                  OR EXISTS (SELECT 1 FROM draft_attachments d WHERE d.draft_id = m.id
+                             AND LOWER(d.filename) LIKE ?{0} ESCAPE '\\'))",
                 bind.len()
             )
         }

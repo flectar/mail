@@ -1933,6 +1933,8 @@ impl LabelListVisibility {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentMeta {
+    /// The `id` of the `attachments` row. A file that the composer attached
+    /// to a draft has the negative `id` of its `draft_attachments` row.
     pub id: i64,
     pub filename: Option<String>,
     pub mime_type: Option<String>,

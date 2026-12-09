@@ -17,7 +17,7 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
         message_count: row.get("message_count")?,
         unread_count: row.get("unread_count")?,
         is_starred: row.get::<_, i64>("starred_count")? > 0,
-        has_attachments: row.get::<_, i64>("attachment_count")? > 0,
+        has_attachments: row.get::<_, i64>("has_attachments")? != 0,
         has_replied: row.get::<_, i64>("has_replied")? > 0,
         high_importance: row.get::<_, i64>("important_count")? > 0,
         snoozed_until: row.get("snoozed_until")?,
@@ -28,26 +28,38 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ThreadSummary> {
                 .unwrap_or_default(),
         ),
         verification_code: row.get("verification_code")?,
-        first_attachment: row
-            .get::<_, Option<String>>("first_attachment")?
-            .map(|json| {
-                parse_json_column::<(i64, Option<String>, Option<String>, Option<i64>, i64)>(
-                    &json, 16,
-                )
-            })
-            .transpose()?
-            .map(|(id, filename, mime_type, size, unread)| AttachmentMeta {
-                id,
-                holds_files: unread != 0
-                    && crate::mime::tnef::is_tnef(mime_type.as_deref(), filename.as_deref()),
-                filename: filename.map(|name| crate::mime::shown_attachment_name(&name)),
-                mime_type,
-                size,
-                is_inline: false,
-                in_body: false,
-            }),
+        first_attachment: first_attachment(row)?,
         attachment_total: row.get("attachment_total")?,
     })
+}
+
+/// The `first_attachment` column of a list row. A file of a draft can have no
+/// type, thus it gets the type of its name, as the reader gives it.
+fn first_attachment(row: &Row) -> rusqlite::Result<Option<AttachmentMeta>> {
+    let column = row.as_ref().column_index("first_attachment")?;
+    let Some(json) = row.get::<_, Option<String>>(column)? else {
+        return Ok(None);
+    };
+    let (id, filename, mime_type, size, unread) =
+        parse_json_column::<(i64, Option<String>, Option<String>, Option<i64>, i64)>(
+            &json, column,
+        )?;
+    let mime_type = match (mime_type, &filename) {
+        (None, Some(name)) if crate::draft_files::staged_row_id(id).is_some() => {
+            Some(crate::queue::mime_guess_from_name(name))
+        }
+        (mime_type, _) => mime_type,
+    };
+    Ok(Some(AttachmentMeta {
+        id,
+        holds_files: unread != 0
+            && crate::mime::tnef::is_tnef(mime_type.as_deref(), filename.as_deref()),
+        filename: filename.map(|name| crate::mime::shown_attachment_name(&name)),
+        mime_type,
+        size,
+        is_inline: false,
+        in_body: false,
+    }))
 }
 
 /// Parse a SQLite `group_concat` result ("1,3,5") into a list of ids.
@@ -84,7 +96,12 @@ const SUMMARY_SELECT: &str = concat!(
            (SELECT COALESCE(m.local_subject_prefix, '') || m.subject
               FROM messages m WHERE m.thread_id = t.id ORDER BY m.date DESC LIMIT 1) AS subject,
            t.snippet, t.participants_json, t.last_message_at, t.message_count,
-           t.unread_count, t.starred_count, t.attachment_count, t.important_count,
+           t.unread_count, t.starred_count, t.important_count,
+           -- The stored count can be older than the files of a draft, which
+           -- this reads live.
+           (t.attachment_count > 0 OR EXISTS (
+               SELECT 1 FROM messages fm JOIN draft_attachments d ON d.draft_id = fm.id
+               WHERE fm.thread_id = t.id)) AS has_attachments,
            EXISTS (
                SELECT 1 FROM messages reply
                JOIN message_refs mr ON mr.message_id = reply.id
@@ -104,18 +121,29 @@ const SUMMARY_SELECT: &str = concat!(
               FROM messages m WHERE m.thread_id = t.id
               ORDER BY COALESCE(m.internal_date, m.date) DESC LIMIT 1)
              AS verification_code,
-           (SELECT json_array(f.id, f.filename, f.mime_type, f.size,
-                             f.unpacked IS NULL AND f.parent_id IS NULL)
-              FROM messages fm JOIN attachments f ON f.message_id = fm.id
-              WHERE fm.thread_id = t.id AND ",
+           (SELECT json_array(id, filename, mime_type, size, unread) FROM (
+                SELECT f.id, f.filename, f.mime_type, f.size,
+                       f.unpacked IS NULL AND f.parent_id IS NULL AS unread,
+                       fm.date, COALESCE(f.parent_id, f.id) AS place, f.id AS step
+                  FROM messages fm JOIN attachments f ON f.message_id = fm.id
+                  WHERE fm.thread_id = t.id AND ",
     is_a_file!("f"),
     "
-              ORDER BY fm.date DESC, COALESCE(f.parent_id, f.id), f.id LIMIT 1) AS first_attachment,
+                    AND NOT EXISTS (SELECT 1 FROM draft_attachments d WHERE d.draft_id = fm.id)
+                UNION ALL
+                SELECT -d.id, d.filename, d.mime_type, NULL, 0, fm.date, d.id, d.id
+                  FROM messages fm JOIN draft_attachments d ON d.draft_id = fm.id
+                  WHERE fm.thread_id = t.id)
+              ORDER BY date DESC, place, step LIMIT 1) AS first_attachment,
            (SELECT COUNT(*)
               FROM messages fm JOIN attachments f ON f.message_id = fm.id
               WHERE fm.thread_id = t.id AND ",
     is_a_file!("f"),
-    ") AS attachment_total
+    "
+                AND NOT EXISTS (SELECT 1 FROM draft_attachments d WHERE d.draft_id = fm.id))
+             + (SELECT COUNT(*)
+                  FROM messages fm JOIN draft_attachments d ON d.draft_id = fm.id
+                  WHERE fm.thread_id = t.id) AS attachment_total
     ",
     thread_tables!()
 );
@@ -243,7 +271,9 @@ pub fn recompute(conn: &Connection, thread_id: i64) -> Result<()> {
             message_count   = (SELECT COUNT(*) FROM messages WHERE thread_id = ?1),
             unread_count    = (SELECT COUNT(*) FROM messages WHERE thread_id = ?1 AND is_read = 0 AND is_draft = 0),
             starred_count   = (SELECT COUNT(*) FROM messages WHERE thread_id = ?1 AND is_starred = 1),
-            attachment_count= (SELECT COUNT(*) FROM messages WHERE thread_id = ?1 AND has_attachments = 1),
+            attachment_count= (SELECT COUNT(*) FROM messages m WHERE thread_id = ?1
+                               AND (has_attachments = 1 OR EXISTS (
+                                   SELECT 1 FROM draft_attachments d WHERE d.draft_id = m.id))),
             important_count = (SELECT COUNT(*) FROM messages WHERE thread_id = ?1 AND importance > 0),
             snippet         = COALESCE((SELECT snippet FROM messages WHERE thread_id = ?1 ORDER BY date DESC LIMIT 1), '')
          WHERE id = ?1",
@@ -804,24 +834,7 @@ fn message_summary_from_row(row: &Row) -> rusqlite::Result<MessageSummary> {
                 .unwrap_or_default(),
         ),
         verification_code: row.get("verification_code")?,
-        first_attachment: row
-            .get::<_, Option<String>>("first_attachment")?
-            .map(|json| {
-                parse_json_column::<(i64, Option<String>, Option<String>, Option<i64>, i64)>(
-                    &json, 20,
-                )
-            })
-            .transpose()?
-            .map(|(id, filename, mime_type, size, unread)| AttachmentMeta {
-                id,
-                holds_files: unread != 0
-                    && crate::mime::tnef::is_tnef(mime_type.as_deref(), filename.as_deref()),
-                filename: filename.map(|name| crate::mime::shown_attachment_name(&name)),
-                mime_type,
-                size,
-                is_inline: false,
-                in_body: false,
-            }),
+        first_attachment: first_attachment(row)?,
         attachment_total: row.get("attachment_total")?,
     })
 }
@@ -851,7 +864,10 @@ const MESSAGE_SUMMARY_SELECT: &str = concat!(
              AS account_addresses,
            COALESCE(m.local_subject_prefix, '') || m.subject AS subject,
            m.snippet, m.from_name, m.from_addr, m.to_json, m.date,
-           m.is_read, m.is_starred, m.is_draft, m.is_outgoing, m.has_attachments, m.importance,
+           m.is_read, m.is_starred, m.is_draft, m.is_outgoing,
+           (m.has_attachments = 1 OR EXISTS (
+               SELECT 1 FROM draft_attachments d WHERE d.draft_id = m.id)) AS has_attachments,
+           m.importance,
            (m.message_id IS NOT NULL AND EXISTS (
                SELECT 1 FROM message_refs mr
                CROSS JOIN messages reply ON reply.id = mr.message_id
@@ -870,17 +886,23 @@ const MESSAGE_SUMMARY_SELECT: &str = concat!(
            (SELECT group_concat(ml.label_id) FROM message_labels ml
               WHERE ml.message_id = m.id) AS label_ids,
            m.verification_code,
-           (SELECT json_array(f.id, f.filename, f.mime_type, f.size,
-                             f.unpacked IS NULL AND f.parent_id IS NULL)
-              FROM attachments f
-              WHERE f.message_id = m.id AND ",
+           COALESCE(
+               (SELECT json_array(-d.id, d.filename, d.mime_type, NULL, 0)
+                  FROM draft_attachments d WHERE d.draft_id = m.id
+                  ORDER BY d.id LIMIT 1),
+               (SELECT json_array(f.id, f.filename, f.mime_type, f.size,
+                                  f.unpacked IS NULL AND f.parent_id IS NULL)
+                  FROM attachments f
+                  WHERE f.message_id = m.id AND ",
     is_a_file!("f"),
     "
-              ORDER BY COALESCE(f.parent_id, f.id), f.id LIMIT 1) AS first_attachment,
-           (SELECT COUNT(*) FROM attachments f
-              WHERE f.message_id = m.id AND ",
+                  ORDER BY COALESCE(f.parent_id, f.id), f.id LIMIT 1)) AS first_attachment,
+           COALESCE(
+               NULLIF((SELECT COUNT(*) FROM draft_attachments d WHERE d.draft_id = m.id), 0),
+               (SELECT COUNT(*) FROM attachments f
+                  WHERE f.message_id = m.id AND ",
     is_a_file!("f"),
-    ") AS attachment_total
+    ")) AS attachment_total
     ",
     message_tables!()
 );
@@ -1218,6 +1240,35 @@ mod tests {
         assert_eq!(file.id, receipt);
         assert_eq!(file.size, None);
         assert_eq!(summary().attachment_total, 3);
+
+        // The paperclip follows the flag of the messages, as the message row
+        // and `has:attachment` do, not the count of file rows.
+        assert!(!summary().has_attachments);
+
+        // A synced file keeps its stored type, also when it has none. Only a
+        // file of a draft gets the type of its name.
+        conn.execute(
+            "INSERT INTO messages (thread_id, account_id, folder_id, uid, message_id, subject,
+             from_addr, date)
+             VALUES (?1, 1, 1, 3, 'scan', 'Re: Invoice', 'billing@acme.example', 1200)",
+            [thread_id],
+        )
+        .unwrap();
+        let scan_message = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO attachments (message_id, filename, mime_type, is_inline)
+             VALUES (?1, 'scan.pdf', NULL, 0)",
+            [scan_message],
+        )
+        .unwrap();
+        let file = summary().first_attachment.unwrap();
+        assert_eq!(file.filename.as_deref(), Some("scan.pdf"));
+        assert_eq!(file.mime_type, None);
+        let [row] = get_message_summaries(&conn, &[scan_message])
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert_eq!(row.first_attachment.unwrap().mime_type, None);
     }
 
     #[test]
