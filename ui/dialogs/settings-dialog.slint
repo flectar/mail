@@ -488,6 +488,11 @@ export component SettingsDialog inherits Rectangle {
     in-out property <bool> show_account_markers: false;
     in-out property <string> workspace_layout: "default";
     in-out property <string> language_mode: "system";
+    // The Display language choices and their codes, "system" first, from
+    // the app, which names each language in itself.
+    in property <[string]> language-choices;
+    in property <[string]> language-codes;
+    in property <int> language-index;
     in-out property <string> time_format: "automatic";
     in property <string> time_format_sample: "13:30";
     in-out property <bool> monochrome_sidebar_icons: false;
@@ -926,14 +931,6 @@ export component SettingsDialog inherits Rectangle {
         @tr("30 days"),
         @tr("Until downloaded"),
     ];
-    private property <[string]> language-options: [
-        @tr("System language"),
-        @tr("English"),
-        @tr("Spanish"),
-        @tr("Turkish"),
-        @tr("Simplified Chinese"),
-        @tr("Russian"),
-    ];
     private property <[string]> time-format-options: [
         @tr("Automatic"),
         @tr("12-hour"),
@@ -982,11 +979,6 @@ export component SettingsDialog inherits Rectangle {
         : SystemNotifications.background-checks == "low-power"
         ? @tr("Low Power Mode pauses checking for new mail while Flectar Mail is in the background.")
         : @tr("iOS decides how often Flectar Mail checks for new mail in the background, so notifications can arrive late.");
-    private property <int> language-index: root.language_mode == "en" ? 1
-        : root.language_mode == "es" ? 2
-        : root.language_mode == "tr" ? 3
-        : root.language_mode == "zh_Hans" ? 4
-        : root.language_mode == "ru" ? 5 : 0;
     private property <int> time-format-index: root.time_format == "12h" ? 1
         : root.time_format == "24h" ? 2 : 0;
 
@@ -1110,11 +1102,7 @@ export component SettingsDialog inherits Rectangle {
     }
 
     function select-language(index: int) {
-        root.language_mode = index == 1 ? "en"
-            : index == 2 ? "es"
-            : index == 3 ? "tr"
-            : index == 4 ? "zh_Hans"
-            : index == 5 ? "ru" : "system";
+        root.language_mode = root.language-codes[index];
         root.save_language(root.language_mode);
     }
 
@@ -1852,7 +1840,7 @@ export component SettingsDialog inherits Rectangle {
                                         compact: root.compact;
                                         title: @tr("Display language");
                                         description: root.language_mode == "system" ? @tr("Follow your device language when a translation is available.") : @tr("Choose the language used throughout Flectar Mail.");
-                                        choices: root.language-options;
+                                        choices: root.language-choices;
                                         selected-index: root.language-index;
                                         title-color: root.body-text;
                                         description-color: root.faint-text;
