@@ -3274,7 +3274,10 @@ async fn hydrate_parts(api: &GmailApi, base: &str, resource: &Value) -> Result<H
         });
     }
     if hydrated.text.is_none() {
-        hydrated.text = hydrated.html.as_deref().map(html_to_text);
+        // Mail without a plain part reads as every other provider's HTML
+        // does, leaving out the text of its style sheets and scripts.
+        hydrated.text = crate::mime::body_text(None, hydrated.html.as_deref())
+            .map(std::borrow::Cow::into_owned);
     }
     if hydrated.html.is_none() {
         hydrated.html = hydrated
@@ -3327,23 +3330,6 @@ fn decode_text_part(bytes: &[u8], charset: Option<&str>) -> String {
         .unwrap_or(encoding_rs::UTF_8);
     let (decoded, _, _) = encoding.decode(bytes);
     decoded.into_owned()
-}
-
-fn html_to_text(value: &str) -> String {
-    let mut output = String::with_capacity(value.len());
-    let mut in_tag = false;
-    for character in value.chars() {
-        match character {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                output.push(' ');
-            }
-            _ if !in_tag => output.push(character),
-            _ => {}
-        }
-    }
-    crate::mime::collapse_whitespace(&output, None)
 }
 
 fn escape_html(value: &str) -> String {
@@ -5752,6 +5738,32 @@ mod tests {
         assert_eq!(
             decode_inline_text(b"Atualiza\xe7\xf5es", Some("iso-8859-1")),
             "Atualizações"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_html_only_message_leaves_its_style_sheet_out_of_the_text() {
+        let (_dir, ctx, config) = gmail_account().await;
+        // As Google Scholar alerts come: no plain part, styles in the head.
+        let html = "<html><head><style>body{background-color:#fff}\
+            .gse_alrt_title{text-decoration:none}</style></head>\
+            <body><div>New articles &amp; citations</div>\
+            <script>track()</script></body></html>";
+        let resource = json!({
+            "id": "alert", "threadId": "t-alert",
+            "payload": {
+                "partId": "", "mimeType": "text/html", "filename": "",
+                "headers": [{"name": "Content-Type", "value": "text/html; charset=UTF-8"}],
+                "body": {"size": html.len(), "data": URL_SAFE_NO_PAD.encode(html)},
+            },
+        });
+        let api = GmailApi::new(ctx, config).unwrap();
+        let body = hydrate_parts(&api, GMAIL_API, &resource).await.unwrap();
+        let text = body.text.as_deref().unwrap();
+        assert_eq!(text.trim(), "New articles & citations");
+        assert_eq!(
+            crate::mime::make_body_snippet(Some(text), body.html.as_deref()),
+            "New articles & citations"
         );
     }
 
