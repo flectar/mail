@@ -902,7 +902,7 @@ async fn store(ctx: &SyncCtx, account_id: i64, candidate: &Candidate, raw: Vec<u
                     has_attachments: parsed
                         .attachments
                         .iter()
-                        .any(|attachment| !attachment.is_inline),
+                        .any(crate::mime::ParsedAttachment::is_file),
                     size: i64::try_from(size).ok(),
                     // POP3 keeps no flags; this device records the answer.
                     receipt_handled: false,

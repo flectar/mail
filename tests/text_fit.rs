@@ -14,14 +14,14 @@
 
 use flectar_mail::{
     AccountImport, AccountMailPreferences, AccountRow, AppIcon, AppTheme, AppWindow,
-    CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEventRow,
-    CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposerUi, ContactAccountRow,
-    ContactRow, ContactSidebarRow, ContactSidebarRowKind, ContactSyncState, ContactValueRow,
-    EmailRow, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportProfileRow,
-    LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow, MailListEntry, MailProfileRow,
-    MailboxRole, MailboxRow, MotionSettings, ProfileMemberRow, ReaderUi, SidebarRow,
-    SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility, StorageUsageRow,
-    ThreadMessageRow,
+    CalendarAgendaRow, CalendarBar, CalendarConnectionRow, CalendarDay, CalendarEditorTimes,
+    CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, ComposerUi,
+    ContactAccountRow, ContactRow, ContactSidebarRow, ContactSidebarRowKind, ContactSyncState,
+    ContactValueRow, EmailRow, ImportAccountRow, ImportFailureRow, ImportFindingRow,
+    ImportProfileRow, LocalizedMessage, MailAttachment, MailAttachments, MailLabelRow,
+    MailListEntry, MailProfileRow, MailboxRole, MailboxRow, MotionSettings, ProfileMemberRow,
+    ReaderUi, SidebarRow, SidebarRowKind, SidebarViewChoice, SidebarViewsUi, SidebarVisibility,
+    StorageUsageRow, ThreadMessageRow,
 };
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -1053,7 +1053,9 @@ fn states() -> Vec<State> {
         state("calendar event editor", |app| {
             app.set_active_view("calendar".into());
             app.set_calendar_event_title("Quarterly planning review".into());
-            app.set_calendar_event_date("2026-10-19".into());
+            let times = app.global::<CalendarEditorTimes>();
+            times.set_start_date("2026-10-19".into());
+            times.set_end_date("2026-10-19".into());
             app.set_calendar_editor_open(true);
         }),
         State {

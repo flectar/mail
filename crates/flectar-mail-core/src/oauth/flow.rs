@@ -17,6 +17,9 @@ pub struct OAuthOutcome {
     pub email: String,
     pub display_name: Option<String>,
     pub avatar_url: Option<String>,
+    /// The tenant a Microsoft account signed in from; see
+    /// [`crate::models::AccountSettings::microsoft_tenant`].
+    pub microsoft_tenant: Option<String>,
     pub access_token: String,
     pub expires_in: Option<i64>,
     pub refresh_token: Option<String>,
@@ -97,7 +100,6 @@ pub async fn authorize_with_broker(
 ) -> Result<OAuthOutcome> {
     let cfg = for_provider(provider)
         .ok_or_else(|| CoreError::Auth("provider does not use oauth".into()))?;
-    let (client_id, client_secret) = crate::oauth::providers::resolve_credentials(provider)?;
 
     let mut scopes = cfg.scopes.to_vec();
     for extra in extra_scopes {
@@ -108,7 +110,9 @@ pub async fn authorize_with_broker(
 
     // Google does not support custom-scheme or loopback browser redirects for
     // Android OAuth clients. The Android broker uses AuthorizationClient and
-    // returns a Play-Services-managed access token instead.
+    // returns a Play-Services-managed access token instead. Play services
+    // finds the OAuth client from the app's package and signing certificate,
+    // so no client ID is needed or sent.
     if let Some(result) = redirects.authorize_platform(provider, &scopes, true).await {
         let token = result?;
         let identity = google_identity_from_access_token(&token.access_token).await?;
@@ -116,16 +120,19 @@ pub async fn authorize_with_broker(
             email: identity.email,
             display_name: identity.display_name,
             avatar_url: identity.avatar_url,
+            microsoft_tenant: None,
             access_token: token.access_token,
             expires_in: token.expires_in,
             refresh_token: Some(
                 crate::oauth::tokens::platform_google_marker(&scopes)
                     .map_err(|error| CoreError::Auth(error.to_string()))?,
             ),
-            client_id,
+            client_id: crate::oauth::tokens::PLATFORM_GOOGLE_CLIENT.to_owned(),
             client_secret: None,
         });
     }
+
+    let (client_id, client_secret) = crate::oauth::providers::resolve_credentials(provider)?;
 
     let verifier = random_string(64);
     let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -233,6 +240,7 @@ pub async fn authorize_with_broker(
         ))
     })?;
     let verified = super::id_token::verify(provider, id_token, &client_id, &nonce).await?;
+    let microsoft_tenant = verified.tenant;
     // Microsoft profile photos require a separate Graph token and are
     // deliberately left to the initials fallback. Google picture claims are
     // provider-scoped again before they reach the UI image loader.
@@ -261,6 +269,7 @@ pub async fn authorize_with_broker(
         email: identity.email,
         display_name: identity.display_name,
         avatar_url: identity.avatar_url,
+        microsoft_tenant,
         access_token: tok.access_token,
         expires_in: tok.expires_in,
         refresh_token: tok.refresh_token,
@@ -348,6 +357,52 @@ fn urlencode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oauth::redirect::{
+        OAuthRedirectBroker, OAuthRedirectSession, PlatformAuthorization,
+    };
+
+    /// A platform sign-in service that turns every request down.
+    struct RefusingPlatform;
+
+    #[async_trait::async_trait]
+    impl OAuthRedirectBroker for RefusingPlatform {
+        async fn begin(
+            &self,
+            _provider: Provider,
+            _expected_state: &str,
+        ) -> Result<Box<dyn OAuthRedirectSession>> {
+            panic!("a platform sign-in opens no browser")
+        }
+
+        async fn authorize_platform(
+            &self,
+            _provider: Provider,
+            _scopes: &[&str],
+            _interactive: bool,
+        ) -> Option<Result<PlatformAuthorization>> {
+            Some(Err(CoreError::Auth("refused by the platform".into())))
+        }
+    }
+
+    // Play services finds the Google client from the app's signing
+    // certificate, so a missing client ID must not stop the request first.
+    #[tokio::test]
+    async fn platform_sign_in_asks_the_platform_without_a_client_id() {
+        let error = authorize_with_broker(
+            Provider::Gmail,
+            &[],
+            None,
+            std::sync::Arc::new(RefusingPlatform),
+            |_| panic!("a platform sign-in opens no browser"),
+        )
+        .await
+        .err()
+        .expect("the platform refused");
+        assert!(
+            matches!(&error, CoreError::Auth(message) if message == "refused by the platform"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn google_identity_rejects_untrusted_picture_hosts() {

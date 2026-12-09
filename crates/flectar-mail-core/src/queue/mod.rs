@@ -20,10 +20,14 @@ const OFFLINE_SEND_RETRY_DELAY: Duration = Duration::from_secs(30);
 /// How long an action waits when the server asked to slow down without
 /// saying for how long. The account's own backoff decides when it asks again.
 const RATE_LIMITED_ACTION_DELAY: Duration = Duration::from_secs(60);
+/// How long mail waits after Microsoft 365 stopped an account sending for
+/// refused sends as a shared mailbox. Microsoft doesn't say for how long.
+const SEND_AS_THROTTLE_WAIT: Duration = Duration::from_secs(15 * 60);
 
 /// The server asked to wait before action `action_id` could run, with
-/// `error`. The action keeps its attempts and runs once the wait is over.
-pub(crate) async fn defer_limited(ctx: &SyncCtx, action_id: i64, error: &CoreError) -> Result<()> {
+/// `error`. The action keeps its attempts and runs once the wait is over,
+/// at the time returned.
+pub(crate) async fn defer_limited(ctx: &SyncCtx, action_id: i64, error: &CoreError) -> Result<i64> {
     let wait = match error {
         CoreError::RateLimited {
             retry_after: Some(wait),
@@ -42,7 +46,7 @@ pub(crate) async fn defer_limited(ctx: &SyncCtx, action_id: i64, error: &CoreErr
         state: "retrying".into(),
         error: Some(message),
     });
-    Ok(())
+    Ok(retry_at)
 }
 
 /// Outcome of one fair pending-action execution slice.
@@ -189,7 +193,13 @@ async fn execute_actions(
             }
             Err(e @ CoreError::RateLimited { .. }) => {
                 // This slice stops so the account backs off as a whole.
-                defer_limited(ctx, action_id, &e).await?;
+                let until = defer_limited(ctx, action_id, &e).await?;
+                // The SMTP worker goes on to the next due send by itself, so
+                // the account's other sends wait as long, or each would meet
+                // the limit in turn.
+                if matches!(target, ActionTarget::Submission(_)) {
+                    hold_due_sends(ctx, account_id, until, &e.to_string()).await?;
+                }
                 return Err(e);
             }
             Err(e @ CoreError::SendUncertain(_)) => {
@@ -237,7 +247,16 @@ async fn execute_actions(
                     "action attempt failed",
                 );
                 if attempts >= MAX_ATTEMPTS || is_permanent(&e) {
-                    fail_action(ctx, &action, msg).await?;
+                    let holds = action.kind == "send" && holds_other_sends(&target, &e);
+                    fail_action(ctx, &action, msg.clone()).await?;
+                    if holds {
+                        let until = now_ms().saturating_add(
+                            i64::try_from(crate::shared_mailboxes::SEND_AS_HOLD.as_millis())
+                                .unwrap_or(i64::MAX),
+                        );
+                        hold_due_sends(ctx, account_id, until, &msg).await?;
+                        break;
+                    }
                 } else {
                     // Exponential backoff with jitter.
                     let delay = (1 << attempts.min(8)) * 1000 + (action_id % 997);
@@ -265,6 +284,34 @@ async fn execute_actions(
         processed,
         due_remaining: false,
     })
+}
+
+/// Whether a send refused for its sender holds the account's other sends:
+/// a shared mailbox's Send As refusal is the same for all its mail, and a
+/// run of them stops its Outlook account sending, its own mail too.
+fn holds_other_sends(target: &ActionTarget<'_>, error: &CoreError) -> bool {
+    matches!(target, ActionTarget::Submission(config) if config.is_shared_mailbox())
+        && matches!(error, CoreError::Smtp(message)
+            if crate::sender_identities::is_sender_rejection(message))
+}
+
+/// Leave the account's sends that are due now until `until`, without
+/// counting an attempt, and say why.
+async fn hold_due_sends(ctx: &SyncCtx, account_id: i64, until: i64, reason: &str) -> Result<()> {
+    let now = now_ms();
+    let saved = reason.to_owned();
+    let held = ctx
+        .db
+        .write(move |conn| repo::actions::defer_due_sends(conn, account_id, now, until, &saved))
+        .await?;
+    for action_id in held {
+        ctx.bus.emit(CoreEvent::ActionState {
+            action_id,
+            state: "retrying".into(),
+            error: Some(reason.to_owned()),
+        });
+    }
+    Ok(())
 }
 
 fn is_permanent(error: &CoreError) -> bool {
@@ -1164,10 +1211,7 @@ async fn went_out(ctx: &SyncCtx, config: &AccountConfig, message_id: &str) -> Re
     imap::select(&mut session, &sent.path).await?;
     let copies = sent_uids(&mut session, message_id).await;
     let _ = session.logout().await;
-    let files_sent_mail = !config
-        .settings
-        .sent_copy_policy
-        .should_append(config.provider);
+    let files_sent_mail = !config.appends_sent_copies();
     Ok(match copies?.is_empty() {
         false => Some(true),
         true if files_sent_mail => Some(false),
@@ -1415,7 +1459,7 @@ async fn shared_outgoing(db: &crate::db::Db, account_id: i64, sync_id: &str) -> 
     let attachment_count = parsed
         .attachments
         .iter()
-        .filter(|file| !file.is_inline)
+        .filter(|file| file.is_file())
         .count();
     let recipients = headers
         .to
@@ -1573,10 +1617,11 @@ async fn send_action(
                     provider = ?config.provider,
                     "SMTP rejected cached OAuth token; refreshing once"
                 );
-                ctx.tokens.invalidate(config.id).await;
-                let retry_auth = smtp::SmtpAuth::XOAuth2(
-                    ctx.tokens.access_token(config.id, config.provider).await?,
-                );
+                if let smtp::SmtpAuth::XOAuth2(rejected) = &auth {
+                    crate::sync::engine::invalidate_rejected(ctx, config, rejected).await?;
+                }
+                let retry_auth =
+                    smtp::SmtpAuth::XOAuth2(crate::sync::engine::access_token(ctx, config).await?);
                 smtp::send_raw_before(
                     config,
                     &retry_auth,
@@ -1595,16 +1640,30 @@ async fn send_action(
     // outcome is the evidence shown next to the identity in settings.
     let (delivery, error) = match submitted {
         Ok(()) => (SenderDeliveryStatus::Confirmed, None),
+        // Microsoft stopped the signed-in account sending for a while, its
+        // own mail too: no sender is refused, and the mail goes later.
+        Err(CoreError::Smtp(message)) if crate::shared_mailboxes::send_as_throttled(&message) => {
+            return Err(CoreError::RateLimited {
+                service: config.smtp_host.clone(),
+                kind: crate::error::LimitKind::Requests,
+                retry_after: Some(SEND_AS_THROTTLE_WAIT),
+                detail: message,
+            });
+        }
         // A temporary refusal (4xx) is retried and says nothing lasting about
         // whether the server accepts this sender.
         Err(CoreError::Smtp(message))
             if crate::sender_identities::is_sender_rejection(&message)
                 && has_permanent_smtp_reply(&message) =>
         {
-            let error = CoreError::Smtp(format!(
-                "the server refused to send as {}; ask your provider to allow this address or choose another sender ({message})",
-                from
-            ));
+            let error = CoreError::Smtp(match config.shared_mailbox_owner() {
+                Some(owner) => format!(
+                    "Microsoft didn't let {owner} send as {from}: {owner} needs Send As on it. Its other mail waits an hour, as new permissions can take that long to apply ({message})"
+                ),
+                None => format!(
+                    "the server refused to send as {from}; ask your provider to allow this address or choose another sender ({message})"
+                ),
+            });
             (SenderDeliveryStatus::Rejected, Some((message, error)))
         }
         Err(error) => return Err(error),
@@ -1653,10 +1712,7 @@ async fn send_action(
             let current = repo::accounts::get_config(&tx, account_id)?
                 .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
             let should_append_sent = match current.mail_protocol {
-                MailProtocol::Imap => current
-                    .settings
-                    .sent_copy_policy
-                    .should_append(current.provider),
+                MailProtocol::Imap => current.appends_sent_copies(),
                 // The local Sent folder is the only one a POP3 account has.
                 MailProtocol::Pop3 => false,
                 // Mail kept on this device is never sent.

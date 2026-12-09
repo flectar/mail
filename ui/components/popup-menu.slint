@@ -28,11 +28,12 @@ export struct PopupMenuEntry {
     parent: string,
 }
 
-// The window's height, which each window keeps here, so that a menu with no
-// room below its button opens above it, as a native menu does, and a
-// message's details fit the window. Slint shows a component nothing else of
-// the window's size.
+// The window's size, which each window keeps here, so that a menu with no
+// room below its button opens above it, as a native menu does, a message's
+// details fit the window, and a phone's date picker centers on the screen.
+// Slint shows a component nothing else of the window's size.
 export global PopupMenuSpace {
+    in-out property <length> window-width: 0px;
     in-out property <length> window-height: 0px;
 }
 

@@ -13,6 +13,7 @@ A closer look at what the [README](../README.md) summarizes.
 - [Choosing folders](#choosing-folders)
 - [Mailboxes in the sidebar](#mailboxes-in-the-sidebar)
 - [Sender addresses](#sender-addresses)
+- [Shared mailboxes](#shared-mailboxes)
 - [Automatic Cc and Bcc](#automatic-cc-and-bcc)
 - [New-mail notifications](#new-mail-notifications)
 - [Event reminders](#event-reminders)
@@ -401,6 +402,13 @@ days, so they offer no **If not empty**. The Inbox always shows, and so does the
 mailbox you have open, below **More** when it's under it. A mailbox with folders
 in it keeps its row while it's empty.
 
+Mail dragged from the list to a mailbox, folder or label in the sidebar goes
+there. Held for a second over a closed row, such as **More**, an account, or a
+folder or label with others in it, the mail opens the row, so it can go to one
+inside. Let go where it can't go, and the rows it opened close again. Held near
+the top or bottom of the sidebar, the mail scrolls it to the mailboxes out of
+view.
+
 ## Sender addresses
 
 An account can send from more addresses than the one it signs in with. Gmail's
@@ -419,6 +427,41 @@ start from the account you last wrote from while the view shows it. To start
 every new message from one account, choose it under **Send new messages from**
 in Settings → General, and each device keeps its own choice. Replies and
 forwards go from the address the message reached either way.
+
+## Shared mailboxes
+
+A work or school Outlook account can open the Microsoft 365 shared mailboxes
+your organization shares with it, such as a team's address. Choose **Add…**
+next to **Shared mailboxes** on the account's card in Settings → Accounts, or
+**Add shared mailbox…** in the account's menu in the sidebar, and type the
+shared mailbox's address. It opens with the Outlook account's sign-in, as in
+Microsoft's own apps, so there's nothing more to sign in to, and it gets a card
+and a place in the sidebar like any other account. Personal Microsoft accounts,
+such as Outlook.com ones, have no shared mailboxes.
+
+Opening the mailbox takes Full Access to it, which the Microsoft 365 admin
+center calls Read and manage, and sending from it takes Send As. New
+permissions can take up to an hour to apply. Full Access given to a
+mail-enabled security group you're in works too. Type the mailbox's main
+address, as an alias doesn't open it.
+
+Mail you send from the shared mailbox goes out under its address. Microsoft
+keeps a copy in the Outlook account's Sent Items, and Flectar Mail files one in
+the shared mailbox's Sent folder. When Microsoft refuses to send as the shared
+mailbox, Flectar Mail says why, and the shared mailbox's other mail waits an
+hour, the time new permissions can take, rather than being refused too.
+
+A shared mailbox opens for mail only. Its calendar, Teams meetings, automatic
+replies and OneDrive storage aren't available in Flectar Mail, as Microsoft
+would reach the Outlook account's own instead. Set its automatic replies in
+Outlook on the web, after opening it with **Open another mailbox**. Rules sort
+its mail on this device, and Outlook doesn't run them.
+
+When the Outlook account needs to sign in again, so do its shared mailboxes.
+**Reconnect** on either card signs in the Outlook account, and the shared
+mailboxes go on with it. Removing the Outlook account removes its shared
+mailboxes from the device too. Flectar Mail Sync takes them to your other
+devices, where they open once the Outlook account is signed in there.
 
 ## Automatic Cc and Bcc
 
@@ -1446,7 +1489,8 @@ stays in the system keyring. Names and addresses you list skip the proxy, and
 servers on this computer, such as a mail bridge, never use it.
 
 Each account can follow the app's choice, connect without a proxy, or use a
-proxy of its own, which its calendars, contacts and files follow too.
+proxy of its own, which its calendars, contacts and files follow too. A shared
+mailbox you add starts with the choice of the Outlook account it opens with.
 
 With a proxy in use, every connection goes through it, from mail, calendars,
 contacts, files and signing in to pictures in messages, sender icons,

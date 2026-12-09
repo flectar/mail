@@ -19,6 +19,50 @@ enum Behavior {
     /// UID 2 is a small read receipt, UID 3 a large one that returns the
     /// original with its files.
     Receipt,
+    /// Like a server that answers BODY[1.MIME] of a message that is one part
+    /// with the part's content rather than the message's header. UIDs 1 and
+    /// 2 are quoted-printable HTML, and UID 3 is a file alone.
+    WholeBodyMimeIsText,
+}
+
+/// The quoted-printable HTML a message of one part is. A header read from
+/// it would end at its empty line.
+const QP_HTML: &str = "<html><body>\r\n\r\n<p class=3D\"note\">Caf=C3=A9 =E2=80=94 the=\r\n plan</p>\r\n<img src=3D\"https://cdn.example.test/logo.png\" alt=3D\"logo\">\r\n</body></html>\r\n";
+/// A file sent alone, the bytes 0, 1, 2 and 255.
+const LONE_FILE: &str = "AAEC/w==\r\n";
+
+/// The BODYSTRUCTURE of UID `uid` for [`Behavior::WholeBodyMimeIsText`].
+fn whole_body_plan(uid: u32) -> String {
+    if uid == 3 {
+        format!(
+            "(\"APPLICATION\" \"OCTET-STREAM\" (\"NAME\" \"data.bin\") NIL NIL \"BASE64\" {})",
+            LONE_FILE.len()
+        )
+    } else {
+        format!(
+            "(\"TEXT\" \"HTML\" (\"CHARSET\" \"UTF-8\") NIL NIL \"QUOTED-PRINTABLE\" {} 6)",
+            QP_HTML.len()
+        )
+    }
+}
+
+/// The Content-Type and Content-Transfer-Encoding fields of UID `uid`'s
+/// header, and its text.
+fn whole_body(behavior: Behavior, uid: u32) -> (String, String) {
+    match behavior {
+        Behavior::WholeBodyMimeIsText if uid == 3 => (
+            "Content-Type: application/octet-stream; name=\"data.bin\"\r\nContent-Transfer-Encoding: base64\r\n\r\n".into(),
+            LONE_FILE.into(),
+        ),
+        Behavior::WholeBodyMimeIsText => (
+            "Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n".into(),
+            QP_HTML.into(),
+        ),
+        _ => (
+            "Content-Type: text/plain; charset=utf-8\r\n\r\n".into(),
+            format!("Body {uid}"),
+        ),
+    }
 }
 
 const RECEIPT_PLAN: &str = "((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"US-ASCII\") NIL NIL \"7BIT\" 29 1)(\"MESSAGE\" \"DISPOSITION-NOTIFICATION\" NIL NIL NIL \"7BIT\" 140) \"REPORT\" (\"REPORT-TYPE\" \"disposition-notification\" \"BOUNDARY\" \"b\") NIL NIL)";
@@ -152,6 +196,13 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
                                     ));
                                     continue;
                                 }
+                                if matches!(behavior, Behavior::WholeBodyMimeIsText) {
+                                    response.push_str(&format!(
+                                        "* {uid} FETCH (UID {uid} BODYSTRUCTURE {})\r\n",
+                                        whole_body_plan(uid)
+                                    ));
+                                    continue;
+                                }
                                 if uid == 2 {
                                     response
                                         .push_str("* 2 FETCH (UID 2 BODYSTRUCTURE (BOGUS))\r\n");
@@ -160,6 +211,13 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
                                 response.push_str(&format!(
                                     "* {uid} FETCH (UID {uid} BODYSTRUCTURE {TEXT_PLAN})\r\n"
                                 ));
+                            } else if line.contains("BODY.PEEK[TEXT]") {
+                                assert!(
+                                    line.contains("BODY.PEEK[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT]"),
+                                    "unexpected fetch: {line}"
+                                );
+                                let (header, text) = whole_body(behavior, uid);
+                                response.push_str(&format!("* {uid} FETCH (UID {uid} BODY[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] {{{}}}\r\n{header} BODY[TEXT] {{{}}}\r\n{text})\r\n", header.len(), text.len()));
                             } else if line.contains("HEADER.FIELDS") {
                                 let header = raw(uid);
                                 response.push_str(&format!("* {uid} FETCH (UID {uid} FLAGS () BODY[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID CONTENT-TYPE)] {{{}}}\r\n{header})\r\n", header.len()));
@@ -176,8 +234,16 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
                                 ));
                             } else {
                                 assert!(line.contains("BODY.PEEK[1]"), "unexpected fetch: {line}");
-                                let mime = "Content-Type: text/plain; charset=utf-8\r\n\r\n";
-                                let body = format!("Body {uid}");
+                                let (mime, body) = match behavior {
+                                    Behavior::WholeBodyMimeIsText => {
+                                        let (_, text) = whole_body(behavior, uid);
+                                        (text.clone(), text)
+                                    }
+                                    _ => (
+                                        "Content-Type: text/plain; charset=utf-8\r\n\r\n".into(),
+                                        format!("Body {uid}"),
+                                    ),
+                                };
                                 response.push_str(&format!("* {uid} FETCH (UID {uid} BODY[1.MIME] {{{}}}\r\n{mime} BODY[1] {{{}}}\r\n{body})\r\n", mime.len(), body.len()));
                             }
                         }
@@ -257,6 +323,7 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
         smtp_login: Default::default(),
         smtp_username: None,
         server_timeout_secs: None,
+        oauth_login_email: None,
     };
     credentials::store_async(
         ctx.credentials.clone(),
@@ -684,4 +751,169 @@ async fn opening_a_small_read_receipt_reads_it_whole() {
     open_second(&f, &mut session).await.unwrap();
     assert_only_the_small_receipt_came_whole(&f);
     assert_eq!(receipts(&f).await.len(), 1);
+}
+
+async fn html_bodies(f: &Fixture, ids: Vec<i64>) -> Vec<Option<String>> {
+    f.ctx
+        .db
+        .read(move |conn| {
+            ids.iter()
+                .map(|id| {
+                    Ok(conn.query_row(
+                        "SELECT html_body FROM message_bodies WHERE message_id = ?1",
+                        [id],
+                        |row| row.get(0),
+                    )?)
+                })
+                .collect()
+        })
+        .await
+        .unwrap()
+}
+
+/// A server can answer BODY[1.MIME] of a message that is one part with the
+/// part's text, which then read as its header and left the HTML undecoded,
+/// twice over and its links broken. Such a part is read through the message:
+/// its header's fields that say how it is written, and its TEXT.
+#[tokio::test]
+async fn a_message_of_one_part_reads_through_the_message() {
+    let (f, mut session) = fixture(Behavior::WholeBodyMimeIsText).await;
+    open_second(&f, &mut session).await.unwrap();
+    // The fixture serves one connection at a time, and the worker opens its
+    // own.
+    drop(session);
+    let items = vec![(f.ids[0], 1), (f.ids[2], 3)];
+    let queue = Arc::new(tokio::sync::Mutex::new(std::collections::VecDeque::from([
+        BodyChunk {
+            folder_id: f.folder.id,
+            folder_name: "INBOX".into(),
+            uid_validity: Some(7),
+            items,
+        },
+    ])));
+    let persisted = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (_settings, rx) = watch::channel(f.config.settings.clone());
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        body_worker(
+            f.ctx.clone(),
+            f.config.clone(),
+            queue,
+            persisted.clone(),
+            rx,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(persisted.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+    for html in html_bodies(&f, vec![f.ids[0], f.ids[1]]).await {
+        let html = html.unwrap();
+        assert_eq!(
+            html.matches("Caf\u{e9} \u{2014} the plan").count(),
+            1,
+            "{html}"
+        );
+        assert!(
+            html.contains("src=\"https://cdn.example.test/logo.png\""),
+            "{html}"
+        );
+        for raw in ["=3D", "=C3", "Content-Transfer-Encoding"] {
+            assert!(!html.contains(raw), "{html}");
+        }
+    }
+
+    // The file that is all of UID 3 comes as its bytes, read through the
+    // message, with a current plan and with one kept before this rule.
+    let message_id = f.ids[2];
+    let attachment_id = f
+        .ctx
+        .db
+        .read(move |conn| repo::messages::attachment_by_imap_section(conn, message_id, "1"))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut active = connect(&f.ctx, &f.config).await.unwrap();
+    assert_eq!(
+        fetch_attachment_bytes(&f.ctx, &mut active, attachment_id)
+            .await
+            .unwrap(),
+        [0, 1, 2, 255]
+    );
+    f.ctx
+        .db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE messages SET mime_plan_json = json_remove(
+                   json_set(mime_plan_json, '$.version', 4), '$.attachments[0].whole_body')
+                 WHERE id = ?1",
+                [message_id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let plans_before = f
+        .commands
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, line)| line.contains("BODYSTRUCTURE"))
+        .count();
+    assert_eq!(
+        fetch_attachment_bytes(&f.ctx, &mut active, attachment_id)
+            .await
+            .unwrap(),
+        [0, 1, 2, 255]
+    );
+    let kept = f
+        .ctx
+        .db
+        .read(move |conn| repo::messages::mime_plan(conn, message_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.version, crate::mime::MIME_PLAN_VERSION);
+    assert!(kept.attachments[0].whole_body);
+
+    let commands = f.commands.lock().unwrap().clone();
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|(_, line)| line.contains("BODYSTRUCTURE"))
+            .count(),
+        plans_before + 1,
+        "{commands:?}"
+    );
+    assert!(
+        commands.iter().all(|(_, line)| !line.contains(".MIME]")
+            && !line.contains("BODY.PEEK[1]")
+            && !line.contains("BODY.PEEK[]")),
+        "{commands:?}"
+    );
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|(_, line)| line.contains(
+                "(UID BODY.PEEK[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT])"
+            ))
+            .count(),
+        4,
+        "{commands:?}"
+    );
+
+    // What the server sends for the part's MIME header is its text.
+    let fetched = imap::fetch_content_sections(
+        &mut active,
+        2,
+        &[crate::mime::PartLocation {
+            section: "1".into(),
+            whole_body: false,
+        }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(fetched[0].mime_header, QP_HTML.as_bytes());
+    assert_eq!(fetched[0].body, QP_HTML.as_bytes());
 }

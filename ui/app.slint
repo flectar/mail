@@ -1,4 +1,6 @@
 export { AccountMailPreferences, SignatureChoice } from "components/account-mail-preferences.slint";
+export { CalendarEditorCalendars, CalendarEditorProblem, CalendarEditorTarget, CalendarEditorTimes } from "dialogs/calendar-event-dialog.slint";
+export { DateGridDay, DateStep, DateTimeFields } from "components/date-time-fields.slint";
 import { OpenPgpReader } from "components/account-mail-preferences.slint";
 import { MailAttachments } from "models.slint";
 import { ReaderUi } from "reader-ui.slint";
@@ -9,6 +11,8 @@ export { ReaderWindow } from "reader-window.slint";
 export { ZoomApi } from "components/zoom-controls.slint";
 export { ReadReceipts, ReturnedReceipt } from "read-receipts.slint";
 export { FolderRoles, FolderRoleRow } from "folder-roles.slint";
+export { SharedMailboxes } from "shared-mailboxes.slint";
+import { SharedMailboxes } from "shared-mailboxes.slint";
 export { MessageSource } from "message-source.slint";
 export { FolderVisibility, FolderShownRow } from "folder-visibility.slint";
 export { Translation, TranslationLanguage } from "translation.slint";
@@ -19,6 +23,7 @@ export { LinkServices, LinkServiceRow } from "link-services.slint";
 export { RendererSettings } from "renderer-settings.slint";
 export { WindowChrome } from "window-chrome.slint";
 export { AppIcon, AppIconVariant } from "app-icon.slint";
+export { AndroidSigning } from "android-signing.slint";
 export { DefaultEmailApp } from "default-email-app.slint";
 export { SystemNotifications } from "system-notifications.slint";
 export { Updates } from "updates.slint";
@@ -648,6 +653,16 @@ export global I18n {
         if (key == "No folder") { return @tr("special folder" => "No folder"); }
         if (key == "Could not read the folders: {}") { return @tr("Could not read the folders: {}", argument); }
         if (key == "Could not choose the folder: {}") { return @tr("Could not choose the folder: {}", argument); }
+        // Adding a Microsoft 365 shared mailbox to an Outlook account.
+        if (key == "Enter the shared mailbox's email address.") { return @tr("Enter the shared mailbox's email address."); }
+        if (key == "Only work or school Outlook accounts open shared mailboxes.") { return @tr("Only work or school Outlook accounts open shared mailboxes."); }
+        if (key == "That's this account's own address. Enter the shared mailbox's.") { return @tr("That's this account's own address. Enter the shared mailbox's."); }
+        if (key == "{} is added already.") { return @tr("{} is added already.", argument); }
+        if (key == "{} is already an account on this device. Remove it first to add it as a shared mailbox.") { return @tr("{} is already an account on this device. Remove it first to add it as a shared mailbox.", argument); }
+        if (key == "{} needs to sign in again first. Choose Reconnect on its card, then add the mailbox.") { return @tr("{} needs to sign in again first. Choose Reconnect on its card, then add the mailbox.", argument); }
+        if (key == "Microsoft signed in {} but didn't open {}. Check that it's the mailbox's main address, not an alias, and that this account has Full Access to it.") { return @tr("Microsoft signed in {} but didn't open {}. Check that it's the mailbox's main address, not an alias, and that this account has Full Access to it.", argument, second-argument); }
+        if (key == "Microsoft refused to open {}. Check the address, and that this account has Full Access to it.") { return @tr("Microsoft refused to open {}. Check the address, and that this account has Full Access to it.", argument); }
+        if (key == "Could not add the shared mailbox: {}") { return @tr("Could not add the shared mailbox: {}", argument); }
         return "";
     }
 
@@ -699,6 +714,7 @@ export global I18n {
     ui-message-calendar(key, argument, second-argument, third-argument) => {
         if (key == "Local calendar") { return @tr("Local calendar"); }
         if (key == "Calendar") { return @tr("Calendar"); }
+        if (key == "Choose a calendar before saving.") { return @tr("Choose a calendar before saving."); }
         if (key == "Could not load calendar: {}") { return @tr("Could not load calendar: {}", argument); }
         if (key == "Calendar shown and syncing.") { return @tr("Calendar shown and syncing."); }
         if (key == "Calendar hidden and sync paused.") { return @tr("Calendar hidden and sync paused."); }
@@ -735,17 +751,17 @@ export global I18n {
         if (key == "The text changed while the AI server worked, so it stays as it is.") { return @tr("The text changed while the AI server worked, so it stays as it is."); }
         if (key == "Changed by AI. Check it before you send it. Undo restores your text.") { return @tr("Changed by AI. Check it before you send it. Undo restores your text."); }
         if (key == "The AI server found nothing to change.") { return @tr("The AI server found nothing to change."); }
+        // Display language: the first choice, which follows the system.
+        if (key == "System language") { return @tr("System language"); }
         // Translate into: the language translations go into until one is chosen.
         if (key == "Automatic ({})") { return @tr("Automatic ({})", argument); }
         if (key == "Could not mark all as read: {}") { return @tr("Could not mark all as read: {}", argument); }
-        if (key == "Use YYYY-MM-DD for the date and a time such as {}.") { return @tr("Use YYYY-MM-DD for the date and a time such as {}.", argument); }
-        if (key == "Event duration must be a number of minutes.") { return @tr("Event duration must be a number of minutes."); }
-        if (key == "Add a title and choose a duration from 15 to 1440 minutes.") { return @tr("Add a title and choose a duration from 15 to 1440 minutes."); }
-        if (key == "That local time does not exist in the current time zone.") { return @tr("That local time does not exist in the current time zone."); }
+        if (key == "Add an event title.") { return @tr("Add an event title."); }
         if (key == "This event changed since you opened it. Open it again to edit it.") { return @tr("This event changed since you opened it. Open it again to edit it."); }
         if (key == "Could not save event: {}") { return @tr("Could not save event: {}", argument); }
         if (key == "Event saved, but refresh failed: {}") { return @tr("Event saved, but refresh failed: {}", argument); }
-        if (key == "Event saved. Provider sync will run when enabled.") { return @tr("Event saved. Provider sync will run when enabled."); }
+        if (key == "Event saved on this device only. It will not sync to a calendar server.") { return @tr("Event saved on this device only. It will not sync to a calendar server."); }
+        if (key == "Event saved. Changes are queued for its calendar server.") { return @tr("Event saved. Changes are queued for its calendar server."); }
         return "";
     }
 
@@ -1020,6 +1036,7 @@ export global I18n {
         if (key == "{} · from {}") { return @tr("{} · from {}", argument, second-argument); }
         if (key == "{} · until {}") { return @tr("{} · until {}", argument, second-argument); }
         if (key == "POP3 accounts can't have automatic replies from Flectar Mail. Your provider's webmail may offer them.") { return @tr("POP3 accounts can't have automatic replies from Flectar Mail. Your provider's webmail may offer them."); }
+        if (key == "Flectar Mail can't set a shared mailbox's automatic replies. In Outlook on the web, open the mailbox with Open another mailbox, then set them in its settings.") { return @tr("Flectar Mail can't set a shared mailbox's automatic replies. In Outlook on the web, open the mailbox with Open another mailbox, then set them in its settings."); }
         if (key == "Flectar Mail can't set this account's automatic replies yet. Your provider's webmail can.") { return @tr("Flectar Mail can't set this account's automatic replies yet. Your provider's webmail can."); }
         if (key == "Gmail answers each sender once, and again after four days. Mailing lists and spam get no reply.") { return @tr("Gmail answers each sender once, and again after four days. Mailing lists and spam get no reply."); }
         if (key == "Outlook answers each sender once while replies are on.") { return @tr("Outlook answers each sender once while replies are on."); }
@@ -1039,6 +1056,7 @@ export global I18n {
         if (key == "Saved.") { return @tr("Saved."); }
         if (key == "Could not save automatic replies: {}") { return @tr("Could not save automatic replies: {}", argument); }
         if (key == "Add app keys in Sign-in settings to enable this provider.") { return @tr("Add app keys in Sign-in settings to enable this provider."); }
+        if (key == "Gmail can’t sign in with Google in this copy of the app. Add it with a Google app password instead.") { return @tr("Gmail can’t sign in with Google in this copy of the app. Add it with a Google app password instead."); }
         if (key == "Choose Gmail or Outlook OAuth.") { return @tr("Choose Gmail or Outlook OAuth."); }
         if (key == "Complete sign-in in your browser, or choose Cancel here.") { return @tr("Complete sign-in in your browser, or choose Cancel here."); }
         if (key == "Cancelling browser sign-in…") { return @tr("Cancelling browser sign-in…"); }
@@ -1110,8 +1128,10 @@ export component ComposerWindow inherits Window {
 
     init => {
         root.apply-theme();
+        PopupMenuSpace.window-width = self.width;
         PopupMenuSpace.window-height = self.height;
     }
+    changed width => { PopupMenuSpace.window-width = self.width; }
     changed height => { PopupMenuSpace.window-height = self.height; }
     changed theme => { root.apply-theme(); }
     request-close => { composer.back-requested(); }
@@ -1334,9 +1354,10 @@ export component AppWindow inherits Window {
     // RECURRENCE-ID (else empty).
     callback calendar-edit-event(int, string);
     callback calendar-delete-event(int, string);
-    // The title, date, start time, duration and color, and whether the change
-    // is for every event in a repeating series.
-    callback calendar-save-event(string, string, string, string, int, bool);
+    // Saves the event in the editor, whose times are in CalendarEditorTimes;
+    // the argument is whether the change is for every event in a repeating
+    // series.
+    callback calendar-save-event(bool);
     callback select-contact(int);
     callback search-contacts(string);
     callback select-contact-scope(string);
@@ -1483,10 +1504,7 @@ export component AppWindow inherits Window {
     out property <bool> calendar_editor_shown: root.calendar_editor_open && root.active_view == "calendar";
     in-out property <bool> calendar_event_editing: false;
     in-out property <string> calendar_event_title: "";
-    in-out property <string> calendar_event_date: "";
-    in-out property <string> calendar_event_time: "09:00";
-    in-out property <string> calendar_event_duration: "60";
-    in-out property <int> calendar_event_color: 0;
+    in-out property <string> calendar_event_location: "";
     // The event edited is one of a repeating series, and the date it had.
     in-out property <bool> calendar_event_repeats: false;
     in-out property <string> calendar_event_opened_date: "";
@@ -1553,6 +1571,8 @@ export component AppWindow inherits Window {
             root.carddav_account_id = -1;
             root.carddav_password = "";
             root.carddav_manage_existing = false;
+            SharedMailboxes.account-id = -1;
+            root.settings-add-shared-account = -1;
         }
     }
     // Settings appeared, whichever way it was opened.
@@ -1600,6 +1620,9 @@ export component AppWindow inherits Window {
     private property <int> settings-sign-in-account: -1;
     // The account whose card Settings shows open, or -1 for none.
     in-out property <int> settings-open-account: -1;
+    // A work Outlook account the sidebar asked to add a shared mailbox to,
+    // until Settings shows it.
+    private property <int> settings-add-shared-account: -1;
     changed settings_tab => { TabsUi.navigated(); }
     // The active tab saves where the mail view is once it settles.
     changed selected_scope => { TabsUi.navigated(); }
@@ -1647,6 +1670,10 @@ export component AppWindow inherits Window {
     in-out property <string> workspace_layout: "default";
     in-out property <length> workspace_list_pane_width: LayoutMetrics.list-pane-width;
     in-out property <string> language_mode: "system";
+    // Settings' Display language choices, "system" first, with their codes.
+    in property <[string]> language_choices;
+    in property <[string]> language_codes;
+    in property <int> language_index;
     // "automatic" follows the regional clock; "12h" and "24h" fix it.
     in-out property <string> time_format: "automatic";
     in property <string> time_format_sample: "13:30";
@@ -2124,9 +2151,13 @@ export component AppWindow inherits Window {
     };
     changed appearance => { root.appearance-changed(); }
 
-    changed width => { root.sync-window-chrome(); }
-    // Menus open above their button when there's no room below it. No init
-    // sets it, as scripts/generate-screenshots.sh adds this window's init.
+    changed width => {
+        root.sync-window-chrome();
+        PopupMenuSpace.window-width = self.width;
+    }
+    // Menus open above their button when there's no room below it, and a
+    // phone's date picker centers on the window. No init sets the size, as
+    // scripts/generate-screenshots.sh adds this window's init.
     changed height => { PopupMenuSpace.window-height = self.height; }
     changed full-screen => { root.sync-window-chrome(); }
     changed compact-layout => { root.sync-window-chrome(); }
@@ -2308,6 +2339,7 @@ export component AppWindow inherits Window {
             show-settings => { root.open-settings(); }
             settings_sign_in_account <=> root.settings-sign-in-account;
             settings_open_account <=> root.settings-open-account;
+            settings_add_shared_account <=> root.settings-add-shared-account;
             accent: root.accent;
             accent-soft: root.accent-soft;
             avatar-bg: root.avatar-bg;
@@ -2654,6 +2686,7 @@ export component AppWindow inherits Window {
             settings_tab <=> root.settings_tab;
             sign-in-account <=> root.settings-sign-in-account;
             open-account <=> root.settings-open-account;
+            add-shared-account <=> root.settings-add-shared-account;
             theme_mode <=> root.theme_mode;
             show_avatars <=> root.show_avatars;
             compact_rows <=> root.mail_compact_rows;
@@ -2669,6 +2702,9 @@ export component AppWindow inherits Window {
             show_account_markers <=> root.show_account_markers;
             workspace_layout <=> root.workspace_layout;
             language_mode <=> root.language_mode;
+            language-choices: root.language_choices;
+            language-codes: root.language_codes;
+            language-index: root.language_index;
             time_format <=> root.time_format;
             time_format_sample: root.time_format_sample;
             monochrome_sidebar_icons <=> root.monochrome_sidebar_icons;
@@ -2922,17 +2958,11 @@ export component AppWindow inherits Window {
             calendar_editor_open <=> root.calendar_editor_open;
             calendar_event_editing: root.calendar_event_editing;
             calendar_event_title <=> root.calendar_event_title;
-            calendar_event_date <=> root.calendar_event_date;
-            calendar_event_time <=> root.calendar_event_time;
-            time-placeholder: root.time_format_sample;
-            calendar_event_duration <=> root.calendar_event_duration;
-            calendar_event_color <=> root.calendar_event_color;
+            calendar_event_location <=> root.calendar_event_location;
             calendar_event_repeats: root.calendar_event_repeats;
             calendar_event_opened_date: root.calendar_event_opened_date;
             calendar_event_untitled: root.calendar_event_untitled;
-            calendar-save-event(title, date, time, duration, color, series) => {
-                root.calendar-save-event(title, date, time, duration, color, series);
-            }
+            calendar-save-event(series) => { root.calendar-save-event(series); }
         }
 
         // A message on its way out, with a way to take it back. A phone's

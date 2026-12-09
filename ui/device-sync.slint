@@ -658,7 +658,7 @@ export component SyncSettingsPage inherits VerticalBox {
         description: !root.offered ? @tr("Sync this device's setup to your other devices.")
             : SyncUi.offer-trial-days > 0 ? @tr("Free for {n} day, then {}." | "Free for {n} days, then {}." % SyncUi.offer-trial-days, root.prices(SyncUi.offer-monthly, SyncUi.offer-yearly))
             : @tr("the price of sync, as a sentence" => "{}.", root.prices(SyncUi.offer-monthly, SyncUi.offer-yearly));
-        note: @tr("You get a recovery code to keep somewhere safe. Passwords sync too, and Google and Microsoft sign-ins and app keys go to your devices of the same kind.");
+        note: @tr("You get a recovery code to keep somewhere safe. Passwords sync too, and Google and Microsoft sign-ins and your own app keys go to your devices of the same kind.");
         icon: @image-url("icons/lucide/filled/cloud-sync.svg");
         icon-color: root.accent;
         surface: root.surface;
@@ -895,7 +895,7 @@ export component SyncSettingsPage inherits VerticalBox {
         description: @tr("End-to-end encrypted, for all your devices.");
         note: root.asking-sign-ins
             ? @tr("Accounts that were on this device before you connected it keep their passwords and sign-ins here until you share them. Share them only if every device above is yours.")
-            : @tr("Passwords go to all your devices. Google and Microsoft sign-ins and app keys go to your devices of the same kind. Anyone with your recovery code can sign in to your accounts.");
+            : @tr("Passwords go to all your devices. Google and Microsoft sign-ins and your own app keys go to your devices of the same kind. Anyone with your recovery code can sign in to your accounts.");
         icon: @image-url("icons/lucide/outline/key.svg");
         icon-color: root.accent;
         actions-width: root.asking-sign-ins ? 160px : 38px;

@@ -1,0 +1,771 @@
+//! Drives the calendar event editor and its date and time fields without an
+//! account or a display: typing, the pickers' keys and clicks, the end that
+//! follows the start, mistakes, and what a save takes. The fields' Rust side
+//! is the app's own (src/date_fields_ui.rs, src/calendar_editor_times.rs),
+//! with English formats standing in for the UI language's.
+use chrono::{Datelike, NaiveDate};
+use i_slint_core::accessibility::AccessibleStringProperty;
+use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
+use i_slint_core::items::Flickable;
+use i_slint_core::window::WindowInner;
+use slint::platform::{
+    Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
+    software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+};
+use slint::{ComponentHandle, Rgb8Pixel, SharedString};
+use std::{
+    cell::{Cell, RefCell},
+    ops::ControlFlow,
+    rc::Rc,
+    time::Duration,
+};
+
+#[path = "../src/calendar_editor.rs"]
+#[allow(dead_code)]
+mod calendar_editor;
+#[path = "../src/calendar_editor_times.rs"]
+#[allow(dead_code)]
+mod calendar_editor_times;
+#[path = "../src/date_fields.rs"]
+#[allow(dead_code)]
+mod date_fields;
+#[path = "../src/date_fields_ui.rs"]
+#[allow(dead_code)]
+mod date_fields_ui;
+
+use calendar_editor::EditorTiming;
+use date_fields::FieldText;
+
+slint::slint! {
+    #[edition = "1.19"]
+    import { Palette } from "std-widgets.slint";
+    import { CalendarEventDialog } from "../ui/dialogs/calendar-event-dialog.slint";
+    export { CalendarEditorCalendars, CalendarEditorProblem, CalendarEditorTarget, CalendarEditorTimes } from "../ui/dialogs/calendar-event-dialog.slint";
+    export { DateGridDay, DateStep, DateTimeFields } from "../ui/components/date-time-fields.slint";
+    import { PopupMenuSpace } from "../ui/components/popup-menu.slint";
+    import { AppTheme } from "../ui/design-system.slint";
+    export { MotionSettings } from "../ui/design-system.slint";
+    export component CalendarEditorHarness inherits Window {
+        preferred-width: 800px;
+        preferred-height: 720px;
+        in-out property <bool> dark: false;
+        in-out property <bool> open: true;
+        in property <bool> compact;
+        in property <bool> editing;
+        in property <bool> repeats;
+        in-out property <string> event-title: "Planning session";
+        in-out property <string> location;
+        callback saved(bool);
+        init => {
+            Palette.color-scheme = ColorScheme.light;
+            PopupMenuSpace.window-width = self.width;
+            PopupMenuSpace.window-height = self.height;
+        }
+        changed dark => { Palette.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+        changed width => { PopupMenuSpace.window-width = self.width; }
+        changed height => { PopupMenuSpace.window-height = self.height; }
+        background: AppTheme.surface;
+        CalendarEventDialog {
+            width: parent.width;
+            height: parent.height;
+            compact: root.compact;
+            accent: AppTheme.accent;
+            border: AppTheme.border;
+            border-subtle: AppTheme.border-subtle;
+            control-bg: AppTheme.control-bg;
+            muted-text: AppTheme.muted;
+            surface: AppTheme.surface;
+            title-color: AppTheme.heading;
+            calendar_editor_open <=> root.open;
+            calendar_event_editing: root.editing;
+            calendar_event_title <=> root.event-title;
+            calendar_event_location <=> root.location;
+            calendar_event_repeats: root.repeats;
+            calendar_event_opened_date: "2026-12-10";
+            calendar-save-event(series) => { root.saved(series); }
+        }
+    }
+}
+
+/// English dates and a 12-hour clock, as the app writes them before a
+/// translation loads ("Thu, Dec 10, 2026", "9:30 AM").
+struct English;
+
+impl FieldText for English {
+    fn date(&self, date: NaiveDate) -> String {
+        date.format("%a, %b %-d, %Y").to_string()
+    }
+
+    fn parse_date(&self, text: &str, reference: NaiveDate) -> Option<NaiveDate> {
+        let text = text.trim();
+        ["%Y-%m-%d", "%a, %b %d, %Y", "%b %d, %Y", "%b %d %Y"]
+            .iter()
+            .find_map(|format| NaiveDate::parse_from_str(text, format).ok())
+            .or_else(|| {
+                NaiveDate::parse_from_str(&format!("{text} {}", reference.year()), "%b %d %Y").ok()
+            })
+    }
+
+    fn month_title(&self, month: NaiveDate) -> String {
+        month.format("%B %Y").to_string()
+    }
+
+    fn month_name(&self, month0: u32) -> String {
+        NaiveDate::from_ymd_opt(2026, month0 + 1, 1)
+            .unwrap()
+            .format("%b")
+            .to_string()
+    }
+
+    fn time(&self, minutes: u32) -> String {
+        let (hour, minute) = (minutes / 60, minutes % 60);
+        let period = if hour < 12 { "AM" } else { "PM" };
+        format!("{}:{minute:02} {period}", (hour + 11) % 12 + 1)
+    }
+
+    fn parse_time(&self, text: &str) -> Option<u32> {
+        let text = text.trim().to_ascii_uppercase();
+        let (clock, pm) = match text.strip_suffix("PM") {
+            Some(clock) => (clock.trim().to_owned(), Some(true)),
+            None => match text.strip_suffix("AM") {
+                Some(clock) => (clock.trim().to_owned(), Some(false)),
+                None => (text, None),
+            },
+        };
+        let (hour, minute) = clock.split_once(':')?;
+        let (hour, minute) = (hour.parse::<u32>().ok()?, minute.parse::<u32>().ok()?);
+        let hour = match pm {
+            Some(pm) if (1..=12).contains(&hour) => hour % 12 + if pm { 12 } else { 0 },
+            Some(_) => return None,
+            None => hour,
+        };
+        (hour < 24 && minute < 60).then_some(hour * 60 + minute)
+    }
+}
+
+struct Headless(Rc<MinimalSoftwareWindow>);
+thread_local! {
+    static CLOCK: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(self.0.clone())
+    }
+
+    fn duration_since_start(&self) -> Duration {
+        CLOCK.get()
+    }
+}
+
+fn settle() {
+    CLOCK.set(CLOCK.get() + Duration::from_millis(500));
+    slint::platform::update_timers_and_animations();
+}
+
+fn render(window: &Rc<MinimalSoftwareWindow>, name: &str) {
+    let size = window.size();
+    let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
+    // Theme changes start animations even with movement disabled. Settle two
+    // frames on the platform's virtual clock, without sleeps or real windows.
+    for _ in 0..2 {
+        CLOCK.set(CLOCK.get() + Duration::from_secs(1));
+        slint::platform::update_timers_and_animations();
+        window.request_redraw();
+        assert!(window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, size.width as usize);
+        }));
+    }
+    if let Some(directory) = std::env::var_os("FLECTAR_CALENDAR_EDITOR_SCREENSHOT_DIR") {
+        let directory = std::path::PathBuf::from(directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let bytes: Vec<_> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+        image::save_buffer(
+            directory.join(format!("{name}.png")),
+            &bytes,
+            size.width,
+            size.height,
+            image::ColorType::Rgb8,
+        )
+        .unwrap();
+    }
+}
+
+/// The shown control called `label`, in the open popups first.
+fn labelled(ui: &CalendarEditorHarness, label: &str) -> Option<ItemRc> {
+    let inner = WindowInner::from_pub(ui.window());
+    let find = |root: ItemRc| {
+        root.visit_descendants(|item| {
+            if item.is_visible()
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some(label)
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+    };
+    for popup in inner.active_popups().iter().rev() {
+        if let Some(item) = find(ItemRc::new_root(popup.component.clone())) {
+            return Some(item);
+        }
+    }
+    find(ItemRc::new_root(inner.component()))
+}
+
+fn popup_open(ui: &CalendarEditorHarness) -> bool {
+    !WindowInner::from_pub(ui.window())
+        .active_popups()
+        .is_empty()
+}
+
+fn description(ui: &CalendarEditorHarness, label: &str) -> String {
+    labelled(ui, label)
+        .unwrap_or_else(|| panic!("no control labelled {label}"))
+        .accessible_string_property(AccessibleStringProperty::Description)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn click(ui: &CalendarEditorHarness, label: &str) {
+    let item = labelled(ui, label).unwrap_or_else(|| panic!("no control labelled {label}"));
+    let rect = item.geometry();
+    let origin = item.map_to_native_window(rect.origin);
+    let position = slint::LogicalPosition::new(
+        origin.x + rect.size.width / 2.,
+        origin.y + rect.size.height / 2.,
+    );
+    assert!(position.x >= 0. && position.y >= 0.);
+    assert!(position.x < ui.window().size().width as f32);
+    assert!(position.y < ui.window().size().height as f32);
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+    settle();
+}
+
+fn key(ui: &CalendarEditorHarness, text: SharedString) {
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+    settle();
+}
+
+fn with_modifier(ui: &CalendarEditorHarness, modifier: Key, text: SharedString) {
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: modifier.into(),
+    });
+    key(ui, text);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: modifier.into(),
+    });
+}
+
+/// Types `value` over the text of the field called `label`, without
+/// leaving it.
+fn type_over(ui: &CalendarEditorHarness, label: &str, value: &str) {
+    click(ui, label);
+    with_modifier(ui, Key::Control, "a".into());
+    key(ui, value.into());
+}
+
+/// Types `value` into the field called `label` and presses Return.
+fn enter(ui: &CalendarEditorHarness, label: &str, value: &str) {
+    type_over(ui, label, value);
+    key(ui, Key::Return.into());
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Saved {
+    start: (String, i32),
+    end: (String, i32),
+    all_day: bool,
+    series: bool,
+}
+
+fn times(ui: &CalendarEditorHarness) -> ((String, i32), (String, i32)) {
+    let times = ui.global::<CalendarEditorTimes>();
+    (
+        (times.get_start_date().into(), times.get_start_minutes()),
+        (times.get_end_date().into(), times.get_end_minutes()),
+    )
+}
+
+fn show_times(
+    ui: &CalendarEditorHarness,
+    timing: &RefCell<EditorTiming>,
+    start: (&str, i32),
+    end: (&str, i32),
+    all_day: bool,
+) {
+    timing.replace(if all_day {
+        EditorTiming::new(Some(86_400_000), true)
+    } else {
+        EditorTiming::default()
+    });
+    calendar_editor_times::show(
+        &ui.global::<CalendarEditorTimes>(),
+        &calendar_editor::EditorFields {
+            start_date: start.0.into(),
+            start_minutes: start.1,
+            end_date: end.0.into(),
+            end_minutes: end.1,
+            all_day,
+        },
+    );
+    settle();
+}
+
+fn targets(ui: &CalendarEditorHarness, targets: Vec<CalendarEditorTarget>) {
+    let calendars = ui.global::<CalendarEditorCalendars>();
+    let labels: Vec<SharedString> = targets.iter().map(|target| target.label.clone()).collect();
+    calendars.set_labels(slint::ModelRc::new(slint::VecModel::from(labels)));
+    calendars.set_targets(slint::ModelRc::new(slint::VecModel::from(targets)));
+    calendars.set_current_index(0);
+    settle();
+}
+
+#[test]
+fn the_editor_takes_typed_and_picked_times() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+    let ui = CalendarEditorHarness::new().unwrap();
+    ui.global::<MotionSettings>().set_enabled(false);
+    let timing = Rc::new(RefCell::new(EditorTiming::default()));
+    calendar_editor_times::install(&ui, Rc::clone(&timing));
+    date_fields_ui::install(&ui, || Rc::new(English));
+    // A Tuesday.
+    date_fields_ui::set_today(&ui, NaiveDate::from_ymd_opt(2026, 12, 8).unwrap());
+    targets(
+        &ui,
+        vec![
+            CalendarEditorTarget {
+                calendar_id: "8".into(),
+                account_id: "2".into(),
+                label: "Team · owner@calendar.example".into(),
+                local: false,
+                paused: false,
+            },
+            CalendarEditorTarget {
+                calendar_id: "9".into(),
+                account_id: "3".into(),
+                label: "Home · me@calendar.example".into(),
+                local: false,
+                paused: true,
+            },
+            CalendarEditorTarget {
+                account_id: "0".into(),
+                label: "Local calendar".into(),
+                local: true,
+                ..Default::default()
+            },
+        ],
+    );
+    let saved = Rc::new(RefCell::new(Vec::<Saved>::new()));
+    let weak = ui.as_weak();
+    let log = Rc::clone(&saved);
+    ui.on_saved(move |series| {
+        let ui = weak.upgrade().unwrap();
+        let (start, end) = times(&ui);
+        log.borrow_mut().push(Saved {
+            start,
+            end,
+            all_day: ui.global::<CalendarEditorTimes>().get_all_day(),
+            series,
+        });
+    });
+    show_times(
+        &ui,
+        &timing,
+        ("2026-12-10", 9 * 60),
+        ("2026-12-10", 10 * 60),
+        false,
+    );
+    ui.show().unwrap();
+
+    // Every layout shows both rows, the phone's below its title.
+    for (name, width, height, compact) in [
+        ("desktop", 1320, 800, false),
+        ("tablet", 768, 1024, true),
+        ("phone", 390, 844, true),
+    ] {
+        ui.window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        ui.set_compact(compact);
+        for dark in [false, true] {
+            ui.set_dark(dark);
+            render(
+                &window,
+                &format!("{name}-{}", if dark { "dark" } else { "light" }),
+            );
+            for label in [
+                "Event title",
+                "Start date",
+                "Start time",
+                "End date",
+                "End time",
+            ] {
+                assert!(labelled(&ui, label).is_some(), "{label} in {name}");
+            }
+            assert!(labelled(&ui, "Thu, Dec 10, 2026").is_none());
+            if compact {
+                let title = labelled(&ui, "Event title").unwrap();
+                assert!(title.map_to_window(title.geometry().origin).y < 128.);
+            }
+            click(&ui, "Create");
+            assert_eq!(
+                saved.borrow().last(),
+                Some(&Saved {
+                    start: ("2026-12-10".into(), 9 * 60),
+                    end: ("2026-12-10".into(), 10 * 60),
+                    all_day: false,
+                    series: true,
+                })
+            );
+        }
+    }
+
+    ui.window().set_size(slint::PhysicalSize::new(1320, 1000));
+    ui.set_compact(false);
+    ui.set_dark(false);
+
+    // Only a paused calendar and this device say where the event goes.
+    let caption =
+        "Sync is paused for this calendar. Changes wait until you turn it back on in Settings.";
+    let device = "Saved only on this device. Not synced to a calendar server.";
+    assert!(labelled(&ui, caption).is_none() && labelled(&ui, device).is_none());
+    ui.global::<CalendarEditorCalendars>().set_current_index(1);
+    settle();
+    assert!(labelled(&ui, caption).is_some());
+    render(&window, "paused-calendar");
+    ui.global::<CalendarEditorCalendars>().set_current_index(2);
+    settle();
+    assert!(labelled(&ui, device).is_some() && labelled(&ui, caption).is_none());
+    ui.global::<CalendarEditorCalendars>().set_current_index(0);
+    settle();
+
+    // A typed start moves the end along, keeping the hour.
+    enter(&ui, "Start date", "Dec 11");
+    assert_eq!(
+        times(&ui),
+        (("2026-12-11".into(), 540), ("2026-12-11".into(), 600))
+    );
+    assert!(labelled(&ui, "Fri, Dec 11, 2026").is_none());
+    enter(&ui, "Start time", "11:30 am");
+    assert_eq!(
+        times(&ui),
+        (("2026-12-11".into(), 690), ("2026-12-11".into(), 750))
+    );
+    // The fields show what they read in their own words.
+    assert_eq!(
+        labelled(&ui, "Start time")
+            .unwrap()
+            .accessible_string_property(AccessibleStringProperty::Value)
+            .as_deref(),
+        Some("11:30 AM")
+    );
+
+    // A date that isn't one stays for correction and says what to type,
+    // and the editor doesn't save it.
+    let date_hint = "Enter a date such as Tue, Dec 8, 2026";
+    enter(&ui, "Start date", "Dec 41");
+    assert_eq!(description(&ui, "Start date"), date_hint);
+    assert!(labelled(&ui, date_hint).is_some());
+    render(&window, "typed-date-mistake");
+    let count = saved.borrow().len();
+    click(&ui, "Create");
+    assert_eq!(saved.borrow().len(), count);
+    assert_eq!(times(&ui).0.0, "2026-12-11");
+    // The mistake goes away as soon as the text is right, before it's read.
+    type_over(&ui, "Start date", "Dec 12");
+    assert!(labelled(&ui, date_hint).is_none());
+    key(&ui, Key::Tab.into());
+    assert_eq!(
+        times(&ui),
+        (("2026-12-12".into(), 690), ("2026-12-12".into(), 750))
+    );
+
+    let time_hint = "Enter a time such as 9:30 AM";
+    enter(&ui, "End time", "25:00");
+    assert!(labelled(&ui, time_hint).is_some());
+    assert_eq!(description(&ui, "End time"), time_hint);
+    enter(&ui, "End time", "1:00 PM");
+    assert!(labelled(&ui, time_hint).is_none());
+    assert_eq!(times(&ui).1, ("2026-12-12".into(), 13 * 60));
+
+    // An end set before the start says so, and moving the start fixes it,
+    // keeping the length the event had.
+    let order = "Choose an end date and time after the start.";
+    enter(&ui, "End time", "10:00 AM");
+    assert_eq!(
+        ui.global::<CalendarEditorTimes>().get_problem(),
+        CalendarEditorProblem::EndBeforeStart
+    );
+    assert!(labelled(&ui, order).is_some());
+    // Both end fields are marked, and read it out.
+    assert_eq!(description(&ui, "End date"), order);
+    assert_eq!(description(&ui, "End time"), order);
+    assert_eq!(description(&ui, "Start time"), "");
+    render(&window, "end-before-start");
+    // Creating moves to the end time instead of saving.
+    let count = saved.borrow().len();
+    click(&ui, "Create");
+    assert_eq!(saved.borrow().len(), count);
+    with_modifier(&ui, Key::Control, "a".into());
+    key(&ui, "10:15 AM".into());
+    key(&ui, Key::Return.into());
+    assert_eq!(times(&ui).1, ("2026-12-12".into(), 10 * 60 + 15));
+    assert_eq!(
+        ui.global::<CalendarEditorTimes>().get_problem(),
+        CalendarEditorProblem::EndBeforeStart
+    );
+    enter(&ui, "Start time", "9:00 AM");
+    assert_eq!(
+        ui.global::<CalendarEditorTimes>().get_problem(),
+        CalendarEditorProblem::None
+    );
+    assert!(labelled(&ui, order).is_none());
+    assert_eq!(description(&ui, "End time"), "");
+    assert_eq!(
+        times(&ui),
+        (("2026-12-12".into(), 540), ("2026-12-12".into(), 630))
+    );
+
+    // The date picker opens from the keyboard on the field's date, and the
+    // keys of the WAI-ARIA date picker move through it.
+    click(&ui, "Start date");
+    key(&ui, Key::DownArrow.into());
+    assert!(popup_open(&ui));
+    assert!(labelled(&ui, "December 2026").is_some());
+    render(&window, "date-picker-keys");
+    key(&ui, Key::RightArrow.into());
+    key(&ui, Key::DownArrow.into());
+    key(&ui, Key::End.into());
+    with_modifier(&ui, Key::Shift, Key::PageDown.into());
+    key(&ui, Key::PageUp.into());
+    assert!(labelled(&ui, "November 2027").is_some());
+    key(&ui, Key::Return.into());
+    assert!(!popup_open(&ui));
+    // Saturday the 12th, a day and a week on is the 20th, its week ends on
+    // the 20th, a year on and a month back is November 20, 2027.
+    assert_eq!(
+        times(&ui),
+        (("2027-11-20".into(), 540), ("2027-11-20".into(), 630))
+    );
+    // Escape closes it as it was.
+    key(&ui, Key::DownArrow.into());
+    key(&ui, Key::LeftArrow.into());
+    key(&ui, Key::Escape.into());
+    assert!(!popup_open(&ui));
+    assert_eq!(times(&ui).0.0, "2027-11-20");
+
+    // With the pointer: a day, the months, and Today.
+    show_times(
+        &ui,
+        &timing,
+        ("2026-12-10", 9 * 60),
+        ("2026-12-10", 10 * 60),
+        false,
+    );
+    click(&ui, "Choose end date");
+    assert!(popup_open(&ui));
+    render(&window, "date-picker-light");
+    click(&ui, "Mon, Dec 14, 2026");
+    assert!(!popup_open(&ui));
+    assert_eq!(
+        times(&ui),
+        (("2026-12-10".into(), 540), ("2026-12-14".into(), 600))
+    );
+    click(&ui, "Choose start date");
+    click(&ui, "December 2026");
+    render(&window, "date-picker-months");
+    click(&ui, "Next year");
+    click(&ui, "March 2027");
+    assert!(labelled(&ui, "March 2027").is_some());
+    click(&ui, "Wed, Mar 3, 2027");
+    // Moving the start keeps the four days and an hour the event lasts.
+    assert_eq!(
+        times(&ui),
+        (("2027-03-03".into(), 540), ("2027-03-07".into(), 600))
+    );
+    click(&ui, "Choose start date");
+    click(&ui, "Next month");
+    assert!(labelled(&ui, "April 2027").is_some());
+    click(&ui, "Today");
+    assert!(labelled(&ui, "December 2026").is_some());
+    key(&ui, Key::Return.into());
+    assert_eq!(times(&ui).0.0, "2026-12-08");
+    ui.set_dark(true);
+    click(&ui, "Choose start date");
+    render(&window, "date-picker-dark");
+    key(&ui, Key::Escape.into());
+    ui.set_dark(false);
+
+    // The time list opens on the nearest time.
+    show_times(
+        &ui,
+        &timing,
+        ("2026-12-10", 9 * 60 + 7),
+        ("2026-12-10", 10 * 60 + 7),
+        false,
+    );
+    click(&ui, "Choose start time");
+    assert!(popup_open(&ui));
+    render(&window, "time-list");
+    key(&ui, Key::Return.into());
+    assert_eq!(
+        times(&ui),
+        (("2026-12-10".into(), 540), ("2026-12-10".into(), 600))
+    );
+    show_times(
+        &ui,
+        &timing,
+        ("2026-12-10", 9 * 60 + 8),
+        ("2026-12-10", 10 * 60 + 8),
+        false,
+    );
+    click(&ui, "Start time");
+    key(&ui, Key::DownArrow.into());
+    key(&ui, Key::DownArrow.into());
+    key(&ui, Key::Return.into());
+    assert_eq!(
+        times(&ui),
+        (("2026-12-10".into(), 570), ("2026-12-10".into(), 630))
+    );
+    // The list shows the times around the end's, 10:30 AM.
+    click(&ui, "Choose end time");
+    assert!(labelled(&ui, "4:00 PM").is_none());
+    click(&ui, "11:00 AM");
+    assert_eq!(times(&ui).1, ("2026-12-10".into(), 11 * 60));
+    ui.set_dark(true);
+    click(&ui, "Choose end time");
+    render(&window, "time-list-dark");
+    key(&ui, Key::Escape.into());
+    assert_eq!(times(&ui).1, ("2026-12-10".into(), 11 * 60));
+    ui.set_dark(false);
+
+    // All day hides the times and keeps them for when it's turned off.
+    click(&ui, "All day");
+    assert!(ui.global::<CalendarEditorTimes>().get_all_day());
+    assert!(labelled(&ui, "Start time").is_none());
+    assert!(labelled(&ui, "End time").is_none());
+    render(&window, "all-day");
+    enter(&ui, "Start date", "Dec 11");
+    assert_eq!(
+        times(&ui),
+        (("2026-12-11".into(), 570), ("2026-12-11".into(), 660))
+    );
+    click(&ui, "Create");
+    assert_eq!(
+        saved.borrow().last(),
+        Some(&Saved {
+            start: ("2026-12-11".into(), 570),
+            end: ("2026-12-11".into(), 660),
+            all_day: true,
+            series: true,
+        })
+    );
+    click(&ui, "All day");
+    assert!(labelled(&ui, "End time").is_some());
+
+    // A phone opens the picker in the middle of the screen.
+    ui.window().set_size(slint::PhysicalSize::new(390, 844));
+    ui.set_compact(true);
+    show_times(
+        &ui,
+        &timing,
+        ("2026-12-10", 9 * 60),
+        ("2026-12-10", 10 * 60),
+        false,
+    );
+    for dark in [false, true] {
+        ui.set_dark(dark);
+        click(&ui, "Choose start date");
+        render(
+            &window,
+            &format!("phone-date-picker-{}", if dark { "dark" } else { "light" }),
+        );
+        let day = labelled(&ui, "Fri, Dec 11, 2026").unwrap();
+        assert!(day.geometry().size.width >= 44.);
+        click(&ui, "Fri, Dec 11, 2026");
+        assert_eq!(times(&ui).0.0, "2026-12-11");
+        show_times(
+            &ui,
+            &timing,
+            ("2026-12-10", 9 * 60),
+            ("2026-12-10", 10 * 60),
+            false,
+        );
+    }
+    ui.set_dark(false);
+    ui.window().set_size(slint::PhysicalSize::new(1320, 1000));
+    ui.set_compact(false);
+
+    // A repeating event asks what the change is for, unless it moved day.
+    show_times(
+        &ui,
+        &timing,
+        ("2026-12-10", 9 * 60),
+        ("2026-12-10", 10 * 60),
+        false,
+    );
+    ui.set_editing(true);
+    ui.set_repeats(true);
+    let count = saved.borrow().len();
+    click(&ui, "Save");
+    render(&window, "series-question");
+    assert_eq!(saved.borrow().len(), count);
+    click(&ui, "This event");
+    assert!(!saved.borrow().last().unwrap().series);
+    click(&ui, "Save");
+    click(&ui, "All events");
+    assert!(saved.borrow().last().unwrap().series);
+    enter(&ui, "Start date", "Dec 11");
+    click(&ui, "Save");
+    assert!(!saved.borrow().last().unwrap().series);
+    ui.set_repeats(false);
+    ui.set_editing(false);
+
+    // Actions stay reachable when the keyboard leaves little height.
+    click(&ui, "Event title");
+    ui.set_compact(true);
+    ui.window().set_size(slint::PhysicalSize::new(390, 400));
+    for dark in [false, true] {
+        ui.set_dark(dark);
+        render(
+            &window,
+            if dark {
+                "phone-short-dark"
+            } else {
+                "phone-short-light"
+            },
+        );
+        let title = labelled(&ui, "Event title").unwrap();
+        let rect = title.geometry();
+        let text_right = title.map_to_window(rect.origin).x + rect.size.width;
+        assert!(text_right <= 355.);
+        let mut ancestor = title.parent_item(ParentItemTraversalMode::StopAtPopups);
+        let mut scroll_right = None;
+        while let Some(item) = ancestor {
+            if item.downcast::<Flickable>().is_some() {
+                let rect = item.geometry();
+                scroll_right = Some(item.map_to_window(rect.origin).x + rect.size.width);
+                break;
+            }
+            ancestor = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+        }
+        // The text's 12px inset plus a separate scrollbar gutter.
+        assert!(scroll_right.unwrap() - text_right >= 28.);
+    }
+    click(&ui, "Cancel");
+    assert!(!ui.get_open());
+    ui.hide().unwrap();
+}

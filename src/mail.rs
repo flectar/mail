@@ -90,6 +90,9 @@ pub struct MailMessage {
     /// Its send may have gone out: the mail server never confirmed it, so
     /// it isn't sent again by itself.
     pub send_uncertain: bool,
+    /// Its send was tried and is tried again by itself, as after a sign-in
+    /// the server refused: `send_error` says why it hasn't gone out yet.
+    pub send_waiting: bool,
     /// When the user asked to be reminded unless someone replies.
     pub reply_reminder_at: Option<i64>,
     /// That time came with no reply.
@@ -167,6 +170,7 @@ impl MailMessage {
             send_at: None,
             send_error: None,
             send_uncertain: false,
+            send_waiting: false,
             reply_reminder_at: None,
             reply_reminder_due: false,
             to: email.to.to_owned(),
@@ -1433,14 +1437,22 @@ impl CoreMailSource {
             self.answering_account(message).await?;
         // The original's own images come inline, fetched now if they weren't
         // yet: the thread leaves those still downloading as cid: links, which
-        // a reply or forward could not carry.
-        let html_body =
-            match tokio::time::timeout(COMPOSE_IMAGES_WAIT, self.core.get_body(message.id)).await {
-                Ok(Ok(detail)) => detail.html_body,
-                _ => None,
-            }
-            .or_else(|| message.html_body.clone())
-            .filter(|html| !html.trim().is_empty());
+        // a reply or forward could not carry. Its files are those the HTML
+        // it carries doesn't show, whatever their disposition says.
+        let (html_body, attachments) = match tokio::time::timeout(
+            COMPOSE_IMAGES_WAIT,
+            self.core.get_body_for_compose(message.id),
+        )
+        .await
+        {
+            Ok(Ok(detail)) if detail.html_body.is_some() => (detail.html_body, detail.attachments),
+            _ => (message.html_body.clone(), message.attachments.clone()),
+        };
+        let html_body = html_body.filter(|html| !html.trim().is_empty());
+        let attachments = attachments
+            .into_iter()
+            .filter(|attachment| html_body.is_none() || !attachment.in_body)
+            .collect();
 
         Ok(ComposeSource {
             message_id: message.id,
@@ -1459,13 +1471,7 @@ impl CoreMailSource {
                 .filter(|body| !body.trim().is_empty())
                 .unwrap_or_else(|| message.snippet.clone()),
             html_body,
-            // Images shown in the text are part of it, not files.
-            attachments: message
-                .attachments
-                .iter()
-                .filter(|attachment| !attachment.is_inline)
-                .cloned()
-                .collect(),
+            attachments,
         })
     }
 
@@ -2507,6 +2513,20 @@ impl CoreMailSource {
     ) -> Result<(), String> {
         self.core
             .reorder_account(source_id, target_id, after)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// Add the Microsoft 365 shared mailbox at `address` to the Outlook
+    /// account `owner_id`, whose sign-in opens it.
+    pub async fn add_microsoft_shared_mailbox(
+        &self,
+        owner_id: i64,
+        address: &str,
+    ) -> Result<Result<Account, flectar_mail_core::shared_mailboxes::SharedMailboxRefusal>, String>
+    {
+        self.core
+            .add_microsoft_shared_mailbox(owner_id, address)
             .await
             .map_err(|error| error.to_string())
     }
@@ -4434,10 +4454,14 @@ fn shown_times(mut message: MailMessage, view: View, sends: &[ScheduledSend]) ->
         })
         .min_by_key(|send| send.send_at);
     message.send_at = send.map(|send| send.send_at);
+    // A send that was tried and waits to be tried again keeps the reason it
+    // hasn't gone out yet.
+    let waiting = send.is_some_and(|send| send.state == "pending" && send.error.is_some());
     message.send_error = send
-        .filter(|send| matches!(send.state.as_str(), "failed" | "uncertain"))
+        .filter(|send| waiting || matches!(send.state.as_str(), "failed" | "uncertain"))
         .map(|send| send.error.clone().unwrap_or_default());
     message.send_uncertain = send.is_some_and(|send| send.state == "uncertain");
+    message.send_waiting = waiting;
     message
 }
 
@@ -4491,6 +4515,7 @@ fn summary_to_message(
         send_at: None,
         send_error: None,
         send_uncertain: false,
+        send_waiting: false,
         reply_reminder_at: thread.reply_reminder_at,
         reply_reminder_due: thread.reply_reminder_due,
         to: String::new(),
@@ -4619,6 +4644,7 @@ fn message_summary_to_message(
         send_at: None,
         send_error: None,
         send_uncertain: false,
+        send_waiting: false,
         reply_reminder_at: message.reply_reminder_at,
         reply_reminder_due: message.reply_reminder_due,
         to: recipients_line(&message.to, &[]),
@@ -4736,6 +4762,7 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         send_at: row.send_at.filter(|_| scheduled),
         send_error: row.send_error.clone().filter(|_| scheduled),
         send_uncertain: row.send_uncertain && scheduled,
+        send_waiting: row.send_waiting && scheduled,
         reply_reminder_at: row.reply_reminder_at,
         reply_reminder_due: row.reply_reminder_due,
         to: recipients_line(&message.to, &message.cc),
@@ -5034,13 +5061,13 @@ mod tests {
         ComposeMessage, MailTarget, SidebarBadges, compose_args, display_thread_subject,
         mailbox_entries, mailbox_entries_with_counts, markdown_to_html, markdown_to_plain_text,
         message_summary_to_message, readable_message_html, recipients_line, resolve_scope,
-        server_only_folders, sidebar_badges, summary_to_message, unified_mailbox_entries,
-        validated_startup_scope, with_local_mail,
+        server_only_folders, shown_times, sidebar_badges, summary_to_message,
+        unified_mailbox_entries, validated_startup_scope, with_local_mail,
     };
     use crate::mail_scope::{LabelKind, Scope, StandardMailbox};
     use flectar_mail_core::models::{
         Account, ActionTarget, Address, AuthKind, FolderInfo, Importance, Label, MailProtocol,
-        MailboxBadgeCounts, MessageSummary, Provider, ThreadSummary, View,
+        MailboxBadgeCounts, MessageSummary, Provider, ScheduledSend, ThreadSummary, View,
     };
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -5452,6 +5479,41 @@ mod tests {
         assert_eq!(row.address, "maya@example.com");
     }
 
+    /// A scheduled draft says when it goes out, why it hasn't yet while its
+    /// send is tried again, or why it didn't.
+    #[test]
+    fn a_scheduled_draft_says_why_its_send_waits() {
+        let shown = |state: &str, error: Option<&str>| {
+            let mut draft = message_summary("person@example.com", &["maya@example.com"], true);
+            draft.is_draft = true;
+            let row = message_summary_to_message(draft, &[test_account()], "Scheduled").unwrap();
+            let send = ScheduledSend {
+                action_id: 9,
+                draft_id: 41,
+                thread_id: Some(22),
+                account_id: 1,
+                send_at: 1_000,
+                state: state.into(),
+                error: error.map(str::to_owned),
+            };
+            shown_times(row, View::Scheduled, &[send])
+        };
+        let refused = "smtp.example.com rejected the username person or its password";
+        let waiting = shown("pending", Some(refused));
+        assert_eq!(waiting.send_at, Some(1_000));
+        assert_eq!(waiting.send_error.as_deref(), Some(refused));
+        assert!(waiting.send_waiting && !waiting.send_uncertain);
+        // Not tried yet, or being tried right now: only its time.
+        for (state, error) in [("pending", None), ("inflight", Some(refused))] {
+            let row = shown(state, error);
+            assert_eq!((row.send_error, row.send_waiting), (None, false), "{state}");
+        }
+        // A send that failed waits for the user instead.
+        let failed = shown("failed", Some(refused));
+        assert_eq!(failed.send_error.as_deref(), Some(refused));
+        assert!(!failed.send_waiting);
+    }
+
     #[test]
     fn the_reader_names_everyone_a_message_went_to() {
         let person = |name: Option<&str>, email: &str| Address {
@@ -5516,6 +5578,7 @@ mod tests {
                 mime_type: Some("application/pdf".into()),
                 size: Some(2048),
                 is_inline: false,
+                in_body: false,
             }),
             attachment_total: 2,
         };

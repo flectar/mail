@@ -136,6 +136,34 @@ pub fn find_by_mailbox(conn: &Connection, email: &str) -> Result<Option<Account>
     }
 }
 
+/// The account whose OAuth sign-in `config` uses: its own, or for a
+/// Microsoft 365 shared mailbox, the Outlook account it was added from.
+/// That account keeps the only tokens, refreshed for both.
+pub fn token_owner(conn: &Connection, config: &AccountConfig) -> Result<i64> {
+    let Some(owner) = config.shared_mailbox_owner() else {
+        return Ok(config.id);
+    };
+    list_configs(conn)?
+        .iter()
+        .find(|account| account.opens_shared_mailbox(config))
+        .map(|account| account.id)
+        .ok_or_else(|| {
+            crate::error::CoreError::Other(format!(
+                "{} opens with the Outlook account {owner}, which isn't on this device. Add {owner} to open it.",
+                config.email
+            ))
+        })
+}
+
+/// The shared mailboxes added from the Outlook account `owner`, which open
+/// with its sign-in, in the order of the account list.
+pub fn shared_mailboxes_of(conn: &Connection, owner: &AccountConfig) -> Result<Vec<AccountConfig>> {
+    Ok(list_configs(conn)?
+        .into_iter()
+        .filter(|account| owner.opens_shared_mailbox(account))
+        .collect())
+}
+
 /// The protocol of any account, including the one holding mail kept on
 /// this device, which the other functions here leave out: it has no address,
 /// server, or settings.
@@ -471,6 +499,22 @@ pub fn update_oauth_identity(
         params![id, display_name, avatar_url],
     )?;
     Ok(())
+}
+
+/// Keeps the tenant a Microsoft account signed in from, when its sign-in
+/// named one; see [`AccountSettings::microsoft_tenant`].
+pub fn set_microsoft_tenant(conn: &Connection, id: i64, tenant: Option<&str>) -> Result<()> {
+    let Some(tenant) = tenant else {
+        return Ok(());
+    };
+    let Some(mut config) = get_config(conn, id)? else {
+        return Ok(());
+    };
+    if config.settings.microsoft_tenant.as_deref() == Some(tenant) {
+        return Ok(());
+    }
+    config.settings.microsoft_tenant = Some(tenant.to_owned());
+    set_settings(conn, id, &config.settings)
 }
 
 /// Stores the spelling of an OAuth account's address that its provider
@@ -1656,5 +1700,76 @@ mod tests {
                 .unwrap()
                 .backfill_done
         );
+    }
+
+    /// An Outlook account and the shared mailboxes added from it, with the
+    /// owner's address as given for each.
+    fn outlook_with_shared(conn: &Connection, owner: &str, shared: &[(&str, &str)]) -> Vec<i64> {
+        let add = |email: &str, opened_with: Option<&str>| {
+            let mut account_settings = settings();
+            account_settings.connection.oauth_login_email = opened_with.map(str::to_owned);
+            insert(
+                conn,
+                &NewAccount {
+                    email,
+                    display_name: None,
+                    avatar_url: None,
+                    provider: Provider::Microsoft,
+                    auth_kind: AuthKind::Oauth2,
+                    mail_protocol: MailProtocol::Imap,
+                    username: email,
+                    jmap_url: "",
+                    jmap_account_id: None,
+                    incoming_host: "outlook.office365.com",
+                    incoming_port: 993,
+                    smtp_host: "smtp.office365.com",
+                    smtp_port: 587,
+                },
+                &account_settings,
+            )
+            .unwrap()
+        };
+        let mut ids = vec![add(owner, None)];
+        ids.extend(shared.iter().map(|(email, owner)| add(email, Some(owner))));
+        ids
+    }
+
+    #[test]
+    fn a_shared_mailbox_signs_in_with_its_outlook_account() {
+        let conn = crate::db::testutil::conn();
+        crate::db::testutil::seed_account(&conn);
+        let ids = outlook_with_shared(
+            &conn,
+            "Megan@Contoso.test",
+            &[
+                ("sales@contoso.test", "megan@contoso.test"),
+                ("support@contoso.test", " MEGAN@contoso.test "),
+                ("orphan@contoso.test", "gone@contoso.test"),
+            ],
+        );
+        let config = |id| get_config(&conn, id).unwrap().unwrap();
+        let (owner, sales, support, orphan) = (ids[0], ids[1], ids[2], ids[3]);
+
+        // Accounts that aren't shared mailboxes use their own tokens.
+        assert_eq!(token_owner(&conn, &config(1)).unwrap(), 1);
+        assert_eq!(token_owner(&conn, &config(owner)).unwrap(), owner);
+        assert_eq!(token_owner(&conn, &config(sales)).unwrap(), owner);
+        assert_eq!(token_owner(&conn, &config(support)).unwrap(), owner);
+        let error = token_owner(&conn, &config(orphan)).unwrap_err().to_string();
+        assert!(
+            error.contains("orphan@contoso.test opens with the Outlook account gone@contoso.test"),
+            "{error}"
+        );
+
+        let shared = |id| {
+            shared_mailboxes_of(&conn, &config(id))
+                .unwrap()
+                .into_iter()
+                .map(|account| account.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shared(owner), [sales, support]);
+        assert!(shared(sales).is_empty());
+        assert!(shared(1).is_empty());
     }
 }

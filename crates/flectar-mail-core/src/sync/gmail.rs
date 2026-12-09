@@ -72,6 +72,9 @@ const METADATA_HEADERS: &[&str] = &[
     "Authentication-Results",
     "Bcc",
     "Cc",
+    // With the type, what tells a file from an image the body shows.
+    "Content-Disposition",
+    "Content-ID",
     "Content-Type",
     "Date",
     "Disposition-Notification-Options",
@@ -2343,6 +2346,9 @@ async fn retain_history_threads(
         .collect())
 }
 
+/// Whether a message carries a file, from its parts as metadata lists them,
+/// by the rule the files read with the body follow
+/// ([`crate::mime::is_file_part`]).
 fn payload_has_file_attachments(root: &Value) -> Result<bool> {
     let mut stack = vec![root];
     let mut visited = 0_usize;
@@ -2353,25 +2359,58 @@ fn payload_has_file_attachments(root: &Value) -> Result<bool> {
                 "Gmail MIME tree exceeds the {MAX_GMAIL_MIME_PARTS}-part safety limit"
             )));
         }
+        if let Some(children) = part.get("parts").and_then(Value::as_array) {
+            stack.extend(children);
+        }
+        let Some(mime_type) = part
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .map(str::to_ascii_lowercase)
+            .filter(|value| !value.is_empty() && !value.starts_with("multipart/"))
+        else {
+            continue;
+        };
         let filename = part
             .get("filename")
             .and_then(Value::as_str)
-            .unwrap_or_default();
-        let disposition = part_headers(part)
+            .filter(|value| !value.is_empty());
+        let headers = part_headers(part);
+        let disposition = headers
             .get("content-disposition")
             .map(String::as_str)
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if disposition.starts_with("attachment")
-            || (!filename.is_empty() && !disposition.starts_with("inline"))
-        {
-            return Ok(true);
+        let content_id = part_content_id(&headers);
+        let is_attachment = filename.is_some() || disposition.starts_with("attachment");
+        if !is_attachment && is_text_body_type(&mime_type) {
+            continue;
         }
-        if let Some(children) = part.get("parts").and_then(Value::as_array) {
-            stack.extend(children);
+        let is_inline = part_is_inline(&disposition, content_id.is_some());
+        if crate::mime::is_file_part(is_inline, content_id.as_deref(), Some(&mime_type)) {
+            return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// A part's Content-ID, without its angle brackets.
+fn part_content_id(headers: &BTreeMap<String, String>) -> Option<String> {
+    headers
+        .get("content-id")
+        .map(|value| value.trim().trim_matches(['<', '>']).to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// Whether a part of this type, if it isn't an attachment, is text the body
+/// shows rather than a file.
+fn is_text_body_type(mime_type: &str) -> bool {
+    matches!(mime_type, "text/plain" | "text/html" | "text/calendar")
+}
+
+/// Whether a part shows inside the message, from its lowercased
+/// Content-Disposition and whether it has a Content-ID.
+fn part_is_inline(disposition: &str, has_content_id: bool) -> bool {
+    disposition.starts_with("inline") || (has_content_id && !disposition.starts_with("attachment"))
 }
 
 #[derive(Debug, Clone)]
@@ -2590,6 +2629,8 @@ async fn store_resources(
                     if let Some(old_thread) = existing.thread_id.filter(|id| *id != thread_id) {
                         old_threads.push(old_thread);
                     }
+                    // The files read with a body say exactly whether it
+                    // carries any, and a Gmail message never changes.
                     tx.execute(
                         "UPDATE messages SET
                              thread_id = ?2, folder_id = ?3, uid = NULL,
@@ -2598,7 +2639,9 @@ async fn store_resources(
                              bcc_json = ?10, date = ?11, internal_date = ?12,
                              is_read = ?13, is_starred = ?14, is_draft = ?15,
                              is_outgoing = ?16, is_automated = ?17,
-                             has_attachments = ?18, size = ?19, snippet = ?20,
+                             has_attachments = CASE WHEN body_state = 'cached'
+                                 THEN has_attachments ELSE ?18 END,
+                             size = ?19, snippet = ?20,
                              list_unsubscribe = ?21, list_unsubscribe_post = ?22,
                              sender_addr = ?23, sender_verification = ?24,
                              gmail_sync_generation = COALESCE(?25, gmail_sync_generation),
@@ -3017,10 +3060,7 @@ fn collect_part_specs_inner(
         .map_or(crate::mime::flowed::Format::Fixed, |value| {
             crate::mime::flowed::Format::of_header(value)
         });
-    let content_id = headers
-        .get("content-id")
-        .map(|value| value.trim().trim_matches(['<', '>']).to_owned())
-        .filter(|value| !value.is_empty());
+    let content_id = part_content_id(&headers);
     let body = part.get("body").unwrap_or(&Value::Null);
     let has_body = body.get("data").and_then(Value::as_str).is_some()
         || body.get("attachmentId").and_then(Value::as_str).is_some();
@@ -3034,9 +3074,8 @@ fn collect_part_specs_inner(
                 .to_owned(),
             mime_type,
             filename,
-            content_id: content_id.clone(),
-            is_inline: disposition.starts_with("inline")
-                || (content_id.is_some() && !disposition.starts_with("attachment")),
+            is_inline: part_is_inline(&disposition, content_id.is_some()),
+            content_id,
             is_attachment,
             charset,
             format,
@@ -3180,11 +3219,7 @@ async fn hydrate_parts(api: &GmailApi, base: &str, resource: &Value) -> Result<H
     collect_part_specs(resource.get("payload").unwrap_or(&Value::Null), &mut specs)?;
     let mut hydrated = HydratedBody::default();
     for spec in specs {
-        let is_text_body = !spec.is_attachment
-            && !spec.mime_type.eq_ignore_ascii_case("message/rfc822")
-            && (spec.mime_type == "text/plain"
-                || spec.mime_type == "text/html"
-                || spec.mime_type == "text/calendar");
+        let is_text_body = !spec.is_attachment && is_text_body_type(&spec.mime_type);
         let is_report = hydrated.disposition_report.is_none()
             && crate::mime::is_disposition_report_part(&spec.mime_type);
         // Gmail hands text over inline converted to UTF-8, while a part too
@@ -3239,7 +3274,10 @@ async fn hydrate_parts(api: &GmailApi, base: &str, resource: &Value) -> Result<H
         });
     }
     if hydrated.text.is_none() {
-        hydrated.text = hydrated.html.as_deref().map(html_to_text);
+        // Mail without a plain part reads as every other provider's HTML
+        // does, leaving out the text of its style sheets and scripts.
+        hydrated.text = crate::mime::body_text(None, hydrated.html.as_deref())
+            .map(std::borrow::Cow::into_owned);
     }
     if hydrated.html.is_none() {
         hydrated.html = hydrated
@@ -3294,23 +3332,6 @@ fn decode_text_part(bytes: &[u8], charset: Option<&str>) -> String {
     decoded.into_owned()
 }
 
-fn html_to_text(value: &str) -> String {
-    let mut output = String::with_capacity(value.len());
-    let mut in_tag = false;
-    for character in value.chars() {
-        match character {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                output.push(' ');
-            }
-            _ if !in_tag => output.push(character),
-            _ => {}
-        }
-    }
-    crate::mime::collapse_whitespace(&output, None)
-}
-
 fn escape_html(value: &str) -> String {
     value
         .replace('&', "&amp;")
@@ -3330,10 +3351,13 @@ async fn store_hydrated_body(
     let text = body.text.clone();
     let html = body.html.clone();
     let snippet = crate::mime::make_body_snippet(text.as_deref(), html.as_deref());
-    let has_files = body
-        .attachments
-        .iter()
-        .any(|attachment| !attachment.is_inline);
+    let has_files = body.attachments.iter().any(|attachment| {
+        crate::mime::is_file_part(
+            attachment.is_inline,
+            attachment.content_id.as_deref(),
+            Some(&attachment.mime_type),
+        )
+    });
     let attachments = body.attachments;
     let calendar_parts = body.calendar_parts;
     let disposition_report = body.disposition_report;
@@ -4021,11 +4045,12 @@ async fn prepare_draft(
         let remote: Vec<RemoteDraftAttachment> = ctx
             .db
             .read(move |conn| {
-                let mut stmt = conn.prepare(
+                let mut stmt = conn.prepare(concat!(
                     "SELECT provider_attachment_id, file_path,
                                 COALESCE(filename, 'attachment'), mime_type
-                         FROM attachments WHERE message_id = ?1 AND is_inline = 0",
-                )?;
+                         FROM attachments WHERE message_id = ?1 AND ",
+                    repo::is_a_file!("attachments"),
+                ))?;
                 Ok(stmt
                     .query_map(params![draft_id], |row| {
                         Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
@@ -5716,6 +5741,32 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn an_html_only_message_leaves_its_style_sheet_out_of_the_text() {
+        let (_dir, ctx, config) = gmail_account().await;
+        // As Google Scholar alerts come: no plain part, styles in the head.
+        let html = "<html><head><style>body{background-color:#fff}\
+            .gse_alrt_title{text-decoration:none}</style></head>\
+            <body><div>New articles &amp; citations</div>\
+            <script>track()</script></body></html>";
+        let resource = json!({
+            "id": "alert", "threadId": "t-alert",
+            "payload": {
+                "partId": "", "mimeType": "text/html", "filename": "",
+                "headers": [{"name": "Content-Type", "value": "text/html; charset=UTF-8"}],
+                "body": {"size": html.len(), "data": URL_SAFE_NO_PAD.encode(html)},
+            },
+        });
+        let api = GmailApi::new(ctx, config).unwrap();
+        let body = hydrate_parts(&api, GMAIL_API, &resource).await.unwrap();
+        let text = body.text.as_deref().unwrap();
+        assert_eq!(text.trim(), "New articles & citations");
+        assert_eq!(
+            crate::mime::make_body_snippet(Some(text), body.html.as_deref()),
+            "New articles & citations"
+        );
+    }
+
     #[test]
     fn text_downloaded_on_its_own_keeps_its_charset() {
         // ISO-2022-JP's bytes are all ASCII, so they pass for UTF-8.
@@ -5952,6 +6003,42 @@ mod tests {
                 (Some("png-1"), 40_000, true)
             ]
         );
+    }
+
+    /// Before its body is read, a message's parts as metadata lists them
+    /// give its paperclip by the rule the files read with the body follow.
+    #[test]
+    fn the_paperclip_leaves_out_only_the_images_a_body_shows() {
+        let part = |mime_type: &str, filename: &str, headers: Value| {
+            json!({"mimeType": mime_type, "filename": filename, "headers": headers,
+                   "body": {"size": 10}})
+        };
+        let message = |parts: Vec<Value>| {
+            json!({"mimeType": "multipart/mixed", "headers": [], "parts": [
+                {"mimeType": "multipart/related", "headers": [], "parts": parts},
+            ]})
+        };
+        let html = part("text/html", "", json!([]));
+        // A signature's logo, named as Outlook names them.
+        let logo = part(
+            "image/png",
+            "image001.png",
+            json!([{"name": "Content-ID", "value": "<image001.png@01DA>"},
+                   {"name": "Content-Disposition",
+                    "value": "inline; filename=\"image001.png\""}]),
+        );
+        let has_files = |parts| payload_has_file_attachments(&message(parts)).unwrap();
+        assert!(!has_files(vec![html.clone(), logo.clone()]));
+        // A file no body shows counts, whatever its disposition says.
+        let notes = part(
+            "application/pdf",
+            "notes.pdf",
+            json!([{"name": "Content-Disposition",
+                    "value": "inline; filename=\"notes.pdf\""}]),
+        );
+        assert!(has_files(vec![html.clone(), logo, notes]));
+        // An invitation's calendar is the body's text.
+        assert!(!has_files(vec![html, part("text/calendar", "", json!([]))]));
     }
 
     /// A Gmail account 1 with Inbox, Sent, Spam, Archive and All Mail.
