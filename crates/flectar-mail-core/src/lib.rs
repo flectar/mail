@@ -83,12 +83,14 @@ const MAX_INLINE_CID_BYTES_PER_MESSAGE: usize = 16 * 1024 * 1024;
 const MAX_INLINE_CID_BYTES_PER_THREAD: usize = 32 * 1024 * 1024;
 const MAX_INLINE_CID_IMAGES_PER_MESSAGE: usize = 32;
 
-/// How much of a message's inline images go into its HTML at most.
+/// How much of a message's inline images go into its HTML at most, and
+/// whether each image names its attachment for the reader's menu.
 #[derive(Clone, Copy)]
 struct InlineImageLimits {
     image: usize,
     message: usize,
     images: usize,
+    mark: bool,
 }
 
 impl InlineImageLimits {
@@ -97,13 +99,49 @@ impl InlineImageLimits {
         image: MAX_INLINE_CID_BYTES_PER_IMAGE,
         message: MAX_INLINE_CID_BYTES_PER_MESSAGE,
         images: MAX_INLINE_CID_IMAGES_PER_MESSAGE,
+        mark: true,
     };
-    /// For a draft to edit, which holds as much as it can send.
+    /// For a reply or forward to carry, whose images name nothing of this
+    /// device's, since what it carries goes out.
+    const QUOTE: Self = Self {
+        mark: false,
+        ..Self::READER
+    };
+    /// For a draft to edit, which holds as much as it can send. What a draft
+    /// holds goes out, so its images name nothing of this device's.
     const DRAFT: Self = Self {
         image: MAX_DRAFT_ATTACHMENT_BYTES,
         message: MAX_DRAFT_ATTACHMENT_BYTES,
         images: MAX_INLINE_CID_IMAGES_PER_MESSAGE,
+        mark: false,
     };
+}
+
+/// A body with the images it shows drawn in, and the attachments it draws.
+struct DrawnBody {
+    html: String,
+    shown: HashSet<i64>,
+}
+
+impl DrawnBody {
+    fn unchanged(html: String) -> Self {
+        Self {
+            html,
+            shown: HashSet::new(),
+        }
+    }
+}
+
+/// Says which of `detail`'s files its body shows, once the body is here:
+/// those of `shown`, which its HTML draws. Until then, the guess from their
+/// headers that the database read stands.
+fn mark_shown_attachments(detail: &mut MessageDetail, shown: &HashSet<i64>) {
+    if detail.html_body.is_none() && detail.body_state != "cached" {
+        return;
+    }
+    for attachment in &mut detail.attachments {
+        attachment.in_body = shown.contains(&attachment.id);
+    }
 }
 const MAX_DRAFT_ATTACHMENTS: usize = 32;
 const MAX_DRAFT_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
@@ -124,7 +162,7 @@ const SEND_STATUS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from
 
 #[cfg(test)]
 mod inline_cid_rewrite_tests {
-    use crate::mime::rewrite_cid_src_with_images;
+    use crate::mime::{CidImage, rewrite_cid_src_with_images};
     use base64::Engine;
     use std::collections::HashMap;
 
@@ -133,9 +171,16 @@ mod inline_cid_rewrite_tests {
         for len in [0, 1, 2, 3, 4, 7, 256, 1024] {
             let bytes: Vec<u8> = (0..len).map(|index| index as u8).collect();
             let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-            let map = HashMap::from([("image".to_owned(), ("image/png".to_owned(), bytes))]);
+            let map = HashMap::from([(
+                "image".to_owned(),
+                CidImage {
+                    attachment_id: 1,
+                    mime_type: "image/png".to_owned(),
+                    bytes,
+                },
+            )]);
             assert_eq!(
-                rewrite_cid_src_with_images("<img src='cid:image'>", &map),
+                rewrite_cid_src_with_images("<img src='cid:image'>", &map, false).0,
                 format!("<img src=\"data:image/png;base64,{encoded}\">")
             );
         }
@@ -4552,7 +4597,8 @@ impl Core {
             .read(move |conn| repo::messages::latest_in_thread(conn, thread_id))
             .await?
             .ok_or_else(|| CoreError::NotFound(format!("thread {thread_id}")))?;
-        self.load_body(id, Some(thread_id)).await
+        self.load_body(id, Some(thread_id), InlineImageLimits::READER)
+            .await
     }
 
     pub async fn get_thread(&self, thread_id: i64) -> Result<ThreadDetail> {
@@ -4577,9 +4623,14 @@ impl Core {
             .collect();
         let mut resolved = self.inline_cid_images_batch(thread_id, pairs).await;
         for m in &mut detail.messages {
-            if let Some(html) = resolved.remove(&m.id) {
-                m.html_body = Some(html);
-            }
+            let shown = match resolved.remove(&m.id) {
+                Some(drawn) => {
+                    m.html_body = Some(drawn.html);
+                    drawn.shown
+                }
+                None => HashSet::new(),
+            };
+            mark_shown_attachments(m, &shown);
         }
         let t_cid = t0.elapsed() - t_db;
         // Kick off priority fetches for unfetched bodies, newest first. The
@@ -4640,8 +4691,18 @@ impl Core {
         }
     }
 
+    /// A message to read, with the images its body shows drawn in, each
+    /// naming its attachment for the reader's menu.
     pub async fn get_body(&self, message_id: i64) -> Result<MessageDetail> {
-        self.load_body(message_id, None).await
+        self.load_body(message_id, None, InlineImageLimits::READER)
+            .await
+    }
+
+    /// A message to reply to, forward or edit as new: as [`Self::get_body`],
+    /// but its images name no attachment, since what it carries goes out.
+    pub async fn get_body_for_compose(&self, message_id: i64) -> Result<MessageDetail> {
+        self.load_body(message_id, None, InlineImageLimits::QUOTE)
+            .await
     }
 
     /// Read a kept body again when it was read before the body showed the
@@ -4721,6 +4782,7 @@ impl Core {
         &self,
         message_id: i64,
         preview_thread: Option<i64>,
+        limits: InlineImageLimits,
     ) -> Result<MessageDetail> {
         self.read_body_again(message_id).await;
         let (mut detail, cached_raw_path) = self
@@ -4762,20 +4824,23 @@ impl Core {
         if detail.body_state == "none" {
             self.request_body(detail.account_id, message_id).await;
         }
+        let mut shown = HashSet::new();
         if let Some(html) = detail.html_body.take() {
-            detail.html_body = if let Some(thread_id) = preview_thread {
+            let drawn = if let Some(thread_id) = preview_thread {
                 // Render cached content immediately; missing inline attachments
                 // arrive through MailUpdated instead of delaying text on network I/O.
                 self.inline_cid_images_batch(thread_id, vec![(message_id, html)])
                     .await
                     .remove(&message_id)
             } else {
-                Some(
-                    self.inline_cid_images(message_id, html, InlineImageLimits::READER)
-                        .await,
-                )
+                Some(self.inline_cid_images(message_id, html, limits).await)
             };
+            if let Some(drawn) = drawn {
+                detail.html_body = Some(drawn.html);
+                shown = drawn.shown;
+            }
         }
+        mark_shown_attachments(&mut detail, &shown);
         Ok(detail)
     }
 
@@ -5341,19 +5406,19 @@ impl Core {
     /// Rewrite `src="cid:…"` references in a message body to `data:` URIs built
     /// from its inline attachments so embedded images render in the native
     /// HTML renderer. No-op when the body has no cid: references. On any
-    /// failure the original HTML is returned unchanged.
+    /// failure the original HTML is returned unchanged, showing nothing.
     async fn inline_cid_images(
         &self,
         message_id: i64,
         html: String,
         limits: InlineImageLimits,
-    ) -> String {
+    ) -> DrawnBody {
         if !html.contains("cid:") {
-            return html;
+            return DrawnBody::unchanged(html);
         }
         let referenced = crate::mime::referenced_cids(&html);
         if referenced.is_empty() {
-            return html;
+            return DrawnBody::unchanged(html);
         }
         let atts = self
             .db
@@ -5379,7 +5444,7 @@ impl Core {
             .await;
         let atts = match atts {
             Ok(a) if !a.is_empty() => a,
-            _ => return html,
+            _ => return DrawnBody::unchanged(html),
         };
         let mut fetched = Vec::new();
         let mut remaining = limits.message;
@@ -5410,30 +5475,32 @@ impl Core {
                 continue;
             };
             remaining -= bytes.len();
-            fetched.push((content_id, mime, bytes));
+            fetched.push((
+                normalized,
+                crate::mime::CidImage {
+                    attachment_id,
+                    mime_type: mime.unwrap_or_else(|| "application/octet-stream".to_string()),
+                    bytes,
+                },
+            ));
         }
         if fetched.is_empty() {
-            return html;
+            return DrawnBody::unchanged(html);
         }
         // Extraction + base64 of (possibly large) image parts is CPU-bound.
         let fallback = Arc::new(html);
         let worker_html = Arc::clone(&fallback);
         let rewritten = tokio::task::spawn_blocking(move || {
-            let mut map = std::collections::HashMap::new();
-            for (content_id, mime, bytes) in fetched {
-                map.insert(
-                    crate::mime::normalize_cid(&content_id),
-                    (
-                        mime.unwrap_or_else(|| "application/octet-stream".to_string()),
-                        bytes,
-                    ),
-                );
-            }
-            crate::mime::rewrite_cid_src_with_images(&worker_html, &map)
+            let map = fetched.into_iter().collect();
+            crate::mime::rewrite_cid_src_with_images(&worker_html, &map, limits.mark)
         })
         .await;
-        rewritten
-            .unwrap_or_else(|_| Arc::try_unwrap(fallback).unwrap_or_else(|html| (*html).clone()))
+        match rewritten {
+            Ok((html, shown)) => DrawnBody { html, shown },
+            Err(_) => DrawnBody::unchanged(
+                Arc::try_unwrap(fallback).unwrap_or_else(|html| (*html).clone()),
+            ),
+        }
     }
 
     /// Batch variant of `inline_cid_images` for the thread-open path: one DB
@@ -5441,27 +5508,29 @@ impl Core {
     /// on disk are inlined; missing ones are downloaded in the background (a
     /// `MailUpdated` event refreshes the thread when they land) so opening a
     /// thread never waits on the network. Returns every input id mapped to its
-    /// (possibly rewritten) HTML.
+    /// (possibly rewritten) HTML and the attachments it draws, which leave
+    /// out those still downloading.
     async fn inline_cid_images_batch(
         &self,
         thread_id: i64,
         pairs: Vec<(i64, String)>,
-    ) -> std::collections::HashMap<i64, String> {
+    ) -> std::collections::HashMap<i64, DrawnBody> {
         use std::collections::HashMap;
-        let mut out: HashMap<i64, String> = HashMap::new();
+        let unchanged = |(id, html): (i64, String)| (id, DrawnBody::unchanged(html));
+        let mut out: HashMap<i64, DrawnBody> = HashMap::new();
         let mut need: Vec<(i64, String)> = Vec::new();
         let mut referenced: HashMap<i64, HashSet<String>> = HashMap::new();
         for (id, html) in pairs {
             if html.contains("cid:") {
                 let cids = crate::mime::referenced_cids(&html);
                 if cids.is_empty() {
-                    out.insert(id, html);
+                    out.insert(id, DrawnBody::unchanged(html));
                 } else {
                     referenced.insert(id, cids);
                     need.push((id, html));
                 }
             } else {
-                out.insert(id, html);
+                out.insert(id, DrawnBody::unchanged(html));
             }
         }
         if need.is_empty() {
@@ -5496,11 +5565,11 @@ impl Core {
             .await
             .unwrap_or_default();
         if atts.is_empty() {
-            out.extend(need);
+            out.extend(need.into_iter().map(unchanged));
             return out;
         }
 
-        let mut fetched: Vec<(i64, String, Option<String>, Vec<u8>)> = Vec::new();
+        let mut fetched: Vec<(i64, String, crate::mime::CidImage)> = Vec::new();
         let mut missing: Vec<i64> = Vec::new();
         let mut thread_remaining = MAX_INLINE_CID_BYTES_PER_THREAD;
         let mut message_remaining: HashMap<i64, usize> = HashMap::new();
@@ -5542,7 +5611,16 @@ impl Core {
                     *count += 1;
                     *message_remaining -= bytes.len();
                     thread_remaining -= bytes.len();
-                    fetched.push((message_id, content_id, mime, bytes));
+                    fetched.push((
+                        message_id,
+                        normalized,
+                        crate::mime::CidImage {
+                            attachment_id,
+                            mime_type: mime
+                                .unwrap_or_else(|| "application/octet-stream".to_string()),
+                            bytes,
+                        },
+                    ));
                 }
                 None => {
                     let Some(size) = declared_size else { continue };
@@ -5568,19 +5646,19 @@ impl Core {
             });
         }
         if fetched.is_empty() {
-            out.extend(need);
+            out.extend(need.into_iter().map(unchanged));
             return out;
         }
 
         // Only messages with fetched images need rewriting. Move the others
         // straight to the result so their HTML is never copied for this worker.
-        let fetched_ids: HashSet<i64> = fetched.iter().map(|(id, _, _, _)| *id).collect();
+        let fetched_ids: HashSet<i64> = fetched.iter().map(|(id, ..)| *id).collect();
         let mut to_rewrite = Vec::new();
         for (id, html) in need {
             if fetched_ids.contains(&id) {
                 to_rewrite.push((id, html));
             } else {
-                out.insert(id, html);
+                out.insert(id, DrawnBody::unchanged(html));
             }
         }
 
@@ -5588,31 +5666,34 @@ impl Core {
         let fallback = Arc::new(to_rewrite);
         let worker_need = Arc::clone(&fallback);
         let rewritten = tokio::task::spawn_blocking(move || {
-            let mut maps: HashMap<i64, HashMap<String, (String, Vec<u8>)>> = HashMap::new();
-            for (message_id, content_id, mime, bytes) in fetched {
-                maps.entry(message_id).or_default().insert(
-                    crate::mime::normalize_cid(&content_id),
-                    (
-                        mime.unwrap_or_else(|| "application/octet-stream".to_string()),
-                        bytes,
-                    ),
-                );
+            let mut maps: HashMap<i64, HashMap<String, crate::mime::CidImage>> = HashMap::new();
+            for (message_id, content_id, image) in fetched {
+                maps.entry(message_id)
+                    .or_default()
+                    .insert(content_id, image);
             }
             worker_need
                 .iter()
                 .map(|(id, html)| match maps.get(id) {
                     Some(map) => {
-                        let html = crate::mime::rewrite_cid_src_with_images(html, map);
-                        (*id, html)
+                        let (html, shown) =
+                            crate::mime::rewrite_cid_src_with_images(html, map, false);
+                        (*id, DrawnBody { html, shown })
                     }
-                    None => (*id, html.clone()),
+                    None => (*id, DrawnBody::unchanged(html.clone())),
                 })
                 .collect::<Vec<_>>()
         })
         .await;
-        let rewritten = rewritten
-            .unwrap_or_else(|_| Arc::try_unwrap(fallback).unwrap_or_else(|html| (*html).clone()));
-        out.extend(rewritten);
+        match rewritten {
+            Ok(rewritten) => out.extend(rewritten),
+            Err(_) => out.extend(
+                Arc::try_unwrap(fallback)
+                    .unwrap_or_else(|need| (*need).clone())
+                    .into_iter()
+                    .map(unchanged),
+            ),
+        }
         out
     }
 
@@ -7624,7 +7705,7 @@ impl Core {
                     let mut stmt = conn.prepare(
                         "SELECT id, COALESCE(filename, '')
                          FROM attachments
-                         WHERE message_id = ?1 AND is_inline = 0
+                         WHERE message_id = ?1
                          ORDER BY id",
                     )?;
                     stmt.query_map(rusqlite::params![draft_id], |row| {
@@ -7638,11 +7719,27 @@ impl Core {
             })
             .await?;
 
+        // A draft saved on another device arrives with its images as inline
+        // parts, which its HTML names by Content-ID. They go back into the
+        // HTML as embedded data, as the composer keeps them, and a save
+        // stores them that way.
+        let mut shown = HashSet::new();
+        if let Some(html) = draft.body_html.take() {
+            let drawn = self
+                .inline_cid_images(draft_id, html, InlineImageLimits::DRAFT)
+                .await;
+            draft.body_html = Some(drawn.html);
+            shown = drawn.shown;
+        }
         // Synced provider drafts have attachment descriptors, not composer
         // staging rows. Materialize those parts through the account's priority
         // reader so the composer shows them and the next save snapshots the
-        // exact bytes into its managed staging directory.
+        // exact bytes into its managed staging directory. Every part the HTML
+        // doesn't show stays a file of the draft, whatever its disposition.
         for (attachment_id, filename) in remote_attachments {
+            if shown.contains(&attachment_id) {
+                continue;
+            }
             let file_path = self.get_attachment(attachment_id).await?;
             draft.attachments.push(crate::models::DraftAttachmentIn {
                 file_path,
@@ -7653,16 +7750,6 @@ impl Core {
                 },
                 mime_type: None,
             });
-        }
-        // A draft saved on another device arrives with its images as inline
-        // parts, which its HTML names by Content-ID. They go back into the
-        // HTML as embedded data, as the composer keeps them, and a save
-        // stores them that way.
-        if let Some(html) = draft.body_html.take() {
-            draft.body_html = Some(
-                self.inline_cid_images(draft_id, html, InlineImageLimits::DRAFT)
-                    .await,
-            );
         }
         Ok(draft)
     }
@@ -20665,6 +20752,130 @@ mod body_read_again_tests {
         assert_eq!(detail.text_body.as_deref(), Some("Outer body."));
         assert_eq!(detail.body_state, "cached");
         assert!(!marked(&core, id).await);
+    }
+}
+
+#[cfg(test)]
+mod body_image_tests {
+    use super::*;
+
+    /// A message of account 1 whose HTML shows a logo by Content-ID, kept
+    /// here with three files: the logo, which says it's an attachment as
+    /// some senders' logos do, an inline image the HTML never names, and an
+    /// inline PDF. Returns the message and the files in that order.
+    async fn seeded(core: &Core, dir: &std::path::Path, draft: bool) -> (i64, [i64; 3]) {
+        let files = [
+            (
+                "logo.png",
+                "image/png",
+                Some("logo@x"),
+                false,
+                vec![1, 2, 3],
+            ),
+            ("chart.png", "image/png", Some("chart@x"), true, vec![4]),
+            ("notes.pdf", "application/pdf", None, true, b"%PDF".to_vec()),
+        ]
+        .map(|(name, mime, cid, inline, bytes)| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            (name, mime, cid, inline, path.to_string_lossy().into_owned())
+        });
+        core.db
+            .write(move |conn| {
+                db::testutil::seed_account(conn);
+                let (_, id) = db::testutil::seed_message(conn, "sender@example.com", "Logo", false);
+                conn.execute(
+                    "UPDATE messages SET body_state = 'cached', is_draft = ?2 WHERE id = ?1",
+                    rusqlite::params![id, draft],
+                )?;
+                conn.execute(
+                    "INSERT INTO message_bodies (message_id, html_body)
+                     VALUES (?1, '<p>Hi</p><img src=\"cid:logo@x\">')",
+                    [id],
+                )?;
+                let mut ids = [0; 3];
+                for (index, (name, mime, cid, inline, path)) in files.into_iter().enumerate() {
+                    conn.execute(
+                        "INSERT INTO attachments (message_id, part_id, filename, mime_type,
+                                                  size, content_id, is_inline, file_path)
+                         VALUES (?1, ?2, ?3, ?4, 4, ?5, ?6, ?7)",
+                        rusqlite::params![
+                            id,
+                            (index + 2).to_string(),
+                            name,
+                            mime,
+                            cid,
+                            inline,
+                            path
+                        ],
+                    )?;
+                    ids[index] = conn.last_insert_rowid();
+                }
+                Ok((id, ids))
+            })
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_reader_knows_the_images_its_body_shows() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let (id, [logo, chart, pdf]) = seeded(&core, temp.path(), false).await;
+
+        let detail = core.get_body(id).await.unwrap();
+        let html = detail.html_body.unwrap();
+        // The logo names its file for the body's menu.
+        assert!(
+            html.contains(&format!(
+                "<img src=\"data:image/png;base64,AQID\" data-attachment=\"{logo}\">"
+            )),
+            "{html}"
+        );
+        let mut shown = detail
+            .attachments
+            .iter()
+            .map(|file| (file.id, file.in_body))
+            .collect::<Vec<_>>();
+        shown.sort();
+        assert_eq!(shown, [(logo, true), (chart, false), (pdf, false)]);
+
+        // What a reply or forward carries goes out, so it names nothing of
+        // this device's.
+        let quoted = core.get_body_for_compose(id).await.unwrap();
+        let html = quoted.html_body.unwrap();
+        assert!(
+            html.contains("<img src=\"data:image/png;base64,AQID\">"),
+            "{html}"
+        );
+        let shown = quoted.attachments.iter().filter(|file| file.in_body);
+        assert_eq!(shown.map(|file| file.id).collect::<Vec<_>>(), [logo]);
+    }
+
+    #[tokio::test]
+    async fn a_synced_draft_carries_each_file_its_html_does_not_show_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let (id, _) = seeded(&core, temp.path(), true).await;
+
+        let draft = core.get_draft(id).await.unwrap();
+        let html = draft.body_html.unwrap();
+        assert!(
+            html.contains("<img src=\"data:image/png;base64,AQID\">"),
+            "{html}"
+        );
+        // The logo goes in the HTML only, and the files it doesn't show
+        // stay the draft's, whatever their disposition says.
+        let files = draft
+            .attachments
+            .iter()
+            .map(|file| file.filename.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(files, ["chart.png", "notes.pdf"]);
     }
 }
 

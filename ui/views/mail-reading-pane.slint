@@ -665,6 +665,9 @@ export component MailReadingPane inherits FocusScope {
     private property <length> message-card-border-width: 1px;
     private property <length> thread-item-gap: 6px;
     private property <bool> alternate-body-active: root.text_mode || root.source_mode || EmailReader.reader-mode || MessageSource.shown;
+    // Whether the body draws the images it shows, which the attachments
+    // then leave out.
+    private property <bool> body-drawn: !root.alternate-body-active && !EmailReader.plain-text;
     out property <length> email-viewport-width: max(
         0px,
         email-scroll.visible-width - 2 * (root.message-card-inset + root.message-card-border-width)
@@ -882,6 +885,10 @@ export component MailReadingPane inherits FocusScope {
             - root.kept-open-above(root.thread-messages[root.accordion-selected-index]);
         root.syncing-accordion-scroll = false;
     }
+    changed body-drawn => {
+        MailAttachments.body-drawn = self.body-drawn;
+        MailAttachments.view-changed();
+    }
     changed alternate-body-active => {
         root.syncing-accordion-scroll = true;
         root.email-scroll-y = 0px;
@@ -915,12 +922,23 @@ export component MailReadingPane inherits FocusScope {
     private property <bool> touch-pending: false;
     private property <float> touch-x: 0;
     private property <float> touch-y: 0;
+    // The body's menu opened by a long press, which offers only what the
+    // press landed on.
+    private property <bool> context-by-touch: false;
     Timer {
         interval: 550ms;
         running: root.touch-pending;
         triggered => {
-            root.touch-pending = false; root.selecting = true;
-            root.email-pointer-event(root.touch-x,root.touch-y,"long-press",false,false,false,false);
+            root.touch-pending = false;
+            // On an image or a link, a long press offers what to do with it,
+            // as a right-click does; on text it selects a word.
+            if EmailReader.context-image != "" || EmailReader.context-link != "" {
+                root.context-by-touch = true;
+                email-context.open-at(email-input.absolute-position.x + root.touch-x * 1px, email-input.absolute-position.y + root.touch-y * 1px, false);
+            } else {
+                root.selecting = true;
+                root.email-pointer-event(root.touch-x,root.touch-y,"long-press",false,false,false,false);
+            }
         }
     }
     private property <string> drag-kind: "move";
@@ -1918,9 +1936,11 @@ export component MailReadingPane inherits FocusScope {
                                                 if event.kind == PointerEventKind.move && root.touch-pending && (abs(root.drag-x - root.touch-x) > 8 || abs(root.drag-y - root.touch-y) > 8) { root.touch-pending = false; }
                                                 if event.kind == PointerEventKind.down {
                                                     EmailReader.context-link = EmailReader.link-at(email-input.mouse-x / 1px, email-input.mouse-y / 1px);
+                                                    EmailReader.context-image = EmailReader.image-at(email-input.mouse-x / 1px, email-input.mouse-y / 1px);
                                                 }
                                                 if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
                                                     if root.has_selected {
+                                                        root.context-by-touch = false;
                                                         email-context.open-at(email-input.absolute-position.x + email-input.mouse-x, email-input.absolute-position.y + email-input.mouse-y, false);
                                                     }
                                                 } else if (event.button == PointerEventButton.left || event.kind == PointerEventKind.move || event.kind == PointerEventKind.cancel) {
@@ -2134,16 +2154,19 @@ export component MailReadingPane inherits FocusScope {
                                         entries: [
                                             { id: "open-link", title: @tr("Open link"), hidden: EmailReader.context-link == "" },
                                             { id: "copy-link", title: @tr("Copy link"), hidden: EmailReader.context-link == "" },
-                                            { id: "copy-selection", title: @tr("Copy selected text"), group: 1, disabled: !root.has_selection },
-                                            { id: "copy-rich", title: @tr("Copy formatted selection"), group: 1, disabled: !root.has_selection },
-                                            { id: "copy-all", title: @tr("Copy all email text"), group: 1, disabled: root.selected_plain_text == "" },
-                                            { id: "select-all", title: @tr("Select all email text"), group: 1, disabled: root.selected_plain_text == "" },
+                                            // A picture in the message, opened or saved like an attachment.
+                                            { id: "open-image", title: @tr("Open image"), group: 1, hidden: EmailReader.context-image == "" },
+                                            { id: "save-image", title: @tr("Save image"), group: 1, hidden: EmailReader.context-image == "" },
+                                            { id: "copy-selection", title: @tr("Copy selected text"), group: 2, disabled: !root.has_selection, hidden: root.context-by-touch },
+                                            { id: "copy-rich", title: @tr("Copy formatted selection"), group: 2, disabled: !root.has_selection, hidden: root.context-by-touch },
+                                            { id: "copy-all", title: @tr("Copy all email text"), group: 2, disabled: root.selected_plain_text == "", hidden: root.context-by-touch },
+                                            { id: "select-all", title: @tr("Select all email text"), group: 2, disabled: root.selected_plain_text == "", hidden: root.context-by-touch },
                                             // The user's prompts on the selected text (#241).
-                                            { title: @tr("Ask AI"), group: 2, disabled: !root.has_selection, submenu: "ask-ai" },
+                                            { title: @tr("Ask AI"), group: 3, disabled: !root.has_selection, submenu: "ask-ai", hidden: root.context-by-touch },
                                             { id: "explain", title: @tr("Explain"), parent: "ask-ai" },
-                                            { id: "caret", title: @tr("Caret browsing"), group: 3, checkable: true, checked: EmailReader.caret-mode },
-                                            { id: "original-colors", title: @tr("Show original colors"), group: 3, checkable: true, checked: MessageColors.original },
-                                            { id: "retry-images", title: @tr("Retry images"), group: 3 },
+                                            { id: "caret", title: @tr("Caret browsing"), group: 4, checkable: true, checked: EmailReader.caret-mode, hidden: root.context-by-touch },
+                                            { id: "original-colors", title: @tr("Show original colors"), group: 4, checkable: true, checked: MessageColors.original, hidden: root.context-by-touch },
+                                            { id: "retry-images", title: @tr("Retry images"), group: 4, hidden: root.context-by-touch },
                                         ];
                                         model-titles: AiSummary.prompts;
                                         model-titles-page: "ask-ai";
@@ -2154,6 +2177,10 @@ export component MailReadingPane inherits FocusScope {
                                                 root.open_email_link(EmailReader.context-link);
                                             } else if id == "copy-link" {
                                                 root.copy-to-clipboard(EmailReader.context-link);
+                                            } else if id == "open-image" {
+                                                MailAttachments.command("preview", EmailReader.context-image);
+                                            } else if id == "save-image" {
+                                                MailAttachments.command("download", EmailReader.context-image);
                                             } else if id == "copy-selection" {
                                                 root.copy-to-clipboard(root.selected_text);
                                                 root.copy_email_status("Copied selected text");

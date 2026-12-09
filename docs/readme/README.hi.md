@@ -317,7 +317,7 @@ Flectar Mail अभी विकास में है और स्थिर �
 | iOS 17+ (iPhone और iPad) | बिना हस्ताक्षर वाली `.ipa` | AltStore, SideStore या Sideloadly और अपनी Apple ID से साइडलोड करें। |
 | HarmonyOS और OpenHarmony | [springmin](https://github.com/springmin) का [सामुदायिक पोर्ट](../../platform/ohos/README.md) | GitHub रिलीज़ में शामिल नहीं है; इसे स्रोत कोड से बनाएँ। |
 
-OAuth ऐप कुंजियों के बिना बने बिल्ड में Gmail और Outlook साइन-इन बंद रहता है। स्वागत स्क्रीन पर **साइन-इन सेटिंग्स** के गियर आइकन से अपना Google या Microsoft ऐप पंजीकरण जोड़ें, या IMAP, POP3 अथवा JMAP खाता कनेक्ट करें।
+OAuth ऐप कुंजियों के बिना बने बिल्ड में Gmail और Outlook साइन-इन बंद रहता है। स्वागत स्क्रीन पर **साइन-इन सेटिंग्स** के गियर आइकन से अपना Google या Microsoft ऐप पंजीकरण जोड़ें, या IMAP, POP3 अथवा JMAP खाता कनेक्ट करें। Android पर अपने Google प्रोजेक्ट से Gmail साइन-इन के लिए ऐप की ऐसी कॉपी चाहिए जिस पर आपकी अपनी कुंजी से हस्ताक्षर हो, जैसा [इंस्टॉलेशन गाइड](../install.md#using-your-own-google-cloud-project) में बताया गया है।
 
 [इंस्टॉलेशन गाइड](../install.md) में इंस्टॉल करने के कमांड, Linux कीरिंग और डेस्कटॉप पोर्टल, Flatpak और RPM से जुड़ी बातें, डाउनलोड का सत्यापन, Android हस्ताक्षर, iOS पर साइडलोडिंग और `cargo run --bin flectar-mail` के ज़रिए स्रोत कोड से बिल्ड करना शामिल हैं।
 

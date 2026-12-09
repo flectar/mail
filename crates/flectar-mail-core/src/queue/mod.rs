@@ -1459,7 +1459,7 @@ async fn shared_outgoing(db: &crate::db::Db, account_id: i64, sync_id: &str) -> 
     let attachment_count = parsed
         .attachments
         .iter()
-        .filter(|file| !file.is_inline)
+        .filter(|file| file.is_file())
         .count();
     let recipients = headers
         .to

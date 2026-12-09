@@ -2271,6 +2271,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     app.set_microsoft_oauth_bundled(
         flectar_mail_core::oauth::providers::has_bundled_credentials(Provider::Microsoft),
     );
+    startup::show_app_signing(&app);
     // A start in the tray needs its icon now; a visible start registers it
     // once full settings are applied, after the first frame.
     if start_hidden {
@@ -7478,10 +7479,22 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         startup::refresh_oauth_availability(&app);
-        if flectar_mail_core::oauth::providers::resolve_credentials(provider).is_err() {
-            app.set_sync_status(UiMessage::plain(
-                "Add app keys in Sign-in settings to enable this provider.",
-            ));
+        let available = match provider {
+            Provider::Gmail => crate::platform::google_sign_in_available(),
+            _ => flectar_mail_core::oauth::providers::resolve_credentials(provider).is_ok(),
+        };
+        if !available {
+            // Where Google picks the project from the app's signing key, app
+            // keys in Settings don't help.
+            app.set_sync_status(
+                if provider == Provider::Gmail && crate::platform::app_signing().is_some() {
+                    UiMessage::plain(
+                        "Gmail can’t sign in with Google in this copy of the app. Add it with a Google app password instead.",
+                    )
+                } else {
+                    UiMessage::plain("Add app keys in Sign-in settings to enable this provider.")
+                },
+            );
             return;
         }
         app.set_oauth_authorization_url("".into());

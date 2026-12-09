@@ -140,6 +140,14 @@ pub(super) fn register_renderer_input_callbacks(
     let r = renderer.clone();
     host.email()
         .on_link_at(move |x, y| r.borrow().link_at(x, y).unwrap_or_default().into());
+    let r = renderer.clone();
+    host.email().on_image_at(move |x, y| {
+        r.borrow()
+            .image_at(x, y)
+            .map(|id| id.to_string())
+            .unwrap_or_default()
+            .into()
+    });
 
     let reader = host.host();
     let r = renderer.clone();
