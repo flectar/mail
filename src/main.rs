@@ -26,6 +26,8 @@ mod block_sender;
 mod browser;
 pub use browser::ExternalUrlOpener;
 mod calendar;
+mod calendar_editor;
+mod calendar_editor_times;
 mod calendar_layout;
 mod compose_controller;
 mod compose_editor;
@@ -36,6 +38,8 @@ mod contact_import;
 mod contacts;
 mod corners;
 mod data_controller;
+mod date_fields;
+mod date_fields_ui;
 mod date_format;
 mod dav_discovery;
 #[cfg(desktop)]
@@ -177,7 +181,7 @@ use calendar::start_of_week;
 use calendar::{
     LocalCalendarEvent, LocalCalendarState, apply_calendar, first_of_month, refresh_calendar_events,
 };
-use chrono::{Duration as ChronoDuration, Local, NaiveDate, NaiveTime, TimeZone};
+use chrono::{Duration as ChronoDuration, Local, NaiveDate, TimeZone, Timelike};
 use compose_controller::*;
 use compose_editor::{ComposeEditorStyle, LazyComposeEditor, RenderedComposeEditor};
 use compose_quote::ComposeQuote;
@@ -3284,6 +3288,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // The event in the editor as it was opened: a save changes only what
     // the user changed since.
     let calendar_editing_opened = Rc::new(RefCell::new(None::<LocalCalendarEvent>));
+    let calendar_editor_timing = Rc::new(RefCell::new(calendar_editor::EditorTiming::default()));
+    calendar_editor_times::install(&app, Rc::clone(&calendar_editor_timing));
+    // Date and time fields write and read the UI language's formats.
+    date_fields_ui::install(&app, date_format::current);
+    date_fields_ui::set_today(&app, Local::now().date_naive());
 
     // Counts group their digits the way the UI language does.
     app.global::<Numbers>()
@@ -3496,33 +3505,53 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
 
     let app_weak = app.as_weak();
     let calendar_for_editor = Rc::clone(&calendar_state);
+    let inbox_for_editor = Rc::clone(&state);
     let editing_event_for_new = Rc::clone(&calendar_editing_event_id);
     let editing_occurrence_for_new = Rc::clone(&calendar_editing_occurrence);
     let editing_opened_for_new = Rc::clone(&calendar_editing_opened);
+    let timing_for_new = Rc::clone(&calendar_editor_timing);
     app.on_calendar_open_editor(move || {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
         let calendar = calendar_for_editor.borrow();
+        calendar::apply_editor_targets(
+            &app,
+            &calendar,
+            None,
+            &inbox_for_editor.borrow().calendar_connections,
+        );
         editing_event_for_new.set(None);
         editing_occurrence_for_new.set(None);
         editing_opened_for_new.replace(None);
+        timing_for_new.replace(calendar_editor::EditorTiming::default());
         app.set_calendar_event_editing(false);
         app.set_calendar_event_repeats(false);
         app.set_calendar_event_untitled(false);
         app.set_calendar_event_title("".into());
-        app.set_calendar_event_date(calendar.selected_date.format("%Y-%m-%d").to_string().into());
-        app.set_calendar_event_time(date_format::current().time(9, 0).into());
-        app.set_calendar_event_duration("60".into());
-        app.set_calendar_event_color(0);
+        app.set_calendar_event_location("".into());
+        // A new event lasts an hour from nine on the day selected.
+        let date = calendar.selected_date.format("%Y-%m-%d").to_string();
+        calendar_editor_times::show(
+            &app.global::<CalendarEditorTimes>(),
+            &calendar_editor::EditorFields {
+                start_date: date.clone(),
+                start_minutes: 9 * 60,
+                end_date: date,
+                end_minutes: 10 * 60,
+                all_day: false,
+            },
+        );
         app.set_calendar_editor_open(true);
     });
 
     let app_weak = app.as_weak();
     let calendar_for_edit = Rc::clone(&calendar_state);
+    let inbox_for_edit = Rc::clone(&state);
     let editing_event_for_edit = Rc::clone(&calendar_editing_event_id);
     let editing_occurrence_for_edit = Rc::clone(&calendar_editing_occurrence);
     let editing_opened_for_edit = Rc::clone(&calendar_editing_opened);
+    let timing_for_edit = Rc::clone(&calendar_editor_timing);
     app.on_calendar_edit_event(move |event_id, occurrence| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -3542,25 +3571,55 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             .cloned();
         let Some(event) = event else {
             // Taken away, or its rights changed, since its details showed.
-            app.set_sync_status(UiMessage::plain(
-                "This event changed since you opened it. Open it again to edit it.",
-            ));
+            undo::warn(
+                &app,
+                UiMessage::plain(
+                    "This event changed since you opened it. Open it again to edit it.",
+                ),
+            );
             return;
         };
         editing_event_for_edit.set(Some(i64::from(event.id)));
         editing_occurrence_for_edit.set(occurrence);
         editing_opened_for_edit.replace(Some(event.clone()));
+        timing_for_edit.replace(calendar_editor::EditorTiming::new(
+            event.given_end.map(|end| end - event.occurrence_start),
+            event.all_day,
+        ));
         app.set_calendar_event_editing(true);
         app.set_calendar_event_repeats(occurrence.is_some());
         app.set_calendar_event_untitled(event.title.trim().is_empty());
-        app.set_calendar_event_title(event.title.into());
+        app.set_calendar_event_title(event.title.as_str().into());
+        app.set_calendar_event_location(event.location.as_str().into());
+        calendar::apply_editor_targets(
+            &app,
+            &calendar_for_edit.borrow(),
+            Some(&event),
+            &inbox_for_edit.borrow().calendar_connections,
+        );
         let date = event.date.format("%Y-%m-%d").to_string();
-        app.set_calendar_event_date(date.clone().into());
-        app.set_calendar_event_opened_date(date.into());
-        let start = event.start_minutes.clamp(0, 24 * 60 - 1) as u32;
-        app.set_calendar_event_time(date_format::current().time(start / 60, start % 60).into());
-        app.set_calendar_event_duration(event.duration_minutes.to_string().into());
-        app.set_calendar_event_color(event.color_index);
+        app.set_calendar_event_opened_date(date.as_str().into());
+        // An all-day event's hidden times are the ones a new event gets, for
+        // when it gets times.
+        let end = event.editor_end();
+        let (start_minutes, end_minutes) = if event.all_day {
+            (9 * 60, 10 * 60)
+        } else {
+            (
+                event.start_minutes.clamp(0, 24 * 60 - 1),
+                (end.hour() * 60 + end.minute()) as i32,
+            )
+        };
+        calendar_editor_times::show(
+            &app.global::<CalendarEditorTimes>(),
+            &calendar_editor::EditorFields {
+                start_date: date,
+                start_minutes,
+                end_date: end.date().format("%Y-%m-%d").to_string(),
+                end_minutes,
+                all_day: event.all_day,
+            },
+        );
         app.set_calendar_editor_open(true);
     });
 
@@ -3668,7 +3727,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         }
         apply_calendar(&app, &calendar, today);
     });
-
     let app_weak = app.as_weak();
     let calendar_for_save = Rc::clone(&calendar_state);
     let runtime_for_calendar_save = runtime.clone();
@@ -3676,7 +3734,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let editing_event_for_save = Rc::clone(&calendar_editing_event_id);
     let editing_occurrence_for_save = Rc::clone(&calendar_editing_occurrence);
     let editing_opened_for_save = Rc::clone(&calendar_editing_opened);
-    app.on_calendar_save_event(move |title, date, time, duration, _color, series| {
+    let timing_for_save = Rc::clone(&calendar_editor_timing);
+    app.on_calendar_save_event(move |series| {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
@@ -3702,126 +3761,135 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             // A sync took the event, or that occurrence of it, away while it
             // was open, or its rights changed: it is never saved as a new
             // event instead.
-            app.set_sync_status(UiMessage::plain(
-                "This event changed since you opened it. Open it again to edit it.",
-            ));
+            undo::warn(
+                &app,
+                UiMessage::plain(
+                    "This event changed since you opened it. Open it again to edit it.",
+                ),
+            );
             return;
         }
-        let formats = date_format::current();
-        let parsed = NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d").ok().zip(
-            formats
-                .parse_time(&time)
-                .and_then(|(hour, minute)| NaiveTime::from_hms_opt(hour, minute, 0)),
-        );
-        let Some((date, time)) = parsed else {
-            app.set_sync_status(UiMessage::detail(
-                "Use YYYY-MM-DD for the date and a time such as {}.",
-                formats.time(9, 30),
-            ));
+        let times = app.global::<CalendarEditorTimes>();
+        let fields = calendar_editor_times::fields(&times);
+        let all_day = fields.all_day;
+        // The dialog saves only once each field holds a date and a time.
+        let Some((start, end)) = fields.start().zip(fields.end()) else {
             return;
         };
-        let Ok(duration) = duration.trim().parse::<i32>() else {
-            app.set_sync_status(UiMessage::plain(
-                "Event duration must be a number of minutes.",
-            ));
-            return;
-        };
-        // An event edited here keeps what the user leaves as it was: no
-        // title when it came without one, and a length this editor doesn't
-        // offer.
+        let title = app.get_calendar_event_title();
+        // An event that came without a title may keep none.
         let opened = editing_opened_for_save
             .borrow()
             .clone()
             .filter(|_| editing_event.is_some());
-        let (title_needed, length_kept) = match &opened {
-            Some(opened) => (
-                !opened.title.trim().is_empty(),
-                duration == opened.duration_minutes,
-            ),
-            None => (true, false),
-        };
-        if (title_needed && title.trim().is_empty())
-            || (!length_kept && !(15..=1440).contains(&duration))
-        {
-            app.set_sync_status(UiMessage::plain(
-                "Add a title and choose a duration from 15 to 1440 minutes.",
-            ));
+        let title_needed = opened
+            .as_ref()
+            .is_none_or(|opened| !opened.title.trim().is_empty());
+        if title_needed && title.trim().is_empty() {
+            undo::warn(&app, UiMessage::plain("Add an event title."));
             return;
         }
+        let show_time_error =
+            |error| times.set_problem(calendar_editor_times::problem(error, &fields));
         let Some(core) = inbox_for_calendar_save.borrow().core.clone() else {
-            app.set_sync_status(UiMessage::plain("Calendar storage is unavailable."));
+            undo::warn(&app, UiMessage::plain("Calendar storage is unavailable."));
             return;
         };
         let result = if let Some((event, opened)) = editing_event.zip(opened) {
+            let mode_changed = all_day != opened.all_day;
+            let edited_times = if mode_changed {
+                timing_for_save
+                    .borrow()
+                    .new_event_times(start, end)
+                    .map(|(start, end)| (start, Some(end)))
+            } else {
+                event.edited_times(&opened, start, end, timing_for_save.borrow().end_edited())
+            };
+            let (starts_at, ends_at) = match edited_times {
+                Ok(times) => times,
+                Err(error) => {
+                    show_time_error(error);
+                    return;
+                }
+            };
             // The event as it now reads, with what the user changed in the
             // editor since opening it, so that a change its calendar made
             // meanwhile stays.
-            let Some((starts_at, ends_at)) = event.edited_times(&opened, date, time, duration)
-            else {
-                app.set_sync_status(UiMessage::plain(
-                    "That local time does not exist in the current time zone.",
-                ));
-                return;
-            };
             let summary = if title.trim() == opened.title.trim() {
                 event.title
             } else {
                 title.trim().to_owned()
             };
-            runtime_for_calendar_save
-                .block_on(core.update_event(UpdateEventArgs {
-                    event_id: i64::from(event.id),
-                    summary,
-                    description: (!event.description.is_empty()).then_some(event.description),
-                    location: (!event.location.is_empty()).then_some(event.location),
-                    join_url: (!event.join_url.is_empty()).then_some(event.join_url),
-                    starts_at,
-                    ends_at,
-                    all_day: event.all_day,
-                    attendees: event.attendee_addresses,
-                    notify: true,
-                    occurrence,
-                    series,
-                }))
-                .map(|_| ())
+            let location = app.get_calendar_event_location();
+            let location = if location.trim() == opened.location.trim() {
+                event.location
+            } else {
+                location.trim().to_owned()
+            };
+            runtime_for_calendar_save.block_on(core.update_event(UpdateEventArgs {
+                event_id: i64::from(event.id),
+                summary,
+                description: (!event.description.is_empty()).then_some(event.description),
+                location: (!location.is_empty()).then_some(location),
+                join_url: (!event.join_url.is_empty()).then_some(event.join_url),
+                starts_at,
+                ends_at,
+                all_day: if mode_changed { all_day } else { event.all_day },
+                attendees: event.attendee_addresses,
+                notify: true,
+                occurrence,
+                series,
+            }))
         } else {
-            let Some(start) = Local.from_local_datetime(&date.and_time(time)).earliest() else {
-                app.set_sync_status(UiMessage::plain(
-                    "That local time does not exist in the current time zone.",
-                ));
+            let (starts_at, ends_at) = match timing_for_save.borrow().new_event_times(start, end) {
+                Ok(times) => times,
+                Err(error) => {
+                    show_time_error(error);
+                    return;
+                }
+            };
+            let calendars = app.global::<CalendarEditorCalendars>();
+            let target = usize::try_from(calendars.get_current_index())
+                .ok()
+                .and_then(|index| calendars.get_targets().row_data(index));
+            let destination = target.and_then(|target| {
+                let account_id = target.account_id.parse::<i64>().ok()?;
+                let calendar_id = if target.local {
+                    None
+                } else {
+                    Some(target.calendar_id.parse::<i64>().ok()?)
+                };
+                Some((account_id, calendar_id))
+            });
+            let Some((account_id, calendar_id)) = destination else {
+                undo::warn(&app, UiMessage::plain("Choose a calendar before saving."));
                 return;
             };
-            let starts_at = start.timestamp_millis();
-            let ends_at = (start + ChronoDuration::minutes(i64::from(duration))).timestamp_millis();
-            let account_id = inbox_for_calendar_save
-                .borrow()
-                .connected_accounts
-                .first()
-                .map(|account| account.id)
-                .unwrap_or(0);
-            runtime_for_calendar_save
-                .block_on(core.create_event(CreateEventArgs {
-                    account_id,
-                    calendar_id: None,
-                    summary: title.trim().to_owned(),
-                    description: None,
-                    location: None,
-                    join_url: None,
-                    starts_at,
-                    ends_at,
-                    all_day: false,
-                    attendees: Vec::new(),
-                }))
-                .map(|_| ())
+            let location = app.get_calendar_event_location().trim().to_owned();
+            runtime_for_calendar_save.block_on(core.create_event(CreateEventArgs {
+                account_id,
+                calendar_id,
+                summary: title.trim().to_owned(),
+                description: None,
+                location: (!location.is_empty()).then_some(location),
+                join_url: None,
+                starts_at,
+                ends_at,
+                all_day,
+                attendees: Vec::new(),
+            }))
         };
         if let Err(error) = result {
-            app.set_sync_status(UiMessage::detail("Could not save event: {}", error));
+            // The editor stays open with what was typed.
+            undo::warn(&app, UiMessage::detail("Could not save event: {}", error));
             return;
         }
+        // Where the event went, as the editor showed it.
+        let device_only = app.global::<CalendarEditorCalendars>().get_local();
         let today = Local::now().date_naive();
         let mut calendar = calendar_for_save.borrow_mut();
-        calendar.selected_date = date;
-        calendar.visible_month = first_of_month(date);
+        calendar.selected_date = start.date();
+        calendar.visible_month = first_of_month(start.date());
         let refresh_result = refresh_calendar_events(
             &core,
             &runtime_for_calendar_save,
@@ -3835,13 +3903,20 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         app.set_calendar_event_editing(false);
         app.set_calendar_editor_open(false);
         match refresh_result {
-            Ok(()) => app.set_sync_status(UiMessage::plain(
-                "Event saved. Provider sync will run when enabled.",
-            )),
-            Err(error) => app.set_sync_status(UiMessage::detail(
-                "Event saved, but refresh failed: {}",
-                error,
-            )),
+            Ok(()) if device_only => undo::tell(
+                &app,
+                UiMessage::plain(
+                    "Event saved on this device only. It will not sync to a calendar server.",
+                ),
+            ),
+            Ok(()) => undo::tell(
+                &app,
+                UiMessage::plain("Event saved. Changes are queued for its calendar server."),
+            ),
+            Err(error) => undo::warn(
+                &app,
+                UiMessage::detail("Event saved, but refresh failed: {}", error),
+            ),
         }
     });
 
@@ -8484,6 +8559,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             {
                 refresh_rows_only(&app, &date_refresh_state, &date_refresh_runtime);
                 apply_calendar(&app, &date_refresh_calendar.borrow(), today);
+                date_fields_ui::set_today(&app, today);
             } else if let Some(app) = date_refresh_app.upgrade()
                 && app.get_active_view() == "calendar"
                 && app.get_calendar_view_mode() == "agenda"

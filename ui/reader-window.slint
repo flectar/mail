@@ -58,8 +58,10 @@ export component ReaderWindow inherits Window {
     init => {
         root.apply-theme();
         pane.focus-content();
+        PopupMenuSpace.window-width = self.width;
         PopupMenuSpace.window-height = self.height;
     }
+    changed width => { PopupMenuSpace.window-width = self.width; }
     changed height => { PopupMenuSpace.window-height = self.height; }
     changed theme => { root.apply-theme(); }
 

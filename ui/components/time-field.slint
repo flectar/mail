@@ -1,0 +1,346 @@
+import { ScrollView } from "std-widgets.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { IconButton, LineEdit } from "controls.slint";
+import { PopupMenuSpace } from "popup-menu.slint";
+import { DateTimeFields } from "date-time-fields.slint";
+
+// A time field: the time on the user's clock, which can be typed, and a
+// list of times `step` minutes apart, which opens under the field in the
+// style of the app's menus. It can be typed in as the WAI-ARIA editable
+// combobox (https://www.w3.org/WAI/ARIA/apg/patterns/combobox/examples/combobox-autocomplete-none/),
+// and Down and Alt+Down open the list on the time nearest the field's. The
+// list keeps the keys of the app's Select: the arrows, Home, End, Page Up and
+// Page Down move, Return, Space and Alt+Up choose, Tab chooses and moves on,
+// and Escape closes it unchanged. Typed text is read when the field loses
+// focus, on Return and before the list opens; text that isn't a time stays
+// for correction, and `error` says what to type.
+export component TimeField inherits Rectangle {
+    // Minutes after midnight, or -1 for none.
+    in-out property <int> minutes: -1;
+    // What screen readers call the field and its list button, such as
+    // "Start time" and "Choose start time".
+    in property <string> label;
+    in property <string> list-label;
+    // Minutes between the times listed.
+    in property <int> step: 15;
+    // A field that may be left empty.
+    in property <bool> optional: false;
+    in property <bool> enabled: true;
+    // Touch-sized rows, as on phones.
+    in property <bool> compact: false;
+    in property <length> max-list-height: 320px;
+    // What the form finds wrong with the time, such as an end before the
+    // start. The field shows itself invalid and screen readers read it with
+    // the field, unless its text has a mistake of its own.
+    in property <string> form-error;
+    out property <bool> has-focus: input.has-focus;
+    // The text isn't a time.
+    out property <bool> invalid: root.problem;
+    out property <string> error: root.problem
+        ? @tr("Enter a time such as {}", DateTimeFields.format-time(9 * 60 + 30, DateTimeFields.revision))
+        : "";
+    // The time changed, typed or chosen.
+    callback edited(minutes: int);
+
+    // The text isn't a time.
+    private property <bool> problem: false;
+    // Typed since the text last showed the time.
+    private property <bool> typed: false;
+    private property <string> text;
+    private property <string> shown-text: root.minutes < 0 ? "" : DateTimeFields.format-time(root.minutes, DateTimeFields.revision);
+    private property <[string]> choices: DateTimeFields.time-choices(root.step, DateTimeFields.revision);
+    private property <length> item-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+    private property <int> highlighted-index: -1;
+    private property <length> scroll-y: 0px;
+    private property <bool> open: list-popup.is-open;
+    private property <length> list-height: min(root.max-list-height, root.choices.length * root.item-height + 8px);
+    // The rows in view, inside the list's 4 px edges.
+    private property <length> rows-height: root.list-height - 8px;
+    private property <int> page: max(1, floor(root.rows-height / root.item-height) - 1);
+    private property <bool> list-below: PopupMenuSpace.window-height <= 0px
+        || root.absolute-position.y + root.height + 4px + root.list-height <= PopupMenuSpace.window-height
+        || root.absolute-position.y - 4px - root.list-height < 0px;
+
+    height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    forward-focus: input;
+
+    init => { root.text = root.shown-text; }
+    // The time set from outside, or written for another clock: the field
+    // shows it, over any text typed.
+    changed minutes => {
+        root.typed = false;
+        root.problem = false;
+        root.text = root.shown-text;
+    }
+    changed shown-text => {
+        if !root.typed {
+            root.text = root.shown-text;
+        }
+    }
+
+    // Reads typed text into the time. False while the text isn't a time; a
+    // form calls it before it saves.
+    public function commit() -> bool {
+        if !root.typed {
+            return !root.problem;
+        }
+        root.typed = false;
+        if root.text == "" && root.optional {
+            root.problem = false;
+            root.take(-1);
+            return true;
+        }
+        let minutes = DateTimeFields.parse-time(root.text, DateTimeFields.revision);
+        root.problem = minutes < 0;
+        if root.problem {
+            return false;
+        }
+        root.text = DateTimeFields.format-time(minutes, DateTimeFields.revision);
+        root.take(minutes);
+        true
+    }
+
+    // Opens the list on the time nearest the field's.
+    public function open-list() {
+        root.show-list(true);
+    }
+
+    function take(minutes: int) {
+        if minutes != root.minutes {
+            root.minutes = minutes;
+            root.edited(minutes);
+        }
+    }
+
+    // The listed time nearest `minutes`, the earlier one on a tie.
+    pure function nearest(minutes: int) -> int {
+        return minutes < 0 ? 0 : max(0, min(root.choices.length - 1, ceil(minutes / root.step - 0.5)));
+    }
+
+    function show-list(from-keyboard: bool) {
+        if !root.enabled || root.choices.length == 0 {
+            return;
+        }
+        root.commit();
+        root.highlighted-index = root.nearest(root.problem ? -1 : root.minutes);
+        // The nearest time sits in the middle of the list, with the times
+        // around it in view.
+        root.scroll-y = min(0px, max(root.rows-height - root.choices.length * root.item-height,
+            root.rows-height / 2 - root.item-height / 2 - root.highlighted-index * root.item-height));
+        list-popup.show();
+    }
+
+    function move-highlight(steps: int) {
+        root.highlighted-index = max(0, min(root.choices.length - 1, root.highlighted-index + steps));
+        let item-y = root.highlighted-index * root.item-height;
+        if item-y + root.scroll-y < 0px {
+            root.scroll-y = -item-y;
+        } else if item-y + root.item-height + root.scroll-y > root.rows-height {
+            root.scroll-y = root.rows-height - item-y - root.item-height;
+        }
+    }
+
+    function choose-highlighted() {
+        let index = root.highlighted-index;
+        list-popup.close();
+        if index >= 0 && index < root.choices.length {
+            root.problem = false;
+            root.typed = false;
+            root.text = root.choices[index];
+            root.take(index * root.step);
+        }
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.DownArrow && !event.modifiers.control && !event.modifiers.meta && !event.modifiers.shift {
+                root.show-list(true);
+                return accept;
+            }
+            reject
+        }
+
+        input := LineEdit {
+            width: parent.width;
+            height: parent.height;
+            text <=> root.text;
+            input-label: root.label;
+            input-description: root.error != "" ? root.error : root.form-error;
+            enabled: root.enabled;
+            invalid: root.invalid || root.form-error != "";
+            trailing-content-width: list-button.width;
+            edited => {
+                root.typed = true;
+                // A mistake shown goes away as soon as the text is right.
+                if root.problem && DateTimeFields.parse-time(root.text, DateTimeFields.revision) >= 0 {
+                    root.problem = false;
+                }
+            }
+            accepted => { root.commit(); }
+            changed has-focus => {
+                if !self.has-focus {
+                    root.commit();
+                }
+            }
+        }
+    }
+
+    list-button := IconButton {
+        x: parent.width - self.width;
+        width: parent.height;
+        height: parent.height;
+        icon: @image-url("../icons/lucide/outline/chevron-down.svg");
+        icon-size: LayoutMetrics.small-icon-size;
+        icon-color: AppTheme.secondary;
+        interactive: root.enabled;
+        tooltip-text: root.list-label;
+        // Down opens the list from the field, as in a combobox.
+        tab-focusable: false;
+        // On a phone the field keeps its keyboard away.
+        focus-on-click: root.compact;
+        clicked => {
+            if root.open {
+                list-popup.close();
+                return;
+            }
+            if !root.compact {
+                input.focus();
+            }
+            root.show-list(false);
+        }
+    }
+
+    list-popup := PopupWindow {
+        x: 0px;
+        y: root.list-below ? root.height + 4px : -root.list-height - 4px;
+        width: max(root.width, 120px);
+        height: root.list-height;
+        close-policy: close-on-click-outside;
+        forward-focus: list-focus;
+
+        Rectangle {
+            border-radius: LayoutMetrics.corner-radius;
+            border-width: 1px;
+            border-color: AppTheme.control-edge;
+            background: AppTheme.popover-bg;
+            drop-shadow-blur: 16px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: AppTheme.popover-shadow;
+            clip: true;
+
+            list-focus := FocusScope {
+                accessible-role: list;
+                accessible-label: root.label;
+                accessible-item-count: root.choices.length;
+                accessible-delegate-focus: root.highlighted-index;
+                capture-key-pressed(event) => {
+                    if event.text == Key.DownArrow {
+                        root.move-highlight(1);
+                        return accept;
+                    }
+                    if event.text == Key.UpArrow && event.modifiers.alt {
+                        root.choose-highlighted();
+                        return accept;
+                    }
+                    if event.text == Key.UpArrow {
+                        root.move-highlight(-1);
+                        return accept;
+                    }
+                    if event.text == Key.PageDown {
+                        root.move-highlight(root.page);
+                        return accept;
+                    }
+                    if event.text == Key.PageUp {
+                        root.move-highlight(-root.page);
+                        return accept;
+                    }
+                    if event.text == Key.Home {
+                        root.move-highlight(-root.choices.length);
+                        return accept;
+                    }
+                    if event.text == Key.End {
+                        root.move-highlight(root.choices.length);
+                        return accept;
+                    }
+                    if event.text == Key.Return || event.text == Key.Space {
+                        root.choose-highlighted();
+                        return accept;
+                    }
+                    if event.text == Key.Escape {
+                        list-popup.close();
+                        return accept;
+                    }
+                    if event.text == Key.Tab {
+                        root.choose-highlighted();
+                        return reject;
+                    }
+                    reject
+                }
+
+                ScrollView {
+                    content-y <=> root.scroll-y;
+                    content-height: max(self.visible-height, root.choices.length * root.item-height + 8px);
+                    horizontal-scrollbar-policy: always-off;
+
+                    VerticalLayout {
+                        padding: 4px;
+                        spacing: 0px;
+                        for choice[index] in root.choices : Rectangle {
+                            height: root.item-height;
+                            border-radius: LayoutMetrics.small-radius;
+                            background: index == root.highlighted-index ? AppTheme.popover-hover : transparent;
+                            accessible-role: list-item;
+                            accessible-label: choice;
+                            accessible-item-index: index;
+                            accessible-item-selectable: true;
+                            accessible-item-selected: index * root.step == root.minutes;
+                            accessible-action-default => {
+                                root.highlighted-index = index;
+                                root.choose-highlighted();
+                            }
+
+                            Text {
+                                x: 8px;
+                                width: parent.width - 40px;
+                                height: parent.height;
+                                text: choice;
+                                color: AppTheme.heading;
+                                font-size: TypeScale.body;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                accessible-role: none;
+                            }
+                            if index * root.step == root.minutes : Image {
+                                x: parent.width - self.width - 10px;
+                                y: (parent.height - self.height) / 2;
+                                width: 16px;
+                                height: 16px;
+                                source: @image-url("../icons/lucide/outline/check.svg");
+                                colorize: AppTheme.accent;
+                                image-fit: contain;
+                                accessible-role: none;
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                changed has-hover => {
+                                    if self.has-hover {
+                                        root.highlighted-index = index;
+                                    }
+                                }
+                                clicked => {
+                                    root.highlighted-index = index;
+                                    root.choose-highlighted();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
