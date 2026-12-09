@@ -2,6 +2,7 @@ import { InfiniteScrollController } from "../components/infinite-scroll-controll
 import { HorizontalBox, ListView, VerticalBox } from "std-widgets.slint";
 import { EmailRow, ListAttachment, MailAttachments, MailDragApi, MailListEntry, MailListNavigation, MailNavigationTarget } from "../models.slint";
 import { Avatar } from "../components/avatar.slint";
+import { MailDragSource } from "../components/mail-drag-source.slint";
 import { Button } from "../components/button.slint";
 import { FloatingActionButton, IconButton, SelectionCheckBox, ToolbarIconButton } from "../components/controls.slint";
 import { FileTypeIcon } from "../components/file-type-icon.slint";
@@ -1282,14 +1283,12 @@ export component MailListPane inherits FocusScope {
                                 // replace the row model before release. Compact mode
                                 // waits for release so it can distinguish taps, holds,
                                 // and scrolling gestures.
-                                row-drag := DragArea {
+                                row-drag := MailDragSource {
                                     width: parent.width;
                                     height: parent.height;
                                     visible: !entry.is_header && entry.show_row;
                                     enabled: !entry.is_header && !root.compact;
                                     data: MailDragApi.make-transfer(mail-data.id, mail-data.account_id);
-                                    allow-copy: true;
-                                    allow-move: true;
 
                                     Rectangle {
                                         width: parent.width;

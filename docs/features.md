@@ -402,6 +402,11 @@ days, so they offer no **If not empty**. The Inbox always shows, and so does the
 mailbox you have open, below **More** when it's under it. A mailbox with folders
 in it keeps its row while it's empty.
 
+Mail dragged from the list to a mailbox, folder or label in the sidebar goes
+there. Held for a second over a closed row, such as **More**, an account, or a
+folder or label with others in it, the mail opens the row, so it can go to one
+inside. Let go where it can't go, and the rows it opened close again.
+
 ## Sender addresses
 
 An account can send from more addresses than the one it signs in with. Gmail's
