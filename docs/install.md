@@ -31,6 +31,15 @@ turned on in its Google Cloud project. Google Calendar also needs the CalDAV
 API and the Google Calendar API, Google Contacts the Google Contacts CardDAV
 API, and sending large files from Google Drive the Google Drive API.
 
+On Android, Google finds the Cloud project from the app's package name and
+signing certificate rather than from a client ID, and only one project can
+register each pair of them. The APKs on GitHub and Google Play are signed with
+Flectar's key, which belongs to Flectar Mail's own project, so there's no
+Google client ID to enter on a phone. To use your own project there, sign the
+app with your own key, as described in
+[Using your own Google Cloud project](#using-your-own-google-cloud-project), or
+add Gmail with a Google app password.
+
 ## Windows and macOS
 
 Windows previews are unsigned; macOS previews are ad-hoc signed and not
@@ -191,6 +200,47 @@ migration command, required secrets, backups, and Play App Signing.
 
 Local developer builds can still generate a local test key. They only update
 installations signed with that same local key.
+
+### Using your own Google Cloud project
+
+Gmail sign-in through your own Google Cloud project needs a copy of the app
+signed with your own key, since Flectar's key is registered to Flectar Mail's
+project. A build from source is such a copy, and so is the published APK
+signed again:
+
+1. Create a key once, and keep it and its password. Every later version must
+   be signed with the same key.
+
+   ```bash
+   keytool -genkeypair -keystore flectar-mail.keystore -alias flectar-mail \
+     -keyalg RSA -keysize 4096 -validity 10000
+   ```
+
+2. Sign a copy of the APK with `apksigner` from the Android SDK build tools.
+
+   ```bash
+   apksigner sign --ks flectar-mail.keystore \
+     --out flectar-mail-own-key.apk flectar-mail-<version>-android-arm64.apk
+   ```
+
+3. Uninstall the copy signed by Flectar, if the phone has one. Android installs
+   an update only when the same key signed it, so this removes the app's data
+   on the phone, and you add your accounts again.
+4. Install your copy, with `adb install flectar-mail-own-key.apk` or by
+   opening the file on the phone.
+5. Open **Sign-in settings** on the welcome screen and choose Google. It shows
+   the package name and your key's SHA-1 certificate fingerprint. In your
+   Google Cloud project, create an OAuth client of the Android type with them,
+   and turn on the Gmail API and the other APIs listed in
+   [Signing in to Gmail and Outlook](#signing-in-to-gmail-and-outlook). While
+   the project's consent screen is in testing, add your Google account as a
+   test user.
+
+Gmail sign-in then goes through your project, with no client ID to enter:
+Google Play services finds the project from the app's signature. Outlook on
+such a copy needs your own Microsoft app registration too, with the signature
+hash that Sign-in settings shows under Microsoft. Sign each new version with
+the same key before installing it.
 
 ## iOS
 

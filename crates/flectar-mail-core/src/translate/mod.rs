@@ -748,7 +748,8 @@ impl Core {
         match html {
             Some(html) => Some(
                 self.inline_cid_images(message_id, html, crate::InlineImageLimits::READER)
-                    .await,
+                    .await
+                    .html,
             ),
             None => None,
         }

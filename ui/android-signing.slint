@@ -1,0 +1,18 @@
+// What signed this copy of the app. On Android, Google picks the Cloud project
+// for a sign-in from the key that signed the app, and only one project can
+// register each key, so a client ID typed in Sign-in settings changes nothing.
+// Rust sets this at startup on Android. Other platforms never read it.
+export global AndroidSigning {
+    // Signed with Flectar's release key, as copies from GitHub and Google
+    // Play are. Its Google registration belongs to Flectar Mail's project.
+    in property <bool> flectar-key: true;
+    // The signing certificate's SHA-1, colon-separated, as a Google Cloud
+    // Android client asks for it.
+    in property <string> sha1;
+    // The same with a break allowed after each colon, so that a narrow
+    // screen wraps it between pairs of digits.
+    in property <string> sha1-shown;
+    // The certificate's base64 SHA-1, the signature hash that a Microsoft
+    // Entra Android platform asks for.
+    in property <string> microsoft-hash;
+}

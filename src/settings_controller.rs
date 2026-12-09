@@ -1641,9 +1641,10 @@ fn save_oauth_settings(
                     if update_microsoft {
                         app.set_ms_client_id(settings.ms_client_id.clone().into());
                     }
-                    app.set_custom_oauth_configured(
-                        !settings.google_client_id.is_empty() || !settings.ms_client_id.is_empty(),
-                    );
+                    app.set_custom_oauth_configured(startup::custom_oauth_configured(
+                        &settings.google_client_id,
+                        &settings.ms_client_id,
+                    ));
                     startup::refresh_oauth_availability(&app);
                     app.set_sync_status(UiMessage::plain("OAuth app keys saved."));
                     if close_dialog {
