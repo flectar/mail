@@ -84,6 +84,21 @@ fn shows(ui: &SearchFieldsHarness, placeholder: &str) -> String {
         .to_string()
 }
 
+fn clear_search(ui: &SearchFieldsHarness) -> ItemRc {
+    ItemRc::new_root(WindowInner::from_pub(ui.window()).component())
+        .visit_descendants(|item| {
+            if item
+                .accessible_string_property(AccessibleStringProperty::Label)
+                .as_deref()
+                == Some("Clear search")
+            {
+                return ControlFlow::Break(item.clone());
+            }
+            ControlFlow::Continue(())
+        })
+        .unwrap_or_else(|| panic!("no clear-search button"))
+}
+
 #[test]
 fn fields_follow_values_set_after_typing() {
     slint::platform::set_platform(Box::new(Headless)).unwrap();
@@ -94,6 +109,10 @@ fn fields_follow_values_set_after_typing() {
     type_into(&ui, "Search mail", "invoice");
     assert_eq!(ui.get_query(), "invoice");
     assert_eq!(ui.get_searched(), "invoice");
+    clear_search(&ui).accessible_action(&AccessibilityAction::Default);
+    assert_eq!(ui.get_query(), "");
+    assert_eq!(ui.get_searched(), "");
+    assert_eq!(shows(&ui, "Search mail"), "");
     // Switching folder or account clears the query, and a saved search
     // fills it in.
     ui.set_query("".into());

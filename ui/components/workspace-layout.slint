@@ -419,7 +419,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
 
             ToolbarIconButton {
                 // Inside the field, as tall as it.
-                x: parent.width - LayoutMetrics.medium-control-height;
+                x: parent.width - (root.text == "" ? 1 : 2) * LayoutMetrics.medium-control-height;
                 width: LayoutMetrics.medium-control-height;
                 height: LayoutMetrics.medium-control-height;
                 icon: root.filter-active
@@ -436,6 +436,18 @@ export component WorkspaceSearchToolbar inherits Rectangle {
                 clicked => {
                     filter-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible);
                 }
+            }
+
+            if root.text != "" : ToolbarIconButton {
+                x: parent.width - LayoutMetrics.medium-control-height;
+                width: LayoutMetrics.medium-control-height;
+                height: LayoutMetrics.medium-control-height;
+                icon: @image-url("../icons/lucide/outline/x.svg");
+                icon-color: AppTheme.secondary;
+                hover-background: AppTheme.muted-control-bg;
+                tooltip-text: @tr("Clear search");
+                accessible-id: "search-clear";
+                clicked => { root.text = ""; root.edited(""); }
             }
 
             filter-menu := PopupMenu {
