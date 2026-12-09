@@ -1,4 +1,5 @@
 import { FormField } from "../components/settings-components.slint";
+import { AndroidSigning } from "../android-signing.slint";
 import { AppIcon } from "../app-icon.slint";
 import { MailAdvancedFields, MailPorts, MailSecurityFields } from "../components/mail-security-fields.slint";
 import { OAuthBrowserHelp } from "../components/oauth-browser-help.slint";
@@ -18,6 +19,10 @@ export component OnboardingView inherits Rectangle {
     private property <length> button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
     in property <bool> google-available: false;
     in property <bool> microsoft-available: false;
+    // A copy signed by Flectar on Android can't take Google keys, because
+    // Google picks the Cloud project from the signing key (see AndroidSigning).
+    private property <bool> google-keys-help: AppIcon.platform != "android" || !AndroidSigning.flectar-key;
+    private property <bool> google-needs-keys: !root.google-available && root.google-keys-help;
     in property <bool> google-bundled: false;
     in property <bool> microsoft-bundled: false;
     in property <string> google-client-id;
@@ -183,7 +188,7 @@ export component OnboardingView inherits Rectangle {
                     text: @tr("Continue with Gmail");
                     icon: @image-url("../icons/brand/gmail.svg");
                     enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving && root.google-available;
-                    tooltip-text: root.google-available ? "" : @tr("Add app keys in Sign-in settings to enable this provider.");
+                    tooltip-text: root.google-available ? "" : root.google-keys-help ? @tr("Add app keys in Sign-in settings to enable this provider.") : @tr("For Gmail with an app password, use Connect another provider.");
                     foreground: root.body-text;
                     muted: root.muted-text;
                     surface: root.surface;
@@ -224,10 +229,10 @@ export component OnboardingView inherits Rectangle {
                     horizontal-alignment: center;
                     wrap: word-wrap; height: self.preferred-height;
                 }
-                if !root.google-available || !root.microsoft-available : Text {
-                    text: !root.google-available && !root.microsoft-available
+                if root.google-needs-keys || !root.microsoft-available : Text {
+                    text: root.google-needs-keys && !root.microsoft-available
                         ? @tr("Add your own app keys to enable Gmail and Outlook.")
-                        : !root.google-available ? @tr("Add your own app keys to enable Gmail.")
+                        : root.google-needs-keys ? @tr("Add your own app keys to enable Gmail.")
                         : @tr("Add your own app key to enable Outlook.");
                     color: root.muted-text;
                     font-size: TypeScale.caption;

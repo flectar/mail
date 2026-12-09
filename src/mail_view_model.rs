@@ -602,6 +602,7 @@ pub(super) fn render_current(
     saved_searches::show(app, &state.borrow());
     let title = list_title(&state.borrow());
     show_list_title(app, &title);
+    app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
     app.set_trash_view(is_trash_scope(scope));
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
@@ -1523,6 +1524,13 @@ pub(super) fn refresh_rows_only(
             state.borrow().local_mail.map(|local| local.account_id) == Some(email.account_id)
         }));
     apply_label_rows(&ReaderRef::main(app), &labels, selected_email.as_ref());
+    // An open scheduled draft shows how a send tried since it opened went.
+    let reader = ReaderRef::main(app);
+    if let Some(email) = selected_email.as_ref()
+        && !reader.send_later().get_open_send_time().is_empty()
+    {
+        project_send_later(&reader, email);
+    }
     refresh_sidebar(state);
     let selected_domain = selected_email.as_ref().map(|email| {
         let state = state.borrow();
@@ -1628,6 +1636,7 @@ pub(super) fn refresh_list_metadata(app: &AppWindow, state: &Rc<RefCell<InboxSta
     saved_searches::show(app, &state.borrow());
     let title = list_title(&state.borrow());
     show_list_title(app, &title);
+    app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
     app.set_trash_view(is_trash_scope(scope));
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
@@ -1939,8 +1948,10 @@ pub(super) fn make_mailbox_rows(
                 .into(),
                 color: custom_color.unwrap_or_default(),
                 has_custom_color: custom_color.is_some(),
-                // The sidebar sets each account's status.
+                // The sidebar sets each account's status, and whether its
+                // menu adds shared mailboxes.
                 status: AccountStatus::default(),
+                opens_shared_mailboxes: false,
             }
         })
         .collect()
@@ -2297,6 +2308,7 @@ mod tests {
             send_at: None,
             send_error: None,
             send_uncertain: false,
+            send_waiting: false,
             reply_reminder_at: None,
             reply_reminder_due: false,
             to: String::new(),
@@ -2468,6 +2480,7 @@ mod tests {
             mime_type: Some("text/plain".into()),
             size: Some(42),
             is_inline: false,
+            in_body: false,
         }];
         let html_ptr = old[0].html.as_ref().unwrap().as_ptr();
         let text_ptr = old[0].text.as_ref().unwrap().as_ptr();
@@ -2697,6 +2710,7 @@ mod tests {
             mime_type: Some("application/pdf".into()),
             size: Some(2048),
             is_inline: false,
+            in_body: false,
         });
         email.attachment_total = 3;
         let row = project_row(&email);

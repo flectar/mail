@@ -1036,6 +1036,30 @@ pub fn mime_plan(conn: &Connection, id: i64) -> Result<Option<MimePlan>> {
         .map_err(Into::into)
 }
 
+/// Whether `message_id`'s stored attachment rows hold a file, by the rule
+/// lists without a body follow ([`super::is_a_file!`]).
+pub fn carries_files(conn: &Connection, message_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        concat!(
+            "SELECT EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = ?1 AND ",
+            super::is_a_file!("a"),
+            ")"
+        ),
+        params![message_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Sets the paperclip of `message_id` by its attachment rows
+/// ([`carries_files`]). Says whether that changed it.
+pub fn set_has_attachments_from_rows(conn: &Connection, message_id: i64) -> Result<bool> {
+    let carries = carries_files(conn, message_id)?;
+    Ok(conn.execute(
+        "UPDATE messages SET has_attachments = ?2 WHERE id = ?1 AND has_attachments IS NOT ?2",
+        params![message_id, carries],
+    )? > 0)
+}
+
 pub fn store_body(
     conn: &Connection,
     id: i64,
@@ -1796,10 +1820,15 @@ const DETAIL_MESSAGE_COLS: &str = "
     EXISTS (SELECT 1 FROM blocked_senders b WHERE b.address = LOWER(m.from_addr))
         AS sender_blocked";
 
+/// An attachment from its id, filename, mime_type, size, is_inline and
+/// content_id, in that order from `first_col`.
 fn attachment_meta_from_row(
     row: &rusqlite::Row,
     first_col: usize,
 ) -> rusqlite::Result<AttachmentMeta> {
+    let mime_type: Option<String> = row.get(first_col + 2)?;
+    let is_inline = row.get::<_, i64>(first_col + 4)? != 0;
+    let content_id: Option<String> = row.get(first_col + 5)?;
     Ok(AttachmentMeta {
         id: row.get(first_col)?,
         // Cleaned at read time, so rows stored by older versions show the
@@ -1807,9 +1836,10 @@ fn attachment_meta_from_row(
         filename: row
             .get::<_, Option<String>>(first_col + 1)?
             .map(|name| crate::mime::shown_attachment_name(&name)),
-        mime_type: row.get(first_col + 2)?,
+        in_body: !crate::mime::is_file_part(is_inline, content_id.as_deref(), mime_type.as_deref()),
+        mime_type,
         size: row.get(first_col + 3)?,
-        is_inline: row.get::<_, i64>(first_col + 4)? != 0,
+        is_inline,
     })
 }
 
@@ -1858,7 +1888,8 @@ pub fn detail(conn: &Connection, id: i64) -> Result<MessageDetail> {
         .ok_or_else(|| CoreError::NotFound(format!("message {id}")))?;
 
     let mut astmt = conn.prepare(
-        "SELECT id, filename, mime_type, size, is_inline FROM attachments WHERE message_id = ?1",
+        "SELECT id, filename, mime_type, size, is_inline, content_id
+         FROM attachments WHERE message_id = ?1",
     )?;
     let atts = astmt.query_map(params![id], |row| attachment_meta_from_row(row, 0))?;
     for a in atts {
@@ -1939,7 +1970,7 @@ pub fn list_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageD
     }
 
     let mut astmt = conn.prepare(
-        "SELECT a.message_id, a.id, a.filename, a.mime_type, a.size, a.is_inline
+        "SELECT a.message_id, a.id, a.filename, a.mime_type, a.size, a.is_inline, a.content_id
          FROM attachments a JOIN messages m ON m.id = a.message_id
          WHERE m.thread_id = ?1",
     )?;
@@ -3217,6 +3248,7 @@ mod tests {
                 transfer_encoding: "quoted-printable".into(),
                 size: 42,
                 message: None,
+                whole_body: false,
             }],
             attachments: Vec::new(),
             messages: Vec::new(),
@@ -3240,6 +3272,7 @@ mod tests {
             is_inline: false,
             transfer_encoding: "base64".into(),
             message: None,
+            whole_body: false,
         };
         assert_eq!(
             upsert_planned_attachments(&c, message_id, std::slice::from_ref(&planned)).unwrap(),

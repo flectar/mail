@@ -833,6 +833,27 @@ pub fn defer_offline(conn: &Connection, id: i64, retry_at: i64, error: &str) -> 
     Ok(())
 }
 
+/// Move the account's sends that are due at `now` to `until`, without
+/// counting an attempt, noting `error` as the reason. Returns their ids.
+pub fn defer_due_sends(
+    conn: &Connection,
+    account_id: i64,
+    now: i64,
+    until: i64,
+    error: &str,
+) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare(
+        "UPDATE pending_actions SET not_before = ?3, last_error = ?4
+         WHERE account_id = ?1 AND state = 'pending' AND kind = 'send'
+           AND (not_before IS NULL OR not_before <= ?2)
+         RETURNING id",
+    )?;
+    let ids = stmt
+        .query_map(params![account_id, now, until, error], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    Ok(ids)
+}
+
 /// Whether an optimistic move is still in flight from this folder. Header sync
 /// uses this to avoid re-linking the old server copy to a row already moved
 /// locally while the queued IMAP command is waiting to run.

@@ -36,6 +36,10 @@ pub struct TokenProvider {
 }
 
 const PLATFORM_GOOGLE_PREFIX: &str = "flectar-platform-google-v1:";
+/// What a Play services sign-in stores as its OAuth client. Play services
+/// picks the client from the app's signing certificate and doesn't say which
+/// it was. Nothing reads it back, since a refresh asks Play services again.
+pub(crate) const PLATFORM_GOOGLE_CLIENT: &str = "flectar-platform-google";
 const MAX_OAUTH_TOKEN_BYTES: usize = 256 * 1024;
 const MAX_OAUTH_REGISTRATION_BYTES: usize = 64 * 1024;
 const MAX_TOKEN_LIFETIME_SECONDS: i64 = 366 * 24 * 60 * 60;
@@ -162,6 +166,21 @@ impl TokenProvider {
     /// refresh-token grant behind the account's single-flight lock.
     pub async fn invalidate(&self, account_id: i64) {
         self.cache.lock().await.remove(&account_id);
+    }
+
+    /// Drop `rejected` while it's still the account's cached access token.
+    /// Shared mailboxes sign in with their Outlook account's token, so one
+    /// rejected token can fail several connections at once. The first one
+    /// refreshes it, and the rest take the new token instead of refreshing
+    /// again.
+    pub async fn invalidate_rejected(&self, account_id: i64, rejected: &str) {
+        let mut cache = self.cache.lock().await;
+        if cache
+            .get(&account_id)
+            .is_some_and(|token| token.access_token == rejected)
+        {
+            cache.remove(&account_id);
+        }
     }
 
     /// Remove all in-memory secrets and synchronization state for an account
@@ -633,6 +652,45 @@ mod tests {
             provider.access_token(17, Provider::Gmail).await.unwrap(),
             "access-token"
         );
+    }
+
+    /// Shared mailboxes sign in with their Outlook account's token. When
+    /// one server rejects it, the connections that used it drop it once.
+    #[cfg(desktop)]
+    #[tokio::test]
+    async fn a_rejected_token_is_dropped_only_while_still_cached() {
+        let directory = tempfile::tempdir().unwrap();
+        let credentials: CredentialStoreHandle =
+            Arc::new(credentials::DevelopmentFileCredentialStore::new(
+                directory.path().join("credentials.json"),
+            ));
+        let provider = TokenProvider::new(
+            credentials,
+            Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        provider
+            .store_initial(
+                17,
+                "fresh".into(),
+                Some(3600),
+                Some("refresh-token".into()),
+                "oauth-client".into(),
+                None,
+            )
+            .await
+            .unwrap();
+
+        // Another connection refreshed the token this one was refused with.
+        provider.invalidate_rejected(17, "stale").await;
+        assert_eq!(
+            provider
+                .access_token(17, Provider::Microsoft)
+                .await
+                .unwrap(),
+            "fresh"
+        );
+        provider.invalidate_rejected(17, "fresh").await;
+        assert!(!provider.cache.lock().await.contains_key(&17));
     }
 
     #[cfg(desktop)]

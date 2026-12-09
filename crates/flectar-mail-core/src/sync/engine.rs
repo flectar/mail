@@ -908,10 +908,56 @@ async fn fetch_attachment_bytes(
             "remote attachment location changed while fetching".into(),
         ));
     }
-    let fetched = imap::fetch_attachment_section(session, uid as u32, &section)
+    let uid =
+        u32::try_from(uid).map_err(|_| CoreError::NotFound("remote attachment location".into()))?;
+    let part = attachment_location(ctx, session, message_id, folder_id, uid, section).await?;
+    let fetched = imap::fetch_attachment_section(session, uid, &part)
         .await?
-        .ok_or_else(|| CoreError::NotFound(format!("attachment section {section}")))?;
+        .ok_or_else(|| CoreError::NotFound(format!("attachment section {}", part.section)))?;
     crate::mime::decode_attachment_section(&fetched.mime_header, &fetched.body)
+}
+
+/// Where IMAP finds the attachment at `section`. Only a current plan says
+/// whether the part is all of its message's body, so an older one is read
+/// again from BODYSTRUCTURE and kept. When that can't be parsed, the part is
+/// read as every part was before plans said so, as a part of a multipart.
+async fn attachment_location(
+    ctx: &SyncCtx,
+    session: &mut Session,
+    message_id: i64,
+    folder_id: i64,
+    uid: u32,
+    section: String,
+) -> Result<crate::mime::PartLocation> {
+    let stored = ctx
+        .db
+        .read(move |conn| repo::messages::mime_plan(conn, message_id))
+        .await?
+        .filter(|plan| plan.version == crate::mime::MIME_PLAN_VERSION);
+    let plan = match stored {
+        Some(plan) => Some(plan),
+        None => match imap::fetch_mime_plans_batch(session, &[uid]).await {
+            Ok(plans) => {
+                let plan = plans
+                    .into_iter()
+                    .find(|fetched| fetched.uid == uid)
+                    .map(|fetched| fetched.plan);
+                if let Some(discovered) = plan.as_ref() {
+                    keep_discovered_plan(ctx, message_id, folder_id, uid, discovered.clone())
+                        .await?;
+                }
+                plan
+            }
+            Err(CoreError::ImapParse(_)) => None,
+            Err(error) => return Err(error),
+        },
+    };
+    Ok(plan
+        .and_then(|plan| plan.part_location(&section))
+        .unwrap_or(crate::mime::PartLocation {
+            section,
+            whole_body: false,
+        }))
 }
 
 /// Fetch bodies for a set of messages, grouping by folder so each folder's UIDs
@@ -1090,14 +1136,41 @@ async fn imap_credentials(ctx: &SyncCtx, config: &AccountConfig) -> Result<ImapC
                 password,
             })
         }
-        AuthKind::Oauth2 => {
-            let token = ctx.tokens.access_token(config.id, config.provider).await?;
-            Ok(ImapCredentials::XOAuth2 {
-                user: config.username.clone(),
-                access_token: token,
-            })
-        }
+        AuthKind::Oauth2 => Ok(ImapCredentials::XOAuth2 {
+            user: config.username.clone(),
+            access_token: access_token(ctx, config).await?,
+        }),
     }
+}
+
+/// The account whose OAuth tokens `config` signs in with; see
+/// [`repo::accounts::token_owner`].
+pub(crate) async fn token_owner(db: &Db, config: &AccountConfig) -> Result<i64> {
+    if !config.is_shared_mailbox() {
+        return Ok(config.id);
+    }
+    let config = config.clone();
+    db.read(move |conn| repo::accounts::token_owner(conn, &config))
+        .await
+}
+
+/// The OAuth access token `config` signs in with: its own, or a shared
+/// mailbox's Outlook account's.
+pub(crate) async fn access_token(ctx: &SyncCtx, config: &AccountConfig) -> Result<String> {
+    let owner = token_owner(&ctx.db, config).await?;
+    ctx.tokens.access_token(owner, config.provider).await
+}
+
+/// Drop the access token a server rejected for `config`, so the next sign-in
+/// refreshes it, unless another connection did already.
+pub(crate) async fn invalidate_rejected(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    rejected: &str,
+) -> Result<()> {
+    let owner = token_owner(&ctx.db, config).await?;
+    ctx.tokens.invalidate_rejected(owner, rejected).await;
+    Ok(())
 }
 
 async fn run_actor(
@@ -1208,7 +1281,7 @@ async fn run_actor(
                     crate::events::sync_diagnostic("imap_connect", Some(account_id), e.code());
                     tracing::warn!(account_id, "imap connect failed: {e}");
                     ctx.bus.emit(CoreEvent::NetworkState { online: false });
-                    let message = e.to_string();
+                    let message = crate::shared_mailboxes::sync_failure(&config, &e);
                     set_state_error(&ctx, account_id, "offline", &message).await;
                     // As do checks of an account that can't be reached.
                     for waiter in sync_waiters.drain(..) {
@@ -1378,7 +1451,7 @@ async fn run_actor(
                 tracing::warn!(account_id, "sync cycle error: {e}");
                 imap::logout(s).await;
                 ctx.bus.emit(CoreEvent::NetworkState { online: false });
-                let message = e.to_string();
+                let message = crate::shared_mailboxes::sync_failure(&config, &e);
                 set_state_error(&ctx, account_id, "offline", &message).await;
                 for waiter in sync_waiters.drain(..) {
                     let _ = waiter.send(Err(message.clone()));
@@ -1943,6 +2016,7 @@ async fn connect_in_background(ctx: &SyncCtx, config: &AccountConfig) -> Result<
 async fn sign_in(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
     crate::events::sync_diagnostic("imap_credentials", Some(config.id), "loading");
     let creds = imap_credentials(ctx, config).await?;
+    let used_token = creds.access_token().map(str::to_owned);
     crate::events::sync_diagnostic("imap_connect", Some(config.id), "connecting");
     match imap::connect_as(
         config.proxy_owner(),
@@ -1966,9 +2040,11 @@ async fn sign_in(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
                 provider = ?config.provider,
                 "IMAP rejected cached OAuth token; refreshing once"
             );
-            ctx.tokens.invalidate(config.id).await;
+            if let Some(used_token) = &used_token {
+                invalidate_rejected(ctx, config, used_token).await?;
+            }
             let creds = imap_credentials(ctx, config).await?;
-            imap::connect_as(
+            match imap::connect_as(
                 config.proxy_owner(),
                 &config.incoming_host,
                 config.incoming_port,
@@ -1976,6 +2052,19 @@ async fn sign_in(ctx: &SyncCtx, config: &AccountConfig) -> Result<Session> {
                 &config.settings.connection,
             )
             .await
+            {
+                // Refused with a fresh token from a working sign-in: the
+                // Outlook account can't open the shared mailbox, which
+                // signing in again won't change.
+                Err(error @ (CoreError::NeedsReauth | CoreError::Auth(_)))
+                    if config.is_shared_mailbox() =>
+                {
+                    Err(CoreError::Other(crate::shared_mailboxes::sync_failure(
+                        config, &error,
+                    )))
+                }
+                result => result,
+            }
         }
         result => result,
     }
@@ -4401,6 +4490,7 @@ mod content_batch_tests {
                     transfer_encoding: "8bit".into(),
                     size,
                     message: None,
+                    whole_body: true,
                 }],
                 attachments: Vec::new(),
                 messages: Vec::new(),
@@ -4932,8 +5022,10 @@ async fn fetch_body_chunk(
     let (planned, mut failures) = prepare_body_fetches(ctx, session, chunk.folder_id, &chunk.items)
         .await
         .map_err(classify_body_chunk_error)?;
-    let mut groups: std::collections::BTreeMap<Vec<String>, Vec<PlannedBodyFetch>> =
-        std::collections::BTreeMap::new();
+    let mut groups: std::collections::BTreeMap<
+        Vec<crate::mime::PartLocation>,
+        Vec<PlannedBodyFetch>,
+    > = std::collections::BTreeMap::new();
     let mut receipts = Vec::new();
     for item in planned {
         if fetch_receipt_whole(&item.plan) {
@@ -4947,10 +5039,7 @@ async fn fetch_body_chunk(
             ));
             continue;
         }
-        groups
-            .entry(item.plan.text_section_ids())
-            .or_default()
-            .push(item);
+        groups.entry(item.plan.text_parts()).or_default().push(item);
     }
 
     record_content_failure_details(ctx, failures)
@@ -5355,6 +5444,30 @@ fn decode_selective_content(
     })
 }
 
+/// Keep a plan read from the message's BODYSTRUCTURE, with the files it
+/// lists, unless the message moved while it was read.
+async fn keep_discovered_plan(
+    ctx: &SyncCtx,
+    message_id: i64,
+    folder_id: i64,
+    uid: u32,
+    plan: crate::mime::MimePlan,
+) -> Result<()> {
+    ctx.db
+        .write(move |conn| {
+            let Some(current) = current_body_row(conn, message_id)? else {
+                return Ok(());
+            };
+            if current.folder_id != Some(folder_id) || current.uid != Some(i64::from(uid)) {
+                return Ok(());
+            }
+            repo::messages::set_mime_plan(conn, message_id, Some(&plan))?;
+            repo::messages::upsert_planned_attachments(conn, message_id, &plan.attachments)?;
+            Ok(())
+        })
+        .await
+}
+
 /// Fetch only the MIME sections required to make a message readable and
 /// searchable. Full raw MIME is a user-open fallback, and the form a small
 /// read receipt arrives in; the background path never downloads attachment
@@ -5415,24 +5528,7 @@ async fn fetch_selective_content(
             .find(|fetched| fetched.uid == uid)
             .map(|fetched| fetched.plan);
         if let Some(discovered) = plan.as_ref() {
-            let discovered = discovered.clone();
-            ctx.db
-                .write(move |conn| {
-                    let Some(current) = current_body_row(conn, message_id)? else {
-                        return Ok(());
-                    };
-                    if current.folder_id != Some(folder_id) || current.uid != Some(i64::from(uid)) {
-                        return Ok(());
-                    }
-                    repo::messages::set_mime_plan(conn, message_id, Some(&discovered))?;
-                    repo::messages::upsert_planned_attachments(
-                        conn,
-                        message_id,
-                        &discovered.attachments,
-                    )?;
-                    Ok(())
-                })
-                .await?;
+            keep_discovered_plan(ctx, message_id, folder_id, uid, discovered.clone()).await?;
         }
     }
 
@@ -5472,13 +5568,10 @@ async fn fetch_selective_content(
                 "message remote location changed before content fetch".into(),
             ));
         }
-        let section_ids = plan.text_section_ids();
-        let fetched = imap::fetch_content_sections(
-            session.as_mut().ok_or(CoreError::Offline)?,
-            uid,
-            &section_ids,
-        )
-        .await?;
+        let parts = plan.text_parts();
+        let fetched =
+            imap::fetch_content_sections(session.as_mut().ok_or(CoreError::Offline)?, uid, &parts)
+                .await?;
         decode_selective_content(
             PlannedBodyFetch {
                 message_id,

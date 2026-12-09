@@ -451,6 +451,9 @@ export component IconButton inherits Rectangle {
     // toolbar turn this off, so the text keeps the focus and its selection. Tab still
     // reaches them.
     in property <bool> focus-on-click: true;
+    // Tab reaches the button. A field's own button, such as a date field's
+    // calendar, turns this off, since a key in the field does what it does.
+    in property <bool> tab-focusable: true;
     // A floating button lifts off the page with a shadow under its face.
     in property <length> face-shadow-blur: 0px;
     in property <length> face-shadow-offset-y: 0px;
@@ -517,7 +520,7 @@ export component IconButton inherits Rectangle {
         // A tap focuses the button too; only focus from the keyboard shows
         // its help, so a phone does not keep the bubble up.
         changed has-focus => { if self.focus-visible { ActionTooltip.keyboard = true; } }
-        focus-on-tab-navigation: true;
+        focus-on-tab-navigation: root.tab-focusable;
         accessible-role: none;
         key-pressed(event) => {
             ActionTooltip.keyboard = true;
@@ -598,6 +601,9 @@ export component LineEdit inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder-text;
     in property <string> input-label;
+    // What screen readers say after the label, such as what is wrong with
+    // the text.
+    in property <string> input-description;
     in property <InputType> input-type: InputType.text;
     in property <bool> enabled: true;
     in property <bool> read-only: false;
@@ -683,6 +689,7 @@ export component LineEdit inherits Rectangle {
             vertical-alignment: center;
             input-type: root.revealed ? InputType.text : root.input-type;
             accessible-label: root.input-label;
+            accessible-description: root.input-description;
             enabled: root.enabled;
             read-only: root.read-only;
             edited => {

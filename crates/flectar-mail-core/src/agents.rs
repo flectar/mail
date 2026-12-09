@@ -379,6 +379,7 @@ mod tests {
             mime_type: Some(mime_type.into()),
             size: Some(10),
             is_inline: false,
+            in_body: false,
         }
     }
 

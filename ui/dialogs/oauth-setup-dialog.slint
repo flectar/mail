@@ -1,9 +1,58 @@
 import { HorizontalBox, VerticalBox, ScrollView } from "std-widgets.slint";
+import { AndroidSigning } from "../android-signing.slint";
 import { AppIcon } from "../app-icon.slint";
 import { Button } from "../components/button.slint";
-import { LineEdit } from "../components/controls.slint";
+import { IconButton, LineEdit } from "../components/controls.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+
+// A value to paste into a provider's console, under the label the console
+// gives it.
+component CopyableValue {
+    in property <string> label;
+    in property <string> value;
+    // How the value is shown, when that differs from what is copied, such as
+    // a fingerprint with breaks allowed between its parts.
+    in property <string> shown: root.value;
+
+    VerticalLayout {
+        spacing: 2px;
+        Text { text: root.label; color: AppTheme.heading; font-size: TypeScale.body; }
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                horizontal-stretch: 1;
+                text: root.shown;
+                color: AppTheme.secondary;
+                font-size: TypeScale.body;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                accessible-label: root.label;
+                accessible-value: root.value;
+            }
+            IconButton {
+                width: LayoutMetrics.small-control-height;
+                height: LayoutMetrics.small-control-height;
+                icon: @image-url("../icons/lucide/outline/copy.svg");
+                icon-color: AppTheme.secondary;
+                hover-background: AppTheme.accent-soft;
+                tooltip-text: @tr("Copy");
+                tooltip-above: true;
+                clicked => {
+                    clipboard.select-all();
+                    clipboard.copy();
+                }
+            }
+        }
+    }
+    // Copies the value itself, without the breaks added for showing it.
+    clipboard := TextInput {
+        x: -10000px; y: -10000px; width: 1px; height: 1px;
+        visible: false; enabled: false; read-only: true;
+        accessible-role: none;
+        text: root.value;
+    }
+}
 
 // Drafts stay local until the host confirms that settings were persisted.
 export component OAuthSetupDialog inherits Rectangle {
@@ -26,6 +75,11 @@ export component OAuthSetupDialog inherits Rectangle {
     // Each kind of device has its own registration, as the providers want.
     private property <string> platform: AppIcon.platform;
     private property <bool> phone: root.platform == "android" || root.platform == "ios";
+    // On Android, Google picks the Cloud project from the key that signed the
+    // app, so there is no Google client ID to enter.
+    private property <bool> signed-google: root.platform == "android";
+    // Flectar's release key is registered to Flectar Mail's own project.
+    private property <bool> flectar-key: root.signed-google && AndroidSigning.flectar-key;
     private property <string> draft-google-id;
     private property <string> draft-google-secret;
     private property <string> draft-ms-id;
@@ -68,7 +122,9 @@ export component OAuthSetupDialog inherits Rectangle {
                 spacing: 16px;
                 Text { text: @tr("Sign-in settings"); color: AppTheme.heading; font-size: TypeScale.title-large; font-weight: 600; }
                 Text {
-                    text: root.reason != "" ? root.reason : @tr("Use your own OAuth app registration for Gmail or Outlook.");
+                    text: root.reason != "" ? root.reason
+                        : root.flectar-key ? @tr("Use your own OAuth app registration for Outlook.")
+                        : @tr("Use your own OAuth app registration for Gmail or Outlook.");
                     color: AppTheme.secondary; font-size: TypeScale.body; wrap: word-wrap;
                 }
                 HorizontalBox {
@@ -84,19 +140,18 @@ export component OAuthSetupDialog inherits Rectangle {
                         spacing: 12px;
                         Text {
                             text: root.google
-                                ? (root.google-client-id != "" ? @tr("Using your saved Google app keys") : root.google-bundled ? @tr("Using the app’s built-in Google keys") : root.google-available ? @tr("Using Google keys from the environment") : @tr("Google sign-in needs app keys"))
+                                ? (root.signed-google ? (!root.flectar-key ? @tr("This copy is signed with your own key") : root.google-bundled ? @tr("Using the app’s built-in Google keys") : @tr("Your own Google keys can’t be used here"))
+                                    : root.google-client-id != "" ? @tr("Using your saved Google app keys") : root.google-bundled ? @tr("Using the app’s built-in Google keys") : root.google-available ? @tr("Using Google keys from the environment") : @tr("Google sign-in needs app keys"))
                                 : (root.ms-client-id != "" ? @tr("Using your saved Microsoft app key") : root.microsoft-bundled ? @tr("Using the app’s built-in Microsoft key") : root.microsoft-available ? @tr("Using a Microsoft key from the environment") : @tr("Microsoft sign-in needs an app key"));
                             color: AppTheme.heading; font-size: TypeScale.body; font-weight: 600; wrap: word-wrap;
                         }
-                        Text { text: @tr("Client ID"); color: AppTheme.heading; font-size: TypeScale.body; }
-                        if root.google : LineEdit {
+                        if !root.google || !root.signed-google : Text { text: @tr("Client ID"); color: AppTheme.heading; font-size: TypeScale.body; }
+                        if root.google && !root.signed-google : LineEdit {
                             height: LayoutMetrics.medium-control-height;
                             enabled: !root.saving;
                             input-label: @tr("Google client ID");
                             text <=> root.draft-google-id;
-                            placeholder-text: root.platform == "android" ? @tr("Google Android client ID")
-                                : root.platform == "ios" ? @tr("Google iOS client ID")
-                                : @tr("Google desktop client ID");
+                            placeholder-text: root.platform == "ios" ? @tr("Google iOS client ID") : @tr("Google desktop client ID");
                             edited(value) => { root.save-error = ""; }
                         }
                         if !root.google : LineEdit {
@@ -120,7 +175,8 @@ export component OAuthSetupDialog inherits Rectangle {
                         }
                         Text {
                             text: root.google
-                                ? (root.platform == "android" ? @tr("Create an Android client in Google Cloud for the package {} with this app’s signing certificate, and enable the Gmail API.", "com.flectar.mail")
+                                ? (root.flectar-key ? @tr("On Android, Google picks the Cloud project from the key that signed the app, and only one project can register each key. This copy is signed by Flectar, so it can’t use another project.")
+                                    : root.signed-google ? @tr("Google sign-in goes through the Google Cloud project where this key is registered. Create an Android client there with the package and SHA-1 below, and enable the Gmail API.")
                                     : root.platform == "ios" ? @tr("Create an iOS client in Google Cloud for the bundle ID {}, and enable the Gmail API.", "com.flectar.mail")
                                     : @tr("Create a Desktop app client in Google Cloud and enable the Gmail API. To send large files from Google Drive, enable the Google Drive API too."))
                                 : (root.platform == "android" ? @tr("In Microsoft Entra, add an Android platform for the package {} with this app’s signature hash. No client secret is needed.", "com.flectar.mail")
@@ -128,17 +184,37 @@ export component OAuthSetupDialog inherits Rectangle {
                                     : @tr("Use a public desktop app registration in Microsoft Entra. No client secret is needed."));
                             color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
                         }
+                        // What the provider's console asks for, read from the
+                        // certificate that signed this copy.
+                        if root.google && root.signed-google && !root.flectar-key : CopyableValue {
+                            label: @tr("Package name");
+                            value: "com.flectar.mail";
+                        }
+                        if root.google && root.signed-google && !root.flectar-key : CopyableValue {
+                            label: @tr("SHA-1 certificate fingerprint");
+                            value: AndroidSigning.sha1;
+                            shown: AndroidSigning.sha1-shown;
+                        }
+                        if !root.google && root.platform == "android" && AndroidSigning.microsoft-hash != "" : CopyableValue {
+                            label: @tr("Signature hash");
+                            value: AndroidSigning.microsoft-hash;
+                        }
                         // A way to add Gmail, not to sign an account in again.
                         if root.google && root.reason == "" : Text {
                             text: @tr("Gmail also works without app keys. Close this, choose Connect another provider, and sign in with a Google app password.");
                             color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
                         }
-                        Text {
+                        if root.google && root.flectar-key : Text {
+                            text: @tr("To use your own Google Cloud project, sign the app with your own key.");
+                            color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
+                        }
+                        // Google on Android has no keys to save.
+                        if !root.google || !root.signed-google : Text {
                             text: @tr("Leave the client ID blank to use default keys, if available. Keys are shared with Settings.");
                             color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
                         }
-                        Text {
-                            text: @tr("With Flectar Mail Sync, your other devices of this kind get these keys too.");
+                        if !root.google || !root.signed-google : Text {
+                            text: @tr("With Flectar Mail Sync, the keys you save here go to your other devices of this kind too.");
                             color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
                         }
                         if root.save-error != "" : Text {

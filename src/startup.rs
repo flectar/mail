@@ -136,6 +136,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             send_at: None,
             send_error: None,
             send_uncertain: false,
+            send_waiting: false,
             reply_reminder_at: None,
             reply_reminder_due: false,
             to: String::new(),
@@ -650,6 +651,8 @@ pub(crate) struct PendingCoreUpdates {
     pub(crate) action_error: Option<String>,
     /// A send ended without the mail server confirming it.
     pub(crate) send_uncertain: bool,
+    /// A send was tried, so the Scheduled view shows how it went.
+    pub(crate) send_tried: bool,
     /// What became of the latest mail copied or moved to other accounts.
     pub(crate) transfers: Option<TransferReport>,
     /// A sync counted older unread mail only on the server again.
@@ -873,18 +876,31 @@ pub(crate) fn spawn_core_event_listener(
                     error: Some(error),
                     ..
                 }) if state == "failed" => {
-                    pending
+                    let mut pending = pending
                         .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .action_error = Some(error);
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    pending.action_error = Some(error);
+                    pending.send_tried = true;
                     true
                 }
                 // A send the mail server may have taken without saying so.
                 Ok(CoreEvent::ActionState { state, .. }) if state == "uncertain" => {
+                    let mut pending = pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    pending.send_uncertain = true;
+                    pending.send_tried = true;
+                    true
+                }
+                // An action waits to be tried again, as a send after a
+                // sign-in the server refused.
+                Ok(CoreEvent::ActionState { state, .. })
+                    if state == "paused" || state == "retrying" =>
+                {
                     pending
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .send_uncertain = true;
+                        .send_tried = true;
                     true
                 }
                 Ok(CoreEvent::TransfersFinished(report)) => {
@@ -996,8 +1012,28 @@ pub(crate) fn spawn_core_event_listener(
 
 pub(crate) fn refresh_oauth_availability(app: &AppWindow) {
     use flectar_mail_core::{models::Provider, oauth::providers::resolve_credentials};
-    app.set_google_oauth_available(resolve_credentials(Provider::Gmail).is_ok());
+    app.set_google_oauth_available(crate::platform::google_sign_in_available());
     app.set_microsoft_oauth_available(resolve_credentials(Provider::Microsoft).is_ok());
+}
+
+/// Whether the user saved their own app keys here. A Google client ID counts
+/// only where Google sign-in uses one, which isn't where Google picks the
+/// project from the app's signing key.
+pub(crate) fn custom_oauth_configured(google_client_id: &str, ms_client_id: &str) -> bool {
+    let google = crate::platform::app_signing().is_none() && !google_client_id.trim().is_empty();
+    google || !ms_client_id.trim().is_empty()
+}
+
+/// What Sign-in settings show of the key that signed this copy.
+pub(crate) fn show_app_signing(app: &AppWindow) {
+    let Some(signing) = crate::platform::app_signing() else {
+        return;
+    };
+    let global = app.global::<crate::AndroidSigning>();
+    global.set_flectar_key(signing.flectar_key);
+    global.set_sha1(signing.sha1.as_str().into());
+    global.set_sha1_shown(signing.sha1_shown().into());
+    global.set_microsoft_hash(signing.microsoft_hash.as_str().into());
 }
 
 /// How messages show when they open, and how plain text looks (#544).
@@ -1030,9 +1066,10 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     refresh_oauth_availability(app);
     app.set_time_format(settings.time_format.as_str().into());
     crate::apply_language(app, &settings.language);
-    app.set_custom_oauth_configured(
-        !settings.google_client_id.trim().is_empty() || !settings.ms_client_id.trim().is_empty(),
-    );
+    app.set_custom_oauth_configured(custom_oauth_configured(
+        &settings.google_client_id,
+        &settings.ms_client_id,
+    ));
     app.set_google_client_id(settings.google_client_id.clone().into());
     app.set_google_client_secret(settings.google_client_secret.clone().into());
     app.set_ms_client_id(settings.ms_client_id.clone().into());
@@ -1473,6 +1510,7 @@ mod warm_start_tests {
             send_at: None,
             send_error: None,
             send_uncertain: false,
+            send_waiting: false,
             reply_reminder_at: None,
             reply_reminder_due: false,
             to: "secret-recipient@example.com".into(),
@@ -1507,6 +1545,7 @@ mod warm_start_tests {
                 mime_type: Some("application/pdf".into()),
                 size: Some(42),
                 is_inline: false,
+                in_body: false,
             }),
             attachment_total: 1,
         }
