@@ -2601,7 +2601,8 @@ async fn a_server_that_holds_mail_keeps_a_scheduled_message_until_its_time() {
         json!([{"email": "alice@mail.example", "parameters": null},
                {"email": "boss@mail.example", "parameters": null}])
     );
-    // It waits in Scheduled, still a draft.
+    // It waits in Scheduled, no longer a draft there, as in Fastmail's own
+    // Scheduled Send, and a draft still here.
     let moved = submitted[0]["onSuccessUpdateEmail"]
         .as_object()
         .unwrap()
@@ -2609,11 +2610,11 @@ async fn a_server_that_holds_mail_keeps_a_scheduled_message_until_its_time() {
         .next()
         .unwrap()
         .clone();
-    assert_eq!(moved, json!({"mailboxIds": {"scheduled-remote": true}}));
     assert_eq!(
-        mock.places.lock().unwrap()["E1"],
-        draft_in("scheduled-remote")
+        moved,
+        json!({"mailboxIds": {"scheduled-remote": true}, "keywords/$draft": null})
     );
+    assert_eq!(mock.places.lock().unwrap()["E1"], waiting());
     let (state, not_before, payload) = action(&ctx, send).await;
     assert_eq!(state, "pending");
     assert_eq!(not_before, Some(repo::actions::HELD));
@@ -2698,12 +2699,12 @@ async fn a_hold_cancelled_elsewhere_leaves_its_message_where_the_server_keeps_it
         assert_eq!(action(&ctx, send).await.0, "cancelled");
         // Moved to Drafts, unless the server keeps it in Scheduled as Cyrus
         // does: then it shows there.
-        let (mailbox, role) = if guarded {
-            ("scheduled-remote", roles::SCHEDULED)
+        let (place, role) = if guarded {
+            (waiting(), roles::SCHEDULED)
         } else {
-            ("drafts-remote", roles::DRAFTS)
+            (draft_in("drafts-remote"), roles::DRAFTS)
         };
-        assert_eq!(mock.places.lock().unwrap()["E1"], draft_in(mailbox));
+        assert_eq!(mock.places.lock().unwrap()["E1"], place);
         assert_eq!(
             folder_role_of(&ctx, draft).await.as_deref(),
             Some(role),

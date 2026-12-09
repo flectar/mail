@@ -318,10 +318,12 @@ async fn hold(
                 )
                 .create_id()
                 .unwrap_or_else(|| "c0".into());
-            // It waits in the Scheduled mailbox, still a draft.
+            // It waits in the Scheduled mailbox, no longer a draft, as in
+            // Fastmail's own Scheduled Send: a cancel makes it one again.
             set.arguments()
                 .on_success_update_email(&create_id)
-                .mailbox_ids([scheduled.clone()]);
+                .mailbox_ids([scheduled.clone()])
+                .keyword("$draft", false);
             let mut response = c
                 .send_single::<EmailSubmissionSetResponse>(request)
                 .await
