@@ -244,6 +244,9 @@ pub struct GpuEmailRenderer {
     /// The word, or paragraph, a double click, triple click or long press
     /// selected, which a drag that follows grows from and never shrinks below.
     pub(crate) selection_unit: Option<(NodeId, usize, usize)>,
+    /// Each run of text's place in layout order, taken when `selection_unit`
+    /// is, so a drag compares positions without walking the document.
+    pub(crate) unit_order: std::collections::HashMap<NodeId, usize>,
     pub(crate) click_count: u8,
     pub(crate) find_matches: Vec<FindMatch>,
     pub(crate) find_index: usize,
@@ -307,6 +310,7 @@ impl GpuEmailRenderer {
             selection_anchor: None,
             selection_focus: None,
             selection_unit: None,
+            unit_order: Default::default(),
             click_count: 0,
             find_matches: Vec::new(),
             find_index: 0,

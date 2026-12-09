@@ -56,6 +56,11 @@ impl GpuEmailRenderer {
                             self.selection_anchor = Some((id, range.start));
                             self.selection_focus = Some((id, range.end));
                             self.selection_unit = Some((id, range.start, range.end));
+                            self.unit_order = details::inline_roots(&email.document)
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, id)| (id, index))
+                                .collect();
                         }
                     }
                 } else {
@@ -85,9 +90,9 @@ impl GpuEmailRenderer {
                         // first one, so a finger that shifts a little while it
                         // lifts doesn't cut the word short.
                         let whole = self.click_count == 3;
-                        let order = details::inline_roots(&email.document);
+                        let order = &self.unit_order;
                         let rank = |id: NodeId, offset: usize| {
-                            (order.iter().position(|&n| n == id).unwrap_or(usize::MAX), offset)
+                            (order.get(&id).copied().unwrap_or(usize::MAX), offset)
                         };
                         let here = unit_at(&email.document, pos.0, pos.1, whole)
                             .unwrap_or(pos.1..pos.1);
@@ -583,13 +588,21 @@ fn unit_at(
     if paragraph {
         return Some(0..inline.text.len());
     }
+    // Only the text around `offset`: a plain-text message can be one run of
+    // tens of kilobytes, and a drag asks for every move of the finger.
+    let text = &inline.text;
+    let start = text.floor_char_boundary(offset.saturating_sub(WORD_WINDOW));
+    let end = text.ceil_char_boundary(offset.saturating_add(WORD_WINDOW).min(text.len()));
     Some(
-        inline
-            .text
+        text[start..end]
             .split_word_bound_indices()
+            .map(|(i, w)| (start + i, w))
             .find(|(i, w)| *i <= offset && offset < i + w.len())
             .map(|(i, w)| i..i + w.len())
             .unwrap_or(offset..offset),
     )
 }
+
+/// How far either side of a position `unit_at` looks for its word's ends.
+const WORD_WINDOW: usize = 256;
 
