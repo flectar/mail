@@ -317,7 +317,7 @@ Flectar Mail est en cours de développement et n’est pas encore stable. Les ve
 | iOS 17+ (iPhone et iPad) | `.ipa` non signé | À installer avec AltStore, SideStore ou Sideloadly et votre identifiant Apple. |
 | HarmonyOS et OpenHarmony | [Portage communautaire](../../platform/ohos/README.md) par [springmin](https://github.com/springmin) | Ne fait pas partie des publications GitHub ; à compiler à partir des sources. |
 
-Dans les compilations sans clés d’application OAuth, la connexion Gmail et Outlook reste désactivée. Utilisez la roue dentée **Paramètres de connexion** de l’écran d’accueil pour ajouter votre propre inscription d’application Google ou Microsoft, ou connectez un compte IMAP, POP3 ou JMAP.
+Dans les compilations sans clés d’application OAuth, la connexion Gmail et Outlook reste désactivée. Utilisez la roue dentée **Paramètres de connexion** de l’écran d’accueil pour ajouter votre propre inscription d’application Google ou Microsoft, ou connectez un compte IMAP, POP3 ou JMAP. Sur Android, la connexion Gmail via votre propre projet Google demande une copie de l’application signée avec votre propre clé, comme l’explique le [guide d’installation](../install.md#using-your-own-google-cloud-project).
 
 Le [guide d’installation](../install.md) couvre les commandes d’installation, le trousseau et le portail du bureau sur Linux, les remarques sur Flatpak et RPM, la vérification des téléchargements, la signature Android, l’installation sur iOS et la compilation à partir des sources avec `cargo run --bin flectar-mail`.
 
