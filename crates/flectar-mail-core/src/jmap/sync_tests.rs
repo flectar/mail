@@ -759,16 +759,24 @@ impl MockJmap {
             }
             updated.insert(id.clone(), Value::Null);
         }
-        let (gone, destroyed): (Vec<_>, Vec<_>) = args["destroy"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .partition(|id| self.gone.iter().any(|gone| id == gone));
-        let not_destroyed = gone
-            .iter()
-            .map(|id| (id.as_str().unwrap().to_owned(), json!({"type": "notFound"})))
-            .collect::<serde_json::Map<_, _>>();
+        let mut destroyed = Vec::new();
+        let mut not_destroyed = serde_json::Map::new();
+        for id in args["destroy"].as_array().into_iter().flatten() {
+            let id = id.as_str().unwrap();
+            // Like Cyrus, nothing destroys mail in Scheduled.
+            let held = scheduled.is_some_and(|scheduled| {
+                places
+                    .get(id)
+                    .is_some_and(|place| place["mailboxIds"].get(scheduled).is_some())
+            });
+            if self.gone.iter().any(|gone| *gone == id) {
+                not_destroyed.insert(id.to_owned(), json!({"type": "notFound"}));
+            } else if self.guard_scheduled && held {
+                not_destroyed.insert(id.to_owned(), json!({"type": "forbidden"}));
+            } else {
+                destroyed.push(id.to_owned());
+            }
+        }
         json!({
             "accountId": "mail-account", "oldState": "state-0", "newState": "state-1",
             "created": {}, "updated": updated, "destroyed": destroyed,
@@ -2443,6 +2451,11 @@ fn draft_in(mailbox: &str) -> Value {
     json!({"mailboxIds": {mailbox: true}, "keywords": {"$draft": true}})
 }
 
+/// Where a message a server holds is: in Scheduled, no longer a draft.
+fn waiting() -> Value {
+    json!({"mailboxIds": {"scheduled-remote": true}, "keywords": {}})
+}
+
 /// A JMAP account with Drafts, Scheduled and Sent on `server`, and a draft
 /// to Alice that is the server's Email `E1`.
 async fn with_draft(server: MockJmap) -> (tempfile::TempDir, SyncCtx, AccountConfig, Mock, i64) {
@@ -2720,7 +2733,6 @@ async fn held_draft(guarded: bool) -> (tempfile::TempDir, SyncCtx, AccountConfig
 #[tokio::test]
 async fn a_hold_the_server_forgot_ends_as_its_message_shows() {
     let sent = json!({"mailboxIds": {"sent-remote": true}, "keywords": {"$seen": true}});
-    let waiting = json!({"mailboxIds": {"scheduled-remote": true}, "keywords": {}});
     // On a server that guards Scheduled or not, where the message is,
     // whether its time came, and how its send ended.
     let cases = [
@@ -2734,7 +2746,8 @@ async fn a_hold_the_server_forgot_ends_as_its_message_shows() {
             "cancelled",
             roles::DRAFTS,
         ),
-        // Cancelled and left in Scheduled, a draft still: it never went out.
+        // Cancelled and left in Scheduled, which Cyrus lets nothing but a
+        // submission take it out of: it never went out, a draft or not.
         (
             true,
             Some(draft_in("scheduled-remote")),
@@ -2742,11 +2755,19 @@ async fn a_hold_the_server_forgot_ends_as_its_message_shows() {
             "cancelled",
             roles::SCHEDULED,
         ),
+        (true, Some(waiting()), true, "cancelled", roles::SCHEDULED),
         // Sent and left in Scheduled, as Stalwart does, which purged the
-        // submission since.
-        (false, Some(waiting.clone()), true, "done", roles::SENT),
+        // submission since, also as an older version held it, a draft.
+        (false, Some(waiting()), true, "done", roles::SENT),
+        (
+            false,
+            Some(draft_in("scheduled-remote")),
+            true,
+            "done",
+            roles::SENT,
+        ),
         // Before its time nothing sent it.
-        (false, Some(waiting), false, "cancelled", roles::DRAFTS),
+        (false, Some(waiting()), false, "cancelled", roles::DRAFTS),
         // Gone from the server: its time says.
         (true, None, true, "done", roles::SENT),
         (true, None, false, "cancelled", roles::DRAFTS),
@@ -3395,6 +3416,78 @@ async fn a_draft_moved_before_its_first_upload_stays_moved() {
         folder_role_of(&ctx, draft).await.as_deref(),
         Some(roles::INBOX)
     );
+}
+
+/// Cyrus keeps a message in Scheduled once no submission sends it, as an
+/// older version's cancel left it there, and lets nothing destroy it: its
+/// send goes out as a new Email, and a discard leaves it where the server
+/// keeps it.
+#[tokio::test]
+async fn mail_the_server_keeps_in_scheduled_is_sent_and_discarded_around_it() {
+    // A draft still, as an older version held it, or not, as another app.
+    for keywords in [json!({"$draft": true}), json!({})] {
+        let stuck = json!({"mailboxIds": {"scheduled-remote": true}, "keywords": keywords});
+        let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+            guard_scheduled: true,
+            places: Arc::new(std::sync::Mutex::new(HashMap::from([(
+                "E1".to_owned(),
+                stuck.clone(),
+            )]))),
+            ..MockJmap::default()
+        })
+        .await;
+        reader_identity(&ctx, &config).await;
+        ctx.db
+            .write(move |conn| {
+                let scheduled = repo::folders::by_jmap_role(conn, 1, roles::SCHEDULED)?.unwrap();
+                conn.execute(
+                    "UPDATE messages SET folder_id = ?2 WHERE id = ?1",
+                    params![draft, scheduled.id],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let send = send_of(&ctx, draft, json!({})).await;
+        execute_actions(&ctx, &config, &mock.connected)
+            .await
+            .unwrap();
+        assert_eq!(action(&ctx, send).await.0, "done", "{keywords}");
+        let submitted = mock.calls("EmailSubmission/set");
+        assert_eq!(submitted.len(), 1, "{keywords}");
+        let created = submitted[0]["create"]
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .clone();
+        assert_ne!(created["emailId"], "E1", "{keywords}");
+        assert_eq!(destroyed(&mock), vec![json!("E1")], "{keywords}");
+        assert_eq!(mock.places.lock().unwrap()["E1"], stuck);
+
+        let discard = ctx
+            .db
+            .write(|conn| {
+                repo::actions::enqueue(
+                    conn,
+                    1,
+                    "delete_draft",
+                    None,
+                    None,
+                    &json!({"jmapEmailId": "E1"}),
+                    Some(now_ms()),
+                )
+            })
+            .await
+            .unwrap();
+        execute_actions(&ctx, &config, &mock.connected)
+            .await
+            .unwrap();
+        assert_eq!(action(&ctx, discard).await.0, "done", "{keywords}");
+        assert_eq!(mock.places.lock().unwrap()["E1"], stuck);
+    }
 }
 
 #[tokio::test]

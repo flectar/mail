@@ -13,8 +13,9 @@
 
 use super::client::{self, ConnectedClient};
 use super::sync::{
-    draft_sending_identity, ensure_role_mailbox, file_sent_email, finish_sent_locally,
-    map_submission_error, mark_submission_accepted, prepared_email, send_action,
+    draft_sending_identity, ensure_role_mailbox, file_sent_email, filing_request,
+    finish_sent_locally, map_submission_error, mark_submission_accepted, prepared_email,
+    send_action,
 };
 use crate::db::repo;
 use crate::error::{CoreError, Result};
@@ -202,16 +203,55 @@ async fn place(c: &ConnectedClient, email_id: &str) -> Result<Option<Place>> {
     }))
 }
 
-/// Whether the Email left Drafts: a submission's `onSuccessUpdateEmail`
-/// moves it out of the `drafts` mailbox and takes its `$draft` keyword away.
-/// A server may delete the submission itself once the message went out (RFC
-/// 8621 section 7; Cyrus does by default), so this is what shows that a sent
-/// Email was sent. A draft another app saved without `$draft` is still in
-/// Drafts.
-pub(super) async fn left_drafts(c: &ConnectedClient, email_id: &str, drafts: &str) -> Result<bool> {
-    Ok(place(c, email_id)
+/// What the server's Email of a draft says of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Standing {
+    /// The server has no such Email.
+    Gone,
+    /// A draft still: in Drafts, or a `$draft` elsewhere. A draft another app
+    /// saved without `$draft` is still in Drafts.
+    Draft,
+    /// It waits in Scheduled (RFC 9979). A server that sends it from there
+    /// moves it out, as Cyrus does, or leaves it for [`reconcile`] to file in
+    /// Sent, as Stalwart does, so what stays there never went out as far as
+    /// a draft is concerned.
+    Scheduled,
+    /// It left Drafts as no draft: it went out. A submission's
+    /// `onSuccessUpdateEmail` moves it out of Drafts and takes its `$draft`
+    /// keyword away, and a server may delete the submission itself once the
+    /// message went out (RFC 8621 section 7; Cyrus does by default), so this
+    /// is what shows that a sent Email was sent.
+    Sent,
+}
+
+/// Where Email `email_id` stands, against Drafts, `drafts`, and the account's
+/// Scheduled mailbox.
+pub(super) async fn standing(
+    ctx: &SyncCtx,
+    account_id: i64,
+    c: &ConnectedClient,
+    email_id: &str,
+    drafts: &str,
+) -> Result<Standing> {
+    let scheduled = scheduled_mailbox(ctx, account_id).await?;
+    Ok(match place(c, email_id).await? {
+        None => Standing::Gone,
+        Some(place) if place.in_mailbox(drafts) => Standing::Draft,
+        Some(place) if scheduled.as_deref().is_some_and(|id| place.in_mailbox(id)) => {
+            Standing::Scheduled
+        }
+        Some(place) if place.draft => Standing::Draft,
+        Some(_) => Standing::Sent,
+    })
+}
+
+/// The account's Scheduled mailbox on the server, as the last sync found it.
+async fn scheduled_mailbox(ctx: &SyncCtx, account_id: i64) -> Result<Option<String>> {
+    Ok(ctx
+        .db
+        .read(move |conn| repo::folders::by_jmap_role(conn, account_id, roles::SCHEDULED))
         .await?
-        .is_some_and(|place| !place.draft && !place.in_mailbox(drafts)))
+        .and_then(|folder| folder.jmap_id))
 }
 
 /// Hand a scheduled message to the server to hold until `send_at`.
@@ -434,17 +474,49 @@ async fn sent(
     let sent_mailbox =
         ensure_role_mailbox(ctx, config.id, c, roles::SENT, "Sent", Role::Sent).await?;
     file_sent_email(c, email_id, &sent_mailbox).await;
+    sent_here(ctx, config, draft_id).await
+}
+
+/// Show the draft of a released message as sent.
+async fn sent_here(ctx: &SyncCtx, config: &AccountConfig, draft_id: Option<i64>) -> Result<Finish> {
     if let Some(draft_id) = draft_id {
         finish_sent_locally(ctx, config, draft_id).await?;
     }
     Ok(Finish::Done)
 }
 
+/// File a held message the server forgot in Sent, once its time came, and
+/// say whether that showed it went out. A server that leaves what it sent
+/// in Scheduled, as Stalwart does, lets it be filed. One that keeps clients
+/// from taking mail out of Scheduled, as Cyrus does, moves what it sends out
+/// itself, so what it keeps there and refuses to let go never went out.
+async fn released(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    c: &ConnectedClient,
+    email_id: &str,
+) -> Result<bool> {
+    let sent_mailbox =
+        ensure_role_mailbox(ctx, config.id, c, roles::SENT, "Sent", Role::Sent).await?;
+    let request = filing_request(c, email_id, &sent_mailbox);
+    let mut response = c
+        .send_single::<EmailSetResponse>(request)
+        .await
+        .map_err(client::map_error)?;
+    match response.updated(email_id) {
+        Ok(_) => Ok(true),
+        Err(jmap_client::Error::Set(error)) if error.type_ == SetErrorType::NotFound => Ok(true),
+        Err(jmap_client::Error::Set(error)) if error.type_ == SetErrorType::Forbidden => Ok(false),
+        Err(error) => Err(client::map_error(error)),
+    }
+}
+
 /// Settle a hold the server did not release, by where its message is now.
-/// A draft again, or in Drafts, it stays a draft. Anywhere but Scheduled it
-/// went out, as when another device sent it now instead. Gone, or still in
-/// Scheduled, it went out only if the server forgot the hold and its time
-/// came: Stalwart leaves a message it sent in Scheduled. One this device
+/// In Drafts, it stays a draft. Still in Scheduled, it went out only if the
+/// server forgot the hold, its time came, and the server lets it be filed
+/// in Sent (see [`released`]). Anywhere else, it went out, as when another
+/// device sent it now instead, unless it is a draft again. Gone, it went out
+/// if the server forgot the hold and its time came. One this device
 /// cancelled stays a draft.
 async fn settle(
     ctx: &SyncCtx,
@@ -455,26 +527,22 @@ async fn settle(
     send_at: i64,
     ended: Ended,
 ) -> Result<Finish> {
-    let account_id = config.id;
-    let scheduled = ctx
-        .db
-        .read(move |conn| repo::folders::by_jmap_role(conn, account_id, roles::SCHEDULED))
-        .await?
-        .and_then(|folder| folder.jmap_id);
+    let scheduled = scheduled_mailbox(ctx, config.id).await?;
     let drafts =
         ensure_role_mailbox(ctx, config.id, c, roles::DRAFTS, "Drafts", Role::Drafts).await?;
     let place = place(c, email_id).await?;
-    let in_scheduled = |place: &Place| {
-        scheduled
-            .as_deref()
-            .is_some_and(|scheduled| place.in_mailbox(scheduled))
-    };
+    let due = ended == Ended::Forgotten && now_ms() >= send_at;
     let went_out = match &place {
         _ if ended == Ended::CancelledHere => false,
-        Some(place) if place.draft || place.in_mailbox(&drafts) => false,
-        Some(place) if !in_scheduled(place) => true,
-        // Gone, or still in Scheduled.
-        _ => ended == Ended::Forgotten && now_ms() >= send_at,
+        Some(place) if place.in_mailbox(&drafts) => false,
+        Some(place) if scheduled.as_deref().is_some_and(|id| place.in_mailbox(id)) => {
+            if due && released(ctx, config, c, email_id).await? {
+                return sent_here(ctx, config, draft_id).await;
+            }
+            false
+        }
+        Some(place) => !place.draft,
+        None => due,
     };
     if went_out {
         return sent(ctx, config, c, draft_id, email_id).await;
