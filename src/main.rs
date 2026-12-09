@@ -142,6 +142,7 @@ mod shared_mailboxes;
 mod signature_pictures;
 pub mod spelling;
 pub use spelling::{SpellingHost, SpellingSession};
+mod sidebar_drag;
 mod sidebar_model;
 mod sidebar_views;
 #[cfg(desktop)]
@@ -769,6 +770,8 @@ struct InboxState {
     mail_work: Option<mail_work::MailWork>,
     collapsed_folder_ids: HashSet<i64>,
     collapsed_sidebar_sections: HashSet<String>,
+    /// The sidebar rows the drag of mail in flight opened.
+    drag_opened_rows: sidebar_drag::DragOpenedRows,
     initialized_sidebar_accounts: HashSet<i64>,
     initialized_sidebar_folders: HashSet<i64>,
     sidebar_rows: Rc<SidebarModel>,
@@ -1443,6 +1446,7 @@ impl InboxState {
                 // The mailboxes under More wait there, as in Gmail.
                 sidebar_views::UNIFIED_MORE.into(),
             ]),
+            drag_opened_rows: Default::default(),
             initialized_sidebar_accounts: HashSet::new(),
             initialized_sidebar_folders: HashSet::new(),
             sidebar_rows: Rc::new(SidebarModel::default()),
@@ -2558,6 +2562,31 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let mut transfer = DataTransfer::default();
             transfer.set_user_data(Rc::new(MailDragPayload { items }));
             transfer
+        });
+    app.global::<MailDragApi>()
+        .on_carries_mail(|data| mail_drag_payload(&data).is_some());
+    let state_for_drag_start = Rc::clone(&state);
+    app.global::<MailDragApi>().on_drag_started(move || {
+        state_for_drag_start.borrow_mut().drag_opened_rows.start();
+    });
+    let app_for_drag_end = app.as_weak();
+    let state_for_drag_end = Rc::clone(&state);
+    app.global::<MailDragApi>()
+        .on_drag_finished(move |dropped| {
+            let closed = {
+                let state = &mut *state_for_drag_end.borrow_mut();
+                state.drag_opened_rows.finish(
+                    dropped,
+                    &mut state.collapsed_sidebar_sections,
+                    &mut state.collapsed_folder_ids,
+                )
+            };
+            if closed {
+                let animate = app_for_drag_end
+                    .upgrade()
+                    .is_some_and(|app| app.global::<MotionSettings>().get_movement());
+                refresh_sidebar_with_motion(&state_for_drag_end, animate);
+            }
         });
     let state_for_mail_drop_check = Rc::clone(&state);
     app.global::<MailDragApi>().on_can_drop_on_mailbox(
@@ -4174,16 +4203,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let section_toggle_state = Rc::clone(&state);
     let section_toggle_app = app.as_weak();
     app.on_toggle_sidebar_section(move |key, open| {
-        if open {
-            section_toggle_state
-                .borrow_mut()
-                .collapsed_sidebar_sections
-                .remove(key.as_str());
-        } else {
-            section_toggle_state
-                .borrow_mut()
-                .collapsed_sidebar_sections
-                .insert(key.to_string());
+        {
+            let state = &mut *section_toggle_state.borrow_mut();
+            if open {
+                state
+                    .drag_opened_rows
+                    .open_section(&mut state.collapsed_sidebar_sections, &key);
+            } else {
+                state.collapsed_sidebar_sections.insert(key.to_string());
+            }
         }
         let animate = section_toggle_app
             .upgrade()
@@ -4195,16 +4223,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let folder_toggle_app = app.as_weak();
     app.on_toggle_folder(move |folder_id, expanded| {
         let folder_id = i64::from(folder_id);
-        if expanded {
-            folder_toggle_state
-                .borrow_mut()
-                .collapsed_folder_ids
-                .remove(&folder_id);
-        } else {
-            folder_toggle_state
-                .borrow_mut()
-                .collapsed_folder_ids
-                .insert(folder_id);
+        {
+            let state = &mut *folder_toggle_state.borrow_mut();
+            if expanded {
+                state
+                    .drag_opened_rows
+                    .open_folder(&mut state.collapsed_folder_ids, folder_id);
+            } else {
+                state.collapsed_folder_ids.insert(folder_id);
+            }
         }
         let animate = folder_toggle_app
             .upgrade()

@@ -18,10 +18,14 @@ Flectar Mail keeps tall items out of layers, and the core's layer renderer skips
 a layer beyond the limit as a last resort. The limit comes from the OHOS shell
 and the desktop GPU path.
 
+Slint 1.19 doesn't scroll a list while a drag hovers near its edge, as browsers
+and most toolkits do. Mail dragged onto the sidebar couldn't reach a folder out
+of view, unless the user let go and scrolled first.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.0 archive, revision
-`e436f546f71481d786cbc2a74316b1be1ef678c1`, plus four patches, which are
+`e436f546f71481d786cbc2a74316b1be1ef678c1`, plus five patches, which are
 ours. `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
 usual while motion is reduced. What stays reduced is the decoration around it.
 An axis dragged past its edge goes back at once instead of springing, while the
@@ -45,6 +49,14 @@ the element, so a read-only text view showing a long message could still abort
 the app after the layer guard. An oversized shadow is skipped and logged once;
 the element and its text remain visible.
 
+`0005-scroll-while-dragging.patch` scrolls a `Flickable` while a drag hovers
+within 20 logical pixels of an edge with more content past it. It starts after
+200 ms, and the speed grows to 1200 pixels per second on the edge, as in Chrome.
+While the content scrolls, the drag is dispatched again, so that a drop goes to
+the row that came under the still pointer. The patch is the change proposed
+upstream in [Slint #15444](https://github.com/slint-ui/slint/pull/15444), with
+the context of 1.19's `WindowInner` fields.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -59,8 +71,9 @@ applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
 that their lockfiles resolve it locally for Slint 1.19.0.
 
-When a Slint release keeps flings with reduced motion and reports a reliable
-layer texture limit, remove the vendored crate, this directory, the three
-manifest patches, the root workspace exclusion, the `.gitattributes` entry,
-the verifier, its CI step, and its paragraph in `THIRD_PARTY_NOTICES.md`. Then
-update the three lockfiles and `packaging/flatpak/cargo-sources.json`.
+When a Slint release keeps flings with reduced motion, scrolls a `Flickable` for
+a drag near its edge and reports a reliable layer texture limit, remove the
+vendored crate, this directory, the three manifest patches, the root workspace
+exclusion, the `.gitattributes` entry, the verifier, its CI step, and its
+paragraph in `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and
+`packaging/flatpak/cargo-sources.json`.

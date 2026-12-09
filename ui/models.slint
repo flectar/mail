@@ -25,6 +25,12 @@ export struct StorageUsageRow {
 // lets the list and every responsive sidebar use the same DnD contract.
 export global MailDragApi {
     pure callback make-transfer(int, int) -> data-transfer;
+    // The drag holds mail from the list, which can open closed sidebar rows.
+    pure callback carries-mail(data-transfer) -> bool;
+    // Mail from the list starts being dragged, then the drag finishes,
+    // dropped or not.
+    callback drag-started();
+    callback drag-finished(bool);
     pure callback can-drop-on-mailbox(data-transfer, string, int, int) -> bool;
     callback drop-on-mailbox(data-transfer, string, int, int) -> bool;
 }
