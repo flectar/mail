@@ -18,6 +18,7 @@ slint::slint! {
     import { SidebarItem, SidebarSectionHeader } from "../ui/components/sidebar-controls.slint";
     import { MailDragSource } from "../ui/components/mail-drag-source.slint";
     import { MailboxRole, MailDragApi, SidebarVisibility } from "../ui/models.slint";
+    import { ListView } from "std-widgets.slint";
     export { MailboxRole, MailDragApi, SidebarVisibility }
     export { SidebarViewsUi } from "../ui/sidebar-views.slint";
 
@@ -103,6 +104,42 @@ slint::slint! {
             label: "Saved searches";
             open: root.searches-open;
             toggled(open) => { root.searches-open = open; }
+        }
+    }
+
+    // A sidebar longer than its window, with mail dragged from the right.
+    export component SidebarScrollHarness inherits Window {
+        width: 400px;
+        height: 200px;
+        in-out property <length> scroll-y;
+        MailDragSource {
+            x: 300px;
+            y: 0px;
+            width: 100px;
+            height: 40px;
+            data: MailDragApi.make-transfer(1, 1);
+            // It takes the press, as a mail row does.
+            TouchArea {}
+        }
+        ListView {
+            x: 0px;
+            width: 260px;
+            // As the sidebar's, which hands it on to the views.
+            content-y <=> root.scroll-y;
+            mouse-drag-pan-enabled: false;
+            for i in 20: Rectangle {
+                height: 40px;
+                SidebarItem {
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    label: "Folder " + i;
+                    scope: "Folder:" + i;
+                    account-id: 1;
+                    folder-id: i;
+                    mail-drop-enabled: true;
+                }
+            }
         }
     }
 
@@ -437,4 +474,74 @@ fn closed_rows_open_while_mail_is_held_over_them() {
     assert!(!ui.get_more_open() && !ui.get_folder_open());
     assert_eq!(drops.get(), 1);
     assert_eq!(drags.take(), ["started", "not dropped"]);
+}
+
+// Mail held near the top or bottom of the sidebar scrolls it, so the mail can
+// reach folders out of view. Mail on its way past the edge doesn't.
+#[test]
+fn the_sidebar_scrolls_while_mail_is_held_near_its_edge() {
+    let clock = Rc::new(Cell::new(Duration::ZERO));
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless {
+        window: window.clone(),
+        clock: clock.clone(),
+    }))
+    .unwrap();
+    let ui = SidebarScrollHarness::new().unwrap();
+    // Frame by frame, as the app's event loop runs.
+    let frames = |ms: u64| {
+        for _ in 0..ms / 16 {
+            clock.set(clock.get() + Duration::from_millis(16));
+            slint::platform::update_timers_and_animations();
+        }
+    };
+    let api = ui.global::<MailDragApi>();
+    api.on_make_transfer(|_, _| {
+        let mut transfer = slint::DataTransfer::default();
+        transfer.set_user_data(Rc::new(Mail));
+        transfer
+    });
+    api.on_carries_mail(|_| true);
+    api.on_can_drop_on_mailbox(|_, _, _, _| true);
+    let dropped = Rc::new(RefCell::new(Vec::new()));
+    api.on_drop_on_mailbox({
+        let dropped = dropped.clone();
+        move |_, scope, _, _| {
+            dropped.borrow_mut().push(scope);
+            true
+        }
+    });
+    ui.show().unwrap();
+    let w = ui.window();
+
+    start_drag(w, 20.0);
+    pointer_to(w, 130.0, 195.0);
+    frames(160);
+    pointer_to(w, 130.0, 100.0);
+    frames(500);
+    assert_eq!(ui.get_scroll_y(), 0.0, "passing the edge doesn't scroll");
+
+    pointer_to(w, 130.0, 195.0);
+    frames(500);
+    let scrolled = ui.get_scroll_y();
+    assert!(scrolled < -100.0, "holding mail there scrolls: {scrolled}");
+    pointer_to(w, 130.0, 100.0);
+    let stopped = ui.get_scroll_y();
+    frames(500);
+    assert_eq!(ui.get_scroll_y(), stopped, "it stops away from the edge");
+
+    // At the end, the mail drops on the last folder, which came under it.
+    pointer_to(w, 130.0, 195.0);
+    frames(2000);
+    assert_eq!(ui.get_scroll_y(), -600.0);
+    release(w, 130.0, 195.0);
+    assert_eq!(*dropped.borrow(), ["Folder:19"]);
+
+    // And back up at the top.
+    start_drag(w, 20.0);
+    pointer_to(w, 130.0, 2.0);
+    frames(2000);
+    assert_eq!(ui.get_scroll_y(), 0.0);
+    release(w, 130.0, 2.0);
+    assert_eq!(*dropped.borrow(), ["Folder:19", "Folder:0"]);
 }

@@ -405,7 +405,9 @@ in it keeps its row while it's empty.
 Mail dragged from the list to a mailbox, folder or label in the sidebar goes
 there. Held for a second over a closed row, such as **More**, an account, or a
 folder or label with others in it, the mail opens the row, so it can go to one
-inside. Let go where it can't go, and the rows it opened close again.
+inside. Let go where it can't go, and the rows it opened close again. Held near
+the top or bottom of the sidebar, the mail scrolls it to the mailboxes out of
+view.
 
 ## Sender addresses
 
