@@ -1,19 +1,14 @@
-import { ScrollView, DatePickerPopup, TimePickerPopup } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Button } from "../components/button.slint";
 import { ConfirmationDialog } from "../components/confirmation-dialog.slint";
-import { CheckBox, IconButton, LineEdit } from "../components/controls.slint";
+import { CheckBox, LineEdit } from "../components/controls.slint";
+import { DateField } from "../components/date-field.slint";
+import { DateTimeFields } from "../components/date-time-fields.slint";
 import { Select } from "../components/select.slint";
+import { TimeField } from "../components/time-field.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { CalendarEditorExtras, CalendarEditorForm } from "../components/calendar-editor-extras.slint";
-
-export global CalendarEditorPickers {
-    in property <bool> use-24-hour-format: true;
-    pure callback date-part(string, int) -> int;
-    pure callback time-part(string, int) -> int;
-    pure callback date-text(int, int, int) -> string;
-    pure callback time-text(int, int) -> string;
-}
 
 export struct CalendarEditorTarget {
     calendar-id: string,
@@ -21,6 +16,8 @@ export struct CalendarEditorTarget {
     label: string,
     local: bool,
     provider: string,
+    // Its account's calendar sync is turned off in Settings.
+    paused: bool,
 }
 
 export global CalendarEditorCalendars {
@@ -30,115 +27,151 @@ export global CalendarEditorCalendars {
     out property <bool> local: CalendarEditorCalendars.current-index >= 0
         && CalendarEditorCalendars.current-index < CalendarEditorCalendars.targets.length
         && CalendarEditorCalendars.targets[CalendarEditorCalendars.current-index].local;
+    out property <bool> paused: CalendarEditorCalendars.current-index >= 0
+        && CalendarEditorCalendars.current-index < CalendarEditorCalendars.targets.length
+        && CalendarEditorCalendars.targets[CalendarEditorCalendars.current-index].paused;
 }
 
-component EventTimeInput inherits Rectangle {
-    in property <bool> compact;
-    in property <string> label;
-    in property <string> picker-label;
-    in property <string> placeholder;
-    in-out property <string> time;
-    callback edited;
-    height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-    LineEdit {
-        width: parent.width;
-        height: parent.height;
-        text <=> root.time;
-        placeholder-text: root.placeholder;
-        input-label: root.label;
-        trailing-content-width: time-button.width;
-        edited => { root.edited(); }
-    }
-    time-button := IconButton {
-        x: parent.width - self.width;
-        width: parent.height;
-        height: parent.height;
-        icon: @image-url("../icons/lucide/outline/clock.svg");
-        icon-color: AppTheme.secondary;
-        tooltip-text: root.picker-label;
-        clicked => { time-picker.show(); }
-    }
-    time-picker := TimePickerPopup {
-        y: root.height;
-        title: root.label;
-        use-24-hour-format: CalendarEditorPickers.use-24-hour-format;
-        time: {
-            hour: CalendarEditorPickers.time-part(root.time, 0),
-            minute: CalendarEditorPickers.time-part(root.time, 1),
-            second: 0,
-        };
-        accepted(value) => {
-            root.time = CalendarEditorPickers.time-text(value.hour, value.minute);
-            root.edited();
-        }
-    }
+// What the editor says of times it can't save, once each field holds a date
+// and a time.
+export enum CalendarEditorProblem {
+    none,
+    end-before-start,
+    // The clocks skip the time shown as they go forward.
+    start-not-on-clock,
+    end-not-on-clock,
 }
 
-component EventTimeFields inherits VerticalLayout {
-    in property <string> label;
+// The times in the event editor, which src/calendar_editor_times.rs keeps:
+// ISO 8601 dates and minutes after midnight. Moving the start moves the end
+// with it, keeping the event's length, and setting the end sets a new length.
+export global CalendarEditorTimes {
+    in-out property <string> start-date;
+    in-out property <int> start-minutes: 9 * 60;
+    in-out property <string> end-date;
+    in-out property <int> end-minutes: 10 * 60;
+    // All-day events show their last day as the end date.
+    in-out property <bool> all-day;
+    in-out property <bool> keep-duration: true;
+    in-out property <CalendarEditorProblem> problem;
+    callback start-changed;
+    callback end-changed;
+    callback mode-changed;
+    callback lock-changed;
+}
+
+// A start or an end: its date and, unless the event lasts all day, its time,
+// side by side, or one under the other when the row is too narrow for both.
+// What is wrong with them shows under them.
+component EventTimeRow inherits VerticalLayout {
+    in property <string> heading;
     in property <string> date-label;
     in property <string> time-label;
-    in property <string> time-placeholder;
     in property <string> date-picker-label;
-    in property <string> time-picker-label;
+    in property <string> time-list-label;
     in property <bool> compact;
     in property <bool> all-day;
     in property <color> label-color;
+    // What the editor finds wrong with this time, which marks both fields and
+    // shows under them once their text is right.
+    in property <string> problem;
     in-out property <string> date;
-    in-out property <string> time;
+    in-out property <int> minutes;
+    out property <string> error: date-field.error != "" ? date-field.error
+        : !root.all-day && time-field.error != "" ? time-field.error
+        : root.problem;
     callback edited;
+
+    private property <length> field-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+    // The room each field needs for its text, its padding and its button.
+    private property <length> date-room: date-probe.preferred-width + 24px + root.field-height;
+    private property <length> time-room: time-probe.preferred-width + 24px + root.field-height;
+    private property <bool> stacked: !root.all-day && fields.width < root.date-room + root.time-room + 8px;
+
+    // Reads what was typed. False when a field's text isn't a date or a
+    // time, whose error then shows.
+    public function commit() -> bool {
+        let date-read = date-field.commit();
+        let time-read = root.all-day || time-field.commit();
+        return date-read && time-read;
+    }
+
+    // Moves to the first field whose text isn't right, or else to the time
+    // the editor finds wrong, or the date of an all-day event.
+    public function focus-mistake() {
+        if date-field.invalid || (root.all-day && root.problem != "") {
+            date-field.focus();
+        } else if !root.all-day && (time-field.invalid || root.problem != "") {
+            time-field.focus();
+        }
+    }
+
     spacing: 4px;
+
     Text {
-        text: root.label;
+        text: root.heading;
         color: root.label-color;
         font-size: TypeScale.caption;
         font-weight: 700;
         wrap: word-wrap;
     }
-    HorizontalLayout {
-        spacing: 8px;
-        Rectangle {
-            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
-            LineEdit {
-                width: parent.width;
-                height: parent.height;
-                text <=> root.date;
-                placeholder-text: @tr("YYYY-MM-DD");
-                input-label: root.date-label;
-                trailing-content-width: picker-button.width;
-                edited => { root.edited(); }
-            }
-            picker-button := IconButton {
-                x: parent.width - self.width;
-                width: parent.height;
-                height: parent.height;
-                icon: @image-url("../icons/lucide/outline/calendar.svg");
-                icon-color: AppTheme.secondary;
-                tooltip-text: root.date-picker-label;
-                clicked => { date-picker.show(); }
-            }
-            date-picker := DatePickerPopup {
-                y: parent.height;
-                title: root.date-label;
-                date: {
-                    year: CalendarEditorPickers.date-part(root.date, 0),
-                    month: CalendarEditorPickers.date-part(root.date, 1),
-                    day: CalendarEditorPickers.date-part(root.date, 2),
-                };
-                accepted(value) => {
-                    root.date = CalendarEditorPickers.date-text(value.year, value.month, value.day);
-                    root.edited();
-                }
-            }
+
+    fields := Rectangle {
+        height: root.stacked ? 2 * root.field-height + 8px : root.field-height;
+
+        date-probe := Text {
+            x: 0px;
+            y: 0px;
+            visible: false;
+            text: DateTimeFields.format-date("2026-09-30", DateTimeFields.revision);
+            font-size: TypeScale.body;
         }
-        if !root.all-day : EventTimeInput {
+        time-probe := Text {
+            x: 0px;
+            y: 0px;
+            visible: false;
+            text: DateTimeFields.format-time(22 * 60 + 58, DateTimeFields.revision);
+            font-size: TypeScale.body;
+        }
+
+        date-field := DateField {
+            x: 0px;
+            y: 0px;
+            width: root.all-day || root.stacked ? parent.width : parent.width - time-field.width - 8px;
+            height: root.field-height;
+            value <=> root.date;
+            label: root.date-label;
+            picker-label: root.date-picker-label;
             compact: root.compact;
-            label: root.time-label;
-            picker-label: root.time-picker-label;
-            placeholder: root.time-placeholder;
-            time <=> root.time;
+            form-error: root.problem;
             edited => { root.edited(); }
         }
+
+        time-field := TimeField {
+            visible: !root.all-day;
+            x: root.stacked ? 0px : parent.width - self.width;
+            y: root.stacked ? root.field-height + 8px : 0px;
+            // Two fifths of the row, within what each field needs.
+            width: root.stacked ? parent.width
+                : max(root.time-room, min((parent.width - 8px) * 0.4, parent.width - 8px - root.date-room));
+            height: root.field-height;
+            minutes <=> root.minutes;
+            label: root.time-label;
+            list-label: root.time-list-label;
+            compact: root.compact;
+            form-error: root.problem;
+            edited => { root.edited(); }
+        }
+    }
+
+    // Kept in place while empty, so that screen readers read a new mistake.
+    Text {
+        height: self.text == "" ? 0px : self.preferred-height;
+        text: root.error;
+        color: AppTheme.destructive-text;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+        accessible-live-region: polite;
     }
 }
 
@@ -155,16 +188,6 @@ export component CalendarEventDialog inherits Rectangle {
     in property <bool> calendar_event_editing: false;
     in-out property <string> calendar_event_title: "";
     in-out property <string> calendar_event_location: "";
-    in-out property <string> calendar_event_date: "";
-    in-out property <string> calendar_event_time: "09:00";
-    // A time on the user's clock, shown while the time field is empty.
-    in property <string> time-placeholder: "13:30";
-    in-out property <string> calendar_event_end_date: "";
-    in-out property <string> calendar_event_end_time: "10:00";
-    // All-day events use inclusive endpoints in the UI.
-    in-out property <bool> calendar_event_all_day: false;
-    in-out property <bool> calendar_event_keep_duration: true;
-    in-out property <int> calendar_event_color: 0;
     // One event of a repeating series is edited, from the date it had then:
     // saving asks whether the change is for that event or for every event in
     // the series. One moved to another day changes on its own.
@@ -172,16 +195,30 @@ export component CalendarEventDialog inherits Rectangle {
     in property <string> calendar_event_opened_date;
     // The event edited came without a title, and may be saved so.
     in property <bool> calendar_event_untitled: false;
-    // Title, start date/time, end date/time, color, and series scope.
-    callback calendar-save-event(string, string, string, string, string, int, bool);
-    callback calendar-editor-start-changed;
-    callback calendar-editor-end-changed;
-    callback calendar-editor-mode-changed;
-    callback calendar-editor-lock-changed;
+    // Saves the event with the times in CalendarEditorTimes; `series` is
+    // whether the change is for every event of a repeating series.
+    callback calendar-save-event(bool);
     private property <bool> asking-series: false;
 
-    function save(series: bool) {
-        root.calendar-save-event(root.calendar_event_title, root.calendar_event_date, root.calendar_event_time, root.calendar_event_end_date, root.calendar_event_end_time, root.calendar_event_color, series);
+    // Reads what was typed first. Instead of saving, it moves to a field
+    // whose text isn't a date or a time, or to the time the editor finds
+    // wrong, which src/calendar_editor_times.rs checks as saving would.
+    function request-save() {
+        let start-read = start-row.commit();
+        let end-read = end-row.commit();
+        if !start-read {
+            start-row.focus-mistake();
+        } else if !end-read {
+            end-row.focus-mistake();
+        } else if CalendarEditorTimes.problem == CalendarEditorProblem.start-not-on-clock {
+            start-row.focus-mistake();
+        } else if CalendarEditorTimes.problem != CalendarEditorProblem.none {
+            end-row.focus-mistake();
+        } else if root.calendar_event_repeats && CalendarEditorTimes.start-date == root.calendar_event_opened_date {
+            root.asking-series = true;
+        } else {
+            root.calendar-save-event(!root.calendar_event_repeats);
+        }
     }
 
         Rectangle {
@@ -217,6 +254,7 @@ export component CalendarEventDialog inherits Rectangle {
                     color: AppTheme.destructive-text;
                     font-size: TypeScale.body;
                     wrap: word-wrap;
+                    accessible-live-region: polite;
                 }
                 fields-scroll := ScrollView {
                     x: 20px;
@@ -269,10 +307,10 @@ export component CalendarEventDialog inherits Rectangle {
                                     CalendarEditorForm.most-reminders = CalendarEditorForm.microsoft ? 1 : 5;
                                 }
                             }
-                            Text {
+                            if CalendarEditorCalendars.local || CalendarEditorCalendars.paused : Text {
                                 text: CalendarEditorCalendars.local
                                     ? @tr("Saved only on this device. Not synced to a calendar server.")
-                                    : @tr("Changes are queued for this calendar's server. Sync must be enabled.");
+                                    : @tr("Sync is paused for this calendar. Changes wait until you turn it back on in Settings.");
                                 color: root.muted-text;
                                 font-size: TypeScale.caption;
                                 wrap: word-wrap;
@@ -280,47 +318,45 @@ export component CalendarEventDialog inherits Rectangle {
                         }
                         CheckBox {
                             text: @tr("All day");
-                            checked <=> root.calendar_event_all_day;
-                            toggled => { root.calendar-editor-mode-changed(); }
+                            checked <=> CalendarEditorTimes.all-day;
+                            toggled => { CalendarEditorTimes.mode-changed(); }
                         }
-                        if root.calendar_event_all_day : Text {
-                            text: @tr("All day (end date included)");
-                            color: root.muted-text;
-                            font-size: TypeScale.caption;
-                            wrap: word-wrap;
-                        }
-                        EventTimeFields {
-                            label: @tr("FROM");
+                        start-row := EventTimeRow {
+                            heading: @tr("FROM");
                             date-label: @tr("Start date");
                             time-label: @tr("Start time");
                             date-picker-label: @tr("Choose start date");
-                            time-picker-label: @tr("Choose start time");
+                            time-list-label: @tr("Choose start time");
                             label-color: root.muted-text;
                             compact: root.compact;
-                            all-day: root.calendar_event_all_day;
-                            date <=> root.calendar_event_date;
-                            time <=> root.calendar_event_time;
-                            time-placeholder: root.time-placeholder;
-                            edited => { root.calendar-editor-start-changed(); }
+                            all-day: CalendarEditorTimes.all-day;
+                            problem: CalendarEditorTimes.problem == CalendarEditorProblem.start-not-on-clock
+                                ? @tr("That local time does not exist in the current time zone.") : "";
+                            date <=> CalendarEditorTimes.start-date;
+                            minutes <=> CalendarEditorTimes.start-minutes;
+                            edited => { CalendarEditorTimes.start-changed(); }
                         }
                         CheckBox {
                             text: @tr("Keep duration when changing the start");
-                            checked <=> root.calendar_event_keep_duration;
-                            toggled => { root.calendar-editor-lock-changed(); }
+                            checked <=> CalendarEditorTimes.keep-duration;
+                            toggled => { CalendarEditorTimes.lock-changed(); }
                         }
-                        EventTimeFields {
-                            label: @tr("TO");
+                        end-row := EventTimeRow {
+                            heading: @tr("TO");
                             date-label: @tr("End date");
                             time-label: @tr("End time");
                             date-picker-label: @tr("Choose end date");
-                            time-picker-label: @tr("Choose end time");
+                            time-list-label: @tr("Choose end time");
                             label-color: root.muted-text;
                             compact: root.compact;
-                            all-day: root.calendar_event_all_day;
-                            date <=> root.calendar_event_end_date;
-                            time <=> root.calendar_event_end_time;
-                            time-placeholder: root.time-placeholder;
-                            edited => { root.calendar-editor-end-changed(); }
+                            all-day: CalendarEditorTimes.all-day;
+                            problem: CalendarEditorTimes.problem == CalendarEditorProblem.end-before-start
+                                ? (CalendarEditorTimes.all-day ? @tr("Choose an end date on or after the start date.") : @tr("Choose an end date and time after the start."))
+                                : CalendarEditorTimes.problem == CalendarEditorProblem.end-not-on-clock
+                                ? @tr("That local time does not exist in the current time zone.") : "";
+                            date <=> CalendarEditorTimes.end-date;
+                            minutes <=> CalendarEditorTimes.end-minutes;
+                            edited => { CalendarEditorTimes.end-changed(); }
                         }
                         CalendarEditorExtras { compact: root.compact; }
                     }
@@ -335,13 +371,7 @@ export component CalendarEventDialog inherits Rectangle {
                     text: root.calendar_event_editing ? @tr("Save") : @tr("Create");
                     primary: true;
                     enabled: root.calendar_event_title != "" || (root.calendar_event_editing && root.calendar_event_untitled);
-                    clicked => {
-                        if root.calendar_event_repeats && root.calendar_event_date == root.calendar_event_opened_date {
-                            root.asking-series = true;
-                        } else {
-                            root.save(!root.calendar_event_repeats);
-                        }
-                    }
+                    clicked => { root.request-save(); }
                 }
             }
         }
@@ -364,7 +394,7 @@ export component CalendarEventDialog inherits Rectangle {
             title-color: root.title-color;
             body-color: root.title-color;
             muted-color: root.muted-text;
-            confirmed => { root.save(CalendarEditorForm.recurrence-changed()); }
-            alternative-confirmed => { root.save(true); }
+            confirmed => { root.calendar-save-event(CalendarEditorForm.recurrence-changed()); }
+            alternative-confirmed => { root.calendar-save-event(true); }
         }
 }

@@ -978,14 +978,18 @@ mod tests {
     #[test]
     fn outlook_editor_metadata_joins_the_lossless_calendar_copy() {
         let mut delta = delta_event();
-        delta.editor.categories = vec!["Work".into(),"Planning".into()];
-        delta.editor.html = Some("<p><b>Agenda</b> <span style=\"color:#b91c1c\">red</span></p>".into());
+        delta.editor.categories = vec!["Work".into(), "Planning".into()];
+        delta.editor.html =
+            Some("<p><b>Agenda</b> <span style=\"color:#b91c1c\">red</span></p>".into());
         let event = ics_event(&delta);
-        let raw = crate::calendar::editor::event_copy(&event,&delta.editor).unwrap();
-        let details = crate::calendar::editor::read(&raw,&event.uid,None);
-        assert_eq!(details.categories,vec!["Planning","Work"]);
+        let raw = crate::calendar::editor::event_copy(&event, &delta.editor).unwrap();
+        let details = crate::calendar::editor::read(&raw, &event.uid, None);
+        assert_eq!(details.categories, vec!["Planning", "Work"]);
         assert!(details.html.unwrap().contains("color:#b91c1c"));
-        assert_eq!(crate::calendar::parse_ics(&raw).remove(0).starts_at_ms,event.starts_at_ms);
+        assert_eq!(
+            crate::calendar::parse_ics(&raw).remove(0).starts_at_ms,
+            event.starts_at_ms
+        );
     }
 
     #[test]

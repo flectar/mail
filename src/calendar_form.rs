@@ -210,8 +210,10 @@ impl CalendarForm {
         let ui = app.global::<CalendarEditorForm>();
         ui.set_categories(self.opened_categories.as_str().into());
         // Even a standard rule stays verbatim until its controls change.
-        let repeat =
-            RepeatForm::from_rule(details.rrule.as_deref(), &app.get_calendar_event_date());
+        let repeat = RepeatForm::from_rule(
+            details.rrule.as_deref(),
+            &app.global::<crate::CalendarEditorTimes>().get_start_date(),
+        );
         ui.set_repeat_index(repeat.index);
         ui.set_custom_rule(repeat.custom.into());
         ui.set_interval(repeat.interval.into());
@@ -246,7 +248,7 @@ impl CalendarForm {
         let rrule = if rule_changed {
             Some(
                 repeat
-                    .rule(app.get_calendar_event_all_day())
+                    .rule(app.global::<crate::CalendarEditorTimes>().get_all_day())
                     .map_err(|code| ui.invoke_validation_error(code.into()).to_string())?,
             )
         } else {
@@ -515,11 +517,9 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                     .copied()
                     .find(|m| *m >= 15 && !state.reminders.contains(m))
             } else {
-                typed
-                    .trim()
-                    .parse::<i64>()
-                    .ok()
-                .filter(|m| (0..=flectar_mail_core::calendar::alarms::MAX_LEAD_MINUTES).contains(m))
+                typed.trim().parse::<i64>().ok().filter(|m| {
+                    (0..=flectar_mail_core::calendar::alarms::MAX_LEAD_MINUTES).contains(m)
+                })
             };
             let Some(value) = value else {
                 ui.set_error(ui.invoke_validation_error("reminder".into()));
@@ -613,100 +613,179 @@ mod tests {
         form.index = 7;
         form.custom = "FREQ=MONTHLY;BYDAY=-1FR;COUNT=4".into();
         assert_eq!(form.rule(false).unwrap(), form.custom);
-        let standard = RepeatForm::from_rule(Some("FREQ=WEEKLY;INTERVAL=2;COUNT=4"),"2026-12-10");
-        assert_eq!(standard.index,4);
-        assert_eq!(standard.rule(false).unwrap(),"FREQ=WEEKLY;INTERVAL=2;COUNT=4");
+        let standard = RepeatForm::from_rule(Some("FREQ=WEEKLY;INTERVAL=2;COUNT=4"), "2026-12-10");
+        assert_eq!(standard.index, 4);
+        assert_eq!(
+            standard.rule(false).unwrap(),
+            "FREQ=WEEKLY;INTERVAL=2;COUNT=4"
+        );
     }
 
     struct Headless(Rc<slint::platform::software_renderer::MinimalSoftwareWindow>);
     impl slint::platform::Platform for Headless {
-        fn create_window_adapter(&self) -> Result<Rc<dyn slint::platform::WindowAdapter>,slint::PlatformError> {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
             Ok(self.0.clone())
         }
     }
 
     #[test]
     fn production_form_buffers_formats_and_discards_without_touching_the_composer() {
-        use slint::platform::software_renderer::{MinimalSoftwareWindow,RepaintBufferType};
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
         let app = AppWindow::new().unwrap();
-        app.set_calendar_event_date("2026-12-10".into());
-        app.global::<crate::ComposerUi>().set_body("Mail draft is separate".into());
+        app.global::<crate::CalendarEditorTimes>()
+            .set_start_date("2026-12-10".into());
+        app.global::<crate::ComposerUi>()
+            .set_body("Mail draft is separate".into());
         let form = install(&app);
-        form.borrow_mut().open(&app,EventEditorDetails {
-            categories:vec!["Private".into()],html:Some("<p><b>Agenda</b></p>".into()),
-            rrule:Some("FREQ=WEEKLY;COUNT=3".into()),..Default::default()
-        },"Agenda",vec![15],false,false);
-        assert!(form.borrow().patch(&app).unwrap().is_empty(),"opening doesn't rewrite HTML or RRULE");
+        form.borrow_mut().open(
+            &app,
+            EventEditorDetails {
+                categories: vec!["Private".into()],
+                html: Some("<p><b>Agenda</b></p>".into()),
+                rrule: Some("FREQ=WEEKLY;COUNT=3".into()),
+                ..Default::default()
+            },
+            "Agenda",
+            vec![15],
+            false,
+            false,
+        );
+        assert!(
+            form.borrow().patch(&app).unwrap().is_empty(),
+            "opening doesn't rewrite HTML or RRULE"
+        );
         let description = app.global::<CalendarDescription>();
-        description.invoke_selection(0,6);
+        description.invoke_selection(0, 6);
         description.invoke_format("italic".into());
         let patch = form.borrow().patch(&app).unwrap();
-        assert!(patch.html.unwrap().contains("<em>") || form.borrow().document.body_html().unwrap().contains("<i>"));
+        assert!(
+            patch.html.unwrap().contains("<em>")
+                || form.borrow().document.body_html().unwrap().contains("<i>")
+        );
         assert!(patch.categories.is_none() && patch.rrule.is_none() && patch.reminders.is_none());
         description.invoke_history("undo".into());
         assert!(form.borrow().patch(&app).unwrap().is_empty());
-        app.global::<CalendarEditorForm>().set_custom_reminder("47".into());
+        app.global::<CalendarEditorForm>()
+            .set_custom_reminder("47".into());
         app.global::<CalendarEditorForm>().invoke_add_reminder();
-        assert_eq!(form.borrow().patch(&app).unwrap().reminders,Some(vec![15,47]));
-        app.global::<CalendarEditorForm>().set_custom_reminder("-1".into());
+        assert_eq!(
+            form.borrow().patch(&app).unwrap().reminders,
+            Some(vec![15, 47])
+        );
+        app.global::<CalendarEditorForm>()
+            .set_custom_reminder("-1".into());
         app.global::<CalendarEditorForm>().invoke_add_reminder();
         assert!(!app.global::<CalendarEditorForm>().get_error().is_empty());
         app.global::<CalendarEditorForm>().set_repeat_index(1);
-        assert!(app.global::<CalendarEditorForm>().invoke_recurrence_changed());
-        assert_eq!(form.borrow().patch(&app).unwrap().rrule.as_deref(),Some("FREQ=DAILY;COUNT=3"));
+        assert!(
+            app.global::<CalendarEditorForm>()
+                .invoke_recurrence_changed()
+        );
+        assert_eq!(
+            form.borrow().patch(&app).unwrap().rrule.as_deref(),
+            Some("FREQ=DAILY;COUNT=3")
+        );
         // Cancel and opening another event cannot leak this buffered document,
         // its reminder choices or its undo history into the next event.
         app.global::<CalendarEditorForm>().invoke_closed();
-        form.borrow_mut().open(&app,Default::default(),"",vec![],false,true);
-        assert_eq!(description.get_text(),"");
+        form.borrow_mut()
+            .open(&app, Default::default(), "", vec![], false, true);
+        assert_eq!(description.get_text(), "");
         description.invoke_history("undo".into());
-        assert_eq!(description.get_text(),"");
-        assert_eq!(form.borrow().patch(&app).unwrap().reminders,Some(vec![]));
-        assert_eq!(app.global::<crate::ComposerUi>().get_body(),"Mail draft is separate");
+        assert_eq!(description.get_text(), "");
+        assert_eq!(form.borrow().patch(&app).unwrap().reminders, Some(vec![]));
+        assert_eq!(
+            app.global::<crate::ComposerUi>().get_body(),
+            "Mail draft is separate"
+        );
         app.set_active_view("calendar".into());
         app.set_calendar_event_title("Planning session".into());
         app.set_calendar_event_location("Room 2".into());
-        app.set_calendar_event_time("09:00".into());
-        app.set_calendar_event_end_date("2026-12-10".into());
-        app.set_calendar_event_end_time("10:00".into());
+        app.global::<crate::CalendarEditorTimes>()
+            .set_start_minutes(9 * 60);
+        app.global::<crate::CalendarEditorTimes>()
+            .set_end_date("2026-12-10".into());
+        app.global::<crate::CalendarEditorTimes>()
+            .set_end_minutes(10 * 60);
         app.set_calendar_editor_open(true);
         app.global::<crate::MotionSettings>().set_enabled(false);
-        app.global::<crate::CalendarEditorCalendars>().set_labels(ModelRc::new(VecModel::from(vec!["Team calendar".into()])));
-        form.borrow_mut().open(&app,EventEditorDetails {
-            categories:vec!["Work".into(),"Planning".into()],
-            html:Some("<p><b>Agenda</b></p><p>Review the <i>weekly plan</i> and next steps.</p>".into()),
-            rrule:Some("FREQ=WEEKLY;COUNT=8".into()),..Default::default()
-        },"Agenda\nReview the weekly plan and next steps.",vec![15,60],false,true);
+        app.global::<crate::CalendarEditorCalendars>()
+            .set_labels(ModelRc::new(VecModel::from(vec!["Team calendar".into()])));
+        form.borrow_mut().open(
+            &app,
+            EventEditorDetails {
+                categories: vec!["Work".into(), "Planning".into()],
+                html: Some(
+                    "<p><b>Agenda</b></p><p>Review the <i>weekly plan</i> and next steps.</p>"
+                        .into(),
+                ),
+                rrule: Some("FREQ=WEEKLY;COUNT=8".into()),
+                ..Default::default()
+            },
+            "Agenda\nReview the weekly plan and next steps.",
+            vec![15, 60],
+            false,
+            true,
+        );
         app.show().unwrap();
-        let capture = |name:&str,width:u32,height:u32| {
-            app.window().set_size(slint::PhysicalSize::new(width,height));
-            let mut pixels = vec![slint::Rgb8Pixel::default();(width*height) as usize];
+        let capture = |name: &str, width: u32, height: u32| {
+            app.window()
+                .set_size(slint::PhysicalSize::new(width, height));
+            let mut pixels = vec![slint::Rgb8Pixel::default(); (width * height) as usize];
             for _ in 0..3 {
                 slint::platform::update_timers_and_animations();
                 app.window().request_redraw();
-                window.draw_if_needed(|renderer| { renderer.render(&mut pixels,width as usize); });
+                window.draw_if_needed(|renderer| {
+                    renderer.render(&mut pixels, width as usize);
+                });
             }
             if let Some(dir) = std::env::var_os("FLECTAR_CALENDAR_COMPLETE_SCREENSHOT_DIR") {
                 let dir = std::path::PathBuf::from(dir);
                 std::fs::create_dir_all(&dir).unwrap();
-                let bytes = pixels.iter().flat_map(|p| [p.r,p.g,p.b]).collect::<Vec<_>>();
-                image::save_buffer(dir.join(format!("{name}.png")),&bytes,width,height,image::ColorType::Rgb8).unwrap();
+                let bytes = pixels
+                    .iter()
+                    .flat_map(|p| [p.r, p.g, p.b])
+                    .collect::<Vec<_>>();
+                image::save_buffer(
+                    dir.join(format!("{name}.png")),
+                    &bytes,
+                    width,
+                    height,
+                    image::ColorType::Rgb8,
+                )
+                .unwrap();
             }
         };
-        for (device,width,height) in [("desktop",1320,1000),("phone",390,844),("tablet",768,1024),("phone-short",390,400)] {
-            for mode in ["light","dark"] {
+        for (device, width, height) in [
+            ("desktop", 1320, 1000),
+            ("phone", 390, 844),
+            ("tablet", 768, 1024),
+            ("phone-short", 390, 400),
+        ] {
+            for mode in ["light", "dark"] {
                 app.set_theme_mode(mode.into());
-                capture(&format!("{device}-{mode}-fields"),width,height);
-                app.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
-                    position:slint::LogicalPosition::new(width as f32/2.,110.),delta_x:0.,delta_y:-3000.,
-                });
-                capture(&format!("{device}-{mode}-description"),width,height);
-                assert!(description.get_tiles().row_count() > 0,"native description is painted");
-                app.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
-                    position:slint::LogicalPosition::new(width as f32/2.,110.),delta_x:0.,delta_y:3000.,
-                });
+                capture(&format!("{device}-{mode}-fields"), width, height);
+                app.window()
+                    .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                        position: slint::LogicalPosition::new(width as f32 / 2., 110.),
+                        delta_x: 0.,
+                        delta_y: -3000.,
+                    });
+                capture(&format!("{device}-{mode}-description"), width, height);
+                assert!(
+                    description.get_tiles().row_count() > 0,
+                    "native description is painted"
+                );
+                app.window()
+                    .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                        position: slint::LogicalPosition::new(width as f32 / 2., 110.),
+                        delta_x: 0.,
+                        delta_y: 3000.,
+                    });
             }
         }
         app.hide().unwrap();

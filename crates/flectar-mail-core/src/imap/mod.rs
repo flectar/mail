@@ -6,7 +6,7 @@
 //! reconciliation, which is correct on every server.
 
 use crate::error::{CoreError, LimitKind, Result};
-use crate::mime::{self, MimePlan};
+use crate::mime::{self, MimePlan, PartLocation};
 use crate::net::{self, MailStream};
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
 use futures::StreamExt;
@@ -49,6 +49,16 @@ where
 pub enum ImapCredentials {
     Password { user: String, password: String },
     XOAuth2 { user: String, access_token: String },
+}
+
+impl ImapCredentials {
+    /// The OAuth access token these credentials sign in with.
+    pub fn access_token(&self) -> Option<&str> {
+        match self {
+            Self::Password { .. } => None,
+            Self::XOAuth2 { access_token, .. } => Some(access_token),
+        }
+    }
 }
 
 struct XOAuth2Authenticator {
@@ -1440,9 +1450,13 @@ pub async fn fetch_mime_plans_batch(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FetchedSection {
     pub section: String,
-    /// The bytes returned for `BODY.PEEK[<section>.MIME]`.
+    /// The part's MIME header, returned for `BODY.PEEK[<section>.MIME]`. For
+    /// a part that is all of its message's body, it is the Content-Type and
+    /// Content-Transfer-Encoding fields of that message's header.
     pub mime_header: Vec<u8>,
-    /// The still-transfer-encoded bytes returned for `BODY.PEEK[<section>]`.
+    /// The part's still-transfer-encoded content, returned for
+    /// `BODY.PEEK[<section>]`, or as its message's TEXT for a part that is
+    /// all of the body.
     pub body: Vec<u8>,
 }
 
@@ -1453,6 +1467,13 @@ pub struct FetchedMessageSections {
     pub sections: Vec<FetchedSection>,
 }
 
+/// The fields of a message's header that say how its body is written, the
+/// MIME header of a part that is all of the body (RFC 2045 section 3).
+const BODY_HEADER_FIELDS: &str = "HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING)";
+
+/// The numbers of a section such as `2.1`. Each is a positive number written
+/// with digits alone, without a sign or a leading zero, so the section goes
+/// into a command as written and as a server names it back.
 fn section_numbers(section: &str) -> Result<Vec<u32>> {
     if section.is_empty() {
         return Err(CoreError::Imap("empty IMAP body section".into()));
@@ -1460,32 +1481,88 @@ fn section_numbers(section: &str) -> Result<Vec<u32>> {
     section
         .split('.')
         .map(|part| {
-            part.parse::<u32>()
-                .ok()
-                .filter(|value| *value > 0)
+            Some(part)
+                .filter(|part| {
+                    part.bytes().all(|byte| byte.is_ascii_digit()) && !part.starts_with('0')
+                })
+                .and_then(|part| part.parse::<u32>().ok())
                 .ok_or_else(|| CoreError::Imap(format!("invalid IMAP body section: {section}")))
         })
         .collect()
 }
 
-fn section_paths(sections: &[String]) -> Result<Vec<(String, Vec<u32>)>> {
-    sections
-        .iter()
-        .map(|section| Ok((section.clone(), section_numbers(section)?)))
-        .collect()
+/// How one planned part is asked for, and found in the reply.
+struct PartRequest {
+    /// The part's section in its plan.
+    section: String,
+    /// The FETCH items for its MIME header and for its content.
+    items: [String; 2],
+    /// The sections a reply names those by.
+    header: async_imap::imap_proto::SectionPath,
+    body: async_imap::imap_proto::SectionPath,
 }
 
-fn section_fetch_query(paths: &[(String, Vec<u32>)]) -> String {
-    format!(
-        "(UID {})",
-        paths
-            .iter()
-            .flat_map(|(section, _)| {
-                [
+impl PartRequest {
+    /// The section is checked before it can go into a command.
+    fn new(part: &PartLocation) -> Result<Self> {
+        use async_imap::imap_proto::{MessageSection, SectionPath};
+        let section = &part.section;
+        let numbers = section_numbers(section)?;
+        if !part.whole_body {
+            return Ok(Self {
+                section: section.clone(),
+                items: [
                     format!("BODY.PEEK[{section}.MIME]"),
                     format!("BODY.PEEK[{section}]"),
-                ]
-            })
+                ],
+                header: SectionPath::Part(numbers.clone(), Some(MessageSection::Mime)),
+                body: SectionPath::Part(numbers, None),
+            });
+        }
+        // All of a message's body is its part 1 (RFC 3501 section 6.4.5),
+        // `1` for the message fetched and `N.1` for the message part at N,
+        // and is read through that message.
+        let Some((1, message)) = numbers.split_last() else {
+            return Err(CoreError::Imap(format!(
+                "invalid IMAP body section for a whole body: {section}"
+            )));
+        };
+        let (items, header, body) = match message {
+            [] => (
+                [
+                    format!("BODY.PEEK[{BODY_HEADER_FIELDS}]"),
+                    "BODY.PEEK[TEXT]".to_owned(),
+                ],
+                SectionPath::Full(MessageSection::Header),
+                SectionPath::Full(MessageSection::Text),
+            ),
+            message => {
+                let at = &section[..section.len() - ".1".len()];
+                (
+                    [
+                        format!("BODY.PEEK[{at}.{BODY_HEADER_FIELDS}]"),
+                        format!("BODY.PEEK[{at}.TEXT]"),
+                    ],
+                    SectionPath::Part(message.to_vec(), Some(MessageSection::Header)),
+                    SectionPath::Part(message.to_vec(), Some(MessageSection::Text)),
+                )
+            }
+        };
+        Ok(Self {
+            section: section.clone(),
+            items,
+            header,
+            body,
+        })
+    }
+}
+
+fn section_fetch_query(requests: &[PartRequest]) -> String {
+    format!(
+        "(UID {})",
+        requests
+            .iter()
+            .flat_map(|request| request.items.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join(" ")
     )
@@ -1505,19 +1582,20 @@ pub(crate) fn normalized_uid_set(uids: &[u32]) -> Result<String> {
 async fn fetch_sections_batch_inner(
     session: &mut Session,
     uids: &[u32],
-    sections: &[String],
+    parts: &[PartLocation],
 ) -> Result<Vec<FetchedMessageSections>> {
-    use async_imap::imap_proto::{MessageSection, SectionPath};
-
     // Validate both interpolated command components before touching the
     // session. UIDs are numeric, sorted, and de-duplicated; sections accept
     // only positive dot-separated integers.
-    let paths = section_paths(sections)?;
+    let requests = parts
+        .iter()
+        .map(PartRequest::new)
+        .collect::<Result<Vec<_>>>()?;
     let uid_set = normalized_uid_set(uids)?;
-    if paths.is_empty() || uid_set.is_empty() {
+    if requests.is_empty() || uid_set.is_empty() {
         return Ok(Vec::new());
     }
-    let query = section_fetch_query(&paths);
+    let query = section_fetch_query(&requests);
     let requested: std::collections::HashSet<u32> = uids.iter().copied().collect();
 
     let mut result = std::collections::BTreeMap::<u32, Vec<FetchedSection>>::new();
@@ -1525,7 +1603,7 @@ async fn fetch_sections_batch_inner(
         if !requested.contains(&uid) {
             return;
         }
-        let section_bytes = |path: &SectionPath| {
+        let section_bytes = |path: &async_imap::imap_proto::SectionPath| {
             attributes.iter().find_map(|attribute| match attribute {
                 async_imap::imap_proto::AttributeValue::BodySection {
                     section: Some(section),
@@ -1536,16 +1614,14 @@ async fn fetch_sections_batch_inner(
             })
         };
         let fetched = result.entry(uid).or_default();
-        for (section, numbers) in &paths {
-            let body_path = SectionPath::Part(numbers.clone(), None);
-            let mime_path = SectionPath::Part(numbers.clone(), Some(MessageSection::Mime));
-            if let Some(body) = section_bytes(&body_path) {
-                if fetched.iter().any(|item| item.section == *section) {
+        for request in &requests {
+            if let Some(body) = section_bytes(&request.body) {
+                if fetched.iter().any(|item| item.section == request.section) {
                     continue;
                 }
                 fetched.push(FetchedSection {
-                    section: section.clone(),
-                    mime_header: section_bytes(&mime_path).unwrap_or_default(),
+                    section: request.section.clone(),
+                    mime_header: section_bytes(&request.header).unwrap_or_default(),
                     body,
                 });
             }
@@ -1563,25 +1639,25 @@ async fn fetch_sections_batch_inner(
 pub async fn fetch_content_sections_batch(
     session: &mut Session,
     uids: &[u32],
-    sections: &[String],
+    parts: &[PartLocation],
 ) -> Result<Vec<FetchedMessageSections>> {
     with_deadline(
         "UID FETCH content sections batch",
         CONTENT_TIMEOUT,
-        fetch_sections_batch_inner(session, uids, sections),
+        fetch_sections_batch_inner(session, uids, parts),
     )
     .await
 }
 
 /// Fetch only the planned readable MIME sections for one message. Callers
-/// should pass `MimePlan::text_section_ids()`; non-text attachment sections
-/// are never added implicitly.
+/// should pass `MimePlan::text_parts()`; non-text attachment sections are
+/// never added implicitly.
 pub async fn fetch_content_sections(
     session: &mut Session,
     uid: u32,
-    sections: &[String],
+    parts: &[PartLocation],
 ) -> Result<Vec<FetchedSection>> {
-    let mut messages = fetch_content_sections_batch(session, &[uid], sections).await?;
+    let mut messages = fetch_content_sections_batch(session, &[uid], parts).await?;
     Ok(messages
         .pop()
         .map(|message| message.sections)
@@ -1593,13 +1669,13 @@ pub async fn fetch_content_sections(
 pub async fn fetch_attachment_section(
     session: &mut Session,
     uid: u32,
-    section: &str,
+    part: &PartLocation,
 ) -> Result<Option<FetchedSection>> {
-    let sections = [section.to_owned()];
+    let parts = [part.clone()];
     let mut messages = with_deadline(
         "UID FETCH attachment section",
         ATTACHMENT_TIMEOUT,
-        fetch_sections_batch_inner(session, &[uid], &sections),
+        fetch_sections_batch_inner(session, &[uid], &parts),
     )
     .await?;
     Ok(messages
@@ -2567,9 +2643,9 @@ mod start_tls_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        MIME_PLAN_QUERY, PLAIN_UNUSABLE, ServerReply, SignInCapabilities, SignInFailure,
-        SignInTarget, command_error, normalized_uid_set, plain_unusable_key, section_fetch_query,
-        section_paths, suggested_backoff,
+        MIME_PLAN_QUERY, PLAIN_UNUSABLE, PartLocation, PartRequest, ServerReply,
+        SignInCapabilities, SignInFailure, SignInTarget, command_error, normalized_uid_set,
+        plain_unusable_key, section_fetch_query, suggested_backoff,
     };
     use crate::error::{CoreError, LimitKind};
     use base64::Engine as _;
@@ -3430,20 +3506,78 @@ mod tests {
         assert!(normalized_uid_set(&[1, 0, 2]).is_err());
     }
 
+    fn part(section: &str, whole_body: bool) -> PartLocation {
+        PartLocation {
+            section: section.into(),
+            whole_body,
+        }
+    }
+
+    fn requests(parts: &[PartLocation]) -> crate::error::Result<Vec<PartRequest>> {
+        parts.iter().map(PartRequest::new).collect()
+    }
+
     #[test]
     fn selective_section_query_accepts_only_numeric_paths() {
-        let sections = vec!["1".to_string(), "2.3".to_string()];
-        let paths = section_paths(&sections).unwrap();
+        let parts = requests(&[part("1", false), part("2.3", false)]).unwrap();
         assert_eq!(
-            section_fetch_query(&paths),
+            section_fetch_query(&parts),
             "(UID BODY.PEEK[1.MIME] BODY.PEEK[1] BODY.PEEK[2.3.MIME] BODY.PEEK[2.3])"
         );
 
-        for invalid in ["", "0", "1.0", "1..2", "1] BODY.PEEK[]", "-1", "1.a"] {
-            assert!(
-                section_paths(&[invalid.to_string()]).is_err(),
-                "accepted invalid section {invalid:?}"
-            );
+        for invalid in [
+            "",
+            "0",
+            "1.0",
+            "1..2",
+            "1] BODY.PEEK[]",
+            "-1",
+            "+1",
+            "01",
+            "1.a",
+        ] {
+            for whole_body in [false, true] {
+                assert!(
+                    PartRequest::new(&part(invalid, whole_body)).is_err(),
+                    "accepted invalid section {invalid:?}"
+                );
+            }
+        }
+    }
+
+    /// RFC 3501 section 6.4.5 gives a message that isn't multipart only a
+    /// part 1, and servers differ on what `1.MIME` holds for it.
+    #[test]
+    fn a_whole_body_is_read_through_its_message() {
+        use async_imap::imap_proto::{MessageSection, SectionPath};
+
+        let parts = requests(&[part("1", true)]).unwrap();
+        assert_eq!(
+            section_fetch_query(&parts),
+            "(UID BODY.PEEK[HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[TEXT])"
+        );
+        assert_eq!(parts[0].header, SectionPath::Full(MessageSection::Header));
+        assert_eq!(parts[0].body, SectionPath::Full(MessageSection::Text));
+
+        // The body of the message part at 2.3, beside a part of a multipart.
+        let parts = requests(&[part("1", false), part("2.3.1", true)]).unwrap();
+        assert_eq!(
+            section_fetch_query(&parts),
+            "(UID BODY.PEEK[1.MIME] BODY.PEEK[1] BODY.PEEK[2.3.HEADER.FIELDS (CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] BODY.PEEK[2.3.TEXT])"
+        );
+        assert_eq!(
+            parts[1].header,
+            SectionPath::Part(vec![2, 3], Some(MessageSection::Header))
+        );
+        assert_eq!(
+            parts[1].body,
+            SectionPath::Part(vec![2, 3], Some(MessageSection::Text))
+        );
+        assert_eq!(parts[1].section, "2.3.1");
+
+        // A whole body is always part 1 of its message.
+        for invalid in ["2", "2.3", "1.2"] {
+            assert!(PartRequest::new(&part(invalid, true)).is_err(), "{invalid}");
         }
     }
 

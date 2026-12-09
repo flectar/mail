@@ -31,7 +31,7 @@ fn the_control_gallery_draws_in_both_themes() {
         gallery.set_dark(dark);
         gallery.show().unwrap();
         slint::platform::update_timers_and_animations();
-        let size = slint::PhysicalSize::new(1120, 1830);
+        let size = slint::PhysicalSize::new(1120, 1900);
         gallery.window().set_size(size);
         let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
         let drawn = window.draw_if_needed(|renderer| {

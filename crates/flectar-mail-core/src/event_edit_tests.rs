@@ -238,24 +238,56 @@ async fn local_creation_keeps_all_editor_fields_and_expands_the_rule() {
 #[tokio::test]
 async fn outlook_provider_limits_reject_the_whole_editor_save() {
     let (_temp, core, _id) = core(EVENT).await;
-    core.calendar_db.write(|conn| {
-        conn.execute("UPDATE calendar_connections SET kind = 'microsoft' WHERE id = 1",[])?;
-        Ok(())
-    }).await.unwrap();
+    core.calendar_db
+        .write(|conn| {
+            conn.execute(
+                "UPDATE calendar_connections SET kind = 'microsoft' WHERE id = 1",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
     let args = CreateEventArgs {
-        account_id:1,calendar_id:Some(1),summary:"Outlook".into(),description:None,
-        location:None,join_url:None,starts_at:1_797_000_000_000,ends_at:1_797_003_600_000,
-        all_day:false,attendees:vec![],
+        account_id: 1,
+        calendar_id: Some(1),
+        summary: "Outlook".into(),
+        description: None,
+        location: None,
+        join_url: None,
+        starts_at: 1_797_000_000_000,
+        ends_at: 1_797_003_600_000,
+        all_day: false,
+        attendees: vec![],
     };
-    let failed = core.create_event_with_details(args,calendar::editor::EventEditorPatch {
-        categories:Some(vec!["Must not save".into()]),reminders:Some(vec![5,60]),..Default::default()
-    }).await;
-    assert!(failed.unwrap_err().to_string().contains("at most 1 reminders"));
-    core.calendar_db.read(|conn| {
-        let count:i64 = conn.query_row("SELECT COUNT(*) FROM calendar_events WHERE summary = 'Outlook'",[],|row| row.get(0))?;
-        assert_eq!(count,0);
-        Ok(())
-    }).await.unwrap();
+    let failed = core
+        .create_event_with_details(
+            args,
+            calendar::editor::EventEditorPatch {
+                categories: Some(vec!["Must not save".into()]),
+                reminders: Some(vec![5, 60]),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(
+        failed
+            .unwrap_err()
+            .to_string()
+            .contains("at most 1 reminders")
+    );
+    core.calendar_db
+        .read(|conn| {
+            let count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM calendar_events WHERE summary = 'Outlook'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(count, 0);
+            Ok(())
+        })
+        .await
+        .unwrap();
 }
 
 async fn core(raw: &str) -> (tempfile::TempDir, Core, i64) {

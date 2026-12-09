@@ -16,7 +16,8 @@ use chrono::{
     Timelike, Utc,
 };
 use flectar_mail_core::models::{
-    Account, Address, Calendar, CalendarConnectionKind, CalendarEvent, EventAttendee,
+    Account, Address, Calendar, CalendarConnection, CalendarConnectionKind, CalendarEvent,
+    EventAttendee,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::{
@@ -156,22 +157,6 @@ impl LocalCalendarEvent {
     }
 }
 
-pub(crate) fn parse_editor_endpoint(
-    date: &str,
-    time: &str,
-    all_day: bool,
-    formats: &DateFormats,
-) -> Option<NaiveDateTime> {
-    let date = NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d").ok()?;
-    let time = if all_day {
-        NaiveTime::MIN
-    } else {
-        let (hour, minute) = formats.parse_time(time)?;
-        NaiveTime::from_hms_opt(hour, minute, 0)?
-    };
-    Some(date.and_time(time))
-}
-
 #[derive(Clone)]
 pub(crate) struct LocalCalendarAccount {
     pub(crate) id: i64,
@@ -193,6 +178,8 @@ pub(crate) struct LocalCalendarSource {
     pub(crate) enabled: bool,
     pub(crate) is_default: bool,
     pub(crate) last_synced_at: Option<i64>,
+    /// The calendar server connection it syncs through.
+    pub(crate) connection_id: i64,
 }
 
 pub(crate) struct LocalCalendarState {
@@ -272,6 +259,7 @@ pub(crate) fn calendar_sources(calendars: Vec<Calendar>) -> Vec<LocalCalendarSou
     calendars
         .into_iter()
         .map(|calendar| LocalCalendarSource {
+            connection_id: calendar.connection_id,
             id: calendar.id,
             account_id: calendar.account_id,
             provider: match calendar.kind {
@@ -290,84 +278,115 @@ pub(crate) fn calendar_sources(calendars: Vec<Calendar>) -> Vec<LocalCalendarSou
 }
 
 /// Snapshot the editor's destinations so a background refresh cannot change
-/// what its selected index means. Existing events stay in their own calendar.
+/// what its selected index means. A new event may go to any enabled calendar
+/// it can write to, the default first, or stay on this device. An event
+/// edited stays where it is: in its calendar, or, saved with an account but
+/// no calendar, in the calendar an edit sends it to.
+/// `paused` are the connections whose sync is off in Settings.
 pub(crate) fn editor_targets(
     state: &LocalCalendarState,
     editing: Option<&LocalCalendarEvent>,
+    paused: &HashSet<i64>,
     calendar_label: &str,
     local_label: &str,
 ) -> Vec<CalendarEditorTarget> {
+    let target = |source: &LocalCalendarSource| {
+        let name = if source.name.is_empty() {
+            calendar_label
+        } else {
+            &source.name
+        };
+        let account = state
+            .accounts
+            .iter()
+            .find(|account| account.id == source.account_id)
+            .map(|account| account.email.as_str())
+            .unwrap_or_default();
+        CalendarEditorTarget {
+            calendar_id: source.id.to_string().into(),
+            account_id: source.account_id.to_string().into(),
+            label: if account.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name} · {account}")
+            }
+            .into(),
+            local: false,
+            paused: paused.contains(&source.connection_id),
+            provider: source.provider.into(),
+        }
+    };
+    let local = || CalendarEditorTarget {
+        calendar_id: "".into(),
+        // Account zero is deliberately local: a real account without a
+        // calendar id would route to that account's server default.
+        account_id: "0".into(),
+        label: local_label.into(),
+        local: true,
+        paused: false,
+        provider: "".into(),
+    };
+    if let Some(event) = editing {
+        let calendar = match event.calendar_id {
+            Some(id) => state.sources.iter().find(|source| source.id == id),
+            None if event.account_id != 0 => push_destination(state, paused, event.account_id),
+            None => None,
+        };
+        return vec![calendar.map_or_else(local, target)];
+    }
     let mut sources = state
         .sources
         .iter()
-        .filter(|source| match editing {
-            Some(event) => event.calendar_id == Some(source.id),
-            None => source.enabled && !source.read_only,
-        })
+        .filter(|source| source.enabled && !source.read_only)
         .collect::<Vec<_>>();
-    if editing.is_none() {
-        sources.sort_by_key(|source| !source.is_default);
-    }
-    let mut targets = sources
-        .into_iter()
-        .map(|source| {
-            let name = if source.name.is_empty() {
-                calendar_label
-            } else {
-                &source.name
-            };
-            let account = state
-                .accounts
-                .iter()
-                .find(|account| account.id == source.account_id)
-                .map(|account| account.email.as_str())
-                .unwrap_or_default();
-            CalendarEditorTarget {
-                calendar_id: source.id.to_string().into(),
-                account_id: source.account_id.to_string().into(),
-                label: if account.is_empty() {
-                    name.to_owned()
-                } else {
-                    format!("{name} · {account}")
-                }
-                .into(),
-                local: false,
-                provider: source.provider.into(),
-            }
-        })
-        .collect::<Vec<_>>();
-    if editing.is_none_or(|event| event.calendar_id.is_none()) {
-        targets.push(CalendarEditorTarget {
-            calendar_id: "".into(),
-            // Account zero is deliberately local: a real account without a
-            // calendar id would route to that account's server default.
-            account_id: "0".into(),
-            label: local_label.into(),
-            local: true,
-            provider: "".into(),
-        });
-    }
+    sources.sort_by_key(|source| !source.is_default);
+    let mut targets = sources.into_iter().map(target).collect::<Vec<_>>();
+    targets.push(local());
     targets
 }
 
+/// Where an edit sends an event that has an account but no calendar: the
+/// account's default calendar, as the core picks it
+/// (`repo::caldav::default_calendar`, which `caldav::route::destination`
+/// falls back to).
+fn push_destination<'a>(
+    state: &'a LocalCalendarState,
+    paused: &HashSet<i64>,
+    account_id: i64,
+) -> Option<&'a LocalCalendarSource> {
+    state
+        .sources
+        .iter()
+        .filter(|source| source.account_id == account_id && source.enabled && !source.read_only)
+        .min_by_key(|source| {
+            (
+                !source.is_default,
+                paused.contains(&source.connection_id),
+                source.id,
+            )
+        })
+}
+
+/// Shows the editor's destinations. `connections` are the calendar servers
+/// as Settings lists them now, so a sync just paused there shows at once.
 pub(crate) fn apply_editor_targets(
     app: &AppWindow,
     state: &LocalCalendarState,
     editing: Option<&LocalCalendarEvent>,
+    connections: &[CalendarConnection],
 ) {
     let words = app.global::<I18n>();
     let calendar_label =
         words.invoke_ui_message_calendar("Calendar".into(), "".into(), "".into(), "".into());
-    let local_label = words.invoke_ui_message_calendar(
-        "On this device only".into(),
-        "".into(),
-        "".into(),
-        "".into(),
-    );
-    let targets = editor_targets(state, editing, &calendar_label, &local_label);
-    let microsoft = targets
-        .first()
-        .is_some_and(|target| target.provider == "microsoft");
+    let local_label =
+        words.invoke_ui_message_calendar("Local calendar".into(), "".into(), "".into(), "".into());
+    let paused = connections
+        .iter()
+        .filter(|connection| !connection.enabled)
+        .map(|connection| connection.id)
+        .collect();
+    let targets = editor_targets(state, editing, &paused, &calendar_label, &local_label);
+    let microsoft = targets.first().is_some_and(|target| target.provider == "microsoft");
     let labels = targets
         .iter()
         .map(|target| target.label.clone())
@@ -1233,17 +1252,22 @@ mod tests {
             enabled,
             is_default,
             last_synced_at: None,
+            connection_id: id,
         };
+        // Calendar 7's connection has its sync turned off.
+        let paused = HashSet::from([7]);
         state.sources = vec![
             source(7, false, true, false),
             source(8, false, true, true),
             source(9, true, true, false),
             source(10, false, false, false),
         ];
-        let targets = editor_targets(&state, None, "Calendar", "On this device only");
+        let targets = editor_targets(&state, None, &paused, "Calendar", "Local calendar");
         assert_eq!(targets.len(), 3);
         assert_eq!(targets[0].calendar_id, "8");
         assert_eq!(targets[1].calendar_id, "7");
+        assert!(!targets[0].paused);
+        assert!(targets[1].paused, "its connection's sync is off");
         for target in &targets[..2] {
             assert_eq!(target.account_id, "2", "never the first mail account");
             assert!(target.label.ends_with("owner@calendar.example"));
@@ -1257,15 +1281,28 @@ mod tests {
         assert_eq!(targets[0].calendar_id, "8");
         let mut editing = event(1, 8, 540, 60, false);
         editing.calendar_id = Some(7);
-        let targets = editor_targets(&state, Some(&editing), "Calendar", "Local");
+        let targets = editor_targets(&state, Some(&editing), &paused, "Calendar", "Local");
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].calendar_id, "7", "an edit never moves calendars");
         editing.calendar_id = None;
-        let targets = editor_targets(&state, Some(&editing), "Calendar", "Local");
+        let targets = editor_targets(&state, Some(&editing), &paused, "Calendar", "Local");
         assert_eq!(targets.len(), 1);
         assert!(targets[0].local);
+        // An event with an account but no calendar goes to the account's
+        // default calendar when edited, so the editor names that one.
+        editing.account_id = 2;
+        let targets = editor_targets(&state, Some(&editing), &paused, "Calendar", "Local");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].calendar_id, "8");
+        assert!(!targets[0].local);
+        editing.account_id = 1;
+        let targets = editor_targets(&state, Some(&editing), &paused, "Calendar", "Local");
+        assert!(
+            targets[0].local,
+            "an account without calendars keeps it here"
+        );
         state.sources.clear();
-        let targets = editor_targets(&state, None, "Calendar", "Local");
+        let targets = editor_targets(&state, None, &paused, "Calendar", "Local");
         assert_eq!(targets.len(), 1);
         assert!(targets[0].local);
     }
@@ -1367,12 +1404,23 @@ mod tests {
                 visible_end
             );
         }
-        let mut explicit = EditorTiming::default();
-        explicit.edit_end();
+        // A set end sets the length the end then keeps.
+        let mut explicit = EditorTiming::new(
+            opened.given_end.map(|end| end - opened.occurrence_start),
+            false,
+        );
+        let set = crate::calendar_editor::EditorFields {
+            start_date: "2026-10-06".into(),
+            start_minutes: 600,
+            end_date: "2026-10-06".into(),
+            end_minutes: 690,
+            all_day: false,
+        };
+        assert_eq!(explicit.end_changed(&set), Ok(()));
         assert!(explicit.end_edited());
         assert_eq!(
             explicit.followed_end(opened.date.and_hms_opt(12, 0, 0).unwrap()),
-            None
+            Some(opened.date.and_hms_opt(13, 30, 0).unwrap())
         );
         // Opening a different event resets the explicit-end state.
         assert!(!EditorTiming::default().end_edited());
@@ -1402,7 +1450,14 @@ mod tests {
             Some(start)
         );
         let mut explicit = EditorTiming::default();
-        explicit.edit_end();
+        let set = crate::calendar_editor::EditorFields {
+            start_date: "2026-10-09".into(),
+            start_minutes: 23 * 60 + 30,
+            end_date: "2026-10-10".into(),
+            end_minutes: 60,
+            all_day: false,
+        };
+        assert_eq!(explicit.end_changed(&set), Ok(()));
         let end = start + ChronoDuration::minutes(90);
         assert_eq!(
             explicit.new_event_times(start, end),
@@ -1448,32 +1503,6 @@ mod tests {
             assert_eq!(
                 timing.new_event_times(start, end),
                 Ok((start_ms, start_ms + 3_600_000))
-            );
-        }
-    }
-
-    #[test]
-    fn editor_endpoint_parsing_uses_either_clock_and_ignores_hidden_all_day_times() {
-        use crate::date_format::HourCycle;
-        for cycle in [HourCycle::Twelve, HourCycle::TwentyFour] {
-            let formats = DateFormats::english(cycle);
-            for time in ["14:30", "2:30 PM"] {
-                assert_eq!(
-                    parse_editor_endpoint("2026-10-08", time, false, &formats),
-                    Some(date(8).and_hms_opt(14, 30, 0).unwrap()),
-                );
-            }
-            assert_eq!(
-                parse_editor_endpoint("2026-02-30", "09:00", false, &formats),
-                None
-            );
-            assert_eq!(
-                parse_editor_endpoint("2026-10-08", "25:00", false, &formats),
-                None
-            );
-            assert_eq!(
-                parse_editor_endpoint("2026-10-08", "", true, &formats),
-                Some(date(8).and_time(NaiveTime::MIN)),
             );
         }
     }
@@ -1805,6 +1834,7 @@ mod tests {
             enabled: true,
             is_default: false,
             last_synced_at: None,
+            connection_id: 0,
         });
         let days = agenda_occurrences(&state);
         assert_eq!(days.keys().next(), Some(&date(1)));

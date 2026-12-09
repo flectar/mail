@@ -1,0 +1,739 @@
+import { AppTheme, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { Button } from "button.slint";
+import { IconButton, LineEdit } from "controls.slint";
+import { FocusRing } from "focus-ring.slint";
+import { FocusVisibleScope } from "focus-visible-scope.slint";
+import { PopupMenuSpace } from "popup-menu.slint";
+import { DateGridDay, DateStep, DateTimeFields } from "date-time-fields.slint";
+
+// A ghost button with a chevron, such as a picker's month heading, which
+// opens the months.
+component PickerHeading inherits Rectangle {
+    in property <string> text;
+    in property <bool> expanded;
+    in property <string> description;
+    out property <length> content-width: label-row.preferred-width;
+    out property <bool> focus-visible: keyboard.focus-visible;
+    callback clicked;
+
+    border-radius: LayoutMetrics.corner-radius;
+    forward-focus: keyboard;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-description: root.description;
+    accessible-expandable: true;
+    accessible-expanded: root.expanded;
+    // The month shown is read out as it changes.
+    accessible-live-region: polite;
+    accessible-action-default => { root.clicked(); }
+
+    face := Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: root.border-radius;
+        background: touch.has-hover ? AppTheme.popover-hover : transparent;
+
+        label-row := HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 6px;
+            spacing: 4px;
+            Text {
+                text: root.text;
+                color: AppTheme.heading;
+                font-size: TypeScale.body;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+            Image {
+                y: (parent.height - self.height) / 2;
+                width: 16px;
+                height: 16px;
+                source: @image-url("../icons/lucide/outline/chevron-down.svg");
+                colorize: AppTheme.secondary;
+                image-fit: contain;
+                transform-rotation: root.expanded ? 180deg : 0deg;
+                accessible-role: none;
+            }
+        }
+    }
+
+    keyboard := FocusVisibleScope {
+        accessible-role: none;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            keyboard.focus();
+            keyboard.pointer-activated();
+            root.clicked();
+        }
+    }
+
+    if keyboard.focus-visible : FocusRing {
+        radius: root.border-radius;
+        around-width: root.width;
+        around-height: root.height;
+    }
+}
+
+// One day of a picker's month: a circle that is filled when it's the date
+// chosen and ringed in the accent color when it's today.
+component PickerDay inherits Rectangle {
+    in property <DateGridDay> day;
+    in property <int> index;
+    in property <bool> selected;
+    // The day the keys are on, ringed while the keys are in use.
+    in property <bool> focused;
+    in property <length> size;
+    callback chosen();
+
+    accessible-role: list-item;
+    accessible-label: root.day.label;
+    accessible-description: root.day.today ? @tr("Today") : "";
+    accessible-enabled: !root.day.disabled;
+    accessible-item-index: root.index;
+    accessible-item-selectable: !root.day.disabled;
+    accessible-item-selected: root.selected;
+    accessible-action-default => {
+        if !root.day.disabled {
+            root.chosen();
+        }
+    }
+
+    circle := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.size;
+        height: root.size;
+        border-radius: self.height / 2;
+        background: root.selected ? AppTheme.accent
+            : touch.has-hover && !root.day.disabled ? AppTheme.popover-hover : transparent;
+        border-width: root.focused || (root.day.today && !root.selected) ? 1px : 0px;
+        border-color: root.focused ? AppTheme.focus-ring : AppTheme.accent;
+
+        Text {
+            text: root.day.day;
+            // Days of the months around stay readable, at 4.5:1; days the
+            // field doesn't take are faint, as disabled controls are.
+            color: root.selected ? ThemeUtilities.contrasting-foreground(AppTheme.accent)
+                : root.day.disabled ? AppTheme.faint
+                : root.day.today ? AppTheme.accent
+                : root.day.outside ? AppTheme.secondary : AppTheme.heading;
+            font-size: TypeScale.body;
+            font-weight: root.selected || root.day.today ? 600 : 400;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        if root.focused : FocusRing {
+            radius: circle.height / 2;
+            around-width: circle.width;
+            around-height: circle.height;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: !root.day.disabled;
+        mouse-cursor: root.day.disabled ? default : pointer;
+        clicked => { root.chosen(); }
+    }
+}
+
+// One month of a picker's year, as a pill.
+component PickerMonth inherits Rectangle {
+    in property <string> name;
+    in property <string> label;
+    in property <int> index;
+    in property <bool> selected;
+    in property <bool> current;
+    in property <bool> focused;
+    in property <length> pill-height;
+    callback chosen();
+
+    accessible-role: list-item;
+    accessible-label: root.label;
+    accessible-item-index: root.index;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { root.chosen(); }
+
+    pill := Rectangle {
+        x: 6px;
+        y: (parent.height - self.height) / 2;
+        width: parent.width - 12px;
+        height: root.pill-height;
+        border-radius: self.height / 2;
+        background: root.selected ? AppTheme.accent
+            : touch.has-hover ? AppTheme.popover-hover : transparent;
+        border-width: root.focused || (root.current && !root.selected) ? 1px : 0px;
+        border-color: root.focused ? AppTheme.focus-ring : AppTheme.accent;
+
+        Text {
+            text: root.name;
+            color: root.selected ? ThemeUtilities.contrasting-foreground(AppTheme.accent)
+                : root.current ? AppTheme.accent : AppTheme.heading;
+            font-size: TypeScale.body;
+            font-weight: root.selected || root.current ? 600 : 400;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        if root.focused : FocusRing {
+            radius: pill.height / 2;
+            around-width: pill.width;
+            around-height: pill.height;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.chosen(); }
+    }
+}
+
+// The picker's size, which its field needs before it opens.
+global DatePickerSize {
+    public pure function cell(compact: bool) -> length {
+        return compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+    }
+    public pure function weekdays(compact: bool) -> length {
+        return compact ? 28px : 24px;
+    }
+    public pure function footer(compact: bool) -> length {
+        return compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
+    }
+    public pure function width(compact: bool) -> length {
+        return 7 * self.cell(compact) + 2 * 12px;
+    }
+    // The heading, the weekdays, six weeks and Today, inside 12 px.
+    public pure function height(compact: bool) -> length {
+        return 12px + self.cell(compact) + 4px + self.weekdays(compact) + 6 * self.cell(compact)
+            + 8px + self.footer(compact) + 12px;
+    }
+}
+
+// A month of days to choose a date from, or the months of a year. The keys
+// follow the WAI-ARIA date picker dialog
+// (https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/examples/datepicker-dialog/).
+// In the days, the arrows move by a day and a week, Home and End go to the
+// week's ends, Page Up and Page Down move by a month and with Shift by a
+// year, and Return and Space choose. In the months, the arrows move, Page
+// Up and Page Down change the year, and Return and Space show that month.
+// Escape closes it, and Tab moves between the heading, the arrows, the days
+// and Today.
+export component DatePickerPanel inherits Rectangle {
+    // The date chosen and the dates taken, ISO 8601.
+    in property <string> value;
+    in property <string> earliest;
+    in property <string> latest;
+    // Touch-sized days, as on phones.
+    in property <bool> compact;
+    // The day the keys are on, and the month shown.
+    in-out property <string> focused;
+    in-out property <int> shown;
+    in-out property <bool> months-view;
+    // The keys are in use, so the day they're on is ringed.
+    in-out property <bool> keyboard;
+    callback chosen(iso: string);
+    callback dismissed();
+
+    private property <length> cell: DatePickerSize.cell(root.compact);
+    private property <length> inset: 12px;
+    private property <length> weekdays-height: DatePickerSize.weekdays(root.compact);
+    private property <length> footer-height: DatePickerSize.footer(root.compact);
+    private property <length> body-y: root.inset + root.cell + 4px;
+    private property <length> body-height: root.weekdays-height + 6 * root.cell;
+    private property <[DateGridDay]> days: DateTimeFields.month-days(root.shown, DateTimeFields.first-weekday, DateTimeFields.today, root.earliest, root.latest, DateTimeFields.revision);
+    private property <int> focused-index: DateTimeFields.day-index(root.focused, root.shown, DateTimeFields.first-weekday);
+    private property <int> year: floor(root.shown / 12);
+    // The month of the year the keys are on in the months.
+    private property <int> month-focus: mod(root.shown, 12);
+    private property <int> value-month: DateTimeFields.month-of(root.value);
+    private property <int> today-month: DateTimeFields.month-of(DateTimeFields.today);
+    private property <[string]> initials: [
+        @tr("Monday initial" => "M"),
+        @tr("Tuesday initial" => "T"),
+        @tr("Wednesday initial" => "W"),
+        @tr("Thursday initial" => "T"),
+        @tr("Friday initial" => "F"),
+        @tr("Saturday initial" => "S"),
+        @tr("Sunday initial" => "S"),
+    ];
+
+    width: DatePickerSize.width(root.compact);
+    height: DatePickerSize.height(root.compact);
+    forward-focus: keys;
+
+    // Shows the month of `iso` with the keys on it, in the days.
+    function show-date(iso: string, from-keyboard: bool) {
+        root.focused = iso;
+        root.shown = DateTimeFields.month-of(iso);
+        root.months-view = false;
+        root.keyboard = from-keyboard;
+    }
+
+    function step(by: DateStep) {
+        let next = DateTimeFields.step-date(root.focused, by, DateTimeFields.first-weekday);
+        if next == "" {
+            return;
+        }
+        root.focused = next;
+        root.shown = DateTimeFields.month-of(next);
+    }
+
+    // Shows another month, with the keys on the same day of it.
+    function show-month(month: int) {
+        let moved = DateTimeFields.in-month(root.focused, month);
+        if moved == "" {
+            return;
+        }
+        root.focused = moved;
+        root.shown = month;
+    }
+
+    function choose(iso: string) {
+        if DateTimeFields.date-in-range(iso, root.earliest, root.latest) {
+            root.chosen(iso);
+        }
+    }
+
+    function go-to-today(from-keyboard: bool) {
+        root.show-date(DateTimeFields.today, from-keyboard);
+        keys.focus();
+    }
+
+    heading := PickerHeading {
+        x: root.inset - 8px;
+        y: root.inset;
+        width: min(self.content-width, root.width - 2 * root.inset - 2 * previous.width - 4px);
+        height: root.cell;
+        text: root.months-view ? "\{root.year}" : DateTimeFields.month-title(root.shown, DateTimeFields.revision);
+        expanded: root.months-view;
+        description: root.months-view ? @tr("Show the days") : @tr("Choose a month");
+        clicked => {
+            if root.months-view {
+                root.show-month(root.shown);
+            }
+            root.months-view = !root.months-view;
+        }
+    }
+
+    previous := IconButton {
+        x: next.x - self.width - 4px;
+        y: root.inset + (root.cell - self.height) / 2;
+        width: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
+        height: self.width;
+        icon: @image-url("../icons/lucide/outline/chevron-left.svg");
+        icon-size: LayoutMetrics.small-icon-size;
+        icon-color: AppTheme.secondary;
+        ghost: true;
+        hover-background: AppTheme.popover-hover;
+        active-background: AppTheme.popover-hover;
+        tooltip-text: root.months-view ? @tr("Previous year") : @tr("Previous month");
+        tooltip-in-popup: true;
+        clicked => { root.show-month(root.shown - (root.months-view ? 12 : 1)); }
+    }
+
+    next := IconButton {
+        x: root.width - root.inset - self.width;
+        y: previous.y;
+        width: previous.width;
+        height: previous.height;
+        icon: @image-url("../icons/lucide/outline/chevron-right.svg");
+        icon-size: LayoutMetrics.small-icon-size;
+        icon-color: AppTheme.secondary;
+        ghost: true;
+        hover-background: AppTheme.popover-hover;
+        active-background: AppTheme.popover-hover;
+        tooltip-text: root.months-view ? @tr("Next year") : @tr("Next month");
+        tooltip-in-popup: true;
+        clicked => { root.show-month(root.shown + (root.months-view ? 12 : 1)); }
+    }
+
+    // The days or the months, which hold the focus while the keys move
+    // through them. Screen readers follow the day or month the keys are on.
+    keys := FocusScope {
+        x: root.inset;
+        y: root.body-y;
+        width: 7 * root.cell;
+        height: root.body-height;
+        accessible-role: list;
+        accessible-label: root.months-view ? "\{root.year}" : DateTimeFields.month-title(root.shown, DateTimeFields.revision);
+        accessible-item-count: root.months-view ? 12 : root.days.length;
+        accessible-delegate-focus: root.months-view ? root.month-focus : root.focused-index;
+
+        capture-key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.meta || event.modifiers.alt {
+                return reject;
+            }
+            if event.text == Key.Escape {
+                root.dismissed();
+                return accept;
+            }
+            if event.text == Key.Tab {
+                return reject;
+            }
+            root.keyboard = true;
+            if root.months-view {
+                if event.text == Key.LeftArrow {
+                    root.show-month(root.shown - 1);
+                } else if event.text == Key.RightArrow {
+                    root.show-month(root.shown + 1);
+                } else if event.text == Key.UpArrow {
+                    root.show-month(root.shown - 3);
+                } else if event.text == Key.DownArrow {
+                    root.show-month(root.shown + 3);
+                } else if event.text == Key.Home {
+                    root.show-month(root.shown - root.month-focus);
+                } else if event.text == Key.End {
+                    root.show-month(root.shown - root.month-focus + 11);
+                } else if event.text == Key.PageUp {
+                    root.show-month(root.shown - 12);
+                } else if event.text == Key.PageDown {
+                    root.show-month(root.shown + 12);
+                } else if event.text == Key.Return || event.text == Key.Space {
+                    root.months-view = false;
+                } else {
+                    return reject;
+                }
+                return accept;
+            }
+            if event.text == Key.LeftArrow {
+                root.step(DateStep.previous-day);
+            } else if event.text == Key.RightArrow {
+                root.step(DateStep.next-day);
+            } else if event.text == Key.UpArrow {
+                root.step(DateStep.previous-week);
+            } else if event.text == Key.DownArrow {
+                root.step(DateStep.next-week);
+            } else if event.text == Key.Home {
+                root.step(DateStep.week-start);
+            } else if event.text == Key.End {
+                root.step(DateStep.week-end);
+            } else if event.text == Key.PageUp {
+                root.step(event.modifiers.shift ? DateStep.previous-year : DateStep.previous-month);
+            } else if event.text == Key.PageDown {
+                root.step(event.modifiers.shift ? DateStep.next-year : DateStep.next-month);
+            } else if event.text == Key.Return || event.text == Key.Space {
+                root.choose(root.focused);
+            } else {
+                return reject;
+            }
+            accept
+        }
+
+        if !root.months-view : Rectangle {
+            for name[index] in root.initials : Text {
+                x: index * root.cell;
+                y: 0px;
+                width: root.cell;
+                height: root.weekdays-height;
+                text: root.initials[mod(index + DateTimeFields.first-weekday, 7)];
+                color: AppTheme.secondary;
+                font-size: TypeScale.caption;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            for day[index] in root.days : PickerDay {
+                x: mod(index, 7) * root.cell;
+                y: root.weekdays-height + floor(index / 7) * root.cell;
+                width: root.cell;
+                height: root.cell;
+                size: root.cell - 4px;
+                day: day;
+                index: index;
+                selected: day.iso == root.value;
+                focused: day.iso == root.focused && root.keyboard && keys.has-focus;
+                chosen => { root.choose(day.iso); }
+            }
+        }
+
+        if root.months-view : Rectangle {
+            for month[index] in 12 : PickerMonth {
+                x: mod(index, 3) * (parent.width / 3);
+                y: floor(index / 3) * (parent.height / 4);
+                width: parent.width / 3;
+                height: parent.height / 4;
+                pill-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+                name: DateTimeFields.month-name(index, DateTimeFields.revision);
+                label: DateTimeFields.month-title(root.year * 12 + index, DateTimeFields.revision);
+                index: index;
+                selected: root.year * 12 + index == root.value-month;
+                current: root.year * 12 + index == root.today-month;
+                focused: index == root.month-focus && root.keyboard && keys.has-focus;
+                chosen => {
+                    root.show-month(root.year * 12 + index);
+                    root.months-view = false;
+                }
+            }
+        }
+    }
+
+    today-button := Button {
+        x: root.inset;
+        y: root.height - root.inset - self.height;
+        width: max(64px, self.content-width);
+        height: root.footer-height;
+        text: @tr("Today");
+        clicked => { root.go-to-today(self.focus-visible); }
+    }
+}
+
+// A date field: the date written out with its weekday, which can be typed
+// in any way the language writes dates, and a calendar button that opens a
+// picker under the field, or in the middle of a phone's screen. The keys
+// follow the WAI-ARIA date picker combobox: Down and Alt+Down open the
+// picker on the date, or on today when the text isn't a date, and Escape
+// closes it. Typed text is read when the field loses focus, on Return and
+// before the picker opens; text that isn't a date stays for correction, and
+// `error` says what to type.
+export component DateField inherits Rectangle {
+    // The date, ISO 8601, or "" for none.
+    in-out property <string> value;
+    // What screen readers call the field and its calendar button, such as
+    // "Start date" and "Choose start date".
+    in property <string> label;
+    in property <string> picker-label;
+    // The dates taken, ISO 8601, both included; empty for no limit.
+    in property <string> earliest;
+    in property <string> latest;
+    // A field that may be left empty.
+    in property <bool> optional: false;
+    in property <bool> enabled: true;
+    // Touch-sized, with the picker in the middle of the screen, as on phones.
+    in property <bool> compact: false;
+    // What the form finds wrong with the date, such as an end before the
+    // start. The field shows itself invalid and screen readers read it with
+    // the field, unless its text has a mistake of its own.
+    in property <string> form-error;
+    out property <bool> has-focus: input.has-focus;
+    // The text isn't a date the field takes.
+    out property <bool> invalid: root.problem != 0;
+    // What is wrong with the text, for the line under the field.
+    out property <string> error: root.problem == 0 ? ""
+        : root.problem == 2 ? root.range-error
+        : @tr("Enter a date such as {}", DateTimeFields.format-date(DateTimeFields.today, DateTimeFields.revision));
+    // The value changed, typed or picked.
+    callback edited(value: string);
+
+    // 0 when the text shows the value, 1 for text that isn't a date and 2
+    // for a date outside the ones taken.
+    private property <int> problem: 0;
+    // Typed since the text last showed the value.
+    private property <bool> typed: false;
+    private property <string> text;
+    private property <string> shown-text: DateTimeFields.format-date(root.value, DateTimeFields.revision);
+    private property <string> range-error: root.earliest != "" && root.latest != ""
+        ? @tr("Choose a date from {} to {}", DateTimeFields.format-date(root.earliest, DateTimeFields.revision), DateTimeFields.format-date(root.latest, DateTimeFields.revision))
+        : root.earliest != "" ? @tr("Choose a date on or after {}", DateTimeFields.format-date(root.earliest, DateTimeFields.revision))
+        : @tr("Choose a date on or before {}", DateTimeFields.format-date(root.latest, DateTimeFields.revision));
+    // The picker's day the keys are on, its month and view.
+    private property <string> picker-focused;
+    private property <int> picker-month;
+    private property <bool> picker-months-view;
+    private property <bool> picker-keyboard;
+    private property <length> picker-width: DatePickerSize.width(root.compact);
+    private property <length> picker-height: DatePickerSize.height(root.compact);
+    private property <bool> modal-picker: root.compact && PopupMenuSpace.window-width > 0px && PopupMenuSpace.window-height > 0px;
+    private property <bool> picker-below: PopupMenuSpace.window-height <= 0px
+        || root.absolute-position.y + root.height + 4px + root.picker-height <= PopupMenuSpace.window-height
+        || root.absolute-position.y - 4px - root.picker-height < 0px;
+
+    height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    forward-focus: input;
+
+    init => { root.text = root.shown-text; }
+    // The date set from outside, or written in another language: the field
+    // shows it, over any text typed.
+    changed value => {
+        root.typed = false;
+        root.problem = 0;
+        root.text = root.shown-text;
+    }
+    changed shown-text => {
+        if !root.typed {
+            root.text = root.shown-text;
+        }
+    }
+
+    // Reads typed text into the value. False while the text isn't a date the
+    // field takes; a form calls it before it saves.
+    public function commit() -> bool {
+        if !root.typed {
+            return root.problem == 0;
+        }
+        root.typed = false;
+        if root.text == "" && root.optional {
+            root.problem = 0;
+            root.take("");
+            return true;
+        }
+        let iso = DateTimeFields.parse-date(root.text, root.value != "" ? root.value : DateTimeFields.today, DateTimeFields.revision);
+        root.problem = root.check(iso);
+        if root.problem != 0 {
+            return false;
+        }
+        root.text = DateTimeFields.format-date(iso, DateTimeFields.revision);
+        root.take(iso);
+        true
+    }
+
+    // Opens the picker on the date, or on today.
+    public function open-picker() {
+        root.show-picker(true);
+    }
+
+    pure function check(iso: string) -> int {
+        return iso == "" ? 1 : DateTimeFields.date-in-range(iso, root.earliest, root.latest) ? 0 : 2;
+    }
+
+    function take(iso: string) {
+        if iso != root.value {
+            root.value = iso;
+            root.edited(iso);
+        }
+    }
+
+    function show-picker(from-keyboard: bool) {
+        if !root.enabled {
+            return;
+        }
+        root.commit();
+        let start = root.problem == 0 && root.value != "" ? root.value : DateTimeFields.today;
+        root.picker-focused = start;
+        root.picker-month = DateTimeFields.month-of(start);
+        root.picker-months-view = false;
+        root.picker-keyboard = from-keyboard;
+        picker.show();
+    }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.DownArrow && !event.modifiers.control && !event.modifiers.meta && !event.modifiers.shift {
+                root.show-picker(true);
+                return accept;
+            }
+            reject
+        }
+
+        input := LineEdit {
+            width: parent.width;
+            height: parent.height;
+            text <=> root.text;
+            input-label: root.label;
+            input-description: root.error != "" ? root.error : root.form-error;
+            enabled: root.enabled;
+            invalid: root.invalid || root.form-error != "";
+            trailing-content-width: calendar-button.width;
+            edited => {
+                root.typed = true;
+                // A mistake shown goes away as soon as the text is right.
+                if root.problem != 0 {
+                    let iso = DateTimeFields.parse-date(root.text, root.value != "" ? root.value : DateTimeFields.today, DateTimeFields.revision);
+                    if root.check(iso) == 0 {
+                        root.problem = 0;
+                    }
+                }
+            }
+            accepted => { root.commit(); }
+            changed has-focus => {
+                if !self.has-focus {
+                    root.commit();
+                }
+            }
+        }
+    }
+
+    calendar-button := IconButton {
+        x: parent.width - self.width;
+        width: parent.height;
+        height: parent.height;
+        icon: @image-url("../icons/lucide/outline/calendar.svg");
+        icon-color: AppTheme.secondary;
+        interactive: root.enabled;
+        tooltip-text: root.picker-label;
+        // Down opens the picker from the field, as in a combobox.
+        tab-focusable: false;
+        // On a phone the field keeps its keyboard away.
+        focus-on-click: root.compact;
+        clicked => {
+            if !root.compact {
+                input.focus();
+            }
+            root.show-picker(false);
+        }
+    }
+
+    picker := PopupWindow {
+        x: root.modal-picker ? -root.absolute-position.x
+            : PopupMenuSpace.window-width <= 0px ? 0px
+            : max(8px - root.absolute-position.x, min(0px, PopupMenuSpace.window-width - root.absolute-position.x - root.picker-width - 8px));
+        y: root.modal-picker ? -root.absolute-position.y
+            : root.picker-below ? root.height + 4px : -root.picker-height - 4px;
+        width: root.modal-picker ? PopupMenuSpace.window-width : root.picker-width;
+        height: root.modal-picker ? PopupMenuSpace.window-height : root.picker-height;
+        close-policy: close-on-click-outside;
+        forward-focus: panel;
+
+        if root.modal-picker : Rectangle {
+            background: AppTheme.scrim;
+            TouchArea { clicked => { picker.close(); } }
+        }
+
+        card := Rectangle {
+            x: root.modal-picker ? (parent.width - self.width) / 2 : 0px;
+            y: root.modal-picker ? (parent.height - self.height) / 2 : 0px;
+            width: root.picker-width;
+            height: root.picker-height;
+            border-radius: root.modal-picker ? LayoutMetrics.container-radius : LayoutMetrics.corner-radius;
+            border-width: 1px;
+            border-color: AppTheme.control-edge;
+            background: AppTheme.popover-bg;
+            drop-shadow-blur: 16px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: AppTheme.popover-shadow;
+            // Clicks between the days stay in the picker.
+            TouchArea { }
+
+            panel := DatePickerPanel {
+                value: root.value;
+                earliest: root.earliest;
+                latest: root.latest;
+                compact: root.compact;
+                focused <=> root.picker-focused;
+                shown <=> root.picker-month;
+                months-view <=> root.picker-months-view;
+                keyboard <=> root.picker-keyboard;
+                chosen(iso) => {
+                    picker.close();
+                    root.problem = 0;
+                    root.typed = false;
+                    root.text = DateTimeFields.format-date(iso, DateTimeFields.revision);
+                    root.take(iso);
+                }
+                dismissed => { picker.close(); }
+            }
+        }
+    }
+}

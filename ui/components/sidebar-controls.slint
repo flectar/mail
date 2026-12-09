@@ -397,6 +397,8 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
     // An account's heading offers that account's actions on right-click.
     in property <bool> account-menu: false;
     in property <bool> can-check-mail: true;
+    // A work or school Outlook account's menu adds shared mailboxes.
+    in property <bool> can-add-shared-mailbox: false;
     // An account's checks: a spinner while one runs, and a button that
     // explains a problem that stops them.
     in property <AccountStatus> status;
@@ -420,6 +422,7 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
     callback toggled(bool);
     callback check-mail();
     callback account-settings();
+    callback add-shared-mailbox();
     callback sign-in();
 
     height: root.folder-row-style || root.detail == "" ? root.row-height : 7px + max(20px, header-label.preferred-height) + header-detail.height;
@@ -517,11 +520,14 @@ export component SidebarSectionHeader inherits SidebarRowSurface {
                     disabled: true,
                 },
                 { id: "check-mail", title: @tr("Check for new mail"), group: 1, disabled: !root.can-check-mail },
+                { id: "add-shared-mailbox", title: @tr("Add shared mailbox…"), group: 1, hidden: !root.can-add-shared-mailbox },
                 { id: "account-settings", title: @tr("Account settings"), group: 1 },
             ];
             activated(id, index) => {
                 if id == "check-mail" {
                     root.check-mail();
+                } else if id == "add-shared-mailbox" {
+                    root.add-shared-mailbox();
                 } else if id == "account-settings" {
                     root.account-settings();
                 }

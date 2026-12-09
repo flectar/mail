@@ -121,7 +121,11 @@ impl EventEditorPatch {
             validate_rule(rule)?;
         }
         if let Some(reminders) = &mut self.reminders {
-            if reminders.len() > 5 || reminders.iter().any(|m| !(0..=super::alarms::MAX_LEAD_MINUTES).contains(m)) {
+            if reminders.len() > 5
+                || reminders
+                    .iter()
+                    .any(|m| !(0..=super::alarms::MAX_LEAD_MINUTES).contains(m))
+            {
                 return Err(CoreError::Other(
                     "choose at most five reminders within four weeks of the event".into(),
                 ));
@@ -301,14 +305,21 @@ pub(crate) fn graph_recurrence_in(
             .and_then(|(ms, _)| Utc.timestamp_millis_opt(ms).single())
             .ok_or_else(|| CoreError::Other("invalid recurrence end".into()))?;
         range["type"] = "endDate".into();
-        range["endDate"] = zone.map_or(end.naive_utc(),|zone| end.with_timezone(&zone).naive_local())
-            .format("%Y-%m-%d").to_string().into();
+        range["endDate"] = zone
+            .map_or(end.naive_utc(), |zone| {
+                end.with_timezone(&zone).naive_local()
+            })
+            .format("%Y-%m-%d")
+            .to_string()
+            .into();
     }
     Ok(serde_json::json!({"pattern":pattern,"range":range}))
 }
 
 /// Read a recurrence limit for the form without exposing the ICS parser.
-pub fn rule_end(value: &str) -> Option<(i64,bool)> { super::parse_dt(value) }
+pub fn rule_end(value: &str) -> Option<(i64, bool)> {
+    super::parse_dt(value)
+}
 
 pub(crate) fn time_zone(raw: &str, uid: &str) -> Option<String> {
     let parts = CalendarParts::parse(raw);
@@ -432,14 +443,22 @@ pub fn read(raw: &str, uid: &str, occurrence: Option<i64>) -> EventEditorDetails
 pub(crate) fn detached_copy(raw: &str, uid: &str, new_uid: &str) -> String {
     let mut parts = CalendarParts::parse(raw);
     let zones = parts.zones();
-    parts.components.retain(|component| component.kind != "VEVENT"
-        || CalendarParts::event_key(component,&zones).is_some_and(|key| key.uid == uid));
+    parts.components.retain(|component| {
+        component.kind != "VEVENT"
+            || CalendarParts::event_key(component, &zones).is_some_and(|key| key.uid == uid)
+    });
     for component in parts.components.iter_mut().filter(|c| c.kind == "VEVENT") {
         let mut depth = 0usize;
         for line in &mut component.lines {
-            if line.to_ascii_uppercase().starts_with("BEGIN:") { depth += 1; }
-            if depth == 1 && property_is(line,&["UID"]) { *line = format!("UID:{}",escape(new_uid)); }
-            if line.to_ascii_uppercase().starts_with("END:") { depth = depth.saturating_sub(1); }
+            if line.to_ascii_uppercase().starts_with("BEGIN:") {
+                depth += 1;
+            }
+            if depth == 1 && property_is(line, &["UID"]) {
+                *line = format!("UID:{}", escape(new_uid));
+            }
+            if line.to_ascii_uppercase().starts_with("END:") {
+                depth = depth.saturating_sub(1);
+            }
         }
     }
     parts.render()
@@ -523,8 +542,12 @@ pub(crate) fn apply(
     // existing zone. Fall back to UTC if the OS cannot identify its zone.
     let local_clock = before.rrule.is_none() && patch.rrule.as_ref().is_some_and(|r| !r.is_empty());
     let zone = local_clock
-        .then(|| std::env::var("TZ").ok().filter(|id| id.parse::<chrono_tz::Tz>().is_ok())
-            .or_else(|| iana_time_zone::get_timezone().ok()))
+        .then(|| {
+            std::env::var("TZ")
+                .ok()
+                .filter(|id| id.parse::<chrono_tz::Tz>().is_ok())
+                .or_else(|| iana_time_zone::get_timezone().ok())
+        })
         .flatten()
         .and_then(|id| id.parse::<chrono_tz::Tz>().ok());
     let mut depth = 0usize;

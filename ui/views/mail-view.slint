@@ -72,6 +72,9 @@ export component MailView inherits FocusScope {
     in-out property <int> settings_sign_in_account: -1;
     // The account whose settings Settings shows open.
     in-out property <int> settings_open_account: -1;
+    // A work Outlook account Settings adds a shared mailbox to once it shows
+    // the account.
+    in-out property <int> settings_add_shared_account: -1;
     in-out property <string> compact-page: "list";
     in-out property <bool> folders-open: false;
     private property <bool> focus-search-after-page-change: false;
@@ -296,6 +299,13 @@ export component MailView inherits FocusScope {
         root.open-settings("Accounts");
     }
 
+    // An Outlook account heading's Add shared mailbox: Settings opens on
+    // Accounts with the dialog that adds one to that account.
+    function add-shared-mailbox(account-id: int) {
+        root.settings_add_shared_account = account-id;
+        root.open-settings("Accounts");
+    }
+
     changed layout-mode => {
         if (root.layout-mode == "minimal") {
             root.compact-page = "list";
@@ -381,6 +391,7 @@ export component MailView inherits FocusScope {
                     root.open-settings("Accounts");
                 }
                 account-settings(account-id) => { root.show-account-settings(account-id); }
+                add-shared-mailbox(account-id) => { root.add-shared-mailbox(account-id); }
             }
 
             desktop-list-pane := MailListPane {
@@ -576,6 +587,7 @@ export component MailView inherits FocusScope {
                     root.open-settings("Accounts");
                 }
                 account-settings(account-id) => { root.show-account-settings(account-id); }
+                add-shared-mailbox(account-id) => { root.add-shared-mailbox(account-id); }
             }
 
             compact-list-pane := MailListPane {
@@ -820,6 +832,10 @@ export component MailView inherits FocusScope {
                 account-settings(account-id) => {
                     root.folders-open = false;
                     root.show-account-settings(account-id);
+                }
+                add-shared-mailbox(account-id) => {
+                    root.folders-open = false;
+                    root.add-shared-mailbox(account-id);
                 }
             }
         }

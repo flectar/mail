@@ -1339,24 +1339,31 @@ mod tests {
     #[test]
     fn editor_metadata_payloads_preserve_absent_fields_and_clear_explicitly() {
         let payload = event_payload(&GraphEvent {
-            body:Some("<p><b>Agenda</b></p>".into()),html:true,
-            categories:Some(vec!["Work".into()]),recurrence:Some(serde_json::Value::Null),
-            time_zone:Some("Europe/Copenhagen".into()),
-            times:Some(GraphTimes {start_ms:1_796_000_000_000,end_ms:1_796_003_600_000,all_day:false}),
+            body: Some("<p><b>Agenda</b></p>".into()),
+            html: true,
+            categories: Some(vec!["Work".into()]),
+            recurrence: Some(serde_json::Value::Null),
+            time_zone: Some("Europe/Copenhagen".into()),
+            times: Some(GraphTimes {
+                start_ms: 1_796_000_000_000,
+                end_ms: 1_796_003_600_000,
+                all_day: false,
+            }),
             ..Default::default()
-        }).unwrap();
-        assert_eq!(payload["body"]["contentType"],"html");
-        assert_eq!(payload["categories"],serde_json::json!(["Work"]));
+        })
+        .unwrap();
+        assert_eq!(payload["body"]["contentType"], "html");
+        assert_eq!(payload["categories"], serde_json::json!(["Work"]));
         assert!(payload["recurrence"].is_null());
-        assert_eq!(payload["start"]["timeZone"],"Europe/Copenhagen");
-        assert_eq!(payload["start"]["dateTime"],"2026-11-30T01:53:20");
+        assert_eq!(payload["start"]["timeZone"], "Europe/Copenhagen");
+        assert_eq!(payload["start"]["dateTime"], "2026-11-30T01:53:20");
         assert!(!payload.as_object().unwrap().contains_key("subject"));
         let pulled = parse_delta_event(&serde_json::json!({
             "id":"a","categories":["Work"],"body":{"contentType":"html","content":"<p><b>Agenda</b></p>"},
             "start":{"dateTime":"2026-11-30T00:53:20","timeZone":"UTC"}
         })).unwrap();
-        assert_eq!(pulled.editor.categories,vec!["Work"]);
-        assert_eq!(pulled.editor.html.as_deref(),Some("<p><b>Agenda</b></p>"));
+        assert_eq!(pulled.editor.categories, vec!["Work"]);
+        assert_eq!(pulled.editor.html.as_deref(), Some("<p><b>Agenda</b></p>"));
     }
 
     #[test]

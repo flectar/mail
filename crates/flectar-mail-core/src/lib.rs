@@ -51,6 +51,7 @@ pub mod scheduler;
 pub mod search;
 pub mod sender_identities;
 mod server_rules;
+pub mod shared_mailboxes;
 mod sieve;
 pub mod signatures;
 pub mod smtp;
@@ -333,11 +334,36 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
             .smtp_username
             .as_ref()
             .is_some_and(|username| username.len() > 512)
+        || config
+            .settings
+            .connection
+            .oauth_login_email
+            .as_ref()
+            .is_some_and(|login| login.len() > 320)
         || config.jmap_url.len() > 2048
         || config.incoming_host.len() > 253
         || config.smtp_host.len() > 253
     {
         return Err(CoreError::Other("an account field is too long".into()));
+    }
+    if let Some(login) = config
+        .settings
+        .connection
+        .oauth_login_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|login| !login.is_empty())
+    {
+        if config.provider != Provider::Microsoft || config.auth_kind != AuthKind::Oauth2 {
+            return Err(CoreError::Other(format!(
+                "delegated OAuth sign-in is only supported for Microsoft 365 accounts ({email})"
+            )));
+        }
+        if normalize_account_email(login).is_none() {
+            return Err(CoreError::Other(format!(
+                "invalid delegated sign-in address for {email}: {login}"
+            )));
+        }
     }
     // Only an SMTP server may take mail without a sign-in (#252).
     if config.settings.connection.incoming_login == LoginMethod::None {
@@ -3224,6 +3250,8 @@ impl Core {
 
         let display_name = outcome.display_name.clone();
         let avatar_url = outcome.avatar_url.clone();
+        let mut settings = AccountSettings::new(servers.connection());
+        settings.microsoft_tenant = outcome.microsoft_tenant.clone();
         let id = self
             .db
             .write(move |conn| {
@@ -3244,7 +3272,7 @@ impl Core {
                         smtp_host: servers.smtp_host,
                         smtp_port: servers.smtp_port,
                     },
-                    &AccountSettings::new(servers.connection()),
+                    &settings,
                     repo::accounts::CREDENTIAL_SETUP_STATE,
                 )
             })
@@ -3297,9 +3325,17 @@ impl Core {
         account_id: i64,
         open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
     ) -> Result<Account> {
+        // A shared mailbox opens with its Outlook account's sign-in, so that
+        // account signs in again, and the shared mailbox resumes with it.
         let account = self
             .db
-            .read(move |conn| repo::accounts::get(conn, account_id))
+            .read(move |conn| {
+                let account_id = match repo::accounts::get_config(conn, account_id)? {
+                    Some(config) => repo::accounts::token_owner(conn, &config)?,
+                    None => account_id,
+                };
+                repo::accounts::get(conn, account_id)
+            })
             .await?
             .ok_or_else(|| CoreError::NotFound("account".into()))?;
         // Only OAuth mailboxes reauth through the browser; password/IMAP
@@ -3358,6 +3394,13 @@ impl Core {
     /// SyncNow; if no actor is live (e.g. right after launch), one starts so
     /// the credentials take effect.
     pub(crate) async fn resume_account(&self, account_id: i64) -> Result<()> {
+        self.resume_signed_in(account_id).await?;
+        // The shared mailboxes it opens resume with it.
+        self.wake_shared_mailboxes().await
+    }
+
+    /// [`Core::resume_account`] for the one account.
+    pub(crate) async fn resume_signed_in(&self, account_id: i64) -> Result<()> {
         self.db
             .write(move |conn| repo::accounts::set_sync_state(conn, account_id, "idle"))
             .await?;
@@ -3414,6 +3457,7 @@ impl Core {
 
         let display_name = outcome.display_name.clone();
         let avatar_url = outcome.avatar_url.clone();
+        let tenant = outcome.microsoft_tenant.clone();
         let stored = async {
             self.tokens
                 .store_initial(
@@ -3432,7 +3476,8 @@ impl Core {
                         account_id,
                         display_name.as_deref(),
                         avatar_url.as_deref(),
-                    )
+                    )?;
+                    repo::accounts::set_microsoft_tenant(conn, account_id, tenant.as_deref())
                 })
                 .await
         }
@@ -3834,6 +3879,25 @@ impl Core {
     }
 
     pub async fn remove_account(&self, account_id: i64) -> Result<()> {
+        // Shared mailboxes open with the account's sign-in, so they go with
+        // it, first, so that none is left without one.
+        let shared = self
+            .db
+            .read(
+                move |conn| match repo::accounts::get_config(conn, account_id)? {
+                    Some(config) => repo::accounts::shared_mailboxes_of(conn, &config),
+                    None => Ok(Vec::new()),
+                },
+            )
+            .await?;
+        for mailbox in shared {
+            self.remove_one_account(mailbox.id).await?;
+        }
+        self.remove_one_account(account_id).await
+    }
+
+    /// [`Core::remove_account`] for the one account.
+    async fn remove_one_account(&self, account_id: i64) -> Result<()> {
         let created_at = chrono::Utc::now().timestamp_millis();
         self.db
             .write(move |conn| {
@@ -6076,7 +6140,13 @@ impl Core {
             },
             AuthKind::Oauth2 => imap::ImapCredentials::XOAuth2 {
                 user: config.username.clone(),
-                access_token: self.tokens.access_token(config.id, config.provider).await?,
+                access_token: self
+                    .tokens
+                    .access_token(
+                        sync::engine::token_owner(&self.db, config).await?,
+                        config.provider,
+                    )
+                    .await?,
             },
         };
         imap::connect_as(
@@ -8799,12 +8869,14 @@ impl Core {
                         schedulings.insert(calendar.connection_id, scheduling);
                     }
                 }
-                let expanded_graph_series = conn.prepare(
-                    "SELECT DISTINCT master.id FROM calendar_events master
+                let expanded_graph_series = conn
+                    .prepare(
+                        "SELECT DISTINCT master.id FROM calendar_events master
                      JOIN calendar_events occurrence ON occurrence.calendar_id = master.calendar_id
                        AND occurrence.series_master_id = master.caldav_href
-                     WHERE master.rrule IS NOT NULL AND occurrence.deleted = 0"
-                )?.query_map([],|row| row.get::<_,i64>(0))?
+                     WHERE master.rrule IS NOT NULL AND occurrence.deleted = 0",
+                    )?
+                    .query_map([], |row| row.get::<_, i64>(0))?
                     .collect::<rusqlite::Result<HashSet<_>>>()?;
                 Ok((
                     repo::calendar::list_range(conn, start_ms, end_ms)?,
@@ -9098,6 +9170,14 @@ impl Core {
 
     /// Write a just-created event into the Microsoft 365 calendar via Graph.
     async fn push_event_to_graph(&self, account_id: i64, event_id: i64) -> Result<()> {
+        if self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, account_id))
+            .await?
+            .is_some_and(|config| config.is_shared_mailbox())
+        {
+            return Ok(());
+        }
         let token = self
             .tokens
             .access_token_for_scope(
@@ -10348,13 +10428,27 @@ impl Core {
         open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
     ) -> Result<String> {
         let scope = scopes.join(" ");
-        let account = self
+        let (account, config) = self
             .db
-            .read(move |conn| repo::accounts::get(conn, account_id))
-            .await?
-            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+            .read(move |conn| {
+                Ok((
+                    repo::accounts::get(conn, account_id)?,
+                    repo::accounts::get_config(conn, account_id)?,
+                ))
+            })
+            .await?;
+        let account = account.ok_or_else(|| CoreError::NotFound("account".into()))?;
+        let config = config.ok_or_else(|| CoreError::NotFound("account".into()))?;
         if account.provider != Provider::Microsoft {
             return Err(CoreError::Auth("needs a Microsoft account".into()));
+        }
+        // Graph would act on the signed-in user's own mailbox, calendar and
+        // OneDrive, which a shared mailbox's Outlook account signs in as.
+        if config.is_shared_mailbox() {
+            return Err(CoreError::Other(format!(
+                "{} is a shared mailbox, which opens for mail only: its calendar, Teams meetings, automatic replies and OneDrive aren't available here",
+                config.email
+            )));
         }
 
         match self
@@ -17550,6 +17644,61 @@ mod account_backup_import_tests {
 
         pop3.incoming_host.clear();
         assert!(validate_portable_account(&pop3).is_err());
+    }
+
+    #[test]
+    fn microsoft_shared_mailbox_delegated_login_validation() {
+        let mut shared = portable_imap("shared@contoso.com");
+        shared.provider = Provider::Microsoft;
+        shared.auth_kind = AuthKind::Oauth2;
+        shared.settings.connection.oauth_login_email = Some("delegate@contoso.com".into());
+        validate_portable_account(&shared).unwrap();
+
+        // Invalid delegate email is rejected.
+        let mut invalid = shared.clone();
+        invalid.settings.connection.oauth_login_email = Some("not-an-email".into());
+        assert!(validate_portable_account(&invalid).is_err());
+
+        // Non-Microsoft accounts cannot use delegated OAuth login.
+        let mut generic = portable_imap("shared@example.com");
+        generic.settings.connection.oauth_login_email = Some("delegate@example.com".into());
+        assert!(validate_portable_account(&generic).is_err());
+    }
+
+    #[tokio::test]
+    async fn imported_shared_mailboxes_keep_graph_features_off() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+
+        let mut shared = portable_imap("shared@contoso.com");
+        shared.provider = Provider::Microsoft;
+        shared.auth_kind = AuthKind::Oauth2;
+        shared.settings.connection.oauth_login_email = Some("delegate@contoso.com".into());
+        core.import_account_configs(vec![shared]).await.unwrap();
+        let configs = core.list_account_configs().await.unwrap();
+        let cfg = configs
+            .iter()
+            .find(|c| c.email == "shared@contoso.com")
+            .unwrap();
+        assert!(cfg.is_shared_mailbox());
+        assert_eq!(cfg.shared_mailbox_owner(), Some("delegate@contoso.com"));
+
+        // Graph features (e.g., Teams meetings) must be blocked on shared mailboxes
+        // so they never act on the delegate user's personal /me resources.
+        let err = core
+            .create_teams_meeting(cfg.id, "Test", 1_700_000_000_000, 1_700_003_600_000, |_| {
+                Ok(())
+            })
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            err.to_string()
+                .starts_with("shared@contoso.com is a shared mailbox, which opens for mail only"),
+            "unexpected error: {err}"
+        );
     }
 
     #[tokio::test]

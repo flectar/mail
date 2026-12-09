@@ -745,10 +745,13 @@ async fn resolve_conflict(
                 row2.event.all_day,
             )?;
             let copy = crate::calendar::editor::detached_copy(
-                &build_put_body(&row2,None),&row2.ical_uid,&conflict_uid);
-            repo::calendar::set_series_copy(&tx,conflict_id,&copy,row2.event.rrule.as_deref())?;
+                &build_put_body(&row2, None),
+                &row2.ical_uid,
+                &conflict_uid,
+            );
+            repo::calendar::set_series_copy(&tx, conflict_id, &copy, row2.event.rrule.as_deref())?;
             if let Some(minutes) = &row2.chosen_reminders {
-                repo::event_reminders::choose(&tx,conflict_id,minutes)?;
+                repo::event_reminders::choose(&tx, conflict_id, minutes)?;
             }
             // Then let the server version replace the original row.
             let events = parse_ics(&ics);
@@ -1445,15 +1448,20 @@ mod tests {
         let id = seed_synced_event(&db).await;
         db.write(move |c| {
             repo::calendar::update_local_fields(c, &edit(id), &[])?;
-            crate::event_editor::apply_in(c,id,None,&crate::calendar::editor::EventEditorPatch {
-                categories:Some(vec!["Keep my edit".into()]),
-                html:Some("<p><b>My agenda</b></p>".into()),
-                rrule:Some("FREQ=WEEKLY;COUNT=4".into()),
-                reminders:Some(vec![5,60]),
-            })
+            crate::event_editor::apply_in(
+                c,
+                id,
+                None,
+                &crate::calendar::editor::EventEditorPatch {
+                    categories: Some(vec!["Keep my edit".into()]),
+                    html: Some("<p><b>My agenda</b></p>".into()),
+                    rrule: Some("FREQ=WEEKLY;COUNT=4".into()),
+                    reminders: Some(vec![5, 60]),
+                },
+            )
         })
-            .await
-            .unwrap();
+        .await
+        .unwrap();
 
         let precondition = DavResponse {
             dav: None,
@@ -1478,18 +1486,34 @@ mod tests {
         let summaries: Vec<_> = events.iter().filter_map(|e| e.summary.clone()).collect();
         assert!(summaries.iter().any(|s| s == "Server truth"));
         assert!(summaries.iter().any(|s| s.contains("(conflict copy)")));
-        let conflict = events.iter().find(|e| e.summary.as_deref().is_some_and(|s| s.contains("(conflict copy)"))).unwrap();
-        assert_eq!(conflict.account_id,0,"a conflict copy never returns to the server");
-        assert_eq!(conflict.rrule.as_deref(),Some("FREQ=WEEKLY;COUNT=4"));
+        let conflict = events
+            .iter()
+            .find(|e| {
+                e.summary
+                    .as_deref()
+                    .is_some_and(|s| s.contains("(conflict copy)"))
+            })
+            .unwrap();
+        assert_eq!(
+            conflict.account_id, 0,
+            "a conflict copy never returns to the server"
+        );
+        assert_eq!(conflict.rrule.as_deref(), Some("FREQ=WEEKLY;COUNT=4"));
         let conflict_id = conflict.id;
         db.read(move |c| {
-            let row = repo::calendar::sync_row_for(c,conflict_id)?.unwrap();
-            let details = crate::calendar::editor::read(row.ical_raw.as_deref().unwrap(),&row.ical_uid,None);
-            assert_eq!(details.categories,vec!["Keep my edit"]);
+            let row = repo::calendar::sync_row_for(c, conflict_id)?.unwrap();
+            let details = crate::calendar::editor::read(
+                row.ical_raw.as_deref().unwrap(),
+                &row.ical_uid,
+                None,
+            );
+            assert_eq!(details.categories, vec!["Keep my edit"]);
             assert!(details.html.unwrap().contains("<b>My agenda</b>"));
-            assert_eq!(row.chosen_reminders,Some(vec![5,60]));
+            assert_eq!(row.chosen_reminders, Some(vec![5, 60]));
             Ok(())
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert!(
             db.read(|c| repo::calendar::dirty_rows(c, 1))
                 .await
