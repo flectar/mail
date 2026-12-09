@@ -131,6 +131,12 @@ pub(crate) fn clipboard_html() -> Option<String> {
     None
 }
 
+/// The host does not read a picture from the clipboard; pictures paste as
+/// files picked through the document picker.
+pub(crate) fn clipboard_image_png() -> Option<Vec<u8>> {
+    None
+}
+
 static SELLS_SYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Whether this copy may send people to the web checkout for Flectar Mail
@@ -143,6 +149,21 @@ pub(crate) fn sells_sync() -> bool {
 /// Say whether Google Play installed this copy, before the app starts.
 pub fn installed_by_play(play: bool) {
     SELLS_SYNC.store(!play, std::sync::atomic::Ordering::Relaxed);
+}
+
+static APP_SIGNING: OnceLock<super::AppSigning> = OnceLock::new();
+
+/// Say which certificate signed this copy, by the SHA-1 and SHA-256 digests
+/// of its DER encoding, before the app starts.
+pub fn signed_with(sha1: &[u8], sha256: &[u8]) {
+    let _ = APP_SIGNING.set(super::AppSigning::from_digests(sha1, sha256));
+}
+
+/// The certificate that signed this copy. Google picks the Cloud project for
+/// a sign-in from it, through Play services, rather than from a client ID.
+pub(crate) fn app_signing() -> Option<&'static super::AppSigning> {
+    static UNKNOWN: super::AppSigning = super::AppSigning::unknown();
+    Some(APP_SIGNING.get().unwrap_or(&UNKNOWN))
 }
 
 /// How this device appears in Flectar Mail Sync's device list: by its model,

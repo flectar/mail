@@ -360,13 +360,12 @@ pub(crate) fn store_body(
         parsed.text.as_deref(),
         parsed.html.as_deref(),
         Some(raw_path),
-        // Real files only, mirroring BODYSTRUCTURE's disposition check and
-        // the message-card footer (both ignore inline images), so the list
-        // paperclip stays consistent before and after the body arrives.
+        // Real files only, by the rule BODYSTRUCTURE's plan follows, so the
+        // list paperclip stays the same before and after the body arrives.
         parsed
             .attachments
             .iter()
-            .any(|attachment| !attachment.is_inline),
+            .any(crate::mime::ParsedAttachment::is_file),
         Some(&parsed.snippet),
     )?;
     repo::messages::fill_list_headers(

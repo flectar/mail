@@ -341,7 +341,10 @@ Flectar Mail is in development and not yet stable. Preview builds are on
 
 Builds without OAuth app keys keep Gmail and Outlook sign-in disabled. Use the
 **Sign-in settings** cog on the welcome screen to add your own Google or
-Microsoft app registration, or connect an IMAP, POP3, or JMAP account.
+Microsoft app registration, or connect an IMAP, POP3, or JMAP account. On
+Android, Gmail sign-in through your own Google project needs a copy of the app
+signed with your own key, as the
+[installation guide](docs/install.md#using-your-own-google-cloud-project) describes.
 
 The [installation guide](docs/install.md) covers install commands, the Linux
 keyring and desktop portal, Flatpak and RPM notes, verifying downloads, Android

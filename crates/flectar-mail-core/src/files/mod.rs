@@ -199,15 +199,15 @@ fn attachment_page(
     query: &str,
     before: Option<i64>,
 ) -> Result<Vec<AttachmentFile>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(concat!(
                 "SELECT a.id, m.account_id, m.thread_id, COALESCE(NULLIF(a.filename,''),'attachment'),
                  COALESCE(a.mime_type,'application/octet-stream'), COALESCE(a.size,0),
                  trim(COALESCE(m.from_name,'') || ' ' || COALESCE(m.from_addr,'')), m.subject, m.date,
                  a.file_path IS NOT NULL FROM attachments a JOIN messages m ON m.id=a.message_id
                  WHERE (?1 IS NULL OR m.account_id=?1) AND (?2 IS NULL OR a.id < ?2)
-                 AND (a.is_inline=0 OR length(COALESCE(a.filename,''))>0)
+                 AND ", crate::db::repo::is_a_file!("a"), "
                  AND (?3='' OR a.id IN (SELECT rowid FROM attachment_files_fts WHERE attachment_files_fts MATCH ?3) OR a.id IN (SELECT rowid FROM attachment_text_fts WHERE attachment_text_fts MATCH ?3))
-                 ORDER BY a.id DESC LIMIT ?4")?;
+                 ORDER BY a.id DESC LIMIT ?4"))?;
     Ok(stmt
         .query_map(
             params![account, before, query, (PAGE_SIZE + 1) as i64],
@@ -232,7 +232,8 @@ fn attachment_page(
 
 impl Core {
     /// SQL pagination never hydrates message bodies or marks messages read.
-    /// Includes named inline parts, but hides unnamed signature/CID images.
+    /// Lists every part that counts as a file by its headers, leaving out the
+    /// images a body shows through `cid:` links, as signatures' logos.
     pub async fn attachment_files(
         &self,
         account: Option<i64>,

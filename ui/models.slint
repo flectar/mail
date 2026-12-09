@@ -110,6 +110,9 @@ export struct MailboxRow {
     has_custom_color: bool,
     // Account rows only.
     status: AccountStatus,
+    // Account rows only: a work or school Outlook account, whose menu adds
+    // shared mailboxes.
+    opens_shared_mailboxes: bool,
 }
 
 // How Gmail's label list shows a Gmail label, Gmail's "Show in label list"
@@ -462,6 +465,14 @@ export struct AccountRow {
     carddav_status: string,
     carddav_url: string,
     carddav_username: string,
+    // A Microsoft 365 shared mailbox: the address of the Outlook account it
+    // was added from, whose sign-in opens it. Empty for other accounts.
+    opened_with: string,
+    // A work or school Outlook account, which can add shared mailboxes.
+    opens_shared_mailboxes: bool,
+    // The shared mailboxes that open with this account's sign-in, which go
+    // when it's removed.
+    shared_mailbox_count: int,
 }
 
 export struct EmailLink {
@@ -731,6 +742,9 @@ export global EmailReader {
     callback retry-images();
     in-out property <int> failed-images;
     pure callback link-at(float, float) -> string;
+    // The attachment the image at a point shows, as its id, or "" when no
+    // image of the message's own is there.
+    pure callback image-at(float, float) -> string;
     // A name and address as one mailbox, quoted as a header would quote it.
     pure callback mailbox-text(string, string) -> string;
     callback command(string);
@@ -746,6 +760,8 @@ export global EmailReader {
     in-out property <float> width-ratio: 1;
     in-out property <string> destination;
     in-out property <string> context-link;
+    // The attachment the image under the body's menu shows.
+    in-out property <string> context-image;
     in-out property <string> query;
     in-out property <string> find-status;
     in-out property <string> notice;
@@ -782,6 +798,10 @@ export global MailAttachments {
     in-out property <[MailAttachment]> rows;
     // The rows' names, for the reader's attachments menu.
     in-out property <[string]> names;
+    // The body shows as the message draws it, so the rows leave out the
+    // images it shows. Views that show it as text list every file.
+    in-out property <bool> body-drawn: true;
+    callback view-changed();
     in-out property <bool> open: false;
     in-out property <bool> busy: false;
     in-out property <string> name;

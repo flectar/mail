@@ -106,7 +106,9 @@ and stable tags. The Google Play workflow keeps only the App Bundle. Its APK
 is signed with the upload key and exists only to be checked. In both,
 `--preview` permits missing bundled OAuth registrations for prerelease
 versions only, and it never changes the signing key. Stable versions require
-complete OAuth registrations.
+the Microsoft registration. The Google one stays optional: Google finds the
+Cloud project for a sign-in from the app's signing certificate, so a bundled
+Google client ID only opens Gmail sign-in through Flectar Mail's own project.
 
 Version codes are derived by `scripts/android-version-code.py`:
 

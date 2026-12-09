@@ -140,7 +140,7 @@ pub(crate) async fn account_auth(
 ) -> Result<SmtpAuth> {
     Ok(match config.auth_kind {
         AuthKind::Oauth2 => {
-            SmtpAuth::XOAuth2(ctx.tokens.access_token(config.id, config.provider).await?)
+            SmtpAuth::XOAuth2(crate::sync::engine::access_token(ctx, config).await?)
         }
         AuthKind::Password if config.settings.connection.smtp_login == LoginMethod::None => {
             SmtpAuth::None
@@ -364,9 +364,19 @@ fn map_smtp_sign_in_error(
     match error.status().map(u16::from) {
         // Not an Auth error, which holds a send until the account signs in
         // again. The 535 in its text fails the send for good instead.
-        Some(535) if smtp_auth_turned_off(&error) => CoreError::Smtp(format!(
-            "{host} has Authenticated SMTP turned off for this mailbox, so apps can't send mail from it. An administrator can turn it on for the mailbox ({error})"
-        )),
+        Some(535) if smtp_auth_turned_off(&error) => {
+            CoreError::Smtp(match cfg.shared_mailbox_owner() {
+                // The reply comes before the sender is named, so it's about
+                // the account that signs in: a shared mailbox's Outlook
+                // account.
+                Some(owner) => format!(
+                    "{host} has Authenticated SMTP turned off for {owner}, the account this shared mailbox sends through, so apps can't send mail from either. An administrator can turn it on for {owner} ({error})"
+                ),
+                None => format!(
+                    "{host} has Authenticated SMTP turned off for this mailbox, so apps can't send mail from it. An administrator can turn it on for the mailbox ({error})"
+                ),
+            })
+        }
         Some(535) => CoreError::Auth(match auth {
             SmtpAuth::Password(_) | SmtpAuth::None => {
                 format!("{host} rejected the username {user} or its password ({error})")
@@ -374,7 +384,7 @@ fn map_smtp_sign_in_error(
             SmtpAuth::XOAuth2(_) => {
                 format!(
                     "{host} rejected the OAuth sign-in for {} ({error})",
-                    cfg.username
+                    cfg.smtp_oauth_username()
                 )
             }
         }),
@@ -419,7 +429,7 @@ fn smtp_auth(auth: &SmtpAuth, cfg: &AccountConfig) -> Option<(Credentials, Vec<M
             },
         )),
         SmtpAuth::XOAuth2(token) => Some((
-            Credentials::new(cfg.username.clone(), token.clone()),
+            Credentials::new(cfg.smtp_oauth_username().to_owned(), token.clone()),
             vec![Mechanism::Xoauth2],
         )),
         SmtpAuth::None => None,

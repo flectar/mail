@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Reject invalid bundled Android OAuth IDs without printing configuration values.
 
-Preview APKs may omit either provider. Production builds require both. Local
+Preview APKs may omit either provider. Production builds require Microsoft's.
+Google's stays optional: Google finds the Cloud project for an Android app from
+its signing certificate, so a bundled Google ID only opens sign-in through
+Flectar Mail's own project, and copies signed with another key need none. Local
 validation cannot establish that an app is registered or that consent is allowed.
 """
 import argparse
@@ -10,14 +13,14 @@ import re
 import sys
 
 
-def verify(environment, require_all=False):
+def verify(environment, production=False):
     for provider, variable in (
         ("Google", "FLECTAR_GOOGLE_ANDROID_CLIENT_ID"),
         ("Microsoft", "FLECTAR_MICROSOFT_ANDROID_CLIENT_ID"),
     ):
         value = environment.get(variable, "").strip()
         if not value:
-            if require_all:
+            if production and provider == "Microsoft":
                 raise ValueError(f"Production Android build requires {variable}.")
             continue
         if provider == "Microsoft":
@@ -33,16 +36,16 @@ def verify(environment, require_all=False):
         if not valid:
             raise ValueError(
                 f"{variable} is not a valid {provider} application ID. "
-                "Use a real app registration, or omit it for a preview without bundled sign-in."
+                "Use a real app registration, or omit it to build without bundled sign-in."
             )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--require-all", action="store_true")
+    parser.add_argument("--production", action="store_true")
     args = parser.parse_args()
     try:
-        verify(os.environ, args.require_all)
+        verify(os.environ, args.production)
     except ValueError as error:
         print(error, file=sys.stderr)
         sys.exit(1)
