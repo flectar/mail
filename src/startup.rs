@@ -1012,8 +1012,28 @@ pub(crate) fn spawn_core_event_listener(
 
 pub(crate) fn refresh_oauth_availability(app: &AppWindow) {
     use flectar_mail_core::{models::Provider, oauth::providers::resolve_credentials};
-    app.set_google_oauth_available(resolve_credentials(Provider::Gmail).is_ok());
+    app.set_google_oauth_available(crate::platform::google_sign_in_available());
     app.set_microsoft_oauth_available(resolve_credentials(Provider::Microsoft).is_ok());
+}
+
+/// Whether the user saved their own app keys here. A Google client ID counts
+/// only where Google sign-in uses one, which isn't where Google picks the
+/// project from the app's signing key.
+pub(crate) fn custom_oauth_configured(google_client_id: &str, ms_client_id: &str) -> bool {
+    let google = crate::platform::app_signing().is_none() && !google_client_id.trim().is_empty();
+    google || !ms_client_id.trim().is_empty()
+}
+
+/// What Sign-in settings show of the key that signed this copy.
+pub(crate) fn show_app_signing(app: &AppWindow) {
+    let Some(signing) = crate::platform::app_signing() else {
+        return;
+    };
+    let global = app.global::<crate::AndroidSigning>();
+    global.set_flectar_key(signing.flectar_key);
+    global.set_sha1(signing.sha1.as_str().into());
+    global.set_sha1_shown(signing.sha1_shown().into());
+    global.set_microsoft_hash(signing.microsoft_hash.as_str().into());
 }
 
 /// How messages show when they open, and how plain text looks (#544).
@@ -1046,9 +1066,10 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     refresh_oauth_availability(app);
     app.set_time_format(settings.time_format.as_str().into());
     crate::apply_language(app, &settings.language);
-    app.set_custom_oauth_configured(
-        !settings.google_client_id.trim().is_empty() || !settings.ms_client_id.trim().is_empty(),
-    );
+    app.set_custom_oauth_configured(custom_oauth_configured(
+        &settings.google_client_id,
+        &settings.ms_client_id,
+    ));
     app.set_google_client_id(settings.google_client_id.clone().into());
     app.set_google_client_secret(settings.google_client_secret.clone().into());
     app.set_ms_client_id(settings.ms_client_id.clone().into());

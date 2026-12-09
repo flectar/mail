@@ -13,7 +13,7 @@ pub const MAX_SIGNATURE_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_SIGNATURES_PER_ACCOUNT: usize = 20;
 
 pub fn plain_text(signature: &Signature) -> String {
-    let mut text = mail_parser::decoders::html::html_to_text(&signature.html);
+    let mut text = crate::mime::html_to_text(&signature.html);
     text.truncate(text.trim_end().len());
     let start = text.len() - text.trim_start().len();
     if start > 0 {
