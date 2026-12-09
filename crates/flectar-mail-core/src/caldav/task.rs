@@ -136,6 +136,8 @@ pub struct OccurrenceChange {
     /// How long it lasts, in ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub length: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor: Option<crate::calendar::editor::EventEditorPatch>,
 }
 
 impl OccurrenceChange {
@@ -148,6 +150,10 @@ impl OccurrenceChange {
             join_url: later.join_url.or(self.join_url),
             starts_at: later.starts_at.or(self.starts_at),
             length: later.length.or(self.length),
+            editor: match (self.editor, later.editor) {
+                (Some(earlier), Some(later)) => Some(earlier.then(later)),
+                (earlier, later) => later.or(earlier),
+            },
         }
     }
 }
@@ -160,20 +166,29 @@ impl QueuedOccurrence {
     pub(crate) fn applied(&self, raw: &str, uid: &str) -> Option<String> {
         use crate::calendar::edit::{OccurrenceEdit, occurrence_edited, without_occurrence};
         match &self.change {
-            Some(change) => occurrence_edited(
-                raw,
-                uid,
-                self.occurrence,
-                &OccurrenceEdit {
-                    summary: change.summary.as_deref(),
-                    location: change.location.as_deref(),
-                    description: change.description.as_deref(),
-                    join_url: change.join_url.as_deref(),
-                    starts_at: change.starts_at,
-                    length: change.length,
-                    stamp_ms: self.at,
-                },
-            ),
+            Some(change) => {
+                let copy = occurrence_edited(
+                    raw,
+                    uid,
+                    self.occurrence,
+                    &OccurrenceEdit {
+                        summary: change.summary.as_deref(),
+                        location: change.location.as_deref(),
+                        description: change.description.as_deref(),
+                        join_url: change.join_url.as_deref(),
+                        starts_at: change.starts_at,
+                        length: change.length,
+                        stamp_ms: self.at,
+                    },
+                )?;
+                match &change.editor {
+                    Some(patch) => {
+                        crate::calendar::editor::apply(&copy, uid, Some(self.occurrence), patch)
+                            .ok()
+                    }
+                    None => Some(copy),
+                }
+            }
             None => without_occurrence(raw, uid, self.occurrence, self.at),
         }
     }

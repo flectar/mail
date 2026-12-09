@@ -24,6 +24,8 @@ slint::slint! {
     import { Palette } from "std-widgets.slint";
     import { CalendarEventDialog } from "../ui/dialogs/calendar-event-dialog.slint";
     export { CalendarEditorCalendars, CalendarEditorTarget, CalendarEditorPickers } from "../ui/dialogs/calendar-event-dialog.slint";
+    export { CalendarEditorForm } from "../ui/components/calendar-editor-extras.slint";
+    export { CalendarDescription } from "../ui/components/calendar-description.slint";
     import { AppTheme } from "../ui/design-system.slint";
     export { MotionSettings } from "../ui/design-system.slint";
     export component CalendarEditorHarness inherits Window {
@@ -217,6 +219,7 @@ fn editor_submits_both_endpoints_and_preserves_series_scope_and_all_day_dates() 
                 account_id: "2".into(),
                 label: "Team · owner@calendar.example".into(),
                 local: false,
+                provider: "generic".into(),
             },
             CalendarEditorTarget {
                 account_id: "0".into(),
@@ -563,6 +566,42 @@ fn editor_submits_both_endpoints_and_preserves_series_scope_and_all_day_dates() 
     click(&ui, "Save");
     assert!(!saved.borrow().last().unwrap().series);
     ui.set_repeats(false);
+    // The full form uses production controls, not a second mock-up. Scrolling
+    // reaches its extra fields without moving the fixed Save/Cancel actions.
+    ui.window().set_size(slint::PhysicalSize::new(1320,1000));
+    ui.set_compact(false);
+    ui.set_all_day(false);
+    ui.set_dark(false);
+    render(&window,"extras-before-scroll");
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position:slint::LogicalPosition::new(660.,150.),delta_x:0.,delta_y:-350.,
+    });
+    render(&window,"extras-categories");
+    replace(&ui,"Categories","Work; Planning");
+    assert_eq!(ui.global::<CalendarEditorForm>().get_categories(),"Work; Planning");
+    click(&ui,"Repeat");
+    key(&ui,Key::Home.into());
+    key(&ui,Key::DownArrow.into());
+    key(&ui,Key::Return.into());
+    assert_eq!(ui.global::<CalendarEditorForm>().get_repeat_index(),1);
+    render(&window,"extras-recurrence");
+    ui.global::<CalendarEditorForm>().set_repeat_index(0);
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position:slint::LogicalPosition::new(660.,150.),delta_x:0.,delta_y:-3000.,
+    });
+    render(&window,"extras-description");
+    let formats = Rc::new(RefCell::new(Vec::new()));
+    let recorded = formats.clone();
+    ui.global::<CalendarDescription>().on_format(move |kind| { recorded.borrow_mut().push(kind.to_string()); });
+    click(&ui,"Bold");
+    assert_eq!(formats.borrow().last().map(String::as_str),Some("bold"));
+    assert!(labelled(&ui,"Event description").is_some());
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position:slint::LogicalPosition::new(660.,150.),delta_x:0.,delta_y:3000.,
+    });
+    render(&window,"extras-after-scroll");
+    ui.window().set_size(slint::PhysicalSize::new(390,844));
+    ui.set_compact(true);
     ui.set_all_day(true);
     ui.set_start_date("2026-12-10".into());
     ui.set_end_date("2026-12-12".into());

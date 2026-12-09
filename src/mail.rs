@@ -3279,6 +3279,45 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn event_editor_details(
+        &self,
+        id: i64,
+        occurrence: Option<i64>,
+    ) -> Result<flectar_mail_core::calendar::editor::EventEditorDetails, String> {
+        self.core
+            .event_editor_details(id, occurrence)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn create_event_with_details(
+        &self,
+        args: CreateEventArgs,
+        details: flectar_mail_core::calendar::editor::EventEditorPatch,
+    ) -> Result<CalendarEvent, String> {
+        if details.is_empty() {
+            return self.create_event(args).await;
+        }
+        self.core
+            .create_event_with_details(args, details)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn update_event_with_details(
+        &self,
+        args: flectar_mail_core::models::UpdateEventArgs,
+        details: flectar_mail_core::calendar::editor::EventEditorPatch,
+    ) -> Result<CalendarEvent, String> {
+        if details.is_empty() {
+            return self.update_event(args).await;
+        }
+        self.core
+            .update_event_with_details(args, details)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     /// The card above a message that carries a calendar. One that can't be
     /// read leaves the message without a card.
     pub async fn invitation_card(&self, message_id: i64) -> Option<InvitationCard> {
@@ -4783,13 +4822,10 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         can_block: !message.is_draft && !message.is_outgoing && message.from.email.contains('@'),
         sender_blocked: message.sender_blocked,
         invitation: None,
-        receipt: message
-            .receipt_request
-            .clone()
-            .map(|request| ReceiptAsk {
-                message_id: message.id,
-                request,
-            }),
+        receipt: message.receipt_request.clone().map(|request| ReceiptAsk {
+            message_id: message.id,
+            request,
+        }),
         returned_receipts: message.returned_receipts.clone(),
         verification_code: row.verification_code.clone(),
         account_uses_labels: row.account_uses_labels,

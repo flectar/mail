@@ -10,6 +10,7 @@ use std::{borrow::Cow, collections::HashMap};
 
 pub mod alarms;
 pub(crate) mod edit;
+pub mod editor;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct IcsAttendee {
@@ -428,6 +429,11 @@ fn resolve_dt(
     {
         let as_utc = Utc.from_utc_datetime(&naive).timestamp_millis();
         return Some((as_utc - off as i64 * 1000, false));
+    }
+    if let Some(zone) = tzid.and_then(|id| id.parse::<chrono_tz::Tz>().ok())
+        && let Ok(wall) = NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M%S")
+    {
+        return iana_instant(zone, wall).map(|ms| (ms, false));
     }
     parse_dt(v)
 }
@@ -1070,6 +1076,7 @@ pub(crate) struct SeriesClock(Clock);
 enum Clock {
     Utc,
     Zone(Vec<TzObservance>),
+    Iana(chrono_tz::Tz),
     Device,
 }
 
@@ -1101,7 +1108,9 @@ impl SeriesClock {
         // (see `resolve_dt`).
         match line_tzid(start).and_then(|tzid| zones.get(&tzid)) {
             Some(observances) => Self(Clock::Zone(observances.clone())),
-            None => Self(Clock::Device),
+            None => line_tzid(start)
+                .and_then(|id| id.parse().ok())
+                .map_or(Self(Clock::Device), |zone| Self(Clock::Iana(zone))),
         }
     }
 
@@ -1110,6 +1119,7 @@ impl SeriesClock {
         match &self.0 {
             Clock::Utc => Some(Utc.timestamp_millis_opt(ms).single()?.naive_utc()),
             Clock::Zone(observances) => zone_wall(observances, ms),
+            Clock::Iana(zone) => Some(zone.timestamp_millis_opt(ms).single()?.naive_local()),
             Clock::Device => Some(
                 chrono::Local
                     .timestamp_millis_opt(ms)
@@ -1125,6 +1135,7 @@ impl SeriesClock {
         match &self.0 {
             Clock::Utc => Some(Utc.from_utc_datetime(&wall).timestamp_millis()),
             Clock::Zone(observances) => zone_instant(observances, wall),
+            Clock::Iana(zone) => iana_instant(*zone, wall),
             Clock::Device => Some(
                 chrono::Local
                     .from_local_datetime(&wall)
@@ -1133,6 +1144,21 @@ impl SeriesClock {
             ),
         }
     }
+}
+
+fn iana_instant(zone: chrono_tz::Tz, wall: NaiveDateTime) -> Option<i64> {
+    use chrono::Offset;
+    if let Some(at) = zone.from_local_datetime(&wall).earliest() {
+        return Some(at.timestamp_millis());
+    }
+    // RFC 5545: a skipped wall time uses the offset before the gap.
+    let before = zone
+        .from_local_datetime(&(wall - Duration::days(1)))
+        .earliest()?;
+    Some(
+        wall.and_utc().timestamp_millis()
+            - i64::from(before.offset().fix().local_minus_utc()) * 1000,
+    )
 }
 
 /// The time `ms` reads in the zone `observances` describe: the one that zone

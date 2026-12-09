@@ -1,0 +1,212 @@
+import { ScrollView } from "std-widgets.slint";
+import { ComposeEditorTile } from "../models.slint";
+import { AppTheme, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { IconButton, LineEdit } from "controls.slint";
+import { Button } from "button.slint";
+import { Select } from "select.slint";
+
+// The same rich document and cosmic-text surface as the mail composer.
+// TextInput remains the native keyboard/IME/clipboard bridge.
+export global CalendarDescription {
+    in-out property <string> text;
+    in property <[ComposeEditorTile]> tiles;
+    in-out property <int> anchor;
+    in-out property <int> cursor;
+    in property <float> caret-x;
+    in property <float> caret-y;
+    in property <float> caret-height: 20;
+    in property <float> content-height: 180;
+    in-out property <float> editor-width;
+    in-out property <float> viewport-height: 180;
+    in-out property <float> scroll-y;
+    in-out property <string> preedit;
+    in property <bool> bold;
+    in property <bool> italic;
+    in property <bool> underline;
+    in property <bool> strike;
+    in-out property <int> family-index;
+    in-out property <int> size-index: 1;
+    out property <color> text-color: AppTheme.heading;
+    out property <color> link-color: AppTheme.accent;
+    out property <color> selection-color: AppTheme.accent;
+    out property <color> selected-text-color: ThemeUtilities.contrasting-foreground(AppTheme.accent);
+    callback edited(string, int, int);
+    callback selection(int, int);
+    callback format(string);
+    callback history(string);
+    callback pointer(float, float, string, bool);
+    callback key(string, bool, bool, bool, bool) -> bool;
+    callback repaint;
+}
+
+component FormatButton inherits IconButton {
+    in property <bool> compact;
+    width: root.compact ? LayoutMetrics.touch-target : 32px;
+    height: root.compact ? LayoutMetrics.touch-target : 32px;
+    icon-size: 16px;
+    icon-color: AppTheme.secondary;
+    ghost: true;
+    hover-background: AppTheme.control-bg;
+    active-background: AppTheme.accent-soft;
+    focus-on-click: false;
+}
+
+export component CalendarDescriptionEditor inherits VerticalLayout {
+    in property <bool> compact;
+    private property <length> input-caret-x;
+    private property <length> input-caret-y;
+    private property <color> ink: AppTheme.heading;
+    private property <bool> show-link: false;
+    private property <string> link;
+    spacing: 4px;
+    changed ink => { CalendarDescription.repaint(); }
+    function format(kind: string) {
+        CalendarDescription.format(kind);
+        input.focus();
+        input.set-selection-offsets(CalendarDescription.anchor, CalendarDescription.cursor);
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Select {
+            model: [@tr("Default font"), @tr("Serif"), @tr("Monospace")];
+            current-index <=> CalendarDescription.family-index;
+            compact: root.compact;
+            accessible-label: @tr("Description font");
+            selected => { root.format(self.current-index == 1 ? "family:serif" : self.current-index == 2 ? "family:monospace" : "family:default"); }
+        }
+        Select {
+            model: [@tr("Small"), @tr("Normal"), @tr("Large"), @tr("Huge")];
+            current-index <=> CalendarDescription.size-index;
+            compact: root.compact;
+            accessible-label: @tr("Description text size");
+            selected => { root.format(self.current-index == 0 ? "size:small" : self.current-index == 2 ? "size:large" : self.current-index == 3 ? "size:huge" : "size:normal"); }
+        }
+    }
+    HorizontalLayout {
+        spacing: 4px;
+        FormatButton { compact: root.compact; icon: @image-url("../icons/lucide/outline/bold.svg"); active: CalendarDescription.bold; tooltip-text: @tr("Bold"); clicked => { root.format("bold"); } }
+        FormatButton { compact: root.compact; icon: @image-url("../icons/lucide/outline/italic.svg"); active: CalendarDescription.italic; tooltip-text: @tr("Italic"); clicked => { root.format("italic"); } }
+        FormatButton { compact: root.compact; icon: @image-url("../icons/lucide/outline/typography.svg"); active: CalendarDescription.underline; tooltip-text: @tr("Underline"); clicked => { root.format("underline"); } }
+        FormatButton { compact: root.compact; icon: @image-url("../icons/lucide/outline/strikethrough.svg"); active: CalendarDescription.strike; tooltip-text: @tr("Strikethrough"); clicked => { root.format("strike"); } }
+        FormatButton { compact: root.compact; icon: @image-url("../icons/lucide/outline/remove-formatting.svg"); tooltip-text: @tr("Remove formatting"); clicked => { root.format("clear"); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    HorizontalLayout {
+        spacing: 4px;
+        FormatButton { compact: root.compact; icon: @image-url("../icons/lucide/outline/list-unordered.svg"); tooltip-text: @tr("Bulleted list"); clicked => { root.format("bullet"); } }
+        FormatButton { compact: root.compact; icon: @image-url("../icons/lucide/outline/list-ordered.svg"); tooltip-text: @tr("Numbered list"); clicked => { root.format("number"); } }
+        FormatButton { compact: root.compact; icon: @image-url("../icons/lucide/outline/undo.svg"); tooltip-text: @tr("Undo"); clicked => { CalendarDescription.history("undo"); input.focus(); input.set-selection-offsets(CalendarDescription.anchor, CalendarDescription.cursor); } }
+        FormatButton { compact: root.compact; icon: @image-url("../icons/lucide/outline/redo.svg"); tooltip-text: @tr("Redo"); clicked => { CalendarDescription.history("redo"); input.focus(); input.set-selection-offsets(CalendarDescription.anchor, CalendarDescription.cursor); } }
+        FormatButton { compact: root.compact; icon: @image-url("../icons/lucide/outline/link.svg"); tooltip-text: @tr("Add or change link"); clicked => { root.show-link = !root.show-link; } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    HorizontalLayout {
+        spacing: 4px;
+        for choice in [
+            {name: @tr("Default text color"), value: "none", ink: AppTheme.heading},
+            {name: @tr("Blue text"), value: "#1d4ed8", ink: #1d4ed8},
+            {name: @tr("Red text"), value: "#b91c1c", ink: #b91c1c},
+            {name: @tr("Green text"), value: "#166534", ink: #166534},
+        ] : FormatButton {
+            compact: root.compact;
+            icon: @image-url("../icons/lucide/outline/text-color.svg");
+            icon-color: choice.ink;
+            tooltip-text: choice.name;
+            clicked => { root.format("color:" + choice.value); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if root.show-link : HorizontalLayout {
+        spacing: 8px;
+        LineEdit { text <=> root.link; input-label: @tr("Link address"); placeholder-text: "https://"; }
+        Button { text: @tr("Apply"); clicked => { root.format("link:" + root.link); root.show-link = false; } }
+    }
+    Rectangle {
+        height: 210px;
+        border-width: 1px;
+        border-color: input.has-focus ? AppTheme.focus-ring : AppTheme.input-border;
+        border-radius: LayoutMetrics.corner-radius;
+        background: AppTheme.input-bg;
+        clip: true;
+        scroll := ScrollView {
+            x: 8px; y: 8px; width: parent.width - 16px; height: parent.height - 16px;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, CalendarDescription.content-height * 1px + 8px);
+            horizontal-scrollbar-policy: always-off;
+            private property <float> logical-width: self.visible-width / 1px;
+            private property <float> logical-height: self.visible-height / 1px;
+            private property <float> logical-y: self.content-y / 1px;
+            changed logical-width => { CalendarDescription.editor-width = self.logical-width; CalendarDescription.repaint(); }
+            changed logical-height => { CalendarDescription.viewport-height = self.logical-height; CalendarDescription.repaint(); }
+            changed logical-y => { CalendarDescription.scroll-y = self.logical-y; CalendarDescription.repaint(); }
+            Text { visible: CalendarDescription.text == "" && CalendarDescription.preedit == ""; text: @tr("Add a description"); color: AppTheme.placeholder; font-size: TypeScale.body; }
+            for tile in CalendarDescription.tiles : Image {
+                x: 0px; y: tile.y * 1px; width: scroll.visible-width; height: tile.height * 1px;
+                source: tile.image; image-fit: fill; accessible-role: none;
+            }
+            input := TextInput {
+                x: CalendarDescription.caret-x * 1px - root.input-caret-x;
+                y: CalendarDescription.caret-y * 1px - root.input-caret-y;
+                width: scroll.visible-width;
+                height: max(scroll.visible-height,CalendarDescription.content-height * 1px);
+                text <=> CalendarDescription.text;
+                color: transparent;
+                selection-background-color: transparent;
+                selection-foreground-color: transparent;
+                text-cursor-width: 0px;
+                font-size: TypeScale.body;
+                single-line: false; wrap: word-wrap;
+                accessible-label: @tr("Event description");
+                page-height: scroll.visible-height;
+                private property <string> composition: self.preedit-text;
+                changed composition => { CalendarDescription.preedit = self.composition; CalendarDescription.repaint(); }
+                edited => {
+                    CalendarDescription.edited(self.text,self.anchor-position-byte-offset,self.cursor-position-byte-offset);
+                    self.set-selection-offsets(CalendarDescription.anchor,CalendarDescription.cursor);
+                }
+                cursor-position-changed(position) => {
+                    root.input-caret-x = position.x; root.input-caret-y = position.y;
+                    if self.has-focus { CalendarDescription.selection(self.anchor-position-byte-offset,self.cursor-position-byte-offset); }
+                    if CalendarDescription.caret-y * 1px + scroll.content-y < 0px {
+                        scroll.content-y = -CalendarDescription.caret-y * 1px;
+                    } else if (CalendarDescription.caret-y + CalendarDescription.caret-height) * 1px + scroll.content-y > scroll.visible-height {
+                        scroll.content-y = min(0px,scroll.visible-height - (CalendarDescription.caret-y + CalendarDescription.caret-height) * 1px);
+                    }
+                }
+                key-pressed(event) => {
+                    if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "b" { root.format("bold"); return accept; }
+                    if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "i" { root.format("italic"); return accept; }
+                    if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "u" { root.format("underline"); return accept; }
+                    if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "z" {
+                        CalendarDescription.history(event.modifiers.shift ? "redo" : "undo");
+                        self.set-selection-offsets(CalendarDescription.anchor,CalendarDescription.cursor); return accept;
+                    }
+                    if CalendarDescription.key(event.text,event.modifiers.control,event.modifiers.shift,event.modifiers.alt,event.modifiers.meta) {
+                        self.set-selection-offsets(CalendarDescription.anchor,CalendarDescription.cursor); return accept;
+                    }
+                    reject
+                }
+            }
+            Rectangle {
+                visible: input.has-focus;
+                x: CalendarDescription.caret-x * 1px; y: CalendarDescription.caret-y * 1px;
+                width: 1px; height: CalendarDescription.caret-height * 1px; background: AppTheme.heading;
+            }
+            TouchArea {
+                width: scroll.visible-width;
+                height: max(scroll.visible-height,CalendarDescription.content-height * 1px);
+                mouse-cursor: text;
+                pointer-event(event) => {
+                    if event.button == PointerEventButton.left || (event.kind == PointerEventKind.move && self.pressed) || event.kind == PointerEventKind.cancel {
+                        if event.kind == PointerEventKind.down { input.focus(); }
+                        CalendarDescription.pointer(self.mouse-x / 1px,self.mouse-y / 1px,
+                            event.kind == PointerEventKind.down ? "down" : event.kind == PointerEventKind.up ? "up" : event.kind == PointerEventKind.move ? "move" : "cancel",
+                            event.modifiers.shift);
+                        input.set-selection-offsets(CalendarDescription.anchor,CalendarDescription.cursor);
+                    }
+                }
+            }
+        }
+    }
+}

@@ -5,6 +5,7 @@ import { CheckBox, IconButton, LineEdit } from "../components/controls.slint";
 import { Select } from "../components/select.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { CalendarEditorExtras, CalendarEditorForm } from "../components/calendar-editor-extras.slint";
 
 export global CalendarEditorPickers {
     in property <bool> use-24-hour-format: true;
@@ -19,6 +20,7 @@ export struct CalendarEditorTarget {
     account-id: string,
     label: string,
     local: bool,
+    provider: string,
 }
 
 export global CalendarEditorCalendars {
@@ -206,9 +208,19 @@ export component CalendarEventDialog inherits Rectangle {
                 TouchArea { }
 
                 event-heading := Text { x: 24px; y: 22px; width: parent.width - 48px; height: max(28px, self.preferred-height); text: root.calendar_event_editing ? @tr("Edit event") : @tr("New event"); color: root.title-color; font-size: TypeScale.title-small; font-weight: 700; }
+                event-error := Text {
+                    x: 24px;
+                    y: event-heading.y + event-heading.height + 8px;
+                    width: parent.width - 48px;
+                    height: CalendarEditorForm.error == "" ? 0px : min(parent.height / 4,self.preferred-height);
+                    text: CalendarEditorForm.error;
+                    color: AppTheme.destructive-text;
+                    font-size: TypeScale.body;
+                    wrap: word-wrap;
+                }
                 fields-scroll := ScrollView {
                     x: 20px;
-                    y: event-heading.y + event-heading.height + 12px;
+                    y: event-heading.y + event-heading.height + 12px + event-error.height;
                     // The scrollbar occupies the margin, not the fields' edge.
                     width: parent.width - 24px;
                     height: max(0px, event-divider.y - self.y - 12px);
@@ -252,6 +264,10 @@ export component CalendarEventDialog inherits Rectangle {
                                 enabled: !root.calendar_event_editing;
                                 compact: root.compact;
                                 accessible-label: @tr("Calendar");
+                                selected => {
+                                    CalendarEditorForm.microsoft = CalendarEditorCalendars.targets[self.current-index].provider == "microsoft";
+                                    CalendarEditorForm.most-reminders = CalendarEditorForm.microsoft ? 1 : 5;
+                                }
                             }
                             Text {
                                 text: CalendarEditorCalendars.local
@@ -306,6 +322,7 @@ export component CalendarEventDialog inherits Rectangle {
                             time-placeholder: root.time-placeholder;
                             edited => { root.calendar-editor-end-changed(); }
                         }
+                        CalendarEditorExtras { compact: root.compact; }
                     }
                 }
                 event-divider := Rectangle { x: 0px; y: parent.height - (root.compact ? 72px : 86px); width: parent.width; height: 1px; background: root.border-subtle; }
@@ -334,10 +351,12 @@ export component CalendarEventDialog inherits Rectangle {
             height: parent.height;
             open <=> root.asking-series;
             title: @tr("Save a repeating event?");
-            description: @tr("Change only this event, or every event in the series?");
+            description: CalendarEditorForm.recurrence-changed()
+                ? @tr("The repeating pattern changes every event in the series.")
+                : @tr("Change only this event, or every event in the series?");
             detail: @tr("Events changed on their own keep those changes.");
-            confirm-label: @tr("This event");
-            alternative-label: @tr("All events");
+            confirm-label: CalendarEditorForm.recurrence-changed() ? @tr("All events") : @tr("This event");
+            alternative-label: CalendarEditorForm.recurrence-changed() ? "" : @tr("All events");
             destructive: false;
             icon: @image-url("../icons/lucide/outline/calendar.svg");
             surface: root.surface;
@@ -345,7 +364,7 @@ export component CalendarEventDialog inherits Rectangle {
             title-color: root.title-color;
             body-color: root.title-color;
             muted-color: root.muted-text;
-            confirmed => { root.save(false); }
+            confirmed => { root.save(CalendarEditorForm.recurrence-changed()); }
             alternative-confirmed => { root.save(true); }
         }
 }

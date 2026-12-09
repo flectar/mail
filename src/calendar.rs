@@ -6,8 +6,8 @@ use crate::calendar_editor::editor_timestamp;
 use crate::calendar_editor::new_event_times;
 use crate::{
     AppWindow, CalendarAgendaFilterRow, CalendarAgendaRow, CalendarBar, CalendarDay,
-    CalendarEditorCalendars, CalendarEditorTarget, CalendarEventRow, CalendarSourceRow,
-    CalendarTimedBlock, CalendarWeekDay, I18n,
+    CalendarEditorCalendars, CalendarEditorForm, CalendarEditorTarget, CalendarEventRow,
+    CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, I18n,
     calendar_layout::{self, EventSpan},
     date_format::{self, DateFormats, DateStyle},
 };
@@ -332,6 +332,7 @@ pub(crate) fn editor_targets(
                 }
                 .into(),
                 local: false,
+                provider: source.provider.into(),
             }
         })
         .collect::<Vec<_>>();
@@ -343,6 +344,7 @@ pub(crate) fn editor_targets(
             account_id: "0".into(),
             label: local_label.into(),
             local: true,
+            provider: "".into(),
         });
     }
     targets
@@ -363,11 +365,20 @@ pub(crate) fn apply_editor_targets(
         "".into(),
     );
     let targets = editor_targets(state, editing, &calendar_label, &local_label);
-    let labels = targets.iter().map(|target| target.label.clone()).collect::<Vec<_>>();
+    let microsoft = targets
+        .first()
+        .is_some_and(|target| target.provider == "microsoft");
+    let labels = targets
+        .iter()
+        .map(|target| target.label.clone())
+        .collect::<Vec<_>>();
     let editor = app.global::<CalendarEditorCalendars>();
     editor.set_targets(ModelRc::new(VecModel::from(targets)));
     editor.set_labels(ModelRc::new(VecModel::from(labels)));
     editor.set_current_index(0);
+    app.global::<CalendarEditorForm>().set_microsoft(microsoft);
+    app.global::<CalendarEditorForm>()
+        .set_most_reminders(if microsoft { 1 } else { 5 });
 }
 
 /// Map arbitrary provider colors onto the four event palettes currently used

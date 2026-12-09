@@ -17,6 +17,247 @@ const EVENT: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n\
     BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\n\
     END:VEVENT\r\nEND:VCALENDAR\r\n";
 
+#[tokio::test]
+async fn full_editor_metadata_round_trips_and_can_be_cleared() {
+    use calendar::editor::EventEditorPatch;
+    let (_temp, core, id) = core(EVENT).await;
+    let before = listed(&core, id).await;
+    let patch = EventEditorPatch {
+        categories: Some(vec!["Team, private".into(), "Ærinder".into()]),
+        html: Some("<p><b>Agenda</b> <span style=\"color:#b91c1c\">red</span></p>".into()),
+        rrule: Some("FREQ=WEEKLY;COUNT=4".into()),
+        reminders: Some(vec![5, 60]),
+    };
+    core.update_event_with_details(edit(&before), patch.clone())
+        .await
+        .unwrap();
+    let details = core.event_editor_details(id, None).await.unwrap();
+    assert_eq!(details.categories, patch.categories.unwrap());
+    assert_eq!(details.rrule.as_deref(), Some("FREQ=WEEKLY;COUNT=4"));
+    let html = details.html.unwrap();
+    assert!(
+        html.contains("<b>Agenda</b>") && html.contains("color:#b91c1c"),
+        "{html}"
+    );
+    assert_eq!(
+        core.event_reminder_choice(id, None).await.unwrap().minutes,
+        vec![5, 60]
+    );
+    core.calendar_db
+        .read(move |conn| {
+            let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+            let raw = crate::caldav::push::build_put_body(&row, None);
+            assert!(raw.contains("X-OTHER-CLIENT:keep this"));
+            assert!(raw.contains("X-ALT-DESC;FMTTYPE=text/html:"));
+            assert!(row.edited.any(
+                repo::calendar::EditedFields::CATEGORIES | repo::calendar::EditedFields::RECURRENCE
+            ));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let now = core
+        .calendar_db
+        .read(move |conn| repo::calendar::get(conn, id))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut args = edit(&now);
+    args.starts_at = now.starts_at;
+    args.ends_at = now.ends_at;
+    core.update_event_with_details(
+        args,
+        EventEditorPatch {
+            categories: Some(vec![]),
+            html: Some(String::new()),
+            rrule: Some(String::new()),
+            reminders: Some(vec![]),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        core.event_editor_details(id, None).await.unwrap(),
+        Default::default()
+    );
+    assert!(
+        core.event_reminder_choice(id, None)
+            .await
+            .unwrap()
+            .minutes
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn editor_saves_are_atomic_and_untouched_metadata_stays_untouched() {
+    use calendar::editor::EventEditorPatch;
+    let (_temp, core, id) = core(EVENT).await;
+    let before = listed(&core, id).await;
+    let result = core
+        .update_event_with_details(
+            edit(&before),
+            EventEditorPatch {
+                rrule: Some("FREQ=DAILY;UNTIL=20200101".into()),
+                categories: Some(vec!["Must not save".into()]),
+                reminders: Some(vec![60]),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(result.is_err());
+    let after = listed(&core, id).await;
+    assert_eq!(after.summary, before.summary);
+    assert_eq!(after.starts_at, before.starts_at);
+    assert_eq!(
+        core.event_editor_details(id, None)
+            .await
+            .unwrap()
+            .categories,
+        vec!["Private"]
+    );
+    assert_eq!(
+        core.event_reminder_choice(id, None).await.unwrap().minutes,
+        vec![15]
+    );
+    core.update_event(edit(&before)).await.unwrap();
+    assert_eq!(
+        core.event_editor_details(id, None)
+            .await
+            .unwrap()
+            .categories,
+        vec!["Private"]
+    );
+}
+
+#[tokio::test]
+async fn occurrence_metadata_and_buffered_reminders_keep_the_series() {
+    use calendar::editor::EventEditorPatch;
+    let raw = EVENT.replace(
+        "SUMMARY:Appointment",
+        "RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Appointment",
+    );
+    let (_temp, core, id) = core(&raw).await;
+    let events = core.list_events(0, 2_000_000_000_000).await.unwrap();
+    let occurrence = events.iter().find(|e| e.id == id).unwrap();
+    let original = occurrence.recurrence_id.unwrap();
+    let mut args = edit(occurrence);
+    args.occurrence = Some(original);
+    core.update_event_with_details(
+        args,
+        EventEditorPatch {
+            categories: Some(vec!["Only this day".into()]),
+            html: Some("<p><i>Only this day</i></p>".into()),
+            reminders: Some(vec![30]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        core.event_editor_details(id, Some(original))
+            .await
+            .unwrap()
+            .categories,
+        vec!["Only this day"]
+    );
+    assert_eq!(
+        core.event_editor_details(id, None)
+            .await
+            .unwrap()
+            .categories,
+        vec!["Private"]
+    );
+    assert_eq!(
+        core.event_reminder_choice(id, None).await.unwrap().minutes,
+        vec![30]
+    );
+    core.calendar_db
+        .read(move |conn| {
+            let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+            assert_eq!(row.event.rrule.as_deref(), Some("FREQ=DAILY;COUNT=3"));
+            assert!(row.ical_raw.unwrap().contains("RECURRENCE-ID:"));
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn local_creation_keeps_all_editor_fields_and_expands_the_rule() {
+    use calendar::editor::EventEditorPatch;
+    let temp = tempfile::tempdir().unwrap();
+    let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+        .await
+        .unwrap();
+    let event = core
+        .create_event_with_details(
+            CreateEventArgs {
+                account_id: 0,
+                calendar_id: None,
+                summary: "Workshop".into(),
+                description: Some("Agenda".into()),
+                location: Some("Room 4".into()),
+                join_url: None,
+                starts_at: 1_797_000_000_000,
+                ends_at: 1_797_003_600_000,
+                all_day: false,
+                attendees: vec![],
+            },
+            EventEditorPatch {
+                categories: Some(vec!["Work".into()]),
+                html: Some("<p><b>Agenda</b></p>".into()),
+                rrule: Some("FREQ=DAILY;COUNT=3".into()),
+                reminders: Some(vec![5, 15]),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(event.rrule.as_deref(), Some("FREQ=DAILY;COUNT=3"));
+    assert_eq!(
+        core.event_editor_details(event.id, None)
+            .await
+            .unwrap()
+            .categories,
+        vec!["Work"]
+    );
+    assert_eq!(
+        core.event_reminder_choice(event.id, None)
+            .await
+            .unwrap()
+            .minutes,
+        vec![5, 15]
+    );
+    let events = core
+        .list_events(event.starts_at - 1, event.starts_at + 4 * 86_400_000)
+        .await
+        .unwrap();
+    assert_eq!(events.iter().filter(|e| e.id == event.id).count(), 3);
+}
+
+#[tokio::test]
+async fn outlook_provider_limits_reject_the_whole_editor_save() {
+    let (_temp, core, _id) = core(EVENT).await;
+    core.calendar_db.write(|conn| {
+        conn.execute("UPDATE calendar_connections SET kind = 'microsoft' WHERE id = 1",[])?;
+        Ok(())
+    }).await.unwrap();
+    let args = CreateEventArgs {
+        account_id:1,calendar_id:Some(1),summary:"Outlook".into(),description:None,
+        location:None,join_url:None,starts_at:1_797_000_000_000,ends_at:1_797_003_600_000,
+        all_day:false,attendees:vec![],
+    };
+    let failed = core.create_event_with_details(args,calendar::editor::EventEditorPatch {
+        categories:Some(vec!["Must not save".into()]),reminders:Some(vec![5,60]),..Default::default()
+    }).await;
+    assert!(failed.unwrap_err().to_string().contains("at most 1 reminders"));
+    core.calendar_db.read(|conn| {
+        let count:i64 = conn.query_row("SELECT COUNT(*) FROM calendar_events WHERE summary = 'Outlook'",[],|row| row.get(0))?;
+        assert_eq!(count,0);
+        Ok(())
+    }).await.unwrap();
+}
+
 async fn core(raw: &str) -> (tempfile::TempDir, Core, i64) {
     let temp = tempfile::tempdir().unwrap();
     let core = Core::start_mail_ui(Paths::for_tests(temp.path()))

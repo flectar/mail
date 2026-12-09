@@ -106,13 +106,15 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
             // Only what was edited here, so Outlook keeps the rest as it has
             // it, such as the body's formatting, the time zone or the room.
             if !row.edited.is_empty() {
-                let ev = graph_event(&row.event, row.edited);
+                let mut ev = graph_event(&row.event, row.edited);
+                editor_fields(&mut ev, row, row.edited)?;
                 graph::update_calendar_event(owner, token, href, &ev).await?;
             }
             href.clone()
         }
         None => {
             let mut ev = graph_event(&row.event, EditedFields::ALL);
+            editor_fields(&mut ev, row, EditedFields::ALL)?;
             // A new event leaves out what it doesn't have.
             ev.location = ev.location.filter(Option::is_some);
             ev.body = ev.body.filter(|body| !body.is_empty());
@@ -127,9 +129,18 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
         }
     };
     let sequence = row.sequence;
+    let raw = crate::caldav::push::build_put_body(row, None);
     let carried = push.carried_choice().map(<[i64]>::to_vec);
     db.write(move |conn| {
-        repo::calendar::clear_dirty_set_etag(conn, event_id, sequence, calendar_id, &id, None, "")?;
+        repo::calendar::clear_dirty_set_etag(
+            conn,
+            event_id,
+            sequence,
+            calendar_id,
+            &id,
+            None,
+            &raw,
+        )?;
         if let Some(chosen) = &carried {
             repo::event_reminders::chosen_reached_server(conn, event_id, chosen, true)?;
         }
@@ -141,7 +152,10 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
 
 /// The `fields` of `ev` as Outlook takes them. A field emptied here empties
 /// Outlook's.
-fn graph_event(ev: &crate::models::CalendarEvent, fields: EditedFields) -> graph::GraphEvent<'_> {
+pub(crate) fn graph_event(
+    ev: &crate::models::CalendarEvent,
+    fields: EditedFields,
+) -> graph::GraphEvent<'_> {
     graph::GraphEvent {
         subject: fields
             .any(EditedFields::SUMMARY)
@@ -170,7 +184,67 @@ fn graph_event(ev: &crate::models::CalendarEvent, fields: EditedFields) -> graph
                 .collect()
         }),
         reminder: None,
+        ..Default::default()
     }
+}
+
+pub(crate) fn editor_fields(
+    ev: &mut graph::GraphEvent<'_>,
+    row: &SyncRow,
+    fields: EditedFields,
+) -> Result<()> {
+    let details = crate::calendar::editor::read(
+        row.ical_raw.as_deref().unwrap_or_default(),
+        &row.ical_uid,
+        None,
+    );
+    if fields.any(EditedFields::DESCRIPTION | EditedFields::JOIN_URL)
+        && let Some(mut html) = details.html
+    {
+        if let Some(link) = row
+            .event
+            .join_url
+            .as_deref()
+            .filter(|link| !html.contains(link))
+        {
+            html.push_str("<p>");
+            html.push_str(
+                &link
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;"),
+            );
+            html.push_str("</p>");
+        }
+        ev.body = Some(html);
+        ev.html = true;
+    }
+    if fields.any(EditedFields::CATEGORIES) {
+        ev.categories = Some(details.categories);
+    }
+    if fields.any(EditedFields::RECURRENCE) {
+        ev.recurrence = Some(crate::calendar::editor::graph_recurrence_in(
+            details.rrule.as_deref(),
+            row.event.starts_at,
+            crate::calendar::editor::time_zone(
+                row.ical_raw.as_deref().unwrap_or_default(),
+                &row.ical_uid,
+            )
+            .as_deref(),
+        )?);
+    }
+    if details.rrule.is_some() && fields.any(EditedFields::RECURRENCE | EditedFields::TIMES) {
+        ev.time_zone = crate::calendar::editor::time_zone(
+            row.ical_raw.as_deref().unwrap_or_default(),
+            &row.ical_uid,
+        );
+        ev.times = Some(graph::GraphTimes {
+            start_ms: row.event.starts_at,
+            end_ms: row.event.ends_at.unwrap_or(row.event.starts_at + 1_800_000),
+            all_day: row.event.all_day,
+        });
+    }
+    Ok(())
 }
 
 /// How Outlook invites a guest: rooms and equipment as resources, and
@@ -281,13 +355,14 @@ async fn sync_calendar(
                             continue;
                         }
                         let ics = ics_event(ev);
+                        let raw = crate::calendar::editor::event_copy(&ics, &ev.editor)?;
                         let inserted = repo::calendar::upsert_remote(
                             &tx,
                             account_id,
                             calendar_id,
                             &ev.id,
                             ev.etag.as_deref().unwrap_or(""),
-                            "",
+                            &raw,
                             &ics,
                         )?;
                         if inserted && fresh.len() < MAX_NEW_EVENT_NOTIFICATIONS {
@@ -896,7 +971,21 @@ mod tests {
             all_day: false,
             cancelled: false,
             reminder_minutes: None,
+            editor: Default::default(),
         }
+    }
+
+    #[test]
+    fn outlook_editor_metadata_joins_the_lossless_calendar_copy() {
+        let mut delta = delta_event();
+        delta.editor.categories = vec!["Work".into(),"Planning".into()];
+        delta.editor.html = Some("<p><b>Agenda</b> <span style=\"color:#b91c1c\">red</span></p>".into());
+        let event = ics_event(&delta);
+        let raw = crate::calendar::editor::event_copy(&event,&delta.editor).unwrap();
+        let details = crate::calendar::editor::read(&raw,&event.uid,None);
+        assert_eq!(details.categories,vec!["Planning","Work"]);
+        assert!(details.html.unwrap().contains("color:#b91c1c"));
+        assert_eq!(crate::calendar::parse_ics(&raw).remove(0).starts_at_ms,event.starts_at_ms);
     }
 
     #[test]

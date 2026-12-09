@@ -57,6 +57,11 @@ pub struct GraphEvent<'a> {
     /// The one reminder Outlook keeps for it, in minutes before it starts:
     /// `Some(None)` for none.
     pub reminder: Option<Option<i64>>,
+    pub html: bool,
+    pub categories: Option<Vec<String>>,
+    /// Omitted keeps the existing pattern; JSON null removes it.
+    pub recurrence: Option<serde_json::Value>,
+    pub time_zone: Option<String>,
 }
 
 /// When an event takes place, sent in UTC.
@@ -68,7 +73,7 @@ pub struct GraphTimes {
 
 /// Send a JSON request to Graph. `path_or_url` is either a v1.0 path
 /// (`/me/events`) or an absolute URL (delta/next links come back absolute).
-/// `prefer` is a `Prefer` header, such as [`BODY_AS_TEXT`]. `401`/`403` map
+/// `prefer` is a `Prefer` header for the body representation. `401`/`403` map
 /// to `NeedsReauth` so callers can trigger consent. Returns the HTTP status
 /// and raw body so callers can react to e.g. `410 Gone`.
 async fn request_raw(
@@ -256,7 +261,7 @@ fn event_payload(ev: &GraphEvent<'_>) -> Result<serde_json::Value> {
     if let Some(text) = &ev.body {
         payload.insert(
             "body".into(),
-            serde_json::json!({ "contentType": "text", "content": text }),
+            serde_json::json!({ "contentType": if ev.html { "html" } else { "text" }, "content": text }),
         );
     }
     if let Some(location) = ev.location {
@@ -268,9 +273,22 @@ fn event_payload(ev: &GraphEvent<'_>) -> Result<serde_json::Value> {
     }
     if let Some(times) = &ev.times {
         let at = |ms| -> Result<serde_json::Value> {
+            let zone = ev
+                .time_zone
+                .as_deref()
+                .filter(|_| !times.all_day)
+                .and_then(|id| id.parse::<chrono_tz::Tz>().ok());
+            let time = match zone {
+                Some(zone) => chrono::TimeZone::timestamp_millis_opt(&zone, ms)
+                    .single()
+                    .ok_or_else(|| CoreError::Other("invalid event time".into()))?
+                    .format("%Y-%m-%dT%H:%M:%S")
+                    .to_string(),
+                None => graph_datetime(ms, times.all_day)?,
+            };
             Ok(serde_json::json!({
-                "dateTime": graph_datetime(ms, times.all_day)?,
-                "timeZone": "UTC",
+                "dateTime": time,
+                "timeZone": zone.map_or("UTC".to_owned(),|zone| zone.to_string()),
             }))
         };
         payload.insert("isAllDay".into(), times.all_day.into());
@@ -293,6 +311,12 @@ fn event_payload(ev: &GraphEvent<'_>) -> Result<serde_json::Value> {
         && let serde_json::Value::Object(reminder) = reminder_payload(minutes)
     {
         payload.extend(reminder);
+    }
+    if let Some(categories) = &ev.categories {
+        payload.insert("categories".into(), serde_json::json!(categories));
+    }
+    if let Some(recurrence) = &ev.recurrence {
+        payload.insert("recurrence".into(), recurrence.clone());
     }
     Ok(serde_json::Value::Object(payload))
 }
@@ -820,6 +844,7 @@ pub struct DeltaEvent {
     /// Minutes before the start that Outlook reminds of it, when it does
     /// (`isReminderOn`, `reminderMinutesBeforeStart`).
     pub reminder_minutes: Option<i64>,
+    pub editor: crate::calendar::editor::EventEditorDetails,
 }
 
 /// One attendee of a delta event.
@@ -865,7 +890,7 @@ pub async fn delta_page(owner: Owner, access_token: &str, url: &str) -> Result<O
         access_token,
         url,
         None,
-        Some(BODY_AS_TEXT),
+        Some(r#"outlook.body-content-type="html""#),
     )
     .await?;
     if status == 410 {
@@ -921,6 +946,7 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
             all_day: false,
             cancelled: false,
             reminder_minutes: None,
+            editor: Default::default(),
         });
     }
     let s = |path: &[&str]| -> Option<String> {
@@ -977,6 +1003,27 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
         subject: s(&["subject"]),
         body: v.get("body").and_then(body_text),
         body_preview: s(&["bodyPreview"]),
+        editor: crate::calendar::editor::EventEditorDetails {
+            categories: v
+                .get("categories")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect(),
+            html: v
+                .get("body")
+                .filter(|body| {
+                    body.get("contentType")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|kind| kind.eq_ignore_ascii_case("html"))
+                })
+                .and_then(|body| body.get("content"))
+                .and_then(|v| v.as_str())
+                .map(str::to_owned),
+            rrule: None,
+            ..Default::default()
+        },
         location: s(&["location", "displayName"]),
         organizer_email: s(&["organizer", "emailAddress", "address"]),
         attendees,
@@ -998,13 +1045,8 @@ fn parse_delta_event(v: &serde_json::Value) -> Option<DeltaEvent> {
     })
 }
 
-/// Asks Graph for event bodies as plain text, which Outlook makes of them
-/// itself, instead of HTML.
-const BODY_AS_TEXT: &str = r#"outlook.body-content-type="text""#;
-
 /// An event's body (an `itemBody`) as plain text. It is HTML when Graph
-/// didn't take [`BODY_AS_TEXT`], which it documents for reading single
-/// events and lists, and that is read as text here.
+/// returns an HTML body; its original markup is kept separately for editing.
 fn body_text(body: &serde_json::Value) -> Option<String> {
     let content = body.get("content")?.as_str()?;
     let html = body
@@ -1292,6 +1334,29 @@ mod tests {
             reminder_payload(Some(0)),
             serde_json::json!({"isReminderOn": true, "reminderMinutesBeforeStart": 0})
         );
+    }
+
+    #[test]
+    fn editor_metadata_payloads_preserve_absent_fields_and_clear_explicitly() {
+        let payload = event_payload(&GraphEvent {
+            body:Some("<p><b>Agenda</b></p>".into()),html:true,
+            categories:Some(vec!["Work".into()]),recurrence:Some(serde_json::Value::Null),
+            time_zone:Some("Europe/Copenhagen".into()),
+            times:Some(GraphTimes {start_ms:1_796_000_000_000,end_ms:1_796_003_600_000,all_day:false}),
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(payload["body"]["contentType"],"html");
+        assert_eq!(payload["categories"],serde_json::json!(["Work"]));
+        assert!(payload["recurrence"].is_null());
+        assert_eq!(payload["start"]["timeZone"],"Europe/Copenhagen");
+        assert_eq!(payload["start"]["dateTime"],"2026-11-30T01:53:20");
+        assert!(!payload.as_object().unwrap().contains_key("subject"));
+        let pulled = parse_delta_event(&serde_json::json!({
+            "id":"a","categories":["Work"],"body":{"contentType":"html","content":"<p><b>Agenda</b></p>"},
+            "start":{"dateTime":"2026-11-30T00:53:20","timeZone":"UTC"}
+        })).unwrap();
+        assert_eq!(pulled.editor.categories,vec!["Work"]);
+        assert_eq!(pulled.editor.html.as_deref(),Some("<p><b>Agenda</b></p>"));
     }
 
     #[test]

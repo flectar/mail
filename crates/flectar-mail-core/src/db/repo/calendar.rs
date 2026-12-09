@@ -115,7 +115,9 @@ impl EditedFields {
     pub const TIMES: Self = Self(1 << 3);
     pub const ATTENDEES: Self = Self(1 << 4);
     pub const JOIN_URL: Self = Self(1 << 5);
-    pub const ALL: Self = Self((1 << 6) - 1);
+    pub const CATEGORIES: Self = Self(1 << 6);
+    pub const RECURRENCE: Self = Self(1 << 7);
+    pub const ALL: Self = Self((1 << 8) - 1);
 
     pub fn from_bits(bits: i64) -> Self {
         Self(bits & Self::ALL.0)
