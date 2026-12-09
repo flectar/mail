@@ -144,6 +144,12 @@ struct MockJmap {
     /// Emails Email/set no longer finds to destroy, as another app destroyed
     /// them since Email/get read them.
     gone: Vec<&'static str>,
+    /// Where the server keeps these Emails: the `mailboxIds` and `keywords`
+    /// of each, as Email/get reports them and Email/set changes them.
+    places: Arc<std::sync::Mutex<HashMap<String, Value>>>,
+    /// Like Cyrus, only a submission's `onSuccessUpdateEmail` moves an Email
+    /// into or out of the Scheduled mailbox: Email/set refuses to.
+    guard_scheduled: bool,
 }
 
 impl Default for MockJmap {
@@ -167,6 +173,8 @@ impl Default for MockJmap {
             refuse_updates: false,
             ignore_holds: false,
             gone: Vec::new(),
+            places: Arc::default(),
+            guard_scheduled: false,
         }
     }
 }
@@ -181,6 +189,8 @@ struct Mock {
     submissions: Arc<std::sync::Mutex<Vec<Value>>>,
     /// The blobs downloaded, in order.
     downloads: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Where the server keeps the Emails it tracks.
+    places: Arc<std::sync::Mutex<HashMap<String, Value>>>,
 }
 
 impl Mock {
@@ -240,6 +250,7 @@ impl MockJmap {
         let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let downloads = Arc::new(std::sync::Mutex::new(Vec::new()));
         let submissions = self.submissions.clone();
+        let places = self.places.clone();
         let server = Arc::new((self, session));
         let task = tokio::spawn({
             let calls = calls.clone();
@@ -275,6 +286,7 @@ impl MockJmap {
             connections,
             submissions,
             downloads,
+            places,
         }
     }
 
@@ -372,15 +384,18 @@ impl MockJmap {
                         }
                         match self.answer(method, &call[1]) {
                             Ok(payload) => {
-                                let implicit = implicit_email_set(method, &call[1], &payload);
+                                let implicit = implicit_email_set(
+                                    method,
+                                    &call[1],
+                                    &payload,
+                                    &self.submissions.lock().unwrap(),
+                                );
                                 responses.push(json!([method, payload, call_id]));
                                 // Its answer follows the submission's, under
                                 // the same call id (RFC 8621 section 7.5).
                                 if let Some(arguments) = implicit {
-                                    responses.push(match self.answer("Email/set", &arguments) {
-                                        Ok(payload) => json!(["Email/set", payload, call_id]),
-                                        Err(error) => json!(["error", error, call_id]),
-                                    });
+                                    let payload = self.email_set(&arguments, true);
+                                    responses.push(json!(["Email/set", payload, call_id]));
                                 }
                             }
                             Err(error) => responses.push(json!(["error", error, call_id])),
@@ -491,38 +506,7 @@ impl MockJmap {
                     "total": matching.len(), "ids": ids
                 })
             }
-            "Email/set" => {
-                let mut updated = serde_json::Map::new();
-                let mut not_updated = serde_json::Map::new();
-                for (id, patch) in args["update"].as_object().into_iter().flatten() {
-                    if self.refuse_updates {
-                        not_updated.insert(
-                            id.clone(),
-                            json!({"type": "invalidProperties", "properties": ["mailboxIds"]}),
-                        );
-                        continue;
-                    }
-                    if patch["keywords/$seen"] == true && !self.forget_seen {
-                        self.seen.lock().unwrap().push(id.clone());
-                    }
-                    updated.insert(id.clone(), Value::Null);
-                }
-                let (gone, destroyed): (Vec<_>, Vec<_>) = args["destroy"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .partition(|id| self.gone.iter().any(|gone| id == gone));
-                let not_destroyed = gone
-                    .iter()
-                    .map(|id| (id.as_str().unwrap().to_owned(), json!({"type": "notFound"})))
-                    .collect::<serde_json::Map<_, _>>();
-                json!({
-                    "accountId": "mail-account", "oldState": "state-0", "newState": "state-1",
-                    "created": {}, "updated": updated, "destroyed": destroyed,
-                    "notCreated": {}, "notUpdated": not_updated, "notDestroyed": not_destroyed
-                })
-            }
+            "Email/set" => self.email_set(args, false),
             // Each import is a new Email, named after its blob.
             "Email/import" => {
                 let mut created = serde_json::Map::new();
@@ -548,14 +532,26 @@ impl MockJmap {
                 }) {
                     return Err(json!({"type": "serverFail"}));
                 }
+                let places = self.places.lock().unwrap();
                 let mut list = Vec::new();
                 let mut not_found = Vec::new();
                 for id in ids {
-                    match self.emails.iter().find(|email| &email["id"] == id) {
-                        Some(email) if !self.missing.iter().any(|missing| id == missing) => {
-                            list.push(email)
+                    let known = self.emails.iter().find(|email| &email["id"] == id);
+                    let place = id.as_str().and_then(|id| places.get(id));
+                    // As Email/set last left it.
+                    let email = match (known, place) {
+                        _ if self.missing.iter().any(|missing| id == missing) => None,
+                        (known, Some(place)) => {
+                            let mut email = known.cloned().unwrap_or_else(|| json!({"id": id}));
+                            email["mailboxIds"] = place["mailboxIds"].clone();
+                            email["keywords"] = place["keywords"].clone();
+                            Some(email)
                         }
-                        _ => not_found.push(id),
+                        (known, None) => known.cloned(),
+                    };
+                    match email {
+                        Some(email) => list.push(email),
+                        None => not_found.push(id),
                     }
                 }
                 let state = if self.changes.is_some() {
@@ -700,22 +696,134 @@ impl MockJmap {
             other => panic!("unexpected method {other}"),
         })
     }
+
+    /// Email/set, as a client asks it, or as a submission's
+    /// `onSuccessUpdateEmail` and `onSuccessDestroyEmail` make it (RFC 8621
+    /// section 7.5).
+    fn email_set(&self, args: &Value, by_submission: bool) -> Value {
+        let scheduled = self
+            .mailboxes
+            .iter()
+            .find(|mailbox| mailbox["role"] == "scheduled")
+            .and_then(|mailbox| mailbox["id"].as_str());
+        let mut places = self.places.lock().unwrap();
+        let mut updated = serde_json::Map::new();
+        let mut not_updated = serde_json::Map::new();
+        for (id, patch) in args["update"].as_object().into_iter().flatten() {
+            if self.refuse_updates {
+                not_updated.insert(
+                    id.clone(),
+                    json!({"type": "invalidProperties", "properties": ["mailboxIds"]}),
+                );
+                continue;
+            }
+            if let Some(place) = places.get_mut(id) {
+                // Into or out of Scheduled, by name or by a whole new set
+                // of mailboxes.
+                let moves_scheduled = scheduled.is_some_and(|scheduled| {
+                    patch.get(format!("mailboxIds/{scheduled}")).is_some()
+                        || patch["mailboxIds"].get(scheduled).is_some()
+                        || (patch.get("mailboxIds").is_some()
+                            && place["mailboxIds"].get(scheduled).is_some())
+                });
+                if self.guard_scheduled && !by_submission && moves_scheduled {
+                    not_updated.insert(id.clone(), json!({"type": "forbidden"}));
+                    continue;
+                }
+                apply_patch(place, patch);
+            }
+            if patch["keywords/$seen"] == true && !self.forget_seen {
+                self.seen.lock().unwrap().push(id.clone());
+            }
+            updated.insert(id.clone(), Value::Null);
+        }
+        let (gone, destroyed): (Vec<_>, Vec<_>) = args["destroy"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .partition(|id| self.gone.iter().any(|gone| id == gone));
+        let not_destroyed = gone
+            .iter()
+            .map(|id| (id.as_str().unwrap().to_owned(), json!({"type": "notFound"})))
+            .collect::<serde_json::Map<_, _>>();
+        json!({
+            "accountId": "mail-account", "oldState": "state-0", "newState": "state-1",
+            "created": {}, "updated": updated, "destroyed": destroyed,
+            "notCreated": {}, "notUpdated": not_updated, "notDestroyed": not_destroyed
+        })
+    }
+}
+
+/// Apply an Email/set patch (RFC 8620 section 5.3) to where an Email is: a
+/// whole `mailboxIds` or `keywords`, or one of them by its path. Keywords
+/// are case-insensitive, and a server reports them in lowercase.
+fn apply_patch(place: &mut Value, patch: &Value) {
+    let key = |property: &str, key: &str| match property {
+        "keywords" => key.to_lowercase(),
+        _ => key.to_owned(),
+    };
+    for (path, value) in patch.as_object().into_iter().flatten() {
+        let (property, item) = match path.split_once('/') {
+            Some((property, item)) => (property, Some(item)),
+            None => (path.as_str(), None),
+        };
+        if property != "mailboxIds" && property != "keywords" {
+            continue;
+        }
+        match item {
+            Some(item) => {
+                if !place[property].is_object() {
+                    place[property] = json!({});
+                }
+                let set = place[property].as_object_mut().unwrap();
+                if value == &json!(true) {
+                    set.insert(key(property, item), json!(true));
+                } else {
+                    set.remove(&key(property, item));
+                }
+            }
+            None => {
+                place[property] = value
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(item, set)| (key(property, item), set.clone()))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into();
+            }
+        }
+    }
 }
 
 /// The Email/set a server makes after an EmailSubmission/set (RFC 8621
 /// section 7.5), for the `onSuccessUpdateEmail` and `onSuccessDestroyEmail`
-/// of submissions `answer` reports created. Each names one as `#` and its
-/// creation id.
-fn implicit_email_set(method: &str, arguments: &Value, answer: &Value) -> Option<Value> {
+/// of the submissions `answer` reports created or updated. Each names one by
+/// its id, or as `#` and its creation id.
+fn implicit_email_set(
+    method: &str,
+    arguments: &Value,
+    answer: &Value,
+    submissions: &[Value],
+) -> Option<Value> {
     if method != "EmailSubmission/set" {
         return None;
     }
-    let email_of = |reference: &str| {
-        let create_id = reference.strip_prefix('#')?;
-        answer["created"].get(create_id)?;
-        arguments["create"][create_id]["emailId"]
-            .as_str()
-            .map(str::to_owned)
+    let email_of = |reference: &str| match reference.strip_prefix('#') {
+        Some(create_id) => {
+            answer["created"].get(create_id)?;
+            arguments["create"][create_id]["emailId"]
+                .as_str()
+                .map(str::to_owned)
+        }
+        None => {
+            answer["updated"].get(reference)?;
+            submissions
+                .iter()
+                .find(|submission| submission["id"] == reference)?["emailId"]
+                .as_str()
+                .map(str::to_owned)
+        }
     };
     let update = arguments["onSuccessUpdateEmail"]
         .as_object()
@@ -2229,14 +2337,30 @@ async fn counts_are_asked_only_for_mailboxes_that_changed() {
 }
 
 /// A JMAP account with Drafts, Scheduled and Sent, on a server that holds
-/// submissions up to `max_delayed_send` seconds, and a draft to Alice that
+/// submissions up to `max_delayed_send` seconds and, like Cyrus, lets only a
+/// submission move mail into or out of Scheduled, and a draft to Alice that
 /// is the server's Email `E1`.
 async fn holding(max_delayed_send: u64) -> (tempfile::TempDir, SyncCtx, AccountConfig, Mock, i64) {
     with_draft(MockJmap {
         max_delayed_send,
+        guard_scheduled: true,
+        places: draft_e1(),
         ..MockJmap::default()
     })
     .await
+}
+
+/// The server's Email `E1`, a draft in Drafts.
+fn draft_e1() -> Arc<std::sync::Mutex<HashMap<String, Value>>> {
+    Arc::new(std::sync::Mutex::new(HashMap::from([(
+        "E1".to_owned(),
+        draft_in("drafts-remote"),
+    )])))
+}
+
+/// Where a draft in `mailbox` is.
+fn draft_in(mailbox: &str) -> Value {
+    json!({"mailboxIds": {mailbox: true}, "keywords": {"$draft": true}})
 }
 
 /// A JMAP account with Drafts, Scheduled and Sent on `server`, and a draft
@@ -2393,6 +2517,10 @@ async fn a_server_that_holds_mail_keeps_a_scheduled_message_until_its_time() {
         .unwrap()
         .clone();
     assert_eq!(moved, json!({"mailboxIds": {"scheduled-remote": true}}));
+    assert_eq!(
+        mock.places.lock().unwrap()["E1"],
+        draft_in("scheduled-remote")
+    );
     let (state, not_before, payload) = action(&ctx, send).await;
     assert_eq!(state, "pending");
     assert_eq!(not_before, Some(repo::actions::HELD));
@@ -2407,7 +2535,9 @@ async fn a_server_that_holds_mail_keeps_a_scheduled_message_until_its_time() {
         Some(roles::SCHEDULED)
     );
 
-    // Cancelled: the server stops it, and the message is a draft in Drafts.
+    // Cancelled: the server stops it, and the cancel makes the message a
+    // draft in Drafts again, as only it may.
+    let moves = mock.calls("Email/set").len();
     ctx.db
         .write(move |conn| repo::actions::request_unsend(conn, send, now_ms()))
         .await
@@ -2419,11 +2549,14 @@ async fn a_server_that_holds_mail_keeps_a_scheduled_message_until_its_time() {
         mock.submissions.lock().unwrap()[0]["undoStatus"],
         "canceled"
     );
-    let moved_back = mock.calls("Email/set");
+    let cancel = mock.calls("EmailSubmission/set").pop().unwrap();
+    assert_eq!(cancel["update"]["S1"], json!({"undoStatus": "canceled"}));
     assert_eq!(
-        moved_back.last().unwrap()["update"]["E1"]["mailboxIds"],
-        json!({"drafts-remote": true})
+        cancel["onSuccessUpdateEmail"]["S1"],
+        json!({"mailboxIds": {"drafts-remote": true}, "keywords/$draft": true})
     );
+    assert_eq!(mock.places.lock().unwrap()["E1"], draft_in("drafts-remote"));
+    assert_eq!(mock.calls("Email/set").len(), moves);
     assert_eq!(action(&ctx, send).await.0, "cancelled");
     assert_eq!(
         folder_role_of(&ctx, draft).await.as_deref(),
@@ -2448,6 +2581,42 @@ async fn a_server_that_holds_mail_for_less_time_leaves_it_to_the_device() {
         "this device sends it at its time"
     );
     assert!(payload.get("serverHold").is_none());
+}
+
+#[tokio::test]
+async fn a_hold_cancelled_elsewhere_leaves_its_message_where_the_server_keeps_it() {
+    for guarded in [false, true] {
+        let (_dir, ctx, config, mock, draft) = with_draft(MockJmap {
+            max_delayed_send: 30 * 86_400,
+            guard_scheduled: guarded,
+            places: draft_e1(),
+            ..MockJmap::default()
+        })
+        .await;
+        let send = scheduled_on_server(&ctx, draft, now_ms() + 3_600_000).await;
+        execute_actions(&ctx, &config, &mock.connected)
+            .await
+            .unwrap();
+        // Another app cancelled it and moved nothing.
+        mock.submissions.lock().unwrap()[0]["undoStatus"] = json!("canceled");
+        super::super::held::reconcile(&ctx, &config, &mock.connected)
+            .await
+            .unwrap();
+        assert_eq!(action(&ctx, send).await.0, "cancelled");
+        // Moved to Drafts, unless the server keeps it in Scheduled as Cyrus
+        // does: then it shows there.
+        let (mailbox, role) = if guarded {
+            ("scheduled-remote", roles::SCHEDULED)
+        } else {
+            ("drafts-remote", roles::DRAFTS)
+        };
+        assert_eq!(mock.places.lock().unwrap()["E1"], draft_in(mailbox));
+        assert_eq!(
+            folder_role_of(&ctx, draft).await.as_deref(),
+            Some(role),
+            "guarded: {guarded}"
+        );
+    }
 }
 
 #[tokio::test]

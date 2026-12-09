@@ -21,7 +21,9 @@ use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::models::{AccountConfig, Address as MailAddress, now_ms, roles};
 use crate::sync::engine::SyncCtx;
-use jmap_client::core::response::{EmailSubmissionGetResponse, EmailSubmissionSetResponse};
+use jmap_client::core::response::{
+    EmailSetResponse, EmailSubmissionGetResponse, EmailSubmissionSetResponse,
+};
 use jmap_client::core::set::{SetErrorType, SetObject};
 use jmap_client::email_submission::query::Filter;
 use jmap_client::email_submission::{Address, UndoStatus};
@@ -150,13 +152,23 @@ pub(super) async fn submission_state(c: &ConnectedClient) -> Option<String> {
         .map(|response| response.state().to_owned())
 }
 
-/// Whether the Email left Drafts: a submission's `onSuccessUpdateEmail`
-/// moves it out of the `drafts` mailbox and takes its `$draft` keyword away.
-/// A server may delete the submission itself once the message went out (RFC
-/// 8621 section 7; Cyrus does by default), so this is what shows that a sent
-/// Email was sent. A draft another app saved without `$draft` is still in
-/// Drafts.
-pub(super) async fn left_drafts(c: &ConnectedClient, email_id: &str, drafts: &str) -> Result<bool> {
+/// Where the server keeps an Email.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Place {
+    /// The ids of its mailboxes.
+    mailboxes: Vec<String>,
+    /// It has the `$draft` keyword.
+    draft: bool,
+}
+
+impl Place {
+    fn in_mailbox(&self, mailbox: &str) -> bool {
+        self.mailboxes.iter().any(|id| id == mailbox)
+    }
+}
+
+/// Where the server keeps Email `email_id`, `None` once it has none.
+async fn place(c: &ConnectedClient, email_id: &str) -> Result<Option<Place>> {
     let mut request = c.request();
     request
         .get_email()
@@ -170,9 +182,22 @@ pub(super) async fn left_drafts(c: &ConnectedClient, email_id: &str, drafts: &st
         .send_single::<jmap_client::core::response::EmailGetResponse>(request)
         .await
         .map_err(client::map_error)?;
-    Ok(response.take_list().first().is_some_and(|email| {
-        !email.keywords().contains(&"$draft") && !email.mailbox_ids().contains(&drafts)
+    Ok(response.take_list().first().map(|email| Place {
+        mailboxes: email.mailbox_ids().into_iter().map(str::to_owned).collect(),
+        draft: email.keywords().contains(&"$draft"),
     }))
+}
+
+/// Whether the Email left Drafts: a submission's `onSuccessUpdateEmail`
+/// moves it out of the `drafts` mailbox and takes its `$draft` keyword away.
+/// A server may delete the submission itself once the message went out (RFC
+/// 8621 section 7; Cyrus does by default), so this is what shows that a sent
+/// Email was sent. A draft another app saved without `$draft` is still in
+/// Drafts.
+pub(super) async fn left_drafts(c: &ConnectedClient, email_id: &str, drafts: &str) -> Result<bool> {
+    Ok(place(c, email_id)
+        .await?
+        .is_some_and(|place| !place.draft && !place.in_mailbox(drafts)))
 }
 
 /// Hand a scheduled message to the server to hold until `send_at`.
@@ -339,12 +364,17 @@ async fn unhold(
     else {
         return Ok(Finish::Cancelled);
     };
+    let drafts =
+        ensure_role_mailbox(ctx, config.id, c, roles::DRAFTS, "Drafts", Role::Drafts).await?;
     let mut request = c.request();
-    request
-        .set_email_submission()
-        .account_id(&c.account_id)
-        .update(submission_id)
-        .undo_status(UndoStatus::Canceled);
+    let set = request.set_email_submission().account_id(&c.account_id);
+    set.update(submission_id).undo_status(UndoStatus::Canceled);
+    // The cancel itself takes it out of Scheduled, as Cyrus lets only a
+    // submission do.
+    set.arguments()
+        .on_success_update_email_id(submission_id)
+        .mailbox_ids([drafts])
+        .keyword("$draft", true);
     let mut response = c
         .send_single::<EmailSubmissionSetResponse>(request)
         .await
@@ -394,6 +424,10 @@ async fn sent(
     Ok(Finish::Done)
 }
 
+/// The hold is over and the message is a draft again, in Drafts: where its
+/// cancel put it, or where this moves it. Where the server refuses the move,
+/// as Cyrus does for mail in Scheduled once no submission takes it out, the
+/// message stays where the server keeps it, here too.
 async fn back_to_drafts(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -403,13 +437,37 @@ async fn back_to_drafts(
 ) -> Result<()> {
     let drafts =
         ensure_role_mailbox(ctx, config.id, c, roles::DRAFTS, "Drafts", Role::Drafts).await?;
-    match c.email_set_mailboxes(email_id, [drafts]).await {
-        Ok(_) => {}
-        Err(jmap_client::Error::Set(error)) if error.type_ == SetErrorType::NotFound => {}
-        Err(error) => return Err(client::map_error(error)),
-    }
+    let in_drafts = match place(c, email_id).await? {
+        // Gone: the next sync takes it away here too.
+        None => true,
+        Some(place) if place.draft && place.in_mailbox(&drafts) => true,
+        Some(_) => {
+            let mut request = c.request();
+            request
+                .set_email()
+                .account_id(&c.account_id)
+                .update(email_id)
+                .mailbox_ids([drafts])
+                .keyword("$draft", true);
+            let mut response = c
+                .send_single::<EmailSetResponse>(request)
+                .await
+                .map_err(client::map_error)?;
+            match response.updated(email_id) {
+                Ok(_) => true,
+                Err(jmap_client::Error::Set(error)) if error.type_ == SetErrorType::NotFound => {
+                    true
+                }
+                Err(jmap_client::Error::Set(error)) => {
+                    tracing::info!(account_id = config.id, %error, "the JMAP server would not move a message whose hold ended to Drafts");
+                    false
+                }
+                Err(error) => return Err(client::map_error(error)),
+            }
+        }
+    };
     let account_id = config.id;
-    if let Some(draft_id) = draft_id {
+    if in_drafts && let Some(draft_id) = draft_id {
         let thread = ctx
             .db
             .write(move |conn| {
@@ -417,6 +475,7 @@ async fn back_to_drafts(
                 else {
                     return Ok(None);
                 };
+                conn.execute("UPDATE messages SET is_draft = 1 WHERE id = ?1", [draft_id])?;
                 move_locally(conn, draft_id, folder.id)
             })
             .await?;
