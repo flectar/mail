@@ -10770,6 +10770,19 @@ impl Core {
         futures::future::join_all(handles.iter().map(caldav::task::CalTaskHandle::sync_now)).await;
     }
 
+    /// Check every account's address books with their servers now, and
+    /// return once each has finished a check that started after this call.
+    pub async fn sync_contacts_now(&self) {
+        let handles: Vec<carddav::task::CardDavTaskHandle> =
+            self.card_handles.read().await.values().cloned().collect();
+        futures::future::join_all(
+            handles
+                .iter()
+                .map(carddav::task::CardDavTaskHandle::sync_now),
+        )
+        .await;
+    }
+
     /// Whether a calendar of any account syncs with a server.
     pub async fn syncs_calendars(&self) -> bool {
         self.paths.calendar_db_file().exists()
