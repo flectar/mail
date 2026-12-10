@@ -1152,11 +1152,8 @@ pub(crate) fn html_meeting_link(html: &str) -> Option<String> {
             if empty
                 && let Token::TagToken(tag) = token
                 && tag.kind == TagKind::StartTag
-                && tag.name.as_ref() == "a"
-                && let Some(href) = tag
-                    .attrs
-                    .iter()
-                    .find(|attr| attr.name.local.as_ref() == "href")
+                && &*tag.name == "a"
+                && let Some(href) = tag.attrs.iter().find(|attr| &*attr.name.local == "href")
                 && crate::calendar::is_meeting_link(&href.value)
             {
                 *self.0.borrow_mut() = Some(href.value.to_string());
