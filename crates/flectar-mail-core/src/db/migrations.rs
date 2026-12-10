@@ -108,6 +108,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/083_files_by_their_headers.sql")),
     Migration::Plain(include_str!("migrations/084_gmail_html_only_text.sql")),
     Migration::Plain(include_str!("migrations/085_scheduled_mail_as_drafts.sql")),
+    Migration::Plain(include_str!("migrations/086_html_bodies_read_again.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -649,6 +650,7 @@ mod tests {
             "folders",
             "gmail_labels",
             "gmail_sync_state",
+            "html_bodies_to_read_again",
             "jmap_full_sync_stored",
             "jmap_sync_state",
             "labels",
@@ -1125,6 +1127,51 @@ mod tests {
         assert_eq!(matching("decoration"), [1, 4, 5, 6]);
         assert_eq!(matching("amp"), [1, 4, 5, 6]);
         assert_eq!(matching("chips"), [1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn html_bodies_upgrade_notes_where_their_reading_starts() {
+        let mut conn = staged(85);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            "INSERT INTO messages (
+               id, account_id, thread_id, folder_id, subject, from_addr, to_json, cc_json,
+               date, body_state
+             ) VALUES
+               (2, 1, 1, 1, 'html only', 'a@test.dev', '[]', '[]', 2, 'cached'),
+               (3, 1, 1, 1, 'plain', 'a@test.dev', '[]', '[]', 3, 'cached');
+             INSERT INTO message_bodies (message_id, text_body, html_body) VALUES
+               (2, NULL, '<p>Hi</p>'),
+               (3, 'Hi' || char(13, 10), NULL);",
+        )
+        .unwrap();
+
+        upgrade_to(&mut conn, 86).unwrap();
+
+        // Above every body kept, which the app reads, not the upgrade.
+        let below: i64 = conn
+            .query_row("SELECT below FROM html_bodies_to_read_again", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(below, 4);
+        let text: Option<String> = conn
+            .query_row(
+                "SELECT text_body FROM message_bodies WHERE message_id = 2",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(text, None);
+        // Without mail, there is nothing to read.
+        let fresh_notes: i64 = fresh()
+            .query_row(
+                "SELECT COUNT(*) FROM html_bodies_to_read_again",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(fresh_notes, 0);
     }
 
     #[test]

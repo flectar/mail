@@ -1956,6 +1956,31 @@ fn sanitized_section<'a>(html: &'a str, tag: &str) -> Option<HtmlDocumentSection
     })
 }
 
+/// Where a document [`sanitize_html`] wrote holds its body a second time, in
+/// its head. Before a head left open ended where the body begins, such a
+/// head ran to the end of the document: it held its own content, then the
+/// body's, which showed twice. The range runs from that copy to the end of
+/// the head. None when the head holds no copy.
+pub(crate) fn body_copied_into_head(html: &str) -> Option<std::ops::Range<usize>> {
+    let mut tags = sanitized_tags(html);
+    let named = |tag: &SanitizedTag, name: &str, closing: bool| {
+        tag.closing == closing && tag.name.eq_ignore_ascii_case(name)
+    };
+    tags.next().filter(|tag| named(tag, "html", false))?;
+    let head = tags.next().filter(|tag| named(tag, "head", false))?;
+    let head_end = tags.find(|tag| named(tag, "head", true))?;
+    let body = tags
+        .next()
+        .filter(|tag| named(tag, "body", false) && tag.start == head_end.end + 1)?;
+    let body_content = html
+        .get(body.end + 1..)?
+        .strip_suffix("</body></html>")?
+        .trim_end();
+    let head_content = html.get(head.end + 1..head_end.start)?.trim_end();
+    (!body_content.trim_start().is_empty() && head_content.ends_with(body_content))
+        .then(|| head.end + 1 + head_content.len() - body_content.len()..head_end.start)
+}
+
 /// Where the first end tag named `tag` starts in markup the sanitizer wrote.
 fn sanitized_end_tag(html: &str, tag: &str) -> Option<usize> {
     sanitized_tags(html)
@@ -5671,6 +5696,33 @@ mod tests {
             "<html><head><title>Receipt</title><style>.total{font-weight:bold}</style></head>\
              <body class=\"mail\"><p class=\"total\">Total 12.00</p></body></html>"
         );
+    }
+
+    #[test]
+    fn the_copy_of_a_body_a_head_left_open_held_is_found() {
+        let html = "<html><head><title>Receipt</title><style>.total{font-weight:bold}</style>\n\
+             <body class=\"mail\">\n<p class=\"total\">Total 12.00</p>\n</body>\n</html>\n";
+        // As it was kept before: its head read to the end of the document.
+        let body = html_document_section(html, "body").unwrap();
+        let kept = format!(
+            "<html><head>{}</head><body{}>{}</body></html>",
+            clean(&html[html.find("<head>").unwrap() + "<head>".len()..]).unwrap(),
+            sanitize_container_attributes(body.attributes, &BODY_SANITIZER),
+            clean(body.content).unwrap(),
+        );
+        assert_eq!(kept.matches("Total 12.00").count(), 2, "{kept}");
+        let mut repaired = kept.clone();
+        repaired.replace_range(body_copied_into_head(&kept).unwrap(), "");
+        assert_eq!(repaired, sanitize_html(html));
+        // A head with its own content alone holds no copy.
+        assert_eq!(body_copied_into_head(&repaired), None);
+        assert_eq!(
+            body_copied_into_head(&sanitize_html(
+                "<html><head><title>Total 12.00</title></head><body>Total 12.00</body></html>"
+            )),
+            None
+        );
+        assert_eq!(body_copied_into_head(&sanitize_html("<p>Total</p>")), None);
     }
 
     #[test]
