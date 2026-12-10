@@ -218,7 +218,7 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
         let state = Rc::new(RefCell::new(state));
         render_current(&app, &state, runtime.handle()).unwrap();
         if let Some(id) = case.collapsed {
-            let key = mail_group_key(make_message(id).date_ms, now);
+            let key = mail_group_key(make_message(id).date_ms, now, chrono::Weekday::Mon);
             let mut state_mut = state.borrow_mut();
             let (generation, expanded) = state_mut.mail_groups.toggle(&key);
             assert!(!expanded);

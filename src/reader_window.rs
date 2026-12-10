@@ -659,7 +659,7 @@ pub(super) fn date_fields_changed(today: chrono::NaiveDate, formats: bool) {
     for reader in all() {
         crate::date_fields_ui::set_today(&reader.window, today);
         if formats {
-            crate::date_fields_ui::formats_changed(&reader.window);
+            crate::date_fields_ui::formats_changed(&reader.window, &*crate::date_format::current());
         }
     }
 }

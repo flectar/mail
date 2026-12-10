@@ -18,6 +18,7 @@ import { WindowControlsClearance } from "../window-chrome.slint";
 import { DialogArea } from "window-backdrop.slint";
 import { TabSwitcherButton } from "tab-overview.slint";
 import { TabsUi } from "tabs-ui.slint";
+import { DateTimeFields } from "date-time-fields.slint";
 
 // "+N more" under a day's lanes of bars. It lists all the day's events.
 component DayMoreButton inherits Rectangle {
@@ -127,6 +128,16 @@ export component CalendarEvent inherits Rectangle {
 // Data-driven calendar surface. Dates and event placement come from Rust's
 // chrono-backed local state; the UI is intentionally service-agnostic.
 export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar {
+    // From Monday, as DateTimeFields.first-weekday counts.
+    private property <[string]> initials: [
+        @tr("Monday initial" => "M"),
+        @tr("Tuesday initial" => "T"),
+        @tr("Wednesday initial" => "W"),
+        @tr("Thursday initial" => "T"),
+        @tr("Friday initial" => "F"),
+        @tr("Saturday initial" => "S"),
+        @tr("Sunday initial" => "S"),
+    ];
     in property <bool> active: true;
     private property <length> source-scroll-y: 0px;
     in property <[CalendarDay]> days: [];
@@ -214,20 +225,12 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
             clicked => { root.navigate-month(1); }
         }
 
-        for name[index] in [
-            @tr("Monday initial" => "M"),
-            @tr("Tuesday initial" => "T"),
-            @tr("Wednesday initial" => "W"),
-            @tr("Thursday initial" => "T"),
-            @tr("Friday initial" => "F"),
-            @tr("Saturday initial" => "S"),
-            @tr("Sunday initial" => "S")
-        ]: Text {
+        for name[index] in root.initials: Text {
             x: LayoutMetrics.sidebar-inset + index * ((root.width - 2 * LayoutMetrics.sidebar-inset) / 7);
             y: 94px;
             width: (root.width - 2 * LayoutMetrics.sidebar-inset) / 7;
             height: max(18px, self.preferred-height);
-            text: name;
+            text: root.initials[mod(index + DateTimeFields.first-weekday, 7)];
             color: root.muted-color;
             font-size: TypeScale.caption;
             font-weight: 700;
@@ -424,6 +427,17 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
 
 export component FunctionalCalendarView inherits Rectangle {
     private property <bool> toolbar-roomy: true;
+    // From Monday, as DateTimeFields.first-weekday counts.
+    private property <[string]> weekday-names: [@tr("Mon"), @tr("Tue"), @tr("Wed"), @tr("Thu"), @tr("Fri"), @tr("Sat"), @tr("Sun")];
+    private property <[string]> weekday-initials: [
+        @tr("Monday initial" => "M"),
+        @tr("Tuesday initial" => "T"),
+        @tr("Wednesday initial" => "W"),
+        @tr("Thursday initial" => "T"),
+        @tr("Friday initial" => "F"),
+        @tr("Saturday initial" => "S"),
+        @tr("Sunday initial" => "S"),
+    ];
     in property <bool> active: true;
     in property <bool> compact: false;
     in-out property <bool> sidebar-collapsed: false;
@@ -916,12 +930,12 @@ export component FunctionalCalendarView inherits Rectangle {
             background: root.surface-color;
             // Bars that go on into another week run past the grid's sides.
             clip: true;
-            for name[index] in [@tr("Mon"), @tr("Tue"), @tr("Wed"), @tr("Thu"), @tr("Fri"), @tr("Sat"), @tr("Sun")] : Text {
+            for name[index] in root.weekday-names : Text {
                 x: index * parent.width / 7;
                 y: 0px;
                 width: parent.width / 7;
                 height: 34px;
-                text: name;
+                text: root.weekday-names[mod(index + DateTimeFields.first-weekday, 7)];
                 color: root.muted-color;
                 font-size: TypeScale.caption;
                 font-weight: 700;
@@ -1063,12 +1077,12 @@ export component FunctionalCalendarView inherits Rectangle {
             y: 0px;
             width: parent.width - 16px;
             height: 264px;
-            for name[index] in [@tr("Monday initial" => "M"), @tr("Tuesday initial" => "T"), @tr("Wednesday initial" => "W"), @tr("Thursday initial" => "T"), @tr("Friday initial" => "F"), @tr("Saturday initial" => "S"), @tr("Sunday initial" => "S")] : Text {
+            for name[index] in root.weekday-initials : Text {
                 x: index * parent.width / 7;
                 y: 0px;
                 width: parent.width / 7;
                 height: 24px;
-                text: name;
+                text: root.weekday-initials[mod(index + DateTimeFields.first-weekday, 7)];
                 color: root.muted-color;
                 font-size: TypeScale.caption;
                 font-weight: 700;
