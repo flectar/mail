@@ -2032,7 +2032,10 @@ export component MailReadingPane inherits FocusScope {
                                         y: 54px;
                                         width: parent.width - 32px;
                                         height: parent.height - 70px;
-                                        text: EmailReader.authored-text != "" ? EmailReader.authored-text : root.selected_plain_text;
+                                        // A hidden editor still lays out all of its
+                                        // text, so it gets the message only when shown.
+                                        text: !root.text_mode ? ""
+                                            : EmailReader.authored-text != "" ? EmailReader.authored-text : root.selected_plain_text;
                                         read-only: true;
                                         flat: true;
                                         text-color: MessageColors.foreground;
@@ -2054,7 +2057,7 @@ export component MailReadingPane inherits FocusScope {
                                         y: 64px;
                                         width: parent.width - 32px;
                                         height: parent.height - 80px;
-                                        text: root.selected_source;
+                                        text: root.source_mode ? root.selected_source : "";
                                         read-only: true;
                                         flat: true;
                                         font-size: TypeScale.secondary;
@@ -2401,7 +2404,9 @@ export component MailReadingPane inherits FocusScope {
                                     reader-list := ListView {
                                         width: parent.width; height: parent.height;
                                         content-width: self.visible-width;
-                                        for item in EmailReader.items : VerticalBox {
+                                        // The list is hidden outside reader mode, and a hidden
+                                        // list still builds and lays out its rows.
+                                        for item in (EmailReader.reader-mode ? EmailReader.items : []) : VerticalBox {
                                             width: reader-list.visible-width;
                                             padding: 16px; spacing: 0px;
                                             if item.kind == "section" : Button {
