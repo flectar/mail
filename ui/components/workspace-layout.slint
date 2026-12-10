@@ -332,13 +332,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
     in property <bool> filter-active: false;
     in property <string> filter-tooltip;
     in property <string> filter-accessible-id;
-    // The clear button's tooltip, also what screen readers announce.
-    in property <string> clear-tooltip: @tr("Clear search");
     in property <string> clear-accessible-id;
-    // The field's trailing buttons share one width, and a narrow field
-    // keeps its text readable instead of showing a second one.
-    private property <length> field-button-width: LayoutMetrics.medium-control-height;
-    private property <bool> show-clear: root.text != "" && search-field.width >= 200px;
     // Phones refresh mail by pulling the list down. There the button gives way
     // to an item at the end of the menu, which still checks with one tap.
     in property <bool> show-refresh: true;
@@ -419,38 +413,19 @@ export component WorkspaceSearchToolbar inherits Rectangle {
                 show-leading-icon: true;
                 leading-icon: @image-url("../icons/lucide/outline/search.svg");
                 leading-icon-color: AppTheme.secondary;
-                trailing-content-width: root.show-clear ? 2 * root.field-button-width : root.field-button-width;
+                trailing-content-width: LayoutMetrics.medium-control-height;
+                // Its clear button comes before the filter button.
+                clearable: true;
+                clear-accessible-id: root.clear-accessible-id;
                 edited(value) => { root.edited(value); }
                 accepted(value) => { root.submitted(value); }
             }
 
-            if root.show-clear : ToolbarIconButton {
-                // Inside the field, just before the filter button. Tab
-                // reaches it: no other key clears the field.
-                x: parent.width - 2 * root.field-button-width;
-                width: root.field-button-width;
-                height: root.field-button-width;
-                icon: @image-url("../icons/lucide/outline/x.svg");
-                icon-color: AppTheme.secondary;
-                hover-background: AppTheme.muted-control-bg;
-                active-background: AppTheme.muted-control-bg;
-                // A pointer click keeps the caret in the field; a keyboard
-                // one moves it there before the button goes away.
-                focus-on-click: false;
-                tooltip-text: root.clear-tooltip;
-                accessible-id: root.clear-accessible-id;
-                clicked => {
-                    root.text = "";
-                    root.edited("");
-                    search-edit.focus();
-                }
-            }
-
             ToolbarIconButton {
                 // Inside the field, as tall as it.
-                x: parent.width - root.field-button-width;
-                width: root.field-button-width;
-                height: root.field-button-width;
+                x: parent.width - LayoutMetrics.medium-control-height;
+                width: LayoutMetrics.medium-control-height;
+                height: LayoutMetrics.medium-control-height;
                 icon: root.filter-active
                     ? @image-url("../icons/lucide/outline/list-filter-plus.svg")
                     : @image-url("../icons/lucide/outline/list-filter.svg");

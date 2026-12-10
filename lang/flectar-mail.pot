@@ -5637,11 +5637,16 @@ msgstr ""
 msgid "Select"
 msgstr ""
 
-#: ui/components/controls.slint:723
+#. The clear button's tooltip, also what screen readers announce.
+#: ui/components/controls.slint:629
+msgid "Clear search"
+msgstr ""
+
+#: ui/components/controls.slint:776
 msgid "Hide password"
 msgstr ""
 
-#: ui/components/controls.slint:723
+#: ui/components/controls.slint:776
 msgid "Show password"
 msgstr ""
 
@@ -6918,7 +6923,7 @@ msgstr ""
 msgid "Leave out what matches"
 msgstr ""
 
-#: ui/components/search-tips.slint:48 ui/components/workspace-layout.slint:496
+#: ui/components/search-tips.slint:48 ui/components/workspace-layout.slint:471
 msgid "Search tips"
 msgstr ""
 
@@ -7403,20 +7408,15 @@ msgstr ""
 msgid "Enter a time such as {}"
 msgstr ""
 
-#. The clear button's tooltip, also what screen readers announce.
-#: ui/components/workspace-layout.slint:336
-msgid "Clear search"
-msgstr ""
-
-#: ui/components/workspace-layout.slint:479
+#: ui/components/workspace-layout.slint:454
 msgid "Newest first"
 msgstr ""
 
-#: ui/components/workspace-layout.slint:488
+#: ui/components/workspace-layout.slint:463
 msgid "Oldest first"
 msgstr ""
 
-#: ui/components/workspace-layout.slint:495
+#: ui/components/workspace-layout.slint:470
 msgid "Save search…"
 msgstr ""
 

@@ -1,6 +1,7 @@
 //! Search boxes and multi-line fields show their current value: a query or
-//! text reset or filled in after the user typed reaches the field, and a
-//! search's clear button empties it and tells the list.
+//! text reset or filled in after the user typed reaches the field. A
+//! search's clear button and Escape empty it and tell the list, and the
+//! field keeps the focus for the next search.
 
 use i_slint_core::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
@@ -8,11 +9,11 @@ use i_slint_core::accessibility::{
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::Clip;
 use i_slint_core::window::WindowInner;
-use slint::ComponentHandle;
 use slint::platform::{
-    Platform, WindowAdapter,
+    Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
+use slint::{ComponentHandle, LogicalPosition, SharedString};
 use std::{ops::ControlFlow, rc::Rc};
 
 slint::slint! {
@@ -26,22 +27,34 @@ slint::slint! {
         in-out property <string> query;
         in-out property <string> searched;
         in-out property <string> notes;
+        // Escapes that reached the page, as Settings closes on one.
+        in-out property <int> page-escapes;
         out property <bool> search-focused: toolbar.search-focused;
 
-        VerticalLayout {
-            toolbar := WorkspaceSearchToolbar {
-                height: 56px;
-                text <=> root.query;
-                placeholder-text: "Search mail";
-                filter-tooltip: "Filter mail";
-                filter-accessible-id: "harness-filter-button";
-                clear-accessible-id: "harness-clear-search-button";
-                edited(value) => { root.searched = value; }
+        FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.page-escapes += 1;
+                    return accept;
+                }
+                reject
             }
-            TextEdit {
-                height: 120px;
-                text <=> root.notes;
-                placeholder-text: "Notes about this contact";
+
+            VerticalLayout {
+                toolbar := WorkspaceSearchToolbar {
+                    height: 56px;
+                    text <=> root.query;
+                    placeholder-text: "Search mail";
+                    filter-tooltip: "Filter mail";
+                    filter-accessible-id: "harness-filter-button";
+                    clear-accessible-id: "harness-clear-search-button";
+                    edited(value) => { root.searched = value; }
+                }
+                TextEdit {
+                    height: 120px;
+                    text <=> root.notes;
+                    placeholder-text: "Notes about this contact";
+                }
             }
         }
     }
@@ -53,6 +66,14 @@ impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
         Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
     }
+}
+
+fn shown_harness(width: u32) -> SearchFieldsHarness {
+    slint::platform::set_platform(Box::new(Headless)).unwrap();
+    let ui = SearchFieldsHarness::new().unwrap();
+    ui.window().set_size(slint::PhysicalSize::new(width, 400));
+    ui.show().unwrap();
+    ui
 }
 
 /// The shown text input whose placeholder reads `placeholder`. The
@@ -99,12 +120,62 @@ fn horizontal_bounds(item: &ItemRc) -> (f32, f32) {
     (left, left + geometry.width())
 }
 
+/// Presses and releases the left button over the middle of `item`.
+fn click(ui: &SearchFieldsHarness, item: &ItemRc) {
+    let geometry = item.geometry();
+    let origin = item.map_to_window(geometry.origin);
+    let position = LogicalPosition::new(
+        origin.x + geometry.width() / 2.,
+        origin.y + geometry.height() / 2.,
+    );
+    let window = ui.window();
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    for event in [
+        WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        },
+        WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        },
+    ] {
+        window.dispatch_event(event);
+    }
+}
+
+fn press(ui: &SearchFieldsHarness, key: impl Into<SharedString>) {
+    let text = key.into();
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+fn type_keys(ui: &SearchFieldsHarness, text: &str) {
+    for character in text.chars() {
+        press(ui, character.to_string());
+    }
+}
+
+/// Whether the keyboard focus is on `item` or inside it.
+fn focus_is_in(ui: &SearchFieldsHarness, item: &ItemRc) -> bool {
+    let mut current = WindowInner::from_pub(ui.window())
+        .focus_item
+        .borrow()
+        .upgrade();
+    while let Some(focused) = current {
+        if focused == *item {
+            return true;
+        }
+        current = focused.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
+    false
+}
+
 #[test]
 fn fields_follow_values_set_after_typing() {
-    slint::platform::set_platform(Box::new(Headless)).unwrap();
-    let ui = SearchFieldsHarness::new().unwrap();
-    ui.window().set_size(slint::PhysicalSize::new(900, 400));
-    ui.show().unwrap();
+    let ui = shown_harness(900);
 
     type_into(&ui, "Search mail", "invoice");
     assert_eq!(ui.get_query(), "invoice");
@@ -166,10 +237,7 @@ fn button(ui: &SearchFieldsHarness, id: &str) -> Option<ItemRc> {
 
 #[test]
 fn the_search_field_clears_with_its_button_once_it_has_text() {
-    slint::platform::set_platform(Box::new(Headless)).unwrap();
-    let ui = SearchFieldsHarness::new().unwrap();
-    ui.window().set_size(slint::PhysicalSize::new(900, 400));
-    ui.show().unwrap();
+    let ui = shown_harness(900);
 
     // An empty field has nothing to clear.
     assert!(button(&ui, "harness-clear-search-button").is_none());
@@ -222,9 +290,97 @@ fn the_search_field_clears_with_its_button_once_it_has_text() {
     assert_eq!(ui.get_query(), "");
     assert_eq!(ui.get_searched(), "");
     assert_eq!(shows(&ui, "Search mail"), "");
-    // The button goes away with the text, so the field keeps the focus for
+    // The button goes away with the text, so the field takes the focus for
     // the next search.
-    assert!(ui.get_search_focused(), "the field keeps the focus");
-    // With the field empty again, the button goes away.
+    assert!(ui.get_search_focused(), "the field has the focus");
     assert!(button(&ui, "harness-clear-search-button").is_none());
+}
+
+#[test]
+fn a_click_on_the_clear_button_leaves_the_caret_in_the_field() {
+    let ui = shown_harness(900);
+    click(&ui, &field(&ui, "Search mail"));
+    type_keys(&ui, "invoice");
+    assert_eq!(ui.get_query(), "invoice");
+
+    let clear = button(&ui, "harness-clear-search-button").expect("a clear button");
+    click(&ui, &clear);
+    assert_eq!(ui.get_query(), "");
+    assert_eq!(
+        ui.get_searched(),
+        "",
+        "the list hears that the field was cleared"
+    );
+    assert!(
+        ui.get_search_focused(),
+        "the click leaves the focus in the field"
+    );
+
+    // The next search can be typed at once.
+    type_keys(&ui, "receipt");
+    assert_eq!(ui.get_query(), "receipt");
+    assert_eq!(ui.get_notes(), "");
+}
+
+#[test]
+fn tab_goes_from_the_text_past_the_clear_button() {
+    // Escape clears from the keyboard, so the button is not a Tab stop.
+    let ui = shown_harness(900);
+    click(&ui, &field(&ui, "Search mail"));
+    type_keys(&ui, "invoice");
+    assert!(button(&ui, "harness-clear-search-button").is_some());
+
+    press(&ui, Key::Tab);
+    let filter = button(&ui, "harness-filter-button").expect("the toolbar has a filter button");
+    assert!(
+        focus_is_in(&ui, &filter),
+        "Tab moves on to the filter button"
+    );
+    assert_eq!(ui.get_query(), "invoice");
+}
+
+#[test]
+fn escape_clears_the_search_before_the_page_gets_it() {
+    let ui = shown_harness(900);
+    click(&ui, &field(&ui, "Search mail"));
+    type_keys(&ui, "invoice");
+
+    press(&ui, Key::Escape);
+    assert_eq!(ui.get_query(), "");
+    assert_eq!(
+        ui.get_searched(),
+        "",
+        "the list hears that the field was cleared"
+    );
+    assert_eq!(
+        ui.get_page_escapes(),
+        0,
+        "the first Escape only clears the field"
+    );
+    assert!(ui.get_search_focused(), "the field keeps the focus");
+
+    // An empty field passes Escape on, so the page can close.
+    press(&ui, Key::Escape);
+    assert_eq!(ui.get_page_escapes(), 1);
+    assert!(ui.get_search_focused());
+}
+
+#[test]
+fn a_narrow_search_field_still_offers_the_clear_button() {
+    // A 198 px field, as Files' list has at its default width.
+    let ui = shown_harness(240);
+    type_into(&ui, "Search mail", "report");
+
+    let clear = button(&ui, "harness-clear-search-button").expect("a clear button");
+    let (editor_left, editor_right) = horizontal_bounds(&field(&ui, "Search mail"));
+    let (clear_left, _) = horizontal_bounds(&clear);
+    assert!(
+        editor_right <= clear_left,
+        "the text ends at {editor_right}px, under the clear button at {clear_left}px"
+    );
+    assert!(
+        editor_right - editor_left >= 70.,
+        "the text keeps {}px",
+        editor_right - editor_left
+    );
 }
