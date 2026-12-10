@@ -355,7 +355,11 @@ pub(super) fn select_message(
             return Ok(());
         };
         if state.query.trim().is_empty() && app.get_group_mail_by_date() {
-            state.mail_groups.reveal(&mail_group_key(date_ms, Local::now()));
+            state.mail_groups.reveal(&mail_group_key(
+                date_ms,
+                Local::now(),
+                date_format::current().first_weekday(),
+            ));
         }
         // A restored tab's open message belongs to its own conversation.
         if state
@@ -561,6 +565,7 @@ pub(super) fn render_current(
             query.trim().is_empty() && app.get_group_mail_by_date(),
             state.list_order,
             Local::now(),
+            date_format::current().first_weekday(),
         );
         add_server_only_note(
             &mut list_projection,
@@ -1470,6 +1475,7 @@ pub(super) fn refresh_rows_only(
             state.query.trim().is_empty() && app.get_group_mail_by_date(),
             state.list_order,
             Local::now(),
+            date_format::current().first_weekday(),
         );
         add_server_only_note(
             &mut list_projection,

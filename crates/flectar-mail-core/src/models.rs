@@ -3631,6 +3631,39 @@ impl TimeFormat {
     }
 }
 
+/// The day weeks start on in the calendar and date pickers: the one the
+/// user's region starts them on, or a day the user chose.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FirstWeekday {
+    #[default]
+    Automatic,
+    Monday,
+    Sunday,
+    Saturday,
+}
+
+impl FirstWeekday {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Automatic => "automatic",
+            Self::Monday => "monday",
+            Self::Sunday => "sunday",
+            Self::Saturday => "saturday",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "automatic" => Some(Self::Automatic),
+            "monday" => Some(Self::Monday),
+            "sunday" => Some(Self::Sunday),
+            "saturday" => Some(Self::Saturday),
+            _ => None,
+        }
+    }
+}
+
 /// The application icon shown by the window, tray, Dock, and launcher.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -3885,9 +3918,8 @@ pub struct Settings {
     pub language: String,
     #[serde(default)]
     pub time_format: TimeFormat,
-    /// First day shown in calendar week and month views: "sunday" | "monday".
-    #[serde(default = "default_calendar_week_start")]
-    pub calendar_week_start: String,
+    #[serde(default)]
+    pub first_weekday: FirstWeekday,
     pub undo_send_seconds: i64,
     /// The font and size new messages start in: "default", which names none, "serif" or
     /// "monospace", and "small", "normal", "large" or "huge".
@@ -4288,9 +4320,6 @@ fn default_embedding_model() -> String {
 fn default_language() -> String {
     "system".into()
 }
-fn default_calendar_week_start() -> String {
-    "monday".into()
-}
 fn default_notification_scope() -> String {
     "important".into()
 }
@@ -4397,7 +4426,7 @@ impl Default for Settings {
             app_icon: AppIcon::default(),
             language: "system".into(),
             time_format: TimeFormat::default(),
-            calendar_week_start: default_calendar_week_start(),
+            first_weekday: FirstWeekday::default(),
             undo_send_seconds: 10,
             compose_font: default_compose_font(),
             compose_text_size: default_compose_text_size(),

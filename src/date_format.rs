@@ -8,8 +8,8 @@
 //! the window's `date-formats-changed` callback then rebuilds its date text.
 
 use crate::{AppWindow, I18n};
-use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike};
-use flectar_mail_core::models::TimeFormat;
+use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike, Weekday};
+use flectar_mail_core::models::{FirstWeekday, TimeFormat};
 use slint::ComponentHandle;
 use std::{cell::RefCell, fmt::Write, rc::Rc, time::Duration};
 
@@ -76,6 +76,8 @@ pub(crate) struct DateFormats {
     patterns: Vec<Pattern>,
     range: Join,
     date_at_time: Join,
+    /// The day weeks start on in the calendar and date pickers.
+    first_weekday: Weekday,
 }
 
 impl DateFormats {
@@ -121,7 +123,20 @@ impl DateFormats {
             date_at_time: Join::parse(&vocabulary.join(JoinKey::DateAtTime))
                 .or_else(|| Join::parse(JoinKey::DateAtTime.english()))
                 .expect("source date and time template parses"),
+            first_weekday: Weekday::Mon,
         }
+    }
+
+    /// These formats with weeks that start on `first_weekday`.
+    pub(crate) fn with_first_weekday(self, first_weekday: Weekday) -> Self {
+        Self {
+            first_weekday,
+            ..self
+        }
+    }
+
+    pub(crate) fn first_weekday(&self) -> Weekday {
+        self.first_weekday
     }
 
     pub(crate) fn date(&self, style: DateStyle, date: NaiveDate) -> String {
@@ -685,6 +700,10 @@ impl crate::date_fields::FieldText for DateFormats {
     fn parse_time(&self, text: &str) -> Option<u32> {
         DateFormats::parse_time(self, text).map(|(hour, minute)| hour * 60 + minute)
     }
+
+    fn first_weekday(&self) -> Weekday {
+        self.first_weekday
+    }
 }
 
 thread_local! {
@@ -699,13 +718,27 @@ pub(crate) fn current() -> Rc<DateFormats> {
     CURRENT.with(|current| Rc::clone(&current.borrow()))
 }
 
-/// Loads the formats after the language or the time format changed. When
-/// they differ, the window rebuilds its date text on the next event-loop turn,
-/// outside whatever state the caller is holding.
+/// Loads the formats after the language, the time format or the first day of
+/// the week changed. When they differ, the window rebuilds its date text on
+/// the next event-loop turn, outside whatever state the caller is holding.
 pub(crate) fn reload(app: &AppWindow) {
     let preference = TimeFormat::parse(&app.get_time_format()).unwrap_or_default();
-    let formats = DateFormats::load(&app.global::<I18n>(), HourCycle::for_preference(preference));
+    let locale = time_locale();
+    let regional_weekday = regional_first_weekday(locale.as_deref());
+    let first_weekday = match FirstWeekday::parse(&app.get_first_weekday()).unwrap_or_default() {
+        FirstWeekday::Automatic => regional_weekday,
+        FirstWeekday::Monday => Weekday::Mon,
+        FirstWeekday::Sunday => Weekday::Sun,
+        FirstWeekday::Saturday => Weekday::Sat,
+    };
+    let formats = DateFormats::load(&app.global::<I18n>(), HourCycle::for_preference(preference))
+        .with_first_weekday(first_weekday);
     app.set_time_format_sample(formats.time(13, 30).into());
+    app.set_regional_first_weekday(
+        formats
+            .weekday(regional_weekday.num_days_from_monday(), false)
+            .into(),
+    );
     let changed = CURRENT.with(|current| {
         let mut current = current.borrow_mut();
         let changed = **current != formats;
@@ -718,7 +751,7 @@ pub(crate) fn reload(app: &AppWindow) {
         let app = app.as_weak();
         slint::Timer::single_shot(Duration::ZERO, move || {
             if let Some(app) = app.upgrade() {
-                crate::date_fields_ui::formats_changed(&app);
+                crate::date_fields_ui::formats_changed(&app, &*current());
                 app.invoke_date_formats_changed();
             }
         });
@@ -749,8 +782,9 @@ const TWELVE_HOUR_LANGUAGES: [&str; 51] = [
     "tl", "to", "ur",
 ];
 
-/// The clock a locale such as `en_US.UTF-8` or `zh-Hans-TW` prefers.
-fn regional_hour_cycle(locale: Option<&str>) -> HourCycle {
+/// The language and region a locale such as `en_US.UTF-8` or `zh-Hans-TW`
+/// names, such as "en" and "US", or "zh" and "TW".
+fn language_and_region(locale: Option<&str>) -> (String, Option<String>) {
     let tag = locale
         .and_then(|locale| locale.split(['.', '@']).next())
         .unwrap_or_default();
@@ -762,6 +796,12 @@ fn regional_hour_cycle(locale: Option<&str>) -> HourCycle {
                 || (subtag.len() == 3 && subtag.bytes().all(|byte| byte.is_ascii_digit()))
         })
         .map(str::to_ascii_uppercase);
+    (language, region)
+}
+
+/// The clock a locale such as `en_US.UTF-8` or `zh-Hans-TW` prefers.
+fn regional_hour_cycle(locale: Option<&str>) -> HourCycle {
+    let (language, region) = language_and_region(locale);
     let twelve = match region.as_deref() {
         Some(region) => {
             let locale = (language.as_str(), region);
@@ -782,6 +822,64 @@ fn regional_hour_cycle(locale: Option<&str>) -> HourCycle {
     } else {
         HourCycle::TwentyFour
     }
+}
+
+/// Regions whose weeks start on Sunday, from CLDR 48 `weekData`. The others
+/// start them on Monday, but for those below.
+const SUNDAY_REGIONS: [&str; 56] = [
+    "AG", "AS", "BD", "BR", "BS", "BT", "BW", "BZ", "CA", "CO", "DM", "DO", "ET", "GT", "GU", "HK",
+    "HN", "ID", "IL", "IN", "IS", "JM", "JP", "KE", "KH", "KR", "LA", "MH", "MM", "MO", "MT", "MX",
+    "MZ", "NI", "NP", "PA", "PE", "PH", "PK", "PR", "PT", "PY", "SA", "SG", "SV", "TH", "TT", "TW",
+    "UM", "US", "VE", "VI", "WS", "YE", "ZA", "ZW",
+];
+
+/// Regions whose weeks start on Saturday.
+const SATURDAY_REGIONS: [&str; 14] = [
+    "AF", "BH", "DJ", "DZ", "EG", "IQ", "IR", "JO", "KW", "LY", "OM", "QA", "SD", "SY",
+];
+
+/// Regions whose weeks start on Friday.
+const FRIDAY_REGIONS: [&str; 1] = ["MV"];
+
+/// Languages whose likely region starts weeks on Sunday, for locales that
+/// name no region (CLDR 48 `likelySubtags`).
+const SUNDAY_LANGUAGES: [&str; 61] = [
+    "aa", "af", "am", "as", "bn", "ch", "cr", "dz", "en", "gn", "gu", "he", "hi", "id", "ik", "in",
+    "is", "iu", "iw", "ja", "jv", "jw", "ki", "km", "kn", "ko", "ks", "lo", "mh", "ml", "mr", "mt",
+    "my", "nd", "ne", "nr", "nv", "oj", "om", "or", "pa", "pt", "qu", "sa", "sd", "sm", "sn", "ss",
+    "st", "su", "ta", "te", "th", "ti", "tl", "tn", "ts", "ur", "ve", "xh", "zu",
+];
+
+/// Languages whose likely region starts weeks on Saturday.
+const SATURDAY_LANGUAGES: [&str; 4] = ["ae", "ar", "fa", "ps"];
+
+/// Languages whose likely region starts weeks on Friday.
+const FRIDAY_LANGUAGES: [&str; 1] = ["dv"];
+
+/// The day weeks start on where a locale such as `en_US.UTF-8` is used.
+fn regional_first_weekday(locale: Option<&str>) -> Weekday {
+    let (language, region) = language_and_region(locale);
+    let (key, days) = match region.as_deref() {
+        Some(region) => (
+            region,
+            [
+                (&SUNDAY_REGIONS[..], Weekday::Sun),
+                (&SATURDAY_REGIONS[..], Weekday::Sat),
+                (&FRIDAY_REGIONS[..], Weekday::Fri),
+            ],
+        ),
+        None => (
+            language.as_str(),
+            [
+                (&SUNDAY_LANGUAGES[..], Weekday::Sun),
+                (&SATURDAY_LANGUAGES[..], Weekday::Sat),
+                (&FRIDAY_LANGUAGES[..], Weekday::Fri),
+            ],
+        ),
+    };
+    days.into_iter()
+        .find(|(codes, _)| codes.binary_search(&key).is_ok())
+        .map_or(Weekday::Mon, |(_, day)| day)
 }
 
 /// The locale whose conventions govern times. POSIX systems can set the time
@@ -1887,5 +1985,50 @@ mod tests {
         }
         assert!(TWELVE_HOUR_REGIONS.is_sorted());
         assert!(TWELVE_HOUR_LANGUAGES.is_sorted());
+    }
+
+    #[test]
+    fn regional_weeks_start_as_cldr_has_them() {
+        for (locale, expected) in [
+            (Some("en_US.UTF-8"), Weekday::Sun),
+            (Some("en-GB"), Weekday::Mon),
+            (Some("en"), Weekday::Sun),
+            (Some("de_DE.UTF-8@euro"), Weekday::Mon),
+            (Some("pt-BR"), Weekday::Sun),
+            (Some("pt-PT"), Weekday::Sun),
+            (Some("es-419"), Weekday::Mon),
+            (Some("zh-Hant-TW"), Weekday::Sun),
+            (Some("zh"), Weekday::Mon),
+            (Some("ja_JP"), Weekday::Sun),
+            (Some("ar-EG"), Weekday::Sat),
+            (Some("ar"), Weekday::Sat),
+            (Some("ar-MA"), Weekday::Mon),
+            (Some("fa_IR"), Weekday::Sat),
+            (Some("dv-MV"), Weekday::Fri),
+            (Some("en-001"), Weekday::Mon),
+            (Some("C"), Weekday::Mon),
+            (None, Weekday::Mon),
+        ] {
+            assert_eq!(regional_first_weekday(locale), expected, "{locale:?}");
+        }
+        for codes in [
+            &SUNDAY_REGIONS[..],
+            &SATURDAY_REGIONS[..],
+            &FRIDAY_REGIONS[..],
+            &SUNDAY_LANGUAGES[..],
+            &SATURDAY_LANGUAGES[..],
+            &FRIDAY_LANGUAGES[..],
+        ] {
+            assert!(codes.is_sorted());
+        }
+    }
+
+    #[test]
+    fn formats_start_weeks_on_monday_until_told_otherwise() {
+        let formats = DateFormats::english(HourCycle::TwentyFour);
+        assert_eq!(formats.first_weekday(), Weekday::Mon);
+        let sunday = formats.with_first_weekday(Weekday::Sun);
+        assert_eq!(sunday.first_weekday(), Weekday::Sun);
+        assert_ne!(sunday, DateFormats::english(HourCycle::TwentyFour));
     }
 }
