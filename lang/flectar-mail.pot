@@ -867,7 +867,7 @@ msgstr ""
 msgid "Today"
 msgstr ""
 
-#: ui/app.slint:331 ui/dialogs/when-dialog.slint:36
+#: ui/app.slint:331 ui/dialogs/when-dialog.slint:41
 msgid "Tomorrow"
 msgstr ""
 
@@ -4466,12 +4466,12 @@ msgstr ""
 #: ui/components/account-mail-preferences.slint:729 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171
 #: ui/components/account-mail-preferences.slint:729 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5070
 #: ui/components/account-mail-preferences.slint:729 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5070 ui/dialogs/settings-dialog.slint:5416
-#: ui/components/account-mail-preferences.slint:729 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5070 ui/dialogs/settings-dialog.slint:5416 ui/dialogs/when-dialog.slint:200
-#: ui/components/account-mail-preferences.slint:729 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5070 ui/dialogs/settings-dialog.slint:5416 ui/dialogs/when-dialog.slint:200 ui/folder-visibility.slint:137
-#: ui/components/account-mail-preferences.slint:729 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5070 ui/dialogs/settings-dialog.slint:5416 ui/dialogs/when-dialog.slint:200 ui/folder-visibility.slint:137 ui/views/files-view.slint:608
-#: ui/components/account-mail-preferences.slint:729 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5070 ui/dialogs/settings-dialog.slint:5416 ui/dialogs/when-dialog.slint:200 ui/folder-visibility.slint:137 ui/views/files-view.slint:608 ui/views/files-view.slint:805
-#: ui/components/account-mail-preferences.slint:729 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5070 ui/dialogs/settings-dialog.slint:5416 ui/dialogs/when-dialog.slint:200 ui/folder-visibility.slint:137 ui/views/files-view.slint:608 ui/views/files-view.slint:805 ui/window-chrome.slint:201
-#: ui/components/account-mail-preferences.slint:729 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5070 ui/dialogs/settings-dialog.slint:5416 ui/dialogs/when-dialog.slint:200 ui/folder-visibility.slint:137 ui/views/files-view.slint:608 ui/views/files-view.slint:805 ui/window-chrome.slint:201
+#: ui/components/account-mail-preferences.slint:729 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5070 ui/dialogs/settings-dialog.slint:5416 ui/dialogs/when-dialog.slint:328
+#: ui/components/account-mail-preferences.slint:729 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5070 ui/dialogs/settings-dialog.slint:5416 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137
+#: ui/components/account-mail-preferences.slint:729 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5070 ui/dialogs/settings-dialog.slint:5416 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:608
+#: ui/components/account-mail-preferences.slint:729 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5070 ui/dialogs/settings-dialog.slint:5416 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:608 ui/views/files-view.slint:805
+#: ui/components/account-mail-preferences.slint:729 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5070 ui/dialogs/settings-dialog.slint:5416 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:608 ui/views/files-view.slint:805 ui/window-chrome.slint:201
+#: ui/components/account-mail-preferences.slint:729 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5070 ui/dialogs/settings-dialog.slint:5416 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:608 ui/views/files-view.slint:805 ui/window-chrome.slint:201
 msgid "Close"
 msgstr ""
 
@@ -5245,7 +5245,7 @@ msgstr ""
 msgid "Email templates"
 msgstr ""
 
-#: ui/components/composer-actions.slint:613 ui/dialogs/when-dialog.slint:107
+#: ui/components/composer-actions.slint:613 ui/dialogs/when-dialog.slint:239
 msgid "Remind me if no reply"
 msgstr ""
 
@@ -5321,7 +5321,7 @@ msgstr ""
 msgid "Send"
 msgstr ""
 
-#: ui/components/composer-actions.slint:979 ui/dialogs/when-dialog.slint:106
+#: ui/components/composer-actions.slint:979 ui/dialogs/when-dialog.slint:238
 msgid "Schedule send"
 msgstr ""
 
@@ -5642,19 +5642,19 @@ msgstr ""
 msgid "Next year"
 msgstr ""
 
-#: ui/components/date-field.slint:532
+#: ui/components/date-field.slint:532 ui/dialogs/when-dialog.slint:196
 msgid "Enter a date such as {}"
 msgstr ""
 
-#: ui/components/date-field.slint:544
+#: ui/components/date-field.slint:546
 msgid "Choose a date from {} to {}"
 msgstr ""
 
-#: ui/components/date-field.slint:545
+#: ui/components/date-field.slint:547
 msgid "Choose a date on or after {}"
 msgstr ""
 
-#: ui/components/date-field.slint:546
+#: ui/components/date-field.slint:548
 msgid "Choose a date on or before {}"
 msgstr ""
 
@@ -12008,77 +12008,80 @@ msgstr ""
 msgid "Keep them"
 msgstr ""
 
-#: ui/dialogs/when-dialog.slint:35
+#: ui/dialogs/when-dialog.slint:40
 msgid "Later today"
 msgstr ""
 
-#: ui/dialogs/when-dialog.slint:37
+#: ui/dialogs/when-dialog.slint:42
 msgid "This weekend"
 msgstr ""
 
-#: ui/dialogs/when-dialog.slint:38
+#: ui/dialogs/when-dialog.slint:43
 msgid "Next week"
 msgstr ""
 
-#: ui/dialogs/when-dialog.slint:39
+#: ui/dialogs/when-dialog.slint:44
 msgid "Tomorrow morning"
 msgstr ""
 
-#: ui/dialogs/when-dialog.slint:40
+#: ui/dialogs/when-dialog.slint:45
 msgid "Tomorrow afternoon"
 msgstr ""
 
-#: ui/dialogs/when-dialog.slint:41
+#: ui/dialogs/when-dialog.slint:46
 msgid "Monday morning"
 msgstr ""
 
-#: ui/dialogs/when-dialog.slint:42
+#: ui/dialogs/when-dialog.slint:47
 msgid "In 3 days"
 msgstr ""
 
-#: ui/dialogs/when-dialog.slint:43
+#: ui/dialogs/when-dialog.slint:48
 msgid "In a week"
 msgstr ""
 
-#: ui/dialogs/when-dialog.slint:44
+#: ui/dialogs/when-dialog.slint:49
 msgid "Don't remind me"
 msgstr ""
 
-#: ui/dialogs/when-dialog.slint:108
-msgid "Snooze until"
-msgstr ""
-
-#: ui/dialogs/when-dialog.slint:109
-msgid "Schedule"
-msgstr ""
-
-#: ui/dialogs/when-dialog.slint:110
-msgid "Remind me"
-msgstr ""
-
-#: ui/dialogs/when-dialog.slint:111
-msgid "Snooze"
-msgstr ""
-
-#: ui/dialogs/when-dialog.slint:267
-msgid "Pick date and time"
-msgstr ""
-
-#: ui/dialogs/when-dialog.slint:279 ui/dialogs/when-dialog.slint:306
-#: ui/dialogs/when-dialog.slint:279 ui/dialogs/when-dialog.slint:306
+#: ui/dialogs/when-dialog.slint:166 ui/views/mail-reading-pane.slint:281
 msgid "Date"
 msgstr ""
 
-#: ui/dialogs/when-dialog.slint:287 ui/dialogs/when-dialog.slint:314
+#: ui/dialogs/when-dialog.slint:167
+msgid "Choose date"
+msgstr ""
+
+#: ui/dialogs/when-dialog.slint:181
 msgid "Time"
 msgstr ""
 
-#: ui/dialogs/when-dialog.slint:327
+#: ui/dialogs/when-dialog.slint:182
+msgid "Choose time"
+msgstr ""
+
+#: ui/dialogs/when-dialog.slint:195
 msgid "Choose a time in the future."
 msgstr ""
 
-#: ui/dialogs/when-dialog.slint:328
-msgid "Enter the date as YYYY-MM-DD and a time, such as {}."
+#: ui/dialogs/when-dialog.slint:240
+msgid "Snooze until"
+msgstr ""
+
+#: ui/dialogs/when-dialog.slint:241
+msgid "Schedule"
+msgstr ""
+
+#: ui/dialogs/when-dialog.slint:242
+msgid "Remind me"
+msgstr ""
+
+#: ui/dialogs/when-dialog.slint:243
+msgid "Snooze"
+msgstr ""
+
+#: ui/dialogs/when-dialog.slint:395
+msgid "Pick date and time"
 msgstr ""
 
 #: ui/event-reminders.slint:21 ui/event-reminders.slint:52

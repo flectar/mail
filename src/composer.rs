@@ -380,6 +380,22 @@ pub(super) fn appearance_changed(app: &AppWindow) {
     });
 }
 
+/// The day or the date formats changed: the date and time fields of the
+/// composer windows follow, as the main window's do.
+#[cfg(desktop)]
+pub(super) fn date_fields_changed(today: chrono::NaiveDate, formats: bool) {
+    with_composers(|composers| {
+        for session in composers.sessions.borrow().iter() {
+            if let Host::Window(window) = &*session.host.borrow() {
+                crate::date_fields_ui::set_today(window, today);
+                if formats {
+                    crate::date_fields_ui::formats_changed(window);
+                }
+            }
+        }
+    });
+}
+
 /// Reply to, forward or edit the message `reader` shows, as its menus and
 /// its AI summary's reply ask. From a conversation's window, the message
 /// opens in a window of its own (#254).
@@ -609,6 +625,8 @@ fn new_window(app: &AppWindow) -> Option<Host> {
         }
     };
     copy_appearance(app, &window);
+    crate::date_fields_ui::install(&window, crate::date_format::current);
+    crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
     // At the size the last message's window had (#254).
     crate::window_places::restore(crate::window_places::Kind::Composer, &window);
     window.set_attachment_picker_supported(app.get_document_apis_supported());
@@ -2137,10 +2155,7 @@ impl ComposeSession {
         let (Some(composers), Some(host)) = (self.composers(), self.host()) else {
             return;
         };
-        let Some(app) = composers.app.upgrade() else {
-            return;
-        };
-        if self.send_action.get().is_some() {
+        if composers.app.upgrade().is_none() || self.send_action.get().is_some() {
             return;
         }
         let asking = Asking {
@@ -2149,29 +2164,16 @@ impl ComposeSession {
         };
         // "Don't remind me" ends a reminder already set.
         let droppable = what == TimeFor::Remind && self.remind_at.get().is_some();
-        let placeholder = app.get_time_format_sample();
         match &host {
             HostRef::Main(main) => {
                 if let Some(picker) = when_picker::main_picker() {
-                    when_picker::ask(
-                        &main.global::<WhenUi>(),
-                        placeholder,
-                        &picker,
-                        asking,
-                        droppable,
-                    );
+                    when_picker::ask(&main.global::<WhenUi>(), &picker, asking, droppable);
                 }
             }
             #[cfg(desktop)]
             HostRef::Window(window) => {
                 if let Some(picker) = self.window_picker.borrow().as_ref() {
-                    when_picker::ask(
-                        &window.global::<WhenUi>(),
-                        placeholder,
-                        picker,
-                        asking,
-                        droppable,
-                    );
+                    when_picker::ask(&window.global::<WhenUi>(), picker, asking, droppable);
                 }
             }
         }

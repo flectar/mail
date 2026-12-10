@@ -1302,7 +1302,7 @@ impl Tabs {
                 &self.context.state.borrow().connected_accounts,
             )
         {
-            app.set_sync_status(UiMessage::detail("Could not load calendar: {}", error));
+            crate::undo::warn(app, UiMessage::detail("Could not load calendar: {}", error));
         }
         apply_calendar(app, &calendar, Local::now().date_naive());
     }
