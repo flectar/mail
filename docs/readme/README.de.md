@@ -14,6 +14,7 @@
   </div>
   <p>
     <a href="https://flectar.com">Website</a> ·
+    <a href="#-flectar-mail-herunterladen">Herunterladen</a> ·
     <a href="https://github.com/flectar/mail/issues">Problem melden</a> ·
     <a href="../../CONTRIBUTING.md">Mitwirken</a>
   </p>
@@ -303,7 +304,11 @@ Flectar Mail rendert E-Mails mit [Blitz](https://github.com/DioxusLabs/blitz), e
 
 ## 📥 Flectar Mail herunterladen
 
-Flectar Mail wird derzeit entwickelt und ist noch nicht stabil. Vorschauversionen findest du unter [GitHub Releases](https://github.com/flectar/mail/releases/latest).
+Flectar Mail wird derzeit entwickelt und ist noch nicht stabil. Vorschauversionen findest du unter [GitHub Releases](https://github.com/flectar/mail/releases/latest) und bei [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail).
+
+<p>
+  <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-de.svg" height="56" alt="Jetzt bei Google Play"></a>
+</p>
 
 > [!WARNING]
 > **Die OAuth-Verifizierung von Google erfordert eine jährliche CASA-Sicherheitsprüfung.** Flectar ist ein gemeinschaftliches Open-Source-Projekt, daher hängt diese Prüfung von Sponsoren ab. Solange die erforderliche Verifizierung nicht finanziert und abgeschlossen ist, kann es keine stabile Version mit standardmäßig eingerichtetem Gmail OAuth geben. Wenn du die integrierte Gmail-Anmeldung ermöglichen möchtest, [unterstütze Flectar](https://github.com/sponsors/flectar).
@@ -313,7 +318,7 @@ Flectar Mail wird derzeit entwickelt und ist noch nicht stabil. Vorschauversione
 | Linux x64 und arm64 | AppImage, Debian/Ubuntu `.deb`, Fedora/openSUSE/RHEL 10 `.rpm` oder ein Flatpak-Paket | Benötigt einen Secret-Service-Schlüsselbund. Das Flatpak ist eine Vorschau zur manuellen Installation und noch nicht auf Flathub verfügbar. |
 | Windows x64 und arm64 | `.exe`-Installationsprogramm oder ZIP | Unsignierte Vorschauversionen |
 | macOS 14+ (Apple silicon oder Intel) | DMG oder Anwendungs-ZIP | Ad hoc signiert, nicht notarisiert |
-| Android 8.0+ (arm64) | Signiertes APK | Vorschauversionen und stabile Veröffentlichungen teilen dieselbe App-Identität. |
+| Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) oder signiertes APK | Vorschauversionen, stabile Veröffentlichungen und Google Play teilen dieselbe App-Identität. |
 | iOS 17+ (iPhone und iPad) | Unsigniertes `.ipa` | Installiere es mit AltStore, SideStore oder Sideloadly und deiner Apple-ID. |
 | HarmonyOS und OpenHarmony | [Community-Portierung](../../platform/ohos/README.md) von [springmin](https://github.com/springmin) | Nicht Teil der GitHub-Veröffentlichungen; du baust sie selbst aus dem Quellcode. |
 

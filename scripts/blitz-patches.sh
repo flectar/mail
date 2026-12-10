@@ -179,7 +179,9 @@ verify_manifest_wiring() {
     for crate in blitz-dom blitz-html blitz-paint blitz-traits; do
         requirement="${crate} = \"=${version}\""
         if [[ "$crate" == blitz-dom ]]; then
-            requirement="${crate} = { version = \"=${version}\", features = [\"floats\"] }"
+            requirement="${crate} = { version = \"=${version}\", default-features = false, features = [\"floats\", \"system-fonts\", \"text-transform-icu\"] }"
+        elif [[ "$crate" == blitz-paint ]]; then
+            requirement="${crate} = { version = \"=${version}\", default-features = false }"
         fi
         if ! grep -Fqx "$requirement" "$REPO_ROOT/Cargo.toml"; then
             printf 'Root Cargo.toml must contain: %s\n' "$requirement" >&2
@@ -215,15 +217,26 @@ import tomllib
 
 root, version = Path(sys.argv[1]), sys.argv[2]
 crates = ("blitz-dom", "blitz-html", "blitz-paint", "blitz-traits")
+selections = []
 for manifest in ("Cargo.toml", "crates/renderer-probe/Cargo.toml"):
     dependencies = tomllib.loads((root / manifest).read_text())["dependencies"]
+    selection = {}
     for crate in crates:
         requirement = dependencies[crate]
-        actual = requirement if isinstance(requirement, str) else requirement["version"]
+        if isinstance(requirement, str):
+            requirement = {"version": requirement}
+        actual = requirement["version"]
         if actual != f"={version}":
             raise SystemExit(f"{manifest}: {crate} must pin ={version}, got {actual}")
+        selection[crate] = (
+            requirement.get("default-features", True),
+            sorted(requirement.get("features", [])),
+        )
     if "floats" not in dependencies["blitz-dom"].get("features", []):
         raise SystemExit(f"{manifest}: email layout requires Blitz floats")
+    selections.append(selection)
+if selections[0] != selections[1]:
+    raise SystemExit("the probe must build Blitz with the features the app builds it with")
 
 for lockfile in ("Cargo.lock", "platform/android/Cargo.lock", "platform/ohos/Cargo.lock"):
     packages = tomllib.loads((root / lockfile).read_text())["package"]
