@@ -90,9 +90,13 @@ kurbo = "0.13.1"
 peniko = "0.6"
 # Email templates use CSS floats and legacy table/image align attributes.
 # Keep float layout enabled on every platform, including minimal builds.
-blitz-dom = { version = "=0.3.0-beta.4", features = ["floats"] }
+# Mail shows raster pictures and the system's fonts only, and the sanitizer
+# drops `<svg>`. So Blitz is built without its default SVG renderer and web
+# font decoder, and without the accessibility tree, file inputs and custom
+# widgets, which nothing here uses either.
+blitz-dom = { version = "=0.3.0-beta.4", default-features = false, features = ["floats", "system-fonts", "text-transform-icu"] }
 blitz-html = "=0.3.0-beta.4"
-blitz-paint = "=0.3.0-beta.4"
+blitz-paint = { version = "=0.3.0-beta.4", default-features = false }
 blitz-traits = "=0.3.0-beta.4"
 base64 = "0.22"
 percent-encoding = "2"
