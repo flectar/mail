@@ -107,6 +107,9 @@ pub(super) fn register_update_callbacks(
                 .unwrap_or_default();
             updates.set_version(version.into());
             updates.set_summary(summary.into());
+            // A check frees about half a MiB when it ends, and nothing else
+            // may follow it for hours: return that once the window is still.
+            crate::memory::release_free_heap_when_idle();
         });
     });
 }
