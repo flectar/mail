@@ -214,6 +214,56 @@ fn trim_heap() {
     unsafe {
         libc::malloc_trim(0);
     }
+    keep_heap_in_small_pages();
+}
+
+/// Keep the kernel from bringing the trimmed pages back.
+///
+/// Where transparent huge pages are on for every program, as Debian, Arch
+/// and openSUSE ship them, the kernel's khugepaged thread goes round the
+/// running programs and turns each stretch of memory the size of a huge page,
+/// 2 MiB on most machines, with even one page in use into a single huge page.
+/// On the heap that makes every page `malloc_trim` returned resident again:
+/// after a first sync it took private memory from 19.8 back to 23.7 MiB while
+/// the app sat idle. Asking for small pages on the heap stops that. The
+/// switch for a whole process, `PR_SET_THP_DISABLE`, would pass to every
+/// program the app starts, a browser or a document viewer among them.
+///
+/// The request stays with the memory it was made for and not with what the
+/// heap grows by later, so it is made again after every trim.
+#[cfg(glibc)]
+fn keep_heap_in_small_pages() {
+    let Some(start) = heap_start() else {
+        return;
+    };
+    // SAFETY: sbrk(0) only reads where the heap ends. The advice covers the
+    // heap's own pages and changes how the kernel backs them, never what they
+    // hold.
+    unsafe {
+        let end = libc::sbrk(0) as usize;
+        if end != usize::MAX && end > start {
+            libc::madvise(
+                start as *mut libc::c_void,
+                end - start,
+                libc::MADV_NOHUGEPAGE,
+            );
+        }
+    }
+}
+
+/// Where the heap starts: the first mapping the kernel lists as `[heap]`.
+#[cfg(glibc)]
+fn heap_start() -> Option<usize> {
+    use std::io::{BufRead, BufReader};
+    static START: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *START.get_or_init(|| {
+        let maps = std::fs::File::open("/proc/self/maps").ok()?;
+        BufReader::new(maps)
+            .lines()
+            .map_while(Result::ok)
+            .find(|line| line.ends_with("[heap]"))
+            .and_then(|line| usize::from_str_radix(line.split('-').next()?, 16).ok())
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -369,5 +419,25 @@ mod tests {
         advance(UI_IDLE_DELAY / 2);
         assert!(!pending(), "the release runs once the window stays idle");
         assert_eq!(released.get(), 1, "the app's idle release runs with it");
+    }
+
+    /// The kernel lists the request as `nh` among a mapping's flags.
+    #[cfg(glibc)]
+    #[test]
+    fn a_trim_asks_for_small_pages_on_the_heap() {
+        // A kernel built without transparent huge pages refuses the request.
+        if !std::path::Path::new("/sys/kernel/mm/transparent_hugepage/enabled").exists() {
+            return;
+        }
+        super::trim_heap();
+        let mappings = std::fs::read_to_string("/proc/self/smaps").unwrap();
+        // What the heap grows by after the trim is a mapping of its own, so
+        // only the first one is sure to carry the request.
+        let heap = mappings.split("[heap]").nth(1).expect("no heap mapping");
+        let flags = heap
+            .lines()
+            .find(|line| line.starts_with("VmFlags:"))
+            .expect("no flags for the heap mapping");
+        assert!(flags.split_whitespace().any(|flag| flag == "nh"), "{flags}");
     }
 }
