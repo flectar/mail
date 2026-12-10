@@ -793,7 +793,12 @@ in a window of its own on the desktop, and in place of Settings on phones,
 with the signature's name where a message has its subject. A signature goes
 into a message under a `-- ` line, its pictures as parts of the message, and
 its plain text takes the message's own font and size. It holds pictures of
-its own, never ones from the web, and up to 256 KB in all.
+its own, never ones from the web, and up to 256 KB in all. A signature with a
+`-- ` line of its own gets no second one, and above the original in a reply or
+forward a signature goes in without the line, as mail apps take everything
+below the line for the signature. Turning off **Separator line above
+signature** on the account's **Signatures** tab leaves the line out of its
+messages, though mail apps then quote the signature in replies.
 
 A signature pasted with a layout of its own, such as a table with the logo
 beside the name and details, keeps that layout, as does one imported from
@@ -1512,8 +1517,9 @@ its Tools › Export archive, or `prefs.js`) and from Thunderbird for Android or
 K-9 Mail (`.k9s` settings exports). You review each account before anything is
 added: settings Flectar Mail can't reproduce, such as an Exchange server, are
 explained instead of changed silently, and POP3 accounts keep their rule for
-removing mail from the server. Existing accounts are never modified, and
-passwords are never imported.
+removing mail from the server. Thunderbird identities set to leave out the
+`-- ` line above signatures keep doing so. Existing accounts are never
+modified, and passwords are never imported.
 
 Saved mail comes over the same way: Thunderbird's Local Folders and the mail
 its POP3 accounts downloaded, mbox files such as a Google Takeout export or

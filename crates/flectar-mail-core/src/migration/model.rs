@@ -66,6 +66,9 @@ pub struct AccountCandidate {
     /// What the source does with mail it downloads with POP3. `None` for
     /// other incoming protocols.
     pub retention: Option<SourceRetention>,
+    /// Signatures go in under the `-- ` line, unless the source was set to
+    /// leave it out.
+    pub signature_separator: bool,
 }
 
 /// How long the source leaves mail it downloads on a POP3 server.
