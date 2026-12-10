@@ -2661,14 +2661,14 @@ impl ComposeSession {
 
     /// Start a reply below the original it quotes, for an account that answers there: the
     /// original goes into the editor as text to answer between its lines, and the caret
-    /// below it, above the signature (#544).
-    fn start_below_quote(&self) {
+    /// below it, above the signature (#544). False when there's no original to move.
+    fn start_below_quote(&self) -> bool {
         let Some(host) = self.host() else {
-            return;
+            return false;
         };
         let ui = host.ui();
         let Some(quote) = self.quote.borrow().clone().filter(|quote| !quote.forward) else {
-            return;
+            return false;
         };
         let quoted = self.quote_for_editor(&quote);
         self.set_quote(&ui, None);
@@ -2677,10 +2677,9 @@ impl ComposeSession {
             let inserted = format!("{quoted}\n\n");
             let caret = inserted.len();
             document.replace_unformatted(0..0, &inserted, caret);
-            // How the reply starts, as the signature is, not an edit to undo.
-            document.forget_history();
         }
         self.apply_document(&host);
+        true
     }
 
     /// Leave the original out of this message, until the user puts it back.
@@ -4799,11 +4798,15 @@ impl ComposeSession {
             .iter()
             .position(|s| Some(&s.id) == id.as_ref())
             .map_or(0, |i| i as i32 + 1);
-        preferences.invoke_composer_signature(index);
-        if config.settings.reply_below_quote
+        // A reply from an account that answers below the original has it in the text first,
+        // for the signature to go in under the reply, where it ends the message.
+        let below_quote = config.settings.reply_below_quote
             && matches!(ui.get_mode().as_str(), "reply" | "reply_all")
-        {
-            self.start_below_quote();
+            && self.start_below_quote();
+        preferences.invoke_composer_signature(index);
+        if below_quote {
+            // The original and the signature are how the reply starts, not edits to undo.
+            self.document.borrow_mut().forget_history();
         }
     }
 
@@ -5059,6 +5062,14 @@ impl ComposeSession {
         // The new signature takes the old one's place, in its formatting and with its
         // pictures, or goes above the quotation.
         let at = flectar_mail_core::signatures::insertion_point(&body);
+        let place = old
+            .as_deref()
+            .and_then(|old| current.find(old))
+            .unwrap_or(at);
+        // The line goes in where the signature ends the message. Above an original, mail
+        // apps would take the original for part of the signature, and leave it out when
+        // they quote this message.
+        let separator = self.signature_separator.get() && !self.original_follows(&body[place..]);
         let mut inserted = None;
         self.edit(|document| {
             let (selection, block) = document.replace_signature(
@@ -5066,13 +5077,21 @@ impl ComposeSession {
                 at,
                 signature.as_ref().map(|signature| signature.html.as_str()),
                 self.plain_text.get(),
-                self.signature_separator.get(),
+                separator,
             );
             inserted = block;
             selection
         });
         *self.signature.borrow_mut() = inserted;
         preferences.set_composer_signature_index(index);
+    }
+
+    /// Whether an original comes after a signature that `rest` follows: the one a reply or
+    /// forward carries below the message, even while it is left out, or a quotation in `rest`.
+    fn original_follows(&self, rest: &str) -> bool {
+        self.quote.borrow().is_some()
+            || self.left_out_quote.borrow().is_some()
+            || flectar_mail_core::signatures::insertion_point(rest) < rest.len()
     }
 }
 
@@ -6003,6 +6022,152 @@ mod tests {
             let drawn = size.height as f32 / size.width as f32;
             assert!((shown - drawn).abs() < 0.02, "shown {shown}, drawn {drawn}");
         }
+    }
+
+    fn signature(html: &str) -> Signature {
+        Signature {
+            id: "work".into(),
+            account_id: 1,
+            name: "Work".into(),
+            html: html.into(),
+        }
+    }
+
+    /// The `-- ` line goes in where the signature ends the message, and not above an
+    /// original, which mail apps would then take for part of the signature.
+    #[test]
+    fn a_signature_goes_in_under_the_separator_line_only_at_the_end() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("".into());
+        let session = composers.in_app().unwrap();
+        let host = session.host().unwrap();
+        let ui = host.ui();
+        *session.signatures.borrow_mut() = vec![signature("<div>Alex</div>")];
+        let text = || session.document.borrow().text().to_owned();
+        let reply = || ComposeQuote::reply("Maya wrote:", "First line", None);
+        let start = |quote: Option<ComposeQuote>| {
+            session.load_text("");
+            *session.signature.borrow_mut() = None;
+            session.set_quote(&ui, quote);
+        };
+
+        start(None);
+        session.choose_signature(1);
+        assert_eq!(text(), "\n\n-- \nAlex");
+        // Above an original that goes below the message, even one left out for now, the
+        // signature has no line, and choosing it again takes the line away.
+        session.set_quote(&ui, Some(reply()));
+        session.choose_signature(1);
+        assert_eq!(text(), "\n\nAlex");
+        session.remove_quote();
+        session.choose_signature(0);
+        assert_eq!(text(), "");
+        session.choose_signature(1);
+        assert_eq!(text(), "\n\nAlex");
+        let header = ["---------- Forwarded message ----------".to_owned()];
+        start(Some(ComposeQuote::forward(&header, "Body", None)));
+        session.choose_signature(1);
+        assert_eq!(text(), "\n\nAlex");
+
+        // Nor above one moved into the text.
+        start(None);
+        session.choose_signature(1);
+        session.set_quote(&ui, Some(reply()));
+        session.edit_quote();
+        session.choose_signature(1);
+        assert_eq!(text(), "\n\nAlex\n\nMaya wrote:\n│ First line");
+
+        // A reply written below the original, even between its lines, ends with the
+        // signature.
+        start(Some(reply()));
+        assert!(session.start_below_quote());
+        session.choose_signature(1);
+        let below = "Maya wrote:\n│ First line\n\n\n\n-- \nAlex";
+        assert_eq!(text(), below);
+        let answered = below.replacen("\n\n\n\n", "\n\nYes\n│ More\n\nNo\n\n", 1);
+        session.document.borrow_mut().synchronize(&answered, 0, 0);
+        session.choose_signature(1);
+        assert_eq!(text(), answered);
+
+        // An account that leaves the line out has none anywhere.
+        session.signature_separator.set(false);
+        start(None);
+        session.choose_signature(1);
+        assert_eq!(text(), "\n\nAlex");
+    }
+
+    /// A reply from an account that answers below the original starts with it in the text,
+    /// then the caret, then the signature under its line, none of it an edit to undo.
+    #[test]
+    fn a_reply_below_the_original_ends_with_the_signature_line() {
+        use flectar_mail_core::models::{
+            AccountSettings, ConnectionSecurity, MailConnectionSettings, SignatureDefaults,
+        };
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("".into());
+        let session = composers.in_app().unwrap();
+        let host = session.host().unwrap();
+        let ui = host.ui();
+        ui.set_mode("reply".into());
+        ui.set_account_id(1);
+        session.set_quote(
+            &ui,
+            Some(ComposeQuote::reply("Maya wrote:", "First line", None)),
+        );
+        let defaults = SignatureDefaults {
+            reply_id: Some("work".into()),
+            ..Default::default()
+        };
+        let settings = Settings {
+            signature_list: vec![signature("<div>Alex</div>")],
+            signature_defaults: [("1".to_owned(), defaults)].into(),
+            ..Default::default()
+        };
+        let mut config = AccountConfig {
+            id: 1,
+            email: "me@example.test".into(),
+            display_name: None,
+            name: None,
+            avatar_url: None,
+            provider: Provider::Generic,
+            auth_kind: flectar_mail_core::models::AuthKind::Password,
+            mail_protocol: MailProtocol::Imap,
+            username: "me@example.test".into(),
+            jmap_url: String::new(),
+            jmap_account_id: None,
+            incoming_host: "imap.example.test".into(),
+            incoming_port: 993,
+            smtp_host: "smtp.example.test".into(),
+            smtp_port: 465,
+            settings: AccountSettings::new(MailConnectionSettings::new(
+                ConnectionSecurity::Tls,
+                ConnectionSecurity::Tls,
+            )),
+        };
+        config.settings.reply_below_quote = true;
+
+        session.apply_preferences(1, Ok((settings, vec![config], Vec::new())));
+        let quoted = "Maya wrote:\n│ First line\n\n";
+        let caret = quoted.len() as i32;
+        let document = || session.document.borrow();
+        assert_eq!(document().text(), format!("{quoted}\n\n-- \nAlex"));
+        assert_eq!(
+            (document().selection().start, document().selection().end),
+            (caret, caret)
+        );
+        assert!(session.quote.borrow().is_none());
+        session.history("undo");
+        assert_eq!(document().text(), format!("{quoted}\n\n-- \nAlex"));
     }
 
     #[test]

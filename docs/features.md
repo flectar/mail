@@ -793,7 +793,9 @@ with the signature's name where a message has its subject. A signature goes
 into a message under a `-- ` line, its pictures as parts of the message, and
 its plain text takes the message's own font and size. It holds pictures of
 its own, never ones from the web, and up to 256 KB in all. A signature with a
-`-- ` line of its own gets no second one. Turning off **Separator line above
+`-- ` line of its own gets no second one, and above the original in a reply or
+forward a signature goes in without the line, as mail apps take everything
+below the line for the signature. Turning off **Separator line above
 signature** on the account's **Signatures** tab leaves the line out of its
 messages, though mail apps then quote the signature in replies.
 
