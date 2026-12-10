@@ -205,8 +205,6 @@ def event_defaults:
     group_kind: "",
     group_count: 0,
     expanded: false,
-    show_row: true,
-    reveal_row: false,
     email_index: .key,
     email: .value
   }))

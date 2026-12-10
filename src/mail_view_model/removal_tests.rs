@@ -220,9 +220,7 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
         if let Some(id) = case.collapsed {
             let key = mail_group_key(make_message(id).date_ms, now, chrono::Weekday::Mon);
             let mut state_mut = state.borrow_mut();
-            let (generation, expanded) = state_mut.mail_groups.toggle(&key);
-            assert!(!expanded);
-            state_mut.mail_groups.finish_transition(&key, generation);
+            assert!(!state_mut.mail_groups.toggle(&key));
             drop(state_mut);
             refresh_rows_only(&app, &state, runtime.handle());
             assert!(
@@ -230,7 +228,7 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
                     .borrow()
                     .mail_list_entries
                     .iter()
-                    .any(|entry| { !entry.is_header && entry.email.id == id && entry.show_row })
+                    .any(|entry| !entry.is_header && entry.email.id == id)
             );
         }
         if case.clear_selection {
@@ -281,10 +279,7 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
             );
             assert!(
                 state.mail_list_entries.iter().any(|entry| {
-                    !entry.is_header
-                        && entry.email.id == id
-                        && entry.email.selected
-                        && entry.show_row
+                    !entry.is_header && entry.email.id == id && entry.email.selected
                 }),
                 "selected message must be visible: {}",
                 case.name

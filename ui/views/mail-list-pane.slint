@@ -1291,7 +1291,6 @@ export component MailListPane inherits FocusScope {
                                     : mail-data.selected ? root.selected-row
                                     : self.hovered ? root.muted-control-bg
                                     : root.surface;
-                                private property <bool> reveal-ready: !entry.reveal_row;
                                 private property <bool> touch-pending: false;
                                 private property <bool> long-press-triggered: false;
                                 private property <float> touch-start-x: 0;
@@ -1301,20 +1300,18 @@ export component MailListPane inherits FocusScope {
                                     ? (entry.group_kind == "server-only" ? 100px : entry.group_kind == "earlier" ? 56px
                                         : entry.group_kind == "server-search" ? (ServerSearchUi.stage == "failed" || (ServerSearchUi.stage == "more" && ServerSearchUi.found > 0) ? 100px : 64px)
                                         : root.compact ? 44px : 40px)
-                                    : entry.show_row && (mail-row.reveal-ready || !MotionSettings.movement)
-                                        ? root.message-row-height : 0px;
+                                    : root.message-row-height;
                                 border-radius: LayoutMetrics.small-radius;
                                 clip: true;
                                 opacity: !entry.is_header && row-drag.dragging ? 0.55 : 1;
                                 background: entry.is_header ? root.surface : mail-row.fill;
-                                border-width: !entry.is_header && entry.show_row && list-keyboard.focus-visible && root.keyboard-email-id == mail-data.id ? 2px : 0px;
+                                border-width: !entry.is_header && list-keyboard.focus-visible && root.keyboard-email-id == mail-data.id ? 2px : 0px;
                                 border-color: root.accent;
                                 animate opacity { duration: 120ms; }
-                                animate height { duration: 230ms; easing: spring(0); enabled: MotionSettings.movement; }
                                 accessible-role: none;
 
                                 Rectangle {
-                                    visible: !entry.is_header && entry.show_row;
+                                    visible: !entry.is_header;
                                     width: parent.width;
                                     height: parent.height;
                                     background: transparent;
@@ -1347,14 +1344,8 @@ export component MailListPane inherits FocusScope {
                                 }
 
                                 Timer {
-                                    interval: 16ms;
-                                    running: entry.reveal_row && !mail-row.reveal-ready;
-                                    triggered => { mail-row.reveal-ready = true; }
-                                }
-
-                                Timer {
                                     interval: 1s;
-                                    running: !entry.is_header && entry.show_row && mail-row.touch-pending;
+                                    running: !entry.is_header && mail-row.touch-pending;
                                     triggered => {
                                         mail-row.touch-pending = false;
                                         mail-row.long-press-triggered = true;
@@ -1376,7 +1367,7 @@ export component MailListPane inherits FocusScope {
                                 // Unread mail is marked at the start of the sender's
                                 // line, in the same place in every row.
                                 Rectangle {
-                                    visible: !entry.is_header && entry.show_row && mail-data.unread;
+                                    visible: !entry.is_header && mail-data.unread;
                                     x: 6px;
                                     y: root.dense ? (root.message-row-height - self.height) / 2
                                         : root.row-top + (root.sender-line - self.height) / 2;
@@ -1410,7 +1401,7 @@ export component MailListPane inherits FocusScope {
                                 row-drag := MailDragSource {
                                     width: parent.width;
                                     height: parent.height;
-                                    visible: !entry.is_header && entry.show_row;
+                                    visible: !entry.is_header;
                                     enabled: !entry.is_header && !root.compact;
                                     data: MailDragApi.make-transfer(mail-data.id, mail-data.account_id);
 
