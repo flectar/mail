@@ -389,7 +389,7 @@ pub(super) fn date_fields_changed(today: chrono::NaiveDate, formats: bool) {
             if let Host::Window(window) = &*session.host.borrow() {
                 crate::date_fields_ui::set_today(window, today);
                 if formats {
-                    crate::date_fields_ui::formats_changed(window);
+                    crate::date_fields_ui::formats_changed(window, &*crate::date_format::current());
                 }
             }
         }
