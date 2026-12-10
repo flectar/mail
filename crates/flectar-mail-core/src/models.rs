@@ -583,6 +583,10 @@ pub struct AccountSettings {
     /// message as text to answer between its lines (#544).
     #[serde(default)]
     pub reply_below_quote: bool,
+    /// A signature goes into a message under the standard `-- ` line, which
+    /// lets mail apps tell it from the message and leave it out of quotes.
+    #[serde(default = "signature_separator_default")]
+    pub signature_separator: bool,
     /// New messages ask for a read receipt (RFC 8098), which each message
     /// can still change.
     #[serde(default)]
@@ -666,6 +670,10 @@ const fn plain_text_replies_default() -> bool {
     true
 }
 
+const fn signature_separator_default() -> bool {
+    true
+}
+
 const fn push_default() -> bool {
     true
 }
@@ -685,6 +693,7 @@ impl AccountSettings {
             message_format: MessageFormat::Formatted,
             plain_text_replies: plain_text_replies_default(),
             reply_below_quote: false,
+            signature_separator: signature_separator_default(),
             request_read_receipts: false,
             subscribed_folders_only: false,
             check_interval: CheckInterval::App,
@@ -762,6 +771,13 @@ mod account_settings_tests {
         let restored: AccountSettings =
             serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         assert!(restored.reply_below_quote);
+        // Signatures go in under a separator line, until the account says otherwise.
+        assert!(settings.signature_separator);
+        assert!(AccountSettings::new(settings.connection.clone()).signature_separator);
+        settings.signature_separator = false;
+        let restored: AccountSettings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert!(!restored.signature_separator);
         let new = AccountSettings::new(settings.connection.clone());
         assert_eq!(
             (new.message_format, new.plain_text_replies),
