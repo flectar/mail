@@ -592,7 +592,16 @@ export component MailListPane inherits FocusScope {
                 mail-list-scroll.content-y = y;
             }
         } else if top + root.message-row-height > -mail-list-scroll.content-y + root.list-view-height {
-            mail-list-scroll.content-y = min(0px, root.list-view-height - top - root.message-row-height);
+            if root.bars-overlay && target.entry_index == root.list_entries.length - 1
+                && TabsUi.list-restore < 0px {
+                // The last row carries the room for the navigation, so the
+                // list's own seek puts it right above the navigation, where
+                // the estimate above would stop short by the room for the
+                // bars.
+                mail-list-scroll.ensure-row-visible(target.entry_index, ScrollBehavior.instant);
+            } else {
+                mail-list-scroll.content-y = min(0px, root.list-view-height - top - root.message-row-height);
+            }
         }
     }
 
