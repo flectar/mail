@@ -3331,7 +3331,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 &inbox_for_calendar_navigation.borrow().connected_accounts,
             )
         {
-            app.set_sync_status(UiMessage::detail("Could not load calendar: {}", error));
+            undo::warn(
+                &app,
+                UiMessage::detail("Could not load calendar: {}", error),
+            );
         }
         apply_calendar(&app, &calendar, today);
         app.set_calendar_agenda_scroll_request(
@@ -3362,7 +3365,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 &inbox_for_calendar_selection.borrow().connected_accounts,
             )
         {
-            app.set_sync_status(UiMessage::detail("Could not load calendar: {}", error));
+            undo::warn(
+                &app,
+                UiMessage::detail("Could not load calendar: {}", error),
+            );
         }
         apply_calendar(&app, &calendar, today);
         app.set_calendar_agenda_scroll_request(
@@ -3389,7 +3395,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 &inbox_for_calendar_view.borrow().connected_accounts,
             )
         {
-            app.set_sync_status(UiMessage::detail("Could not load calendar: {}", error));
+            undo::warn(
+                &app,
+                UiMessage::detail("Could not load calendar: {}", error),
+            );
         }
         apply_calendar(&app, &calendar, today);
         app.set_calendar_agenda_scroll_request(
@@ -3447,11 +3456,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             .block_on(core.set_calendar_enabled(i64::from(calendar_id), enabled))
         {
             Ok(()) => {
-                app.set_sync_status(if enabled {
-                    UiMessage::plain("Calendar shown and syncing.")
-                } else {
-                    UiMessage::plain("Calendar hidden and sync paused.")
-                });
+                undo::tell(
+                    &app,
+                    if enabled {
+                        UiMessage::plain("Calendar shown and syncing.")
+                    } else {
+                        UiMessage::plain("Calendar hidden and sync paused.")
+                    },
+                );
                 let today = Local::now().date_naive();
                 let mut calendar = calendar_for_source_toggle.borrow_mut();
                 let _ = refresh_calendar_events(
@@ -3462,9 +3474,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 );
                 apply_calendar(&app, &calendar, today);
             }
-            Err(error) => {
-                app.set_sync_status(UiMessage::detail("Calendar update failed: {}", error))
-            }
+            Err(error) => undo::warn(&app, UiMessage::detail("Calendar update failed: {}", error)),
         }
     });
 
@@ -3488,7 +3498,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 &inbox_for_calendar_today.borrow().connected_accounts,
             )
         {
-            app.set_sync_status(UiMessage::detail("Could not load calendar: {}", error));
+            undo::warn(
+                &app,
+                UiMessage::detail("Could not load calendar: {}", error),
+            );
         }
         apply_calendar(&app, &calendar, today);
         app.set_calendar_agenda_scroll_request(
@@ -3625,7 +3638,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         };
         let Some(core) = inbox_for_calendar_answer.borrow().core.clone() else {
-            app.set_sync_status(UiMessage::plain("Calendar storage is unavailable."));
+            undo::warn(&app, UiMessage::plain("Calendar storage is unavailable."));
             return;
         };
         // An occurrence of a repeating event comes by its RECURRENCE-ID, or
@@ -3636,7 +3649,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             response.as_str(),
             occurrence,
         )) {
-            app.set_sync_status(UiMessage::detail("Could not answer: {}", error));
+            undo::warn(&app, UiMessage::detail("Could not answer: {}", error));
         }
         let today = Local::now().date_naive();
         let mut calendar = calendar_for_answer.borrow_mut();
@@ -3646,7 +3659,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             &mut calendar,
             &inbox_for_calendar_answer.borrow().connected_accounts,
         ) {
-            app.set_sync_status(UiMessage::detail("Could not load calendar: {}", error));
+            undo::warn(
+                &app,
+                UiMessage::detail("Could not load calendar: {}", error),
+            );
         }
         apply_calendar(&app, &calendar, today);
     });
@@ -3674,13 +3690,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             .find(|event| event.id == event_id && (event.deletable() || event.removable()))
             .map(|event| event.is_local)
         else {
-            app.set_sync_status(UiMessage::plain(
-                "Only events created in Flectar Mail can be deleted.",
-            ));
+            undo::warn(
+                &app,
+                UiMessage::plain("Only events created in Flectar Mail can be deleted."),
+            );
             return;
         };
         let Some(core) = inbox_for_calendar_delete.borrow().core.clone() else {
-            app.set_sync_status(UiMessage::plain("Calendar storage is unavailable."));
+            undo::warn(&app, UiMessage::plain("Calendar storage is unavailable."));
             return;
         };
         let deleted = match occurrence {
@@ -3689,7 +3706,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             None => runtime_for_calendar_delete.block_on(core.delete_event(i64::from(event_id))),
         };
         if let Err(error) = deleted {
-            app.set_sync_status(UiMessage::detail("Could not delete event: {}", error));
+            undo::warn(&app, UiMessage::detail("Could not delete event: {}", error));
             return;
         }
         if editing_event_for_delete.get() == Some(i64::from(event_id))
@@ -3709,14 +3726,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             &mut calendar,
             &inbox_for_calendar_delete.borrow().connected_accounts,
         ) {
-            app.set_sync_status(UiMessage::detail(
-                "Event deleted, but refresh failed: {}",
-                error,
-            ));
+            undo::warn(
+                &app,
+                UiMessage::detail("Event deleted, but refresh failed: {}", error),
+            );
         } else if is_local {
-            app.set_sync_status(UiMessage::plain("Event deleted."));
+            undo::tell(&app, UiMessage::plain("Event deleted."));
         } else {
-            app.set_sync_status(UiMessage::plain("Removed from your calendar."));
+            undo::tell(&app, UiMessage::plain("Removed from your calendar."));
         }
         apply_calendar(&app, &calendar, today);
     });
