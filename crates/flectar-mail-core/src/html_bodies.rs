@@ -62,6 +62,8 @@ struct Kept {
     subject: String,
     text: Option<String>,
     html: String,
+    /// Gmail mail read in parts, without its original.
+    gmail_parts: bool,
 }
 
 /// A message read, with its body as read again where that changed it.
@@ -191,7 +193,10 @@ fn next_listed(conn: &Connection) -> Result<Option<Vec<i64>>> {
 /// [`BATCH_BYTES`], and always the first.
 fn kept_bodies(conn: &Connection, ids: Vec<i64>) -> Result<Vec<Listed>> {
     let mut body = conn.prepare_cached(
-        "SELECT m.subject, m.is_draft, b.text_body, b.html_body
+        "SELECT m.subject, m.is_draft, b.text_body, b.html_body,
+                m.gm_msgid IS NOT NULL AND m.raw_path IS NULL
+                  AND EXISTS (SELECT 1 FROM accounts a
+                              WHERE a.id = m.account_id AND a.mail_protocol = 'gmail')
          FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id
          WHERE m.id = ?1",
     )?;
@@ -214,6 +219,7 @@ fn kept_bodies(conn: &Connection, ids: Vec<i64>) -> Result<Vec<Listed>> {
                     subject: row.get(0)?,
                     text: text.map(str::to_owned),
                     html: html.to_owned(),
+                    gmail_parts: row.get(4)?,
                 }))
             })
             .optional()?
@@ -235,7 +241,7 @@ fn read_listed(listed: Vec<Listed>) -> Vec<Read> {
         .map(|Listed { message_id, kept }| Read {
             message_id,
             changed: kept.and_then(|kept| {
-                let (text, html) = read_again(kept.text.as_deref(), &kept.html)?;
+                let (text, html) = read_again(kept.text.as_deref(), &kept.html, kept.gmail_parts)?;
                 let body_text = text.as_deref().or(kept.text.as_deref());
                 let body_html = html.as_deref().unwrap_or(&kept.html);
                 let snippet = crate::mime::make_body_snippet(body_text, Some(body_html));
@@ -328,19 +334,25 @@ fn store_read(conn: &mut Connection, read: Vec<Read>) -> Result<Vec<i64>> {
 /// [`crate::mime::body_copied_into_head`] finds, and the HTML loses it. The
 /// text is read from the HTML again when it was read from it: when there is
 /// none, as IMAP and JMAP kept for mail without a plain part, or it is
-/// blank, or it is what mail-parser 0.11 made of the HTML, which ran its
-/// blocks together (#685), or what the HTML gave while its head held the
-/// copy.
-fn read_again(text: Option<&str>, html: &str) -> Option<(Option<String>, Option<String>)> {
+/// blank, or it is what an older reading made of the HTML: what
+/// [`tag_stripped_text`] gave for Gmail mail read in parts (#672), what
+/// mail-parser 0.11 gave, which ran blocks together (#685), or what the HTML
+/// gave while its head held the copy.
+fn read_again(
+    text: Option<&str>,
+    html: &str,
+    gmail_parts: bool,
+) -> Option<(Option<String>, Option<String>)> {
     let copy = crate::mime::body_copied_into_head(html);
     let from_html = match text {
         None => true,
         Some(text) if text.trim().is_empty() => true,
-        // A plain part keeps the CR of its line breaks, which neither
-        // conversion writes, so nearly every one is ruled out here.
+        // A plain part keeps the CR of its line breaks, which none of the
+        // conversions writes, so nearly every one is ruled out here.
         Some(text) => {
             !text.contains('\r')
-                && (text == mail_parser::decoders::html::html_to_text(html)
+                && (gmail_parts && text == tag_stripped_text(html)
+                    || text == mail_parser::decoders::html::html_to_text(html)
                     || copy.is_some() && text == crate::mime::html_to_text(html))
         }
     };
@@ -353,6 +365,26 @@ fn read_again(text: Option<&str>, html: &str) -> Option<(Option<String>, Option<
         .then(|| crate::mime::html_to_text(repaired.as_deref().unwrap_or(html)))
         .filter(|read| text != Some(read.as_str()));
     (read.is_some() || repaired.is_some()).then_some((read, repaired))
+}
+
+/// The text Gmail mail without a plain part was given before #672, kept here
+/// as it was: its HTML with each tag replaced by a space, then its runs of
+/// whitespace collapsed to one space.
+fn tag_stripped_text(html: &str) -> String {
+    let mut text = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for character in html.chars() {
+        match character {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                text.push(' ');
+            }
+            _ if !in_tag => text.push(character),
+            _ => {}
+        }
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]

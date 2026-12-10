@@ -4,8 +4,9 @@
 -- downloaded ahead kept no text, so search found only the words of its
 -- preview. The text of other such mail, and the previews of all of it, came
 -- from a conversion that ran blocks together, so the words at their edges
--- joined (#685). Reading a large mailbox again takes a while, so the app
--- reads them in the background (`html_bodies`), from the latest message
+-- joined (#685), or for Gmail from a bare tag stripper that kept the text of
+-- style sheets (#672). Reading a large mailbox again takes a while, so the
+-- app reads them in the background (`html_bodies`), from the latest message
 -- down. This notes where it starts, above every body kept now. Drafts keep
 -- what was written here.
 CREATE TABLE html_bodies_to_read_again (
