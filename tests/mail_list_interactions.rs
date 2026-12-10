@@ -121,11 +121,9 @@ fn toggling_a_date_group_keeps_infinite_pagination_active() {
             group_kind: "this-week".into(),
             group_count: 1,
             expanded: true,
-            show_row: true,
             ..Default::default()
         },
         MailListEntry {
-            show_row: true,
             email_index: 0,
             email: EmailRow {
                 id: 1,
@@ -285,7 +283,6 @@ fn desktop_list(email: EmailRow) -> DesktopList {
 fn show_row(ui: &DesktopListHarness, email: EmailRow) {
     ui.set_emails(ModelRc::new(VecModel::from(vec![email.clone()])));
     ui.set_entries(ModelRc::new(VecModel::from(vec![MailListEntry {
-        show_row: true,
         email_index: 0,
         email,
         ..Default::default()
@@ -528,7 +525,6 @@ fn a_preview_too_narrow_for_a_word_is_left_out() {
     let email = row(vec![label(1, "Quarterly reports"), label(2, "VIP")]);
     ui.set_emails(ModelRc::new(VecModel::from(vec![email.clone()])));
     ui.set_entries(ModelRc::new(VecModel::from(vec![MailListEntry {
-        show_row: true,
         email_index: 0,
         email,
         ..Default::default()
