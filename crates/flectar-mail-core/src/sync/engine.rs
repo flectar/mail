@@ -4240,19 +4240,13 @@ mod content_batch_tests {
     use super::*;
     use crate::db::testutil;
 
-    #[test]
-    fn issue_455_selective_content_shows_a_forwarded_message_below_the_body() {
+    /// The plan of the BODYSTRUCTURE a FETCH response gives.
+    fn planned(response: &[u8]) -> crate::mime::MimePlan {
         use async_imap::imap_proto::{AttributeValue, Response};
-        let response = b"* 1 FETCH (UID 7 BODYSTRUCTURE ((\"text\" \"plain\" NIL NIL NIL \"7bit\" 12 1 NIL NIL NIL NIL)\
-            (\"message\" \"rfc822\" NIL NIL NIL \"7bit\" 300 (\"Tue, 17 Nov 2026 12:00:00 +0900\" \"Original message\" \
-            ((NIL NIL \"original\" \"example.com\")) NIL NIL NIL NIL NIL NIL NIL) \
-            ((\"text\" \"plain\" (\"charset\" \"utf-8\") NIL NIL \"quoted-printable\" 18 1 NIL NIL NIL NIL)\
-            (\"text\" \"html\" (\"charset\" \"utf-8\") NIL NIL \"7bit\" 30 1 NIL NIL NIL NIL) \"alternative\" (\"boundary\" \"alt\") NIL NIL NIL) \
-            6 NIL (\"inline\" NIL) NIL NIL) \"mixed\" (\"boundary\" \"b\") NIL NIL NIL))\r\n";
         let (_, Response::Fetch(_, attributes)) = Response::parse(response).unwrap() else {
             panic!("not a FETCH response");
         };
-        let plan = attributes
+        attributes
             .iter()
             .find_map(|attribute| match attribute {
                 AttributeValue::BodyStructure(structure) => {
@@ -4260,7 +4254,17 @@ mod content_batch_tests {
                 }
                 _ => None,
             })
-            .unwrap();
+            .unwrap()
+    }
+
+    #[test]
+    fn issue_455_selective_content_shows_a_forwarded_message_below_the_body() {
+        let plan = planned(b"* 1 FETCH (UID 7 BODYSTRUCTURE ((\"text\" \"plain\" NIL NIL NIL \"7bit\" 12 1 NIL NIL NIL NIL)\
+            (\"message\" \"rfc822\" NIL NIL NIL \"7bit\" 300 (\"Tue, 17 Nov 2026 12:00:00 +0900\" \"Original message\" \
+            ((NIL NIL \"original\" \"example.com\")) NIL NIL NIL NIL NIL NIL NIL) \
+            ((\"text\" \"plain\" (\"charset\" \"utf-8\") NIL NIL \"quoted-printable\" 18 1 NIL NIL NIL NIL)\
+            (\"text\" \"html\" (\"charset\" \"utf-8\") NIL NIL \"7bit\" 30 1 NIL NIL NIL NIL) \"alternative\" (\"boundary\" \"alt\") NIL NIL NIL) \
+            6 NIL (\"inline\" NIL) NIL NIL) \"mixed\" (\"boundary\" \"b\") NIL NIL NIL))\r\n");
         let section = |section: &str, header: &str, body: &str| imap::FetchedSection {
             section: section.into(),
             mime_header: format!("{header}\r\n\r\n").into_bytes(),
@@ -4304,6 +4308,34 @@ mod content_batch_tests {
         let body = html.find("<p>Forwarded <b>body</b>.</p>").unwrap();
         assert!(outer < block && block < body, "{html}");
         assert!(content.snippet.starts_with("Outer body."));
+    }
+
+    #[test]
+    fn selective_content_without_a_plain_part_reads_its_text_from_its_html() {
+        let plan = planned(
+            b"* 1 FETCH (UID 7 BODYSTRUCTURE (\"text\" \"html\" (\"charset\" \"utf-8\") \
+              NIL NIL \"7bit\" 44 1 NIL NIL NIL NIL))\r\n",
+        );
+        let section = plan.text_sections[0].section.clone();
+        let content = decode_selective_content(
+            PlannedBodyFetch {
+                message_id: 1,
+                uid: 7,
+                plan,
+            },
+            vec![imap::FetchedSection {
+                section,
+                mime_header: b"Content-Type: text/html; charset=utf-8\r\n\r\n".to_vec(),
+                body: b"<div>Your order</div><div>has shipped</div>".to_vec(),
+            }],
+        )
+        .unwrap();
+        // Search reads all of it, not just the preview.
+        assert_eq!(
+            content.text_body.as_deref(),
+            Some("Your order\nhas shipped\n")
+        );
+        assert_eq!(content.snippet, "Your order has shipped");
     }
 
     #[test]
@@ -5425,8 +5457,11 @@ fn decode_selective_content(
         }
     }
 
-    let text_body = (!plain.is_empty()).then(|| plain.join("\n\n"));
     let html_body = (!html.is_empty()).then(|| html.join("\n"));
+    // Mail without a plain part reads as its HTML, as a whole message does.
+    let text_body = (!plain.is_empty())
+        .then(|| plain.join("\n\n"))
+        .or_else(|| html_body.as_deref().map(crate::mime::html_to_text));
     let (text_body, html_body) = crate::mime::with_messages(
         text_body,
         html_body,
