@@ -622,8 +622,8 @@ pub struct AccountSettings {
     pub hidden_folders: std::collections::BTreeSet<String>,
     /// IMAP accounts: the folders this device leaves out of its background
     /// sync, by their paths (#253). Opening one checks it once. The Inbox,
-    /// Sent and Drafts always sync. Each device keeps its own, as it does
-    /// `mail_history`.
+    /// Sent, Drafts and Scheduled always sync. Each device keeps its own, as
+    /// it does `mail_history`.
     #[serde(default)]
     pub unsynced_folders: std::collections::BTreeSet<String>,
     /// The Microsoft Entra tenant a Microsoft account signed in from, as its
@@ -2936,7 +2936,7 @@ pub struct AccountFolder {
     pub inside_hidden: bool,
     /// IMAP accounts: whether this device syncs it in the background.
     pub synced: bool,
-    /// The Inbox, Sent and Drafts always sync.
+    /// The Inbox, Sent, Drafts and Scheduled always sync.
     pub always_synced: bool,
     /// A folder Flectar Mail syncs at all: one that holds mail, but not the
     /// All Mail folder that repeats every other one.

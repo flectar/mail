@@ -6,6 +6,7 @@ use crate::db::repo::messages::NewMessage;
 use crate::error::{CoreError, Result};
 use crate::events::CoreEvent;
 use crate::jmap::client::{self, ConnectedClient};
+use crate::jmap::held::Standing;
 use crate::models::{
     AccountConfig, Address, DownloadPolicy, MailProtocol, SenderDeliveryStatus, ServerRulesState,
     ServerSearchCursor, now_ms, roles,
@@ -1565,11 +1566,13 @@ fn primary(folders: &[repo::folders::Folder]) -> Option<&repo::folders::Folder> 
     folders.iter().min_by_key(|f| match f.role.as_deref() {
         Some(roles::INBOX) => 0,
         Some(roles::DRAFTS) => 1,
-        Some(roles::SENT) => 2,
-        Some(roles::ARCHIVE) => 3,
-        Some(roles::TRASH) => 5,
-        Some(roles::SPAM) => 6,
-        _ => 4,
+        // Mail that waits to go out is at home there, labels or not.
+        Some(roles::SCHEDULED) => 2,
+        Some(roles::SENT) => 3,
+        Some(roles::ARCHIVE) => 4,
+        Some(roles::TRASH) => 6,
+        Some(roles::SPAM) => 7,
+        _ => 5,
     })
 }
 
@@ -1715,8 +1718,13 @@ async fn persist_emails(
                 let is_read = keywords.iter().any(|value| value == "$seen");
                 let is_starred = keywords.iter().any(|value| value == "$flagged");
                 let receipt_answered = keywords.iter().any(|value| value == MDN_SENT);
+                // Mail in Scheduled has not gone out yet, though the app
+                // that scheduled it may take `$draft` away, as Fastmail does.
                 let is_draft = keywords.iter().any(|value| value == "$draft")
-                    || primary_folder.role.as_deref() == Some(roles::DRAFTS);
+                    || matches!(
+                        primary_folder.role.as_deref(),
+                        Some(roles::DRAFTS | roles::SCHEDULED)
+                    );
                 let is_outgoing = primary_folder.role.as_deref() == Some(roles::SENT);
                 let is_automated = automated_email(&email);
                 let references = email.references().unwrap_or_default().to_vec();
@@ -3140,15 +3148,16 @@ async fn execute_action(
             let remote_id = action.payload["jmapEmailId"]
                 .as_str()
                 .ok_or_else(|| CoreError::Jmap("draft deletion has no JMAP Email id".into()))?;
-            // Sent from another of the user's devices meanwhile: what went
-            // out stays.
             let drafts =
                 ensure_role_mailbox(ctx, config.id, c, roles::DRAFTS, "Drafts", Role::Drafts)
                     .await?;
-            if super::held::left_drafts(c, remote_id, &drafts).await? {
-                return Ok(());
+            match super::held::standing(ctx, config.id, c, remote_id, &drafts).await? {
+                // Sent from another of the user's devices meanwhile: what
+                // went out stays.
+                Standing::Sent | Standing::Gone => Ok(()),
+                Standing::Scheduled => destroy_in_scheduled(c, remote_id).await.map(|_| ()),
+                Standing::Draft => destroy_email_if_present(c, remote_id).await,
             }
-            destroy_email_if_present(c, remote_id).await
         }
         "snooze" | "unsnooze" | "show_in" => Ok(()),
         other => Err(CoreError::Jmap(format!(
@@ -3275,6 +3284,22 @@ async fn destroy_email_if_present(c: &ConnectedClient, remote_id: &str) -> Resul
 /// Destroy Email `remote_id`, and say whether it was still there.
 async fn destroy_email(c: &ConnectedClient, remote_id: &str) -> Result<bool> {
     match c.email_destroy(remote_id).await {
+        Ok(()) => Ok(true),
+        Err(jmap_client::Error::Set(error)) if error.type_ == SetErrorType::NotFound => Ok(false),
+        Err(error) => Err(client::map_error(error)),
+    }
+}
+
+/// Destroy Email `remote_id`, which waits in Scheduled with no submission
+/// to send it, and say whether it was still there. Cyrus lets only a
+/// submission take mail out of Scheduled, and refuses: the message stays on
+/// the server, out of the way of the draft's new Email.
+async fn destroy_in_scheduled(c: &ConnectedClient, remote_id: &str) -> Result<bool> {
+    match c.email_destroy(remote_id).await {
+        Err(jmap_client::Error::Set(error)) if error.type_ == SetErrorType::Forbidden => {
+            tracing::info!(%error, "the JMAP server keeps a message in Scheduled");
+            Ok(true)
+        }
         Ok(()) => Ok(true),
         Err(jmap_client::Error::Set(error)) if error.type_ == SetErrorType::NotFound => Ok(false),
         Err(error) => Err(client::map_error(error)),
@@ -3624,20 +3649,21 @@ async fn save_draft_action(
         return Ok(());
     }
     if let Some(existing) = existing_remote {
-        // An Email that left Drafts went out, from another of the user's
-        // devices: it stays as the message that was sent, never replaced.
-        // A send of this draft then finds it sent, and a save keeps the
-        // draft as a new Email.
-        if super::held::left_drafts(c, &existing, &draft_mailbox).await? {
-            if action.kind == "send" {
-                return Ok(());
-            }
-        } else if !destroy_email(c, &existing).await?
-            && saving
-            && crate::sync::drop_agent_save(ctx, draft_id).await?
-        {
-            // Gone since the check above: the user sent or discarded the
-            // agent's draft in another app.
+        let standing = super::held::standing(ctx, config.id, c, &existing, &draft_mailbox).await?;
+        let there = match standing {
+            // An Email that left Drafts went out, from another of the user's
+            // devices: it stays as the message that was sent, never
+            // replaced. A send of this draft then finds it sent, and a save
+            // keeps the draft as a new Email.
+            Standing::Sent if action.kind == "send" => return Ok(()),
+            Standing::Sent => true,
+            Standing::Scheduled => destroy_in_scheduled(c, &existing).await?,
+            Standing::Draft => destroy_email(c, &existing).await?,
+            Standing::Gone => false,
+        };
+        // Gone since the check above: the user sent or discarded the agent's
+        // draft in another app.
+        if !there && saving && crate::sync::drop_agent_save(ctx, draft_id).await? {
             return Ok(());
         }
     }
@@ -3751,7 +3777,8 @@ pub(super) async fn send_action(
         || super::held::live_submission(c, &remote_email)
             .await?
             .is_some()
-        || super::held::left_drafts(c, &remote_email, &drafts).await?;
+        || super::held::standing(ctx, config.id, c, &remote_email, &drafts).await?
+            == Standing::Sent;
     if !already_submitted {
         let (sender_email, identity_id) = draft_sending_identity(ctx, c, draft_id).await?;
         let (request, create_id) = submission_request(
@@ -3933,7 +3960,7 @@ async fn went_out(
     }
     for email in emails {
         if super::held::live_submission(c, &email).await?.is_some()
-            || super::held::left_drafts(c, &email, &drafts).await?
+            || super::held::standing(ctx, config.id, c, &email, &drafts).await? == Standing::Sent
         {
             return Ok(Some(email));
         }
@@ -4212,14 +4239,7 @@ fn submission_request<'a>(
 /// one of the send: the next sync shows the Email where the server keeps
 /// it.
 pub(super) async fn file_sent_email(c: &ConnectedClient, remote_email: &str, sent_mailbox: &str) {
-    let mut request = c.request();
-    request
-        .set_email()
-        .account_id(&c.account_id)
-        .update(remote_email)
-        .mailbox_ids([sent_mailbox])
-        .keyword("$draft", false)
-        .keyword("$seen", true);
+    let request = filing_request(c, remote_email, sent_mailbox);
     let filed = match c.send_single::<EmailSetResponse>(request).await {
         Ok(mut response) => match response.updated(remote_email) {
             Ok(_) => Ok(()),
@@ -4231,6 +4251,23 @@ pub(super) async fn file_sent_email(c: &ConnectedClient, remote_email: &str, sen
     if let Err(error) = filed {
         tracing::warn!(email_id = remote_email, %error, "could not file a sent message in Sent");
     }
+}
+
+/// The Email/set that files Email `remote_email` in Sent, no longer a draft.
+pub(super) fn filing_request<'a>(
+    c: &'a ConnectedClient,
+    remote_email: &str,
+    sent_mailbox: &str,
+) -> jmap_client::core::request::Request<'a> {
+    let mut request = c.request();
+    request
+        .set_email()
+        .account_id(&c.account_id)
+        .update(remote_email)
+        .mailbox_ids([sent_mailbox])
+        .keyword("$draft", false)
+        .keyword("$seen", true);
+    request
 }
 
 fn identity_matches(identity: &str, from: &str) -> bool {

@@ -3772,10 +3772,13 @@ const fn standard_mailbox_role(mailbox: StandardMailbox) -> Option<&'static str>
     }
 }
 
-fn is_standard_folder(folder: &FolderInfo) -> bool {
+/// Whether the sidebar shows the folder as one of its own mailboxes rather
+/// than in the folder tree: a standard mailbox, or the account's Scheduled
+/// mailbox (RFC 9979), whose mail Scheduled shows.
+fn is_built_in_folder(folder: &FolderInfo) -> bool {
     matches!(
         folder.role.as_deref(),
-        Some("inbox" | "sent" | "archive" | "spam" | "trash" | "drafts")
+        Some("inbox" | "sent" | "archive" | "spam" | "trash" | "drafts" | "scheduled")
     )
 }
 
@@ -3968,7 +3971,7 @@ fn append_mailboxes(
     let mut tree_folders = account_folders
         .into_iter()
         .filter(|folder| {
-            role_folder_ids.contains(&folder.id) || (!gmail && !is_standard_folder(folder))
+            role_folder_ids.contains(&folder.id) || (!gmail && !is_built_in_folder(folder))
         })
         .collect::<Vec<_>>();
     // Lowercase once per folder: `sort_by_key` would re-allocate the key on
@@ -5245,6 +5248,39 @@ mod tests {
                 other: 2,
             }
         );
+    }
+
+    #[test]
+    fn a_jmap_scheduled_mailbox_is_scheduled_rather_than_a_folder() {
+        let folder = |id, name: &str, role: Option<&str>| FolderInfo {
+            id,
+            account_id: 1,
+            parent_id: None,
+            display_name: name.into(),
+            is_jmap: true,
+            path: name.into(),
+            delimiter: None,
+            role: role.map(str::to_owned),
+            selectable: true,
+            can_create_children: true,
+            can_rename: true,
+            can_delete: true,
+        };
+        let folders = [
+            folder(1, "Inbox", Some("inbox")),
+            folder(2, "Scheduled", Some("scheduled")),
+            folder(3, "Projects", None),
+        ];
+        let entries = mailbox_entries_with_counts(&[test_account()], &folders, None, &[]);
+        let shown = entries
+            .iter()
+            .filter_map(|entry| match entry.scope {
+                Some(Scope::Folder(id)) => Some(id),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(shown, [3]);
+        assert!(entries.iter().all(|entry| entry.folder_id != 2));
     }
 
     #[test]
