@@ -19,6 +19,7 @@ use std::{ops::ControlFlow, rc::Rc};
 slint::slint! {
     #[edition = "1.19"]
     import { WorkspaceSearchToolbar } from "../ui/components/workspace-layout.slint";
+    import { SidebarSearch } from "../ui/components/sidebar-controls.slint";
     import { TextEdit } from "../ui/components/controls.slint";
 
     export component SearchFieldsHarness inherits Window {
@@ -26,6 +27,8 @@ slint::slint! {
         preferred-height: 400px;
         in-out property <string> query;
         in-out property <string> searched;
+        in-out property <string> folders;
+        in-out property <string> folders-searched;
         in-out property <string> notes;
         // Escapes that reached the page, as Settings closes on one.
         in-out property <int> page-escapes;
@@ -49,6 +52,12 @@ slint::slint! {
                     filter-accessible-id: "harness-filter-button";
                     clear-accessible-id: "harness-clear-search-button";
                     edited(value) => { root.searched = value; }
+                }
+                SidebarSearch {
+                    query <=> root.folders;
+                    placeholder: "Find folder or label";
+                    clear-tooltip: "Clear folder filter";
+                    edited(value) => { root.folders-searched = value; }
                 }
                 TextEdit {
                     height: 120px;
@@ -76,21 +85,21 @@ fn shown_harness(width: u32) -> SearchFieldsHarness {
     ui
 }
 
-/// The shown text input whose placeholder reads `placeholder`. The
-/// placeholder is its own element, just ahead of the input in the tree.
+/// The shown text input whose placeholder reads `placeholder`: the input
+/// labelled so, or else the one just after the placeholder, which is its own
+/// element.
 fn field(ui: &SearchFieldsHarness, placeholder: &str) -> ItemRc {
     let inner = WindowInner::from_pub(ui.window());
     let mut after_placeholder = false;
     ItemRc::new_root(inner.component())
         .visit_descendants(|item| {
             let label = item.accessible_string_property(AccessibleStringProperty::Label);
-            if label.as_deref() == Some(placeholder) {
+            let is_input = item
+                .accessible_string_property(AccessibleStringProperty::Value)
+                .is_some();
+            if label.as_deref() == Some(placeholder) && !is_input {
                 after_placeholder = true;
-            } else if after_placeholder
-                && item
-                    .accessible_string_property(AccessibleStringProperty::Value)
-                    .is_some()
-            {
+            } else if (after_placeholder || label.as_deref() == Some(placeholder)) && is_input {
                 if item.is_visible() {
                     return ControlFlow::Break(item.clone());
                 }
@@ -194,15 +203,15 @@ fn fields_follow_values_set_after_typing() {
     assert_eq!(shows(&ui, "Notes about this contact"), "Prefers email");
 }
 
-/// The shown element with this accessible id.
-fn with_id(ui: &SearchFieldsHarness, id: &str) -> Option<ItemRc> {
+/// The shown element with this accessible string, such as its id or label.
+fn with_property(
+    ui: &SearchFieldsHarness,
+    property: AccessibleStringProperty,
+    value: &str,
+) -> Option<ItemRc> {
     let inner = WindowInner::from_pub(ui.window());
     ItemRc::new_root(inner.component()).visit_descendants(|item| {
-        if item.is_visible()
-            && item
-                .accessible_string_property(AccessibleStringProperty::Id)
-                .as_deref()
-                == Some(id)
+        if item.is_visible() && item.accessible_string_property(property).as_deref() == Some(value)
         {
             ControlFlow::Break(item.clone())
         } else {
@@ -227,12 +236,19 @@ fn reachable(item: &ItemRc) -> bool {
     true
 }
 
+fn is_button(item: &ItemRc) -> bool {
+    item.supported_accessibility_actions()
+        .contains(SupportedAccessibilityAction::Default)
+}
+
 /// The button with this accessible id, reachable or not.
 fn button(ui: &SearchFieldsHarness, id: &str) -> Option<ItemRc> {
-    with_id(ui, id).filter(|item| {
-        item.supported_accessibility_actions()
-            .contains(SupportedAccessibilityAction::Default)
-    })
+    with_property(ui, AccessibleStringProperty::Id, id).filter(is_button)
+}
+
+/// The button screen readers name `label`.
+fn labelled_button(ui: &SearchFieldsHarness, label: &str) -> Option<ItemRc> {
+    with_property(ui, AccessibleStringProperty::Label, label).filter(is_button)
 }
 
 #[test]
@@ -383,4 +399,31 @@ fn a_narrow_search_field_still_offers_the_clear_button() {
         "the text keeps {}px",
         editor_right - editor_left
     );
+}
+
+#[test]
+fn the_sidebar_search_clears_the_same_way() {
+    let ui = shown_harness(900);
+    let folders = field(&ui, "Find folder or label");
+    click(&ui, &folders);
+    type_keys(&ui, "arch");
+    assert_eq!(ui.get_folders(), "arch");
+
+    let clear = labelled_button(&ui, "Clear folder filter").expect("a clear button");
+    click(&ui, &clear);
+    assert_eq!(ui.get_folders(), "");
+    assert_eq!(ui.get_folders_searched(), "");
+    assert!(
+        focus_is_in(&ui, &folders),
+        "the click leaves the focus in the field"
+    );
+    type_keys(&ui, "inbox");
+    assert_eq!(ui.get_folders(), "inbox");
+
+    press(&ui, Key::Escape);
+    assert_eq!(ui.get_folders(), "");
+    assert_eq!(ui.get_folders_searched(), "");
+    assert_eq!(ui.get_page_escapes(), 0);
+    press(&ui, Key::Escape);
+    assert_eq!(ui.get_page_escapes(), 1);
 }

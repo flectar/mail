@@ -3859,10 +3859,10 @@ msgstr ""
 msgid "Turn off"
 msgstr ""
 
-#: ui/auto-replies.slint:80 ui/components/sidebar-controls.slint:890
-#: ui/auto-replies.slint:80 ui/components/sidebar-controls.slint:890
-#: ui/auto-replies.slint:80 ui/components/sidebar-controls.slint:890
-#: ui/auto-replies.slint:80 ui/components/sidebar-controls.slint:890 ui/translation.slint:156
+#: ui/auto-replies.slint:80 ui/components/sidebar-controls.slint:878
+#: ui/auto-replies.slint:80 ui/components/sidebar-controls.slint:878
+#: ui/auto-replies.slint:80 ui/components/sidebar-controls.slint:878
+#: ui/auto-replies.slint:80 ui/components/sidebar-controls.slint:878 ui/translation.slint:156
 msgid "Settings"
 msgstr ""
 
