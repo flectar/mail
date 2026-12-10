@@ -80,6 +80,11 @@ flectar-mail-sync-crypto = { git = "https://github.com/flectar/mail-sync-client"
 # Names this device in the list of synced devices.
 hostname = "0.4"
 
+# OpenPGP
+pgp = "0.22"
+rand_pgp = { package = "rand", version = "0.8.8" }
+smallvec = "1.16.6"
+
 # misc
 ammonia = "4.2.6"
 # The version ammonia parses with, so no second copy is built.

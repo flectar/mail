@@ -11,6 +11,7 @@ use crate::oauth::redirect::{
 };
 use crate::oauth::tokens::post_form;
 use base64::Engine;
+use rand::Rng;
 use sha2::Digest;
 
 pub struct OAuthOutcome {
@@ -28,11 +29,11 @@ pub struct OAuthOutcome {
 }
 
 fn random_string(len: usize) -> String {
-    use rand::Rng;
-    let mut rng = rand::rng();
+    use rand::thread_rng;
+    let mut rng = rand::thread_rng();
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
     (0..len)
-        .map(|_| CHARS[rng.random_range(0..CHARS.len())] as char)
+        .map(|_| CHARS[rng.gen_range(0..CHARS.len())] as char)
         .collect()
 }
 

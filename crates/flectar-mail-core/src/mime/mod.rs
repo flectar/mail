@@ -5,6 +5,7 @@ use crate::error::{CoreError, Result};
 use crate::models::{Address, Importance, SenderVerification};
 use mail_parser::MimeHeaders;
 use once_cell::sync::Lazy;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 
 mod embedded;
@@ -4894,20 +4895,20 @@ fn check_addresses<'a>(addresses: impl IntoIterator<Item = &'a Address>) -> Resu
 /// one made from the time would tell every recipient when the message was
 /// written, which a scheduled message is often meant not to.
 fn new_message_id(domain: &str) -> String {
-    use rand::Rng;
-    let mut rng = rand::rng();
+    use rand::thread_rng;
+    let mut rng = thread_rng();
     let token: String = (0..26)
-        .map(|_| char::from_digit(rng.random_range(0..36), 36).unwrap_or('0'))
+        .map(|_| char::from_digit(rng.gen_range(0..36), 36).unwrap_or('0'))
         .collect();
     format!("<{token}@{domain}>")
 }
 
 pub(crate) fn rand_token() -> String {
     use rand::Rng;
-    let mut rng = rand::rng();
+    let mut rng = rand::thread_rng();
     (0..10)
         .map(|_| {
-            let c: u8 = rng.random_range(0..36);
+            let c: u8 = rng.gen_range(0..36);
             if c < 10 {
                 (b'0' + c) as char
             } else {
