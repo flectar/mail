@@ -32,7 +32,7 @@ pub(crate) fn marked_as_copied(html: &str) -> String {
 }
 /// The line a signature starts under, after a blank line, as mail has long marked them.
 pub(crate) const SIGNATURE_SEPARATOR: &str = "\n\n-- \n";
-/// What a signature starts after when its account leaves the separator line out.
+/// What a signature starts after without the separator line.
 const SIGNATURE_GAP: &str = "\n\n";
 /// Holds the place of an image or a layout block in the text, as the object replacement
 /// character does in other rich text: its style carries what it holds.
@@ -1171,10 +1171,11 @@ impl RichComposeDocument {
     }
 
     /// Swaps the signature block `old`, which the text holds once, for the signature `html`
-    /// under a `-- ` line, or after a blank line without the `separator`, in its formatting or
-    /// as `plain` text, or puts that block at `at` when there's no old one, as one undoable edit
-    /// that leaves the caret where it was. Returns the block it put in, which marks the
-    /// signature for the next swap, or `None` when `html` holds no text.
+    /// under a `-- ` line, in its formatting or as `plain` text, or puts that block at `at` when
+    /// there's no old one, as one undoable edit that leaves the caret where it was. Without the
+    /// `separator`, or when the signature has a `-- ` line of its own, it goes in after a blank
+    /// line. Returns the block it put in, which marks the signature for the next swap, or `None`
+    /// when `html` holds no text.
     pub(crate) fn replace_signature(
         &mut self,
         old: Option<&str>,
@@ -1222,7 +1223,10 @@ impl RichComposeDocument {
         let mut block = String::new();
         let mut runs = Vec::new();
         if let Some((text, signature_runs)) = signature {
-            let opening = if separator {
+            // One written for apps that leave the line out may have its own, which is enough.
+            let opening = if separator
+                && !has_separator_line(&objects_as_text(&text, &signature_runs, false))
+            {
                 SIGNATURE_SEPARATOR
             } else {
                 SIGNATURE_GAP
@@ -3573,6 +3577,11 @@ fn signature_runs(html: &str, base: &CharacterStyle) -> Option<(String, Vec<Comp
         .or_else(|| crate::compose_paste::styled_text(html, base))
         .map(|(text, runs)| trimmed_runs(text, runs))
         .filter(|(text, _)| !text.is_empty())
+}
+
+/// Whether a signature's `text` has a `-- ` line, or the dashes without their space.
+fn has_separator_line(text: &str) -> bool {
+    text.lines().any(|line| line.trim_end() == "--")
 }
 
 /// `text`, styled by `runs`, with each image in its place as its description, or as its alt
@@ -6174,6 +6183,28 @@ mod tests {
             (document.text(), without.as_deref()),
             ("Hello\n\nPat Lee\nSupport", Some(block.as_str()))
         );
+    }
+
+    #[test]
+    fn a_signature_with_a_separator_line_of_its_own_gets_no_second_one() {
+        for (html, plain) in [
+            ("<div>-- <br>Pat Lee</div>", false),
+            ("<div>-- <br>Pat Lee</div>", true),
+            ("<div>Best,<br>--<br>Pat Lee</div>", false),
+        ] {
+            let mut document = RichComposeDocument::default();
+            document.load("Hello", 5, 5);
+            let (_, block) = document.replace_signature(None, 5, Some(html), plain, true);
+            let block = block.unwrap();
+            assert!(!block.starts_with(SIGNATURE_SEPARATOR), "{block:?}");
+            assert_eq!(block.matches("--").count(), 1, "{block:?}");
+        }
+        // Dashes inside a line aren't one.
+        let mut document = RichComposeDocument::default();
+        document.load("Hello", 5, 5);
+        let (_, block) =
+            document.replace_signature(None, 5, Some("<div>Pat -- Lee</div>"), false, true);
+        assert_eq!(block.as_deref(), Some("\n\n-- \nPat -- Lee"));
     }
 
     #[test]
