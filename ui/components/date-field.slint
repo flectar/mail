@@ -532,6 +532,8 @@ export component DateField inherits Rectangle {
         : @tr("Enter a date such as {}", DateTimeFields.format-date(DateTimeFields.today, DateTimeFields.revision));
     // The value changed, typed or picked.
     callback edited(value: string);
+    // Enter in the field, once its text reads as a date the field takes.
+    callback accepted;
 
     // 0 when the text shows the value, 1 for text that isn't a date and 2
     // for a date outside the ones taken.
@@ -656,7 +658,11 @@ export component DateField inherits Rectangle {
                     }
                 }
             }
-            accepted => { root.commit(); }
+            accepted => {
+                if root.commit() {
+                    root.accepted();
+                }
+            }
             changed has-focus => {
                 if !self.has-focus {
                     root.commit();
