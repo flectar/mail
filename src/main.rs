@@ -3310,6 +3310,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         );
         apply_contact_rows(&app, &contacts_for_dates);
         files_controller::refresh_dates(&app);
+        #[cfg(desktop)]
+        {
+            let today = Local::now().date_naive();
+            composer::date_fields_changed(today, true);
+            reader_window::date_fields_changed(today, true);
+        }
     });
 
     let app_weak = app.as_weak();
@@ -8568,6 +8574,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 refresh_rows_only(&app, &date_refresh_state, &date_refresh_runtime);
                 apply_calendar(&app, &date_refresh_calendar.borrow(), today);
                 date_fields_ui::set_today(&app, today);
+                #[cfg(desktop)]
+                {
+                    composer::date_fields_changed(today, false);
+                    reader_window::date_fields_changed(today, false);
+                }
             } else if let Some(app) = date_refresh_app.upgrade()
                 && app.get_active_view() == "calendar"
                 && app.get_calendar_view_mode() == "agenda"
