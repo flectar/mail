@@ -468,6 +468,10 @@ pub fn preview_document(preview: &str) -> String {
     )
 }
 
+/// How long a refresh the user asked for waits for the servers, as the core
+/// waits for an Inbox. Changes that come later still show.
+const REFRESH_LIMIT: std::time::Duration = std::time::Duration::from_secs(45);
+
 /// Thin native host adapter over the existing offline-first mail core.
 /// Authentication, synchronization, persistence, folder discovery, draft
 /// saving, and sending remain owned by flectar-mail-core rather than being
@@ -2666,6 +2670,12 @@ impl CoreMailSource {
                     .map(|book| book.display_name.unwrap_or(book.url))
             })
             .map_err(|e| e.to_string())
+    }
+
+    /// Check the address books with their servers now, and return once each
+    /// check has finished or the time for them is up.
+    pub async fn sync_contacts_now(&self) {
+        let _ = tokio::time::timeout(REFRESH_LIMIT, self.core.sync_contacts_now()).await;
     }
 
     pub async fn contact_photo(&self, hash: String) -> Result<Option<Vec<u8>>, String> {

@@ -1377,6 +1377,11 @@ export component AppWindow inherits Window {
     callback delete-contact(int);
     callback load-contacts();
     callback load-more-contacts();
+    // Check the address books with their servers now, as Reload asks.
+    // What they change loads into the list as it comes.
+    // `contacts-refreshing` holds until the check is done.
+    callback refresh-contacts();
+    in property <bool> contacts-refreshing: false;
     callback system-back-requested() -> bool;
     // A step back, and forward again, from Android's back gesture (a close
     // request on a phone) or a mouse's back and forward buttons. True when
@@ -2608,7 +2613,7 @@ export component AppWindow inherits Window {
             title-color: root.title-color;
             select-contact(id) => { root.select-contact(id); }
             search(query) => { root.search-contacts(query); }
-            refresh => { root.load-contacts(); }
+            refresh => { root.refresh-contacts(); }
             load-more => { root.load-more-contacts(); }
             select-filter(filter) => {
                 root.select-contact-scope(filter == "favorites" ? "Favorites"
