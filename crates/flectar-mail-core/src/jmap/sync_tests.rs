@@ -769,7 +769,7 @@ impl MockJmap {
                     .get(id)
                     .is_some_and(|place| place["mailboxIds"].get(scheduled).is_some())
             });
-            if self.gone.iter().any(|gone| *gone == id) {
+            if self.gone.contains(&id) {
                 not_destroyed.insert(id.to_owned(), json!({"type": "notFound"}));
             } else if self.guard_scheduled && held {
                 not_destroyed.insert(id.to_owned(), json!({"type": "forbidden"}));
