@@ -78,10 +78,10 @@ November 2026. Each figure is private memory from one run, or a range over two.
   open, private memory went from 19.8 to 23.7 MiB. The heap now asks for small
   pages after every trim ([#726](https://github.com/flectar/mail/pull/726)).
   With the kernel made to rebuild the heap at once, the build before that change
-  went from 19.7 – 19.9 to 23.5 – 24.2 MiB and the build with it stayed at
-  19.8 MiB. With five accounts the same test took the build before it from 22.6
-  to 31.3 MiB and left the build with it at 22.7 – 22.8 MiB. Ubuntu and Fedora
-  use huge pages only where a program asks for them.
+  went from 19.7 – 20.0 to 22.6 – 24.2 MiB and the build with it stayed at
+  19.7 – 19.8 MiB. With five accounts the same test took the build before it
+  from 22.6 – 23.2 to 31.3 – 32.2 MiB and left the build with it at 22.9 MiB.
+  Ubuntu and Fedora use huge pages only where a program asks for them.
 - **Display scale** changes the message tiles: the email body is drawn at the
   screen's physical resolution, in tiles of about 512 device pixels with one
   tile of overscan above and below the viewport. At scale 2 the newsletter's
