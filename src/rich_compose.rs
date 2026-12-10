@@ -1354,6 +1354,21 @@ impl RichComposeDocument {
 
     /// The text in `range` as [`Self::make_plain`] writes it.
     pub(crate) fn plain_text_in(&self, range: Range<usize>) -> String {
+        self.plain_text_range(range, false)
+    }
+
+    /// [`Self::plain_text`] of the text before offset `at` and of the rest, for something to go
+    /// in between, as the block of files shared by link goes in above the signature.
+    pub(crate) fn plain_text_around(&self, at: usize) -> (String, String) {
+        (
+            self.plain_text_range(0..at, true),
+            self.plain_text_range(at..self.text.len(), true),
+        )
+    }
+
+    /// The text in `range` as plain text, each picture as its description, or as its alt text
+    /// alone when `described` is false.
+    fn plain_text_range(&self, range: Range<usize>, described: bool) -> String {
         let range = valid_offset(&self.text, to_i32(range.start))
             ..valid_offset(&self.text, to_i32(range.end));
         let runs = self
@@ -1368,7 +1383,7 @@ impl RichComposeDocument {
                 })
             })
             .collect::<Vec<_>>();
-        plain_text_of(&self.text[range], &runs, false, 0).0
+        plain_text_of(&self.text[range], &runs, described, 0).0
     }
 
     /// Takes all formatting out of the text, as one undoable edit that keeps the caret in its
@@ -1767,7 +1782,7 @@ impl RichComposeDocument {
     }
 
     pub fn body_html(&self) -> Option<String> {
-        self.html_for(&self.text, &self.styles)
+        self.html_for(&self.text, &self.styles, None)
     }
 
     /// [`Self::body_html`], or the HTML for what the user wrote above the original a reply
@@ -1777,6 +1792,17 @@ impl RichComposeDocument {
     pub(crate) fn body_html_with(
         &self,
         above_quote: bool,
+        file: impl Fn(&InlineImage) -> Option<Arc<[u8]>>,
+    ) -> Option<String> {
+        self.body_html_with_block(above_quote, None, file)
+    }
+
+    /// [`Self::body_html_with`], with the HTML of `block` above the first line that starts at
+    /// its offset or after it, as the block of files shared by link goes in above the signature.
+    pub(crate) fn body_html_with_block(
+        &self,
+        above_quote: bool,
+        block: Option<(usize, &str)>,
         file: impl Fn(&InlineImage) -> Option<Arc<[u8]>>,
     ) -> Option<String> {
         let styles = self
@@ -1800,11 +1826,17 @@ impl RichComposeDocument {
         } else {
             &self.text
         };
-        self.html_for(text, &styles)
+        self.html_for(text, &styles, block)
     }
 
-    /// The HTML for `text`, the document's text or the start of it, in `styles`.
-    fn html_for(&self, text: &str, styles: &[ComposeStyleRun]) -> Option<String> {
+    /// The HTML for `text`, the document's text or the start of it, in `styles`, with the HTML
+    /// of `inserted` above the first line that starts at its offset or after it, or at the end.
+    fn html_for(
+        &self,
+        text: &str,
+        styles: &[ComposeStyleRun],
+        mut inserted: Option<(usize, &str)>,
+    ) -> Option<String> {
         if text.trim().is_empty() {
             return None;
         }
@@ -1814,6 +1846,11 @@ impl RichComposeDocument {
         let mut line_start = 0;
 
         for line in text.split('\n') {
+            if let Some((_, extra)) = inserted.filter(|(at, _)| line_start >= *at) {
+                close_html_block(&mut html, &mut open);
+                html.push_str(extra);
+                inserted = None;
+            }
             let block = html_line_block(line);
             let skip = block.map_or(0, |(_, bytes)| bytes);
             // Text pasted from Windows ends its lines with CRLF.
@@ -1866,6 +1903,9 @@ impl RichComposeDocument {
             line_start += line.len() + 1;
         }
         close_html_block(&mut html, &mut open);
+        if let Some((_, extra)) = inserted {
+            html.push_str(extra);
+        }
         Some(html)
     }
 
@@ -5948,6 +5988,49 @@ mod tests {
             document.body_html_with(false, |_| None),
             document.body_html()
         );
+    }
+
+    #[test]
+    fn a_block_goes_in_between_lines_in_both_parts() {
+        let text = "See the plan\n• Ship it\n\n-- \nAlex";
+        let mut document = RichComposeDocument::default();
+        document.load(text, 0, 0);
+        document.set_link("https://example.org/plan", text, 8, 12);
+        let at = text.find("\n\n-- ").unwrap();
+        let block = "<div>Files</div>";
+        // It goes in above the next line, after a list it ends, and at the end when no line
+        // starts at its offset or after it.
+        let html = document
+            .body_html_with_block(false, Some((at, block)), |_| None)
+            .unwrap();
+        assert_eq!(html.replacen(block, "", 1), document.body_html().unwrap());
+        let (list, files, line) = (
+            html.find("</ul>").unwrap(),
+            html.find(block).unwrap(),
+            html.find("<div>--&nbsp;</div>").unwrap(),
+        );
+        assert!(list < files && files < line, "{html}");
+        let end = document
+            .body_html_with_block(true, Some((text.len(), block)), |_| None)
+            .unwrap();
+        assert!(end.ends_with(block));
+        // Or first, above a line that starts the text.
+        let mut signed = RichComposeDocument::default();
+        signed.load("-- \nAlex", 0, 0);
+        let first = signed
+            .body_html_with_block(false, Some((0, block)), |_| None)
+            .unwrap();
+        assert_eq!(first, format!("{block}{}", signed.body_html().unwrap()));
+        // In plain text, a link keeps its address with its text, above the split.
+        assert_eq!(
+            document.plain_text_around(at),
+            (
+                "See the plan <https://example.org/plan>\n• Ship it".to_owned(),
+                "\n\n-- \nAlex".to_owned()
+            )
+        );
+        let (above, below) = document.plain_text_around(at);
+        assert_eq!(above + &below, document.plain_text());
     }
 
     #[test]
