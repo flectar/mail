@@ -996,26 +996,41 @@ fn column_groups_without_columns_span_their_columns() {
 }
 
 #[test]
-fn svg_images_load_under_decode_limits() {
-    // Decode limits bound raster images; an SVG still loads as without them.
-    let images = std::sync::Arc::new(HeldImages::default());
-    let mut doc = HtmlDocument::from_html(
-        "<img src='https://example.com/logo.svg'>",
-        DocumentConfig {
-            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
-            net_provider: Some(images.clone()),
-            image_decode_limits: Some(decode_limits()),
-            ..Default::default()
-        },
-    );
-    doc.resolve(0.0);
+fn svg_images_do_not_load() {
+    // The app builds Blitz without its SVG renderer, and this probe builds it
+    // the same way. A picture in no raster format is refused, under the
+    // reader's decode limits and without them, and its element stays empty.
+    // A PNG of the same size, delivered the same way, fills it.
+    let size_after = |bytes: &[u8], limits: Option<blitz_dom::net::ImageDecodeLimits>| {
+        let images = std::sync::Arc::new(HeldImages::default());
+        let mut doc = HtmlDocument::from_html(
+            "<img src='https://example.com/logo'>",
+            DocumentConfig {
+                viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+                net_provider: Some(images.clone()),
+                image_decode_limits: limits,
+                ..Default::default()
+            },
+        );
+        doc.resolve(0.0);
+        let held: Vec<_> = images.0.lock().unwrap().drain(..).collect();
+        assert_eq!(held.len(), 1);
+        for (url, handler) in held {
+            handler.bytes(url, blitz_traits::net::Bytes::copy_from_slice(bytes));
+        }
+        doc.resolve(0.0);
+        let size = node(&doc, "img").final_layout().size;
+        (size.width, size.height)
+    };
     let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30" fill="red"/></svg>"#;
-    for (url, handler) in images.0.lock().unwrap().drain(..) {
-        handler.bytes(url, blitz_traits::net::Bytes::copy_from_slice(svg));
+    let png = encoded(
+        image::ImageFormat::Png,
+        image::DynamicImage::new_rgb8(40, 30),
+    );
+    for limits in [Some(decode_limits()), None] {
+        assert_eq!(size_after(svg, limits), (0.0, 0.0));
+        assert_eq!(size_after(&png, limits), (40.0, 30.0));
     }
-    doc.resolve(0.0);
-    let size = node(&doc, "img").final_layout().size;
-    assert_eq!((size.width, size.height), (40.0, 30.0));
 }
 
 #[test]

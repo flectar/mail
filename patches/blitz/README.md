@@ -15,6 +15,12 @@ applies every patch without rejects, and compares every file with the vendored
 trees. It also checks the application/probe pins, float feature,
 desktop/Android/OpenHarmony patch wiring, and all three resolved lockfiles.
 
+The app and the probe build Blitz without its default features. Mail shows
+raster pictures and the system's fonts only, so the SVG renderer (`svg`), the
+web font decoder (`woff`), the accessibility tree, file inputs and custom
+widgets stay out, and 0090 guards a build that turns `svg` on again. Its tests
+run only in such a build.
+
 ## Patches
 
 | Patch | Purpose |
