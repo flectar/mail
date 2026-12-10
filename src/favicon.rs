@@ -780,7 +780,9 @@ pub(crate) async fn decode_profile_avatars(
 }
 
 fn decode_bounded(bytes: Vec<u8>) -> Result<DynamicImage, String> {
-    let mut reader = ImageReader::new(Cursor::new(bytes))
+    // Read as a slice, as every picture here is: each reader type the decoders are
+    // handed compiles them once more.
+    let mut reader = ImageReader::new(Cursor::new(bytes.as_slice()))
         .with_guessed_format()
         .map_err(|error| error.to_string())?;
     let mut limits = Limits::default();
