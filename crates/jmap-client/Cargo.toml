@@ -41,7 +41,10 @@ async = [
     "reqwest/stream",
 ]
 aws-lc-rs = ["aws_lc_rs"]
-aws_lc_rs = ["rustls/aws_lc_rs"]
+aws_lc_rs = [
+    "rustls/aws_lc_rs",
+    "reqwest/rustls",
+]
 blocking = [
     "reqwest/blocking",
     "maybe-async/is_sync",
@@ -112,7 +115,7 @@ version = "0.12"
 [dependencies.reqwest]
 version = "0.13"
 features = [
-    "rustls",
+    "rustls-no-provider",
     "http2",
 ]
 default-features = false
