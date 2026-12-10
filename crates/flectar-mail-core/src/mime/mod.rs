@@ -1766,7 +1766,9 @@ fn sanitized_document(html: &str) -> Option<String> {
     // Sanitize the inert head and renderable body independently, then restore
     // their semantic boundary. This also keeps class/id hooks meaningful for
     // the sanitized stylesheet without special-casing email template names.
-    let head = match html_document_section(html, "head") {
+    // A head whose end tag is left out ends where the body begins, as the
+    // HTML parser ends it, or it would hold the body a second time.
+    let head = match html_document_section(&html[..body.start], "head") {
         Some(section) => clean(section.content)?,
         None => String::new(),
     };
@@ -1800,6 +1802,8 @@ fn sanitized_document(html: &str) -> Option<String> {
 
 #[derive(Clone, Copy)]
 struct HtmlDocumentSection<'a> {
+    /// Where its start tag starts.
+    start: usize,
     attributes: &'a str,
     content: &'a str,
 }
@@ -1819,6 +1823,7 @@ fn html_document_section<'a>(html: &'a str, tag: &str) -> Option<HtmlDocumentSec
     let close_start = find_html_tag(html, tag, open_end + 1, true).unwrap_or(html.len());
     let content = html.get(open_end + 1..close_start)?;
     Some(HtmlDocumentSection {
+        start: open_start,
         attributes,
         content,
     })
@@ -1945,6 +1950,7 @@ fn sanitized_section<'a>(html: &'a str, tag: &str) -> Option<HtmlDocumentSection
         .find(|found| found.closing && found.name.eq_ignore_ascii_case(tag))
         .map_or(html.len(), |found| found.start);
     Some(HtmlDocumentSection {
+        start: open.start,
         attributes: html.get(open.start + 1 + tag.len()..open.end)?,
         content: html.get(open.end + 1..close)?,
     })
@@ -5650,6 +5656,20 @@ mod tests {
                     .find("Hidden preview")
                     .expect("body should follow head"),
             "cleaned: {cleaned}"
+        );
+    }
+
+    #[test]
+    fn a_head_left_open_ends_where_the_body_begins() {
+        // The end tag of a head is optional, and some mail leaves it out.
+        let cleaned = sanitize_html(
+            "<html><head><title>Receipt</title><style>.total{font-weight:bold}</style>\
+             <body class=\"mail\"><p class=\"total\">Total 12.00</p></body></html>",
+        );
+        assert_eq!(
+            cleaned,
+            "<html><head><title>Receipt</title><style>.total{font-weight:bold}</style></head>\
+             <body class=\"mail\"><p class=\"total\">Total 12.00</p></body></html>"
         );
     }
 
