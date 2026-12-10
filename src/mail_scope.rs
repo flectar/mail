@@ -338,6 +338,29 @@ pub(crate) fn accounts_to_check(
     })
 }
 
+/// Whether a view owned by `owner` can hold more than one account's mail, so
+/// its rows name each message's account. An account's mailbox, folder or
+/// label holds that account's mail, and a folder on this device holds mail
+/// kept there. A view across accounts spans them while it shows more than
+/// one: the `connected` accounts among the `shown` ones (`None` for every
+/// account), with mail kept on this device, which every view shows, counting
+/// as one more.
+pub(crate) fn spans_accounts(
+    owner: Option<i64>,
+    connected: &[i64],
+    shown: Option<&[i64]>,
+    local_mail: bool,
+) -> bool {
+    if owner.is_some() {
+        return false;
+    }
+    let accounts = connected
+        .iter()
+        .filter(|id| shown.is_none_or(|shown| shown.contains(id)))
+        .count();
+    accounts + usize::from(local_mail) > 1
+}
+
 impl From<Scope> for String {
     fn from(scope: Scope) -> Self {
         scope.to_string()
@@ -622,5 +645,24 @@ mod tests {
             accounts_to_check(Some(9), &connected, Some(&[3, 4])),
             Some(vec![3])
         );
+    }
+
+    #[test]
+    fn rows_name_their_account_where_the_view_spans_accounts() {
+        let connected = [1, 2, 3];
+        // An account's folder, label or mailbox, or a folder on this device.
+        assert!(!spans_accounts(Some(2), &connected, None, true));
+        assert!(!spans_accounts(Some(9), &connected, None, true));
+        // Unified views, while they show more than one account.
+        assert!(spans_accounts(None, &connected, None, false));
+        assert!(spans_accounts(None, &connected, Some(&[1, 3]), false));
+        assert!(!spans_accounts(None, &connected, Some(&[3]), false));
+        assert!(!spans_accounts(None, &[1], None, false));
+        // A profile never names a removed account.
+        assert!(!spans_accounts(None, &connected, Some(&[3, 4]), false));
+        // Mail kept on this device shows beside an account's mail.
+        assert!(spans_accounts(None, &[1], None, true));
+        assert!(spans_accounts(None, &connected, Some(&[3]), true));
+        assert!(!spans_accounts(None, &[], None, true));
     }
 }

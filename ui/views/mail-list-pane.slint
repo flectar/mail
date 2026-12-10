@@ -463,6 +463,9 @@ export component MailListPane inherits FocusScope {
     in property <bool> preview-on-navigation: !root.compact;
     in property <bool> show-avatars: true;
     in property <bool> dense: false;
+    // Rows name each message's account only in a view that can hold more
+    // than one account's mail.
+    in property <bool> spans-accounts: true;
     // Tighter rows, and how many lines of each message's text they show:
     // none puts the chips beside the subject, more wraps the text.
     in property <bool> compact-rows: false;
@@ -1198,7 +1201,7 @@ export component MailListPane inherits FocusScope {
                                     // Read out first for an unread message, as its dot comes first in the row.
                                     accessible-label: (mail-data.unread ? @tr("state of one message" => "Unread") + ", " : "")
                                         + @tr("{}, {}", mail-data.sender, mail-data.subject == "" ? @tr("(No subject)") : mail-data.subject)
-                                        + ", " + mail-row.account-name
+                                        + (root.spans-accounts ? ", " + mail-row.account-name : "")
                                         + (mail-data.account_profile == "" ? "" : ", " + @tr("Profile: {}", mail-data.account_profile))
                                         + (mail-data.message_count > 1 ? ", " + @tr("{} messages", mail-data.message_count) : "")
                                         + MailboxWords.label-note(mail-data.label_categories, mail-data.label_summary)
@@ -1362,9 +1365,13 @@ export component MailListPane inherits FocusScope {
                                                 // time begin.
                                                 property <length> line-one-end: sender-indicators.width > 0px ? sender-indicators.x
                                                     : mail-data.message_count > 1 ? thread-count.x : sender-time.x;
-                                                property <length> dense-account-x: self.line-one-end - 54px;
+                                                property <length> dense-account-x: self.line-one-end - (root.spans-accounts ? 54px : 0px);
                                                 property <length> dense-subject-x: min(220px, sender-time.x);
-                                                property <length> dense-subject-width: min(260px, max(0px, self.dense-account-x - self.dense-subject-x - 2px));
+                                                // The subject keeps its own length, up to most of the
+                                                // line, and the preview follows it.
+                                                property <length> dense-subject-room: max(0px, self.dense-account-x - self.dense-subject-x - 2px);
+                                                property <length> dense-subject-width: min(subject-label.preferred-width,
+                                                    max(min(260px, self.dense-subject-room), self.dense-subject-room * 0.6));
                                                 property <length> dense-detail-x: self.dense-subject-x + self.dense-subject-width + 12px;
                                                 // Beside the subject, the chips take at most this much.
                                                 property <length> inline-detail-width: max(0px, self.width * 0.45);
@@ -1475,7 +1482,7 @@ export component MailListPane inherits FocusScope {
                                                     x: 0px;
                                                     y: 0px;
                                                     width: root.dense ? min(200px, max(0px, parent.width - 220px))
-                                                        : root.inline-detail && account-label.text != ""
+                                                        : root.inline-detail && root.spans-accounts && account-label.text != ""
                                                             ? max(0px, account-label.x - 8px)
                                                         : mail-data.message_count > 1
                                                             ? max(0px, (sender-indicators.width > 0px ? sender-indicators.x : thread-count.x) - 8px)
@@ -1508,7 +1515,8 @@ export component MailListPane inherits FocusScope {
                                                 // Without a preview, the account moves up beside the
                                                 // time, and the subject and chips get the line below.
                                                 account-label := Text {
-                                                    visible: !root.dense && !(root.inline-detail && message-content.show-actions);
+                                                    visible: !root.dense && root.spans-accounts
+                                                        && !(root.inline-detail && message-content.show-actions);
                                                     x: root.inline-detail ? message-content.line-one-end - 8px - self.width : parent.width - 88px;
                                                     y: root.inline-detail ? 0px : root.sender-line + root.subject-line + 2 * root.line-gap;
                                                     width: root.inline-detail ? min(88px, self.preferred-width) : 88px;
@@ -1521,7 +1529,7 @@ export component MailListPane inherits FocusScope {
                                                     vertical-alignment: center;
                                                 }
                                                 Rectangle {
-                                                    visible: root.dense;
+                                                    visible: root.dense && root.spans-accounts;
                                                     x: message-content.dense-account-x;
                                                     y: 11px;
                                                     width: 48px;
@@ -1563,7 +1571,7 @@ export component MailListPane inherits FocusScope {
                                                         : root.sender-line + root.subject-line + 2 * root.line-gap;
                                                     width: root.dense ? max(0px, message-content.dense-account-x - message-content.dense-detail-x - 12px)
                                                         : root.inline-detail ? message-content.inline-detail-width
-                                                        : max(0px, parent.width - 98px);
+                                                        : max(0px, parent.width - (root.spans-accounts ? 98px : 0px));
                                                     height: root.dense ? 44px : root.inline-detail ? root.subject-line : root.preview-height;
                                                     clip: true;
 

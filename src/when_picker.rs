@@ -9,7 +9,6 @@
 
 use super::*;
 use chrono::{Datelike, Local, NaiveDate, TimeZone, Timelike, Weekday};
-use slint::SharedString;
 
 fn at_hour(date: NaiveDate, hour: u32) -> Option<chrono::DateTime<Local>> {
     Local
@@ -86,18 +85,18 @@ pub(super) fn when_label(at: chrono::DateTime<Local>, now: chrono::DateTime<Loca
     mail_view_model::upcoming_time(at.timestamp_millis(), &now)
 }
 
-/// A picked date (YYYY-MM-DD) and time in this device's format, as a local
+/// A picked date (ISO 8601) and time (minutes after midnight), as a local
 /// time; `Err` names what is wrong with it.
 fn picked(
     date: &str,
-    time: &str,
+    minutes: i32,
     now: chrono::DateTime<Local>,
 ) -> Result<chrono::DateTime<Local>, &'static str> {
     let date = NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d").map_err(|_| "invalid")?;
-    let (hour, minute) = date_format::current()
-        .parse_time(time.trim())
+    let minutes = u32::try_from(minutes).map_err(|_| "invalid")?;
+    let naive = date
+        .and_hms_opt(minutes / 60, minutes % 60, 0)
         .ok_or("invalid")?;
-    let naive = date.and_hms_opt(hour, minute, 0).ok_or("invalid")?;
     // A time the clocks skip as they go forward is that time after the
     // change, as calendars take it.
     let at = Local
@@ -151,11 +150,9 @@ pub(super) fn main_picker() -> Option<PickerState> {
 }
 
 /// Open the picker `ui` shows for `picking` with its preset times, and with
-/// "Don't remind me" last when `droppable`. `time_placeholder` shows how a
-/// time is typed here.
+/// "Don't remind me" last when `droppable`.
 fn open(
     ui: &WhenUi<'_>,
-    time_placeholder: SharedString,
     picker: &RefCell<Picker>,
     picking: Picking,
     presets: Vec<(&'static str, chrono::DateTime<Local>)>,
@@ -191,9 +188,9 @@ fn open(
     }
     ui.set_choices(ModelRc::new(VecModel::from(choices)));
     let tomorrow = now.date_naive() + chrono::Duration::days(1);
+    ui.set_earliest(now.date_naive().format("%Y-%m-%d").to_string().into());
     ui.set_date(tomorrow.format("%Y-%m-%d").to_string().into());
-    ui.set_time(date_format::current().time(8, 0).into());
-    ui.set_time_placeholder(time_placeholder);
+    ui.set_minutes(8 * 60);
     ui.set_error(Default::default());
     *picker.borrow_mut() = Picker {
         picking,
@@ -206,7 +203,6 @@ fn open(
 /// user, with "Don't remind me" last when `droppable`.
 pub(super) fn ask(
     ui: &WhenUi<'_>,
-    time_placeholder: SharedString,
     picker: &PickerState,
     asking: composer::Asking,
     droppable: bool,
@@ -217,14 +213,7 @@ pub(super) fn ask(
     } else {
         send_presets(now)
     };
-    open(
-        ui,
-        time_placeholder,
-        picker,
-        Picking::Composer(asking),
-        presets,
-        droppable,
-    );
+    open(ui, picker, Picking::Composer(asking), presets, droppable);
 }
 
 /// Whether the preset at `index` is a time the clock passed while the
@@ -273,12 +262,12 @@ pub(super) fn attach(window: &ComposerWindow) -> PickerState {
     });
     let weak = window.as_weak();
     let custom_picker = Rc::clone(&picker);
-    ui.on_choose_custom(move |date, time| {
+    ui.on_choose_custom(move |date, minutes| {
         let Some(window) = weak.upgrade() else {
             return;
         };
         let ui = window.global::<WhenUi>();
-        match picked(&date, &time, Local::now()) {
+        match picked(&date, minutes, Local::now()) {
             Ok(at) => {
                 ui.set_open(false);
                 let Picker { picking, .. } = std::mem::take(&mut *custom_picker.borrow_mut());
@@ -331,7 +320,6 @@ pub(super) fn attach_reader(
         }
         open(
             &reader.global::<WhenUi>(),
-            reader.app().get_time_format_sample(),
             &request_picker,
             Picking::Snooze(rows),
             snooze_presets(Local::now()),
@@ -362,7 +350,6 @@ pub(super) fn attach_reader(
         };
         open(
             &reader.global::<WhenUi>(),
-            reader.app().get_time_format_sample(),
             &change_picker,
             Picking::Reschedule(row),
             send_presets(Local::now()),
@@ -383,7 +370,6 @@ pub(super) fn attach_reader(
         let set = !reader.reminder().get_open_remind_time().is_empty();
         open(
             &reader.global::<WhenUi>(),
-            reader.app().get_time_format_sample(),
             &remind_open_picker,
             Picking::RemindOpen(row),
             remind_presets(Local::now()),
@@ -473,12 +459,12 @@ pub(super) fn attach_reader(
     let custom_state = state.clone();
     let custom_runtime = runtime.clone();
     let custom_picker = picker.clone();
-    when_ui.on_choose_custom(move |date, time| {
+    when_ui.on_choose_custom(move |date, minutes| {
         let Some(reader) = host.upgrade() else {
             return;
         };
         let ui = reader.global::<WhenUi>();
-        match picked(&date, &time, Local::now()) {
+        match picked(&date, minutes, Local::now()) {
             Ok(at) => {
                 ui.set_open(false);
                 let Picker { picking, .. } = std::mem::take(&mut *custom_picker.borrow_mut());
@@ -755,11 +741,12 @@ mod tests {
     fn a_picked_time_must_be_ahead() {
         let now = local(2026, 11, 4, 9);
         assert_eq!(
-            picked("2026-11-05", "08:30", now),
+            picked("2026-11-05", 8 * 60 + 30, now),
             Ok(local(2026, 11, 5, 8) + chrono::Duration::minutes(30))
         );
-        assert_eq!(picked("2026-11-03", "08:00", now), Err("past"));
-        assert_eq!(picked("11/05/2026", "08:00", now), Err("invalid"));
-        assert_eq!(picked("2026-11-05", "later", now), Err("invalid"));
+        assert_eq!(picked("2026-11-03", 8 * 60, now), Err("past"));
+        assert_eq!(picked("11/05/2026", 8 * 60, now), Err("invalid"));
+        assert_eq!(picked("2026-11-05", -1, now), Err("invalid"));
+        assert_eq!(picked("2026-11-05", 24 * 60, now), Err("invalid"));
     }
 }

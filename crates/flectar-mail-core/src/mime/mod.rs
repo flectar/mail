@@ -1766,7 +1766,9 @@ fn sanitized_document(html: &str) -> Option<String> {
     // Sanitize the inert head and renderable body independently, then restore
     // their semantic boundary. This also keeps class/id hooks meaningful for
     // the sanitized stylesheet without special-casing email template names.
-    let head = match html_document_section(html, "head") {
+    // A head whose end tag is left out ends where the body begins, as the
+    // HTML parser ends it, or it would hold the body a second time.
+    let head = match html_document_section(&html[..body.start], "head") {
         Some(section) => clean(section.content)?,
         None => String::new(),
     };
@@ -1800,6 +1802,8 @@ fn sanitized_document(html: &str) -> Option<String> {
 
 #[derive(Clone, Copy)]
 struct HtmlDocumentSection<'a> {
+    /// Where its start tag starts.
+    start: usize,
     attributes: &'a str,
     content: &'a str,
 }
@@ -1819,6 +1823,7 @@ fn html_document_section<'a>(html: &'a str, tag: &str) -> Option<HtmlDocumentSec
     let close_start = find_html_tag(html, tag, open_end + 1, true).unwrap_or(html.len());
     let content = html.get(open_end + 1..close_start)?;
     Some(HtmlDocumentSection {
+        start: open_start,
         attributes,
         content,
     })
@@ -1945,9 +1950,35 @@ fn sanitized_section<'a>(html: &'a str, tag: &str) -> Option<HtmlDocumentSection
         .find(|found| found.closing && found.name.eq_ignore_ascii_case(tag))
         .map_or(html.len(), |found| found.start);
     Some(HtmlDocumentSection {
+        start: open.start,
         attributes: html.get(open.start + 1 + tag.len()..open.end)?,
         content: html.get(open.end + 1..close)?,
     })
+}
+
+/// Where a document [`sanitize_html`] wrote holds its body a second time, in
+/// its head. Before a head left open ended where the body begins, such a
+/// head ran to the end of the document: it held its own content, then the
+/// body's, which showed twice. The range runs from that copy to the end of
+/// the head. None when the head holds no copy.
+pub(crate) fn body_copied_into_head(html: &str) -> Option<std::ops::Range<usize>> {
+    let mut tags = sanitized_tags(html);
+    let named = |tag: &SanitizedTag, name: &str, closing: bool| {
+        tag.closing == closing && tag.name.eq_ignore_ascii_case(name)
+    };
+    tags.next().filter(|tag| named(tag, "html", false))?;
+    let head = tags.next().filter(|tag| named(tag, "head", false))?;
+    let head_end = tags.find(|tag| named(tag, "head", true))?;
+    let body = tags
+        .next()
+        .filter(|tag| named(tag, "body", false) && tag.start == head_end.end + 1)?;
+    let body_content = html
+        .get(body.end + 1..)?
+        .strip_suffix("</body></html>")?
+        .trim_end();
+    let head_content = html.get(head.end + 1..head_end.start)?.trim_end();
+    (!body_content.trim_start().is_empty() && head_content.ends_with(body_content))
+        .then(|| head.end + 1 + head_content.len() - body_content.len()..head_end.start)
 }
 
 /// Where the first end tag named `tag` starts in markup the sanitizer wrote.
@@ -4911,11 +4942,23 @@ pub fn normalize_subject(subject: &str) -> String {
     static PREFIX: Lazy<regex::Regex> = Lazy::new(|| {
         regex::Regex::new(r"(?i)^\s*((re|fwd?|fw|aw|sv)\s*(\[\d+\])?\s*:\s*)+").unwrap()
     });
-    static BRACKETS: Lazy<regex::Regex> =
-        Lazy::new(|| regex::Regex::new(r"^\s*\[[^\]]{1,60}\]\s*").unwrap());
     let s = PREFIX.replace(subject, "");
-    let s = BRACKETS.replace(&s, "");
-    s.trim().to_lowercase()
+    strip_list_tag(&s).trim().to_lowercase()
+}
+
+/// Drop one leading tag in brackets of 1 to 60 characters, as a mailing list
+/// puts before its subjects, with the whitespace around it.
+///
+/// Written out by hand: as a pattern, the 60 repeats of "any character but a
+/// closing bracket" compiled to over 100 KiB that stayed for the app's life.
+fn strip_list_tag(subject: &str) -> &str {
+    let Some(tagged) = subject.trim_start().strip_prefix('[') else {
+        return subject;
+    };
+    match tagged.char_indices().take(61).find(|(_, c)| *c == ']') {
+        Some((end, _)) if end > 0 => tagged[end + 1..].trim_start(),
+        _ => subject,
+    }
 }
 
 #[cfg(test)]
@@ -5148,6 +5191,43 @@ mod tests {
         assert_eq!(normalize_subject("Re: Re: Hello World"), "hello world");
         assert_eq!(normalize_subject("Fwd: [team] Standup"), "standup");
         assert_eq!(normalize_subject("FW: RE: x"), "x");
+    }
+
+    #[test]
+    fn a_list_tag_is_stripped_as_its_pattern_did() {
+        // Threads are found by the stored result, so it must not change.
+        let pattern = regex::Regex::new(r"^\s*\[[^\]]{1,60}\]\s*").unwrap();
+        let mut subjects: Vec<String> = [
+            "",
+            "plain",
+            "[team] Standup",
+            "  [team]\u{a0}\u{3000}Standup",
+            "[team][ops] Standup",
+            "[] empty",
+            "[ ] space",
+            "] [team] x",
+            "[team",
+            "[a\nb] across lines",
+            "x [team] later",
+            "[team]",
+            " \t",
+        ]
+        .map(String::from)
+        .to_vec();
+        // The longest tag, in characters of one to four bytes.
+        for fill in ["a", "é", "日", "😀"] {
+            for count in [1, 59, 60, 61, 62] {
+                subjects.push(format!(" [{}] x", fill.repeat(count)));
+                subjects.push(format!("[{}", fill.repeat(count)));
+            }
+        }
+        for subject in subjects {
+            assert_eq!(
+                strip_list_tag(&subject),
+                pattern.replace(&subject, ""),
+                "{subject:?}"
+            );
+        }
     }
 
     #[test]
@@ -5602,6 +5682,47 @@ mod tests {
                     .expect("body should follow head"),
             "cleaned: {cleaned}"
         );
+    }
+
+    #[test]
+    fn a_head_left_open_ends_where_the_body_begins() {
+        // The end tag of a head is optional, and some mail leaves it out.
+        let cleaned = sanitize_html(
+            "<html><head><title>Receipt</title><style>.total{font-weight:bold}</style>\
+             <body class=\"mail\"><p class=\"total\">Total 12.00</p></body></html>",
+        );
+        assert_eq!(
+            cleaned,
+            "<html><head><title>Receipt</title><style>.total{font-weight:bold}</style></head>\
+             <body class=\"mail\"><p class=\"total\">Total 12.00</p></body></html>"
+        );
+    }
+
+    #[test]
+    fn the_copy_of_a_body_a_head_left_open_held_is_found() {
+        let html = "<html><head><title>Receipt</title><style>.total{font-weight:bold}</style>\n\
+             <body class=\"mail\">\n<p class=\"total\">Total 12.00</p>\n</body>\n</html>\n";
+        // As it was kept before: its head read to the end of the document.
+        let body = html_document_section(html, "body").unwrap();
+        let kept = format!(
+            "<html><head>{}</head><body{}>{}</body></html>",
+            clean(&html[html.find("<head>").unwrap() + "<head>".len()..]).unwrap(),
+            sanitize_container_attributes(body.attributes, &BODY_SANITIZER),
+            clean(body.content).unwrap(),
+        );
+        assert_eq!(kept.matches("Total 12.00").count(), 2, "{kept}");
+        let mut repaired = kept.clone();
+        repaired.replace_range(body_copied_into_head(&kept).unwrap(), "");
+        assert_eq!(repaired, sanitize_html(html));
+        // A head with its own content alone holds no copy.
+        assert_eq!(body_copied_into_head(&repaired), None);
+        assert_eq!(
+            body_copied_into_head(&sanitize_html(
+                "<html><head><title>Total 12.00</title></head><body>Total 12.00</body></html>"
+            )),
+            None
+        );
+        assert_eq!(body_copied_into_head(&sanitize_html("<p>Total</p>")), None);
     }
 
     #[test]

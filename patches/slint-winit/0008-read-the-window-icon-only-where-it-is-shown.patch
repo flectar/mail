@@ -1,0 +1,59 @@
+diff --git a/crates/i-slint-backend-winit/winitwindowadapter.rs b/crates/i-slint-backend-winit/winitwindowadapter.rs
+index b841264a..bc901daf 100644
+--- a/crates/i-slint-backend-winit/winitwindowadapter.rs
++++ b/crates/i-slint-backend-winit/winitwindowadapter.rs
+@@ -821,6 +821,18 @@ impl WinitWindowAdapter {
+         self.renderer.as_ref()
+     }
+ 
++    /// Whether the windowing system shows an icon that a window gives it. macOS, Wayland, the
++    /// mobile systems and the web take the icon from the application, and winit drops one set
++    /// there.
++    fn shows_window_icon(&self) -> bool {
++        !cfg!(any(
++            target_os = "macos",
++            target_os = "ios",
++            target_os = "android",
++            target_family = "wasm"
++        )) && !self.shared_backend_data.is_wayland
++    }
++
+     /// The preferred logical size of the component, or None if it has no positive preferred size.
+     ///
+     /// The size is rounded up so that the physical window cannot end up smaller
+@@ -887,7 +899,8 @@ impl WinitWindowAdapter {
+             }
+         }
+ 
+-        if let Some(window_item) = WindowInner::from_pub(self.window()).window_item()
++        if self.shows_window_icon()
++            && let Some(window_item) = WindowInner::from_pub(self.window()).window_item()
+             && let Some(icon) = icon_to_winit(
+                 window_item.as_pin_ref().icon(),
+                 i_slint_core::lengths::LogicalSize::new(64., 64.)
+@@ -2382,14 +2395,17 @@ impl WindowAdapter for WinitWindowAdapter {
+         // Use our scale factor instead of winit's logical size to take a scale factor override into account.
+         let sf = self.window().scale_factor();
+ 
+-        // Update the icon only if it changes, to avoid flashing.
+-        let icon_image = window_item.icon();
+-        if !is_same_icon(&self.window_icon.borrow(), &icon_image) {
+-            *self.window_icon.borrow_mut() = icon_image.clone();
+-            winit_window_or_none.set_window_icon(icon_to_winit(
+-                icon_image,
+-                i_slint_core::lengths::LogicalSize::new(64., 64.) * ScaleFactor::new(sf),
+-            ));
++        // Update the icon only if it changes, to avoid flashing. Where no icon is shown, the
++        // property is not read, so its image is never decoded.
++        if self.shows_window_icon() {
++            let icon_image = window_item.icon();
++            if !is_same_icon(&self.window_icon.borrow(), &icon_image) {
++                *self.window_icon.borrow_mut() = icon_image.clone();
++                winit_window_or_none.set_window_icon(icon_to_winit(
++                    icon_image,
++                    i_slint_core::lengths::LogicalSize::new(64., 64.) * ScaleFactor::new(sf),
++                ));
++            }
+         }
+         winit_window_or_none.set_title(&properties.title());
+         winit_window_or_none.set_decorations(!window_item.no_frame());

@@ -5158,14 +5158,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/lettre/lettre-0.11.24.crate",
-        "sha256": "f294f3d7cdb313e578acef7d7727d4e8d897e0fcd0d6d58c19959cec95073f19",
-        "dest": "cargo/vendor/lettre-0.11.24"
+        "url": "https://static.crates.io/crates/lettre/lettre-0.11.26.crate",
+        "sha256": "35263186e88019728d6587ceb8f70b0ce8fd1b9eb53de5b0707fbf9aecff237e",
+        "dest": "cargo/vendor/lettre-0.11.26"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"f294f3d7cdb313e578acef7d7727d4e8d897e0fcd0d6d58c19959cec95073f19\", \"files\": {}}",
-        "dest": "cargo/vendor/lettre-0.11.24",
+        "contents": "{\"package\": \"35263186e88019728d6587ceb8f70b0ce8fd1b9eb53de5b0707fbf9aecff237e\", \"files\": {}}",
+        "dest": "cargo/vendor/lettre-0.11.26",
         "dest-filename": ".cargo-checksum.json"
     },
     {

@@ -71,6 +71,14 @@ window draws its own title bar, so on Windows its client area came out taller
 than the saved size by the caption and the top border, the same as for the
 preferred size before patch 0005, and it grew by that much at every start.
 
+## A window icon only where one is shown
+
+Slint reads a window's `icon` on every system and decodes it for winit. Only
+X11 and Windows show an icon that a window sets. macOS, Wayland and the mobile
+systems take it from the application, and winit drops one set there. Flectar
+Mail's window icon is 256 by 256 pixels, so on those systems 256 KiB of pixels
+stayed in memory for as long as the app ran without ever being shown.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.0 archive, revision
@@ -138,6 +146,10 @@ gets that size. A window created maximized would be shown at once and remember
 the frame winit made, so Flectar Mail maximizes its window only after showing
 it (`src/window_places.rs`).
 
+`0008-read-the-window-icon-only-where-it-is-shown.patch` leaves the `icon`
+property unread on macOS, iOS, Android, the web and Wayland, where winit's
+`set_window_icon` does nothing, so its image is never decoded there.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -169,4 +181,6 @@ goes together with smithay-clipboard, as `patches/smithay-clipboard/README.md`
 lists. The frame patches stay until a Slint release paces and presents software
 frames the same way, and the window patches until it places windows in the work
 area, keeps their size and place across hiding and gives a size set before
-showing to the client area. Remove the vendored crate when none is left.
+showing to the client area. The icon patch stays until a Slint release leaves
+the icon alone where it is not shown. Remove the vendored crate when none is
+left.
