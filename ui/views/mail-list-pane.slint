@@ -1,5 +1,5 @@
 import { InfiniteScrollController } from "../components/infinite-scroll-controller.slint";
-import { HorizontalBox, ListView, VerticalBox } from "std-widgets.slint";
+import { HorizontalBox, ListView, ScrollView, VerticalBox } from "std-widgets.slint";
 import { EmailRow, ListAttachment, MailAttachments, MailDragApi, MailListEntry, MailListNavigation, MailNavigationTarget } from "../models.slint";
 import { Avatar } from "../components/avatar.slint";
 import { MailDragSource } from "../components/mail-drag-source.slint";
@@ -23,6 +23,7 @@ import { SavedSearchUi } from "../saved-searches.slint";
 import { ServerSearchUi } from "../server-search.slint";
 import { ActivitySpinner } from "../components/activity-spinner.slint";
 import { PullToRefresh } from "../components/pull-to-refresh.slint";
+import { HideOnScroll } from "../components/hide-on-scroll.slint";
 import { SearchTips } from "../components/search-tips.slint";
 import { ImportActivity } from "../dialogs/import-dialog.slint";
 import { AutoReplyActivity } from "../auto-replies.slint";
@@ -495,6 +496,12 @@ export component MailListPane inherits FocusScope {
     // dense while preserving equal optical breathing room on both sides.
     private property <length> bulk-toolbar-height: root.selection-mode
         ? LayoutMetrics.desktop-icon-button-size + 8px : 0px;
+    // A phone's navigation along the bottom of the window covers the bottom
+    // of the list, which keeps room for it below its last row.
+    in property <length> navigation-height: 0px;
+    // How much of the list's bottom the navigation covers now, as it slides.
+    // The compose button and the edge fade stay above it.
+    in property <length> navigation-cover: 0px;
     in-out property <bool> mail_sidebar_collapsed: false;
     in property <color> accent;
     in property <color> accent-soft;
@@ -538,6 +545,9 @@ export component MailListPane inherits FocusScope {
     out property <bool> keyboard-focused: list-keyboard.has-focus;
     out property <bool> keyboard-focus-visible: list-keyboard.focus-visible;
     out property <length> scroll-y: mail-list-scroll.content-y;
+    // The bars above the list have slid away, and the window's navigation
+    // follows them.
+    out property <bool> bars-hidden: bars-scroll.hidden;
     private property <int> keyboard-entry-index: -1;
     // Message rows share one height so keyboard paging can compute positions.
     // Each line keeps its 12px design and grows with the platform font.
@@ -565,14 +575,33 @@ export component MailListPane inherits FocusScope {
     detail-line-probe := Text { visible: false; text: "Ag"; font-size: TypeScale.secondary; }
     label-probe := LabelChip { visible: false; compact: true; name: "Long label name"; }
 
+    // Brings a row into view, clear of the bars and the navigation on phones
+    // even while they're slid away. The list counts the room above its first
+    // row only while it has that row laid out. Further down it estimates the
+    // rows above from the ones it has, without the room, so a row lands
+    // clear of the bars and the navigation either way.
     function reveal-target(target: MailNavigationTarget) {
-        if mail-list-scroll.visible-height <= 0px { return; }
+        if root.list-view-height <= 0px { return; }
         let top = target.preceding_headers * root.group-row-height
             + target.preceding_messages * root.message-row-height;
-        if top < -mail-list-scroll.content-y {
-            mail-list-scroll.content-y = -top;
-        } else if top + root.message-row-height > -mail-list-scroll.content-y + mail-list-scroll.visible-height {
-            mail-list-scroll.content-y = min(0px, mail-list-scroll.visible-height - top - root.message-row-height);
+        if top + mail-list-scroll.content-y < root.bars-room {
+            let y = min(0px, root.bars-room - top);
+            if y == 0px {
+                root.scroll-to-top();
+            } else {
+                mail-list-scroll.content-y = y;
+            }
+        } else if top + root.message-row-height > -mail-list-scroll.content-y + root.list-view-height {
+            if root.bars-overlay && target.entry_index == root.list_entries.length - 1
+                && TabsUi.list-restore < 0px {
+                // The last row carries the room for the navigation, so the
+                // list's own seek puts it right above the navigation, where
+                // the estimate above would stop short by the room for the
+                // bars.
+                mail-list-scroll.ensure-row-visible(target.entry_index, ScrollBehavior.instant);
+            } else {
+                mail-list-scroll.content-y = min(0px, root.list-view-height - top - root.message-row-height);
+            }
         }
     }
 
@@ -689,6 +718,46 @@ export component MailListPane inherits FocusScope {
 
     animate bulk-toolbar-height { duration: 180ms; easing: spring(0); enabled: MotionSettings.movement; }
 
+    // On phones the bars above the list, its search and selection toolbars
+    // and any banners, slide away while the user scrolls the list down and
+    // come back as soon as they scroll it up. The list keeps room for them
+    // above its first row and shows from below them, so the rows don't move.
+    private property <bool> bars-overlay: root.compact;
+    private property <length> bars-height: bars-layout.preferred-height;
+    private property <length> bars-room: root.bars-overlay ? root.bars-height : 0px;
+    bars-scroll := HideOnScroll {
+        // Not while the user picks messages or types a search.
+        enabled: root.bars-overlay && !root.selection-mode && !search-toolbar.search-focused;
+        content-y: mail-list-scroll.content-y;
+        keep-near-top: root.bars-room;
+    }
+    // How far the bars have slid up. Reduce motion fades them out in place
+    // instead, and the list takes their room once they're gone.
+    private property <length> bars-shift: bars-scroll.hidden && MotionSettings.movement ? root.bars-height : 0px;
+    animate bars-shift { duration: 240ms; easing: spring(0); enabled: MotionSettings.movement; }
+    private property <float> bars-opacity: bars-scroll.hidden && !MotionSettings.movement ? 0 : 1;
+    animate bars-opacity { duration: 160ms; easing: ease-out; enabled: MotionSettings.enabled; }
+    // How far down the pane the bars reach, where the list shows from.
+    private property <length> bars-cover: root.bars-opacity == 0 ? 0px : root.bars-height - root.bars-shift;
+    // How much of the list's scroll they cover. None on desktops, where the
+    // list starts below them.
+    private property <length> list-top-cover: root.bars-cover - root.bars-height + root.bars-room;
+    // The part of the list's scroll clear of the bars and the navigation,
+    // which may come back.
+    private property <length> list-view-height: mail-list-scroll.visible-height - root.bars-room - root.navigation-height;
+
+    // Shows the bars again, for the list coming back into view.
+    public function show-bars() {
+        bars-scroll.show();
+    }
+
+    // After the user scrolls the list.
+    function list-scrolled() {
+        TabsUi.list-restore = -1px;
+        pagination.user-scrolled();
+        bars-scroll.user-scrolled();
+    }
+
     pagination := InfiniteScrollController {
         active: true;
         can-load-more: root.can_load_more; loading: root.loading_more;
@@ -704,11 +773,22 @@ export component MailListPane inherits FocusScope {
     function reset-pagination() {
         root.keyboard-email-id = -1;
         root.keyboard-entry-index = -1;
-        mail-list-scroll.content-y = 0px;
-        pagination.reset();
         // Going to another mailbox drops a position meant for the last one.
         if !root.restore-view-shown() { TabsUi.list-restore = -1px; }
+        root.scroll-to-top();
+        pagination.reset();
         root.restore-scroll();
+    }
+    // On phones the list seeks its first row itself. Moved there by its
+    // offset alone, it would put that row where its estimate for the rows
+    // above says, which leaves out the room above it. A seek would also win
+    // over a shown tab's position, so that one keeps the offset.
+    function scroll-to-top() {
+        if root.bars-overlay && root.list_entries.length > 0 && TabsUi.list-restore < 0px {
+            mail-list-scroll.ensure-row-visible(0, ScrollBehavior.instant);
+        } else {
+            mail-list-scroll.content-y = 0px;
+        }
     }
     // A shown tab's list position. It is applied once the rows are laid out
     // and again while more rows arrive, until the user scrolls or the list
@@ -839,17 +919,25 @@ export component MailListPane inherits FocusScope {
                 vertical-stretch: 1;
                 Rectangle { background: root.surface; }
 
-                VerticalBox {
+                // Ahead of the list, so that they're read first. A Flickable
+                // that doesn't scroll clips them rather than a plain clip, so
+                // that while they're slid away the keyboard still reaches them
+                // and their focus stays there.
+                Flickable {
                     x: 0px;
                     y: 0px;
                     width: parent.width;
-                    height: parent.height;
-                    padding-top: 0px;
-                    padding-right: 0px;
-                    padding-bottom: 0px;
-                    padding-left: 0px;
-                    spacing: 0px;
+                    height: root.bars-height;
+                    content-width: self.width;
+                    content-height: self.height;
+                    interactive: false;
 
+                bars := Rectangle {
+                    y: root.bars-cover - root.bars-height;
+                    height: root.bars-height;
+                    opacity: root.bars-opacity;
+
+                bars-layout := VerticalLayout {
                     Rectangle {
                         height: root.compact ? LayoutMetrics.compact-header-height : LayoutMetrics.desktop-mail-toolbar-height;
                         background: root.surface;
@@ -906,6 +994,8 @@ export component MailListPane inherits FocusScope {
                             refresh => { root.sync_mail(); }
                             save-search => { SavedSearchUi.start-save(); }
                             search-tips => { search-tips-popup.show(); }
+                            // Moving the keyboard into the bars brings them back.
+                            keyboard-entered => { bars-scroll.show(); }
                         }
 
                         search-tips-popup := PopupWindow {
@@ -1051,11 +1141,33 @@ export component MailListPane inherits FocusScope {
                         }
                     }
 
-                    ImportActivity { compact: root.compact; }
-                    AutoReplyActivity { compact: root.compact; }
+                    ImportActivity {
+                        compact: root.compact;
+                        keyboard-entered => { bars-scroll.show(); }
+                    }
+                    AutoReplyActivity {
+                        compact: root.compact;
+                        keyboard-entered => { bars-scroll.show(); }
+                    }
+                }
+                }
+                }
+
+                // The list shows from below the bars. On phones its scroll
+                // keeps its place and size while they slide over it, so the
+                // rows don't move.
+                Rectangle {
+                    y: root.bars-cover;
+                    width: parent.width;
+                    height: max(0px, parent.height - root.bars-cover);
+                    clip: true;
 
                     PullToRefresh {
-                        vertical-stretch: 1;
+                        y: root.bars-height - root.bars-room - root.bars-cover;
+                        width: parent.width;
+                        height: max(0px, root.height - root.bars-height + root.bars-room);
+                        // The spinner comes down from under the bars.
+                        top-inset: root.bars-room;
                         background: root.surface;
                         // On phones, pulling the list down from its top checks the
                         // accounts in view, as F5 does on a keyboard.
@@ -1111,7 +1223,7 @@ export component MailListPane inherits FocusScope {
                             }
                             key-pressed(event) => {
                                 if !self.has-focus || event.modifiers.control || event.modifiers.meta || event.modifiers.alt || event.modifiers.shift { return reject; }
-                                let page = max(1, floor(mail-list-scroll.visible-height / root.message-row-height));
+                                let page = max(1, floor(root.list-view-height / root.message-row-height));
                                 if event.text == Key.Home { root.move-cursor("first", 1, true); return accept; }
                                 if event.text == Key.End { root.move-cursor("last", 1, true); return accept; }
                                 if event.text == Key.PageDown { root.move-cursor("next", page, true); return accept; }
@@ -1137,12 +1249,21 @@ export component MailListPane inherits FocusScope {
                             accessible-label: root.scope_title;
                             accessible-item-count: root.emails.length;
                             accessible-delegate-focus: list-keyboard.has-focus ? root.keyboard-entry-index : -1;
-                            scrolled => {
-                                TabsUi.list-restore = -1px;
-                                pagination.user-scrolled();
-                            }
+                            // Its own would start behind the bars. The one
+                            // below takes its place.
+                            vertical-scrollbar-policy: root.bars-overlay ? always-off : as-needed;
+                            scrolled => { root.list-scrolled(); }
 
-                            for entry in root.list_entries : mail-row := Rectangle {
+                            // Room for the bars above the first row and the
+                            // navigation below the last, which slide over the
+                            // list on phones.
+                            for entry[index] in root.list_entries : Rectangle {
+                                width: mail-row.width;
+                                height: (index == 0 ? root.bars-room : 0px) + mail-row.height
+                                    + (index == root.list_entries.length - 1 ? root.navigation-height : 0px);
+
+                            mail-row := Rectangle {
+                                y: index == 0 ? root.bars-room : 0px;
                                 private property <EmailRow> mail-data: entry.email;
                                 private property <bool> local-mail: mail-data.account_id == LocalMailUi.account-id;
                                 private property <string> account-name: self.local-mail ? @tr("On this device") : mail-data.account;
@@ -1867,14 +1988,33 @@ export component MailListPane inherits FocusScope {
                                     }
                                 }
                             }
+                            }
                         }
                         }
                         }
+
+                        // The list's scrollbar, from below the bars while they
+                        // show. A scroll of its own along the right edge, tied
+                        // to the list's, draws it where the list's own would be.
+                        ScrollView {
+                            visible: root.bars-overlay;
+                            x: mail-list-scroll.x + mail-list-scroll.width - self.width;
+                            y: mail-list-scroll.y + root.list-top-cover;
+                            // The width of the style's scrollbar.
+                            width: 14px;
+                            height: max(0px, mail-list-scroll.visible-height - root.list-top-cover - root.navigation-cover);
+                            content-width: self.width;
+                            content-height: mail-list-scroll.content-height - mail-list-scroll.visible-height + self.visible-height;
+                            content-y <=> mail-list-scroll.content-y;
+                            horizontal-scrollbar-policy: always-off;
+                            scrolled => { root.list-scrolled(); }
+                        }
+
                         if root.loading && root.emails.length == 0 : Rectangle {
                             x: LayoutMetrics.list-row-inset;
-                            y: 0px;
+                            y: root.bars-room;
                             width: max(0px, parent.width - 2 * LayoutMetrics.list-row-inset);
-                            height: parent.height;
+                            height: max(0px, parent.height - root.bars-room);
                             background: root.surface;
                             clip: true;
 
@@ -1893,9 +2033,9 @@ export component MailListPane inherits FocusScope {
 
                         if !root.loading && root.emails.length == 0 : Rectangle {
                             x: LayoutMetrics.list-row-inset;
-                            y: 0px;
+                            y: root.bars-room;
                             width: max(0px, parent.width - 2 * LayoutMetrics.list-row-inset);
-                            height: min(parent.height, ServerSearchUi.stage == "" ? 120px : 220px);
+                            height: min(max(0px, parent.height - root.bars-room), ServerSearchUi.stage == "" ? 120px : 220px);
                             background: root.surface;
                             VerticalBox {
                                 alignment: start;
@@ -1920,11 +2060,12 @@ export component MailListPane inherits FocusScope {
                             }
                         }
 
+                        // From below the bars and above the navigation.
                         ScrollFade {
                             x: mail-list-scroll.x;
-                            y: mail-list-scroll.y;
+                            y: mail-list-scroll.y + root.list-top-cover;
                             width: mail-list-scroll.visible-width;
-                            height: mail-list-scroll.visible-height;
+                            height: max(0px, mail-list-scroll.visible-height - root.list-top-cover - root.navigation-cover);
                             surface-color: root.surface;
                             content-y: mail-list-scroll.content-y;
                             content-height: mail-list-scroll.content-height;
@@ -1936,7 +2077,8 @@ export component MailListPane inherits FocusScope {
                             // folders are collapsed or unavailable.
                             visible: (root.single-pane-navigation || root.mail_sidebar_collapsed) && LocalMailUi.can-send;
                             x: parent.width - self.width - 16px;
-                            y: parent.height - self.height - 16px;
+                            // Above the navigation, riding along as it slides.
+                            y: parent.height - self.height - 16px - root.navigation-cover;
                             icon: @image-url("../icons/lucide/filled/compose.svg");
                             tooltip-text: @tr("New email");
                             accessible-id: "mail-compose-button";
