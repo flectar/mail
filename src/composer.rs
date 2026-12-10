@@ -110,6 +110,8 @@ pub(super) struct ComposeSession {
     /// edited it, and the signatures of its sending account.
     signature: RefCell<Option<String>>,
     signatures: RefCell<Vec<Signature>>,
+    /// Whether the sending account puts signatures under a `-- ` line.
+    signature_separator: Cell<bool>,
     /// The signature this composer writes, in place of a message.
     signature_target: RefCell<Option<SignatureTarget>>,
     /// The pictures of the layout block whose HTML is being edited by hand, which the HTML
@@ -647,11 +649,14 @@ fn new_window(_app: &AppWindow) -> Option<Host> {
     None
 }
 
-/// Where the message's own text is in `text`: above the signature, under its
-/// `-- ` line, which stays as it is when the AI server improves the message.
-fn own_text(text: &str) -> std::ops::Range<usize> {
-    let end = text
-        .rfind("\n-- \n")
+/// Where the message's own text is in `text`: above the `signature` block the composer put
+/// in, or above the `-- ` line of one it didn't, which stays as it is when the AI server
+/// improves the message.
+fn own_text(text: &str, signature: Option<&str>) -> std::ops::Range<usize> {
+    let end = signature
+        .filter(|block| !block.is_empty())
+        .and_then(|block| text.rfind(block))
+        .or_else(|| text.rfind("\n-- \n"))
         .filter(|at| !text[..*at].trim().is_empty())
         .unwrap_or(text.len());
     0..end
@@ -874,6 +879,7 @@ impl Composers {
             dropped: RefCell::default(),
             signature: RefCell::default(),
             signatures: RefCell::default(),
+            signature_separator: Cell::new(true),
             signature_target: RefCell::default(),
             layout_pictures: RefCell::default(),
             preferences_generation: Cell::new(0),
@@ -3165,7 +3171,7 @@ impl ComposeSession {
             let range = if selected {
                 start..end
             } else {
-                own_text(document.text())
+                own_text(document.text(), self.signature.borrow().as_deref())
             };
             // White space around the text stays as it is.
             let text = &document.text()[range.clone()];
@@ -4764,6 +4770,7 @@ impl ComposeSession {
         names.extend(signatures.iter().map(|s| SharedString::from(&s.name)));
         preferences.set_composer_signature_names(ModelRc::new(VecModel::from(names)));
         *self.signatures.borrow_mut() = signatures.clone();
+        self.signature_separator.set(config.settings.signature_separator);
         preferences.set_composer_security(
             account_mail_preferences::security_state(&config.settings.security).into(),
         );
@@ -5059,6 +5066,7 @@ impl ComposeSession {
                 at,
                 signature.as_ref().map(|signature| signature.html.as_str()),
                 self.plain_text.get(),
+                self.signature_separator.get(),
             );
             inserted = block;
             selection
@@ -5995,5 +6003,25 @@ mod tests {
             let drawn = size.height as f32 / size.width as f32;
             assert!((shown - drawn).abs() < 0.02, "shown {shown}, drawn {drawn}");
         }
+    }
+
+    #[test]
+    fn improving_leaves_the_signature_out() {
+        // The block the composer put in, with its `-- ` line or without one.
+        for block in ["\n\n-- \nAlex", "\n\nAlex"] {
+            let text = format!("Hi Pat\n\nThe plan works.{block}");
+            assert_eq!(
+                &text[own_text(&text, Some(block))],
+                "Hi Pat\n\nThe plan works."
+            );
+        }
+        // One it didn't put in, by its `-- ` line.
+        let text = "Hi Pat\n-- \nAlex";
+        assert_eq!(&text[own_text(text, None)], "Hi Pat");
+        let edited = "Hi Pat\n\nA. Rivera";
+        assert_eq!(&edited[own_text(edited, Some("\n\nAlex"))], edited);
+        // With nothing written above it, the whole text is improved.
+        let text = "\n\nAlex";
+        assert_eq!(own_text(text, Some(text)), 0..text.len());
     }
 }
