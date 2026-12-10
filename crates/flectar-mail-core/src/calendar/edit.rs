@@ -6,14 +6,15 @@
 
 use std::collections::HashMap;
 
-use chrono::{Duration, Local, TimeZone, Utc};
+#[cfg(test)]
+use chrono::Utc;
+use chrono::{Duration, Local, TimeZone};
 
 use super::alarms::{AlarmKind, kind_of};
 use super::{
     CalendarParts, Component, IcsEvent, SeriesClock, TzObservance, cal_address, escape, fmt_utc,
-    fmt_utc_date, line_tzid, occurrence_component, offset_for, param, param_value, parse_dt,
-    parse_duration, parse_ics, property_is, raw_parts, resolve_dt, split_prop, split_value,
-    without_params,
+    fmt_utc_date, line_tzid, occurrence_component, param, param_value, parse_dt, parse_duration,
+    parse_ics, property_is, raw_parts, resolve_dt, split_prop, split_value, without_params,
 };
 use crate::mime::rand_token;
 use crate::models::now_ms;
@@ -704,6 +705,10 @@ fn moved_value(value: &str, tzid: Option<&str>, shift: &Shift, zones: &Zones) ->
     }
     match tzid.and_then(|tzid| zones.get(tzid)) {
         Some(observances) => zone_time(observances, moved),
+        None if tzid.is_some() => tzid
+            .and_then(|id| jiff::tz::db().get(id).ok())
+            .and_then(|zone| super::iana_wall(&zone, moved))
+            .map(|wall| wall.format(WALL_TIME).to_string()),
         None => Local
             .timestamp_millis_opt(moved)
             .single()
@@ -1607,6 +1612,7 @@ fn edited_lines(
             "URL" => put(changed.url, &|| value_line("URL", edit.url)),
             "STATUS" => put(changed.status, &|| value_line("STATUS", edit.status)),
             "RRULE" => put(changed.rrule, &|| value_line("RRULE", edit.rrule)),
+            "EXDATE" | "RDATE" if changed.rrule && edit.rrule.is_none_or(str::is_empty) => {}
             "ORGANIZER" => put(changed.organizer, &|| organizer_line(edit.organizer)),
             "ATTENDEE" => {
                 let address = cal_address(value);
@@ -1769,7 +1775,8 @@ fn schedule_by_client(component: &mut Component) {
 
 /// `line`, a DTSTART or DTEND, set to `ms`. An all-day event's is a date;
 /// else it stays in the time it was in: UTC, a time zone the calendar
-/// defines, or the local time of a floating one. Anything else becomes UTC.
+/// defines, a known IANA clock, or the local time of a floating one.
+/// Anything else becomes UTC.
 fn time_line(line: &str, ms: i64, all_day: bool, zones: &Zones) -> String {
     let Some((name, _, value)) = raw_parts(line) else {
         return line.to_string();
@@ -1793,7 +1800,14 @@ fn time_line(line: &str, ms: i64, all_day: bool, zones: &Zones) -> String {
         return format!("{head}:{}", fmt_utc(ms));
     }
     let wall = match line_tzid(line) {
-        Some(tzid) => zones.get(&tzid).and_then(|zone| zone_time(zone, ms)),
+        Some(tzid) => match zones.get(&tzid) {
+            Some(zone) => zone_time(zone, ms),
+            None => jiff::tz::db()
+                .get(&tzid)
+                .ok()
+                .and_then(|zone| super::iana_wall(&zone, ms))
+                .map(|wall| wall.format(WALL_TIME).to_string()),
+        },
         None => Local
             .timestamp_millis_opt(ms)
             .single()
@@ -1805,13 +1819,7 @@ fn time_line(line: &str, ms: i64, all_day: bool, zones: &Zones) -> String {
 /// The wall-clock time `ms` is in the zone `observances` describe: the one
 /// that zone reads back as `ms`.
 fn zone_time(observances: &[TzObservance], ms: i64) -> Option<String> {
-    let utc = Utc.timestamp_millis_opt(ms).single()?.naive_utc();
-    observances.iter().find_map(|observance| {
-        let offset = observance.offset_to;
-        let local = utc + Duration::seconds(offset.into());
-        (offset_for(observances, local) == Some(offset))
-            .then(|| local.format(WALL_TIME).to_string())
-    })
+    super::zone_wall(observances, ms).map(|local| local.format(WALL_TIME).to_string())
 }
 
 /// A length of time as a DURATION (RFC 5545 §3.3.6): whole days for an

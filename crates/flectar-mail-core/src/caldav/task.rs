@@ -1080,10 +1080,8 @@ impl Cycle<'_> {
         .await
     }
 
-    /// Give an event's CalDAV server an occurrence of it changed or deleted
-    /// here (see [`super::push::put_occurrence`]). Outlook keeps each
-    /// occurrence as an event of its own, changed as events are. Whether the
-    /// server's copy changed.
+    /// Give the calendar server one changed/deleted occurrence. Graph resolves
+    /// the stable original start to a real instance, including after create.
     async fn change_occurrence(
         &self,
         work: &[(ConnectionConfig, Session, Vec<PendingPush>)],
@@ -1102,13 +1100,22 @@ impl Cycle<'_> {
                 Ok((row, calendar))
             })
             .await?;
-        let (Some(row), Some(calendar)) = (row, calendar) else {
+        let Some(row) = row else {
             return Ok(false);
         };
-        // An event deleted since, or not on the server yet, whose first copy
-        // takes the change along.
-        if row.deleted || row.caldav_href.is_none() || calendar.read_only {
+        if row.deleted {
             return Ok(false);
+        }
+        let calendar = calendar.ok_or(CoreError::Offline)?;
+        if calendar.read_only {
+            return Err(CoreError::Other(
+                "the occurrence's calendar is read-only".into(),
+            ));
+        }
+        // A failed/not-yet-routed create must not silently consume the action.
+        // In Graph, create sends only the master, not these overrides.
+        if row.caldav_href.is_none() {
+            return Err(CoreError::Offline);
         }
         let Some((_, session, _)) = work
             .iter()
@@ -1122,7 +1129,10 @@ impl Cycle<'_> {
             Session::Dav { transport, .. } => {
                 super::push::put_occurrence(self.db, transport, &row, &calendar, &queued).await
             }
-            Session::Graph { .. } => Ok(false),
+            Session::Graph { token } => {
+                crate::graphcal::change_occurrence(self.db, token, self.account_id, &row, &queued)
+                    .await
+            }
         }
     }
 
@@ -1483,6 +1493,368 @@ mod tests {
             )),
             Outcome::Failed(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn graph_occurrence_actions_wait_for_create_and_instances_then_really_patch() {
+        use crate::graph::test_server::{MockGraph, Response};
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+        let (cfg, action) = db.write(|conn| {
+            let cfg = add_connection(conn, 1, CalendarConnectionKind::Microsoft);
+            let calendar = repo::caldav::upsert_calendar(
+                conn, &cfg, "calendar-1", Some("Outlook"), None, false,
+            )?;
+            let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:local@test\r\n\
+                DTSTART:20261207T090000Z\r\nDTEND:20261207T100000Z\r\n\
+                SUMMARY:Weekly\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+            let start = crate::calendar::parse_dt("20261207T090000Z").unwrap().0;
+            let master = repo::calendar::insert_local(
+                conn, 1, Some(calendar), "local@test", "Weekly", None, None, None,
+                "me@test.dev", &[], start, start + 3_600_000, false,
+            )?;
+            conn.execute(
+                "UPDATE calendar_events SET rrule = 'FREQ=WEEKLY;COUNT=4', ical_raw = ?2 WHERE id = ?1",
+                rusqlite::params![master, raw],
+            )?;
+            let queued = QueuedOccurrence {
+                event_id: master,
+                occurrence: crate::calendar::parse_dt("20261214T090000Z").unwrap().0,
+                at: 1,
+                change: Some(OccurrenceChange {
+                    summary: Some("Changed before upload".into()), ..Default::default()
+                }),
+            };
+            let action = repo::actions::enqueue(
+                conn, 1, OCCURRENCE_KIND, None, None, &serde_json::to_value(queued)?, None,
+            )?;
+            Ok((cfg, repo::actions::get(conn, action)?.unwrap()))
+        }).await.unwrap();
+        let credentials: CredentialStoreHandle = std::sync::Arc::new(MemoryStore::default());
+        let tokens = TokenProvider::new(
+            credentials.clone(),
+            std::sync::Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+        );
+        let bus = EventBus::new();
+        let cycle = Cycle {
+            db: &db,
+            mail_db: &db,
+            bus: &bus,
+            tokens: &tokens,
+            credentials: &credentials,
+            account_id: 1,
+        };
+        let mut mock = MockGraph::start(vec![
+            Response::json(json!({"value":[]})),
+            Response::json(json!({"value":[{
+                "id":"real-instance", "originalStart":"2026-12-14T09:00:00Z",
+            }]})),
+            Response::json(json!({"id":"real-instance"})),
+        ])
+        .await;
+        let work = vec![(
+            cfg,
+            Session::Graph {
+                token: mock.token.clone(),
+            },
+            Vec::new(),
+        )];
+        let before_create = cycle.change_occurrence(&work, &action).await;
+        assert!(matches!(Outcome::of(&before_create), Outcome::Waiting(_)));
+        db.write(|conn| {
+            conn.execute(
+                "UPDATE calendar_events SET caldav_href = 'created-master'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let not_found_yet = cycle.change_occurrence(&work, &action).await;
+        assert!(matches!(Outcome::of(&not_found_yet), Outcome::Waiting(_)));
+        settle(&db, vec![(action.id, 0, Outcome::of(&not_found_yet))])
+            .await
+            .unwrap();
+        let id = action.id;
+        let waiting = db
+            .read(move |conn| repo::actions::get(conn, id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(waiting.state, "pending");
+        assert_eq!(
+            waiting.attempts, 0,
+            "propagation delay must not consume a retry"
+        );
+        let changed = cycle.change_occurrence(&work, &waiting).await;
+        assert!(matches!(changed, Ok(true)));
+        settle(&db, vec![(action.id, 0, Outcome::of(&changed))])
+            .await
+            .unwrap();
+        assert_eq!(
+            db.read(move |conn| repo::actions::get(conn, id))
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            "done"
+        );
+        let requests = mock.finish().await;
+        assert_eq!(
+            requests.len(),
+            3,
+            "no HTTP request before create, no successful no-op"
+        );
+        assert_eq!(requests[2].method, "PATCH");
+        assert_eq!(requests[2].path, "/v1.0/me/events/real-instance");
+        assert_eq!(requests[2].body, json!({"subject":"Changed before upload"}));
+    }
+
+    #[tokio::test]
+    async fn graph_rejected_occurrence_patches_keep_the_action_and_confirmed_server_copy() {
+        use crate::graph::test_server::{MockGraph, Response};
+        use serde_json::json;
+        for status in [400, 403, 500] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+            let (cfg, action, before_master, before_instance) =
+                queued_graph_occurrence_fixture(&db, true, 0).await;
+            let before_instance = before_instance.unwrap();
+            let credentials: CredentialStoreHandle = std::sync::Arc::new(MemoryStore::default());
+            let tokens = TokenProvider::new(
+                credentials.clone(),
+                std::sync::Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+            );
+            let bus = EventBus::new();
+            let cycle = Cycle {
+                db: &db,
+                mail_db: &db,
+                bus: &bus,
+                tokens: &tokens,
+                credentials: &credentials,
+                account_id: 1,
+            };
+            let mut mock = MockGraph::start(vec![Response {
+                status,
+                body: json!({"error":{"code":"RejectedPatch", "message":"PATCH rejected by mock"}}),
+            }])
+            .await;
+            let work = vec![(
+                cfg,
+                Session::Graph {
+                    token: mock.token.clone(),
+                },
+                Vec::new(),
+            )];
+            let result = cycle.change_occurrence(&work, &action).await;
+            let requests = mock.finish().await;
+            assert!(
+                result.is_err(),
+                "HTTP {status} must not report a successful change"
+            );
+            let outcome = Outcome::of(&result);
+            if status == 403 {
+                assert!(
+                    matches!(outcome, Outcome::Waiting(_)),
+                    "consent failure must wait"
+                );
+            } else {
+                assert!(
+                    matches!(outcome, Outcome::Failed(_)),
+                    "HTTP {status} must record failure"
+                );
+            }
+            settle(&db, vec![(action.id, action.attempts, outcome)])
+                .await
+                .unwrap();
+            let action_id = action.id;
+            let master_id = before_master.event.id;
+            let instance_id = before_instance.event.id;
+            db.read(move |conn| {
+                let waiting = repo::actions::get(conn, action_id)?.unwrap();
+                assert_eq!(waiting.state, "pending", "HTTP {status} must not settle the action as done");
+                assert_eq!(waiting.attempts, if status == 403 { 0 } else { 1 });
+                assert!(waiting.not_before.is_some(), "a rejected action must be scheduled for retry");
+                assert_eq!(waiting.payload, action.payload, "retry must retain the user's intent");
+                let error: Option<String> = conn.query_row(
+                    "SELECT last_error FROM pending_actions WHERE id = ?1", [action_id], |row| row.get(0),
+                )?;
+                assert!(error.is_some_and(|error| !error.is_empty()));
+                let after = repo::calendar::sync_row_for(conn, instance_id)?.unwrap();
+                assert_eq!(after.event.summary, before_instance.event.summary);
+                assert_eq!(after.event.description, before_instance.event.description);
+                assert_eq!(after.event.starts_at, before_instance.event.starts_at);
+                assert_eq!(after.event.ends_at, before_instance.event.ends_at);
+                assert_eq!(after.ical_raw, before_instance.ical_raw,
+                    "HTTP {status} must not replace the last confirmed HTML/categories/instance copy");
+                assert_eq!(after.etag, before_instance.etag);
+                assert_eq!(after.sequence, before_instance.sequence);
+                assert_eq!(after.edited, before_instance.edited);
+                let master = repo::calendar::sync_row_for(conn, master_id)?.unwrap();
+                assert_eq!(master.ical_raw, before_master.ical_raw,
+                    "a provider rejection must not discard the local pending override");
+                Ok(())
+            }).await.unwrap();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].method, "PATCH");
+            assert_eq!(requests[0].path, "/v1.0/me/events/confirmed-instance");
+            assert_eq!(requests[0].body, json!({"subject":"Pending local edit"}));
+        }
+    }
+
+    #[tokio::test]
+    async fn graph_missing_or_404_instances_wait_without_consuming_the_last_retry() {
+        use crate::graph::test_server::{MockGraph, Response};
+        use serde_json::json;
+        for status in [200, 404] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = Db::open_calendar(&dir.path().join("calendar.db")).unwrap();
+            let (cfg, action, before_master, _) =
+                queued_graph_occurrence_fixture(&db, false, MAX_ATTEMPTS - 1).await;
+            let credentials: CredentialStoreHandle = std::sync::Arc::new(MemoryStore::default());
+            let tokens = TokenProvider::new(
+                credentials.clone(),
+                std::sync::Arc::new(crate::oauth::redirect::LoopbackRedirectBroker::default()),
+            );
+            let bus = EventBus::new();
+            let cycle = Cycle {
+                db: &db,
+                mail_db: &db,
+                bus: &bus,
+                tokens: &tokens,
+                credentials: &credentials,
+                account_id: 1,
+            };
+            let body = if status == 404 {
+                json!({"error":{"code":"ErrorItemNotFound", "message":"instance not visible yet"}})
+            } else {
+                json!({"value":[{
+                    "id":"a-different-occurrence", "originalStart":"2026-12-21T09:00:00Z",
+                }]})
+            };
+            let mut mock = MockGraph::start(vec![Response { status, body }]).await;
+            let work = vec![(
+                cfg,
+                Session::Graph {
+                    token: mock.token.clone(),
+                },
+                Vec::new(),
+            )];
+            let result = cycle.change_occurrence(&work, &action).await;
+            let requests = mock.finish().await;
+            assert!(
+                result.is_err(),
+                "an unresolved instance must not be a successful no-op"
+            );
+            let outcome = Outcome::of(&result);
+            assert!(
+                matches!(outcome, Outcome::Waiting(_)),
+                "HTTP {status} without a reachable matching instance must wait, got {outcome:?}"
+            );
+            settle(&db, vec![(action.id, action.attempts, outcome)])
+                .await
+                .unwrap();
+            let id = action.id;
+            let master_id = before_master.event.id;
+            db.read(move |conn| {
+                let waiting = repo::actions::get(conn, id)?.unwrap();
+                assert_eq!(
+                    waiting.state, "pending",
+                    "the last retry must not be exhausted"
+                );
+                assert_eq!(waiting.attempts, MAX_ATTEMPTS - 1);
+                assert!(waiting.not_before.is_some());
+                assert_eq!(waiting.payload, action.payload);
+                let after = repo::calendar::sync_row_for(conn, master_id)?.unwrap();
+                assert_eq!(after.ical_raw, before_master.ical_raw);
+                let count: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM calendar_events", [], |row| row.get(0))?;
+                assert_eq!(count, 1, "never invent or patch a different occurrence");
+                Ok(())
+            })
+            .await
+            .unwrap();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].method, "GET");
+            assert!(
+                requests[0]
+                    .path
+                    .starts_with("/v1.0/me/events/created-master/instances?")
+            );
+        }
+    }
+
+    /// An actual inflight occurrence action, with its local override already
+    /// saved and optionally a separate, last-confirmed Graph instance.
+    async fn queued_graph_occurrence_fixture(
+        db: &Db,
+        materialized: bool,
+        attempts: i64,
+    ) -> (
+        ConnectionConfig,
+        repo::actions::PendingAction,
+        repo::calendar::SyncRow,
+        Option<repo::calendar::SyncRow>,
+    ) {
+        db.write(move |conn| {
+            let cfg = add_connection(conn, 1, CalendarConnectionKind::Microsoft);
+            let calendar = repo::caldav::upsert_calendar(
+                conn, &cfg, "calendar-1", Some("Outlook"), None, false,
+            )?;
+            let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:local@test\r\n\
+                DTSTART:20261207T090000Z\r\nDTEND:20261207T100000Z\r\n\
+                SUMMARY:Weekly\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+            let start = crate::calendar::parse_dt("20261207T090000Z").unwrap().0;
+            let master = repo::calendar::insert_local(
+                conn, 1, Some(calendar), "local@test", "Weekly", None, None, None,
+                "me@test.dev", &[], start, start + 3_600_000, false,
+            )?;
+            conn.execute(
+                "UPDATE calendar_events SET rrule = 'FREQ=WEEKLY;COUNT=4', ical_raw = ?2,
+                 caldav_href = 'created-master', dirty = 0 WHERE id = ?1",
+                rusqlite::params![master, raw],
+            )?;
+            let queued = QueuedOccurrence {
+                event_id: master,
+                occurrence: crate::calendar::parse_dt("20261214T090000Z").unwrap().0,
+                at: 1,
+                change: Some(OccurrenceChange {
+                    summary: Some("Pending local edit".into()), ..Default::default()
+                }),
+            };
+            let local = queued.applied(raw, "local@test").unwrap();
+            repo::calendar::set_occurrence_copy(conn, master, None, &local)?;
+            let instance = if materialized {
+                let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:confirmed-instance\r\n\
+                    DTSTART:20261214T090000Z\r\nDTEND:20261214T100000Z\r\n\
+                    RECURRENCE-ID:20261214T090000Z\r\nSUMMARY:Confirmed server title\r\n\
+                    DESCRIPTION:Confirmed description\r\nX-ALT-DESC;FMTTYPE=text/html:<p>Confirmed description</p>\r\n\
+                    CATEGORIES:Server category\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+                let event = crate::calendar::parse_ics(raw).remove(0);
+                repo::calendar::upsert_remote(
+                    conn, 1, calendar, "confirmed-instance", "confirmed-etag", raw, &event,
+                )?;
+                repo::calendar::set_series_master(
+                    conn, calendar, "confirmed-instance", "created-master", "local@test",
+                )?;
+                let row = repo::calendar::sync_row_for(conn, master)?.unwrap();
+                repo::calendar::graph_occurrence_row(conn, &row, queued.occurrence)?
+            } else { None };
+            assert_eq!(instance.is_some(), materialized);
+            let action = repo::actions::enqueue(
+                conn, 1, OCCURRENCE_KIND, None, None, &serde_json::to_value(queued)?, None,
+            )?;
+            conn.execute("UPDATE pending_actions SET attempts = ?2 WHERE id = ?1",
+                rusqlite::params![action, attempts])?;
+            assert!(repo::actions::try_claim(conn, action)?);
+            Ok((
+                cfg,
+                repo::actions::get(conn, action)?.unwrap(),
+                repo::calendar::sync_row_for(conn, master)?.unwrap(),
+                instance,
+            ))
+        }).await.unwrap()
     }
 
     #[tokio::test]

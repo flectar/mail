@@ -9,6 +9,7 @@ import { TimeField } from "../components/time-field.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { CalendarEditorExtras, CalendarEditorForm } from "../components/calendar-editor-extras.slint";
+import { CalendarDescription, CalendarDescriptionLinkEditor } from "../components/calendar-description.slint";
 
 export struct CalendarEditorTarget {
     calendar-id: string,
@@ -52,12 +53,10 @@ export global CalendarEditorTimes {
     in-out property <int> end-minutes: 10 * 60;
     // All-day events show their last day as the end date.
     in-out property <bool> all-day;
-    in-out property <bool> keep-duration: true;
     in-out property <CalendarEditorProblem> problem;
     callback start-changed;
     callback end-changed;
     callback mode-changed;
-    callback lock-changed;
 }
 
 // A start or an end: its date and, unless the event lasts all day, its time,
@@ -199,6 +198,12 @@ export component CalendarEventDialog inherits Rectangle {
     // whether the change is for every event of a repeating series.
     callback calendar-save-event(bool);
     private property <bool> asking-series: false;
+    changed calendar_editor_open => {
+        if !root.calendar_editor_open {
+            CalendarDescription.link-editor-open = false;
+            root.asking-series = false;
+        }
+    }
 
     // Reads what was typed first. Instead of saving, it moves to a field
     // whose text isn't a date or a time, or to the time the editor finds
@@ -206,6 +211,7 @@ export component CalendarEventDialog inherits Rectangle {
     function request-save() {
         let start-read = start-row.commit();
         let end-read = end-row.commit();
+        let extras-read = extras.commit();
         if !start-read {
             start-row.focus-mistake();
         } else if !end-read {
@@ -214,6 +220,11 @@ export component CalendarEventDialog inherits Rectangle {
             start-row.focus-mistake();
         } else if CalendarEditorTimes.problem != CalendarEditorProblem.none {
             end-row.focus-mistake();
+        } else if !extras-read {
+            // The description/recurrence/reminder field explains the mistake.
+            fields-scroll.content-y = clamp(fields-scroll.content-y + fields-scroll.absolute-position.y + 8px - extras.mistake-y(),
+                min(0px, fields-scroll.visible-height - fields-scroll.content-height), 0px);
+            extras.focus-mistake();
         } else if root.calendar_event_repeats && CalendarEditorTimes.start-date == root.calendar_event_opened_date {
             root.asking-series = true;
         } else {
@@ -305,6 +316,7 @@ export component CalendarEventDialog inherits Rectangle {
                                 selected => {
                                     CalendarEditorForm.microsoft = CalendarEditorCalendars.targets[self.current-index].provider == "microsoft";
                                     CalendarEditorForm.most-reminders = CalendarEditorForm.microsoft ? 1 : 5;
+                                    CalendarEditorForm.request-category-suggestions();
                                 }
                             }
                             if CalendarEditorCalendars.local || CalendarEditorCalendars.paused : Text {
@@ -336,11 +348,6 @@ export component CalendarEventDialog inherits Rectangle {
                             minutes <=> CalendarEditorTimes.start-minutes;
                             edited => { CalendarEditorTimes.start-changed(); }
                         }
-                        CheckBox {
-                            text: @tr("Keep duration when changing the start");
-                            checked <=> CalendarEditorTimes.keep-duration;
-                            toggled => { CalendarEditorTimes.lock-changed(); }
-                        }
                         end-row := EventTimeRow {
                             heading: @tr("TO");
                             date-label: @tr("End date");
@@ -358,7 +365,7 @@ export component CalendarEventDialog inherits Rectangle {
                             minutes <=> CalendarEditorTimes.end-minutes;
                             edited => { CalendarEditorTimes.end-changed(); }
                         }
-                        CalendarEditorExtras { compact: root.compact; }
+                        extras := CalendarEditorExtras { compact: root.compact; start-date: CalendarEditorTimes.start-date; }
                     }
                 }
                 event-divider := Rectangle { x: 0px; y: parent.height - (root.compact ? 72px : 86px); width: parent.width; height: 1px; background: root.border-subtle; }
@@ -396,5 +403,10 @@ export component CalendarEventDialog inherits Rectangle {
             muted-color: root.muted-text;
             confirmed => { root.calendar-save-event(CalendarEditorForm.recurrence-changed()); }
             alternative-confirmed => { root.calendar-save-event(true); }
+        }
+        CalendarDescriptionLinkEditor {
+            width: parent.width;
+            height: parent.height;
+            compact: root.compact;
         }
 }

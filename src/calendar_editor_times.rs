@@ -26,7 +26,6 @@ pub(crate) fn show(times: &CalendarEditorTimes<'_>, fields: &EditorFields) {
     times.set_end_date(fields.end_date.as_str().into());
     times.set_end_minutes(fields.end_minutes);
     times.set_problem(CalendarEditorProblem::None);
-    times.set_keep_duration(true);
 }
 
 /// What the editor says of times it can't save: under the end for an end
@@ -97,22 +96,6 @@ where
         let fields = fields(&times);
         let _ = mode_timing.borrow_mut().mode_changed(&fields);
         check(&times, &mode_timing.borrow(), &fields);
-    });
-    let weak = component.as_weak();
-    times.on_lock_changed(move || {
-        let Some(component) = weak.upgrade() else {
-            return;
-        };
-        let times = component.global::<CalendarEditorTimes>();
-        let fields = fields(&times);
-        if timing
-            .borrow_mut()
-            .set_locked(times.get_keep_duration(), &fields)
-            .is_err()
-        {
-            times.set_keep_duration(false);
-        }
-        check(&times, &timing.borrow(), &fields);
     });
 }
 

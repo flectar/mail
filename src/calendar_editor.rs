@@ -41,7 +41,6 @@ pub(crate) fn editor_endpoint(date: &str, minutes: i32, all_day: bool) -> Option
 }
 
 pub(crate) struct EditorTiming {
-    keep_duration: bool,
     /// How long the event lasts, which a moved start keeps. None for an event
     /// without an end.
     duration: Option<Duration>,
@@ -60,7 +59,6 @@ impl Default for EditorTiming {
 impl EditorTiming {
     pub(crate) fn new(duration_millis: Option<i64>, all_day: bool) -> Self {
         Self {
-            keep_duration: true,
             duration: duration_millis.map(Duration::milliseconds),
             all_day,
             end_edited: false,
@@ -74,9 +72,6 @@ impl EditorTiming {
     /// The start changed: the end fields that keep the event's length, or
     /// none while the start doesn't read as a time.
     pub(crate) fn start_changed(&self, fields: &EditorFields) -> Option<(String, i32)> {
-        if !self.keep_duration {
-            return None;
-        }
         let end = self.followed_end(fields.start()?)?;
         let minutes = if fields.all_day {
             fields.end_minutes
@@ -96,25 +91,6 @@ impl EditorTiming {
         };
         let (start, end) = self.explicit_times(start, end)?;
         self.duration = Some(Duration::milliseconds(end - start));
-        Ok(())
-    }
-
-    /// An explicit unlock keeps the endpoints independent. Re-locking uses
-    /// the duration currently shown, not the one the event originally had.
-    pub(crate) fn set_locked(
-        &mut self,
-        locked: bool,
-        fields: &EditorFields,
-    ) -> Result<(), EventTimeError> {
-        if locked {
-            if let Err(error) = self.end_changed(fields) {
-                self.keep_duration = false;
-                return Err(error);
-            }
-        } else {
-            self.end_edited = true;
-        }
-        self.keep_duration = locked;
         Ok(())
     }
 
@@ -400,19 +376,5 @@ mod tests {
         assert_eq!(editor_endpoint("2026-12-10", 24 * 60, false), None);
         assert_eq!(editor_endpoint("Thu, Dec 10, 2026", 0, false), None);
         assert_eq!(editor_endpoint("", 0, false), None);
-    }
-
-    #[test]
-    fn optional_duration_unlock_and_relock_use_the_current_endpoints() {
-        let mut timing = EditorTiming::default();
-        let shown = fields((10, 9 * 60), (10, 11 * 60), false);
-        timing.set_locked(false, &shown).unwrap();
-        assert_eq!(timing.start_changed(&shown), None);
-        timing.set_locked(true, &shown).unwrap();
-        let moved = fields((11, 23 * 60), (10, 11 * 60), false);
-        assert_eq!(
-            timing.start_changed(&moved),
-            Some(("2026-12-12".into(), 60))
-        );
     }
 }

@@ -751,17 +751,22 @@ guests if it sends invitations for you, and Flectar Mail mails an updated
 invitation to the guests it doesn't tell.
 The event editor includes a title, location, categories, an all-day switch,
 start and end date/time pickers, reminders and a formatted description.
-Separate categories with semicolons. **Keep duration when changing the start**
-is on initially; setting the end sets a new duration. Turn it off to keep the
-two endpoints independent. All-day end dates include the last day shown.
-Choose a repeating pattern and interval, with no end, a last date or a number
-of events; custom rules support daily, weekly, monthly and yearly patterns.
+Separate categories with semicolons, or choose a suggestion from the selected
+calendar. Moving the start keeps the event's duration; setting the end sets a
+new duration. All-day end dates include the last day shown.
+Choose a repeating pattern and interval, weekdays for a weekly event or a day
+of the month, with no end, a last date or a number of events. Custom rules
+support daily, weekly, monthly and yearly patterns.
 Changing a repeating pattern applies to the whole series. A series with
 separately changed events keeps its existing pattern rather than losing them.
 New repeating events keep their local time zone across daylight-saving changes.
 The description supports fonts, sizes, bold, italic, underline, strikethrough,
 colors, lists and links, with undo and redo. These fields, including reminders,
 stay in the dialog until **Save** or **Create**; **Cancel** discards them.
+Changing only reminders is private: it does not reschedule the meeting or
+send guests an updated invitation. Outlook calendars support one reminder
+and up to 999 counted occurrences; unsupported values show an error instead
+of being silently shortened.
 Saving or deleting one event of a repeating series asks whether the change is
 for **This event** or **All events**. **All events** moves every event of the
 series as far as that one moved and gives them what you changed, and events

@@ -11,6 +11,8 @@ use std::{borrow::Cow, collections::HashMap};
 pub mod alarms;
 pub(crate) mod edit;
 pub mod editor;
+mod timezones;
+mod windows_zones;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct IcsAttendee {
@@ -214,19 +216,24 @@ pub(crate) fn parse_dt(value: &str) -> Option<(i64, bool)> {
     ))
 }
 
-/// One STANDARD/DAYLIGHT observance from a VTIMEZONE: the UTC offset it applies
-/// and, for zones with DST, the yearly rule for when it takes effect.
+/// One STANDARD/DAYLIGHT observance from a VTIMEZONE: its initial transition,
+/// explicit RDATE transitions and optional yearly transition rule.
 #[derive(Debug, Clone)]
 struct TzObservance {
+    offset_from: Option<i32>,
     /// Offset from UTC in seconds (TZOFFSETTO). Wall clock = UTC + this.
     offset_to: i32,
-    /// Transition month (BYMONTH), 1-12. None for a fixed, ruleless observance.
+    /// Transition month (BYMONTH), 1-12. None when it has no yearly rule.
     month: Option<u32>,
     /// Nth weekday of the month (BYDAY): 1..=5, or -1 for "last".
     nth: i32,
     weekday: Option<Weekday>,
     /// Seconds past midnight the switch happens (from the observance DTSTART).
     time_sec: u32,
+    start: Option<NaiveDateTime>,
+    rdates: Vec<NaiveDateTime>,
+    until: Option<NaiveDateTime>,
+    monthday: Option<u32>,
 }
 
 /// Parse "+0700" / "-0430" (±HHMM) to an offset in seconds.
@@ -236,17 +243,25 @@ fn parse_offset(v: &str) -> Option<i32> {
         Some(r) => (-1, r),
         None => (1, v.strip_prefix('+').unwrap_or(v)),
     };
-    if rest.len() < 4 {
+    if !matches!(rest.len(), 4 | 6) || !rest.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let h: i32 = rest[0..2].parse().ok()?;
     let m: i32 = rest[2..4].parse().ok()?;
-    Some(sign * (h * 3600 + m * 60))
+    let s = if rest.len() == 6 {
+        rest[4..6].parse().ok()?
+    } else {
+        0
+    };
+    (h < 24 && m < 60 && s < 60).then_some(sign * (h * 3600 + m * 60 + s))
 }
 
 /// Parse a BYDAY token like "2SU" or "-1SU" into (nth, weekday).
 fn parse_byday(v: &str) -> Option<(i32, Weekday)> {
     let v = v.trim();
+    if !v.is_ascii() {
+        return None;
+    }
     let split = v.len().saturating_sub(2);
     let (num, day) = v.split_at(split);
     let weekday = match day.to_ascii_uppercase().as_str() {
@@ -276,7 +291,8 @@ fn nth_weekday(year: i32, month: u32, weekday: Weekday, nth: i32) -> Option<Naiv
         while d.weekday() != weekday {
             d = d.pred_opt()?;
         }
-        return Some(d);
+        let d = d.checked_sub_signed(Duration::days((i64::from(nth).abs() - 1) * 7))?;
+        return (d.month() == month).then_some(d);
     }
     let first = NaiveDate::from_ymd_opt(year, month, 1)?;
     let shift = (7 + weekday.num_days_from_sunday() as i64
@@ -308,20 +324,27 @@ fn parse_vtimezones(lines: &[Cow<'_, str>]) -> HashMap<String, Vec<TzObservance>
             {
                 in_sub = true;
                 cur = Some(TzObservance {
+                    offset_from: None,
                     offset_to: 0,
                     month: None,
                     nth: 1,
                     weekday: None,
                     time_sec: 0,
+                    start: None,
+                    rdates: Vec::new(),
+                    until: None,
+                    monthday: None,
                 });
             }
             "END"
                 if value.eq_ignore_ascii_case("STANDARD")
                     || value.eq_ignore_ascii_case("DAYLIGHT") =>
             {
-                if let (Some(id), Some(obs)) = (tzid.as_deref(), cur.take())
+                if let (Some(id), Some(mut obs)) = (tzid.as_deref(), cur.take())
                     && !id.is_empty()
                 {
+                    obs.rdates.sort_unstable();
+                    obs.rdates.dedup();
                     map.entry(id.to_string()).or_default().push(obs);
                 }
                 in_sub = false;
@@ -331,7 +354,15 @@ fn parse_vtimezones(lines: &[Cow<'_, str>]) -> HashMap<String, Vec<TzObservance>
                     c.offset_to = off;
                 }
             }
+            "TZOFFSETFROM" if in_sub => {
+                if let Some(c) = cur.as_mut() {
+                    c.offset_from = parse_offset(value);
+                }
+            }
             "DTSTART" if in_sub => {
+                if let Some(c) = cur.as_mut() {
+                    c.start = NaiveDateTime::parse_from_str(value.trim(), "%Y%m%dT%H%M%S").ok();
+                }
                 if let (Some(c), Some(t)) = (cur.as_mut(), value.trim().split_once('T')) {
                     let hms = t.1;
                     if hms.len() >= 6 {
@@ -340,6 +371,13 @@ fn parse_vtimezones(lines: &[Cow<'_, str>]) -> HashMap<String, Vec<TzObservance>
                         let s: u32 = hms[4..6].parse().unwrap_or(0);
                         c.time_sec = h * 3600 + m * 60 + s;
                     }
+                }
+            }
+            "RDATE" if in_sub => {
+                if let Some(c) = cur.as_mut() {
+                    c.rdates.extend(value.split(',').filter_map(|v| {
+                        NaiveDateTime::parse_from_str(v.trim(), "%Y%m%dT%H%M%S").ok()
+                    }));
                 }
             }
             "RRULE" if in_sub => {
@@ -355,6 +393,16 @@ fn parse_vtimezones(lines: &[Cow<'_, str>]) -> HashMap<String, Vec<TzObservance>
                                     c.weekday = Some(wd);
                                 }
                             }
+                            Some((k, v)) if k.eq_ignore_ascii_case("BYMONTHDAY") => {
+                                c.monthday = v.parse().ok();
+                            }
+                            Some((k, v)) if k.eq_ignore_ascii_case("UNTIL") => {
+                                c.until = NaiveDateTime::parse_from_str(
+                                    v.trim_end_matches('Z'),
+                                    "%Y%m%dT%H%M%S",
+                                )
+                                .ok();
+                            }
                             _ => {}
                         }
                     }
@@ -366,47 +414,104 @@ fn parse_vtimezones(lines: &[Cow<'_, str>]) -> HashMap<String, Vec<TzObservance>
     map
 }
 
-/// The UTC offset (seconds) a zone applies at a given wall-clock instant. For a
-/// no-DST zone (one observance, or all offsets equal) this is constant; for a
-/// DST zone we pick the observance whose yearly transition most recently
-/// preceded `local`, which is the standard "which side of the boundary" rule.
-fn offset_for(obs: &[TzObservance], local: NaiveDateTime) -> Option<i32> {
-    match obs.len() {
-        0 => None,
-        1 => Some(obs[0].offset_to),
-        _ => {
-            let year = local.year();
-            // Transition wall-clock time for each observance in this year.
-            let mut with_trans: Vec<(NaiveDateTime, i32)> = obs
-                .iter()
-                .filter_map(|o| {
-                    let (month, wd) = (o.month?, o.weekday?);
-                    let date = nth_weekday(year, month, wd, o.nth)?;
-                    let dt = date.and_hms_opt(0, 0, 0)? + Duration::seconds(o.time_sec as i64);
-                    Some((dt, o.offset_to))
-                })
-                .collect();
-            if with_trans.len() < 2 {
-                // Missing rules: fall back to the first offset.
-                return Some(obs[0].offset_to);
+impl TzObservance {
+    fn from_offset(&self, all: &[Self]) -> i32 {
+        self.offset_from.unwrap_or_else(|| {
+            all.iter()
+                .find(|o| o.offset_to != self.offset_to)
+                .map_or(self.offset_to, |o| o.offset_to)
+        })
+    }
+
+    fn yearly(&self, year: i32) -> Option<NaiveDateTime> {
+        let month = self.month?;
+        let date = match self.weekday {
+            Some(day) => nth_weekday(year, month, day, self.nth)?,
+            None => NaiveDate::from_ymd_opt(year, month, self.monthday?)?,
+        };
+        let at = date.and_hms_opt(0, 0, 0)? + Duration::seconds(self.time_sec.into());
+        (self.start.is_none_or(|start| at >= start)).then_some(at)
+    }
+
+    /// Only dates close to a query and the latest explicit RDATE matter.
+    fn near(&self, local: NaiveDateTime) -> Vec<NaiveDateTime> {
+        let mut dates = Vec::with_capacity(6);
+        dates.extend(self.start);
+        let at = self.rdates.partition_point(|date| *date <= local);
+        dates.extend(self.rdates.get(at.wrapping_sub(1)).copied());
+        dates.extend(self.rdates.get(at).copied());
+        for year in local.year() - 1..=local.year() + 1 {
+            dates.extend(self.yearly(year));
+        }
+        // A bounded historical RRULE still supplies the last offset after
+        // its UNTIL, even when the query is many years later.
+        if let Some(until) = self.until {
+            dates.extend(self.yearly(until.year()));
+            dates.extend(self.yearly(until.year() - 1));
+        }
+        dates
+    }
+}
+
+fn offset_at(obs: &[TzObservance], utc: NaiveDateTime) -> Option<i32> {
+    let mut latest = None;
+    let mut earliest = None;
+    for o in obs {
+        let from = o.from_offset(obs);
+        let local = utc.checked_add_signed(Duration::seconds(from.into()))?;
+        for at in o.near(local) {
+            let instant = at.checked_sub_signed(Duration::seconds(from.into()))?;
+            if o.until.is_some_and(|until| instant > until)
+                && o.start != Some(at)
+                && !o.rdates.contains(&at)
+            {
+                continue;
             }
-            with_trans.sort_by_key(|(dt, _)| *dt);
-            // Latest transition at or before `local`; before the year's first
-            // transition, the last one (previous year's) is still in effect.
-            let Some(index) = with_trans.iter().rposition(|(dt, _)| *dt <= local) else {
-                return with_trans.last().map(|(_, off)| *off);
-            };
-            let (at, offset) = with_trans[index];
-            let before = with_trans[index.checked_sub(1).unwrap_or(with_trans.len() - 1)].1;
-            // A time the clocks skip as they go forward reads with the offset
-            // before the gap (RFC 5545 §3.3.5): 02:30 on that night in New
-            // York is 03:30 EDT.
-            if offset > before && local < at + Duration::seconds(i64::from(offset - before)) {
-                return Some(before);
+            if earliest.is_none_or(|(first, _)| instant < first) {
+                earliest = Some((instant, from));
             }
-            Some(offset)
+            if instant <= utc && latest.is_none_or(|(last, _)| instant >= last) {
+                latest = Some((instant, o.offset_to));
+            }
         }
     }
+    latest
+        .or(earliest)
+        .map(|(_, offset)| offset)
+        .or_else(|| obs.first().map(|o| o.offset_to))
+}
+
+/// Resolve a wall clock against actual UTC transitions, with RFC 5545's
+/// earlier-fold and pre-gap disambiguation (including non-hour changes).
+fn offset_for(obs: &[TzObservance], local: NaiveDateTime) -> Option<i32> {
+    // Test possible offsets against the UTC transition timeline. In a fold
+    // choose the larger offset, which is the earlier of the two instants.
+    if let Some(offset) = obs
+        .iter()
+        .flat_map(|o| [o.offset_to, o.from_offset(obs)])
+        .filter(|&offset| {
+            local
+                .checked_sub_signed(Duration::seconds(offset.into()))
+                .is_some_and(|utc| offset_at(obs, utc) == Some(offset))
+        })
+        .max()
+    {
+        return Some(offset);
+    }
+    // In a gap RFC 5545 uses the offset before the transition.
+    for o in obs {
+        let from = o.from_offset(obs);
+        if o.offset_to <= from {
+            continue;
+        }
+        for at in o.near(local) {
+            let end = at.checked_add_signed(Duration::seconds((o.offset_to - from).into()))?;
+            if local >= at && local < end {
+                return Some(from);
+            }
+        }
+    }
+    None
 }
 
 /// Resolve a DTSTART/DTEND value honoring its TZID against the invite's
@@ -1180,18 +1285,7 @@ fn iana_instant(zone: &jiff::tz::TimeZone, wall: NaiveDateTime) -> Option<i64> {
 /// reads back as `ms`. In the hour clocks go back over, the later offset's.
 fn zone_wall(observances: &[TzObservance], ms: i64) -> Option<NaiveDateTime> {
     let utc = Utc.timestamp_millis_opt(ms).single()?.naive_utc();
-    let at = |offset: i32| utc + Duration::seconds(offset.into());
-    observances
-        .iter()
-        .map(|observance| observance.offset_to)
-        .find(|&offset| offset_for(observances, at(offset)) == Some(offset))
-        .or_else(|| {
-            observances
-                .iter()
-                .map(|observance| observance.offset_to)
-                .min()
-        })
-        .map(at)
+    utc.checked_add_signed(Duration::seconds(offset_at(observances, utc)?.into()))
 }
 
 /// The instant at which the zone `observances` describe reads `wall`.

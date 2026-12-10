@@ -586,10 +586,12 @@ impl Core {
                 .is_some_and(|kind| row.event.is_local || kind == CalendarConnectionKind::Generic);
         self.calendar_db
             .write(move |conn| {
-                repo::event_reminders::choose(conn, event_id, &minutes)?;
+                let tx = conn.transaction()?;
+                repo::event_reminders::choose(&tx, event_id, &minutes)?;
                 if reaches_server {
-                    repo::event_reminders::send_choice(conn, account_id, event_id)?;
+                    repo::event_reminders::send_choice(&tx, account_id, event_id)?;
                 }
+                tx.commit()?;
                 Ok(())
             })
             .await?;

@@ -16,6 +16,7 @@ pub mod db;
 pub mod device_sync;
 pub mod embed;
 pub mod error;
+mod event_categories;
 mod event_edit;
 mod event_editor;
 mod event_reminders;
@@ -9034,6 +9035,13 @@ impl Core {
                 events.push(occurrence_event(&m.event, occ, &vevents, &own));
             }
         }
+        events = self
+            .calendar_db
+            .read(move |conn| {
+                repo::calendar::graph_occurrence_proxies(conn, &mut events)?;
+                Ok(events)
+            })
+            .await?;
         events.sort_by_key(|e| e.starts_at);
         mark_invitations(&mut events, &own);
         for event in &mut events {
@@ -9064,10 +9072,14 @@ impl Core {
 
     pub async fn create_event_with_details(
         &self,
-        args: CreateEventArgs,
+        mut args: CreateEventArgs,
         details: calendar::editor::EventEditorPatch,
     ) -> Result<CalendarEvent> {
         let details = details.validated()?;
+        if let Some(html) = details.html.as_deref().filter(|html| !html.is_empty()) {
+            args.description =
+                Some(calendar::editor::html_plain_text(html)).filter(|text| !text.is_empty());
+        }
         if args.summary.trim().is_empty() {
             return Err(CoreError::Other("event needs a title".into()));
         }
@@ -9512,10 +9524,16 @@ impl Core {
 
     pub async fn update_event_with_details(
         &self,
-        args: UpdateEventArgs,
+        mut args: UpdateEventArgs,
         details: calendar::editor::EventEditorPatch,
     ) -> Result<CalendarEvent> {
         let details = details.validated()?;
+        // An explicitly edited styled body and its plain rendering are one
+        // field. Old, unedited alternate HTML never replaces DESCRIPTION.
+        if let Some(html) = details.html.as_deref().filter(|html| !html.is_empty()) {
+            args.description =
+                Some(calendar::editor::html_plain_text(html)).filter(|text| !text.is_empty());
+        }
         if args.ends_at.is_some_and(|end| end <= args.starts_at) {
             return Err(CoreError::Other("event must end after it starts".into()));
         }
@@ -9564,6 +9582,44 @@ impl Core {
             return Err(CoreError::Other(
                 "this event's calendar copy can't be edited here".into(),
             ));
+        }
+        // Alarms are the user's private preferences, not a rescheduling of
+        // the meeting. In particular, do not bump SEQUENCE, dirty the public
+        // fields or notify guests for a save that only changes reminders.
+        let reminder_only = if details.reminders.is_some() {
+            let args = args.clone();
+            let details = details.clone();
+            let stored = stored.clone();
+            self.calendar_db
+                .read(move |conn| {
+                    let mut shown = stored;
+                    if let Some(original) = args.occurrence {
+                        shown.ical_raw =
+                            Some(event_editor::occurrence_copy(conn, &shown, original)?);
+                    }
+                    Ok(reminder_only_edit(&shown, &args, &details))
+                })
+                .await?
+        } else {
+            false
+        };
+        if reminder_only {
+            event_editor::validate_provider(
+                &details,
+                calendar.as_ref().map(|calendar| calendar.kind),
+                args.starts_at,
+            )?;
+            self.choose_event_reminders(
+                event_id,
+                args.occurrence,
+                details.reminders.unwrap_or_default(),
+            )
+            .await?;
+            return self
+                .calendar_db
+                .read(move |conn| repo::calendar::get(conn, event_id))
+                .await?
+                .ok_or_else(|| CoreError::NotFound("event".into()));
         }
         // Guests told by mail need an account that sends it, and nothing
         // changes without them hearing of it (#252): those the meeting has
@@ -9936,7 +9992,14 @@ impl Core {
                     if let Some(changed) = queued.applied(&copy, &row.ical_uid) {
                         copy = changed;
                     }
-                    if waited && row.caldav_href.is_some() {
+                    let microsoft = row
+                        .event
+                        .calendar_id
+                        .map(|id| repo::caldav::get_calendar(conn, id))
+                        .transpose()?
+                        .flatten()
+                        .is_some_and(|calendar| calendar.kind == CalendarConnectionKind::Microsoft);
+                    if waited && (row.caldav_href.is_some() || microsoft) {
                         repo::actions::enqueue(
                             conn,
                             account_id,
@@ -10032,13 +10095,16 @@ impl Core {
                                 .into(),
                         ));
                     }
-                    let raw = row.ical_raw.as_deref().ok_or_else(|| {
-                        CoreError::Other("the event's calendar copy isn't here yet".into())
-                    })?;
+                    if row.ical_raw.is_none() {
+                        return Err(CoreError::Other(
+                            "the event's calendar copy isn't here yet".into(),
+                        ));
+                    }
+                    let raw = event_editor::occurrence_copy(conn, &row, occurrence)?;
                     let change = match &saved {
                         Some(saved) => {
                             let shown =
-                                calendar::edit::occurrence_read(raw, &row.ical_uid, occurrence)
+                                calendar::edit::occurrence_read(&raw, &row.ical_uid, occurrence)
                                     .ok_or_else(|| CoreError::NotFound("occurrence".into()))?;
                             let mut change = occurrence_change(saved, &shown);
                             change.editor = (!details.is_empty()).then_some(details.clone());
@@ -10053,7 +10119,7 @@ impl Core {
                         at,
                     };
                     let copy = queued
-                        .applied(raw, &row.ical_uid)
+                        .applied(&raw, &row.ical_uid)
                         .ok_or_else(|| CoreError::NotFound("occurrence".into()))?;
                     if let Some(minutes) = &details.reminders {
                         repo::event_reminders::choose(conn, event_id, minutes)?;
@@ -10078,8 +10144,11 @@ impl Core {
                     }
                     repo::calendar::set_occurrence_copy(conn, event_id, None, &copy)?;
                     let account_id = row.event.account_id;
-                    if row.caldav_href.is_none() {
-                        // Its first copy on the server takes the change along.
+                    if row.caldav_href.is_none() && kind != Some(CalendarConnectionKind::Microsoft)
+                    {
+                        // CalDAV takes overrides along in the initial resource.
+                        // Graph creates only the master, so its occurrence
+                        // changes must remain queued until an instance exists.
                         return Ok(Some((account_id, false)));
                     }
                     // Changes still waiting for the same occurrence go up with
@@ -14025,6 +14094,43 @@ fn occurrence_change(
             .filter(|length| shown.ends_at_ms.map(|end| end - shown.starts_at_ms) != Some(*length)),
         editor: None,
     }
+}
+
+/// Whether this editor save changes only its private reminder preferences.
+/// An occurrence is compared with what that occurrence actually displays,
+/// including an exception's own fields, rather than with the master row.
+fn reminder_only_edit(
+    row: &repo::calendar::SyncRow,
+    args: &UpdateEventArgs,
+    details: &calendar::editor::EventEditorPatch,
+) -> bool {
+    if details.reminders.is_none()
+        || details.categories.is_some()
+        || details.html.is_some()
+        || details.rrule.is_some()
+    {
+        return false;
+    }
+    let mut shown = row.event.clone();
+    if let Some(original) = args.occurrence.filter(|_| shown.rrule.is_some()) {
+        let Some(copy) = row
+            .ical_raw
+            .as_deref()
+            .and_then(|raw| calendar::edit::occurrence_read(raw, &row.ical_uid, original))
+        else {
+            return false;
+        };
+        shown.summary = copy.summary;
+        shown.description = copy.description;
+        shown.location = copy.location;
+        shown.join_url = copy.join_url;
+        shown.starts_at = copy.starts_at_ms;
+        shown.ends_at = copy.ends_at_ms;
+        shown.all_day = copy.all_day;
+        shown.attendees = copy.attendees.iter().map(EventAttendee::from).collect();
+    }
+    let attendees = guests_after_edit(&shown.attendees, &args.attendees);
+    repo::calendar::EditedFields::between(&shown, args, &attendees).is_empty()
 }
 
 /// The change one occurrence takes on its own with the edit of its series

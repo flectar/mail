@@ -1291,6 +1291,155 @@ pub fn series_master_of(conn: &Connection, event_id: i64) -> Result<Option<Strin
         .flatten())
 }
 
+/// A Graph master authored on this device. UID or organizer equality is
+/// deliberately insufficient: only the server ID saved after our own create,
+/// in this exact calendar, proves that an occurrence may edit this master.
+pub(crate) fn local_graph_master(
+    conn: &Connection,
+    calendar_id: i64,
+    graph_id: &str,
+) -> Result<Option<SyncRow>> {
+    let id = conn
+        .query_row(
+            "SELECT e.id FROM calendar_events e
+             JOIN calendars c ON c.id = e.calendar_id
+             JOIN calendar_connections connection ON connection.id = c.connection_id
+             WHERE e.calendar_id = ?1 AND e.caldav_href = ?2 AND e.is_local = 1
+               AND e.rrule IS NOT NULL AND e.deleted = 0 AND connection.kind = 'microsoft'
+             LIMIT 1",
+            params![calendar_id, graph_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?;
+    id.map(|id| sync_row_for(conn, id))
+        .transpose()
+        .map(Option::flatten)
+}
+
+/// The real Graph instance backing one occurrence of a locally authored
+/// master. The instance retains its own UID/server ID; only list entries are
+/// proxies, never persisted rows.
+pub(crate) fn graph_occurrence_row(
+    conn: &Connection,
+    master: &SyncRow,
+    original: i64,
+) -> Result<Option<SyncRow>> {
+    let (Some(calendar), Some(href)) = (master.event.calendar_id, master.caldav_href.as_deref())
+    else {
+        return Ok(None);
+    };
+    let mut statement = conn.prepare(
+        "SELECT id, ical_raw FROM calendar_events
+         WHERE calendar_id = ?1 AND series_master_id = ?2 AND deleted = 0",
+    )?;
+    let rows = statement
+        .query_map(params![calendar, href], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, raw) in rows {
+        if raw.as_deref().is_some_and(|raw| {
+            crate::calendar::parse_ics(raw)
+                .iter()
+                .any(|event| event.recurrence_id_ms == Some(original))
+        }) {
+            return sync_row_for(conn, id);
+        }
+    }
+    Ok(None)
+}
+
+/// Expose real server instances with a local master's edit target, without
+/// granting edit rights to unrelated Microsoft events or expanding instances
+/// a second time. Server times, guests and exception fields stay authoritative.
+pub(crate) fn graph_occurrence_proxies(
+    conn: &Connection,
+    events: &mut Vec<CalendarEvent>,
+) -> Result<()> {
+    let mut proxies = std::collections::HashMap::new();
+    let mut statement = conn.prepare(
+        "SELECT occurrence.id, occurrence.ical_raw, master.id, master.rrule
+         FROM calendar_events occurrence
+         JOIN calendar_events master ON master.calendar_id = occurrence.calendar_id
+              AND master.caldav_href = occurrence.series_master_id
+              AND master.account_id = occurrence.account_id
+         JOIN calendars c ON c.id = master.calendar_id
+         JOIN calendar_connections connection ON connection.id = c.connection_id
+         WHERE master.is_local = 1 AND master.rrule IS NOT NULL AND master.deleted = 0
+           AND occurrence.deleted = 0 AND connection.kind = 'microsoft'",
+    )?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, raw, master, rrule) in rows {
+        if let Some(original) = raw.as_deref().and_then(|raw| {
+            crate::calendar::parse_ics(raw)
+                .into_iter()
+                .find_map(|event| event.recurrence_id_ms)
+        }) {
+            proxies.insert(id, (master, rrule, original));
+        }
+    }
+    let accounts = events
+        .iter()
+        .map(|event| event.account_id)
+        .collect::<std::collections::HashSet<_>>();
+    let mut waiting = Vec::new();
+    for account in accounts {
+        waiting.extend(
+            super::actions::waiting_occurrences(conn, account)?
+                .into_iter()
+                .filter_map(|payload| {
+                    serde_json::from_value::<crate::caldav::task::QueuedOccurrence>(payload).ok()
+                }),
+        );
+    }
+    events.retain_mut(|event| {
+        let Some((master, rrule, original)) = proxies.get(&event.id) else {
+            return true;
+        };
+        event.id = *master;
+        event.is_local = true;
+        event.rrule = Some(rrule.clone());
+        event.recurrence_id = Some(*original);
+        // A pending edit stays visible while Graph still has the old copy.
+        for queued in waiting
+            .iter()
+            .filter(|queued| queued.event_id == *master && queued.occurrence == *original)
+        {
+            let Some(change) = &queued.change else {
+                return false;
+            };
+            if let Some(value) = &change.summary {
+                event.summary = Some(value.clone());
+            }
+            if let Some(value) = &change.location {
+                event.location = Some(value.clone());
+            }
+            if let Some(value) = &change.description {
+                event.description = Some(value.clone());
+            }
+            if let Some(value) = &change.join_url {
+                event.join_url = Some(value.clone());
+            }
+            let length = change
+                .length
+                .or(event.ends_at.map(|end| end - event.starts_at));
+            event.starts_at = change.starts_at.unwrap_or(event.starts_at);
+            event.ends_at = length.map(|length| event.starts_at + length);
+        }
+        true
+    });
+    Ok(())
+}
+
 /// Rows with unsynced local changes (edits and tombstones) for one account.
 /// Deleted mail-invite rows that no CalDAV collection ever adopted are
 /// terminal tombstones with nothing to delete remotely - the push paths must

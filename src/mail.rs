@@ -3310,6 +3310,17 @@ impl CoreMailSource {
             .map_err(|e| e.to_string())
     }
 
+    pub async fn event_category_suggestions(
+        &self,
+        account_id: i64,
+        calendar_id: Option<i64>,
+    ) -> Result<Vec<String>, String> {
+        self.core
+            .event_category_suggestions(account_id, calendar_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn create_event_with_details(
         &self,
         args: CreateEventArgs,
@@ -4852,10 +4863,13 @@ fn detail_to_message(row: &MailMessage, message: &MessageDetail, body_loaded: bo
         can_block: !message.is_draft && !message.is_outgoing && message.from.email.contains('@'),
         sender_blocked: message.sender_blocked,
         invitation: None,
-        receipt: message.receipt_request.clone().map(|request| ReceiptAsk {
-            message_id: message.id,
-            request,
-        }),
+        receipt: message
+            .receipt_request
+            .clone()
+            .map(|request| ReceiptAsk {
+                message_id: message.id,
+                request,
+            }),
         returned_receipts: message.returned_receipts.clone(),
         verification_code: row.verification_code.clone(),
         account_uses_labels: row.account_uses_labels,

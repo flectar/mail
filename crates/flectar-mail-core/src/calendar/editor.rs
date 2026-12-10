@@ -9,6 +9,8 @@ use crate::error::{CoreError, Result};
 use chrono::{Datelike, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
+pub(crate) use super::windows_zones::graph_time_zone;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventEditorPatch {
@@ -63,8 +65,8 @@ impl EventEditorPatch {
                 .map(|c| c.trim().to_owned())
                 .filter(|c| !c.is_empty())
                 .collect();
-            categories.sort();
-            categories.dedup();
+            let mut seen = std::collections::HashSet::new();
+            categories.retain(|category| seen.insert(category.clone()));
         }
         if let Some(html) = &mut self.html {
             if html.len() > 256 * 1024 {
@@ -72,49 +74,7 @@ impl EventEditorPatch {
                     "the event description is too large".into(),
                 ));
             }
-            *html = ammonia::Builder::default()
-                .add_tags(["u", "s"])
-                .add_generic_attributes(["style"])
-                .attribute_filter(|_, name, value| {
-                    if name == "style" {
-                        let safe = value
-                            .split(';')
-                            .filter_map(|decl| {
-                                let (name, value) = decl.split_once(':')?;
-                                let name = name.trim().to_ascii_lowercase();
-                                if !matches!(
-                                    name.as_str(),
-                                    "color"
-                                        | "font-family"
-                                        | "font-size"
-                                        | "font-weight"
-                                        | "font-style"
-                                        | "text-decoration"
-                                        | "text-align"
-                                        | "background-color"
-                                ) {
-                                    return None;
-                                }
-                                value
-                                    .chars()
-                                    .all(|c| {
-                                        c.is_ascii_alphanumeric()
-                                            || matches!(
-                                                c,
-                                                '#' | '.' | ',' | '-' | '%' | ' ' | '\'' | '"'
-                                            )
-                                    })
-                                    .then(|| format!("{name}:{}", value.trim()))
-                            })
-                            .collect::<Vec<_>>()
-                            .join(";");
-                        Some(std::borrow::Cow::Owned(safe))
-                    } else {
-                        Some(std::borrow::Cow::Borrowed(value))
-                    }
-                })
-                .clean(html)
-                .to_string();
+            *html = sanitize_html(html);
         }
         if let Some(rule) = &mut self.rrule {
             *rule = rule.trim().to_ascii_uppercase();
@@ -135,6 +95,49 @@ impl EventEditorPatch {
         }
         Ok(self)
     }
+}
+
+fn sanitize_html(html: &str) -> String {
+    ammonia::Builder::default()
+        .add_tags(["u", "s"])
+        .add_generic_attributes(["style"])
+        .attribute_filter(|_, name, value| {
+            if name == "style" {
+                let safe = value
+                    .split(';')
+                    .filter_map(|decl| {
+                        let (name, value) = decl.split_once(':')?;
+                        let name = name.trim().to_ascii_lowercase();
+                        if !matches!(
+                            name.as_str(),
+                            "color"
+                                | "font-family"
+                                | "font-size"
+                                | "font-weight"
+                                | "font-style"
+                                | "text-decoration"
+                                | "text-align"
+                                | "background-color"
+                        ) {
+                            return None;
+                        }
+                        value
+                            .chars()
+                            .all(|c| {
+                                c.is_ascii_alphanumeric()
+                                    || matches!(c, '#' | '.' | ',' | '-' | '%' | ' ' | '\'' | '"')
+                            })
+                            .then(|| format!("{name}:{}", value.trim()))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(";");
+                Some(std::borrow::Cow::Owned(safe))
+            } else {
+                Some(std::borrow::Cow::Borrowed(value))
+            }
+        })
+        .clean(html)
+        .to_string()
 }
 
 /// Validate the same recurrence subset the local expander understands.
@@ -158,6 +161,9 @@ pub fn validate_rule(rule: &str) -> Result<()> {
                 .parse::<u32>()
                 .is_ok_and(|n| (1..=10_000).contains(&n)),
             "UNTIL" => super::parse_dt(value).is_some(),
+            "BYMONTHDAY" => value
+                .parse::<u32>()
+                .is_ok_and(|day| (1..=31).contains(&day)),
             "BYDAY" => value.split(',').all(|day| {
                 let Some(split) = day.len().checked_sub(2) else {
                     return false;
@@ -183,6 +189,11 @@ pub fn validate_rule(rule: &str) -> Result<()> {
         .split(';')
         .filter_map(|p| p.split_once('='))
         .collect::<std::collections::HashMap<_, _>>();
+    if fields.contains_key("BYMONTHDAY")
+        && (fields.get("FREQ") != Some(&"MONTHLY") || fields.contains_key("BYDAY"))
+    {
+        return Err(bad());
+    }
     if let Some(days) = fields.get("BYDAY") {
         let valid = match fields.get("FREQ").copied() {
             Some("WEEKLY") => days.split(',').all(|day| day.len() == 2),
@@ -218,9 +229,13 @@ pub(crate) fn graph_recurrence_in(
         .timestamp_millis_opt(start)
         .single()
         .ok_or_else(|| CoreError::Other("invalid recurrence start".into()))?;
-    let zone = zone.and_then(|id| jiff::tz::db().get(id).ok().map(|zone| (id, zone)));
+    let graph_zone = zone
+        .map(graph_time_zone)
+        .transpose()?
+        .unwrap_or_else(|| "UTC".into());
+    let zone = zone.map(super::windows_zones::clock).transpose()?;
     let start = match &zone {
-        Some((_, zone)) => super::iana_wall(zone, start.timestamp_millis())
+        Some(zone) => super::iana_wall(zone, start.timestamp_millis())
             .ok_or_else(|| CoreError::Other("invalid recurrence start".into()))?,
         None => start.naive_utc(),
     };
@@ -290,7 +305,11 @@ pub(crate) fn graph_recurrence_in(
                     "absoluteMonthly"
                 }
                 .into();
-                pattern["dayOfMonth"] = start.day().into();
+                pattern["dayOfMonth"] = fields
+                    .get("BYMONTHDAY")
+                    .and_then(|day| day.parse::<u32>().ok())
+                    .unwrap_or_else(|| start.day())
+                    .into();
             }
             if yearly {
                 pattern["month"] = start.month().into();
@@ -298,19 +317,25 @@ pub(crate) fn graph_recurrence_in(
         }
         _ => return Err(CoreError::Other("unsupported Outlook recurrence".into())),
     }
-    let mut range = serde_json::json!({"type":"noEnd","startDate":start.format("%Y-%m-%d").to_string(),"recurrenceTimeZone":zone.as_ref().map_or("UTC", |(id, _)| *id)});
+    let mut range = serde_json::json!({"type":"noEnd","startDate":start.format("%Y-%m-%d").to_string(),"recurrenceTimeZone":graph_zone});
     if let Some(count) = fields.get("COUNT") {
+        let count = count.parse::<u32>().unwrap_or(1);
+        if count > 999 {
+            return Err(CoreError::Other(
+                "Outlook supports at most 999 occurrences".into(),
+            ));
+        }
         range["type"] = "numbered".into();
-        range["numberOfOccurrences"] = count.parse::<u32>().unwrap_or(1).into();
+        range["numberOfOccurrences"] = count.into();
     } else if let Some(until) = fields.get("UNTIL") {
         let end = super::parse_dt(until)
             .and_then(|(ms, _)| Utc.timestamp_millis_opt(ms).single())
             .ok_or_else(|| CoreError::Other("invalid recurrence end".into()))?;
         range["type"] = "endDate".into();
         let end = match &zone {
-            Some((_, zone)) => super::iana_wall(zone, end.timestamp_millis())
+            Some(zone) if until.contains('T') => super::iana_wall(zone, end.timestamp_millis())
                 .ok_or_else(|| CoreError::Other("invalid recurrence end".into()))?,
-            None => end.naive_utc(),
+            _ => end.naive_utc(),
         };
         range["endDate"] = end.format("%Y-%m-%d").to_string().into();
     }
@@ -379,15 +404,27 @@ pub(crate) fn event_copy(event: &super::IcsEvent, details: &EventEditorDetails) 
         );
         super::push_prop(&mut raw, &key, &format!("mailto:{}", attendee.email));
     }
+    // Import is not an editor submission. Server metadata may legitimately
+    // exceed the form's limits; neither reject a delta page nor parse a second,
+    // potentially huge serialized calendar just to append these properties.
+    if !details.categories.is_empty() {
+        super::push_prop(
+            &mut raw,
+            "CATEGORIES",
+            &details
+                .categories
+                .iter()
+                .map(|c| escape(c))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
+    if let Some(html) = &details.html {
+        super::push_prop(&mut raw, "X-ALT-DESC;FMTTYPE=text/html", &escape(html));
+    }
     super::push_prop(&mut raw, "END", "VEVENT");
     super::push_prop(&mut raw, "END", "VCALENDAR");
-    let patch = EventEditorPatch {
-        categories: Some(details.categories.clone()),
-        html: details.html.clone(),
-        ..Default::default()
-    }
-    .validated()?;
-    apply(&raw, &event.uid, None, &patch)
+    Ok(raw)
 }
 
 fn index(parts: &CalendarParts, uid: &str, occurrence: Option<i64>) -> Option<usize> {
@@ -395,6 +432,20 @@ fn index(parts: &CalendarParts, uid: &str, occurrence: Option<i64>) -> Option<us
     parts.components.iter().position(|c| {
         CalendarParts::event_key(c, &zones)
             .is_some_and(|key| key.uid == uid && key.recurrence_id_ms == occurrence)
+    })
+}
+
+fn description(component: &Component) -> Option<String> {
+    component.own_lines().find_map(|line| {
+        let (key, _, value) = split_prop(line)?;
+        (key == "DESCRIPTION").then(|| unescape(value).trim().to_owned())
+    })
+}
+
+fn recurrence_rule(component: &Component) -> Option<&str> {
+    component.own_lines().find_map(|line| {
+        let (key, _, value) = split_prop(line)?;
+        (key == "RRULE").then_some(value)
     })
 }
 
@@ -425,11 +476,88 @@ fn values(component: &Component) -> EventEditorDetails {
     result
 }
 
+/// A stale alternate body must never replace a newer plain DESCRIPTION.
+/// Only insignificant line-ending/outer whitespace differences are ignored.
+fn consistent_html(component: &Component, html: &str) -> bool {
+    let plain = description(component).unwrap_or_default();
+    html_plain_text(html).replace("\r\n", "\n").trim() == plain.replace("\r\n", "\n").trim()
+}
+
+/// Visible text paired with an explicitly edited HTML description. Callers
+/// writing nonempty HTML must save this as DESCRIPTION in the same edit.
+/// Empty HTML only removes formatting; it does not clear DESCRIPTION.
+pub fn html_plain_text(html: &str) -> String {
+    crate::mime::html_to_text(html)
+}
+
+/// Category hints do not need to render or sanitize an event's (possibly
+/// large imported) description just to read its category names.
+pub(crate) fn category_names(raw: &str, uid: &str) -> Vec<String> {
+    let parts = CalendarParts::parse(raw);
+    index(&parts, uid, None)
+        .map(|index| values(&parts.components[index]).categories)
+        .unwrap_or_default()
+}
+
+/// Use a materialized Graph instance as the baseline of an editor operation.
+/// Its provider UID stays in its own row; only this temporary copy names the
+/// locally authored master. Other instances and private properties are retained.
+pub(crate) fn with_occurrence_copy(
+    raw: &str,
+    uid: &str,
+    instance: &str,
+    instance_uid: &str,
+    original: i64,
+) -> Option<String> {
+    let mut parts = CalendarParts::parse(raw);
+    let incoming = CalendarParts::parse(instance);
+    let selected = index(&incoming, instance_uid, Some(original))?;
+    let mut component = incoming.components[selected].clone();
+    let mut depth = 0usize;
+    for line in &mut component.lines {
+        if line.to_ascii_uppercase().starts_with("BEGIN:") {
+            depth += 1;
+        } else if line.to_ascii_uppercase().starts_with("END:") {
+            depth = depth.saturating_sub(1);
+        } else if depth == 1 && property_is(line, &["UID"]) {
+            *line = format!("UID:{uid}");
+        }
+    }
+    if let Some(selected) = index(&parts, uid, Some(original)) {
+        parts.components[selected] = component;
+    } else {
+        parts.components.push(component);
+    }
+    for zone in incoming
+        .components
+        .iter()
+        .filter(|part| part.kind == "VTIMEZONE")
+    {
+        let id = CalendarParts::zone_id(zone);
+        if !parts
+            .components
+            .iter()
+            .any(|part| part.kind == "VTIMEZONE" && CalendarParts::zone_id(part) == id)
+        {
+            parts.components.push(zone.clone());
+        }
+    }
+    Some(parts.render())
+}
+
 pub fn read(raw: &str, uid: &str, occurrence: Option<i64>) -> EventEditorDetails {
     let parts = CalendarParts::parse(raw);
     let mut result = index(&parts, uid, occurrence)
         .or_else(|| index(&parts, uid, None))
-        .map(|i| values(&parts.components[i]))
+        .map(|i| {
+            let component = &parts.components[i];
+            let mut details = values(component);
+            details.html = details
+                .html
+                .filter(|html| consistent_html(component, html))
+                .map(|html| sanitize_html(&html));
+            details
+        })
         .unwrap_or_default();
     let zones = parts.zones();
     result.has_overrides = parts.components.iter().any(|c| {
@@ -473,9 +601,16 @@ pub(crate) fn apply(
     occurrence: Option<i64>,
     patch: &EventEditorPatch,
 ) -> Result<String> {
-    if patch.categories.is_none() && patch.html.is_none() && patch.rrule.is_none() {
-        return Ok(raw.to_owned());
-    }
+    apply_with_local_zone(raw, uid, occurrence, patch, None)
+}
+
+fn apply_with_local_zone(
+    raw: &str,
+    uid: &str,
+    occurrence: Option<i64>,
+    patch: &EventEditorPatch,
+    local_zone: Option<&str>,
+) -> Result<String> {
     if occurrence.is_some() && patch.rrule.is_some() {
         return Err(CoreError::Other(
             "change the repeating pattern for all events, not one occurrence".into(),
@@ -484,8 +619,20 @@ pub(crate) fn apply(
     let mut parts = CalendarParts::parse(raw);
     let master = index(&parts, uid, None)
         .ok_or_else(|| CoreError::NotFound("event's calendar copy".into()))?;
+    let existing_rule = recurrence_rule(&parts.components[master]);
+    validate_until(
+        &parts.components[master],
+        patch.rrule.as_deref().or(existing_rule),
+    )?;
+    if patch.categories.is_none() && patch.html.is_none() && patch.rrule.is_none() {
+        return Ok(raw.to_owned());
+    }
     let zones = parts.zones();
-    if patch.rrule.is_some()
+    let rule_changed = patch
+        .rrule
+        .as_ref()
+        .is_some_and(|rule| existing_rule.unwrap_or("") != rule);
+    if rule_changed
         && parts.components.iter().enumerate().any(|(i, c)| {
             i != master
                 && CalendarParts::event_key(c, &zones)
@@ -515,6 +662,18 @@ pub(crate) fn apply(
         }
     };
     let before = values(&parts.components[selected]);
+    validate_until(
+        &parts.components[selected],
+        patch.rrule.as_deref().or(before.rrule.as_deref()),
+    )?;
+    if let Some(html) = patch.html.as_deref().filter(|html| !html.is_empty())
+        && !consistent_html(&parts.components[selected], html)
+    {
+        return Err(CoreError::Other(
+            "the formatted description does not match the event text".into(),
+        ));
+    }
+    let before_description = description(&parts.components[selected]);
     let inherited = if occurrence.is_none() {
         parts
             .components
@@ -530,7 +689,9 @@ pub(crate) fn apply(
                             .categories
                             .clone()
                             .filter(|_| own.categories == before.categories),
-                        html: patch.html.clone().filter(|_| own.html == before.html),
+                        html: patch.html.clone().filter(|_| {
+                            own.html == before.html && description(component) == before_description
+                        }),
                         ..Default::default()
                     },
                 ))
@@ -564,20 +725,33 @@ pub(crate) fn apply(
     }
     // A named clock keeps the appointment at the chosen wall time across DST
     // and when another device reads this calendar. Never rewrite a server's
-    // existing zone. Fall back to UTC if the OS cannot identify its zone.
+    // existing zone. An unavailable local zone is an actionable failure,
+    // not a promise of local-clock recurrence secretly stored in UTC.
     let local_clock = before.rrule.is_none() && patch.rrule.as_ref().is_some_and(|r| !r.is_empty());
-    let zone = local_clock
-        .then(|| {
-            std::env::var("TZ")
-                .ok()
-                .filter(|id| jiff::tz::db().get(id).is_ok())
-                .or_else(|| iana_time_zone::get_timezone().ok())
+    let needs_local_zone = local_clock
+        && parts.components[selected].own_lines().any(|line| {
+            split_prop(line).is_some_and(|(name, params, value)| {
+                name == "DTSTART" && super::param(&params, "TZID").is_none() && value.ends_with('Z')
+            })
+        });
+    let zone = if needs_local_zone {
+        Some(match local_zone {
+            Some(id) => (id.to_owned(), jiff::tz::db().get(id).map_err(|_| CoreError::Other("the local time zone is unavailable; configure an IANA time zone before creating a timed repeating event".into()))?),
+            None => super::timezones::local_zone()?,
         })
-        .flatten()
-        .and_then(|id| jiff::tz::db().get(&id).ok().map(|zone| (id, zone)));
+    } else {
+        None
+    };
     let mut depth = 0usize;
     let mut lines = Vec::new();
     for line in &parts.components[selected].lines {
+        // RFC 5545 properties precede nested components.
+        if depth == 1
+            && (line.to_ascii_uppercase().starts_with("BEGIN:")
+                || line.eq_ignore_ascii_case("END:VEVENT"))
+        {
+            lines.append(&mut additions);
+        }
         if line.eq_ignore_ascii_case("BEGIN:VEVENT") {
             depth = 1;
         } else if line.to_ascii_uppercase().starts_with("BEGIN:") {
@@ -588,7 +762,8 @@ pub(crate) fn apply(
             && ((patch.categories.is_some() && property_is(line, &["CATEGORIES"]))
                 || (patch.html.is_some()
                     && property_is(line, &["X-ALT-DESC", "STYLED-DESCRIPTION"]))
-                || (patch.rrule.is_some() && property_is(line, &["RRULE"])))
+                || (patch.rrule.is_some() && property_is(line, &["RRULE"]))
+                || (patch.rrule.as_deref() == Some("") && property_is(line, &["EXDATE", "RDATE"])))
         {
             continue;
         }
@@ -613,6 +788,15 @@ pub(crate) fn apply(
         lines.push(line);
     }
     parts.components[selected].lines = lines;
+    // Embed every newly used IANA clock, including older records that named
+    // one without its definition. Existing server definitions always win.
+    let ids = parts.components[selected]
+        .own_lines()
+        .filter_map(super::line_tzid)
+        .collect::<Vec<_>>();
+    for id in ids {
+        super::timezones::ensure(&mut parts, &id)?;
+    }
     let mut result = parts.render();
     for (original, patch) in inherited {
         if !patch.is_empty() {
@@ -620,6 +804,25 @@ pub(crate) fn apply(
         }
     }
     Ok(result)
+}
+
+/// UNTIL has the DTSTART value type; timed editor rules use an explicit UTC
+/// instant. Called on every save, including a timed/all-day mode-only change.
+fn validate_until(component: &Component, rule: Option<&str>) -> Result<()> {
+    let Some(until) = rule.and_then(|r| r.split(';').find_map(|p| p.strip_prefix("UNTIL="))) else {
+        return Ok(());
+    };
+    let all_day = component
+        .own_lines()
+        .find(|line| property_is(line, &["DTSTART"]))
+        .and_then(split_prop)
+        .is_some_and(|(_, _, value)| !value.contains('T'));
+    if super::parse_dt(until).is_none_or(|(_, date)| date != all_day)
+        || (!all_day && !until.ends_with('Z'))
+    {
+        return Err(CoreError::Other("the repeat end must be a date for an all-day event or a UTC date-time for a timed event; choose the repeat end again".into()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -637,7 +840,11 @@ mod tests {
         }
         .validated()
         .unwrap();
-        let raw = apply(RAW, "test", None, &patch).unwrap();
+        let fixture = RAW.replace(
+            "SUMMARY:Plan",
+            "SUMMARY:Plan\r\nDESCRIPTION:Agenda underlined",
+        );
+        let raw = apply(&fixture, "test", None, &patch).unwrap();
         let details = read(&raw, "test", None);
         assert_eq!(details.categories, patch.categories.unwrap());
         assert_eq!(
@@ -674,9 +881,76 @@ mod tests {
             "FREQ=WEEKLY;BYDAY=-1FR",
             "FREQ=MONTHLY;BYDAY=MO,TU",
             "FREQ=YEARLY;BYDAY=2FR",
+            "FREQ=MONTHLY;BYMONTHDAY=0",
+            "FREQ=MONTHLY;BYMONTHDAY=32",
+            "FREQ=MONTHLY;BYMONTHDAY=-1",
+            "FREQ=MONTHLY;BYMONTHDAY=1,15",
+            "FREQ=MONTHLY;BYMONTHDAY=1;BYDAY=1MO",
+            "FREQ=MONTHLY;BYMONTHDAY=1;BYMONTHDAY=2",
+            "FREQ=YEARLY;BYMONTHDAY=1",
+            "FREQ=WEEKLY;BYMONTHDAY=1",
+            "FREQ=DAILY;BYMONTHDAY=1",
         ] {
             assert!(validate_rule(rule).is_err(), "{rule}");
         }
+    }
+
+    #[test]
+    fn monthly_explicit_day_is_validated_mapped_and_preserved() {
+        let start = super::super::parse_dt("20260115T090000Z").unwrap().0;
+        for day in [1, 15, 31] {
+            let rule = format!("FREQ=MONTHLY;BYMONTHDAY={day};COUNT=3");
+            validate_rule(&rule).unwrap();
+            let graph = graph_recurrence(Some(&rule), start).unwrap();
+            assert_eq!(graph["pattern"]["type"], "absoluteMonthly");
+            assert_eq!(graph["pattern"]["dayOfMonth"], day);
+            assert_eq!(graph["range"]["startDate"], "2026-01-15");
+            assert_eq!(graph["range"]["numberOfOccurrences"], 3);
+            let raw = RAW
+                .replace("DTSTART:20261210T090000Z", "DTSTART:20260115T090000Z")
+                .replace("DTEND:20261210T100000Z", "DTEND:20260115T100000Z");
+            let changed = apply_with_local_zone(
+                &raw,
+                "test",
+                None,
+                &EventEditorPatch {
+                    rrule: Some(rule.clone()),
+                    ..Default::default()
+                },
+                Some("UTC"),
+            )
+            .unwrap();
+            assert_eq!(
+                read(&changed, "test", None).rrule.as_deref(),
+                Some(rule.as_str())
+            );
+            assert_eq!(parse_ics(&changed)[0].starts_at_ms, start);
+        }
+        // A server's unsupported pattern remains opaque on a metadata-only
+        // edit: it must not be rewritten into an implicit DTSTART day.
+        let unsupported = "FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=3";
+        let raw = RAW.replace(
+            "SUMMARY:Plan",
+            &format!("RRULE:{unsupported}\r\nSUMMARY:Plan"),
+        );
+        let changed = apply(
+            &raw,
+            "test",
+            None,
+            &EventEditorPatch {
+                categories: Some(vec!["New".into()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            read(&changed, "test", None).rrule.as_deref(),
+            Some(unsupported)
+        );
+        assert_eq!(
+            parse_ics(&changed)[0].starts_at_ms,
+            parse_ics(&raw)[0].starts_at_ms
+        );
     }
 
     #[test]
@@ -744,7 +1018,7 @@ mod tests {
         assert_eq!(recurrence["range"]["startDate"], "2026-12-11");
         assert_eq!(
             recurrence["range"]["recurrenceTimeZone"],
-            "Europe/Copenhagen"
+            "Romance Standard Time"
         );
         let until = graph_recurrence_in(
             Some("FREQ=WEEKLY;UNTIL=20261230T230000Z"),
@@ -754,6 +1028,12 @@ mod tests {
         .unwrap();
         assert_eq!(until["range"]["endDate"], "2026-12-31");
         assert!(graph_recurrence(None, start).unwrap().is_null());
+        assert!(graph_recurrence_in(Some("FREQ=DAILY"), start, Some("Mars/Clock")).is_err());
+        assert!(graph_recurrence(Some("FREQ=DAILY;COUNT=1000"), start).is_err());
+        assert_eq!(
+            graph_recurrence(Some("FREQ=DAILY;COUNT=999"), start).unwrap()["range"]["numberOfOccurrences"],
+            999
+        );
     }
 
     #[test]
@@ -795,5 +1075,540 @@ mod tests {
             vec!["New"]
         );
         assert_eq!(read(&changed, "test", Some(own)).categories, vec!["Own"]);
+    }
+
+    #[test]
+    fn graph_imports_preserve_large_metadata_without_editor_limits() {
+        let html = format!(
+            "<p>{}</p><script>hidden()</script>",
+            "large description ".repeat(20_000)
+        );
+        let details = EventEditorDetails {
+            html: Some(html.clone()),
+            categories: (0..40).map(|i| format!("category {i}")).collect(),
+            ..Default::default()
+        };
+        assert!(html.len() > 256 * 1024);
+        assert!(
+            EventEditorPatch {
+                html: Some(html.clone()),
+                ..Default::default()
+            }
+            .validated()
+            .is_err()
+        );
+        assert!(
+            EventEditorPatch {
+                categories: Some(details.categories.clone()),
+                ..Default::default()
+            }
+            .validated()
+            .is_err()
+        );
+        let event = super::super::IcsEvent {
+            uid: "large".into(),
+            starts_at_ms: super::super::parse_dt("20261210T090000Z").unwrap().0,
+            description: Some(html_plain_text(&html)),
+            ..Default::default()
+        };
+        let raw = event_copy(&event, &details).unwrap();
+        let parts = CalendarParts::parse(&raw);
+        let imported = values(&parts.components[0]);
+        assert_eq!(imported.categories, details.categories);
+        assert_eq!(imported.html.as_deref(), Some(html.as_str()));
+        assert_eq!(parse_ics(&raw)[0].description, event.description);
+        let opened = read(&raw, "large", None);
+        assert_eq!(opened.categories.len(), 40);
+        assert_eq!(
+            html_plain_text(opened.html.as_deref().unwrap()),
+            event.description.unwrap()
+        );
+        assert!(!opened.html.as_deref().unwrap().contains("<script>"));
+        assert_eq!(
+            apply(&raw, "large", None, &EventEditorPatch::default()).unwrap(),
+            raw
+        );
+    }
+
+    #[test]
+    fn categories_keep_the_users_insertion_order() {
+        let patch = EventEditorPatch {
+            categories: Some(vec![
+                "Zebra".into(),
+                " Alpha ".into(),
+                "Zebra".into(),
+                "".into(),
+                "Beta".into(),
+            ]),
+            ..Default::default()
+        }
+        .validated()
+        .unwrap();
+        assert_eq!(
+            patch.categories.as_ref().unwrap(),
+            &["Zebra", "Alpha", "Beta"]
+        );
+        let changed = apply(RAW, "test", None, &patch).unwrap();
+        assert_eq!(
+            read(&changed, "test", None).categories,
+            patch.categories.unwrap()
+        );
+    }
+
+    #[test]
+    fn properties_are_before_alarms_and_alarm_bytes_and_unknown_order_survive() {
+        let raw = RAW
+            .replace("SUMMARY:Plan", "SUMMARY:Plan\r\nDESCRIPTION:Agenda")
+            .replace("X-OTHER:keep", "X-OTHER:keep\r\nX-SECOND:also keep");
+        let changed = apply(
+            &raw,
+            "test",
+            None,
+            &EventEditorPatch {
+                categories: Some(vec!["New".into()]),
+                html: Some("<b>Agenda</b>".into()),
+                rrule: Some("FREQ=DAILY;COUNT=2".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let parts = CalendarParts::parse(&changed);
+        let event = &parts.components[index(&parts, "test", None).unwrap()];
+        let alarm = event
+            .lines
+            .iter()
+            .position(|l| l == "BEGIN:VALARM")
+            .unwrap();
+        for name in ["CATEGORIES", "X-ALT-DESC", "RRULE"] {
+            assert!(
+                event
+                    .lines
+                    .iter()
+                    .position(|l| property_is(l, &[name]))
+                    .unwrap()
+                    < alarm,
+                "{name}"
+            );
+        }
+        assert_eq!(
+            &event.lines[alarm..event.lines.len() - 1],
+            &[
+                "BEGIN:VALARM",
+                "ACTION:DISPLAY",
+                "TRIGGER:-PT15M",
+                "END:VALARM"
+            ]
+        );
+        let unknowns = event
+            .own_lines()
+            .filter(|l| l.starts_with("X-OTHER:") || l.starts_with("X-SECOND:"))
+            .collect::<Vec<_>>();
+        assert_eq!(unknowns, ["X-OTHER:keep", "X-SECOND:also keep"]);
+    }
+
+    #[test]
+    fn html_inheritance_requires_plain_and_html_to_match_and_clearing_is_explicit() {
+        let master = RAW.replace(
+            "SUMMARY:Plan",
+            "SUMMARY:Plan\r\nDESCRIPTION:Agenda\r\nX-ALT-DESC;FMTTYPE=text/html:<b>Agenda</b>",
+        );
+        let overrides = "BEGIN:VEVENT\r\nUID:test\r\nRECURRENCE-ID:20261211T090000Z\r\nDTSTART:20261211T090000Z\r\nDESCRIPTION:Agenda\r\nX-ALT-DESC;FMTTYPE=text/html:<b>Agenda</b>\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:test\r\nRECURRENCE-ID:20261212T090000Z\r\nDTSTART:20261212T090000Z\r\nDESCRIPTION:My own agenda\r\nX-ALT-DESC;FMTTYPE=text/html:<b>Agenda</b>\r\nEND:VEVENT\r\nEND:VCALENDAR";
+        let raw = master.replace("END:VCALENDAR", overrides);
+        let inherited = super::super::parse_dt("20261211T090000Z").unwrap().0;
+        let own = super::super::parse_dt("20261212T090000Z").unwrap().0;
+        assert_eq!(
+            read(&raw, "test", Some(inherited)).html.as_deref(),
+            Some("<b>Agenda</b>")
+        );
+        assert_eq!(read(&raw, "test", Some(own)).html, None);
+        let formatted = apply(
+            &raw,
+            "test",
+            None,
+            &EventEditorPatch {
+                html: Some("<i>Agenda</i>".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            read(&formatted, "test", Some(inherited)).html.as_deref(),
+            Some("<i>Agenda</i>")
+        );
+        let parts = CalendarParts::parse(&formatted);
+        assert_eq!(
+            values(&parts.components[index(&parts, "test", Some(own)).unwrap()])
+                .html
+                .as_deref(),
+            Some("<b>Agenda</b>")
+        );
+        assert_eq!(
+            parse_ics(&formatted)
+                .into_iter()
+                .find(|e| e.recurrence_id_ms == Some(own))
+                .unwrap()
+                .description
+                .as_deref(),
+            Some("My own agenda")
+        );
+        let cleared = apply(
+            &formatted,
+            "test",
+            None,
+            &EventEditorPatch {
+                html: Some(String::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(read(&cleared, "test", None).html, None);
+        assert_eq!(read(&cleared, "test", Some(inherited)).html, None);
+        assert_eq!(
+            parse_ics(&cleared)[0].description.as_deref(),
+            Some("Agenda")
+        );
+        let parts = CalendarParts::parse(&cleared);
+        assert_eq!(
+            values(&parts.components[index(&parts, "test", Some(own)).unwrap()])
+                .html
+                .as_deref(),
+            Some("<b>Agenda</b>")
+        );
+        let external = master.replace(
+            "DESCRIPTION:Agenda",
+            "DESCRIPTION:New text from another client",
+        );
+        assert_eq!(read(&external, "test", None).html, None);
+        assert_eq!(
+            parse_ics(&external)[0].description.as_deref(),
+            Some("New text from another client")
+        );
+        assert!(
+            apply(
+                &external,
+                "test",
+                None,
+                &EventEditorPatch {
+                    html: Some("<b>Agenda</b>".into()),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn recurrence_removal_clears_dates_but_changing_a_rule_keeps_explicit_dates() {
+        let raw = RAW.replace("SUMMARY:Plan", "RRULE:FREQ=DAILY;COUNT=3\r\nEXDATE:20261211T090000Z\r\nRDATE:20261215T090000Z\r\nSUMMARY:Plan");
+        let changed = apply(
+            &raw,
+            "test",
+            None,
+            &EventEditorPatch {
+                rrule: Some("FREQ=WEEKLY;COUNT=3".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let parts = CalendarParts::parse(&changed);
+        let event = &parts.components[index(&parts, "test", None).unwrap()];
+        assert_eq!(
+            event
+                .own_lines()
+                .filter(|l| property_is(l, &["EXDATE", "RDATE"]))
+                .collect::<Vec<_>>(),
+            ["EXDATE:20261211T090000Z", "RDATE:20261215T090000Z"]
+        );
+        let cleared = apply(
+            &changed,
+            "test",
+            None,
+            &EventEditorPatch {
+                rrule: Some(String::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let parts = CalendarParts::parse(&cleared);
+        assert!(
+            !parts.components[index(&parts, "test", None).unwrap()]
+                .own_lines()
+                .any(|l| property_is(l, &["RRULE", "EXDATE", "RDATE"]))
+        );
+        let with_override = raw.replace("END:VCALENDAR", "BEGIN:VEVENT\r\nUID:test\r\nRECURRENCE-ID:20261212T090000Z\r\nDTSTART:20261212T100000Z\r\nSUMMARY:Explicit override\r\nEND:VEVENT\r\nEND:VCALENDAR");
+        assert!(
+            apply(
+                &with_override,
+                "test",
+                None,
+                &EventEditorPatch {
+                    rrule: Some(String::new()),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            apply(
+                &with_override,
+                "test",
+                None,
+                &EventEditorPatch {
+                    rrule: Some("FREQ=WEEKLY".into()),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        let unchanged_rule = apply(
+            &with_override,
+            "test",
+            None,
+            &EventEditorPatch {
+                rrule: Some("FREQ=DAILY;COUNT=3".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(parse_ics(&unchanged_rule).len(), 2);
+        assert_eq!(
+            parse_ics(&unchanged_rule)[1].summary.as_deref(),
+            Some("Explicit override")
+        );
+    }
+
+    #[test]
+    fn until_type_is_validated_even_when_the_rule_patch_is_absent() {
+        let timed = RAW.replace(
+            "SUMMARY:Plan",
+            "RRULE:FREQ=DAILY;UNTIL=20261220T090000Z\r\nSUMMARY:Plan",
+        );
+        assert!(apply(&timed, "test", None, &EventEditorPatch::default()).is_ok());
+        let all_day = timed
+            .replace("DTSTART:20261210T090000Z", "DTSTART;VALUE=DATE:20261210")
+            .replace("DTEND:20261210T100000Z", "DTEND;VALUE=DATE:20261211");
+        assert!(apply(&all_day, "test", None, &EventEditorPatch::default()).is_err());
+        let all_day = all_day.replace("UNTIL=20261220T090000Z", "UNTIL=20261220");
+        assert!(apply(&all_day, "test", None, &EventEditorPatch::default()).is_ok());
+        assert!(
+            apply(
+                &timed.replace("UNTIL=20261220T090000Z", "UNTIL=20261220"),
+                "test",
+                None,
+                &EventEditorPatch::default()
+            )
+            .is_err()
+        );
+        assert!(
+            apply(
+                &timed.replace("UNTIL=20261220T090000Z", "UNTIL=20261220T090000"),
+                "test",
+                None,
+                &EventEditorPatch::default()
+            )
+            .is_err()
+        );
+    }
+
+    fn move_series(raw: &str, by: i64) -> String {
+        let before = parse_ics(raw)
+            .into_iter()
+            .find(|e| e.uid == "test" && e.recurrence_id_ms.is_none())
+            .unwrap();
+        super::super::edit::edited(
+            raw,
+            &super::super::edit::EventEdit {
+                uid: &before.uid,
+                sequence: before.sequence + 1,
+                stamp_ms: before.starts_at_ms,
+                starts_at: before.starts_at_ms + by,
+                ends_at: before.ends_at_ms.map(|end| end + by),
+                all_day: before.all_day,
+                summary: before.summary.as_deref(),
+                location: before.location.as_deref(),
+                description: before.description.as_deref(),
+                url: before.url.as_deref(),
+                join_url: before.join_url.as_deref(),
+                status: before.status.as_deref(),
+                rrule: before.rrule.as_deref(),
+                organizer: None,
+                client_schedules: false,
+                attendees: vec![],
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn new_local_recurrence_embeds_its_clock_and_later_edits_survive_dst() {
+        let raw = RAW
+            .replace("20261210T090000Z", "20260322T080000Z")
+            .replace("20261210T100000Z", "20260322T090000Z");
+        let created = apply_with_local_zone(
+            &raw,
+            "test",
+            None,
+            &EventEditorPatch {
+                rrule: Some("FREQ=WEEKLY;COUNT=3".into()),
+                ..Default::default()
+            },
+            Some("Europe/Copenhagen"),
+        )
+        .unwrap();
+        let parts = CalendarParts::parse(&created);
+        assert!(parts.zones().contains_key("Europe/Copenhagen"));
+        let moved = move_series(&created, 3_600_000);
+        let event = parse_ics(&moved).remove(0);
+        assert_eq!(event.tzid.as_deref(), Some("Europe/Copenhagen"));
+        let occurrences = crate::caldav::rrule::expand(
+            event.rrule.as_deref().unwrap(),
+            event.starts_at_ms,
+            3_600_000,
+            false,
+            Some(&moved),
+            event.starts_at_ms - 1,
+            event.starts_at_ms + 22 * 86_400_000,
+        )
+        .unwrap();
+        assert_eq!(occurrences.len(), 3);
+        let zone = jiff::tz::db().get("Europe/Copenhagen").unwrap();
+        for occurrence in &occurrences {
+            assert_eq!(
+                super::super::iana_wall(&zone, occurrence.start)
+                    .unwrap()
+                    .time()
+                    .to_string(),
+                "10:00:00"
+            );
+        }
+        assert_eq!(
+            occurrences[1].start - occurrences[0].start,
+            7 * 86_400_000 - 3_600_000
+        );
+        assert!(
+            apply_with_local_zone(
+                &raw,
+                "test",
+                None,
+                &EventEditorPatch {
+                    rrule: Some("FREQ=WEEKLY".into()),
+                    ..Default::default()
+                },
+                Some("Missing/Local")
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn existing_named_clocks_without_definitions_are_not_converted_to_utc() {
+        let raw = RAW
+            .replace(
+                "DTSTART:20261210T090000Z",
+                "DTSTART;TZID=Europe/Copenhagen:20260322T090000",
+            )
+            .replace(
+                "DTEND:20261210T100000Z",
+                "DTEND;TZID=Europe/Copenhagen:20260322T100000",
+            )
+            .replace("SUMMARY:Plan", "RRULE:FREQ=WEEKLY;COUNT=3\r\nSUMMARY:Plan");
+        let moved = move_series(&raw, 3_600_000);
+        assert_eq!(
+            time_zone(&moved, "test").as_deref(),
+            Some("Europe/Copenhagen")
+        );
+        let event = parse_ics(&moved).remove(0);
+        let clock = super::super::repetition(&moved).0;
+        assert_eq!(
+            clock.wall(event.starts_at_ms).unwrap().time().to_string(),
+            "10:00:00"
+        );
+        let occurrences = crate::caldav::rrule::expand(
+            event.rrule.as_deref().unwrap(),
+            event.starts_at_ms,
+            3_600_000,
+            false,
+            Some(&moved),
+            event.starts_at_ms - 1,
+            event.starts_at_ms + 22 * 86_400_000,
+        )
+        .unwrap();
+        assert_eq!(occurrences.len(), 3);
+        assert_eq!(
+            occurrences[1].start - occurrences[0].start,
+            7 * 86_400_000 - 3_600_000
+        );
+        for occurrence in occurrences {
+            assert_eq!(
+                clock.wall(occurrence.start).unwrap().time().to_string(),
+                "10:00:00"
+            );
+        }
+    }
+
+    #[test]
+    fn embedded_server_clocks_win_even_for_unknown_or_conflicting_iana_names() {
+        for id in ["Arbitrary/Server Clock", "Europe/Copenhagen"] {
+            let raw = RAW.replace("BEGIN:VEVENT", &format!("BEGIN:VTIMEZONE\r\nTZID:{id}\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0530\r\nTZOFFSETTO:+0530\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT"))
+                .replace("DTSTART:20261210T090000Z", &format!("DTSTART;TZID=\"{id}\":20260322T090000"))
+                .replace("DTEND:20261210T100000Z", &format!("DTEND;TZID=\"{id}\":20260322T100000"));
+            let created = apply(
+                &raw,
+                "test",
+                None,
+                &EventEditorPatch {
+                    rrule: Some("FREQ=WEEKLY;COUNT=3".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let moved = move_series(&created, 3_600_000);
+            let parts = CalendarParts::parse(&moved);
+            assert_eq!(
+                parts
+                    .components
+                    .iter()
+                    .filter(|c| c.kind == "VTIMEZONE")
+                    .count(),
+                1
+            );
+            assert_eq!(time_zone(&moved, "test").as_deref(), Some(id));
+            let event = parse_ics(&moved).remove(0);
+            assert_eq!(
+                super::super::fmt_utc(event.starts_at_ms),
+                "20260322T043000Z"
+            );
+            let clock = super::super::repetition(&moved).0;
+            assert_eq!(
+                clock.wall(event.starts_at_ms).unwrap().time().to_string(),
+                "10:00:00"
+            );
+        }
+    }
+
+    #[test]
+    fn graph_instance_baselines_change_only_the_event_identity_not_alarm_uids() {
+        let instance = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:provider-instance\r\n\
+            DTSTART:20261211T090000Z\r\nRECURRENCE-ID:20261211T090000Z\r\n\
+            DESCRIPTION:Own body\r\nX-OTHER:keep\r\nBEGIN:VALARM\r\nUID:private-alarm\r\n\
+            ACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let original = super::super::parse_dt("20261211T090000Z").unwrap().0;
+        let raw =
+            with_occurrence_copy(RAW, "test", instance, "provider-instance", original).unwrap();
+        assert!(raw.contains("UID:private-alarm"));
+        assert!(raw.contains("X-OTHER:keep"));
+        assert!(!raw.contains("UID:provider-instance"));
+        assert_eq!(
+            parse_ics(&raw)
+                .iter()
+                .filter(|event| event.uid == "test")
+                .count(),
+            2
+        );
+        assert!(with_occurrence_copy(RAW, "test", instance, "wrong-instance", original).is_none());
+        assert!(
+            with_occurrence_copy(RAW, "test", instance, "provider-instance", original + 1)
+                .is_none()
+        );
     }
 }

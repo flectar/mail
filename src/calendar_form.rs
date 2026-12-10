@@ -3,14 +3,15 @@
 use crate::{
     AppWindow, CalendarDescription, CalendarEditorForm, ComposeEditorTile, EventReminders,
     compose_editor::{ComposeEditorStyle, LazyComposeEditor},
-    rich_compose::{ComposeSelection, FontFamily, RichComposeDocument, TextSize},
+    rich_compose::{ComposeSelection, RichComposeDocument},
 };
-use chrono::{Local, NaiveDate, TimeZone};
+use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use flectar_mail_core::calendar::editor::{EventEditorDetails, EventEditorPatch};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{cell::RefCell, rc::Rc};
 
 const LEADS: [i64; 10] = [0, 5, 10, 15, 30, 60, 120, 1440, 2880, 10080];
+const WEEKDAYS: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RepeatForm {
@@ -20,48 +21,119 @@ struct RepeatForm {
     count: String,
     until: String,
     custom: String,
+    weekdays: [bool; 7],
+    monthly_mode: i32,
+    month_day: String,
+    month_ordinal: i32,
+    month_weekday: i32,
 }
 
 impl RepeatForm {
     fn from_rule(rule: Option<&str>, date: &str) -> Self {
+        let date = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok();
+        let weekday = date.map_or(0, |date| date.weekday().num_days_from_monday() as usize);
         let mut form = Self {
             index: 0,
             interval: "1".into(),
             end: 0,
             count: "10".into(),
-            until: date.into(),
+            until: date.map_or_else(String::new, |date| date.format("%Y-%m-%d").to_string()),
             custom: rule.unwrap_or_default().into(),
+            weekdays: std::array::from_fn(|index| index == weekday),
+            monthly_mode: 0,
+            month_day: date.map_or(1, |date| date.day()).to_string(),
+            month_ordinal: date.map_or(0, |date| (date.day0() / 7) as i32),
+            month_weekday: weekday as i32,
         };
         let Some(rule) = rule else {
             return form;
         };
         form.index = 7;
-        let fields = rule
-            .split(';')
-            .filter_map(|p| p.split_once('='))
-            .collect::<std::collections::HashMap<_, _>>();
+        let normalized = rule.to_ascii_uppercase();
+        let mut fields = std::collections::HashMap::new();
+        for field in normalized.split(';') {
+            let Some((key, value)) = field.split_once('=') else {
+                return form;
+            };
+            if fields.insert(key, value).is_some() {
+                return form;
+            }
+        }
         if fields.keys().any(|key| {
             !matches!(
                 *key,
-                "FREQ" | "INTERVAL" | "COUNT" | "UNTIL" | "BYDAY" | "WKST"
+                "FREQ" | "INTERVAL" | "COUNT" | "UNTIL" | "BYDAY" | "BYMONTHDAY" | "WKST"
             )
         }) || fields.get("WKST").is_some_and(|day| *day != "MO")
+            || (fields.contains_key("COUNT") && fields.contains_key("UNTIL"))
         {
             return form;
         }
-        let index = match (fields.get("FREQ").copied(), fields.get("BYDAY").copied()) {
-            (Some("DAILY"), None) => 1,
-            (Some("WEEKLY"), None) => 2,
-            (Some("WEEKLY"), Some("MO,TU,WE,TH,FR")) => 3,
-            (Some("MONTHLY"), None) => 5,
-            (Some("YEARLY"), None) => 6,
+        let byday = fields.get("BYDAY").copied();
+        let bymonthday = fields.get("BYMONTHDAY").copied();
+        let index = match fields.get("FREQ").copied() {
+            Some("DAILY") if byday.is_none() && bymonthday.is_none() => 1,
+            Some("WEEKLY") if bymonthday.is_none() => {
+                if let Some(days) = byday {
+                    form.weekdays = [false; 7];
+                    for day in days.split(',') {
+                        let Some(index) = WEEKDAYS.iter().position(|code| *code == day) else {
+                            return form;
+                        };
+                        form.weekdays[index] = true;
+                    }
+                }
+                if form.weekdays == [true, true, true, true, true, false, false] {
+                    3
+                } else {
+                    2
+                }
+            }
+            Some("MONTHLY") => {
+                match (byday, bymonthday) {
+                    (None, None) => {}
+                    (None, Some(day)) => {
+                        let Some(day) =
+                            day.parse::<u32>().ok().filter(|day| (1..=31).contains(day))
+                        else {
+                            return form;
+                        };
+                        form.month_day = day.to_string();
+                    }
+                    (Some(day), None) => {
+                        if day.len() < 3 || !day.is_ascii() {
+                            return form;
+                        }
+                        let (ordinal, day) = day.split_at(day.len() - 2);
+                        let Some(weekday) = WEEKDAYS.iter().position(|code| *code == day) else {
+                            return form;
+                        };
+                        let Some(ordinal) = ordinal
+                            .parse::<i32>()
+                            .ok()
+                            .filter(|n| (1..=5).contains(n) || (-5..=-1).contains(n))
+                        else {
+                            return form;
+                        };
+                        form.monthly_mode = 1;
+                        form.month_ordinal = if ordinal > 0 {
+                            ordinal - 1
+                        } else {
+                            4 - ordinal
+                        };
+                        form.month_weekday = weekday as i32;
+                    }
+                    _ => return form,
+                }
+                5
+            }
+            Some("YEARLY") if byday.is_none() && bymonthday.is_none() => 6,
             _ => return form,
         };
         form.index = index;
         form.interval = fields.get("INTERVAL").copied().unwrap_or("1").into();
         if index == 2 && form.interval == "2" {
             form.index = 4;
-            form.interval = "1".into();
         }
         if let Some(count) = fields.get("COUNT") {
             form.end = 1;
@@ -99,6 +171,13 @@ impl RepeatForm {
             count: ui.get_count().to_string(),
             until: ui.get_until().to_string(),
             custom: ui.get_custom_rule().to_string(),
+            weekdays: std::array::from_fn(|index| {
+                ui.get_weekdays().row_data(index).unwrap_or(false)
+            }),
+            monthly_mode: ui.get_monthly_mode(),
+            month_day: ui.get_month_day().to_string(),
+            month_ordinal: ui.get_month_ordinal(),
+            month_weekday: ui.get_month_weekday(),
         }
     }
 
@@ -107,29 +186,62 @@ impl RepeatForm {
             return Ok(String::new());
         }
         if self.index == 7 {
-            let rule = self.custom.trim().to_ascii_uppercase();
-            flectar_mail_core::calendar::editor::validate_rule(&rule).map_err(|_| "rule")?;
-            return Ok(rule);
+            flectar_mail_core::calendar::editor::validate_rule(self.custom.trim())
+                .map_err(|_| "rule")?;
+            return Ok(self.custom.clone());
         }
-        let interval = self
-            .interval
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|n| (1..=10_000).contains(n))
-            .ok_or("interval")?;
+        // "Every two weeks" is a preset, not a second multiplier on the
+        // interval field. Changing to Weekly exposes that same interval of 2.
+        let interval = if self.index == 4 {
+            2
+        } else {
+            self.interval
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|n| (1..=10_000).contains(n))
+                .ok_or("interval")?
+        };
         let mut rule = match self.index {
             1 => "FREQ=DAILY".to_owned(),
-            2 | 4 => "FREQ=WEEKLY".to_owned(),
+            2 | 4 => {
+                let days = WEEKDAYS
+                    .iter()
+                    .zip(self.weekdays)
+                    .filter_map(|(day, selected)| selected.then_some(*day))
+                    .collect::<Vec<_>>();
+                if days.is_empty() {
+                    return Err("weekdays");
+                }
+                format!("FREQ=WEEKLY;BYDAY={}", days.join(","))
+            }
             3 => "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR".to_owned(),
-            5 => "FREQ=MONTHLY".to_owned(),
+            5 => {
+                if self.monthly_mode == 0 {
+                    let day = self
+                        .month_day
+                        .trim()
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|day| (1..=31).contains(day))
+                        .ok_or("month-day")?;
+                    format!("FREQ=MONTHLY;BYMONTHDAY={day}")
+                } else {
+                    let weekday = usize::try_from(self.month_weekday)
+                        .ok()
+                        .and_then(|index| WEEKDAYS.get(index))
+                        .ok_or("month-day")?;
+                    let ordinal = match self.month_ordinal {
+                        0..=4 => self.month_ordinal + 1,
+                        5..=9 => 4 - self.month_ordinal,
+                        _ => return Err("month-day"),
+                    };
+                    format!("FREQ=MONTHLY;BYDAY={ordinal}{weekday}")
+                }
+            }
             6 => "FREQ=YEARLY".to_owned(),
             _ => return Err("rule"),
         };
-        let interval = interval
-            .checked_mul(if self.index == 4 { 2 } else { 1 })
-            .filter(|n| *n <= 10_000)
-            .ok_or("interval")?;
         if interval != 1 {
             rule.push_str(&format!(";INTERVAL={interval}"));
         }
@@ -166,6 +278,72 @@ impl RepeatForm {
     }
 }
 
+/// Rendered HTML may normalize paragraph spacing, CRLF and non-breaking
+/// spaces. Those differences are harmless; different words are not.
+fn same_description_text(a: &str, b: &str) -> bool {
+    a.split_whitespace().eq(b.split_whitespace())
+}
+
+fn load_description(
+    document: &mut RichComposeDocument,
+    html: Option<&str>,
+    description: &str,
+) -> bool {
+    document.reset();
+    if let Some(html) = html {
+        if document.load_html(html, description).is_some()
+            && same_description_text(&document.plain_text(), description)
+        {
+            return true;
+        }
+        // Foreign HTML is only a formatting source after its rendered plain
+        // text has been checked against the authoritative DESCRIPTION. An
+        // occurrence's own text must never be replaced by its series' HTML.
+        let mut rich = RichComposeDocument::default();
+        if rich.load_foreign_html(html).is_some()
+            && same_description_text(&rich.plain_text(), description)
+        {
+            *document = rich;
+            return true;
+        }
+    }
+    document.reset();
+    document.load(description, 0, 0);
+    false
+}
+
+fn reminder_minutes(amount: &str, unit: i32) -> Option<i64> {
+    let multiplier = match unit {
+        0 => 1,
+        1 => 60,
+        2 => 1440,
+        3 => 10080,
+        _ => return None,
+    };
+    amount
+        .trim()
+        .parse::<i64>()
+        .ok()?
+        .checked_mul(multiplier)
+        .filter(|value| (0..=flectar_mail_core::calendar::alarms::MAX_LEAD_MINUTES).contains(value))
+}
+
+fn with_suggested_category(current: &str, suggestion: &str) -> String {
+    let suggestion = suggestion.trim();
+    let mut categories = current
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+    if suggestion.is_empty() || categories.contains(&suggestion) {
+        return current.to_owned();
+    }
+    // Choosing an existing category appends it. Never overwrite a typed
+    // category just because its name happens to be a prefix of this one.
+    categories.push(suggestion);
+    categories.join("; ")
+}
+
 #[derive(Default)]
 pub(crate) struct CalendarForm {
     document: RichComposeDocument,
@@ -190,20 +368,15 @@ impl CalendarForm {
         other_reminders: bool,
         creating: bool,
     ) {
-        self.document.reset();
-        if !details.html.as_deref().is_some_and(|html| {
-            self.document
-                .load_html(html, description)
-                .or_else(|| self.document.load_foreign_html(html))
-                .is_some()
-        }) {
-            self.document.load(description, 0, 0);
-        }
+        let rich_loaded =
+            load_description(&mut self.document, details.html.as_deref(), description);
         self.document.mark_saved();
         self.opened_text = self.document.text().to_owned();
         self.opened_html = self.document.body_html();
         app.global::<CalendarDescription>().set_preedit("".into());
         app.global::<CalendarDescription>().set_scroll_y(0.0);
+        app.global::<CalendarDescription>()
+            .set_link_editor_open(false);
         self.opened_categories = details.categories.join("; ");
         self.creating = creating;
         reminders.sort_unstable();
@@ -224,9 +397,31 @@ impl CalendarForm {
         ui.set_count(repeat.count.into());
         ui.set_end_index(repeat.end);
         ui.set_until(repeat.until.into());
+        ui.set_weekdays(ModelRc::new(VecModel::from(repeat.weekdays.to_vec())));
+        ui.set_monthly_mode(repeat.monthly_mode);
+        ui.set_month_day(repeat.month_day.into());
+        ui.set_month_ordinal(repeat.month_ordinal);
+        ui.set_month_weekday(repeat.month_weekday);
         ui.set_recurrence_changeable(!details.has_overrides);
         ui.set_custom_reminder("".into());
+        ui.set_reminder_unit(0);
         ui.set_error("".into());
+        ui.set_recurrence_error("".into());
+        ui.set_reminder_error("".into());
+        ui.set_description_error("".into());
+        ui.set_description_notice(
+            if !rich_loaded
+                && details
+                    .html
+                    .as_ref()
+                    .is_some_and(|html| !html.trim().is_empty())
+            {
+                ui.invoke_validation_error("description-format".into())
+            } else {
+                "".into()
+            },
+        );
+        ui.set_categories_error("".into());
         ui.set_other_reminders(other_reminders);
         self.opened_repeat = Some(RepeatForm::read(app));
         self.apply_reminders(app);
@@ -244,32 +439,71 @@ impl CalendarForm {
     pub(crate) fn patch(&self, app: &AppWindow) -> Result<EventEditorPatch, String> {
         let ui = app.global::<CalendarEditorForm>();
         let categories = ui.get_categories().to_string();
+        let parsed_categories = categories
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        ui.set_categories_error("".into());
+        ui.set_recurrence_error("".into());
+        ui.set_description_error("".into());
+        if categories != self.opened_categories
+            && (parsed_categories.len() > 32
+                || parsed_categories
+                    .iter()
+                    .any(|category| category.len() > 256 || category.chars().any(char::is_control)))
+        {
+            let error = ui.invoke_validation_error("categories".into());
+            ui.set_categories_error(error.clone());
+            return Err(error.to_string());
+        }
+        if (self.creating || self.reminders != self.opened_reminders)
+            && self.reminders.len() > ui.get_most_reminders().max(0) as usize
+        {
+            let error = ui.invoke_validation_error("reminder-limit".into());
+            ui.set_reminder_error(error.clone());
+            return Err(error.to_string());
+        }
+        let html = self
+            .description_changed()
+            .then(|| self.document.body_html().unwrap_or_default());
+        if html.as_ref().is_some_and(|html| html.len() > 256 * 1024) {
+            let error = ui.invoke_validation_error("description".into());
+            ui.set_description_error(error.clone());
+            return Err(error.to_string());
+        }
         let repeat = RepeatForm::read(app);
         let rule_changed = self
             .opened_repeat
             .as_ref()
             .is_some_and(|opened| *opened != repeat);
-        let rrule = if rule_changed {
+        let rrule = if rule_changed && ui.get_recurrence_changeable() {
+            let start_date = app.global::<crate::CalendarEditorTimes>().get_start_date();
+            if repeat.end == 2
+                && repeat.index != 0
+                && repeat.index != 7
+                && repeat.until.as_str() < start_date.as_str()
+            {
+                let error = ui.invoke_validation_error("until".into());
+                ui.set_recurrence_error(error.clone());
+                return Err(error.to_string());
+            }
             Some(
                 repeat
                     .rule(app.global::<crate::CalendarEditorTimes>().get_all_day())
-                    .map_err(|code| ui.invoke_validation_error(code.into()).to_string())?,
+                    .map_err(|code| {
+                        let error = ui.invoke_validation_error(code.into());
+                        ui.set_recurrence_error(error.clone());
+                        error.to_string()
+                    })?,
             )
         } else {
             None
         };
         Ok(EventEditorPatch {
-            categories: (categories != self.opened_categories).then(|| {
-                categories
-                    .split(';')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .collect()
-            }),
-            html: self
-                .description_changed()
-                .then(|| self.document.body_html().unwrap_or_default()),
+            categories: (categories != self.opened_categories).then_some(parsed_categories),
+            html,
             rrule,
             reminders: (self.creating || self.reminders != self.opened_reminders)
                 .then(|| self.reminders.clone()),
@@ -311,17 +545,18 @@ impl CalendarForm {
         ui.set_italic(marks.italic);
         ui.set_underline(marks.underline);
         ui.set_strike(marks.strike);
-        ui.set_family_index(match marks.family.unwrap_or_default() {
-            FontFamily::Default => 0,
-            FontFamily::Serif => 1,
-            FontFamily::Monospace => 2,
-        });
-        ui.set_size_index(match marks.size.unwrap_or_default() {
-            TextSize::Small => 0,
-            TextSize::Normal => 1,
-            TextSize::Large => 2,
-            TextSize::Huge => 3,
-        });
+        ui.set_code(marks.code);
+        let color = |choice| match choice {
+            Some(Some(value)) => crate::rich_compose::css_rgb(value).into(),
+            Some(None) => "none".into(),
+            None => slint::SharedString::new(),
+        };
+        ui.set_active_color(color(marks.color));
+        ui.set_active_highlight(color(marks.highlight));
+        ui.set_active_family(marks.family.map_or("", |family| family.name()).into());
+        ui.set_active_size(marks.size.map_or("", |size| size.name()).into());
+        ui.set_active_align(marks.align.name().into());
+        ui.set_active_link(self.document.active_link().unwrap_or_default().into());
         self.render(app);
     }
 
@@ -424,6 +659,18 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
     let weak = app.as_weak();
     let kept = state.clone();
     app.global::<CalendarDescription>()
+        .on_apply_link(move |url, anchor, cursor| {
+            if let Some(app) = weak.upgrade()
+                && let Ok(mut state) = kept.try_borrow_mut()
+            {
+                let text = state.document.text().to_owned();
+                state.document.set_link(&url, &text, anchor, cursor);
+                state.apply(&app);
+            }
+        });
+    let weak = app.as_weak();
+    let kept = state.clone();
+    app.global::<CalendarDescription>()
         .on_history(move |direction| {
             if let Some(app) = weak.upgrade()
                 && let Ok(mut state) = kept.try_borrow_mut()
@@ -515,7 +762,8 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
         if let Some(app) = weak.upgrade() {
             let mut state = kept.borrow_mut();
             let ui = app.global::<CalendarEditorForm>();
-            if state.reminders.len() >= ui.get_most_reminders() as usize {
+            if state.reminders.len() >= ui.get_most_reminders().max(0) as usize {
+                ui.set_reminder_error(ui.invoke_validation_error("reminder-limit".into()));
                 return;
             }
             let typed = ui.get_custom_reminder();
@@ -525,12 +773,10 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                     .copied()
                     .find(|m| *m >= 15 && !state.reminders.contains(m))
             } else {
-                typed.trim().parse::<i64>().ok().filter(|m| {
-                    (0..=flectar_mail_core::calendar::alarms::MAX_LEAD_MINUTES).contains(m)
-                })
+                reminder_minutes(&typed, ui.get_reminder_unit())
             };
             let Some(value) = value else {
-                ui.set_error(ui.invoke_validation_error("reminder".into()));
+                ui.set_reminder_error(ui.invoke_validation_error("reminder".into()));
                 return;
             };
             if !state.reminders.contains(&value) {
@@ -538,7 +784,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 state.reminders.sort_unstable();
             }
             ui.set_custom_reminder("".into());
-            ui.set_error("".into());
+            ui.set_reminder_error("".into());
             state.apply_reminders(&app);
         }
     });
@@ -556,6 +802,8 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 }
                 state.reminders.sort_unstable();
                 state.reminders.dedup();
+                app.global::<CalendarEditorForm>()
+                    .set_reminder_error("".into());
                 state.apply_reminders(&app);
             }
         });
@@ -570,6 +818,8 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 {
                     state.reminders.remove(row);
                 }
+                app.global::<CalendarEditorForm>()
+                    .set_reminder_error("".into());
                 state.apply_reminders(&app);
             }
         });
@@ -590,6 +840,33 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                     .is_some_and(|opened| *opened != RepeatForm::read(&app))
             })
         });
+    let weak = app.as_weak();
+    app.global::<CalendarEditorForm>()
+        .on_select_category(move |category| {
+            if let Some(app) = weak.upgrade() {
+                let ui = app.global::<CalendarEditorForm>();
+                ui.set_categories(with_suggested_category(&ui.get_categories(), &category).into());
+                ui.set_categories_error("".into());
+            }
+        });
+    let weak = app.as_weak();
+    let kept = state.clone();
+    app.global::<CalendarEditorForm>().on_validate(move || {
+        let Some(app) = weak.upgrade() else {
+            return false;
+        };
+        let ui = app.global::<CalendarEditorForm>();
+        ui.set_reminder_error("".into());
+        // A custom reminder still being typed is part of the buffered form,
+        // rather than silently ignored when Save takes focus from the field.
+        if !ui.get_custom_reminder().trim().is_empty() {
+            ui.invoke_add_reminder();
+            if !ui.get_custom_reminder().trim().is_empty() {
+                return false;
+            }
+        }
+        kept.borrow().patch(&app).is_ok()
+    });
     state
 }
 
@@ -605,6 +882,7 @@ mod tests {
             count: "10".into(),
             until: "2026-12-31".into(),
             custom: String::new(),
+            ..RepeatForm::from_rule(None, "2026-12-10")
         };
         assert_eq!(
             form.rule(false).unwrap(),
@@ -614,8 +892,9 @@ mod tests {
         form.end = 2;
         assert_eq!(
             form.rule(true).unwrap(),
-            "FREQ=WEEKLY;INTERVAL=2;UNTIL=20261231"
+            "FREQ=WEEKLY;BYDAY=TH;INTERVAL=2;UNTIL=20261231"
         );
+        form.index = 2;
         form.interval = "0".into();
         assert_eq!(form.rule(false), Err("interval"));
         form.index = 7;
@@ -625,8 +904,112 @@ mod tests {
         assert_eq!(standard.index, 4);
         assert_eq!(
             standard.rule(false).unwrap(),
-            "FREQ=WEEKLY;INTERVAL=2;COUNT=4"
+            "FREQ=WEEKLY;BYDAY=TH;INTERVAL=2;COUNT=4"
         );
+    }
+
+    #[test]
+    fn weekdays_and_monthly_patterns_open_as_structured_controls() {
+        let weekly =
+            RepeatForm::from_rule(Some("FREQ=WEEKLY;BYDAY=MO,WE,FR;INTERVAL=3"), "2026-12-10");
+        assert_eq!(weekly.index, 2);
+        assert_eq!(
+            weekly.weekdays,
+            [true, false, true, false, true, false, false]
+        );
+        assert_eq!(
+            weekly.rule(false).unwrap(),
+            "FREQ=WEEKLY;BYDAY=MO,WE,FR;INTERVAL=3"
+        );
+        let mut fortnight = RepeatForm::from_rule(Some("FREQ=WEEKLY;INTERVAL=2"), "2026-12-10");
+        fortnight.interval = "2".into();
+        assert_eq!(
+            fortnight.rule(false).unwrap(),
+            "FREQ=WEEKLY;BYDAY=TH;INTERVAL=2"
+        );
+        for rule in [
+            "FREQ=MONTHLY;BYMONTHDAY=15",
+            "FREQ=MONTHLY;BYDAY=2TU",
+            "FREQ=MONTHLY;BYDAY=-1FR",
+            "FREQ=MONTHLY;BYDAY=-2MO",
+        ] {
+            let monthly = RepeatForm::from_rule(Some(rule), "2026-12-10");
+            assert_eq!(monthly.index, 5, "{rule}");
+            assert_eq!(monthly.rule(false).unwrap(), rule);
+        }
+        let raw = "FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=10";
+        assert_eq!(RepeatForm::from_rule(Some(raw), "2026-12-10").index, 7);
+        assert_eq!(RepeatForm::from_rule(Some(raw), "2026-12-10").custom, raw);
+    }
+
+    #[test]
+    fn reminder_units_check_the_range_after_conversion_and_categories_keep_typed_order() {
+        assert_eq!(reminder_minutes("47", 0), Some(47));
+        assert_eq!(reminder_minutes("3", 1), Some(180));
+        assert_eq!(reminder_minutes("2", 2), Some(2880));
+        assert_eq!(reminder_minutes("4", 3), Some(40320));
+        assert_eq!(reminder_minutes("5", 3), None);
+        assert_eq!(reminder_minutes("-1", 1), None);
+        assert_eq!(reminder_minutes("9223372036854775807", 3), None);
+        assert_eq!(reminder_minutes("1.5", 1), None);
+        assert_eq!(
+            with_suggested_category("Personal; Work", "Planning"),
+            "Personal; Work; Planning"
+        );
+        assert_eq!(
+            with_suggested_category("Personal; Plan", "Planning"),
+            "Personal; Plan; Planning"
+        );
+        assert_eq!(
+            with_suggested_category("Personal; Work", "Work"),
+            "Personal; Work"
+        );
+    }
+
+    #[test]
+    fn description_html_is_only_a_formatting_source_for_the_same_rendered_text() {
+        let mut document = RichComposeDocument::default();
+        // The occurrence has its own DESCRIPTION, while inherited HTML is
+        // still the series' text. It cannot replace that occurrence's words.
+        load_description(
+            &mut document,
+            Some("<p><b>Series agenda</b></p>"),
+            "Occurrence agenda",
+        );
+        assert_eq!(document.text(), "Occurrence agenda");
+        assert!(!document.active_marks().bold);
+        load_description(
+            &mut document,
+            Some("<p><b>Old description</b></p>"),
+            "Plain-only external edit",
+        );
+        assert_eq!(document.text(), "Plain-only external edit");
+        load_description(
+            &mut document,
+            Some("<p><b>Agenda</b></p><p>Next steps</p>"),
+            "Agenda\r\nNext steps",
+        );
+        document.update_selection(0, 6);
+        assert!(
+            document.active_marks().bold,
+            "matching foreign rich formatting reopens"
+        );
+        document.mark_saved();
+        let rich_html = document.body_html().unwrap();
+        let rich_text = document.plain_text();
+        load_description(&mut document, Some(&rich_html), &rich_text);
+        document.update_selection(0, 6);
+        assert!(
+            document.active_marks().bold,
+            "our own rich formatting reopens"
+        );
+        assert!(
+            document.history("undo").is_none(),
+            "opening has no undo history"
+        );
+        load_description(&mut document, None, "A different event");
+        assert!(document.history("undo").is_none());
+        assert_eq!(document.text(), "A different event");
     }
 
     thread_local! {
@@ -645,6 +1028,49 @@ mod tests {
         fn duration_since_start(&self) -> std::time::Duration {
             CLOCK.with(std::cell::Cell::get)
         }
+    }
+
+    fn click_action(app: &AppWindow, label: &str) {
+        use i_slint_core::{
+            accessibility::AccessibleStringProperty, item_tree::ItemRc, window::WindowInner,
+        };
+        use std::ops::ControlFlow;
+        let inner = WindowInner::from_pub(app.window());
+        let item = ItemRc::new_root(inner.component())
+            .visit_descendants(|item| {
+                if item.is_visible()
+                    && item
+                        .accessible_string_property(AccessibleStringProperty::Label)
+                        .as_deref()
+                        == Some(label)
+                {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .unwrap_or_else(|| panic!("no visible action called {label}"));
+        let rect = item.geometry();
+        let origin = item.map_to_native_window(rect.origin);
+        let position = slint::LogicalPosition::new(
+            origin.x + rect.size.width / 2.,
+            origin.y + rect.size.height / 2.,
+        );
+        for pressed in [true, false] {
+            app.window().dispatch_event(if pressed {
+                slint::platform::WindowEvent::PointerPressed {
+                    position,
+                    button: slint::platform::PointerEventButton::Left,
+                }
+            } else {
+                slint::platform::WindowEvent::PointerReleased {
+                    position,
+                    button: slint::platform::PointerEventButton::Left,
+                }
+            });
+        }
+        CLOCK.with(|clock| clock.set(clock.get() + std::time::Duration::from_secs(1)));
+        slint::platform::update_timers_and_animations();
     }
 
     #[test]
@@ -682,7 +1108,12 @@ mod tests {
         );
         let description = app.global::<CalendarDescription>();
         description.invoke_selection(0, 6);
+        assert!(
+            description.get_bold(),
+            "the shared toolbar receives loaded active marks"
+        );
         description.invoke_format("italic".into());
+        assert!(description.get_italic());
         let patch = form.borrow().patch(&app).unwrap();
         assert!(
             patch.html.unwrap().contains("<em>")
@@ -701,7 +1132,37 @@ mod tests {
         app.global::<CalendarEditorForm>()
             .set_custom_reminder("-1".into());
         app.global::<CalendarEditorForm>().invoke_add_reminder();
-        assert!(!app.global::<CalendarEditorForm>().get_error().is_empty());
+        assert!(
+            !app.global::<CalendarEditorForm>()
+                .get_reminder_error()
+                .is_empty()
+        );
+        assert!(!app.global::<CalendarEditorForm>().invoke_validate());
+        let fields = app.global::<CalendarEditorForm>();
+        fields.set_custom_reminder("2".into());
+        fields.set_reminder_unit(3);
+        assert!(
+            fields.invoke_validate(),
+            "Save commits a pending custom reminder"
+        );
+        assert_eq!(
+            form.borrow().patch(&app).unwrap().reminders,
+            Some(vec![15, 47, 20160])
+        );
+        fields.set_most_reminders(1);
+        assert!(
+            !fields.invoke_validate(),
+            "the selected provider's reminder maximum is enforced"
+        );
+        assert!(!fields.get_reminder_error().is_empty());
+        fields.set_most_reminders(5);
+        fields.set_categories("Private; Personal".into());
+        fields.invoke_select_category("Planning".into());
+        assert_eq!(
+            form.borrow().patch(&app).unwrap().categories,
+            Some(vec!["Private".into(), "Personal".into(), "Planning".into()])
+        );
+        fields.set_categories("Private".into());
         app.global::<CalendarEditorForm>().set_repeat_index(1);
         assert!(
             app.global::<CalendarEditorForm>()
@@ -737,6 +1198,12 @@ mod tests {
         app.global::<crate::MotionSettings>().set_enabled(false);
         app.global::<crate::CalendarEditorCalendars>()
             .set_labels(ModelRc::new(VecModel::from(vec!["Team calendar".into()])));
+        app.global::<CalendarEditorForm>()
+            .set_category_suggestions(ModelRc::new(VecModel::from(vec![
+                "Work".into(),
+                "Planning".into(),
+                "Personal".into(),
+            ])));
         form.borrow_mut().open(
             &app,
             EventEditorDetails {
@@ -784,6 +1251,150 @@ mod tests {
             }
             pixels
         };
+        capture("negative-paths-ready", 1320, 1000);
+        let saves = Rc::new(std::cell::Cell::new(0));
+        let saved = saves.clone();
+        app.on_calendar_save_event(move |_| saved.set(saved.get() + 1));
+        let fields = app.global::<CalendarEditorForm>();
+        let buffered = description.get_text();
+        for (amount, unit) in [
+            ("not a number", 0),
+            ("-1", 0),
+            ("9223372036854775807", 3),
+            ("5", 3),
+        ] {
+            fields.set_custom_reminder(amount.into());
+            fields.set_reminder_unit(unit);
+            click_action(&app, "Create");
+            assert_eq!(
+                saves.get(),
+                0,
+                "invalid reminders must not reach the Save callback"
+            );
+            assert_eq!(
+                fields.get_custom_reminder(),
+                amount,
+                "invalid text stays for correction"
+            );
+            assert!(
+                !fields.get_reminder_error().is_empty(),
+                "the reminder has an inline error"
+            );
+            assert_eq!(
+                description.get_text(),
+                buffered,
+                "other buffered fields stay untouched"
+            );
+        }
+        fields.set_custom_reminder("".into());
+        fields.set_most_reminders(1);
+        click_action(&app, "Create");
+        assert_eq!(saves.get(), 0);
+        assert!(
+            !fields.get_reminder_error().is_empty(),
+            "the provider's reminder limit is inline"
+        );
+        capture("provider-reminder-limit-blocked", 1320, 1000);
+        fields.set_most_reminders(5);
+        fields.set_repeat_index(7);
+        fields.set_custom_rule("FREQ=WEEKLY;BYDAY=NOTADAY".into());
+        click_action(&app, "Create");
+        assert_eq!(saves.get(), 0, "malformed raw recurrence cannot save");
+        assert_eq!(fields.get_custom_rule(), "FREQ=WEEKLY;BYDAY=NOTADAY");
+        assert!(!fields.get_recurrence_error().is_empty());
+        assert_eq!(description.get_text(), buffered);
+        capture("malformed-recurrence-blocked", 1320, 1000);
+        fields.set_repeat_index(1);
+        fields.set_interval("0".into());
+        click_action(&app, "Create");
+        assert_eq!(saves.get(), 0, "invalid structured recurrence cannot save");
+        assert_eq!(fields.get_interval(), "0");
+        assert!(!fields.get_recurrence_error().is_empty());
+
+        // Unsupported or stale HTML is not allowed to replace a newer
+        // DESCRIPTION. The fallback is visible and explained, not silent.
+        form.borrow_mut().open(
+            &app,
+            EventEditorDetails {
+                html: Some("<table><tr><td><b>Outdated series text</b></td></tr></table><script>bad()</script>".into()),
+                ..Default::default()
+            },
+            "The occurrence's current plain description",
+            vec![15],
+            false,
+            true,
+        );
+        assert_eq!(
+            description.get_text(),
+            "The occurrence's current plain description"
+        );
+        assert!(!fields.get_description_notice().is_empty());
+        description.invoke_history("undo".into());
+        assert_eq!(
+            description.get_text(),
+            "The occurrence's current plain description"
+        );
+        app.window()
+            .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(930., 500.),
+                delta_x: 0.,
+                delta_y: -3000.,
+            });
+        capture("unsupported-html-plain-description-kept", 1320, 1000);
+        click_action(&app, "Create");
+        assert_eq!(saves.get(), 1, "preserved plain text can still be saved");
+        assert_eq!(
+            description.get_text(),
+            "The occurrence's current plain description"
+        );
+
+        // Editor input limits do not invalidate larger provider values which
+        // the user did not edit. Editing them still enforces the limit.
+        let imported_categories = (0..40).map(|i| format!("Imported {i}")).collect::<Vec<_>>();
+        form.borrow_mut().open(
+            &app,
+            EventEditorDetails {
+                categories: imported_categories,
+                ..Default::default()
+            },
+            "Imported description",
+            vec![1, 2, 3, 4, 5, 6],
+            false,
+            false,
+        );
+        fields.set_most_reminders(5);
+        assert!(form.borrow().patch(&app).unwrap().is_empty());
+        let original_categories = fields.get_categories();
+        fields.set_categories(format!("{original_categories}; New typed category").into());
+        let count = saves.get();
+        click_action(&app, "Create");
+        assert_eq!(saves.get(), count);
+        assert!(!fields.get_categories_error().is_empty());
+        assert_eq!(description.get_text(), "Imported description");
+
+        // Restore the rich production fixture for every device/theme render.
+        form.borrow_mut().open(
+            &app,
+            EventEditorDetails {
+                categories: vec!["Work".into(), "Planning".into()],
+                html: Some(
+                    "<p><b>Agenda</b></p><p>Review the <i>weekly plan</i> and next steps.</p>"
+                        .into(),
+                ),
+                rrule: Some("FREQ=WEEKLY;COUNT=8".into()),
+                ..Default::default()
+            },
+            "Agenda\nReview the weekly plan and next steps.",
+            vec![15, 60],
+            false,
+            true,
+        );
+        app.window()
+            .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(930., 500.),
+                delta_x: 0.,
+                delta_y: 3000.,
+            });
         for (device, width, height) in [
             ("desktop", 1320, 1000),
             ("phone", 390, 844),
