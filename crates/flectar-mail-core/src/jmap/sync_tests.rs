@@ -4247,6 +4247,30 @@ fn flowed_text_parts_read_back_into_paragraphs() {
     assert_eq!(plain.as_deref(), Some("A paragraph that \r\ngoes on.\r\n"));
 }
 
+#[test]
+fn html_only_mail_reads_its_text_from_its_html() {
+    // Without a plain part, the HTML part is the text body too (RFC 8621
+    // section 4.1.4).
+    let part = json!({"partId": "11", "blobId": "html-blob", "size": 44, "type": "text/html"});
+    let email: Email = serde_json::from_value(json!({
+        "id": "html-only",
+        "textBody": [part],
+        "htmlBody": [part],
+        "bodyValues": {"11": {
+            "value": "<div>Your order</div><div>has shipped</div>",
+            "isEncodingProblem": false, "isTruncated": false
+        }}
+    }))
+    .unwrap();
+    let (plain, html) = body_text(&email).unwrap();
+    // Search reads all of it, not just the preview.
+    assert_eq!(plain.as_deref(), Some("Your order\nhas shipped\n"));
+    assert_eq!(
+        html.as_deref(),
+        Some("<div>Your order</div><div>has shipped</div>")
+    );
+}
+
 /// Lists, folder 10, which this device leaves out of the account's sync
 /// (#253).
 async fn leave_out_lists(ctx: &SyncCtx, config: &mut AccountConfig) {

@@ -2686,7 +2686,8 @@ fn part_format(part: &jmap_client::email::EmailBodyPart) -> crate::mime::flowed:
 /// An email's text as its body parts give it, plain and sanitized HTML, each
 /// part joined as IMAP's background download joins them; None when a text
 /// part didn't come whole. A format=flowed part's paragraphs are each back
-/// on one line (RFC 3676).
+/// on one line (RFC 3676), and an email without a plain part reads as its
+/// HTML.
 fn body_text(email: &Email) -> Option<(Option<String>, Option<String>)> {
     let mut seen = HashSet::new();
     let mut plain = Vec::new();
@@ -2715,10 +2716,11 @@ fn body_text(email: &Email) -> Option<(Option<String>, Option<String>)> {
             plain.push(part_format(part).read(value.value()).into_owned());
         }
     }
-    Some((
-        (!plain.is_empty()).then(|| plain.join("\n\n")),
-        (!html.is_empty()).then(|| html.join("\n")),
-    ))
+    let html = (!html.is_empty()).then(|| html.join("\n"));
+    let plain = (!plain.is_empty())
+        .then(|| plain.join("\n\n"))
+        .or_else(|| html.as_deref().map(crate::mime::html_to_text));
+    Some((plain, html))
 }
 
 /// Stores downloaded bodies whose messages still wait for them, as a
