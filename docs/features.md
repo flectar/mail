@@ -1510,8 +1510,9 @@ its Tools › Export archive, or `prefs.js`) and from Thunderbird for Android or
 K-9 Mail (`.k9s` settings exports). You review each account before anything is
 added: settings Flectar Mail can't reproduce, such as an Exchange server, are
 explained instead of changed silently, and POP3 accounts keep their rule for
-removing mail from the server. Existing accounts are never modified, and
-passwords are never imported.
+removing mail from the server. Thunderbird identities set to leave out the
+`-- ` line above signatures keep doing so. Existing accounts are never
+modified, and passwords are never imported.
 
 Saved mail comes over the same way: Thunderbird's Local Folders and the mail
 its POP3 accounts downloaded, mbox files such as a Google Takeout export or
