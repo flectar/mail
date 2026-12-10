@@ -1,0 +1,87 @@
+// Shared by the reader's heading and the phone's bars. They slide out of the
+// way while the user scrolls their content down and come back as soon as the
+// user scrolls it up, the way phone apps hide their bars.
+export component HideOnScroll inherits Rectangle {
+    width: 0px;
+    height: 0px;
+    // Off keeps them shown.
+    in property <bool> enabled: true;
+    // The content's position, as a Flickable's content-y.
+    in property <length> content-y;
+    // While the content is this close to its top they stay, so that hiding
+    // them never uncovers the room they keep above it.
+    in property <length> keep-near-top: 0px;
+    // How far the content goes one way before they follow. Small reversals,
+    // such as a finger settling at the end of a swipe, leave them be.
+    in property <length> threshold: 24px;
+    out property <bool> hidden: false;
+    private property <length> last-y: 0px;
+    // Where the content was when it last changed direction.
+    private property <length> turn-y: 0px;
+    // 1 while the content scrolls down, -1 while it scrolls up.
+    private property <int> direction: 0;
+    // Whether the user is moving the content. A mouse wheel's scroll glides
+    // on for a moment after the wheel turns, so this lasts a moment longer.
+    private property <bool> user-moving: false;
+
+    // Shows them again, for a new page or a jump the user didn't scroll.
+    public function show() {
+        root.hidden = false;
+        root.direction = 0;
+        root.last-y = root.content-y;
+        root.turn-y = root.content-y;
+    }
+
+    // Call this when the user scrolls the content, from its scrolled
+    // callback. Other moves, such as the reader bringing a message into
+    // view, leave them as they are.
+    public function user-scrolled() {
+        root.user-moving = true;
+        user-moving-timer.start();
+        user-moving-timer.restart();
+    }
+
+    user-moving-timer := Timer {
+        interval: 400ms;
+        running: false;
+        triggered => {
+            self.stop();
+            root.user-moving = false;
+        }
+    }
+
+    changed enabled => {
+        if !self.enabled {
+            root.show();
+        }
+    }
+
+    changed content-y => {
+        let y = self.content-y;
+        let step = y - root.last-y;
+        root.last-y = y;
+        if !root.enabled || -y <= root.keep-near-top {
+            root.hidden = false;
+            root.direction = 0;
+            root.turn-y = y;
+            return;
+        }
+        if !root.user-moving {
+            // Measures the user's next scroll from here.
+            root.direction = 0;
+            root.turn-y = y;
+            return;
+        }
+        if step == 0px {
+            return;
+        }
+        let direction = step < 0px ? 1 : -1;
+        if direction != root.direction {
+            root.direction = direction;
+            root.turn-y = y - step;
+        }
+        if abs(y - root.turn-y) >= root.threshold {
+            root.hidden = direction == 1;
+        }
+    }
+}
