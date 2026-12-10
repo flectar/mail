@@ -28,12 +28,19 @@ export component InfiniteScrollController inherits Rectangle {
             root.load-more();
         }
     }
+    // `restart` alone re-arms a timer that has stopped itself and leaves
+    // `running` false. Its `stop` then changes nothing, and the check runs
+    // every millisecond for as long as the window stays open.
+    function schedule-check() {
+        check-timer.start();
+        check-timer.restart();
+    }
     public function reset() {
         root.armed = true;
         root.request-rows = -1;
         root.request-revision = -1;
         root.request-height = -1px;
-        check-timer.restart();
+        root.schedule-check();
     }
     public function user-scrolled() {
         if !root.loading && !root.armed && root.revision == root.request-revision {
@@ -43,17 +50,20 @@ export component InfiniteScrollController inherits Rectangle {
     }
     changed content-height => {
         if !root.armed && root.revision != root.request-revision && root.content-height != root.request-height { root.armed = true; }
-        check-timer.restart();
+        root.schedule-check();
     }
     changed revision => {
         if !root.armed && root.revision != root.request-revision
             && (root.row-count == root.request-rows || root.content-height != root.request-height) { root.armed = true; }
-        check-timer.restart();
+        root.schedule-check();
     }
-    changed can-load-more => { check-timer.restart(); }
-    changed loading => { if !root.loading { check-timer.restart(); } }
-    changed active => { check-timer.restart(); }
-    changed visible-height => { check-timer.restart(); }
+    changed can-load-more => { root.schedule-check(); }
+    changed loading => { if !root.loading { root.schedule-check(); } }
+    changed active => { root.schedule-check(); }
+    changed visible-height => { root.schedule-check(); }
+    // A fling or a wheel step keeps moving the list after its last `scrolled`.
+    changed content-y => { root.schedule-check(); }
+    changed prefetch-distance => { root.schedule-check(); }
     check-timer := Timer {
         interval: 1ms; running: true;
         triggered => { self.stop(); root.check(); }
