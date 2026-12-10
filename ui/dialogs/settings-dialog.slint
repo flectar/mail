@@ -8,6 +8,7 @@ import { InvitationSettings } from "../invitation-settings.slint";
 import { RendererSettings } from "../renderer-settings.slint";
 import { WindowChrome } from "../window-chrome.slint";
 import { DialogArea } from "../components/window-backdrop.slint";
+import { AndroidSigning } from "../android-signing.slint";
 import { AppIcon } from "../app-icon.slint";
 import { DefaultEmailApp } from "../default-email-app.slint";
 import { SystemNotifications } from "../system-notifications.slint";
@@ -487,8 +488,15 @@ export component SettingsDialog inherits Rectangle {
     in-out property <bool> show_account_markers: false;
     in-out property <string> workspace_layout: "default";
     in-out property <string> language_mode: "system";
+    // The Display language choices and their codes, "system" first, from
+    // the app, which names each language in itself.
+    in property <[string]> language-choices;
+    in property <[string]> language-codes;
+    in property <int> language-index;
     in-out property <string> time_format: "automatic";
     in property <string> time_format_sample: "13:30";
+    in-out property <string> first_weekday: "automatic";
+    in property <string> regional_first_weekday: "Monday";
     in-out property <bool> monochrome_sidebar_icons: false;
     in-out property <bool> notifications_enabled: true;
     in-out property <bool> notification_sound_enabled: true;
@@ -661,6 +669,7 @@ export component SettingsDialog inherits Rectangle {
     callback save_workspace_layout(string);
     callback save_language(string);
     callback save_time_format(string);
+    callback save_first_weekday(string);
     callback save_sidebar_icon_style(bool);
     callback save_notification_settings(bool, bool, string);
     callback save_unread_badge(bool);
@@ -711,6 +720,9 @@ export component SettingsDialog inherits Rectangle {
     // Phones take app keys in Sign-in settings, which speaks of their own
     // kind of registration; desktops edit them in place.
     private property <bool> phone-app: AppIcon.platform == "android" || AppIcon.platform == "ios";
+    // A copy signed by Flectar on Android can't take Google keys, because
+    // Google picks the Cloud project from the signing key (see AndroidSigning).
+    private property <bool> google-keys-help: AppIcon.platform != "android" || !AndroidSigning.flectar-key;
     function configure-app-keys() {
         if root.phone-app {
             root.keys-for-account = -1;
@@ -922,18 +934,16 @@ export component SettingsDialog inherits Rectangle {
         @tr("30 days"),
         @tr("Until downloaded"),
     ];
-    private property <[string]> language-options: [
-        @tr("System language"),
-        @tr("English"),
-        @tr("Spanish"),
-        @tr("Turkish"),
-        @tr("Simplified Chinese"),
-        @tr("Russian"),
-    ];
     private property <[string]> time-format-options: [
         @tr("Automatic"),
         @tr("12-hour"),
         @tr("24-hour"),
+    ];
+    private property <[string]> first-weekday-options: [
+        @tr("Automatic"),
+        @tr("Monday"),
+        @tr("Sunday"),
+        @tr("Saturday"),
     ];
     private property <int> sync-interval-index: root.sync_interval_minutes <= 1 ? 0
         : root.sync_interval_minutes <= 5 ? 1 : 2;
@@ -978,13 +988,11 @@ export component SettingsDialog inherits Rectangle {
         : SystemNotifications.background-checks == "low-power"
         ? @tr("Low Power Mode pauses checking for new mail while Flectar Mail is in the background.")
         : @tr("iOS decides how often Flectar Mail checks for new mail in the background, so notifications can arrive late.");
-    private property <int> language-index: root.language_mode == "en" ? 1
-        : root.language_mode == "es" ? 2
-        : root.language_mode == "tr" ? 3
-        : root.language_mode == "zh_Hans" ? 4
-        : root.language_mode == "ru" ? 5 : 0;
     private property <int> time-format-index: root.time_format == "12h" ? 1
         : root.time_format == "24h" ? 2 : 0;
+    private property <int> first-weekday-index: root.first_weekday == "monday" ? 1
+        : root.first_weekday == "sunday" ? 2
+        : root.first_weekday == "saturday" ? 3 : 0;
 
     pure function settings-icon-color(section: string) -> color {
         if root.monochrome_sidebar_icons {
@@ -1014,6 +1022,7 @@ export component SettingsDialog inherits Rectangle {
         if root.settings-search-query == "" { return true; }
         let terms = section == "General"
             ? @tr("general theme appearance palette app icon dock taskbar launcher language time clock 12-hour 24-hour workspace layout window frameless title bar renderer privacy remote images sync group messages date inbox tray background startup sign in login download location folder attachments save tabs conversations threads reduce motion animation accessibility text size font") + " " + @tr("sending undo send delay take back") + " " + @tr("large files share by link cloud storage nextcloud owncloud google drive onedrive expiry password")
+                + " " + @tr("first day of week start calendar date pickers message list sunday monday saturday")
                 + " " + @tr("spelling spell check dictionary misspelled words")
                 + " " + @tr("writing default text style font typeface text size")
                 + " " + @tr("send new messages from account sender address")
@@ -1023,6 +1032,7 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("system integration tray icon notification area close window minimized start automatically default email app mailto links")
             : section == "Accounts"
             ? @tr("accounts profiles personal work colors providers gmail outlook imap pop3 jmap caldav carddav mail history server oauth security signatures")
+                + " " + @tr("signature separator line dashes --")
             : section == "Sync"
             ? @tr("sync devices phone computer pair qr code recovery code encrypted backup setup server subscription billing trial plan price redeem passwords sign-ins")
             : section == "Contacts"
@@ -1106,17 +1116,20 @@ export component SettingsDialog inherits Rectangle {
     }
 
     function select-language(index: int) {
-        root.language_mode = index == 1 ? "en"
-            : index == 2 ? "es"
-            : index == 3 ? "tr"
-            : index == 4 ? "zh_Hans"
-            : index == 5 ? "ru" : "system";
+        root.language_mode = root.language-codes[index];
         root.save_language(root.language_mode);
     }
 
     function select-time-format(index: int) {
         root.time_format = index == 1 ? "12h" : index == 2 ? "24h" : "automatic";
         root.save_time_format(root.time_format);
+    }
+
+    function select-first-weekday(index: int) {
+        root.first_weekday = index == 1 ? "monday"
+            : index == 2 ? "sunday"
+            : index == 3 ? "saturday" : "automatic";
+        root.save_first_weekday(root.first_weekday);
     }
 
     function update-settings-search(value: string) {
@@ -1848,7 +1861,7 @@ export component SettingsDialog inherits Rectangle {
                                         compact: root.compact;
                                         title: @tr("Display language");
                                         description: root.language_mode == "system" ? @tr("Follow your device language when a translation is available.") : @tr("Choose the language used throughout Flectar Mail.");
-                                        choices: root.language-options;
+                                        choices: root.language-choices;
                                         selected-index: root.language-index;
                                         title-color: root.body-text;
                                         description-color: root.faint-text;
@@ -1864,6 +1877,17 @@ export component SettingsDialog inherits Rectangle {
                                         title-color: root.body-text;
                                         description-color: root.faint-text;
                                         selected(index, value) => { root.select-time-format(index); }
+                                    }
+                                    Rectangle { height: 1px; background: root.border-subtle; }
+                                    SettingsSelectRow {
+                                        compact: root.compact;
+                                        title: @tr("First day of week");
+                                        description: root.first_weekday == "automatic" ? @tr("Follow your region, which starts weeks on {}.", root.regional_first_weekday) : @tr("Weeks start on this day in the calendar, date pickers and message list.");
+                                        choices: root.first-weekday-options;
+                                        selected-index: root.first-weekday-index;
+                                        title-color: root.body-text;
+                                        description-color: root.faint-text;
+                                        selected(index, value) => { root.select-first-weekday(index); }
                                     }
                                     if root.spelling_available : Rectangle { height: 1px; background: root.border-subtle; }
                                     if root.spelling_available : SettingsSwitchRow {
@@ -3159,7 +3183,7 @@ export component SettingsDialog inherits Rectangle {
                                         text: @tr("Add Gmail");
                                         icon: @image-url("../icons/brand/gmail.svg");
                                         enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.google_oauth_available;
-                                        tooltip-text: root.google_oauth_available ? "" : @tr("Add app keys in Sign-in settings to enable this provider.");
+                                        tooltip-text: root.google_oauth_available ? "" : root.google-keys-help ? @tr("Add app keys in Sign-in settings to enable this provider.") : @tr("For Gmail with an app password, use Add mail account.");
                                         foreground: root.body-text;
                                         muted: root.muted-text;
                                         surface: root.surface-raised;
@@ -3202,11 +3226,19 @@ export component SettingsDialog inherits Rectangle {
                                 if root.compact : VerticalBox {
                                     padding: 14px;
                                     spacing: 8px;
-                                    ProviderButton { text: @tr("Add Gmail"); icon: @image-url("../icons/brand/gmail.svg"); enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.google_oauth_available; tooltip-text: root.google_oauth_available ? "" : @tr("Add app keys in Sign-in settings to enable this provider."); foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.start_oauth("gmail"); } }
+                                    ProviderButton { text: @tr("Add Gmail"); icon: @image-url("../icons/brand/gmail.svg"); enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.google_oauth_available; tooltip-text: root.google_oauth_available ? "" : root.google-keys-help ? @tr("Add app keys in Sign-in settings to enable this provider.") : @tr("For Gmail with an app password, use Add mail account."); foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.start_oauth("gmail"); } }
                                     ProviderButton { text: @tr("Add Outlook"); icon: @image-url("../icons/brand/outlook.svg"); enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.microsoft_oauth_available; tooltip-text: root.microsoft_oauth_available ? "" : @tr("Add app keys in Sign-in settings to enable this provider."); foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.start_oauth("microsoft"); } }
                                     ProviderButton { text: @tr("Add mail account"); icon: @image-url("../icons/lucide/outline/mail.svg"); colorize-icon: true; enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving; foreground: root.body-text; muted: root.muted-text; surface: root.surface-raised; hover-surface: root.accent-soft; button-border: root.border-subtle; clicked => { root.open_new_mail_account(); } }
                                     if root.oauth_in_progress : Button { height: LayoutMetrics.touch-target; text: @tr("Cancel sign-in"); clicked => { root.cancel_oauth(); } }
                                 }
+                            }
+                            // Touch screens show no tooltips, so say where Gmail
+                            // goes when app keys can't enable it here.
+                            if !root.google_oauth_available && !root.google-keys-help : Text {
+                                text: @tr("For Gmail with an app password, use Add mail account.");
+                                color: root.muted-text;
+                                font-size: TypeScale.caption;
+                                wrap: word-wrap;
                             }
                             if root.oauth_in_progress && root.oauth_authorization_url != "" : OAuthBrowserHelp {
                                 launch-failed: root.oauth_browser_error;
@@ -3985,7 +4017,7 @@ export component SettingsDialog inherits Rectangle {
                             }
                             Rectangle {
                                 height: root.custom_oauth_open ? oauth-fields.y + oauth-fields.height + 8px : oauth-card.content-y + 60px;
-                                oauth-card := SettingsCard { title: @tr("OAuth app credentials"); description: root.phone-app ? (root.custom_oauth_configured ? @tr("Your own app keys are set up on this device.") : @tr("Advanced: use your own Gmail or Microsoft app registration on this device.")) : root.custom_oauth_configured ? @tr("Custom desktop app credentials are configured.") : @tr("Advanced: use your own Gmail or Microsoft desktop app registration."); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
+                                oauth-card := SettingsCard { title: @tr("OAuth app credentials"); description: root.phone-app ? (root.custom_oauth_configured ? @tr("Your own app keys are set up on this device.") : root.google-keys-help ? @tr("Advanced: use your own Gmail or Microsoft app registration on this device.") : @tr("Advanced: use your own Microsoft app registration.")) : root.custom_oauth_configured ? @tr("Custom desktop app credentials are configured.") : @tr("Advanced: use your own Gmail or Microsoft desktop app registration."); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
                                 Button { x: parent.width - self.width - 20px; y: oauth-card.content-y + 12px; width: max(110px, self.content-width); height: LayoutMetrics.small-control-height; enabled: !root.oauth_settings_saving; text: root.custom_oauth_open ? @tr("Hide") : @tr("Configure"); clicked => { root.configure-app-keys(); } }
                                 oauth-fields := VerticalBox {
                                     x: 20px; y: oauth-card.content-y + 58px; width: parent.width - 40px; height: self.preferred-height; spacing: 8px;
@@ -5869,7 +5901,8 @@ export component SettingsDialog inherits Rectangle {
             provider: root.keys-for-provider == "microsoft" ? "microsoft" : "google";
             reason: root.keys-for-account < 0 ? ""
                 : root.keys-for-provider == "microsoft" ? @tr("Outlook needs your app key to sign in on this device. Save it to sign in.")
-                : @tr("Gmail needs your app keys to sign in on this device. Save them to sign in.");
+                : root.google-keys-help ? @tr("Gmail needs your app keys to sign in on this device. Save them to sign in.")
+                : @tr("Gmail can’t sign in with Google in this copy of the app. To use this account here, remove it and add it again with a Google app password.");
             saving: root.oauth_settings_saving;
             save-error <=> root.oauth-settings-error;
             google-available: root.google_oauth_available;

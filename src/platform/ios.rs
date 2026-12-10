@@ -279,6 +279,12 @@ pub(crate) fn email_fonts() -> Option<&'static super::EmailFonts> {
     None
 }
 
+/// Google sign-in here names its OAuth client by client ID, whatever key
+/// signed the app.
+pub(crate) fn app_signing() -> Option<&'static super::AppSigning> {
+    None
+}
+
 /// The host does not read the clipboard's HTML yet, so pastes are plain text.
 pub(crate) fn clipboard_html() -> Option<String> {
     None

@@ -34,9 +34,7 @@ const ENGLISH_MONEY: Money = Money {
 };
 
 /// The bundled translations, so the language keeps a `'static` name.
-const LANGUAGES: [&str; 11] = [
-    "en", "da", "de", "es", "fr", "it", "ja", "nl", "ru", "tr", "zh_Hans",
-];
+const LANGUAGES: [&str; 12] = crate::ui_language::UI_LANGUAGES;
 
 thread_local! {
     static GROUPING: Cell<Grouping> = const { Cell::new(ENGLISH) };
@@ -50,7 +48,7 @@ fn grouping(language: &str) -> Grouping {
             separator: '.',
             min_digits: 5,
         },
-        "da" | "de" | "it" | "nl" | "tr" => Grouping {
+        "da" | "de" | "it" | "nl" | "pt_BR" | "tr" => Grouping {
             separator: '.',
             min_digits: 4,
         },
@@ -69,7 +67,7 @@ fn money_format(language: &str) -> Money {
             symbol_first: false,
             space: "\u{a0}",
         },
-        "nl" => Money {
+        "nl" | "pt_BR" => Money {
             decimal: ',',
             symbol_first: true,
             space: "\u{a0}",
@@ -89,14 +87,14 @@ fn currency_symbol(language: &str, currency: &str) -> Option<&'static str> {
     Some(match (currency, language) {
         ("EUR", _) => "€",
         ("USD", "da" | "it") => return None,
-        ("USD", "es" | "nl" | "zh_Hans") => "US$",
+        ("USD", "es" | "nl" | "pt_BR" | "zh_Hans") => "US$",
         ("USD", "fr") => "$US",
         ("USD", _) => "$",
         ("GBP", "es") => return None,
         ("GBP", "fr") => "£GB",
         ("GBP", _) => "£",
         ("JPY", "es" | "fr" | "it") => return None,
-        ("JPY", "da" | "nl" | "zh_Hans") => "JP¥",
+        ("JPY", "da" | "nl" | "pt_BR" | "zh_Hans") => "JP¥",
         ("JPY", "ja") => "￥",
         ("JPY", _) => "¥",
         _ => return None,
@@ -235,6 +233,8 @@ mod tests {
         assert_eq!(count(4812), "4\u{a0}812");
         set_language("zh_Hans");
         assert_eq!(count(1_000_000), "1,000,000");
+        set_language("pt_BR");
+        assert_eq!(count(4812), "4.812");
     }
 
     #[test]
@@ -259,6 +259,10 @@ mod tests {
         assert_eq!(money(450, "usd"), "4,50\u{a0}$US");
         set_language("ja");
         assert_eq!(money(500, "jpy"), "￥500");
+        set_language("pt_BR");
+        assert_eq!(money(450, "eur"), "€\u{a0}4,50");
+        assert_eq!(money(4805, "usd"), "US$\u{a0}48,05");
+        assert_eq!(money(500, "jpy"), "JP¥\u{a0}500");
         // Units without decimals, and with three.
         set_language("en");
         assert_eq!(money(500, "jpy"), "¥500");

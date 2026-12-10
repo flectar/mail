@@ -1,17 +1,23 @@
 //! Calendar domain state and its projection into Slint models.
 
+pub(crate) use crate::calendar_editor::EventTimeError;
+use crate::calendar_editor::editor_timestamp;
+#[cfg(test)]
+use crate::calendar_editor::new_event_times;
 use crate::{
     AppWindow, CalendarAgendaFilterRow, CalendarAgendaRow, CalendarBar, CalendarDay,
-    CalendarEventRow, CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, I18n,
+    CalendarEditorCalendars, CalendarEditorTarget, CalendarEventRow, CalendarSourceRow,
+    CalendarTimedBlock, CalendarWeekDay, I18n,
     calendar_layout::{self, EventSpan},
     date_format::{self, DateFormats, DateStyle},
 };
 use chrono::{
     Datelike, Duration as ChronoDuration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone,
-    Timelike, Utc,
+    Timelike, Utc, Weekday,
 };
 use flectar_mail_core::models::{
-    Account, Address, Calendar, CalendarConnectionKind, CalendarEvent, EventAttendee,
+    Account, Address, Calendar, CalendarConnection, CalendarConnectionKind, CalendarEvent,
+    EventAttendee,
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::{
@@ -30,7 +36,6 @@ pub(crate) struct LocalCalendarEvent {
     pub(crate) given_end: Option<i64>,
     pub(crate) end: NaiveDateTime,
     pub(crate) start_minutes: i32,
-    pub(crate) duration_minutes: i32,
     pub(crate) color_index: i32,
     pub(crate) all_day: bool,
     pub(crate) account_id: i64,
@@ -55,42 +60,68 @@ pub(crate) struct LocalCalendarEvent {
 }
 
 impl LocalCalendarEvent {
-    /// The start and end to save for this event, as it now reads, from the
-    /// editor that opened it as `opened` and shows `date`, `time` and
-    /// `duration` in minutes. Each changes only when the user changed it
-    /// there, so a change that reached the event from its calendar meanwhile
-    /// stays, and so do the seconds the editor hides. An all-day event's
-    /// days begin at midnight UTC, as its copy writes them, wherever this
-    /// device is, and last whole days. An event without an end keeps none
-    /// until its duration changes. None when that local time doesn't exist
-    /// here, skipped as the clocks changed.
+    /// The editor shows the actual end, not the fallback used to draw an
+    /// event without one. All-day end dates are inclusive here; storage uses
+    /// the following midnight UTC (RFC 5545).
+    pub(crate) fn editor_end(&self) -> NaiveDateTime {
+        let start = self.date.and_time(
+            NaiveTime::from_num_seconds_from_midnight_opt(
+                self.start_minutes.clamp(0, 1439) as u32 * 60,
+                0,
+            )
+            .unwrap_or(NaiveTime::MIN),
+        );
+        let Some(end) = self.given_end else {
+            return start;
+        };
+        if self.all_day {
+            Utc.timestamp_millis_opt(end)
+                .single()
+                .and_then(|end| end.date_naive().pred_opt())
+                .map(|date| date.and_time(NaiveTime::MIN))
+                .unwrap_or(start)
+        } else {
+            Local
+                .timestamp_millis_opt(end)
+                .single()
+                .map(|end| end.naive_local())
+                .unwrap_or(start)
+        }
+    }
+
+    /// Move an untouched end with the start, preserving the current length
+    /// (and hidden seconds). An explicitly edited end is independent.
     pub(crate) fn edited_times(
         &self,
         opened: &LocalCalendarEvent,
-        date: NaiveDate,
-        time: NaiveTime,
-        duration: i32,
-    ) -> Option<(i64, Option<i64>)> {
-        let minutes = time.hour() as i32 * 60 + time.minute() as i32;
-        let moved = date != opened.date || (!opened.all_day && minutes != opened.start_minutes);
+        start: NaiveDateTime,
+        end: NaiveDateTime,
+        end_edited: bool,
+    ) -> Result<(i64, Option<i64>), EventTimeError> {
+        let minutes = start.hour() as i32 * 60 + start.minute() as i32;
+        let moved =
+            start.date() != opened.date || (!opened.all_day && minutes != opened.start_minutes);
         let starts_at = if !moved {
             self.occurrence_start
-        } else if self.all_day {
-            date.and_time(NaiveTime::MIN).and_utc().timestamp_millis()
         } else {
-            Local
-                .from_local_datetime(&date.and_time(time))
-                .earliest()?
-                .timestamp_millis()
+            editor_timestamp(start, self.all_day, false)?
         };
-        let length = if duration == opened.duration_minutes {
-            self.given_end.map(|end| end - self.occurrence_start)
-        } else if self.all_day {
-            Some(i64::from((duration + 1439) / 1440) * 86_400_000)
+        let opened_end = opened.editor_end();
+        let end_changed = end.date() != opened_end.date()
+            || (!opened.all_day
+                && (end.hour(), end.minute()) != (opened_end.hour(), opened_end.minute()));
+        let ends_at = if !end_edited {
+            self.given_end
+                .map(|end| end - self.occurrence_start + starts_at)
+        } else if end_changed {
+            Some(editor_timestamp(end, self.all_day, true)?)
         } else {
-            Some(i64::from(duration) * 60_000)
+            self.given_end
         };
-        Some((starts_at, length.map(|length| starts_at + length)))
+        if ends_at.is_some_and(|end| end <= starts_at) {
+            return Err(EventTimeError::EndBeforeStart);
+        }
+        Ok((starts_at, ends_at))
     }
 
     /// One of the user's own made here, which they can delete.
@@ -147,6 +178,8 @@ pub(crate) struct LocalCalendarSource {
     pub(crate) enabled: bool,
     pub(crate) is_default: bool,
     pub(crate) last_synced_at: Option<i64>,
+    /// The calendar server connection it syncs through.
+    pub(crate) connection_id: i64,
 }
 
 pub(crate) struct LocalCalendarState {
@@ -226,6 +259,7 @@ pub(crate) fn calendar_sources(calendars: Vec<Calendar>) -> Vec<LocalCalendarSou
     calendars
         .into_iter()
         .map(|calendar| LocalCalendarSource {
+            connection_id: calendar.connection_id,
             id: calendar.id,
             account_id: calendar.account_id,
             provider: match calendar.kind {
@@ -241,6 +275,123 @@ pub(crate) fn calendar_sources(calendars: Vec<Calendar>) -> Vec<LocalCalendarSou
             last_synced_at: calendar.last_synced_at,
         })
         .collect()
+}
+
+/// Snapshot the editor's destinations so a background refresh cannot change
+/// what its selected index means. A new event may go to any enabled calendar
+/// it can write to, the default first, or stay on this device. An event
+/// edited stays where it is: in its calendar, or, saved with an account but
+/// no calendar, in the calendar an edit sends it to.
+/// `paused` are the connections whose sync is off in Settings.
+pub(crate) fn editor_targets(
+    state: &LocalCalendarState,
+    editing: Option<&LocalCalendarEvent>,
+    paused: &HashSet<i64>,
+    calendar_label: &str,
+    local_label: &str,
+) -> Vec<CalendarEditorTarget> {
+    let target = |source: &LocalCalendarSource| {
+        let name = if source.name.is_empty() {
+            calendar_label
+        } else {
+            &source.name
+        };
+        let account = state
+            .accounts
+            .iter()
+            .find(|account| account.id == source.account_id)
+            .map(|account| account.email.as_str())
+            .unwrap_or_default();
+        CalendarEditorTarget {
+            calendar_id: source.id.to_string().into(),
+            account_id: source.account_id.to_string().into(),
+            label: if account.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name} · {account}")
+            }
+            .into(),
+            local: false,
+            paused: paused.contains(&source.connection_id),
+        }
+    };
+    let local = || CalendarEditorTarget {
+        calendar_id: "".into(),
+        // Account zero is deliberately local: a real account without a
+        // calendar id would route to that account's server default.
+        account_id: "0".into(),
+        label: local_label.into(),
+        local: true,
+        paused: false,
+    };
+    if let Some(event) = editing {
+        let calendar = match event.calendar_id {
+            Some(id) => state.sources.iter().find(|source| source.id == id),
+            None if event.account_id != 0 => push_destination(state, paused, event.account_id),
+            None => None,
+        };
+        return vec![calendar.map_or_else(local, target)];
+    }
+    let mut sources = state
+        .sources
+        .iter()
+        .filter(|source| source.enabled && !source.read_only)
+        .collect::<Vec<_>>();
+    sources.sort_by_key(|source| !source.is_default);
+    let mut targets = sources.into_iter().map(target).collect::<Vec<_>>();
+    targets.push(local());
+    targets
+}
+
+/// Where an edit sends an event that has an account but no calendar: the
+/// account's default calendar, as the core picks it
+/// (`repo::caldav::default_calendar`, which `caldav::route::destination`
+/// falls back to).
+fn push_destination<'a>(
+    state: &'a LocalCalendarState,
+    paused: &HashSet<i64>,
+    account_id: i64,
+) -> Option<&'a LocalCalendarSource> {
+    state
+        .sources
+        .iter()
+        .filter(|source| source.account_id == account_id && source.enabled && !source.read_only)
+        .min_by_key(|source| {
+            (
+                !source.is_default,
+                paused.contains(&source.connection_id),
+                source.id,
+            )
+        })
+}
+
+/// Shows the editor's destinations. `connections` are the calendar servers
+/// as Settings lists them now, so a sync just paused there shows at once.
+pub(crate) fn apply_editor_targets(
+    app: &AppWindow,
+    state: &LocalCalendarState,
+    editing: Option<&LocalCalendarEvent>,
+    connections: &[CalendarConnection],
+) {
+    let words = app.global::<I18n>();
+    let calendar_label =
+        words.invoke_ui_message_calendar("Calendar".into(), "".into(), "".into(), "".into());
+    let local_label =
+        words.invoke_ui_message_calendar("Local calendar".into(), "".into(), "".into(), "".into());
+    let paused = connections
+        .iter()
+        .filter(|connection| !connection.enabled)
+        .map(|connection| connection.id)
+        .collect();
+    let targets = editor_targets(state, editing, &paused, &calendar_label, &local_label);
+    let labels = targets
+        .iter()
+        .map(|target| target.label.clone())
+        .collect::<Vec<_>>();
+    let editor = app.global::<CalendarEditorCalendars>();
+    editor.set_targets(ModelRc::new(VecModel::from(targets)));
+    editor.set_labels(ModelRc::new(VecModel::from(labels)));
+    editor.set_current_index(0);
 }
 
 /// Map arbitrary provider colors onto the four event palettes currently used
@@ -323,14 +474,6 @@ pub(crate) fn core_calendar_event(event: CalendarEvent) -> LocalCalendarEvent {
         } else {
             start.time().hour() as i32 * 60 + start.time().minute() as i32
         },
-        // As the editor shows it: an event without an end takes no time, or
-        // for an all-day one, its day (RFC 5545 §3.6.1).
-        duration_minutes: event
-            .ends_at
-            .map(|end| {
-                (end.saturating_sub(event.starts_at) / 60_000).clamp(0, i64::from(i32::MAX)) as i32
-            })
-            .unwrap_or(if event.all_day { 1440 } else { 0 }),
         color_index: i32::try_from(event.calendar_id.unwrap_or(event.account_id).rem_euclid(4))
             .unwrap_or_default(),
         all_day: event.all_day,
@@ -374,7 +517,9 @@ pub(crate) fn refresh_calendar_events(
 
 pub(crate) fn calendar_range_millis(visible_month: NaiveDate) -> Result<(i64, i64), String> {
     let month_start = first_of_month(visible_month);
-    let range_start = start_of_week(month_start) - ChronoDuration::days(8);
+    // Eight days before the month grid's first week, whatever day weeks
+    // start on: that week starts at most six days before the month.
+    let range_start = month_start - ChronoDuration::days(14);
     let range_end = shift_month(month_start, 2) + ChronoDuration::days(8);
     let start_ms = Local
         .from_local_datetime(&range_start.and_time(NaiveTime::MIN))
@@ -393,8 +538,19 @@ pub(crate) fn first_of_month(date: NaiveDate) -> NaiveDate {
     date.with_day(1).unwrap_or(date)
 }
 
-pub(crate) fn start_of_week(date: NaiveDate) -> NaiveDate {
-    date - ChronoDuration::days(date.weekday().num_days_from_monday() as i64)
+/// The first day of the week `date` is in, for weeks that start on
+/// `first_weekday`.
+pub(crate) fn start_of_week(date: NaiveDate, first_weekday: Weekday) -> NaiveDate {
+    date - ChronoDuration::days(date.weekday().days_since(first_weekday) as i64)
+}
+
+/// The ISO 8601 number of the week that starts on `week_start`: that of its
+/// Monday, so that a week starting on Sunday or Saturday takes the number of
+/// most of its days.
+pub(crate) fn week_number(week_start: NaiveDate) -> u32 {
+    let monday =
+        week_start + ChronoDuration::days(Weekday::Mon.days_since(week_start.weekday()) as i64);
+    monday.iso_week().week()
 }
 
 pub(crate) fn shift_month(date: NaiveDate, delta: i32) -> NaiveDate {
@@ -408,7 +564,7 @@ fn calendar_period_title(formats: &DateFormats, state: &LocalCalendarState) -> S
     if matches!(state.view_mode.as_str(), "month" | "agenda") {
         return formats.date(DateStyle::MonthYear, state.visible_month);
     }
-    let start = start_of_week(state.selected_date);
+    let start = start_of_week(state.selected_date, formats.first_weekday());
     formats.date_range(start, start + ChronoDuration::days(6))
 }
 
@@ -896,7 +1052,7 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
     };
 
     let month_start = first_of_month(state.visible_month);
-    let grid_start = start_of_week(month_start);
+    let grid_start = start_of_week(month_start, formats.first_weekday());
     let weeks = calendar_layout::lay_out_weeks(&spans, grid_start, 6);
     let mut month_days = Vec::with_capacity(42);
     let mut month_bars = Vec::new();
@@ -919,7 +1075,7 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
     }
     let month_row_lanes: Vec<_> = weeks.iter().map(|week| week.lanes).collect();
 
-    let week_start = start_of_week(state.selected_date);
+    let week_start = start_of_week(state.selected_date, formats.first_weekday());
     let strip_spans: Vec<_> = spans
         .iter()
         .copied()
@@ -1040,7 +1196,7 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
             .into(),
     );
     app.set_calendar_period_title(calendar_period_title(&formats, state).into());
-    app.set_calendar_week_label(format!("W{:02}", state.selected_date.iso_week().week()).into());
+    app.set_calendar_week_label(format!("W{:02}", week_number(week_start)).into());
     app.set_calendar_selected_date(state.selected_date.format("%Y-%m-%d").to_string().into());
     app.set_calendar_selected_date_label(
         formats
@@ -1076,6 +1232,88 @@ mod tests {
         NaiveDate::from_ymd_opt(2026, 10, day).unwrap()
     }
 
+    #[test]
+    fn editor_destinations_use_each_calendars_account_and_exclude_unwritable_ones() {
+        let mut state = LocalCalendarState::new(date(8));
+        state.accounts = vec![
+            LocalCalendarAccount {
+                id: 1,
+                name: "Mail only".into(),
+                email: "mail@first.example".into(),
+                provider: "generic".into(),
+            },
+            LocalCalendarAccount {
+                id: 2,
+                name: "Calendar account".into(),
+                email: "owner@calendar.example".into(),
+                provider: "generic".into(),
+            },
+        ];
+        let source = |id, read_only, enabled, is_default| LocalCalendarSource {
+            id,
+            account_id: 2,
+            provider: "generic",
+            name: format!("Calendar {id}"),
+            color: String::new(),
+            read_only,
+            enabled,
+            is_default,
+            last_synced_at: None,
+            connection_id: id,
+        };
+        // Calendar 7's connection has its sync turned off.
+        let paused = HashSet::from([7]);
+        state.sources = vec![
+            source(7, false, true, false),
+            source(8, false, true, true),
+            source(9, true, true, false),
+            source(10, false, false, false),
+        ];
+        let targets = editor_targets(&state, None, &paused, "Calendar", "Local calendar");
+        assert_eq!(targets.len(), 3);
+        assert_eq!(targets[0].calendar_id, "8");
+        assert_eq!(targets[1].calendar_id, "7");
+        assert!(!targets[0].paused);
+        assert!(targets[1].paused, "its connection's sync is off");
+        for target in &targets[..2] {
+            assert_eq!(target.account_id, "2", "never the first mail account");
+            assert!(target.label.ends_with("owner@calendar.example"));
+            assert!(!target.local);
+        }
+        assert!(targets[2].local);
+        assert_eq!(targets[2].account_id, "0");
+        assert!(targets[2].calendar_id.is_empty());
+        // The snapshot used by an open editor keeps its meaning during sync.
+        state.sources.reverse();
+        assert_eq!(targets[0].calendar_id, "8");
+        let mut editing = event(1, 8, 540, 60, false);
+        editing.calendar_id = Some(7);
+        let targets = editor_targets(&state, Some(&editing), &paused, "Calendar", "Local");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].calendar_id, "7", "an edit never moves calendars");
+        editing.calendar_id = None;
+        let targets = editor_targets(&state, Some(&editing), &paused, "Calendar", "Local");
+        assert_eq!(targets.len(), 1);
+        assert!(targets[0].local);
+        // An event with an account but no calendar goes to the account's
+        // default calendar when edited, so the editor names that one.
+        editing.account_id = 2;
+        let targets = editor_targets(&state, Some(&editing), &paused, "Calendar", "Local");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].calendar_id, "8");
+        assert!(!targets[0].local);
+        editing.account_id = 1;
+        let targets = editor_targets(&state, Some(&editing), &paused, "Calendar", "Local");
+        assert!(
+            targets[0].local,
+            "an account without calendars keeps it here"
+        );
+        state.sources.clear();
+        let targets = editor_targets(&state, None, &paused, "Calendar", "Local");
+        assert_eq!(targets.len(), 1);
+        assert!(targets[0].local);
+    }
+
     fn event(id: i32, day: u32, start: i32, duration: i64, all_day: bool) -> LocalCalendarEvent {
         let starts = date(day)
             .and_hms_opt((start / 60) as u32, (start % 60) as u32, 0)
@@ -1092,7 +1330,6 @@ mod tests {
             ),
             end: starts + ChronoDuration::minutes(duration),
             start_minutes: start,
-            duration_minutes: duration as i32,
             color_index: id.rem_euclid(4),
             all_day,
             account_id: 0,
@@ -1114,57 +1351,380 @@ mod tests {
         }
     }
 
+    fn timed_editor_event(day: u32, start: i32, duration: i64) -> LocalCalendarEvent {
+        let mut event = event(1, day, start, duration, false);
+        let start = event
+            .date
+            .and_hms_opt(start as u32 / 60, start as u32 % 60, 0)
+            .unwrap();
+        event.occurrence_start = Local
+            .from_local_datetime(&start)
+            .earliest()
+            .unwrap()
+            .timestamp_millis();
+        event.given_end = Some(event.occurrence_start + duration * 60_000);
+        event.end = Local
+            .timestamp_millis_opt(event.given_end.unwrap())
+            .single()
+            .unwrap()
+            .naive_local();
+        event
+    }
+
+    #[test]
+    fn editor_shows_the_stored_zero_length_end_instead_of_the_drawing_fallback() {
+        let mut point = timed_editor_event(8, 600, 0);
+        let start = date(8).and_hms_opt(10, 0, 0).unwrap();
+        point.end = start + ChronoDuration::minutes(30); // the views' fallback
+        assert_eq!(point.editor_end(), start);
+        assert_eq!(
+            point.edited_times(&point, start, point.editor_end(), false),
+            Err(EventTimeError::EndBeforeStart),
+        );
+    }
+
+    #[test]
+    fn moving_only_the_start_keeps_the_length_and_updates_the_visible_end() {
+        use crate::calendar_editor::EditorTiming;
+        let opened = timed_editor_event(6, 600, 60);
+        let timing = EditorTiming::new(
+            opened.given_end.map(|end| end - opened.occurrence_start),
+            false,
+        );
+        for start in [
+            date(5).and_hms_opt(10, 0, 0).unwrap(), // Tuesday -> Monday
+            date(7).and_hms_opt(10, 0, 0).unwrap(), // Tuesday -> Wednesday
+            date(6).and_hms_opt(10, 30, 0).unwrap(),
+            date(6).and_hms_opt(23, 30, 0).unwrap(), // crosses midnight
+        ] {
+            let visible_end = timing.followed_end(start).unwrap();
+            let (start_ms, end_ms) = opened
+                .edited_times(&opened, start, visible_end, false)
+                .unwrap();
+            assert_eq!(end_ms.unwrap() - start_ms, 3_600_000);
+            assert_eq!(
+                Local
+                    .timestamp_millis_opt(end_ms.unwrap())
+                    .single()
+                    .unwrap()
+                    .naive_local(),
+                visible_end
+            );
+        }
+        // A set end sets the length the end then keeps.
+        let mut explicit = EditorTiming::new(
+            opened.given_end.map(|end| end - opened.occurrence_start),
+            false,
+        );
+        let set = crate::calendar_editor::EditorFields {
+            start_date: "2026-10-06".into(),
+            start_minutes: 600,
+            end_date: "2026-10-06".into(),
+            end_minutes: 690,
+            all_day: false,
+        };
+        assert_eq!(explicit.end_changed(&set), Ok(()));
+        assert!(explicit.end_edited());
+        assert_eq!(
+            explicit.followed_end(opened.date.and_hms_opt(12, 0, 0).unwrap()),
+            Some(opened.date.and_hms_opt(13, 30, 0).unwrap())
+        );
+        // Opening a different event resets the explicit-end state.
+        assert!(!EditorTiming::default().end_edited());
+    }
+
+    #[test]
+    fn following_the_start_preserves_new_event_multi_day_and_all_day_lengths() {
+        use crate::calendar_editor::EditorTiming;
+        let start = date(9).and_hms_opt(23, 30, 0).unwrap();
+        for minutes in [60, 3 * 1440 + 30] {
+            let timing = EditorTiming::new(Some(minutes * 60_000), false);
+            let end = timing.followed_end(start).unwrap();
+            let (start, end) = new_event_times(start, end).unwrap();
+            assert_eq!(end - start, minutes * 60_000);
+        }
+        let midnight = |day| date(day).and_time(NaiveTime::MIN);
+        assert_eq!(
+            EditorTiming::new(Some(3 * 86_400_000), true).followed_end(midnight(9)),
+            Some(midnight(11)),
+        );
+        assert_eq!(
+            EditorTiming::new(None, true).followed_end(midnight(9)),
+            Some(midnight(9)),
+        );
+        assert_eq!(
+            EditorTiming::new(None, false).followed_end(start),
+            Some(start)
+        );
+        let mut explicit = EditorTiming::default();
+        let set = crate::calendar_editor::EditorFields {
+            start_date: "2026-10-09".into(),
+            start_minutes: 23 * 60 + 30,
+            end_date: "2026-10-10".into(),
+            end_minutes: 60,
+            all_day: false,
+        };
+        assert_eq!(explicit.end_changed(&set), Ok(()));
+        let end = start + ChronoDuration::minutes(90);
+        assert_eq!(
+            explicit.new_event_times(start, end),
+            new_event_times(start, end)
+        );
+        assert_eq!(
+            explicit.new_event_times(start, start),
+            Err(EventTimeError::EndBeforeStart)
+        );
+    }
+
+    #[test]
+    fn followed_ends_keep_elapsed_time_across_both_dst_transitions() {
+        use crate::calendar_editor::EditorTiming;
+        for (month, day, hour) in [(3, 29, 1), (3, 29, 2), (10, 25, 1), (10, 25, 2)] {
+            let start = NaiveDate::from_ymd_opt(2026, month, day)
+                .unwrap()
+                .and_hms_opt(hour, 30, 0)
+                .unwrap();
+            let timing = EditorTiming::default();
+            let Some(end) = timing.followed_end(start) else {
+                assert_eq!(
+                    timing.new_event_times(start, start),
+                    Err(EventTimeError::MissingLocalTime),
+                );
+                continue;
+            };
+            let start_ms = Local
+                .from_local_datetime(&start)
+                .earliest()
+                .unwrap()
+                .timestamp_millis();
+            // Compare the displayed local end, not a naive +1h across a gap
+            // or fold. In a fold the unchanged stored duration disambiguates it.
+            assert_eq!(
+                end,
+                Local
+                    .timestamp_millis_opt(start_ms + 3_600_000)
+                    .single()
+                    .unwrap()
+                    .naive_local(),
+            );
+            assert_eq!(
+                timing.new_event_times(start, end),
+                Ok((start_ms, start_ms + 3_600_000))
+            );
+        }
+    }
+
     #[test]
     fn editing_changes_only_what_the_user_changed() {
         let ten = NaiveTime::from_hms_opt(10, 0, 0).unwrap();
-        let mut timed = event(1, 8, 600, 60, false);
+        let eleven = NaiveTime::from_hms_opt(11, 0, 0).unwrap();
+        let start = date(8).and_time(ten);
+        let end = date(8).and_time(eleven);
+        let mut timed = timed_editor_event(8, 600, 60);
         timed.occurrence_start += 45_000;
         timed.given_end = timed.given_end.map(|end| end + 55_000);
+        timed.end += ChronoDuration::seconds(55);
         // Saved as it opened, it keeps the seconds the editor hides.
         assert_eq!(
-            timed.edited_times(&timed, date(8), ten, 60),
-            Some((timed.occurrence_start, timed.given_end)),
+            timed.edited_times(&timed, start, end, false),
+            Ok((timed.occurrence_start, timed.given_end)),
         );
         // Moved by its calendar while the editor was open, it stays so.
         let mut synced = timed.clone();
         synced.occurrence_start += 3_600_000;
         synced.given_end = synced.given_end.map(|end| end + 3_600_000);
         assert_eq!(
-            synced.edited_times(&timed, date(8), ten, 60),
-            Some((synced.occurrence_start, synced.given_end)),
+            synced.edited_times(&timed, start, end, false),
+            Ok((synced.occurrence_start, synced.given_end)),
         );
-        // Made longer here, it keeps the start its calendar gave it.
+        // Changing the end keeps the start its calendar gave it.
+        let new_end = date(9).and_time(eleven);
         assert_eq!(
-            synced.edited_times(&timed, date(8), ten, 90),
-            Some((
+            synced.edited_times(&timed, start, new_end, true),
+            Ok((
                 synced.occurrence_start,
-                Some(synced.occurrence_start + 90 * 60_000)
+                Some(
+                    Local
+                        .from_local_datetime(&new_end)
+                        .earliest()
+                        .unwrap()
+                        .timestamp_millis()
+                )
             )),
         );
-        // Without an end, it keeps none until its length changes.
-        let mut point = event(3, 8, 600, 0, false);
-        point.given_end = None;
-        let eleven = NaiveTime::from_hms_opt(11, 0, 0).unwrap();
-        let (start, end) = point.edited_times(&point, date(8), eleven, 0).unwrap();
-        assert_eq!(end, None);
+        // Moving the start keeps the current duration, including hidden seconds.
+        let new_start = date(7).and_time(ten);
+        let moved_start = Local
+            .from_local_datetime(&new_start)
+            .earliest()
+            .unwrap()
+            .timestamp_millis();
         assert_eq!(
-            point.edited_times(&point, date(8), eleven, 30),
-            Some((start, Some(start + 30 * 60_000))),
+            synced.edited_times(&timed, new_start, end - ChronoDuration::days(1), false),
+            Ok((
+                moved_start,
+                synced
+                    .given_end
+                    .map(|end| moved_start + end - synced.occurrence_start),
+            )),
         );
-        // An all-day event moves by whole days at midnight UTC.
+        // Explicitly editing To leaves it fixed, even when it matches the
+        // original visible end, preserving the stored end's hidden seconds.
+        assert_eq!(
+            synced.edited_times(&timed, new_start, end, true),
+            Ok((moved_start, synced.given_end)),
+        );
+    }
+
+    #[test]
+    fn editing_preserves_missing_ends_until_an_end_is_chosen() {
+        let mut point = timed_editor_event(8, 600, 0);
+        point.given_end = None;
+        let shown_end = point.editor_end();
+        assert_eq!(shown_end, date(8).and_hms_opt(10, 0, 0).unwrap());
+        let moved = date(9).and_hms_opt(11, 0, 0).unwrap();
+        let (start, end) = point.edited_times(&point, moved, moved, false).unwrap();
+        assert_eq!(end, None);
+        let new_end = moved + ChronoDuration::minutes(30);
+        assert_eq!(
+            point.edited_times(&point, moved, new_end, true),
+            Ok((start, Some(start + 30 * 60_000))),
+        );
+    }
+
+    #[test]
+    fn all_day_editor_uses_inclusive_dates_and_utc_midnights() {
         let all_day = event(2, 8, 0, 3 * 1440, true);
-        let moved = date(9)
+        let midnight = |day| date(day).and_time(NaiveTime::MIN);
+        assert_eq!(all_day.editor_end(), midnight(10));
+        assert_eq!(
+            all_day.edited_times(&all_day, midnight(9), midnight(11), false),
+            Ok((
+                midnight(9).and_utc().timestamp_millis(),
+                Some(midnight(12).and_utc().timestamp_millis())
+            )),
+        );
+        // A one-day event ends at midnight on the following day.
+        assert_eq!(
+            all_day.edited_times(&all_day, midnight(9), midnight(9), true),
+            Ok((
+                midnight(9).and_utc().timestamp_millis(),
+                Some(midnight(10).and_utc().timestamp_millis())
+            )),
+        );
+        let mut no_end = event(3, 8, 0, 1440, true);
+        no_end.given_end = None;
+        assert_eq!(no_end.editor_end(), midnight(8));
+        assert_eq!(
+            no_end.edited_times(&no_end, midnight(9), midnight(9), false),
+            Ok((midnight(9).and_utc().timestamp_millis(), None)),
+        );
+        assert_eq!(
+            all_day.edited_times(&all_day, midnight(9), midnight(7), true),
+            Err(EventTimeError::EndBeforeStart),
+        );
+    }
+
+    #[test]
+    fn new_events_accept_explicit_overnight_multi_day_and_short_ranges() {
+        let start = date(8).and_hms_opt(23, 30, 0).unwrap();
+        for end in [
+            start + ChronoDuration::minutes(1),
+            date(9).and_hms_opt(1, 0, 0).unwrap(),
+            date(12).and_hms_opt(10, 15, 0).unwrap(),
+        ] {
+            assert_eq!(
+                new_event_times(start, end),
+                Ok((
+                    Local
+                        .from_local_datetime(&start)
+                        .earliest()
+                        .unwrap()
+                        .timestamp_millis(),
+                    Local
+                        .from_local_datetime(&end)
+                        .earliest()
+                        .unwrap()
+                        .timestamp_millis(),
+                )),
+            );
+        }
+        for end in [
+            start,
+            start - ChronoDuration::minutes(1),
+            start - ChronoDuration::days(1),
+        ] {
+            assert_eq!(
+                new_event_times(start, end),
+                Err(EventTimeError::EndBeforeStart)
+            );
+        }
+    }
+
+    #[test]
+    fn editing_rejects_an_end_before_the_current_start() {
+        let opened = timed_editor_event(8, 600, 60);
+        let mut synced = opened.clone();
+        synced.occurrence_start = date(10)
             .and_time(NaiveTime::MIN)
             .and_utc()
             .timestamp_millis();
         assert_eq!(
-            all_day.edited_times(&all_day, date(9), NaiveTime::MIN, 3 * 1440),
-            Some((moved, Some(moved + 3 * 86_400_000))),
+            synced.edited_times(
+                &opened,
+                date(8).and_hms_opt(10, 0, 0).unwrap(),
+                date(9).and_hms_opt(11, 0, 0).unwrap(),
+                true,
+            ),
+            Err(EventTimeError::EndBeforeStart),
+        );
+    }
+
+    #[test]
+    fn local_endpoints_respect_daylight_saving_changes() {
+        // Run in UTC as well as TZ=Europe/Copenhagen. Resolve the endpoints,
+        // rather than adding 24 hours to the first timestamp.
+        let start = NaiveDate::from_ymd_opt(2026, 3, 28)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        let end = start + ChronoDuration::days(1);
+        let (start_ms, end_ms) = new_event_times(start, end).unwrap();
+        assert_eq!(
+            start_ms,
+            Local
+                .from_local_datetime(&start)
+                .earliest()
+                .unwrap()
+                .timestamp_millis()
         );
         assert_eq!(
-            all_day.edited_times(&all_day, date(9), NaiveTime::MIN, 60),
-            Some((moved, Some(moved + 86_400_000))),
+            end_ms,
+            Local
+                .from_local_datetime(&end)
+                .earliest()
+                .unwrap()
+                .timestamp_millis()
         );
+        let gap = NaiveDate::from_ymd_opt(2026, 3, 29)
+            .unwrap()
+            .and_hms_opt(2, 30, 0)
+            .unwrap();
+        if Local.from_local_datetime(&gap).earliest().is_none() {
+            assert_eq!(
+                new_event_times(gap, end),
+                Err(EventTimeError::MissingLocalTime)
+            );
+            assert_eq!(
+                new_event_times(start, gap),
+                Err(EventTimeError::MissingLocalTime)
+            );
+            let opened = event(1, 8, 600, 60, false);
+            assert_eq!(
+                opened.edited_times(&opened, gap, end, false),
+                Err(EventTimeError::MissingLocalTime)
+            );
+        }
     }
 
     #[test]
@@ -1196,7 +1756,8 @@ mod tests {
         let shown = core_calendar_event(event.clone());
         assert!(shown.editable);
         assert!(!shown.deletable() && !shown.removable());
-        assert_eq!((shown.given_end, shown.duration_minutes), (None, 0));
+        assert_eq!(shown.given_end, None);
+        assert_eq!(shown.editor_end().date(), shown.date);
         // One occurrence of a series asks which events the change is for.
         event.rrule = Some("FREQ=WEEKLY".into());
         event.recurrence_id = Some(event.starts_at);
@@ -1210,7 +1771,7 @@ mod tests {
         event.all_day = true;
         let local = core_calendar_event(event);
         assert!(local.deletable() && !local.removable());
-        assert_eq!(local.duration_minutes, 1440);
+        assert_eq!(local.editor_end().date(), local.date);
     }
 
     #[test]
@@ -1280,6 +1841,7 @@ mod tests {
             enabled: true,
             is_default: false,
             last_synced_at: None,
+            connection_id: 0,
         });
         let days = agenda_occurrences(&state);
         assert_eq!(days.keys().next(), Some(&date(1)));

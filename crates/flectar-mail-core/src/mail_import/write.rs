@@ -166,7 +166,7 @@ impl crate::Core {
                         has_attachments: parsed
                             .attachments
                             .iter()
-                            .any(|attachment| !attachment.is_inline),
+                            .any(crate::mime::ParsedAttachment::is_file),
                         size,
                         // Saved mail is answered, or past answering.
                         receipt_handled: true,
@@ -912,7 +912,7 @@ impl Writer<'_> {
                             has_attachments: parsed
                                 .attachments
                                 .iter()
-                                .any(|attachment| !attachment.is_inline),
+                                .any(crate::mime::ParsedAttachment::is_file),
                             size: i64::try_from(raw.len()).ok(),
                             receipt_handled: true,
                         },

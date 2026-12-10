@@ -46,6 +46,10 @@ pub use crate::compose_paste::MAX_HTML_BYTES as MAX_CLIPBOARD_HTML_BYTES;
 #[cfg(any(test, target_os = "android", target_env = "ohos"))]
 mod memory_levels;
 
+/// Which key signed an Android copy, whose rules every platform tests.
+#[cfg(any(test, target_os = "android"))]
+mod android_signing;
+
 /// How this copy is installed on Windows, whose command parsing every
 /// platform tests.
 #[cfg(any(test, target_os = "windows"))]
@@ -76,6 +80,52 @@ pub struct EmailFonts {
 #[cfg(desktop)]
 pub(crate) fn email_fonts() -> Option<&'static EmailFonts> {
     None
+}
+
+/// The certificate that signed an Android copy of the app. Google picks the
+/// Cloud project for a sign-in from it rather than from a client ID, and only
+/// one project can register each certificate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppSigning {
+    /// Signed with Flectar's release key, as copies from GitHub and Google
+    /// Play are. Its Google registration belongs to Flectar Mail's project.
+    pub flectar_key: bool,
+    /// The certificate's SHA-1, colon-separated, as a Google Cloud Android
+    /// client asks for it. Empty when Android didn't say.
+    pub sha1: String,
+    /// The certificate's base64 SHA-1, the signature hash that a Microsoft
+    /// Entra Android platform asks for.
+    pub microsoft_hash: String,
+}
+
+impl AppSigning {
+    /// The SHA-1 with a break allowed after each colon, so that a narrow
+    /// screen wraps it between pairs of digits.
+    pub fn sha1_shown(&self) -> String {
+        self.sha1.replace(':', ":\u{200B}")
+    }
+}
+
+/// Google sign-in here names its OAuth client by client ID, whatever key
+/// signed the app.
+#[cfg(desktop)]
+pub(crate) fn app_signing() -> Option<&'static AppSigning> {
+    None
+}
+
+/// Whether Google sign-in can start in this copy.
+pub fn google_sign_in_available() -> bool {
+    use flectar_mail_core::{models::Provider, oauth::providers};
+    match app_signing() {
+        // A client ID from Settings changes nothing here. Flectar's key
+        // belongs to Flectar Mail's own project, which a build opens to
+        // sign-in by bundling its client ID. Another key is the signer's own
+        // to register.
+        Some(signing) => {
+            providers::has_bundled_credentials(Provider::Gmail) || !signing.flectar_key
+        }
+        None => providers::resolve_credentials(Provider::Gmail).is_ok(),
+    }
 }
 
 /// Whether this build may send people to the web checkout for Flectar Mail Sync.

@@ -1,0 +1,6 @@
+-- Gmail mail without a plain part took its text from its HTML through a bare
+-- tag stripper, which kept the text of style sheets and left entities such
+-- as &amp; as written. Previews and search then began with the style sheet
+-- (#672). That text is read again from the HTML kept with it, in the
+-- background with the bodies step 086 sets out to read, so this step
+-- changes nothing.

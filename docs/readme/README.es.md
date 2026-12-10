@@ -14,6 +14,7 @@
   </div>
   <p>
     <a href="https://flectar.com">Sitio web</a> ·
+    <a href="#-consigue-flectar-mail">Descargar</a> ·
     <a href="https://github.com/flectar/mail/issues">Informar de un problema</a> ·
     <a href="../../CONTRIBUTING.md">Contribuir</a>
   </p>
@@ -321,7 +322,12 @@ sobre [el renderizador y las opciones de CPU y GPU](../features.md#html-renderin
 ## 📥 Consigue Flectar Mail
 
 Flectar Mail está en desarrollo y todavía no es estable. Las versiones de prueba
-se publican en [GitHub Releases](https://github.com/flectar/mail/releases/latest).
+se publican en [GitHub Releases](https://github.com/flectar/mail/releases/latest) y
+[Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail).
+
+<p>
+  <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-es.svg" height="56" alt="Disponible en Google Play"></a>
+</p>
 
 > [!WARNING]
 > **La verificación OAuth de Google requiere una evaluación de seguridad CASA
@@ -337,14 +343,17 @@ se publican en [GitHub Releases](https://github.com/flectar/mail/releases/latest
 | Linux x64 y arm64 | AppImage, `.deb` para Debian/Ubuntu, `.rpm` para Fedora/openSUSE/RHEL 10 o un paquete Flatpak | Necesita un llavero compatible con Secret Service. El Flatpak es una versión de prueba para instalar manualmente y todavía no está en Flathub. |
 | Windows x64 y arm64 | Instalador `.exe` o ZIP | Versiones de prueba sin firmar |
 | macOS 14+ (Apple silicon o Intel) | DMG o ZIP de la aplicación | Firma ad hoc, sin notarizar |
-| Android 8.0+ (arm64) | APK firmado | Las versiones de prueba y las estables comparten una misma identidad de aplicación. |
+| Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) o APK firmado | Las versiones de prueba, las estables y Google Play comparten una misma identidad de aplicación. |
 | iOS 17+ (iPhone y iPad) | `.ipa` sin firmar | Se instala con AltStore, SideStore o Sideloadly usando tu ID de Apple. |
 | HarmonyOS y OpenHarmony | [Adaptación comunitaria](../../platform/ohos/README.md) de [springmin](https://github.com/springmin) | No forma parte de las publicaciones de GitHub; compílala desde el código fuente. |
 
 Las compilaciones sin claves de aplicación OAuth mantienen desactivado el
 inicio de sesión en Gmail y Outlook. Usa el engranaje de **Ajustes de inicio
 de sesión** de la pantalla de bienvenida para añadir tu propio registro de
-aplicación de Google o Microsoft, o conecta una cuenta IMAP, POP3 o JMAP.
+aplicación de Google o Microsoft, o conecta una cuenta IMAP, POP3 o JMAP. En
+Android, iniciar sesión en Gmail con tu propio proyecto de Google requiere una
+copia de la app firmada con tu propia clave, como explica la
+[guía de instalación](../install.md#using-your-own-google-cloud-project).
 
 La [guía de instalación](../install.md) explica los comandos de instalación, el
 llavero y el portal del escritorio en Linux, las notas sobre Flatpak y RPM, cómo

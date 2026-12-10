@@ -105,7 +105,7 @@ pub(crate) const SYNCED_PREFERENCES: &[&str] = &[
     "corners",
     "language",
     "timeFormat",
-    "calendarWeekStart",
+    "firstWeekday",
     "undoSendSeconds",
     "loadRemoteImages",
     "markRead",

@@ -54,6 +54,10 @@ fn shared_workspace_pagination_handles_geometry_retries_and_inactive_views() {
             clock.set(clock.get() + Duration::from_millis(2));
             slint::platform::update_timers_and_animations();
         }
+        assert!(
+            slint::platform::duration_until_next_timer_update().is_none(),
+            "a check that has run leaves no timer behind"
+        );
     };
     settle();
     assert_eq!(requests.get(), 0, "do not load while far from the tail");
@@ -103,4 +107,13 @@ fn shared_workspace_pagination_handles_geometry_retries_and_inactive_views() {
     ui.invoke_scroll();
     settle();
     assert_eq!(requests.get(), 4, "stop at the last page");
+    ui.set_content(8200.);
+    ui.set_more(true);
+    ui.invoke_reset();
+    settle();
+    assert_eq!(requests.get(), 4);
+    // A fling moves the list on after its last scroll event.
+    ui.set_position(-7400.);
+    settle();
+    assert_eq!(requests.get(), 5, "a list that glides to the tail pages");
 }

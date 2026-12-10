@@ -107,6 +107,9 @@ pub(super) fn register_update_callbacks(
                 .unwrap_or_default();
             updates.set_version(version.into());
             updates.set_summary(summary.into());
+            // A check frees about half a MiB when it ends, and nothing else
+            // may follow it for hours: return that once the window is still.
+            crate::memory::release_free_heap_when_idle();
         });
     });
 }
@@ -821,6 +824,32 @@ pub(super) fn register_settings_preference_callbacks(
             Err(error) => {
                 app.set_sync_status(UiMessage::detail("Could not save time format: {}", error))
             }
+        }
+    });
+
+    let app_weak = app.as_weak();
+    let state_for_first_weekday = Rc::clone(state);
+    let runtime_for_first_weekday = runtime.clone();
+    app.on_save_first_weekday(move |value| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(first_weekday) = flectar_mail_core::models::FirstWeekday::parse(&value) else {
+            return;
+        };
+        date_format::reload(&app);
+        let Some(core) = state_for_first_weekday.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain(
+                "First day of week updated for this session.",
+            ));
+            return;
+        };
+        match runtime_for_first_weekday.block_on(core.set_first_weekday(first_weekday)) {
+            Ok(()) => app.set_sync_status(UiMessage::plain("First day of week saved.")),
+            Err(error) => app.set_sync_status(UiMessage::detail(
+                "Could not save first day of week: {}",
+                error,
+            )),
         }
     });
 
@@ -1641,9 +1670,10 @@ fn save_oauth_settings(
                     if update_microsoft {
                         app.set_ms_client_id(settings.ms_client_id.clone().into());
                     }
-                    app.set_custom_oauth_configured(
-                        !settings.google_client_id.is_empty() || !settings.ms_client_id.is_empty(),
-                    );
+                    app.set_custom_oauth_configured(startup::custom_oauth_configured(
+                        &settings.google_client_id,
+                        &settings.ms_client_id,
+                    ));
                     startup::refresh_oauth_availability(&app);
                     app.set_sync_status(UiMessage::plain("OAuth app keys saved."));
                     if close_dialog {

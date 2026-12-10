@@ -914,6 +914,24 @@ fn links_include_images_padding_transforms_and_exclude_hidden() {
 }
 
 #[test]
+fn images_name_the_attachment_they_show() {
+    let r = renderer(
+        "<body style='margin:0'><img width='100' height='40' data-attachment='7'><a href='https://example.com/'><img width='100' height='40' data-attachment='8'></a><img width='100' height='40' data-attachment='x'><img width='100' height='40'><p style='margin:0'>Text</p></body>",
+    );
+    assert_eq!(r.image_at(20.0, 20.0), Some(7));
+    // A linked image offers both.
+    assert_eq!(r.image_at(120.0, 20.0), Some(8));
+    assert_eq!(
+        r.link_at(120.0, 20.0).as_deref(),
+        Some("https://example.com/")
+    );
+    // Only an image the core named, by a number.
+    assert_eq!(r.image_at(220.0, 20.0), None);
+    assert_eq!(r.image_at(320.0, 20.0), None);
+    assert_eq!(r.image_at(5.0, 52.0), None);
+}
+
+#[test]
 fn dragging_from_link_selects_without_navigation() {
     let mut r = renderer(BODY);
     let link = r.email.as_ref().unwrap().links[0].clone();
