@@ -28,12 +28,20 @@ fn is_region(part: &str) -> bool {
         || (part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// The entries of a table: the three fields of each of its lines, which tabs divide.
+fn rows(table: &'static str) -> impl Iterator<Item = [&'static str; 3]> {
+    table.lines().filter_map(|line| {
+        let mut fields = line.split('\t');
+        Some([fields.next()?, fields.next()?, fields.next()?])
+    })
+}
+
 /// The region a dictionary for `language` means when it names none.
 pub(super) fn main_region(language: &str) -> Option<&'static str> {
-    LANGUAGES
-        .iter()
-        .find(|(code, ..)| *code == language)
-        .and_then(|(.., region)| *region)
+    rows(LANGUAGES)
+        .find(|[code, ..]| *code == language)
+        .map(|[.., region]| region)
+        .filter(|region| !region.is_empty())
 }
 
 /// A dictionary's name for people: "Deutsch (Schweiz)" for "de_CH", with the rest of its code
@@ -41,21 +49,20 @@ pub(super) fn main_region(language: &str) -> Option<&'static str> {
 #[cfg_attr(not(linux_desktop), allow(dead_code))]
 pub(crate) fn display_name(id: &str) -> String {
     let language = language_of(id);
-    let Some((_, name, _)) = LANGUAGES.iter().find(|(code, ..)| *code == language) else {
+    let Some([_, name, _]) = rows(LANGUAGES).find(|[code, ..]| *code == language) else {
         return id.to_owned();
     };
     let details: Vec<&str> = id
         .split(['_', '-'])
         .skip(1)
         .map(|part| {
-            REGIONS
-                .iter()
-                .find(|(code, region, _)| *code == language && *region == part)
-                .map_or(part, |(.., region_name)| region_name)
+            rows(REGIONS)
+                .find(|[code, region, _]| *code == language && *region == part)
+                .map_or(part, |[.., region_name]| region_name)
         })
         .collect();
     if details.is_empty() {
-        (*name).to_owned()
+        name.to_owned()
     } else {
         format!("{name} ({})", details.join(", "))
     }
@@ -76,6 +83,18 @@ mod tests {
         assert_eq!(display_name("gug"), "Avañe’ẽ");
         assert_eq!(display_name("es_419"), "Español (Latinoamérica)");
         assert_eq!(display_name("xx_YY"), "xx_YY");
+    }
+
+    #[test]
+    fn every_line_has_its_three_fields() {
+        for table in [LANGUAGES, REGIONS] {
+            assert_eq!(rows(table).count(), table.lines().count());
+            for line in table.lines() {
+                assert_eq!(line.split('\t').count(), 3, "{line:?}");
+            }
+        }
+        assert!(rows(LANGUAGES).all(|[code, name, _]| !code.is_empty() && !name.is_empty()));
+        assert!(rows(REGIONS).all(|row| row.iter().all(|field| !field.is_empty())));
     }
 
     #[test]

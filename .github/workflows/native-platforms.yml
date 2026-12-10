@@ -640,7 +640,7 @@ jobs:
         if: matrix.arch == 'arm64'
         shell: pwsh
         run: |
-          # ring and aws-lc compile their Arm64 Windows sources with Clang.
+          # ring compiles its Arm64 Windows sources with Clang.
           if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
             $llvm = Join-Path $env:ProgramFiles 'LLVM\bin'
             if (-not (Test-Path (Join-Path $llvm 'clang.exe'))) { throw 'LLVM is missing from the runner' }

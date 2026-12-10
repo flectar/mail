@@ -475,12 +475,12 @@ fn restore_preferences(
     {
         settings.time_format = format;
     }
-    if let Some(week_start) = preferences
-        .get("calendarWeekStart")
+    if let Some(first_weekday) = preferences
+        .get("firstWeekday")
         .and_then(|value| value.as_str())
-        && matches!(week_start, "sunday" | "monday")
+        .and_then(flectar_mail_core::models::FirstWeekday::parse)
     {
-        settings.calendar_week_start = week_start.to_owned();
+        settings.first_weekday = first_weekday;
     }
     // Nor does it turn on remote images, which tell senders when mail
     // is read.
@@ -744,6 +744,7 @@ pub(super) fn restore_account_backup(
 
     let (restore, settings, accounts, configs) = result?;
     app.set_time_format(settings.time_format.as_str().into());
+    app.set_first_weekday(settings.first_weekday.as_str().into());
     apply_language(app, &settings.language);
     state.borrow_mut().account_presentation = AccountPresentationSettings::from_settings(&settings);
     // Imported profiles can change which accounts the mail view shows.
@@ -1454,7 +1455,7 @@ pub(super) fn register_data_management_callbacks(
                     "appIcon": settings.app_icon,
                     "language": settings.language,
                     "timeFormat": settings.time_format,
-                    "calendarWeekStart": settings.calendar_week_start,
+                    "firstWeekday": settings.first_weekday,
                     "loadRemoteImages": settings.load_remote_images,
                     "markRead": settings.mark_read.as_str(),
                     "collectOutgoingContacts": settings.collect_outgoing_contacts,

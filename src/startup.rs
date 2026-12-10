@@ -1065,6 +1065,7 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     crate::settings_controller::apply_event_reminders(app, settings);
     refresh_oauth_availability(app);
     app.set_time_format(settings.time_format.as_str().into());
+    app.set_first_weekday(settings.first_weekday.as_str().into());
     crate::apply_language(app, &settings.language);
     app.set_custom_oauth_configured(custom_oauth_configured(
         &settings.google_client_id,

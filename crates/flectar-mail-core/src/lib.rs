@@ -24,6 +24,7 @@ pub mod files;
 pub mod googlecal;
 pub mod graph;
 pub mod graphcal;
+mod html_bodies;
 mod http_body;
 pub mod imap;
 mod invitation_card;
@@ -1542,6 +1543,12 @@ impl Core {
             tokio::spawn(async move { c.cleanup_loop().await });
         }
 
+        // Kept bodies of HTML mail read again after the upgrade to step 086.
+        {
+            let c = core.clone();
+            tokio::spawn(async move { c.html_bodies_loop().await });
+        }
+
         Ok(core)
     }
 
@@ -2561,6 +2568,31 @@ impl Core {
                 let mut config = repo::accounts::get_config(&tx, account_id)?
                     .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
                 config.settings.reply_below_quote = below;
+                repo::accounts::set_settings(&tx, account_id, &config.settings)?;
+                tx.commit()?;
+                Ok(config.settings)
+            })
+            .await?;
+        if let Some(handle) = self.handles.read().await.get(&account_id).cloned() {
+            handle.update_settings(settings);
+        }
+        Ok(())
+    }
+
+    /// Whether signatures go into messages from account `account_id` under a
+    /// `-- ` line.
+    pub async fn set_account_signature_separator(
+        &self,
+        account_id: i64,
+        separator: bool,
+    ) -> Result<()> {
+        let settings = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut config = repo::accounts::get_config(&tx, account_id)?
+                    .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
+                config.settings.signature_separator = separator;
                 repo::accounts::set_settings(&tx, account_id, &config.settings)?;
                 tx.commit()?;
                 Ok(config.settings)
@@ -12968,6 +13000,16 @@ impl Core {
             .write(move |conn| {
                 let mut settings = repo::settings::get(conn)?;
                 settings.time_format = format;
+                repo::settings::set(conn, &settings)
+            })
+            .await
+    }
+
+    pub async fn set_first_weekday(&self, first_weekday: FirstWeekday) -> Result<()> {
+        self.db
+            .write(move |conn| {
+                let mut settings = repo::settings::get(conn)?;
+                settings.first_weekday = first_weekday;
                 repo::settings::set(conn, &settings)
             })
             .await

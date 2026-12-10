@@ -3,7 +3,7 @@
 //! follows the start, mistakes, and what a save takes. The fields' Rust side
 //! is the app's own (src/date_fields_ui.rs, src/calendar_editor_times.rs),
 //! with English formats standing in for the UI language's.
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, NaiveDate, Weekday};
 use i_slint_core::accessibility::AccessibleStringProperty;
 use i_slint_core::item_tree::{ItemRc, ParentItemTraversalMode};
 use i_slint_core::items::Flickable;
@@ -140,6 +140,10 @@ impl FieldText for English {
             None => hour,
         };
         (hour < 24 && minute < 60).then_some(hour * 60 + minute)
+    }
+
+    fn first_weekday(&self) -> Weekday {
+        Weekday::Mon
     }
 }
 

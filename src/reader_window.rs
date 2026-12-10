@@ -249,6 +249,8 @@ fn open(row_id: i32) {
     let id = windows.next_id.get() + 1;
     windows.next_id.set(id);
     copy_appearance(&app, &window);
+    crate::date_fields_ui::install(&window, crate::date_format::current);
+    crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
     let renderer = new_renderer(&windows, &window, id);
     let reader = Rc::new(WindowReader {
         id,
@@ -648,6 +650,17 @@ fn copy_appearance(app: &AppWindow, window: &ReaderWindow) {
 pub(super) fn appearance_changed(app: &AppWindow) {
     for reader in all() {
         copy_appearance(app, &reader.window);
+    }
+}
+
+/// The day or the date formats changed: the date and time fields of the
+/// windows follow, as the main window's do.
+pub(super) fn date_fields_changed(today: chrono::NaiveDate, formats: bool) {
+    for reader in all() {
+        crate::date_fields_ui::set_today(&reader.window, today);
+        if formats {
+            crate::date_fields_ui::formats_changed(&reader.window, &*crate::date_format::current());
+        }
     }
 }
 

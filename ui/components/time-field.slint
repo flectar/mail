@@ -42,6 +42,8 @@ export component TimeField inherits Rectangle {
         : "";
     // The time changed, typed or chosen.
     callback edited(minutes: int);
+    // Enter in the field, once its text reads as a time.
+    callback accepted;
 
     // The text isn't a time.
     private property <bool> problem: false;
@@ -181,7 +183,11 @@ export component TimeField inherits Rectangle {
                     root.problem = false;
                 }
             }
-            accepted => { root.commit(); }
+            accepted => {
+                if root.commit() {
+                    root.accepted();
+                }
+            }
             changed has-focus => {
                 if !self.has-focus {
                     root.commit();

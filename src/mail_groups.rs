@@ -1,7 +1,7 @@
 //! Date sections for the virtualized mailbox list.
 
 use crate::{EmailRow, MailListEntry, mail::MailMessage, mail_view_model::same_email_row};
-use chrono::{DateTime, Datelike, Duration, Local, Utc};
+use chrono::{DateTime, Datelike, Duration, Local, Utc, Weekday};
 use flectar_mail_core::models::ListOrder;
 use std::collections::{HashMap, HashSet};
 
@@ -63,7 +63,7 @@ struct DateGroup {
     kind: &'static str,
 }
 
-fn date_group(timestamp_ms: i64, now: DateTime<Local>) -> DateGroup {
+fn date_group(timestamp_ms: i64, now: DateTime<Local>, first_weekday: Weekday) -> DateGroup {
     let Some(date) = DateTime::<Utc>::from_timestamp_millis(timestamp_ms)
         .map(|date| date.with_timezone(&Local))
         .filter(|_| timestamp_ms > 0)
@@ -76,7 +76,7 @@ fn date_group(timestamp_ms: i64, now: DateTime<Local>) -> DateGroup {
     let day = date.date_naive();
     let today = now.date_naive();
     let yesterday = today - Duration::days(1);
-    let this_week = today - Duration::days(i64::from(today.weekday().num_days_from_monday()));
+    let this_week = crate::calendar::start_of_week(today, first_weekday);
     let last_week = this_week - Duration::days(7);
     let (previous_year, previous_month) = if now.month() == 1 {
         (now.year() - 1, 12)
@@ -102,13 +102,17 @@ fn date_group(timestamp_ms: i64, now: DateTime<Local>) -> DateGroup {
     DateGroup { key, kind }
 }
 
-pub(super) fn mail_group_key(timestamp_ms: i64, now: DateTime<Local>) -> String {
-    date_group(timestamp_ms, now).key
+pub(super) fn mail_group_key(
+    timestamp_ms: i64,
+    now: DateTime<Local>,
+    first_weekday: Weekday,
+) -> String {
+    date_group(timestamp_ms, now, first_weekday).key
 }
 
-/// The list's rows with the date sections of `order` around them. The
-/// sections run from the list's start, so oldest first they begin with the
-/// older mail and end with today's.
+/// The list's rows with the date sections of `order` around them, for weeks
+/// that start on `first_weekday`. The sections run from the list's start, so
+/// oldest first they begin with the older mail and end with today's.
 pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
     messages: &[M],
     rows: &[EmailRow],
@@ -116,6 +120,7 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
     group_by_date: bool,
     order: ListOrder,
     now: DateTime<Local>,
+    first_weekday: Weekday,
 ) -> Vec<MailListEntry> {
     debug_assert_eq!(messages.len(), rows.len());
     if !group_by_date {
@@ -134,7 +139,7 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
     let mut older_rows = Vec::new();
     for (message, row) in messages.iter().zip(rows) {
         let message = std::borrow::Borrow::borrow(message);
-        let group = date_group(message.date_ms, now);
+        let group = date_group(message.date_ms, now, first_weekday);
         // Only recent calendar sections are accordions. Older and undated
         // mail stays visible as one flat run, regardless of collapse state.
         if matches!(group.kind, "last-month" | "month" | "unknown") {
@@ -317,14 +322,29 @@ mod tests {
     #[test]
     fn calendar_boundaries_keep_yesterday_and_last_week_distinct() {
         let now = local_day(2026, 1, 5); // Monday, after a year boundary.
-        assert_eq!(date_group(local_day(2026, 1, 5).timestamp_millis(), now).kind, "today");
-        assert_eq!(date_group(local_day(2026, 1, 4).timestamp_millis(), now).kind, "yesterday");
-        assert_eq!(date_group(local_day(2025, 12, 30).timestamp_millis(), now).kind, "last-week");
-        assert_eq!(date_group(local_day(2025, 12, 20).timestamp_millis(), now).kind, "last-month");
-        assert_eq!(
-            date_group(local_day(2025, 11, 20).timestamp_millis(), now).key,
-            "month:2025-11"
-        );
+        let group = |date: DateTime<Local>| date_group(date.timestamp_millis(), now, Weekday::Mon);
+        assert_eq!(group(local_day(2026, 1, 5)).kind, "today");
+        assert_eq!(group(local_day(2026, 1, 4)).kind, "yesterday");
+        assert_eq!(group(local_day(2025, 12, 30)).kind, "last-week");
+        assert_eq!(group(local_day(2025, 12, 20)).kind, "last-month");
+        assert_eq!(group(local_day(2025, 11, 20)).key, "month:2025-11");
+    }
+
+    #[test]
+    fn week_sections_start_on_the_first_weekday() {
+        let now = local_day(2026, 1, 7); // Wednesday.
+        let kind = |date: DateTime<Local>, first_weekday| {
+            date_group(date.timestamp_millis(), now, first_weekday).kind
+        };
+        let sunday = local_day(2026, 1, 4);
+        assert_eq!(kind(sunday, Weekday::Mon), "last-week");
+        assert_eq!(kind(sunday, Weekday::Sun), "this-week");
+        let saturday = local_day(2026, 1, 3);
+        assert_eq!(kind(saturday, Weekday::Sun), "last-week");
+        assert_eq!(kind(saturday, Weekday::Sat), "this-week");
+        let sunday_before = local_day(2025, 12, 28);
+        assert_eq!(kind(sunday_before, Weekday::Mon), "last-month");
+        assert_eq!(kind(sunday_before, Weekday::Sun), "last-week");
     }
 
     #[test]
@@ -358,11 +378,18 @@ mod tests {
             .iter()
             .map(|message| EmailRow { id: message.id, ..Default::default() })
             .collect::<Vec<_>>();
-        let today_key = mail_group_key(messages[0].date_ms, now);
+        let today_key = mail_group_key(messages[0].date_ms, now, Weekday::Mon);
         let mut groups = MailGroupState::default();
 
-        let expanded =
-            project_mail_list(&messages, &rows, &groups, true, ListOrder::NewestFirst, now);
+        let expanded = project_mail_list(
+            &messages,
+            &rows,
+            &groups,
+            true,
+            ListOrder::NewestFirst,
+            now,
+            Weekday::Mon,
+        );
         assert_eq!(expanded.iter().filter(|entry| entry.is_header).count(), 2);
         assert_eq!(expanded[0].group_count, 2);
         assert_eq!(expanded[1].email_index, 0);
@@ -371,22 +398,43 @@ mod tests {
 
         let (generation, is_open) = groups.toggle(&today_key);
         assert!(!is_open);
-        let closing =
-            project_mail_list(&messages, &rows, &groups, true, ListOrder::NewestFirst, now);
+        let closing = project_mail_list(
+            &messages,
+            &rows,
+            &groups,
+            true,
+            ListOrder::NewestFirst,
+            now,
+            Weekday::Mon,
+        );
         assert!(!closing[1].show_row);
         assert_eq!(closing.len(), 5);
 
         assert!(groups.finish_transition(&today_key, generation));
-        let closed =
-            project_mail_list(&messages, &rows, &groups, true, ListOrder::NewestFirst, now);
+        let closed = project_mail_list(
+            &messages,
+            &rows,
+            &groups,
+            true,
+            ListOrder::NewestFirst,
+            now,
+            Weekday::Mon,
+        );
         assert_eq!(closed.len(), 3);
         assert_eq!(closed[0].group_count, 2);
         assert!(!closed[0].expanded);
         assert_eq!(closed[2].email_index, 2);
 
         groups.reveal(&today_key);
-        let revealed =
-            project_mail_list(&messages, &rows, &groups, true, ListOrder::NewestFirst, now);
+        let revealed = project_mail_list(
+            &messages,
+            &rows,
+            &groups,
+            true,
+            ListOrder::NewestFirst,
+            now,
+            Weekday::Mon,
+        );
         assert_eq!(revealed.len(), 5);
         assert!(revealed[0].expanded);
         assert!(!revealed[1].reveal_row);
@@ -400,6 +448,7 @@ mod tests {
             true,
             ListOrder::NewestFirst,
             now,
+            Weekday::Mon,
         );
         assert_eq!(reordered[1].email.id, messages[0].id);
         assert_eq!(reordered[1].email_index, 0);
@@ -413,7 +462,7 @@ mod tests {
         let mut messages = crate::mail::fixture_messages();
         messages.truncate(2);
         let mut groups = MailGroupState::default();
-        groups.toggle(&mail_group_key(messages[0].date_ms, now));
+        groups.toggle(&mail_group_key(messages[0].date_ms, now, Weekday::Mon));
         let rows = messages
             .iter()
             .map(|message| EmailRow { id: message.id, ..Default::default() })
@@ -425,6 +474,7 @@ mod tests {
             false,
             ListOrder::NewestFirst,
             now,
+            Weekday::Mon,
         );
         assert_eq!(entries.len(), 2);
         assert!(entries.iter().all(|entry| !entry.is_header && entry.show_row));
@@ -462,6 +512,7 @@ mod tests {
             true,
             ListOrder::OldestFirst,
             now,
+            Weekday::Mon,
         );
         // The older mail starts the list, without a section.
         assert!(
@@ -511,7 +562,7 @@ mod tests {
             message.id = index as i32;
             message.date_ms = date;
             // Include stale collapse state for older months as well.
-            let key = mail_group_key(date, now);
+            let key = mail_group_key(date, now, Weekday::Mon);
             let (generation, _) = groups.toggle(&key);
             groups.finish_transition(&key, generation);
         }
@@ -522,8 +573,15 @@ mod tests {
                 ..Default::default()
             })
             .collect::<Vec<_>>();
-        let entries =
-            project_mail_list(&messages, &rows, &groups, true, ListOrder::NewestFirst, now);
+        let entries = project_mail_list(
+            &messages,
+            &rows,
+            &groups,
+            true,
+            ListOrder::NewestFirst,
+            now,
+            Weekday::Mon,
+        );
         assert_eq!(entries.len(), 8);
         assert!(
             entries[..5]
@@ -540,8 +598,15 @@ mod tests {
         }
 
         groups.clear();
-        let expanded =
-            project_mail_list(&messages, &rows, &groups, true, ListOrder::NewestFirst, now);
+        let expanded = project_mail_list(
+            &messages,
+            &rows,
+            &groups,
+            true,
+            ListOrder::NewestFirst,
+            now,
+            Weekday::Mon,
+        );
         assert_eq!(expanded.iter().filter(|entry| entry.is_header).count(), 5);
         assert_eq!(
             expanded.iter().filter(|entry| !entry.is_header).count(),
