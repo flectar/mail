@@ -18,8 +18,10 @@ export component HideOnScroll inherits Rectangle {
     private property <length> last-y: 0px;
     // Where the content was when it last changed direction.
     private property <length> turn-y: 0px;
-    // 1 while the content scrolls down, -1 while it scrolls up.
+    // 1 while the content scrolls down, -1 while it scrolls up, and how many
+    // steps it has taken that way.
     private property <int> direction: 0;
+    private property <int> steps: 0;
     // Whether the user is moving the content. A mouse wheel's scroll glides
     // on for a moment after the wheel turns, so this lasts a moment longer.
     private property <bool> user-moving: false;
@@ -28,6 +30,7 @@ export component HideOnScroll inherits Rectangle {
     public function show() {
         root.hidden = false;
         root.direction = 0;
+        root.steps = 0;
         root.last-y = root.content-y;
         root.turn-y = root.content-y;
     }
@@ -63,12 +66,14 @@ export component HideOnScroll inherits Rectangle {
         if !root.enabled || -y <= root.keep-near-top {
             root.hidden = false;
             root.direction = 0;
+            root.steps = 0;
             root.turn-y = y;
             return;
         }
         if !root.user-moving {
             // Measures the user's next scroll from here.
             root.direction = 0;
+            root.steps = 0;
             root.turn-y = y;
             return;
         }
@@ -78,9 +83,15 @@ export component HideOnScroll inherits Rectangle {
         let direction = step < 0px ? 1 : -1;
         if direction != root.direction {
             root.direction = direction;
+            root.steps = 0;
             root.turn-y = y - step;
         }
-        if abs(y - root.turn-y) >= root.threshold {
+        root.steps += 1;
+        // A list view that estimates the heights of rows out of view moves
+        // its content in a single step when it lays them out, as their real
+        // heights differ, while the rows stay where they are. The user's
+        // scrolling takes more steps than that.
+        if root.steps >= 2 && abs(y - root.turn-y) >= root.threshold {
             root.hidden = direction == 1;
         }
     }

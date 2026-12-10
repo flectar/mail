@@ -346,6 +346,8 @@ export component WorkspaceSearchToolbar inherits Rectangle {
     callback search-tips;
     callback leading-clicked;
     callback refresh;
+    // Invoked when the keyboard moves to one of its buttons.
+    callback keyboard-entered();
     out property <bool> search-focused: search-edit.has-focus;
 
     height: LayoutMetrics.control-height;
@@ -385,6 +387,11 @@ export component WorkspaceSearchToolbar inherits Rectangle {
             accessible-id: root.leading-accessible-id;
             accessible-description: root.leading-badge ? root.leading-badge-description : "";
             clicked => { root.leading-clicked(); }
+            changed focus-visible => {
+                if self.focus-visible {
+                    root.keyboard-entered();
+                }
+            }
 
             if root.leading-badge : Rectangle {
                 x: parent.width - self.width - 3px;
@@ -435,6 +442,11 @@ export component WorkspaceSearchToolbar inherits Rectangle {
                 accessible-expanded: filter-menu.is-open;
                 clicked => {
                     filter-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible);
+                }
+                changed focus-visible => {
+                    if self.focus-visible {
+                        root.keyboard-entered();
+                    }
                 }
             }
 
@@ -495,9 +507,20 @@ export component WorkspaceSearchToolbar inherits Rectangle {
             tooltip-text: root.refresh-tooltip;
             accessible-id: root.refresh-accessible-id;
             clicked => { root.refresh(); }
+            changed focus-visible => {
+                if self.focus-visible {
+                    root.keyboard-entered();
+                }
+            }
         }
 
-        if TabsUi.enabled && TabsUi.compact : TabSwitcherButton {}
+        if TabsUi.enabled && TabsUi.compact : TabSwitcherButton {
+            changed focus-visible => {
+                if self.focus-visible {
+                    root.keyboard-entered();
+                }
+            }
+        }
     }
 }
 
