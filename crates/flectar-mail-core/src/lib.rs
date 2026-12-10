@@ -9077,8 +9077,8 @@ impl Core {
     ) -> Result<CalendarEvent> {
         let details = details.validated()?;
         if let Some(html) = details.html.as_deref().filter(|html| !html.is_empty()) {
-            args.description =
-                Some(calendar::editor::html_plain_text(html)).filter(|text| !text.is_empty());
+            args.description = Some(calendar::editor::html_plain_text(html).trim().to_owned())
+                .filter(|text| !text.is_empty());
         }
         if args.summary.trim().is_empty() {
             return Err(CoreError::Other("event needs a title".into()));
@@ -9531,8 +9531,8 @@ impl Core {
         // An explicitly edited styled body and its plain rendering are one
         // field. Old, unedited alternate HTML never replaces DESCRIPTION.
         if let Some(html) = details.html.as_deref().filter(|html| !html.is_empty()) {
-            args.description =
-                Some(calendar::editor::html_plain_text(html)).filter(|text| !text.is_empty());
+            args.description = Some(calendar::editor::html_plain_text(html).trim().to_owned())
+                .filter(|text| !text.is_empty());
         }
         if args.ends_at.is_some_and(|end| end <= args.starts_at) {
             return Err(CoreError::Other("event must end after it starts".into()));

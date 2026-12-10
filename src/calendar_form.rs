@@ -1073,6 +1073,143 @@ mod tests {
         slint::platform::update_timers_and_animations();
     }
 
+    fn description_scroll_surfaces(
+        app: &AppWindow,
+    ) -> (
+        i_slint_core::item_tree::ItemRc,
+        i_slint_core::item_tree::ItemRc,
+    ) {
+        use i_slint_core::{
+            accessibility::AccessibleStringProperty,
+            item_tree::{ItemRc, ParentItemTraversalMode},
+            items::Flickable,
+            window::WindowInner,
+        };
+        use std::ops::ControlFlow;
+        let inner = WindowInner::from_pub(app.window());
+        // Find it even while clipped away: is_visible() is deliberately not
+        // used until the real wheel events have brought its viewport on screen.
+        let input = ItemRc::new_root(inner.component())
+            .visit_descendants(|item| {
+                if item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .as_deref()
+                    == Some("Event description")
+                {
+                    ControlFlow::Break(item.clone())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .expect("the production description input exists");
+        let mut ancestor = input.parent_item(ParentItemTraversalMode::StopAtPopups);
+        let mut surfaces = Vec::new();
+        while let Some(item) = ancestor {
+            if item.downcast::<Flickable>().is_some() {
+                surfaces.push(item.clone());
+                if surfaces.len() == 2 {
+                    return (surfaces.remove(0), surfaces.remove(0));
+                }
+            }
+            ancestor = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+        }
+        panic!("description has its own viewport inside the event form's viewport");
+    }
+
+    fn screen_bounds(item: &i_slint_core::item_tree::ItemRc) -> [f32; 4] {
+        let rect = item.geometry();
+        let origin = item.map_to_native_window(rect.origin);
+        [origin.x, origin.y, rect.size.width, rect.size.height]
+    }
+
+    fn description_is_in_view(app: &AppWindow) -> bool {
+        let (description, outer) = description_scroll_surfaces(app);
+        let [x, y, width, height] = screen_bounds(&description);
+        let [outer_x, outer_y, outer_width, outer_height] = screen_bounds(&outer);
+        description.is_visible()
+            && width > 40.
+            && height > 80.
+            && x >= outer_x - 1.
+            && x + width <= outer_x + outer_width + 1.
+            && y >= outer_y - 1.
+            && y + height <= outer_y + outer_height + 1.
+    }
+
+    fn scroll_diagnostics(app: &AppWindow) -> String {
+        use i_slint_core::{accessibility::AccessibleStringProperty, window::WindowInner};
+        let (description, outer) = description_scroll_surfaces(app);
+        let scroll = outer.downcast::<i_slint_core::items::Flickable>().unwrap();
+        let inner = WindowInner::from_pub(app.window());
+        let focus = inner.focus_item.borrow().upgrade().map(|item| {
+            item.accessible_string_property(AccessibleStringProperty::Label)
+                .unwrap_or_default()
+                .to_string()
+        });
+        format!(
+            "description viewport={:?}, visible={}, outer viewport={:?}, outer offset={}, content height={}, focus={focus:?}",
+            screen_bounds(&description),
+            description.is_visible(),
+            screen_bounds(&outer),
+            scroll.content_y.get_internal().get(),
+            scroll.content_height.get_internal().get(),
+        )
+    }
+
+    fn clear_screenshot_focus(app: &AppWindow) {
+        use i_slint_core::{input::FocusReason, window::WindowInner};
+        let inner = WindowInner::from_pub(app.window());
+        let focused = inner.focus_item.borrow().upgrade();
+        if let Some(focused) = focused {
+            // Negative Save tests deliberately focus the mistaken field.
+            // That keyboard/caret reveal must not fight subsequent wheel-only
+            // screenshot navigation when the same dialog is reopened.
+            inner.set_focus_item(&focused, false, FocusReason::Programmatic);
+        }
+    }
+
+    fn assert_description_pixels(
+        context: &str,
+        app: &AppWindow,
+        pixels: &[slint::Rgb8Pixel],
+        width: u32,
+        height: u32,
+    ) {
+        assert!(
+            description_is_in_view(app),
+            "{context} {width}x{height}: actual description viewport is not fully visible: {}",
+            scroll_diagnostics(app)
+        );
+        let (description, _) = description_scroll_surfaces(app);
+        let [x, y, w, h] = screen_bounds(&description);
+        let scale = app.window().scale_factor();
+        let left = ((x + 2.) * scale).ceil() as usize;
+        let top = ((y + 2.) * scale).ceil() as usize;
+        let right = ((x + w - 12.) * scale).floor() as usize;
+        let bottom = ((y + h - 4.) * scale).floor() as usize;
+        let text_bottom = ((y + h.min(96.) - 4.) * scale).floor() as usize;
+        let stride = width as usize;
+        assert!(left < right && top < text_bottom && right < stride);
+        assert!(bottom * stride + right < pixels.len());
+        // The inner viewport excludes the field border and toolbar. Its blank
+        // bottom corner is the background; the first lines must contain actual
+        // native text pixels, not merely an instantiated image or a 1px caret.
+        let background = pixels[bottom * stride + right];
+        let ink = (top..text_bottom)
+            .flat_map(|row| (left..right).map(move |column| row * stride + column))
+            .filter(|index| {
+                let pixel = pixels[*index];
+                pixel.r.abs_diff(background.r) > 30
+                    || pixel.g.abs_diff(background.g) > 30
+                    || pixel.b.abs_diff(background.b) > 30
+            })
+            .count();
+        assert!(
+            ink > 80,
+            "{context} {width}x{height}: expected native description text pixels, found {ink}: {}",
+            scroll_diagnostics(app)
+        );
+    }
+
     #[test]
     fn production_form_buffers_formats_and_discards_without_touching_the_composer() {
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
@@ -1233,7 +1370,17 @@ mod tests {
                     renderer.render(&mut pixels, width as usize);
                 });
             }
-            if let Some(dir) = std::env::var_os("FLECTAR_CALENDAR_COMPLETE_SCREENSHOT_DIR") {
+            let directory =
+                std::env::var_os("FLECTAR_CALENDAR_COMPLETE_SCREENSHOT_DIR").or_else(|| {
+                    name.ends_with("-failed").then(|| {
+                        std::env::temp_dir()
+                            .join("flectar-calendar-scroll-failures")
+                            .into_os_string()
+                    })
+                });
+            if !name.is_empty()
+                && let Some(dir) = directory
+            {
                 let dir = std::path::PathBuf::from(dir);
                 std::fs::create_dir_all(&dir).unwrap();
                 let bytes = pixels
@@ -1250,6 +1397,81 @@ mod tests {
                 .unwrap();
             }
             pixels
+        };
+        let scroll_outer = |delta_y, width, height| {
+            clear_screenshot_focus(&app);
+            let (_, outer) = description_scroll_surfaces(&app);
+            let [x, y, w, h] = screen_bounds(&outer);
+            // The outermost 14-16px may be a native/overlay scrollbar, which
+            // consumes wheel input differently from the content Flickable.
+            // The form leaves 20px beside its controls: use its inner gutter,
+            // outside both the fields and the description's nested viewport.
+            app.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                    position: slint::LogicalPosition::new(x + w - 18., y + h / 2.),
+                    delta_x: 0.,
+                    delta_y,
+                });
+            capture("", width, height);
+        };
+        let return_to_top = |context: &str, width, height| {
+            clear_screenshot_focus(&app);
+            let mut trace = Vec::new();
+            for _ in 0..12 {
+                let (_, outer) = description_scroll_surfaces(&app);
+                let offset = outer
+                    .downcast::<i_slint_core::items::Flickable>()
+                    .unwrap()
+                    .content_y
+                    .get_internal()
+                    .get();
+                if offset.abs() < 0.5 {
+                    return;
+                }
+                trace.push(scroll_diagnostics(&app));
+                scroll_outer(3000., width, height);
+            }
+            capture(
+                &format!("{context}-{width}x{height}-return-top-failed"),
+                width,
+                height,
+            );
+            let (_, outer) = description_scroll_surfaces(&app);
+            assert!(
+                outer
+                    .downcast::<i_slint_core::items::Flickable>()
+                    .unwrap()
+                    .content_y
+                    .get_internal()
+                    .get()
+                    .abs()
+                    < 0.5,
+                "{context} {width}x{height}: field capture did not return to top: {}; wheel trace={trace:#?}",
+                scroll_diagnostics(&app)
+            );
+        };
+        let reach_description = |context: &str, width, height| {
+            clear_screenshot_focus(&app);
+            let mut trace = Vec::new();
+            // A wheel event is clamped to roughly a page, regardless of its
+            // large delta. Settle each page before checking the real bounds.
+            for _ in 0..12 {
+                if description_is_in_view(&app) {
+                    return;
+                }
+                trace.push(scroll_diagnostics(&app));
+                scroll_outer(-3000., width, height);
+            }
+            capture(
+                &format!("{context}-{width}x{height}-reach-description-failed"),
+                width,
+                height,
+            );
+            assert!(
+                description_is_in_view(&app),
+                "{context} {width}x{height}: wheel scrolling did not reach the complete description viewport: {}; wheel trace={trace:#?}",
+                scroll_diagnostics(&app)
+            );
         };
         capture("negative-paths-ready", 1320, 1000);
         let saves = Rc::new(std::cell::Cell::new(0));
@@ -1334,13 +1556,9 @@ mod tests {
             description.get_text(),
             "The occurrence's current plain description"
         );
-        app.window()
-            .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
-                position: slint::LogicalPosition::new(930., 500.),
-                delta_x: 0.,
-                delta_y: -3000.,
-            });
-        capture("unsupported-html-plain-description-kept", 1320, 1000);
+        reach_description("unsupported-html", 1320, 1000);
+        let fallback = capture("unsupported-html-plain-description-kept", 1320, 1000);
+        assert_description_pixels("unsupported-html", &app, &fallback, 1320, 1000);
         click_action(&app, "Create");
         assert_eq!(saves.get(), 1, "preserved plain text can still be saved");
         assert_eq!(
@@ -1389,12 +1607,6 @@ mod tests {
             false,
             true,
         );
-        app.window()
-            .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
-                position: slint::LogicalPosition::new(930., 500.),
-                delta_x: 0.,
-                delta_y: 3000.,
-            });
         for (device, width, height) in [
             ("desktop", 1320, 1000),
             ("phone", 390, 844),
@@ -1402,36 +1614,21 @@ mod tests {
             ("phone-short", 390, 400),
         ] {
             for mode in ["light", "dark"] {
+                let context = format!("{device}-{mode}");
                 app.set_theme_mode(mode.into());
+                // Resize and settle before finding this device's real gutter.
+                capture("", width, height);
+                return_to_top(&context, width, height);
                 let fields = capture(&format!("{device}-{mode}-fields"), width, height);
-                // Use the outer scroll gutter, not the fixed heading or the
-                // description's nested scroll surface on a short window.
-                let scroll_at = slint::LogicalPosition::new(
-                    if device == "desktop" {
-                        width as f32 / 2. + 270.
-                    } else {
-                        width as f32 - 10.
-                    },
-                    height as f32 / 2.,
-                );
-                app.window()
-                    .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
-                        position: scroll_at,
-                        delta_x: 0.,
-                        delta_y: -3000.,
-                    });
+                reach_description(&context, width, height);
                 let details = capture(&format!("{device}-{mode}-description"), width, height);
                 assert!(fields != details, "the form scrolls to the description");
                 assert!(
                     description.get_tiles().row_count() > 0,
                     "native description is painted"
                 );
-                app.window()
-                    .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
-                        position: scroll_at,
-                        delta_x: 0.,
-                        delta_y: 3000.,
-                    });
+                assert_description_pixels(&context, &app, &details, width, height);
+                return_to_top(&context, width, height);
             }
         }
         app.hide().unwrap();

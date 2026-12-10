@@ -163,11 +163,16 @@ async fn reminder_only_provider_limit_errors_preserve_existing_choices_and_publi
                 "UPDATE calendar_events SET is_local = 1 WHERE id = ?1",
                 [id],
             )?;
+            repo::event_reminders::choose(conn, id, &[15])?;
             Ok(())
         })
         .await
         .unwrap();
     let before = listed(&core, id).await;
+    assert_eq!(
+        core.event_reminder_choice(id, None).await.unwrap().minutes,
+        vec![15]
+    );
     let mut args = edit(&before);
     args.summary = before.summary.clone().unwrap();
     args.starts_at = before.starts_at;
@@ -556,6 +561,7 @@ async fn graph_instance_metadata_is_the_editor_baseline_and_queue_errors_roll_ba
                 "UPDATE calendar_events SET is_local = 1, caldav_href = 'created-master' WHERE id = ?1",
                 [id],
             )?;
+            repo::event_reminders::choose(conn, id, &[15])?;
             let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:instance@graph\r\n\
                 DTSTART:20261211T090000Z\r\nDTEND:20261211T100000Z\r\n\
                 RECURRENCE-ID:20261211T090000Z\r\nSUMMARY:Instance title\r\n\
@@ -575,6 +581,11 @@ async fn graph_instance_metadata_is_the_editor_baseline_and_queue_errors_roll_ba
         .unwrap();
     let before = listed(&core, id).await;
     assert_eq!(before.summary.as_deref(), Some("Instance title"));
+    assert_eq!(
+        core.event_reminder_choice(id, None).await.unwrap().minutes,
+        vec![15],
+        "the rollback fixture starts with a real saved reminder choice"
+    );
     let details = core.event_editor_details(id, Some(original)).await.unwrap();
     assert_eq!(details.categories, vec!["Instance category"]);
     assert!(details.html.unwrap().contains("<i>Instance body</i>"));

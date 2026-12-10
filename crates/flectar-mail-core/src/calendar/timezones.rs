@@ -78,7 +78,7 @@ fn pattern(from: i32, to: i32, daylight: bool, wall: NaiveDateTime) -> Pattern {
 fn offset(value: i32) -> String {
     let sign = if value < 0 { '-' } else { '+' };
     let value = value.unsigned_abs();
-    if value % 60 == 0 {
+    if value.is_multiple_of(60) {
         format!("{sign}{:02}{:02}", value / 3600, value / 60 % 60)
     } else {
         format!(

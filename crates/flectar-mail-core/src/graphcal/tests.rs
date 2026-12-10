@@ -770,7 +770,23 @@ async fn precreate_series_move_keeps_relocated_editor_patch_after_failed_master_
         requests[1].body["body"],
         json!({"contentType":"text", "content":"Agenda"})
     );
-    assert_eq!(requests[1].body["start"]["dateTime"], "2026-12-07T10:00:00");
+    use chrono::TimeZone;
+    let wall = |instant| {
+        chrono::Local
+            .timestamp_millis_opt(instant)
+            .single()
+            .unwrap()
+            .format("%Y-%m-%dT%H:%M:%S")
+            .to_string()
+    };
+    let zone = crate::calendar::editor::time_zone(row.ical_raw.as_deref().unwrap(), &row.ical_uid)
+        .unwrap();
+    let windows = crate::calendar::editor::graph_time_zone(&zone).unwrap();
+    assert_eq!(
+        requests[1].body["start"]["dateTime"],
+        wall(ms("2026-12-07T10:00:00Z"))
+    );
+    assert_eq!(requests[1].body["start"]["timeZone"], windows);
     assert_eq!(requests[2].method, "GET");
     let lookup =
         url::Url::parse(&format!("https://graph.microsoft.com{}", requests[2].path)).unwrap();

@@ -1447,7 +1447,9 @@ mod tests {
         let bus = EventBus::new();
         let id = seed_synced_event(&db).await;
         db.write(move |c| {
-            repo::calendar::update_local_fields(c, &edit(id), &[])?;
+            let mut args = edit(id);
+            args.description = Some("My agenda".into());
+            repo::calendar::update_local_fields(c, &args, &[])?;
             crate::event_editor::apply_in(
                 c,
                 id,

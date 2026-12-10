@@ -415,7 +415,7 @@ fn parse_vtimezones(lines: &[Cow<'_, str>]) -> HashMap<String, Vec<TzObservance>
 }
 
 impl TzObservance {
-    fn from_offset(&self, all: &[Self]) -> i32 {
+    fn offset_before(&self, all: &[Self]) -> i32 {
         self.offset_from.unwrap_or_else(|| {
             all.iter()
                 .find(|o| o.offset_to != self.offset_to)
@@ -457,7 +457,7 @@ fn offset_at(obs: &[TzObservance], utc: NaiveDateTime) -> Option<i32> {
     let mut latest = None;
     let mut earliest = None;
     for o in obs {
-        let from = o.from_offset(obs);
+        let from = o.offset_before(obs);
         let local = utc.checked_add_signed(Duration::seconds(from.into()))?;
         for at in o.near(local) {
             let instant = at.checked_sub_signed(Duration::seconds(from.into()))?;
@@ -488,7 +488,7 @@ fn offset_for(obs: &[TzObservance], local: NaiveDateTime) -> Option<i32> {
     // choose the larger offset, which is the earlier of the two instants.
     if let Some(offset) = obs
         .iter()
-        .flat_map(|o| [o.offset_to, o.from_offset(obs)])
+        .flat_map(|o| [o.offset_to, o.offset_before(obs)])
         .filter(|&offset| {
             local
                 .checked_sub_signed(Duration::seconds(offset.into()))
@@ -500,7 +500,7 @@ fn offset_for(obs: &[TzObservance], local: NaiveDateTime) -> Option<i32> {
     }
     // In a gap RFC 5545 uses the offset before the transition.
     for o in obs {
-        let from = o.from_offset(obs);
+        let from = o.offset_before(obs);
         if o.offset_to <= from {
             continue;
         }
