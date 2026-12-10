@@ -180,11 +180,11 @@ mod tray_ui {
 }
 
 use account_controller::*;
-#[cfg(test)]
-use calendar::start_of_week;
 use calendar::{
     LocalCalendarEvent, LocalCalendarState, apply_calendar, first_of_month, refresh_calendar_events,
 };
+#[cfg(test)]
+use calendar::{start_of_week, week_number};
 use chrono::{Duration as ChronoDuration, Local, NaiveDate, TimeZone, Timelike};
 use compose_controller::*;
 use compose_editor::{ComposeEditorStyle, LazyComposeEditor, RenderedComposeEditor};
@@ -8880,12 +8880,27 @@ mod calendar_tests {
     use super::*;
 
     #[test]
-    fn week_starts_on_monday() {
-        let sunday = NaiveDate::from_ymd_opt(2026, 8, 23).unwrap();
-        assert_eq!(
-            start_of_week(sunday),
-            NaiveDate::from_ymd_opt(2026, 8, 17).unwrap()
-        );
+    fn weeks_start_on_the_first_weekday() {
+        let day = |day| NaiveDate::from_ymd_opt(2026, 8, day).unwrap();
+        // Sunday, August 23, 2026.
+        assert_eq!(start_of_week(day(23), chrono::Weekday::Mon), day(17));
+        assert_eq!(start_of_week(day(23), chrono::Weekday::Sun), day(23));
+        assert_eq!(start_of_week(day(23), chrono::Weekday::Sat), day(22));
+        assert_eq!(start_of_week(day(22), chrono::Weekday::Sun), day(16));
+        assert_eq!(start_of_week(day(17), chrono::Weekday::Mon), day(17));
+    }
+
+    #[test]
+    fn a_week_takes_the_number_of_its_monday() {
+        let day = |month, day| NaiveDate::from_ymd_opt(2026, month, day).unwrap();
+        // Monday, December 7, 2026 opens ISO week 50.
+        assert_eq!(week_number(day(12, 7)), 50);
+        assert_eq!(week_number(day(12, 6)), 50);
+        assert_eq!(week_number(day(12, 5)), 50);
+        assert_eq!(week_number(day(12, 13)), 51);
+        // Sunday, January 3, 2027 starts the week of Monday, January 4,
+        // ISO week 1 of 2027.
+        assert_eq!(week_number(NaiveDate::from_ymd_opt(2027, 1, 3).unwrap()), 1);
     }
 
     #[test]

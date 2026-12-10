@@ -828,6 +828,32 @@ pub(super) fn register_settings_preference_callbacks(
     });
 
     let app_weak = app.as_weak();
+    let state_for_first_weekday = Rc::clone(state);
+    let runtime_for_first_weekday = runtime.clone();
+    app.on_save_first_weekday(move |value| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(first_weekday) = flectar_mail_core::models::FirstWeekday::parse(&value) else {
+            return;
+        };
+        date_format::reload(&app);
+        let Some(core) = state_for_first_weekday.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain(
+                "First day of week updated for this session.",
+            ));
+            return;
+        };
+        match runtime_for_first_weekday.block_on(core.set_first_weekday(first_weekday)) {
+            Ok(()) => app.set_sync_status(UiMessage::plain("First day of week saved.")),
+            Err(error) => app.set_sync_status(UiMessage::detail(
+                "Could not save first day of week: {}",
+                error,
+            )),
+        }
+    });
+
+    let app_weak = app.as_weak();
     let state_for_app_icon = Rc::clone(state);
     let runtime_for_app_icon = runtime.clone();
     app.global::<AppIcon>().on_choose(move |variant| {

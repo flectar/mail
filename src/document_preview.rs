@@ -59,21 +59,13 @@ pub(crate) async fn preview(data: Vec<u8>, media: &str, name: &str) -> Result<Pr
             ));
         }
         return decode_image(move || {
-            let mut reader = image::ImageReader::new(std::io::Cursor::new(data))
-                .with_guessed_format()
-                .map_err(|e| e.to_string())?;
-            let mut limits = image::Limits::default();
-            limits.max_image_width = Some(8192);
-            limits.max_image_height = Some(8192);
-            limits.max_alloc = Some(64 * 1024 * 1024);
-            reader.limits(limits);
-            let image = reader
-                .decode()
-                .map_err(|_| {
-                    "Could not decode this image safely. Download it to view locally.".to_string()
-                })?
-                .thumbnail(1800, 1400)
-                .into_rgba8();
+            let image = decode_within(
+                data,
+                8192,
+                "Could not decode this image safely. Download it to view locally.",
+            )?
+            .thumbnail(1800, 1400)
+            .into_rgba8();
             let (w, h) = image.dimensions();
             Ok(Preview::Image(image.into_raw(), w, h))
         })
@@ -85,6 +77,22 @@ pub(crate) async fn preview(data: Vec<u8>, media: &str, name: &str) -> Result<Pr
         return Ok(Preview::Text(String::from_utf8_lossy(&data).into_owned()));
     }
     Ok(Preview::Text("Preview is available for PDF, images and text files. Download this file to view it in a local application.".into()))
+}
+
+/// The picture in `data`, when neither side is longer than `max_side` pixels. Any picture
+/// that can't be decoded within the limits fails with `refused`.
+fn decode_within(data: Vec<u8>, max_side: u32, refused: &str) -> Result<image::DynamicImage> {
+    // Read as a slice, as every picture here is: each reader type the decoders are handed
+    // compiles them once more.
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(data.as_slice()))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(max_side);
+    limits.max_image_height = Some(max_side);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    reader.decode().map_err(|_| refused.to_string())
 }
 
 async fn decode_image(work: impl FnOnce() -> Result<Preview> + Send + 'static) -> Result<Preview> {
@@ -109,17 +117,7 @@ pub(crate) async fn image_thumbnail(data: Vec<u8>) -> Result<(Vec<u8>, u32, u32)
     let permit = THUMBNAIL_SLOT.acquire().await.map_err(|e| e.to_string())?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let mut reader = image::ImageReader::new(std::io::Cursor::new(data))
-            .with_guessed_format()
-            .map_err(|e| e.to_string())?;
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(4096);
-        limits.max_image_height = Some(4096);
-        limits.max_alloc = Some(64 * 1024 * 1024);
-        reader.limits(limits);
-        let image = reader
-            .decode()
-            .map_err(|_| "Could not decode attachment thumbnail".to_string())?
+        let image = decode_within(data, 4096, "Could not decode attachment thumbnail")?
             .thumbnail(96, 96)
             .into_rgba8();
         let (width, height) = image.dimensions();

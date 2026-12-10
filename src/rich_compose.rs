@@ -62,7 +62,7 @@ impl InlineImage {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         use image::{ImageDecoder, metadata::Orientation};
         let (mime_type, width, height) = {
-            let reader = image::ImageReader::new(std::io::Cursor::new(&data))
+            let reader = image::ImageReader::new(std::io::Cursor::new(data.as_slice()))
                 .with_guessed_format()
                 .ok()?;
             let mime_type = match reader.format()? {

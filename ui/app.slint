@@ -500,6 +500,9 @@ export global I18n {
         if (key == "Time format updated for this session.") { return @tr("Time format updated for this session."); }
         if (key == "Time format preference saved.") { return @tr("Time format preference saved."); }
         if (key == "Could not save time format: {}") { return @tr("Could not save time format: {}", argument); }
+        if (key == "First day of week updated for this session.") { return @tr("First day of week updated for this session."); }
+        if (key == "First day of week saved.") { return @tr("First day of week saved."); }
+        if (key == "Could not save first day of week: {}") { return @tr("Could not save first day of week: {}", argument); }
         if (key == "Sidebar icon style updated for this session.") { return @tr("Sidebar icon style updated for this session."); }
         if (key == "Sidebar icon preference saved.") { return @tr("Sidebar icon preference saved."); }
         if (key == "Could not save sidebar icon preference: {}") { return @tr("Could not save sidebar icon preference: {}", argument); }
@@ -1277,6 +1280,7 @@ export component AppWindow inherits Window {
     // The effective language selection, forwarded to a native host app language.
     callback app_language_changed(string, string);
     callback save_time_format(string);
+    callback save_first_weekday(string);
     callback save_sidebar_icon_style(bool);
     callback save_notification_settings(bool, bool, string);
     callback save_unread_badge(bool);
@@ -1682,6 +1686,11 @@ export component AppWindow inherits Window {
     // "automatic" follows the regional clock; "12h" and "24h" fix it.
     in-out property <string> time_format: "automatic";
     in property <string> time_format_sample: "13:30";
+    // "automatic" for the region's first day of the week, or "monday",
+    // "sunday" or "saturday".
+    in-out property <string> first_weekday: "automatic";
+    // The region's first day of the week, named in the UI language.
+    in property <string> regional_first_weekday: "Monday";
     // Every sidebar follows Settings' "Monochrome sidebar icons".
     in-out property <bool> monochrome_sidebar_icons <=> SidebarStyle.monochrome-icons;
     in-out property <bool> notifications_enabled: true;
@@ -2712,6 +2721,8 @@ export component AppWindow inherits Window {
             language-index: root.language_index;
             time_format <=> root.time_format;
             time_format_sample: root.time_format_sample;
+            first_weekday <=> root.first_weekday;
+            regional_first_weekday: root.regional_first_weekday;
             monochrome_sidebar_icons <=> root.monochrome_sidebar_icons;
             notifications_enabled <=> root.notifications_enabled;
             notification_sound_enabled <=> root.notification_sound_enabled;
@@ -2836,6 +2847,7 @@ export component AppWindow inherits Window {
             save_workspace_layout(mode) => { root.save_workspace_layout(mode); }
             save_language(language) => { root.save_language(language); }
             save_time_format(format) => { root.save_time_format(format); }
+            save_first_weekday(choice) => { root.save_first_weekday(choice); }
             save_sidebar_icon_style(monochrome) => { root.save_sidebar_icon_style(monochrome); }
             save_notification_settings(enabled, sound-enabled, scope) => {
                 root.save_notification_settings(enabled, sound-enabled, scope);

@@ -2411,6 +2411,16 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn set_first_weekday(
+        &self,
+        first_weekday: flectar_mail_core::models::FirstWeekday,
+    ) -> Result<(), String> {
+        self.core
+            .set_first_weekday(first_weekday)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn set_workspace_layout(&self, layout: &str) -> Result<(), String> {
         let layout = match layout {
             "minimal" => "minimal",

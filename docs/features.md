@@ -774,6 +774,10 @@ changed on their own keep those changes. Moving one event to another day
 changes only that event. A repeating event keeps to the clock of its own time
 zone, so a meeting at 10:00 in Madrid stays at 10:00 there when the clocks
 change, wherever you are.
+Weeks start on the day your region starts them on, in the calendar, the date
+pickers and the message list's **This week** and **Last week** sections. To
+start them on Monday, Sunday or Saturday instead, choose it under **First day
+of week** in Settings → General.
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
 files offline, and previews PDFs, images and text.
 [Contacts and CardDAV](carddav-contacts.md) describes how contacts are stored
