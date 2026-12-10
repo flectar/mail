@@ -14,6 +14,7 @@
   </div>
   <p>
     <a href="https://flectar.com">الموقع</a> ·
+    <a href="#-احصل-على-flectar-mail">التنزيل</a> ·
     <a href="https://github.com/flectar/mail/issues">الإبلاغ عن مشكلة</a> ·
     <a href="../../CONTRIBUTING.md">المساهمة</a>
   </p>
@@ -333,7 +334,11 @@
 
 ## 📥 احصل على Flectar Mail
 
-لا يزال Flectar Mail قيد التطوير ولم يصل إلى الاستقرار بعد. تتوفر نسخ المعاينة على [GitHub Releases](https://github.com/flectar/mail/releases/latest).
+لا يزال Flectar Mail قيد التطوير ولم يصل إلى الاستقرار بعد. تتوفر نسخ المعاينة على [GitHub Releases](https://github.com/flectar/mail/releases/latest) و[Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail).
+
+<p>
+  <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play.svg" height="56" alt="احصل عليه من Google Play"></a>
+</p>
 
 > [!WARNING]
 > **يتطلب تحقق Google OAuth تقييمًا أمنيًا سنويًا من CASA.** Flectar مشروع مجتمعي مفتوح المصدر، لذا يعتمد إجراء هذا التقييم على دعم الرعاة. لن يكون إصدار مستقر مع Gmail OAuth مهيأ افتراضيًا ممكنًا قبل تمويل التحقق المطلوب وإتمامه. إذا أردت المساعدة في توفير تسجيل الدخول المدمج إلى Gmail، يرجى [رعاية Flectar](https://github.com/sponsors/flectar).
@@ -345,7 +350,7 @@
 | Linux x64 و arm64 | AppImage، أو ‎`.deb` لـ Debian/Ubuntu، أو ‎`.rpm` لـ Fedora/openSUSE/RHEL 10، أو حزمة Flatpak | يتطلب مخزن مفاتيح يدعم Secret Service. حزمة Flatpak نسخة معاينة للتثبيت اليدوي، وليست متاحة على Flathub بعد. |
 | Windows x64 و arm64 | مثبّت ‎`.exe` أو ملف ZIP | نسخ معاينة غير موقعة |
 | macOS 14+‎ (بمعالج Apple silicon أو Intel) | ملف DMG أو ZIP للتطبيق | تحمل توقيعًا مؤقتًا ad hoc ولم تخضع للتوثيق |
-| Android 8.0+ (arm64) | ملف APK موقّع | تشترك نسخ المعاينة والإصدارات المستقرة في هوية تطبيق واحدة. |
+| Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) أو ملف APK موقّع | تشترك نسخ المعاينة والإصدارات المستقرة وGoogle Play في هوية تطبيق واحدة. |
 | iOS 17+‎ (iPhone وiPad) | ملف ‎`.ipa` غير موقّع | ثبّته تثبيتًا جانبيًا عبر AltStore أو SideStore أو Sideloadly باستخدام Apple ID الخاص بك. |
 | HarmonyOS وOpenHarmony | [نسخة مجتمعية منقولة](../../platform/ohos/README.md) يطوّرها [springmin](https://github.com/springmin) | ليست ضمن إصدارات GitHub؛ ابنِها من المصدر. |
 
