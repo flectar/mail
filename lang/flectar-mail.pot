@@ -298,8 +298,8 @@ msgstr ""
 #: ui/ai.slint:259 ui/components/rule-editor.slint:353
 #: ui/ai.slint:259 ui/components/rule-editor.slint:353 ui/dialogs/folder-dialog.slint:153
 #: ui/ai.slint:259 ui/components/rule-editor.slint:353 ui/dialogs/folder-dialog.slint:153
-#: ui/ai.slint:259 ui/components/rule-editor.slint:353 ui/dialogs/folder-dialog.slint:153 ui/views/files-view.slint:692
-#: ui/ai.slint:259 ui/components/rule-editor.slint:353 ui/dialogs/folder-dialog.slint:153 ui/views/files-view.slint:692
+#: ui/ai.slint:259 ui/components/rule-editor.slint:353 ui/dialogs/folder-dialog.slint:153 ui/views/files-view.slint:815
+#: ui/ai.slint:259 ui/components/rule-editor.slint:353 ui/dialogs/folder-dialog.slint:153 ui/views/files-view.slint:815
 msgid "Name"
 msgstr ""
 
@@ -562,7 +562,7 @@ msgid "December"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:247 ui/components/calendar.slint:431
+#: ui/app.slint:247 ui/components/calendar.slint:433
 msgid "Mon"
 msgstr ""
 
@@ -571,7 +571,7 @@ msgid "Monday"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:248 ui/components/calendar.slint:431
+#: ui/app.slint:248 ui/components/calendar.slint:433
 msgid "Tue"
 msgstr ""
 
@@ -580,7 +580,7 @@ msgid "Tuesday"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:249 ui/components/calendar.slint:431
+#: ui/app.slint:249 ui/components/calendar.slint:433
 msgid "Wed"
 msgstr ""
 
@@ -589,7 +589,7 @@ msgid "Wednesday"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:250 ui/components/calendar.slint:431
+#: ui/app.slint:250 ui/components/calendar.slint:433
 msgid "Thu"
 msgstr ""
 
@@ -598,7 +598,7 @@ msgid "Thursday"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:251 ui/components/calendar.slint:431
+#: ui/app.slint:251 ui/components/calendar.slint:433
 msgid "Fri"
 msgstr ""
 
@@ -607,7 +607,7 @@ msgid "Friday"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:252 ui/components/calendar.slint:431
+#: ui/app.slint:252 ui/components/calendar.slint:433
 msgid "Sat"
 msgstr ""
 
@@ -616,7 +616,7 @@ msgid "Saturday"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:253 ui/components/calendar.slint:431
+#: ui/app.slint:253 ui/components/calendar.slint:433
 msgid "Sun"
 msgstr ""
 
@@ -717,18 +717,18 @@ msgstr ""
 msgid "All day"
 msgstr ""
 
-#: ui/app.slint:283 ui/components/calendar.slint:644
+#: ui/app.slint:283 ui/components/calendar.slint:675
 msgid "Accepted"
 msgstr ""
 
-#: ui/app.slint:284 ui/components/calendar.slint:645
-#: ui/app.slint:284 ui/components/calendar.slint:645
-#: ui/app.slint:284 ui/components/calendar.slint:645
+#: ui/app.slint:284 ui/components/calendar.slint:676
+#: ui/app.slint:284 ui/components/calendar.slint:676
+#: ui/app.slint:284 ui/components/calendar.slint:676
 msgid "Maybe"
 msgstr ""
 
-#: ui/app.slint:285 ui/components/calendar-agenda.slint:246
-#: ui/app.slint:285 ui/components/calendar-agenda.slint:246 ui/components/calendar.slint:646
+#: ui/app.slint:285 ui/components/calendar-agenda.slint:274
+#: ui/app.slint:285 ui/components/calendar-agenda.slint:274 ui/components/calendar.slint:677
 msgid "Declined"
 msgstr ""
 
@@ -736,8 +736,8 @@ msgstr ""
 msgid "Delegated"
 msgstr ""
 
-#: ui/app.slint:287 ui/components/calendar-agenda.slint:247
-#: ui/app.slint:287 ui/components/calendar-agenda.slint:247
+#: ui/app.slint:287 ui/components/calendar-agenda.slint:275
+#: ui/app.slint:287 ui/components/calendar-agenda.slint:275
 msgid "Not answered yet"
 msgstr ""
 
@@ -762,8 +762,8 @@ msgstr ""
 msgid "New address-book entry"
 msgstr ""
 
-#: ui/app.slint:296 ui/app.slint:1742 ui/components/composer-fields.slint:123
-#: ui/app.slint:296 ui/app.slint:1742 ui/components/composer-fields.slint:123 ui/components/email-composer.slint:62
+#: ui/app.slint:296 ui/app.slint:1746 ui/components/composer-fields.slint:123
+#: ui/app.slint:296 ui/app.slint:1746 ui/components/composer-fields.slint:123 ui/components/email-composer.slint:62
 msgid "No connected account"
 msgstr ""
 
@@ -839,7 +839,7 @@ msgstr ""
 #: ui/app.slint:320 ui/components/account-mail-preferences.slint:515
 #: ui/app.slint:320 ui/components/account-mail-preferences.slint:515
 #: ui/app.slint:320 ui/components/account-mail-preferences.slint:515 ui/dialogs/saved-search-dialog.slint:121
-#: ui/app.slint:320 ui/components/account-mail-preferences.slint:515 ui/dialogs/saved-search-dialog.slint:121 ui/views/files-view.slint:730
+#: ui/app.slint:320 ui/components/account-mail-preferences.slint:515 ui/dialogs/saved-search-dialog.slint:121 ui/views/files-view.slint:853
 msgid "Delete"
 msgstr ""
 
@@ -867,10 +867,10 @@ msgctxt "a reminder's button that takes it away"
 msgid "Dismiss"
 msgstr ""
 
-#: ui/app.slint:330 ui/components/calendar-agenda.slint:212
-#: ui/app.slint:330 ui/components/calendar-agenda.slint:212 ui/components/calendar.slint:1052
-#: ui/app.slint:330 ui/components/calendar-agenda.slint:212 ui/components/calendar.slint:1052 ui/components/date-field.slint:494
-#: ui/app.slint:330 ui/components/calendar-agenda.slint:212 ui/components/calendar.slint:1052 ui/components/date-field.slint:494
+#: ui/app.slint:330 ui/components/calendar-agenda.slint:240
+#: ui/app.slint:330 ui/components/calendar-agenda.slint:240 ui/components/calendar.slint:1094
+#: ui/app.slint:330 ui/components/calendar-agenda.slint:240 ui/components/calendar.slint:1094 ui/components/date-field.slint:494
+#: ui/app.slint:330 ui/components/calendar-agenda.slint:240 ui/components/calendar.slint:1094 ui/components/date-field.slint:494
 msgid "Today"
 msgstr ""
 
@@ -917,7 +917,7 @@ msgstr ""
 
 #: ui/app.slint:375 ui/components/profile-switcher.slint:126
 #: ui/app.slint:375 ui/components/profile-switcher.slint:126 ui/dialogs/move-dialog.slint:62
-#: ui/app.slint:375 ui/components/profile-switcher.slint:126 ui/dialogs/move-dialog.slint:62 ui/views/files-view.slint:43
+#: ui/app.slint:375 ui/components/profile-switcher.slint:126 ui/dialogs/move-dialog.slint:62 ui/views/files-view.slint:45
 msgid "All accounts"
 msgstr ""
 
@@ -2209,20 +2209,20 @@ msgstr ""
 msgid "Loading contacts…"
 msgstr ""
 
-#: ui/app.slint:718 ui/components/calendar-agenda.slint:243
-#: ui/app.slint:718 ui/components/calendar-agenda.slint:243
+#: ui/app.slint:718 ui/components/calendar-agenda.slint:271
+#: ui/app.slint:718 ui/components/calendar-agenda.slint:271
 msgid "Local calendar"
 msgstr ""
 
-#: ui/app.slint:719 ui/components/calendar.slint:341
-#: ui/app.slint:719 ui/components/calendar.slint:341 ui/components/calendar.slint:385
-#: ui/app.slint:719 ui/components/calendar.slint:341 ui/components/calendar.slint:385 ui/components/calendar.slint:564
-#: ui/app.slint:719 ui/components/calendar.slint:341 ui/components/calendar.slint:385 ui/components/calendar.slint:564
-#: ui/app.slint:719 ui/components/calendar.slint:341 ui/components/calendar.slint:385 ui/components/calendar.slint:564
-#: ui/app.slint:719 ui/components/calendar.slint:341 ui/components/calendar.slint:385 ui/components/calendar.slint:564
-#: ui/app.slint:719 ui/components/calendar.slint:341 ui/components/calendar.slint:385 ui/components/calendar.slint:564
-#: ui/app.slint:719 ui/components/calendar.slint:341 ui/components/calendar.slint:385 ui/components/calendar.slint:564
-#: ui/app.slint:719 ui/components/calendar.slint:341 ui/components/calendar.slint:385 ui/components/calendar.slint:564
+#: ui/app.slint:719 ui/components/calendar.slint:343
+#: ui/app.slint:719 ui/components/calendar.slint:343 ui/components/calendar.slint:387
+#: ui/app.slint:719 ui/components/calendar.slint:343 ui/components/calendar.slint:387 ui/components/calendar.slint:595
+#: ui/app.slint:719 ui/components/calendar.slint:343 ui/components/calendar.slint:387 ui/components/calendar.slint:595
+#: ui/app.slint:719 ui/components/calendar.slint:343 ui/components/calendar.slint:387 ui/components/calendar.slint:595
+#: ui/app.slint:719 ui/components/calendar.slint:343 ui/components/calendar.slint:387 ui/components/calendar.slint:595
+#: ui/app.slint:719 ui/components/calendar.slint:343 ui/components/calendar.slint:387 ui/components/calendar.slint:595
+#: ui/app.slint:719 ui/components/calendar.slint:343 ui/components/calendar.slint:387 ui/components/calendar.slint:595
+#: ui/app.slint:719 ui/components/calendar.slint:343 ui/components/calendar.slint:387 ui/components/calendar.slint:595
 msgid "Calendar"
 msgstr ""
 
@@ -3667,65 +3667,65 @@ msgstr ""
 msgid "Flectar Mail"
 msgstr ""
 
-#: ui/app.slint:2036 ui/app.slint:2049
+#: ui/app.slint:2050 ui/app.slint:2063
 msgid "Global Labels (local only)"
 msgstr ""
 
-#: ui/app.slint:3048
+#: ui/app.slint:3080
 msgid "Drop to start a new message"
 msgstr ""
 
-#: ui/app.slint:3056 ui/components/email-composer.slint:1363
+#: ui/app.slint:3088 ui/components/email-composer.slint:1363
 msgid "Pictures go in the text, and other files are attached."
 msgstr ""
 
-#: ui/app.slint:3122
+#: ui/app.slint:3154
 msgid "Empty Trash?"
 msgstr ""
 
-#: ui/app.slint:3122 ui/reader-window.slint:157 ui/views/files-view.slint:688
+#: ui/app.slint:3154 ui/reader-window.slint:157 ui/views/files-view.slint:811
 msgid "Delete permanently?"
 msgstr ""
 
-#: ui/app.slint:3126
+#: ui/app.slint:3158
 msgid "Permanently delete all messages in Trash across every connected account?"
 msgstr ""
 
-#: ui/app.slint:3127
+#: ui/app.slint:3159
 msgid "Permanently delete all messages in this account’s Trash?"
 msgstr ""
 
-#: ui/app.slint:3129
+#: ui/app.slint:3161
 msgid "Permanently delete the selected conversations from Trash?"
 msgstr ""
 
-#: ui/app.slint:3130 ui/reader-window.slint:158
+#: ui/app.slint:3162 ui/reader-window.slint:158
 msgid "Permanently delete this conversation from Trash?"
 msgstr ""
 
-#: ui/app.slint:3131 ui/app.slint:3183 ui/components/calendar.slint:1321
-#: ui/app.slint:3131 ui/app.slint:3183 ui/components/calendar.slint:1321 ui/reader-window.slint:159
+#: ui/app.slint:3163 ui/app.slint:3215 ui/components/calendar.slint:1401
+#: ui/app.slint:3163 ui/app.slint:3215 ui/components/calendar.slint:1401 ui/reader-window.slint:159
 msgid "This action cannot be undone."
 msgstr ""
 
-#: ui/app.slint:3132 ui/dialogs/settings-dialog.slint:2988
+#: ui/app.slint:3164 ui/dialogs/settings-dialog.slint:2988
 msgid "Empty Trash"
 msgstr ""
 
-#: ui/app.slint:3132 ui/reader-window.slint:160 ui/views/files-view.slint:770
-#: ui/app.slint:3132 ui/reader-window.slint:160 ui/views/files-view.slint:770
+#: ui/app.slint:3164 ui/reader-window.slint:160 ui/views/files-view.slint:893
+#: ui/app.slint:3164 ui/reader-window.slint:160 ui/views/files-view.slint:893
 msgid "Delete permanently"
 msgstr ""
 
-#: ui/app.slint:3154
+#: ui/app.slint:3186
 msgid "Move to Trash?"
 msgstr ""
 
-#: ui/app.slint:3157
+#: ui/app.slint:3189
 msgid "This message is scheduled to send. Moving it to Trash cancels the send."
 msgstr ""
 
-#: ui/app.slint:3159
+#: ui/app.slint:3191
 msgid ""
 "This conversation has a scheduled message. Moving it to Trash cancels the "
 "send."
@@ -3735,7 +3735,7 @@ msgid_plural ""
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:3160
+#: ui/app.slint:3192
 msgid ""
 "The selected mail has a scheduled message. Moving it to Trash cancels the "
 "send."
@@ -3745,109 +3745,109 @@ msgid_plural ""
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:3161
+#: ui/app.slint:3193
 msgid "Undo brings the mail back, but the send stays cancelled."
 msgid_plural "Undo brings the mail back, but the sends stay cancelled."
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:3162
+#: ui/app.slint:3194
 msgid "Move to Trash"
 msgstr ""
 
-#: ui/app.slint:3180
+#: ui/app.slint:3212
 msgid "Mark all as read?"
 msgstr ""
 
-#: ui/app.slint:3182
+#: ui/app.slint:3214
 msgid "All unread messages in {} will be marked as read."
 msgstr ""
 
-#: ui/app.slint:3184
+#: ui/app.slint:3216
 msgid "Mark all as read"
 msgstr ""
 
-#: ui/app.slint:3202
+#: ui/app.slint:3234
 msgid "Run this rule on the Inbox?"
 msgstr ""
 
-#: ui/app.slint:3204
+#: ui/app.slint:3236
 msgid "It matches one message there now."
 msgid_plural "It matches {n} messages there now."
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:3206
+#: ui/app.slint:3238
 msgid "One more can only be checked once its body is downloaded."
 msgid_plural "{n} more can only be checked once their bodies are downloaded."
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:3207
+#: ui/app.slint:3239
 msgid "Undo takes it back."
 msgstr ""
 
-#: ui/app.slint:3208
+#: ui/app.slint:3240
 msgid "Run rule"
 msgstr ""
 
-#: ui/app.slint:3227
+#: ui/app.slint:3259
 msgid "Replace changes made elsewhere?"
 msgstr ""
 
-#: ui/app.slint:3228
+#: ui/app.slint:3260
 msgid "Run replies before your filters?"
 msgstr ""
 
-#: ui/app.slint:3231
+#: ui/app.slint:3263
 msgid ""
 "The automatic replies script Flectar Mail keeps on your server was changed "
 "outside Flectar Mail."
 msgstr ""
 
-#: ui/app.slint:3232
+#: ui/app.slint:3264
 msgid ""
 "Your server runs this filter script of yours. Flectar Mail would run the "
 "automatic replies first, then your script, unchanged."
 msgstr ""
 
-#: ui/app.slint:3234
+#: ui/app.slint:3266
 msgid "Saving replaces those changes with what you set here."
 msgstr ""
 
-#: ui/app.slint:3235
+#: ui/app.slint:3267
 msgid "Your filters keep running, also once replies are off."
 msgstr ""
 
-#: ui/app.slint:3236
+#: ui/app.slint:3268
 msgid "Replace changes"
 msgstr ""
 
-#: ui/app.slint:3236
+#: ui/app.slint:3268
 msgid "Run both"
 msgstr ""
 
-#: ui/app.slint:3474
+#: ui/app.slint:3506
 msgid "Mailbox startup failed"
 msgstr ""
 
-#: ui/app.slint:3480
+#: ui/app.slint:3512
 msgid "Flectar Mail could not open local storage"
 msgstr ""
 
-#: ui/app.slint:3493
+#: ui/app.slint:3525
 msgid "Diagnostic ID: {}"
 msgstr ""
 
-#: ui/app.slint:3496
+#: ui/app.slint:3528
 msgid "Diagnostic ID {}"
 msgstr ""
 
-#: ui/app.slint:3501
+#: ui/app.slint:3533
 msgid "Retry"
 msgstr ""
 
-#: ui/app.slint:3509 ui/components/copyable-diagnostic.slint:43
+#: ui/app.slint:3541 ui/components/copyable-diagnostic.slint:43
 msgid "Copy diagnostics"
 msgstr ""
 
@@ -3895,7 +3895,7 @@ msgid_plural "{n} calendars"
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/components/account-calendars.slint:71 ui/components/calendar.slint:575
+#: ui/components/account-calendars.slint:71 ui/components/calendar.slint:606
 msgid "Paused"
 msgstr ""
 
@@ -4182,8 +4182,8 @@ msgstr ""
 #: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5021 ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695 ui/link-services.slint:132
 #: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5021 ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695 ui/link-services.slint:132 ui/network.slint:434
 #: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5021 ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695 ui/link-services.slint:132 ui/network.slint:434 ui/shared-mailboxes.slint:163
-#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5021 ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695 ui/link-services.slint:132 ui/network.slint:434 ui/shared-mailboxes.slint:163 ui/views/files-view.slint:575
-#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5021 ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695 ui/link-services.slint:132 ui/network.slint:434 ui/shared-mailboxes.slint:163 ui/views/files-view.slint:575 ui/views/mail-reading-pane.slint:2839
+#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5021 ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695 ui/link-services.slint:132 ui/network.slint:434 ui/shared-mailboxes.slint:163 ui/views/files-view.slint:697
+#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5021 ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695 ui/link-services.slint:132 ui/network.slint:434 ui/shared-mailboxes.slint:163 ui/views/files-view.slint:697 ui/views/mail-reading-pane.slint:2839
 msgid "Cancel"
 msgstr ""
 
@@ -4499,10 +4499,10 @@ msgstr ""
 #: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5102 ui/dialogs/settings-dialog.slint:5448
 #: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5102 ui/dialogs/settings-dialog.slint:5448 ui/dialogs/when-dialog.slint:328
 #: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5102 ui/dialogs/settings-dialog.slint:5448 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5102 ui/dialogs/settings-dialog.slint:5448 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:608
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5102 ui/dialogs/settings-dialog.slint:5448 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:608 ui/views/files-view.slint:805
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5102 ui/dialogs/settings-dialog.slint:5448 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:608 ui/views/files-view.slint:805 ui/window-chrome.slint:201
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5102 ui/dialogs/settings-dialog.slint:5448 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:608 ui/views/files-view.slint:805 ui/window-chrome.slint:201
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5102 ui/dialogs/settings-dialog.slint:5448 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:730
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5102 ui/dialogs/settings-dialog.slint:5448 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:730 ui/views/files-view.slint:929
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5102 ui/dialogs/settings-dialog.slint:5448 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:730 ui/views/files-view.slint:929 ui/window-chrome.slint:201
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5102 ui/dialogs/settings-dialog.slint:5448 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:730 ui/views/files-view.slint:929 ui/window-chrome.slint:201
 msgid "Close"
 msgstr ""
 
@@ -4739,279 +4739,279 @@ msgstr ""
 msgid "Some desktops update the launcher icon after you sign in again."
 msgstr ""
 
-#: ui/components/calendar-agenda.slint:40
+#: ui/components/calendar-agenda.slint:42
 msgid "Filter calendars · {} hidden"
 msgstr ""
 
-#: ui/components/calendar-agenda.slint:40
+#: ui/components/calendar-agenda.slint:42
 msgid "Filter calendars"
 msgstr ""
 
-#: ui/components/calendar-agenda.slint:69 ui/components/calendar.slint:767
+#: ui/components/calendar-agenda.slint:71 ui/components/calendar.slint:798
 msgid "Show calendars"
 msgstr ""
 
-#: ui/components/calendar-agenda.slint:70 ui/components/theme-editor.slint:782
-#: ui/components/calendar-agenda.slint:70 ui/components/theme-editor.slint:782 ui/dialogs/settings-dialog.slint:2505
+#: ui/components/calendar-agenda.slint:72 ui/components/theme-editor.slint:782
+#: ui/components/calendar-agenda.slint:72 ui/components/theme-editor.slint:782 ui/dialogs/settings-dialog.slint:2505
 msgid "Reset"
 msgstr ""
 
-#: ui/components/calendar-agenda.slint:72
+#: ui/components/calendar-agenda.slint:74
 msgid "Filters only affect this agenda."
 msgstr ""
 
-#: ui/components/calendar-agenda.slint:213 ui/components/calendar.slint:796
+#: ui/components/calendar-agenda.slint:241 ui/components/calendar.slint:827
 msgid "{n} event"
 msgid_plural "{n} events"
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/components/calendar-agenda.slint:245 ui/components/calendar.slint:638
-#: ui/components/calendar-agenda.slint:245 ui/components/calendar.slint:638
+#: ui/components/calendar-agenda.slint:273 ui/components/calendar.slint:669
+#: ui/components/calendar-agenda.slint:273 ui/components/calendar.slint:669
 msgid "Cancelled"
 msgstr ""
 
-#: ui/components/calendar-agenda.slint:267 ui/components/calendar.slint:120
-#: ui/components/calendar-agenda.slint:267 ui/components/calendar.slint:120 ui/components/calendar.slint:982
-#: ui/components/calendar-agenda.slint:267 ui/components/calendar.slint:120 ui/components/calendar.slint:982 ui/components/calendar.slint:1234
+#: ui/components/calendar-agenda.slint:295 ui/components/calendar.slint:122
+#: ui/components/calendar-agenda.slint:295 ui/components/calendar.slint:122 ui/components/calendar.slint:1013
+#: ui/components/calendar-agenda.slint:295 ui/components/calendar.slint:122 ui/components/calendar.slint:1013 ui/components/calendar.slint:1312
 msgid "View details for {}"
 msgstr ""
 
-#: ui/components/calendar-agenda.slint:278
+#: ui/components/calendar-agenda.slint:306
 msgid "Now · {}"
 msgstr ""
 
-#: ui/components/calendar-agenda.slint:281
+#: ui/components/calendar-agenda.slint:309
 msgid "Nothing else is scheduled this month."
 msgstr ""
 
-#: ui/components/calendar-agenda.slint:295
+#: ui/components/calendar-agenda.slint:338
 msgid "No events match your filters"
 msgstr ""
 
-#: ui/components/calendar-agenda.slint:295
+#: ui/components/calendar-agenda.slint:338
 msgid "No events this month"
 msgstr ""
 
-#: ui/components/calendar-agenda.slint:296
+#: ui/components/calendar-agenda.slint:339
 msgid "Show more calendars to see their events."
 msgstr ""
 
-#: ui/components/calendar-agenda.slint:296
+#: ui/components/calendar-agenda.slint:339
 msgid "Create an event to start planning your month."
 msgstr ""
 
-#: ui/components/calendar-agenda.slint:300 ui/views/files-view.slint:696
+#: ui/components/calendar-agenda.slint:343 ui/views/files-view.slint:819
 msgid "Reset filters"
 msgstr ""
 
-#: ui/components/calendar-agenda.slint:300 ui/components/calendar.slint:180
-#: ui/components/calendar-agenda.slint:300 ui/components/calendar.slint:180 ui/dialogs/calendar-event-dialog.slint:243
+#: ui/components/calendar-agenda.slint:343 ui/components/calendar.slint:182
+#: ui/components/calendar-agenda.slint:343 ui/components/calendar.slint:182 ui/dialogs/calendar-event-dialog.slint:243
 msgid "New event"
 msgstr ""
 
-#: ui/components/calendar.slint:36
+#: ui/components/calendar.slint:38
 msgid "+{n} more"
 msgid_plural "+{n} more"
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/components/calendar.slint:45
+#: ui/components/calendar.slint:47
 msgid "Show all events on {}"
 msgstr ""
 
-#: ui/components/calendar.slint:133 ui/components/calendar.slint:433
-#: ui/components/calendar.slint:133 ui/components/calendar.slint:433
+#: ui/components/calendar.slint:135 ui/components/calendar.slint:435
+#: ui/components/calendar.slint:135 ui/components/calendar.slint:435
 msgctxt "Monday initial"
 msgid "M"
 msgstr ""
 
-#: ui/components/calendar.slint:134 ui/components/calendar.slint:434
-#: ui/components/calendar.slint:134 ui/components/calendar.slint:434
+#: ui/components/calendar.slint:136 ui/components/calendar.slint:436
+#: ui/components/calendar.slint:136 ui/components/calendar.slint:436
 msgctxt "Tuesday initial"
 msgid "T"
 msgstr ""
 
-#: ui/components/calendar.slint:135 ui/components/calendar.slint:435
-#: ui/components/calendar.slint:135 ui/components/calendar.slint:435
+#: ui/components/calendar.slint:137 ui/components/calendar.slint:437
+#: ui/components/calendar.slint:137 ui/components/calendar.slint:437
 msgctxt "Wednesday initial"
 msgid "W"
 msgstr ""
 
-#: ui/components/calendar.slint:136 ui/components/calendar.slint:436
-#: ui/components/calendar.slint:136 ui/components/calendar.slint:436
+#: ui/components/calendar.slint:138 ui/components/calendar.slint:438
+#: ui/components/calendar.slint:138 ui/components/calendar.slint:438
 msgctxt "Thursday initial"
 msgid "T"
 msgstr ""
 
-#: ui/components/calendar.slint:137 ui/components/calendar.slint:437
-#: ui/components/calendar.slint:137 ui/components/calendar.slint:437
+#: ui/components/calendar.slint:139 ui/components/calendar.slint:439
+#: ui/components/calendar.slint:139 ui/components/calendar.slint:439
 msgctxt "Friday initial"
 msgid "F"
 msgstr ""
 
-#: ui/components/calendar.slint:138 ui/components/calendar.slint:438
-#: ui/components/calendar.slint:138 ui/components/calendar.slint:438
+#: ui/components/calendar.slint:140 ui/components/calendar.slint:440
+#: ui/components/calendar.slint:140 ui/components/calendar.slint:440
 msgctxt "Saturday initial"
 msgid "S"
 msgstr ""
 
-#: ui/components/calendar.slint:139 ui/components/calendar.slint:439
-#: ui/components/calendar.slint:139 ui/components/calendar.slint:439
+#: ui/components/calendar.slint:141 ui/components/calendar.slint:441
+#: ui/components/calendar.slint:141 ui/components/calendar.slint:441
 msgctxt "Sunday initial"
 msgid "S"
 msgstr ""
 
-#: ui/components/calendar.slint:210 ui/components/calendar.slint:1029
-#: ui/components/calendar.slint:210 ui/components/calendar.slint:1029
+#: ui/components/calendar.slint:212 ui/components/calendar.slint:1070
+#: ui/components/calendar.slint:212 ui/components/calendar.slint:1070
 msgid "Previous month"
 msgstr ""
 
-#: ui/components/calendar.slint:224 ui/components/calendar.slint:1030
-#: ui/components/calendar.slint:224 ui/components/calendar.slint:1030
+#: ui/components/calendar.slint:226 ui/components/calendar.slint:1071
+#: ui/components/calendar.slint:226 ui/components/calendar.slint:1071
 msgid "Next month"
 msgstr ""
 
-#: ui/components/calendar.slint:273 ui/components/calendar.slint:824
-#: ui/components/calendar.slint:273 ui/components/calendar.slint:824 ui/components/calendar.slint:1110
-#: ui/components/calendar.slint:273 ui/components/calendar.slint:824 ui/components/calendar.slint:1110
-#: ui/components/calendar.slint:273 ui/components/calendar.slint:824 ui/components/calendar.slint:1110
+#: ui/components/calendar.slint:275 ui/components/calendar.slint:855
+#: ui/components/calendar.slint:275 ui/components/calendar.slint:855 ui/components/calendar.slint:1159
+#: ui/components/calendar.slint:275 ui/components/calendar.slint:855 ui/components/calendar.slint:1159
+#: ui/components/calendar.slint:275 ui/components/calendar.slint:855 ui/components/calendar.slint:1159
 msgid "Select {}"
 msgstr ""
 
-#: ui/components/calendar.slint:294
+#: ui/components/calendar.slint:296
 msgid "MY CALENDARS"
 msgstr ""
 
-#: ui/components/calendar.slint:385
+#: ui/components/calendar.slint:387
 msgid "Hide {}"
 msgstr ""
 
-#: ui/components/calendar.slint:386 ui/folder-visibility.slint:228
+#: ui/components/calendar.slint:388 ui/folder-visibility.slint:228
 msgid "Show {}"
 msgstr ""
 
-#: ui/components/calendar.slint:417
+#: ui/components/calendar.slint:419
 msgid ""
 "No calendars yet. Connect Google Calendar, Outlook or any CalDAV server in "
 "Settings."
 msgstr ""
 
-#: ui/components/calendar.slint:573
+#: ui/components/calendar.slint:604
 msgid "Read only"
 msgstr ""
 
-#: ui/components/calendar.slint:573
+#: ui/components/calendar.slint:604
 msgid "Read and write"
 msgstr ""
 
-#: ui/components/calendar.slint:574
+#: ui/components/calendar.slint:605
 msgid "Last synced {}"
 msgstr ""
 
-#: ui/components/calendar.slint:574
+#: ui/components/calendar.slint:605
 msgid "Not synced yet"
 msgstr ""
 
-#: ui/components/calendar.slint:575
+#: ui/components/calendar.slint:606
 msgid "Enabled"
 msgstr ""
 
-#: ui/components/calendar.slint:576 ui/components/calendar.slint:601
+#: ui/components/calendar.slint:607 ui/components/calendar.slint:632
 msgid "Default calendar"
 msgstr ""
 
-#: ui/components/calendar.slint:598
+#: ui/components/calendar.slint:629
 msgid "Created in Flectar Mail"
 msgstr ""
 
-#: ui/components/calendar.slint:598
+#: ui/components/calendar.slint:629
 msgid "Synced provider event"
 msgstr ""
 
-#: ui/components/calendar.slint:651
+#: ui/components/calendar.slint:682
 msgid "Confirmed"
 msgstr ""
 
-#: ui/components/calendar.slint:652
+#: ui/components/calendar.slint:683
 msgid "Tentative"
 msgstr ""
 
-#: ui/components/calendar.slint:683 ui/components/calendar.slint:817
+#: ui/components/calendar.slint:714 ui/components/calendar.slint:848
 msgid "LOCAL"
 msgstr ""
 
-#: ui/components/calendar.slint:684 ui/components/calendar.slint:833
+#: ui/components/calendar.slint:715 ui/components/calendar.slint:864
 msgid "ALL DAY"
 msgstr ""
 
-#: ui/components/calendar.slint:767
+#: ui/components/calendar.slint:798
 msgid "Hide calendars"
 msgstr ""
 
-#: ui/components/calendar.slint:773
+#: ui/components/calendar.slint:804
 msgid "Previous period"
 msgstr ""
 
-#: ui/components/calendar.slint:774
+#: ui/components/calendar.slint:805
 msgid "Next period"
 msgstr ""
 
-#: ui/components/calendar.slint:776
+#: ui/components/calendar.slint:807
 msgid "Week"
 msgstr ""
 
-#: ui/components/calendar.slint:776 ui/components/calendar.slint:1045
+#: ui/components/calendar.slint:807 ui/components/calendar.slint:1086
 msgid "Month"
 msgstr ""
 
-#: ui/components/calendar.slint:776 ui/components/calendar.slint:1045
+#: ui/components/calendar.slint:807 ui/components/calendar.slint:1086
 msgid "Agenda"
 msgstr ""
 
-#: ui/components/calendar.slint:795 ui/components/calendar.slint:1062
+#: ui/components/calendar.slint:826 ui/components/calendar.slint:1104
 msgid "Local time · {}"
 msgstr ""
 
-#: ui/components/calendar.slint:1121
+#: ui/components/calendar.slint:1170
 msgid "Agenda · {}"
 msgstr ""
 
-#: ui/components/calendar.slint:1158
+#: ui/components/calendar.slint:1207
 msgid "No events for this date"
 msgstr ""
 
 #. One event of a repeating series goes alone, or with all the others.
-#: ui/components/calendar.slint:1317
+#: ui/components/calendar.slint:1397
 msgid "Delete a repeating event?"
 msgstr ""
 
 #. One event of a repeating series goes alone, or with all the others.
-#: ui/components/calendar.slint:1317
+#: ui/components/calendar.slint:1397
 msgid "Delete this event?"
 msgstr ""
 
-#: ui/components/calendar.slint:1319
+#: ui/components/calendar.slint:1399
 msgid "Delete only this event, or every event in the series?"
 msgstr ""
 
-#: ui/components/calendar.slint:1320
+#: ui/components/calendar.slint:1400
 msgid "This event will be removed from your calendar."
 msgstr ""
 
-#: ui/components/calendar.slint:1322
+#: ui/components/calendar.slint:1402
 msgid "Delete this event"
 msgstr ""
 
-#: ui/components/calendar.slint:1322
+#: ui/components/calendar.slint:1402
 msgid "Delete event"
 msgstr ""
 
-#: ui/components/calendar.slint:1323
+#: ui/components/calendar.slint:1403
 msgid "Delete all events"
 msgstr ""
 
-#: ui/components/calendar.slint:1324
+#: ui/components/calendar.slint:1404
 msgid "Keep event"
 msgstr ""
 
@@ -5472,7 +5472,7 @@ msgstr ""
 msgid "The selected text will open this address."
 msgstr ""
 
-#: ui/components/composer-actions.slint:1600 ui/views/contacts-view.slint:844
+#: ui/components/composer-actions.slint:1600 ui/views/contacts-view.slint:951
 msgid "https://example.com"
 msgstr ""
 
@@ -6410,8 +6410,8 @@ msgid "Finish sign-in"
 msgstr ""
 
 #: ui/components/popup-menu.slint:482 ui/components/tab-overview.slint:263
-#: ui/components/popup-menu.slint:482 ui/components/tab-overview.slint:263 ui/views/files-view.slint:435
-#: ui/components/popup-menu.slint:482 ui/components/tab-overview.slint:263 ui/views/files-view.slint:435
+#: ui/components/popup-menu.slint:482 ui/components/tab-overview.slint:263 ui/views/files-view.slint:497
+#: ui/components/popup-menu.slint:482 ui/components/tab-overview.slint:263 ui/views/files-view.slint:497
 msgid "Back"
 msgstr ""
 
@@ -6665,7 +6665,7 @@ msgstr ""
 msgid "Show in category"
 msgstr ""
 
-#: ui/components/rule-editor.slint:85 ui/views/files-view.slint:688
+#: ui/components/rule-editor.slint:85 ui/views/files-view.slint:811
 msgid "Copy to folder"
 msgstr ""
 
@@ -7114,8 +7114,8 @@ msgstr ""
 msgid "Clear folder filter"
 msgstr ""
 
-#: ui/components/sidebar.slint:279 ui/views/contacts-view.slint:223
-#: ui/components/sidebar.slint:279 ui/views/contacts-view.slint:223
+#: ui/components/sidebar.slint:279 ui/views/contacts-view.slint:271
+#: ui/components/sidebar.slint:279 ui/views/contacts-view.slint:271
 msgid "ALL ACCOUNTS"
 msgstr ""
 
@@ -7144,13 +7144,13 @@ msgstr ""
 msgid "Saved search {}"
 msgstr ""
 
-#: ui/components/sidebar.slint:611 ui/views/contacts-view.slint:223
-#: ui/components/sidebar.slint:611 ui/views/contacts-view.slint:223
+#: ui/components/sidebar.slint:611 ui/views/contacts-view.slint:271
+#: ui/components/sidebar.slint:611 ui/views/contacts-view.slint:271
 msgid "ACCOUNTS"
 msgstr ""
 
-#: ui/components/sidebar.slint:613 ui/views/contacts-view.slint:225
-#: ui/components/sidebar.slint:613 ui/views/contacts-view.slint:225
+#: ui/components/sidebar.slint:613 ui/views/contacts-view.slint:273
+#: ui/components/sidebar.slint:613 ui/views/contacts-view.slint:273
 msgid "Add account"
 msgstr ""
 
@@ -7175,8 +7175,8 @@ msgid "Mailboxes kept under More"
 msgstr ""
 
 #: ui/components/sidebar.slint:861 ui/dialogs/folder-dialog.slint:46
-#: ui/components/sidebar.slint:861 ui/dialogs/folder-dialog.slint:46 ui/views/files-view.slint:451
-#: ui/components/sidebar.slint:861 ui/dialogs/folder-dialog.slint:46 ui/views/files-view.slint:451 ui/views/files-view.slint:688
+#: ui/components/sidebar.slint:861 ui/dialogs/folder-dialog.slint:46 ui/views/files-view.slint:518
+#: ui/components/sidebar.slint:861 ui/dialogs/folder-dialog.slint:46 ui/views/files-view.slint:518 ui/views/files-view.slint:811
 msgid "New folder"
 msgstr ""
 
@@ -7203,8 +7203,8 @@ msgstr[1] ""
 #: ui/components/tab-overview.slint:69
 #: ui/components/tab-overview.slint:69
 #: ui/components/tab-overview.slint:69
-#: ui/components/tab-overview.slint:69 ui/views/files-view.slint:496
-#: ui/components/tab-overview.slint:69 ui/views/files-view.slint:496
+#: ui/components/tab-overview.slint:69 ui/views/files-view.slint:588
+#: ui/components/tab-overview.slint:69 ui/views/files-view.slint:588
 msgid "Files"
 msgstr ""
 
@@ -7817,7 +7817,7 @@ msgid "Change your plan or payment method, see invoices, or cancel."
 msgstr ""
 
 #: ui/device-sync.slint:808 ui/dialogs/settings-dialog.slint:3911
-#: ui/device-sync.slint:808 ui/dialogs/settings-dialog.slint:3911 ui/views/files-view.slint:607
+#: ui/device-sync.slint:808 ui/dialogs/settings-dialog.slint:3911 ui/views/files-view.slint:729
 msgid "Manage"
 msgstr ""
 
@@ -8158,12 +8158,12 @@ msgstr ""
 
 #: ui/dialogs/attachment-preview-dialog.slint:39
 #: ui/dialogs/attachment-preview-dialog.slint:39 ui/dialogs/settings-dialog.slint:4655
-#: ui/dialogs/attachment-preview-dialog.slint:39 ui/dialogs/settings-dialog.slint:4655 ui/views/files-view.slint:605
-#: ui/dialogs/attachment-preview-dialog.slint:39 ui/dialogs/settings-dialog.slint:4655 ui/views/files-view.slint:605
+#: ui/dialogs/attachment-preview-dialog.slint:39 ui/dialogs/settings-dialog.slint:4655 ui/views/files-view.slint:727
+#: ui/dialogs/attachment-preview-dialog.slint:39 ui/dialogs/settings-dialog.slint:4655 ui/views/files-view.slint:727
 msgid "Download"
 msgstr ""
 
-#: ui/dialogs/attachment-preview-dialog.slint:50 ui/views/files-view.slint:617
+#: ui/dialogs/attachment-preview-dialog.slint:50 ui/views/files-view.slint:739
 msgid "Loading preview…"
 msgstr ""
 
@@ -9050,8 +9050,8 @@ msgstr ""
 msgid "Show"
 msgstr ""
 
-#: ui/dialogs/import-dialog.slint:960 ui/views/files-view.slint:843
-#: ui/dialogs/import-dialog.slint:960 ui/views/files-view.slint:843
+#: ui/dialogs/import-dialog.slint:960 ui/views/files-view.slint:968
+#: ui/dialogs/import-dialog.slint:960 ui/views/files-view.slint:968
 msgid "Dismiss"
 msgstr ""
 
@@ -9336,7 +9336,7 @@ msgstr ""
 msgid "Calculating…"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:206 ui/views/files-view.slint:410
+#: ui/dialogs/settings-dialog.slint:206 ui/views/files-view.slint:471
 msgid "Refresh"
 msgstr ""
 
@@ -12821,655 +12821,655 @@ msgstr ""
 msgid "Quit"
 msgstr ""
 
-#: ui/views/contacts-view.slint:181 ui/views/contacts-view.slint:546
-#: ui/views/contacts-view.slint:181 ui/views/contacts-view.slint:546 ui/views/contacts-view.slint:701
-#: ui/views/contacts-view.slint:181 ui/views/contacts-view.slint:546 ui/views/contacts-view.slint:701
+#: ui/views/contacts-view.slint:229 ui/views/contacts-view.slint:653
+#: ui/views/contacts-view.slint:229 ui/views/contacts-view.slint:653 ui/views/contacts-view.slint:808
+#: ui/views/contacts-view.slint:229 ui/views/contacts-view.slint:653 ui/views/contacts-view.slint:808
 msgid "New contact"
 msgstr ""
 
-#: ui/views/contacts-view.slint:252 ui/views/contacts-view.slint:327
+#: ui/views/contacts-view.slint:300 ui/views/contacts-view.slint:378
 msgid "All contacts"
 msgstr ""
 
-#: ui/views/contacts-view.slint:253 ui/views/contacts-view.slint:328
+#: ui/views/contacts-view.slint:301 ui/views/contacts-view.slint:379
 msgid "Favorites"
 msgstr ""
 
-#: ui/views/contacts-view.slint:254 ui/views/contacts-view.slint:329
+#: ui/views/contacts-view.slint:302 ui/views/contacts-view.slint:380
 msgid "Suggested"
 msgstr ""
 
-#: ui/views/contacts-view.slint:322
+#: ui/views/contacts-view.slint:373
 msgid "Show contact groups"
 msgstr ""
 
-#: ui/views/contacts-view.slint:322
+#: ui/views/contacts-view.slint:373
 msgid "Hide contact groups"
 msgstr ""
 
-#: ui/views/contacts-view.slint:325
+#: ui/views/contacts-view.slint:376
 msgid "Search contacts"
 msgstr ""
 
-#: ui/views/contacts-view.slint:332
+#: ui/views/contacts-view.slint:383
 msgid "Filter contacts"
 msgstr ""
 
-#: ui/views/contacts-view.slint:334
+#: ui/views/contacts-view.slint:386
 msgid "Reload contacts"
 msgstr ""
 
-#: ui/views/contacts-view.slint:349 ui/views/contacts-view.slint:355
+#: ui/views/contacts-view.slint:402 ui/views/contacts-view.slint:413
 msgid "More contact actions"
 msgstr ""
 
-#: ui/views/contacts-view.slint:357
+#: ui/views/contacts-view.slint:415
 msgid "Import contacts…"
 msgstr ""
 
-#: ui/views/contacts-view.slint:358
+#: ui/views/contacts-view.slint:416
 msgid "Export contacts…"
 msgstr ""
 
-#: ui/views/contacts-view.slint:379
+#: ui/views/contacts-view.slint:437
 msgid ""
 "Suggested people stay local and separate until you save them as contacts."
 msgstr ""
 
-#: ui/views/contacts-view.slint:459 ui/views/contacts-view.slint:744
+#: ui/views/contacts-view.slint:549 ui/views/contacts-view.slint:851
 msgid "Local contacts"
 msgstr ""
 
-#: ui/views/contacts-view.slint:470
+#: ui/views/contacts-view.slint:560
 msgid "Suggested from mail"
 msgstr ""
 
-#: ui/views/contacts-view.slint:481
+#: ui/views/contacts-view.slint:571
 msgid "Open {}"
 msgstr ""
 
-#: ui/views/contacts-view.slint:518
+#: ui/views/contacts-view.slint:623
 msgid "No contacts match this search."
 msgstr ""
 
-#: ui/views/contacts-view.slint:519
+#: ui/views/contacts-view.slint:624
 msgid ""
 "No suggested people yet. People you email can appear here for faster "
 "addressing."
 msgstr ""
 
-#: ui/views/contacts-view.slint:520
+#: ui/views/contacts-view.slint:625
 msgid "No contacts yet. Create one or connect an address book."
 msgstr ""
 
-#: ui/views/contacts-view.slint:563
+#: ui/views/contacts-view.slint:670
 msgid "Contact list width"
 msgstr ""
 
-#: ui/views/contacts-view.slint:609
+#: ui/views/contacts-view.slint:716
 msgid "Back to contacts"
 msgstr ""
 
-#: ui/views/contacts-view.slint:617
+#: ui/views/contacts-view.slint:724
 msgid "Suggested person"
 msgstr ""
 
-#: ui/views/contacts-view.slint:618
+#: ui/views/contacts-view.slint:725
 msgid "Contact details"
 msgstr ""
 
-#: ui/views/contacts-view.slint:633
+#: ui/views/contacts-view.slint:740
 msgid "Remove from favorites"
 msgstr ""
 
-#: ui/views/contacts-view.slint:633
+#: ui/views/contacts-view.slint:740
 msgid "Add to favorites"
 msgstr ""
 
-#: ui/views/contacts-view.slint:637
+#: ui/views/contacts-view.slint:744
 msgid "Remove this suggestion?"
 msgstr ""
 
-#: ui/views/contacts-view.slint:637
+#: ui/views/contacts-view.slint:744
 msgid "Delete this contact?"
 msgstr ""
 
-#: ui/views/contacts-view.slint:661
+#: ui/views/contacts-view.slint:768
 msgid "Remove suggestion"
 msgstr ""
 
-#: ui/views/contacts-view.slint:661
+#: ui/views/contacts-view.slint:768
 msgid "Delete contact"
 msgstr ""
 
-#: ui/views/contacts-view.slint:735
+#: ui/views/contacts-view.slint:842
 msgid "Learned from mail. Save this person to add them to your address book."
 msgstr ""
 
-#: ui/views/contacts-view.slint:744
+#: ui/views/contacts-view.slint:851
 msgid "Read-only"
 msgstr ""
 
-#: ui/views/contacts-view.slint:750
+#: ui/views/contacts-view.slint:857
 msgid "Synced"
 msgstr ""
 
-#: ui/views/contacts-view.slint:751
+#: ui/views/contacts-view.slint:858
 msgid "Saved locally; waiting to sync"
 msgstr ""
 
-#: ui/views/contacts-view.slint:752
+#: ui/views/contacts-view.slint:859
 msgid "Conflicting server changes"
 msgstr ""
 
-#: ui/views/contacts-view.slint:753
+#: ui/views/contacts-view.slint:860
 msgid "Address book unavailable; changes are kept on this device"
 msgstr ""
 
-#: ui/views/contacts-view.slint:754
+#: ui/views/contacts-view.slint:861
 msgid ""
 "Address book removed before these changes synced; they are kept on this "
 "device"
 msgstr ""
 
-#: ui/views/contacts-view.slint:755
+#: ui/views/contacts-view.slint:862
 msgid "Could not sync: {}"
 msgstr ""
 
-#: ui/views/contacts-view.slint:762
+#: ui/views/contacts-view.slint:869
 msgid ""
 "This contact changed on the server. Choose which complete version to keep."
 msgstr ""
 
-#: ui/views/contacts-view.slint:765
+#: ui/views/contacts-view.slint:872
 msgid "Keep my version"
 msgstr ""
 
-#: ui/views/contacts-view.slint:766
+#: ui/views/contacts-view.slint:873
 msgid "Keep server version"
 msgstr ""
 
-#: ui/views/contacts-view.slint:769
+#: ui/views/contacts-view.slint:876
 msgid "NAME"
 msgstr ""
 
-#: ui/views/contacts-view.slint:770
+#: ui/views/contacts-view.slint:877
 msgid "Full name"
 msgstr ""
 
-#: ui/views/contacts-view.slint:771
+#: ui/views/contacts-view.slint:878
 msgid "EMAIL"
 msgstr ""
 
-#: ui/views/contacts-view.slint:779 ui/views/contacts-view.slint:814
+#: ui/views/contacts-view.slint:886 ui/views/contacts-view.slint:921
 msgid "Label"
 msgstr ""
 
-#: ui/views/contacts-view.slint:785
+#: ui/views/contacts-view.slint:892
 msgid "Preferred email"
 msgstr ""
 
-#: ui/views/contacts-view.slint:792
+#: ui/views/contacts-view.slint:899
 msgid "Send email"
 msgstr ""
 
-#: ui/views/contacts-view.slint:800
+#: ui/views/contacts-view.slint:907
 msgid "Remove email"
 msgstr ""
 
-#: ui/views/contacts-view.slint:805
+#: ui/views/contacts-view.slint:912
 msgid "Add email"
 msgstr ""
 
-#: ui/views/contacts-view.slint:806
+#: ui/views/contacts-view.slint:913
 msgid "PHONE"
 msgstr ""
 
-#: ui/views/contacts-view.slint:810
+#: ui/views/contacts-view.slint:917
 msgid "Phone number"
 msgstr ""
 
-#: ui/views/contacts-view.slint:820
+#: ui/views/contacts-view.slint:927
 msgid "Remove phone"
 msgstr ""
 
-#: ui/views/contacts-view.slint:825
+#: ui/views/contacts-view.slint:932
 msgid "Add phone"
 msgstr ""
 
-#: ui/views/contacts-view.slint:826
+#: ui/views/contacts-view.slint:933
 msgid "BIRTHDAY"
 msgstr ""
 
-#: ui/views/contacts-view.slint:833
+#: ui/views/contacts-view.slint:940
 msgid "COMPANY"
 msgstr ""
 
-#: ui/views/contacts-view.slint:834
+#: ui/views/contacts-view.slint:941
 msgid "Company"
 msgstr ""
 
-#: ui/views/contacts-view.slint:838
+#: ui/views/contacts-view.slint:945
 msgid "JOB TITLE"
 msgstr ""
 
-#: ui/views/contacts-view.slint:839
+#: ui/views/contacts-view.slint:946
 msgid "Role"
 msgstr ""
 
-#: ui/views/contacts-view.slint:843
+#: ui/views/contacts-view.slint:950
 msgid "WEBSITE"
 msgstr ""
 
-#: ui/views/contacts-view.slint:845
+#: ui/views/contacts-view.slint:952
 msgid "ADDRESS"
 msgstr ""
 
-#: ui/views/contacts-view.slint:846
+#: ui/views/contacts-view.slint:953
 msgid "Postal address"
 msgstr ""
 
-#: ui/views/contacts-view.slint:847
+#: ui/views/contacts-view.slint:954
 msgid "TAGS"
 msgstr ""
 
-#: ui/views/contacts-view.slint:848
+#: ui/views/contacts-view.slint:955
 msgid "customer, design, london"
 msgstr ""
 
-#: ui/views/contacts-view.slint:849
+#: ui/views/contacts-view.slint:956
 msgid "NOTES"
 msgstr ""
 
-#: ui/views/contacts-view.slint:850
+#: ui/views/contacts-view.slint:957
 msgid "Notes about this contact"
 msgstr ""
 
-#: ui/views/contacts-view.slint:863
+#: ui/views/contacts-view.slint:970
 msgid "Save to contacts"
 msgstr ""
 
-#: ui/views/contacts-view.slint:863
+#: ui/views/contacts-view.slint:970
 msgid "Save contact"
 msgstr ""
 
-#: ui/views/contacts-view.slint:883
+#: ui/views/contacts-view.slint:990
 msgid "Select a contact"
 msgstr ""
 
-#: ui/views/contacts-view.slint:884
+#: ui/views/contacts-view.slint:991
 msgid "View and edit contact details here."
 msgstr ""
 
-#: ui/views/files-view.slint:63 ui/views/files-view.slint:133
-#: ui/views/files-view.slint:63 ui/views/files-view.slint:133
+#: ui/views/files-view.slint:65 ui/views/files-view.slint:135
+#: ui/views/files-view.slint:65 ui/views/files-view.slint:135
 msgid "Email attachments"
 msgstr ""
 
-#: ui/views/files-view.slint:115 ui/views/files-view.slint:804
+#: ui/views/files-view.slint:117 ui/views/files-view.slint:928
 msgid "Connect storage"
 msgstr ""
 
-#: ui/views/files-view.slint:168
+#: ui/views/files-view.slint:170
 msgid "Server storage"
 msgstr ""
 
-#: ui/views/files-view.slint:198 ui/views/files-view.slint:599
+#: ui/views/files-view.slint:200 ui/views/files-view.slint:721
 msgid "Sharing activity"
 msgstr ""
 
-#: ui/views/files-view.slint:206
+#: ui/views/files-view.slint:208
 msgid "Transfers"
 msgstr ""
 
-#: ui/views/files-view.slint:219
+#: ui/views/files-view.slint:221
 msgid "Storage used"
 msgstr ""
 
-#: ui/views/files-view.slint:220 ui/views/files-view.slint:231
+#: ui/views/files-view.slint:222 ui/views/files-view.slint:233
 msgid "{} of {} used"
 msgstr ""
 
-#: ui/views/files-view.slint:405 ui/views/files-view.slint:661
+#: ui/views/files-view.slint:465 ui/views/files-view.slint:783
 msgid "File sources"
 msgstr ""
 
-#: ui/views/files-view.slint:408
+#: ui/views/files-view.slint:468
 msgid "Search files"
 msgstr ""
 
-#: ui/views/files-view.slint:411 ui/views/files-view.slint:418
-#: ui/views/files-view.slint:411 ui/views/files-view.slint:418
+#: ui/views/files-view.slint:472 ui/views/files-view.slint:479
+#: ui/views/files-view.slint:472 ui/views/files-view.slint:479
 msgid "Filter and sort files"
 msgstr ""
 
-#: ui/views/files-view.slint:414
+#: ui/views/files-view.slint:475
 msgid "Synchronized mail"
 msgstr ""
 
-#: ui/views/files-view.slint:415
+#: ui/views/files-view.slint:476
 msgid "All mail on server (JMAP)"
 msgstr ""
 
-#: ui/views/files-view.slint:416
+#: ui/views/files-view.slint:477
 msgid "Index cached text"
 msgstr ""
 
-#: ui/views/files-view.slint:444 ui/views/files-view.slint:559
+#: ui/views/files-view.slint:511 ui/views/files-view.slint:674
 msgid "Upload"
 msgstr ""
 
-#: ui/views/files-view.slint:482
+#: ui/views/files-view.slint:574
 msgid "No files to show"
 msgstr ""
 
-#: ui/views/files-view.slint:483
+#: ui/views/files-view.slint:575
 msgid "Attachments from synchronized messages will appear here."
 msgstr ""
 
-#: ui/views/files-view.slint:483
+#: ui/views/files-view.slint:575
 msgid "Upload a file or create a folder to get started."
 msgstr ""
 
-#: ui/views/files-view.slint:483
+#: ui/views/files-view.slint:575
 msgid "Select an account and connect its storage."
 msgstr ""
 
-#: ui/views/files-view.slint:548 ui/views/files-view.slint:557
+#: ui/views/files-view.slint:663 ui/views/files-view.slint:672
 msgid "Upload or create a folder"
 msgstr ""
 
-#: ui/views/files-view.slint:576
+#: ui/views/files-view.slint:698
 msgid "Load more"
 msgstr ""
 
-#: ui/views/files-view.slint:585
+#: ui/views/files-view.slint:707
 msgid "File list width"
 msgstr ""
 
-#: ui/views/files-view.slint:602
+#: ui/views/files-view.slint:724
 msgid "Back to files"
 msgstr ""
 
-#: ui/views/files-view.slint:604
+#: ui/views/files-view.slint:726
 msgid "Open folder"
 msgstr ""
 
-#: ui/views/files-view.slint:606
+#: ui/views/files-view.slint:728
 msgid "Preview"
 msgstr ""
 
-#: ui/views/files-view.slint:606
+#: ui/views/files-view.slint:728
 msgid "Details"
 msgstr ""
 
-#: ui/views/files-view.slint:614
+#: ui/views/files-view.slint:736
 msgid "Select a file to preview"
 msgstr ""
 
-#: ui/views/files-view.slint:615
+#: ui/views/files-view.slint:737
 msgid "PDFs, images and text appear here. Other formats can be downloaded."
 msgstr ""
 
-#: ui/views/files-view.slint:615
+#: ui/views/files-view.slint:737
 msgid "Images and text appear here. Other formats can be downloaded."
 msgstr ""
 
-#: ui/views/files-view.slint:618
+#: ui/views/files-view.slint:740
 msgid "Clear displayed activity"
 msgstr ""
 
-#: ui/views/files-view.slint:688
+#: ui/views/files-view.slint:811
 msgid "Share file or folder"
 msgstr ""
 
-#: ui/views/files-view.slint:688 ui/views/files-view.slint:702
+#: ui/views/files-view.slint:811 ui/views/files-view.slint:825
 msgid "Rename"
 msgstr ""
 
-#: ui/views/files-view.slint:688
+#: ui/views/files-view.slint:811
 msgid "File properties"
 msgstr ""
 
-#: ui/views/files-view.slint:688
+#: ui/views/files-view.slint:811
 msgid "Lock file or folder"
 msgstr ""
 
-#: ui/views/files-view.slint:688
+#: ui/views/files-view.slint:811
 msgid "Manage file"
 msgstr ""
 
-#: ui/views/files-view.slint:691
+#: ui/views/files-view.slint:814
 msgid "Files and folders"
 msgstr ""
 
-#: ui/views/files-view.slint:692
+#: ui/views/files-view.slint:815
 msgid "Size"
 msgstr ""
 
-#: ui/views/files-view.slint:692
+#: ui/views/files-view.slint:815
 msgid "Kind"
 msgstr ""
 
-#: ui/views/files-view.slint:693
+#: ui/views/files-view.slint:816
 msgid "Descending order"
 msgstr ""
 
-#: ui/views/files-view.slint:694
+#: ui/views/files-view.slint:817
 msgid "Minimum bytes"
 msgstr ""
 
-#: ui/views/files-view.slint:694
+#: ui/views/files-view.slint:817
 msgid "Minimum bytes (optional)"
 msgstr ""
 
-#: ui/views/files-view.slint:695
+#: ui/views/files-view.slint:818
 msgid "Maximum bytes"
 msgstr ""
 
-#: ui/views/files-view.slint:695
+#: ui/views/files-view.slint:818
 msgid "Maximum bytes (optional)"
 msgstr ""
 
-#: ui/views/files-view.slint:700
+#: ui/views/files-view.slint:823
 msgid "Keep offline"
 msgstr ""
 
-#: ui/views/files-view.slint:701
+#: ui/views/files-view.slint:824
 msgid "Release offline copy"
 msgstr ""
 
-#: ui/views/files-view.slint:703
+#: ui/views/files-view.slint:826
 msgid "Move…"
 msgstr ""
 
-#: ui/views/files-view.slint:704
+#: ui/views/files-view.slint:827
 msgid "Copy…"
 msgstr ""
 
-#: ui/views/files-view.slint:705
+#: ui/views/files-view.slint:828
 msgid "Replace content…"
 msgstr ""
 
-#: ui/views/files-view.slint:706
+#: ui/views/files-view.slint:829
 msgid "Properties…"
 msgstr ""
 
-#: ui/views/files-view.slint:707
+#: ui/views/files-view.slint:830
 msgid "Sharing…"
 msgstr ""
 
-#: ui/views/files-view.slint:708
+#: ui/views/files-view.slint:831
 msgid "Release lock"
 msgstr ""
 
-#: ui/views/files-view.slint:708
+#: ui/views/files-view.slint:831
 msgid "Lock…"
 msgstr ""
 
-#: ui/views/files-view.slint:709
+#: ui/views/files-view.slint:832
 msgid "Renew lock for 5 minutes"
 msgstr ""
 
-#: ui/views/files-view.slint:712
+#: ui/views/files-view.slint:835
 msgid ""
 "This permanently deletes “{}” and all of its contents from storage. This "
 "cannot be undone."
 msgstr ""
 
-#: ui/views/files-view.slint:717
+#: ui/views/files-view.slint:840
 msgid ""
 "Destination folder path (for example /Documents). Leave empty for the "
 "current folder, or the root of another storage space."
 msgstr ""
 
-#: ui/views/files-view.slint:718
+#: ui/views/files-view.slint:841
 msgid "Destination folder"
 msgstr ""
 
-#: ui/views/files-view.slint:722
+#: ui/views/files-view.slint:845
 msgid "Enter the recipient’s principal URL on this server."
 msgstr ""
 
-#: ui/views/files-view.slint:722
+#: ui/views/files-view.slint:845
 msgid "Enter the recipient’s email or principal ID on this server."
 msgstr ""
 
-#: ui/views/files-view.slint:723
+#: ui/views/files-view.slint:846
 msgid "Recipient"
 msgstr ""
 
-#: ui/views/files-view.slint:724
+#: ui/views/files-view.slint:847
 msgid "Allow editing"
 msgstr ""
 
-#: ui/views/files-view.slint:724
+#: ui/views/files-view.slint:847
 msgid "Modify content"
 msgstr ""
 
-#: ui/views/files-view.slint:727
+#: ui/views/files-view.slint:850
 msgid "Modify properties"
 msgstr ""
 
-#: ui/views/files-view.slint:728
+#: ui/views/files-view.slint:851
 msgid "Add children"
 msgstr ""
 
-#: ui/views/files-view.slint:729
+#: ui/views/files-view.slint:852
 msgid "Rename and move"
 msgstr ""
 
-#: ui/views/files-view.slint:731
+#: ui/views/files-view.slint:854
 msgid "Manage sharing"
 msgstr ""
 
-#: ui/views/files-view.slint:733
+#: ui/views/files-view.slint:856
 msgid "Remove recipient’s access"
 msgstr ""
 
-#: ui/views/files-view.slint:737
+#: ui/views/files-view.slint:860
 msgid "Shared lock"
 msgstr ""
 
-#: ui/views/files-view.slint:738
+#: ui/views/files-view.slint:861
 msgid "Include folder contents"
 msgstr ""
 
-#: ui/views/files-view.slint:739
+#: ui/views/files-view.slint:862
 msgid "Locks expire after 5 minutes unless renewed."
 msgstr ""
 
-#: ui/views/files-view.slint:743
+#: ui/views/files-view.slint:866
 msgid "If a name already exists"
 msgstr ""
 
-#: ui/views/files-view.slint:744
+#: ui/views/files-view.slint:867
 msgid "Stop and report conflict"
 msgstr ""
 
-#: ui/views/files-view.slint:744
+#: ui/views/files-view.slint:867
 msgid "Keep both with a new name"
 msgstr ""
 
-#: ui/views/files-view.slint:744
+#: ui/views/files-view.slint:867
 msgid "Replace existing"
 msgstr ""
 
-#: ui/views/files-view.slint:744
+#: ui/views/files-view.slint:867
 msgid "Keep newest"
 msgstr ""
 
-#: ui/views/files-view.slint:745
+#: ui/views/files-view.slint:868
 msgid "This can replace existing content at the destination."
 msgstr ""
 
-#: ui/views/files-view.slint:746
+#: ui/views/files-view.slint:869
 msgid "Compare names without case"
 msgstr ""
 
-#: ui/views/files-view.slint:752
+#: ui/views/files-view.slint:875
 msgid "Property namespace"
 msgstr ""
 
-#: ui/views/files-view.slint:753
+#: ui/views/files-view.slint:876
 msgid "Property name"
 msgstr ""
 
-#: ui/views/files-view.slint:754
+#: ui/views/files-view.slint:877
 msgid "Value"
 msgstr ""
 
-#: ui/views/files-view.slint:755
+#: ui/views/files-view.slint:878
 msgid "Remove property"
 msgstr ""
 
-#: ui/views/files-view.slint:759
+#: ui/views/files-view.slint:882
 msgid "Dates use UTC, for example 2026-09-09T12:00:00Z."
 msgstr ""
 
-#: ui/views/files-view.slint:760
+#: ui/views/files-view.slint:883
 msgid "Created"
 msgstr ""
 
-#: ui/views/files-view.slint:761
+#: ui/views/files-view.slint:884
 msgid "Modified"
 msgstr ""
 
-#: ui/views/files-view.slint:762
+#: ui/views/files-view.slint:885
 msgid "Accessed"
 msgstr ""
 
-#: ui/views/files-view.slint:763
+#: ui/views/files-view.slint:886
 msgid "Executable"
 msgstr ""
 
-#: ui/views/files-view.slint:764
+#: ui/views/files-view.slint:887
 msgid "Subscription changes are unavailable on this server version."
 msgstr ""
 
-#: ui/views/files-view.slint:816
+#: ui/views/files-view.slint:940
 msgid "Uses the selected account’s saved credentials."
 msgstr ""
 
-#: ui/views/files-view.slint:820
+#: ui/views/files-view.slint:944
 msgid "Storage URL"
 msgstr ""
 
-#: ui/views/files-view.slint:834
+#: ui/views/files-view.slint:959
 msgid "Transfers and operations"
 msgstr ""
 
-#: ui/views/files-view.slint:835
+#: ui/views/files-view.slint:960
 msgid ""
 "Interrupted changes need review before retrying. Refresh storage and inspect "
 "the destination first."
 msgstr ""
 
-#: ui/views/files-view.slint:842
+#: ui/views/files-view.slint:967
 msgid "Resume"
 msgstr ""
 
-#: ui/views/files-view.slint:844
+#: ui/views/files-view.slint:969
 msgid "Reviewed as completed"
 msgstr ""
 

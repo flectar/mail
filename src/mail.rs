@@ -3420,6 +3420,12 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Check the calendars with their servers now, and return once each check
+    /// has finished or the time for them is up.
+    pub async fn sync_calendars_now(&self) {
+        let _ = tokio::time::timeout(REFRESH_LIMIT, self.core.sync_calendars_now()).await;
+    }
+
     pub async fn load_calendar_connections(&self) -> Result<Vec<CalendarConnection>, String> {
         self.core
             .list_calendar_connections()

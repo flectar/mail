@@ -3267,9 +3267,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         );
     });
 
-    // Reload checks the address books with their servers. What they change
-    // loads into the list as it comes, and a list that never loaded loads
-    // now.
+    // A pull on the list, or Reload, checks the address books with their
+    // servers. What they change loads into the list as it comes, and a list
+    // that never loaded loads now.
     let app_weak = app.as_weak();
     let inbox_for_contact_refresh = Rc::clone(&state);
     let runtime_for_contact_refresh = runtime.clone();
@@ -3341,6 +3341,29 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             composer::date_fields_changed(today, true);
             reader_window::date_fields_changed(today, true);
         }
+    });
+
+    // A pull on the calendar checks the calendars with their servers. What
+    // they change shows as it comes.
+    let app_weak = app.as_weak();
+    let inbox_for_calendar_refresh = Rc::clone(&state);
+    let runtime_for_calendar_refresh = runtime.clone();
+    app.on_refresh_calendars(move || {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        if app.get_calendar_refreshing() {
+            return;
+        }
+        let Some(core) = inbox_for_calendar_refresh.borrow().core.clone() else {
+            return;
+        };
+        app.set_calendar_refreshing(true);
+        let app = app.as_weak();
+        runtime_for_calendar_refresh.spawn(async move {
+            core.sync_calendars_now().await;
+            let _ = app.upgrade_in_event_loop(|app| app.set_calendar_refreshing(false));
+        });
     });
 
     let app_weak = app.as_weak();
