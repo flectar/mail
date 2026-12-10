@@ -759,7 +759,7 @@ mod tests {
                                 let _ = ended.send(sender.clone());
                                 match answers {
                                     Submission::SendAsDenied => format!(
-                                        "554 5.2.252 SendAsDenied; megan@contoso.test not allowed to send as {sender}; STOREDRV.Submission.Exception:SendAsDeniedException.MapiExceptionSendAsDenied\r\n"
+                                        "554 5.2.252 SendAsDenied; megan@contoso.test not allowed to send as {sender}; STOREDRV.Submission.Exception:SendAsDeniedException.MapiExceptionSendAsDenied; Failed to process message due to a permanent exception with message [BeginDiagnosticData]Cannot submit message. 1.84300:0A000000, 1.84300:0E000000, 5.50564:00000000532D312D352D32312D3730313433393238312D, 1.42738:05000000 [Hostname=AM0PR04MB1234.eurprd04.prod.outlook.com]\r\n"
                                     ),
                                     Submission::Throttled => "550 5.2.252 SendAsDenied; Sender throttled due to continuous send as denied errors.\r\n".to_owned(),
                                 }
@@ -958,6 +958,13 @@ mod tests {
         let error = error.unwrap();
         assert!(
             error.contains("megan@contoso.test needs Send As on it"),
+            "{error}"
+        );
+        // Exchange's diagnostics stay out of it.
+        assert!(
+            error.ends_with(
+                "permanent error (554): 5.2.252 SendAsDenied; megan@contoso.test not allowed to send as sales@contoso.test)"
+            ),
             "{error}"
         );
         let (state, attempts, not_before, reason) = action(&core, second).await;

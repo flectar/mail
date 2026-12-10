@@ -4911,11 +4911,23 @@ pub fn normalize_subject(subject: &str) -> String {
     static PREFIX: Lazy<regex::Regex> = Lazy::new(|| {
         regex::Regex::new(r"(?i)^\s*((re|fwd?|fw|aw|sv)\s*(\[\d+\])?\s*:\s*)+").unwrap()
     });
-    static BRACKETS: Lazy<regex::Regex> =
-        Lazy::new(|| regex::Regex::new(r"^\s*\[[^\]]{1,60}\]\s*").unwrap());
     let s = PREFIX.replace(subject, "");
-    let s = BRACKETS.replace(&s, "");
-    s.trim().to_lowercase()
+    strip_list_tag(&s).trim().to_lowercase()
+}
+
+/// Drop one leading tag in brackets of 1 to 60 characters, as a mailing list
+/// puts before its subjects, with the whitespace around it.
+///
+/// Written out by hand: as a pattern, the 60 repeats of "any character but a
+/// closing bracket" compiled to over 100 KiB that stayed for the app's life.
+fn strip_list_tag(subject: &str) -> &str {
+    let Some(tagged) = subject.trim_start().strip_prefix('[') else {
+        return subject;
+    };
+    match tagged.char_indices().take(61).find(|(_, c)| *c == ']') {
+        Some((end, _)) if end > 0 => tagged[end + 1..].trim_start(),
+        _ => subject,
+    }
 }
 
 #[cfg(test)]
@@ -5148,6 +5160,43 @@ mod tests {
         assert_eq!(normalize_subject("Re: Re: Hello World"), "hello world");
         assert_eq!(normalize_subject("Fwd: [team] Standup"), "standup");
         assert_eq!(normalize_subject("FW: RE: x"), "x");
+    }
+
+    #[test]
+    fn a_list_tag_is_stripped_as_its_pattern_did() {
+        // Threads are found by the stored result, so it must not change.
+        let pattern = regex::Regex::new(r"^\s*\[[^\]]{1,60}\]\s*").unwrap();
+        let mut subjects: Vec<String> = [
+            "",
+            "plain",
+            "[team] Standup",
+            "  [team]\u{a0}\u{3000}Standup",
+            "[team][ops] Standup",
+            "[] empty",
+            "[ ] space",
+            "] [team] x",
+            "[team",
+            "[a\nb] across lines",
+            "x [team] later",
+            "[team]",
+            " \t",
+        ]
+        .map(String::from)
+        .to_vec();
+        // The longest tag, in characters of one to four bytes.
+        for fill in ["a", "é", "日", "😀"] {
+            for count in [1, 59, 60, 61, 62] {
+                subjects.push(format!(" [{}] x", fill.repeat(count)));
+                subjects.push(format!("[{}", fill.repeat(count)));
+            }
+        }
+        for subject in subjects {
+            assert_eq!(
+                strip_list_tag(&subject),
+                pattern.replace(&subject, ""),
+                "{subject:?}"
+            );
+        }
     }
 
     #[test]
