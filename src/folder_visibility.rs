@@ -2,7 +2,7 @@
 //! Move to list, and for an IMAP or JMAP account which ones this device
 //! syncs. A hidden folder takes the folders in it along, and its mail still
 //! downloads. The Inbox and the folders with a role always show, and the
-//! Inbox, Sent and Drafts always sync.
+//! Inbox, Sent, Drafts and Scheduled always sync.
 
 use super::*;
 use flectar_mail_core::models::AccountFolder;

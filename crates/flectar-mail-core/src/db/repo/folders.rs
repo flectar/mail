@@ -295,10 +295,14 @@ fn update_folder_choices(
 }
 
 /// Whether a folder of an IMAP or JMAP account always syncs: the Inbox, and
-/// Sent and Drafts, which Flectar Mail files its own mail in (#253).
+/// Sent, Drafts and Scheduled, which Flectar Mail files its own mail in
+/// (#253). Scheduled has no folder row to open and check, either.
 pub fn always_synced(path: &str, role: Option<&str>) -> bool {
     path.eq_ignore_ascii_case("INBOX")
-        || matches!(role, Some(roles::INBOX | roles::SENT | roles::DRAFTS))
+        || matches!(
+            role,
+            Some(roles::INBOX | roles::SENT | roles::DRAFTS | roles::SCHEDULED)
+        )
 }
 
 /// Whether this device syncs a folder in the background, which `unsynced`,
@@ -1754,18 +1758,20 @@ mod tests {
     }
 
     /// A folder left out of sync stays out under a new name and is forgotten
-    /// when deleted, and the Inbox, Sent and Drafts sync anyway (#253).
+    /// when deleted, and the Inbox, Sent, Drafts and Scheduled sync anyway
+    /// (#253).
     #[test]
     fn unsynced_folders_follow_renames_and_the_inbox_always_syncs() {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
         upsert(&conn, 1, "Sent", Some("/"), Some(roles::SENT)).unwrap();
+        upsert(&conn, 1, "Scheduled", Some("/"), Some(roles::SCHEDULED)).unwrap();
         upsert(&conn, 1, "Lists", Some("/"), None).unwrap();
         upsert(&conn, 1, "Lists/Rust", Some("/"), None).unwrap();
         let mut config = super::super::accounts::get_config(&conn, 1)
             .unwrap()
             .unwrap();
-        config.settings.unsynced_folders = ["INBOX", "Sent", "Lists/Rust"]
+        config.settings.unsynced_folders = ["INBOX", "Sent", "Scheduled", "Lists/Rust"]
             .into_iter()
             .map(str::to_owned)
             .collect();
@@ -1786,11 +1792,11 @@ mod tests {
                 .map(|folder| folder.path)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(synced(&conn), ["INBOX", "Sent", "Lists"]);
+        assert_eq!(synced(&conn), ["INBOX", "Sent", "Scheduled", "Lists"]);
 
         rename_tree(&conn, 1, "Lists", "Groups", "/").unwrap();
         assert!(unsynced(&conn).contains("Groups/Rust"));
-        assert_eq!(synced(&conn), ["INBOX", "Sent", "Groups"]);
+        assert_eq!(synced(&conn), ["INBOX", "Sent", "Scheduled", "Groups"]);
         delete_tree(&conn, 1, "Groups", "/").unwrap();
         assert!(
             !unsynced(&conn)

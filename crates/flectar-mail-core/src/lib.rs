@@ -24,6 +24,7 @@ pub mod files;
 pub mod googlecal;
 pub mod graph;
 pub mod graphcal;
+mod html_bodies;
 mod http_body;
 pub mod imap;
 mod invitation_card;
@@ -1542,6 +1543,12 @@ impl Core {
             tokio::spawn(async move { c.cleanup_loop().await });
         }
 
+        // Kept bodies of HTML mail read again after the upgrade to step 086.
+        {
+            let c = core.clone();
+            tokio::spawn(async move { c.html_bodies_loop().await });
+        }
+
         Ok(core)
     }
 
@@ -2414,7 +2421,8 @@ impl Core {
 
     /// Choose whether this device syncs a folder of an IMAP or JMAP account in
     /// the background (#253). One left out is checked when it's opened, and
-    /// keeps the mail it has. The Inbox, Sent and Drafts always sync.
+    /// keeps the mail it has. The Inbox, Sent, Drafts and Scheduled always
+    /// sync.
     pub async fn set_folder_synced(&self, folder_id: i64, synced: bool) -> Result<()> {
         let (account_id, settings) = self
             .db
@@ -2435,7 +2443,7 @@ impl Core {
                 }
                 if repo::folders::always_synced(&folder.path, folder.role.as_deref()) {
                     return Err(CoreError::Other(
-                        "the Inbox, Sent and Drafts always sync".into(),
+                        "the Inbox, Sent, Drafts and Scheduled always sync".into(),
                     ));
                 }
                 if synced {
