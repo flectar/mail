@@ -344,7 +344,10 @@ se publican en [GitHub Releases](https://github.com/flectar/mail/releases/latest
 Las compilaciones sin claves de aplicación OAuth mantienen desactivado el
 inicio de sesión en Gmail y Outlook. Usa el engranaje de **Ajustes de inicio
 de sesión** de la pantalla de bienvenida para añadir tu propio registro de
-aplicación de Google o Microsoft, o conecta una cuenta IMAP, POP3 o JMAP.
+aplicación de Google o Microsoft, o conecta una cuenta IMAP, POP3 o JMAP. En
+Android, iniciar sesión en Gmail con tu propio proyecto de Google requiere una
+copia de la app firmada con tu propia clave, como explica la
+[guía de instalación](../install.md#using-your-own-google-cloud-project).
 
 La [guía de instalación](../install.md) explica los comandos de instalación, el
 llavero y el portal del escritorio en Linux, las notas sobre Flatpak y RPM, cómo

@@ -649,6 +649,209 @@ async fn a_new_meetings_guests_are_invited_by_its_server_or_from_here() {
     assert!(invitation.contains("SUMMARY:Planning"), "{invitation}");
 }
 
+#[derive(Default)]
+struct ChosenCalendarPut(std::sync::Mutex<Vec<String>>);
+
+#[async_trait::async_trait]
+impl Transport for ChosenCalendarPut {
+    async fn request(
+        &self,
+        method: &str,
+        url: &str,
+        _depth: Option<&str>,
+        headers: &[(&str, &str)],
+        body: Option<String>,
+    ) -> Result<DavResponse> {
+        assert_eq!(method, "PUT");
+        assert!(
+            url.starts_with("https://second.calendar.example/team/"),
+            "{url}"
+        );
+        let body = body.unwrap();
+        let event = calendar::parse_ics(&body).remove(0);
+        assert_eq!(event.location.as_deref(), Some("Room 2"));
+        let mut writes = self.0.lock().unwrap();
+        let shift = if writes.is_empty() { 0 } else { 3_600_000 };
+        assert_eq!(event.starts_at_ms, 1_796_893_200_000 + shift);
+        assert_eq!(event.ends_at_ms, Some(1_796_896_800_000 + shift));
+        assert!(!event.all_day);
+        if writes.is_empty() {
+            assert_eq!(headers, &[("If-None-Match", "*")]);
+            assert_eq!(event.summary.as_deref(), Some("Planning"));
+        } else {
+            assert_eq!(headers, &[("If-Match", "\"saved\"")]);
+            assert_eq!(url, writes[0]);
+            assert_eq!(event.summary.as_deref(), Some("Moved appointment"));
+        }
+        writes.push(url.to_owned());
+        Ok(DavResponse {
+            status: 201,
+            etag: Some("\"saved\"".into()),
+            ..Default::default()
+        })
+    }
+}
+
+#[tokio::test]
+async fn chosen_calendar_on_another_account_receives_creation_and_edits_but_not_local_events() {
+    let (_temp, core, _) = core(EVENT).await;
+    core.db
+        .write(|conn| {
+            conn.execute(
+                "INSERT INTO accounts
+                     (id, email, provider, auth_kind, username, incoming_host,
+                      incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json)
+                 SELECT 2, 'owner@second.example', provider, auth_kind, username, incoming_host,
+                        incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json
+                 FROM accounts WHERE id = 1",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    core.calendar_db
+        .write(|conn| {
+            conn.execute_batch(
+                "INSERT INTO calendar_connections (id, account_id, kind, base_url)
+                 VALUES (2, 2, 'generic', 'https://second.calendar.example/');
+                 INSERT INTO calendars (id, account_id, connection_id, url, is_default)
+                 VALUES (2, 2, 2, 'https://second.calendar.example/default/', 1),
+                        (8, 2, 2, 'https://second.calendar.example/team/', 0);",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let event = core
+        .create_event(CreateEventArgs {
+            account_id: 2,
+            calendar_id: Some(8),
+            attendees: Vec::new(),
+            location: Some("Room 2".into()),
+            ..planning(None)
+        })
+        .await
+        .unwrap();
+    assert_eq!(event.account_id, 2);
+    assert_eq!(event.calendar_id, Some(8));
+    let server = ChosenCalendarPut::default();
+    for edited in [false, true] {
+        if edited {
+            core.update_event(edit(&event)).await.unwrap();
+        }
+        let routes = core
+            .calendar_db
+            .read(|conn| {
+                assert!(
+                    crate::caldav::route::pending(conn, 1, &[], &OwnAddresses::default())?
+                        .pushes
+                        .is_empty()
+                );
+                crate::caldav::route::pending(conn, 2, &[], &OwnAddresses::default())
+            })
+            .await
+            .unwrap();
+        assert_eq!(routes.pushes[&2].len(), 1);
+        assert_eq!(routes.pushes[&2][0].calendar.id, 8);
+        assert!(
+            crate::caldav::push::push_routed(
+                &core.calendar_db,
+                &core.bus,
+                &server,
+                2,
+                "owner@second.example",
+                &routes.pushes[&2],
+            )
+            .await
+            .unwrap()
+        );
+    }
+    assert_eq!(server.0.lock().unwrap().len(), 2);
+    let local = core
+        .create_event(CreateEventArgs {
+            account_id: 0,
+            calendar_id: None,
+            attendees: Vec::new(),
+            ..planning(None)
+        })
+        .await
+        .unwrap();
+    core.update_event(edit(&local)).await.unwrap();
+    assert_eq!(local.account_id, 0);
+    assert_eq!(local.calendar_id, None);
+    core.calendar_db
+        .read(move |conn| {
+            for account in [0, 1, 2] {
+                assert!(
+                    crate::caldav::route::pending(conn, account, &[], &OwnAddresses::default())?
+                        .pushes
+                        .is_empty()
+                );
+            }
+            assert!(repo::calendar::dirty_rows(conn, 2)?.is_empty());
+            let row = repo::calendar::sync_row_for(conn, local.id)?.unwrap();
+            assert_eq!(row.event.account_id, 0);
+            assert_eq!(row.event.calendar_id, None);
+            assert_eq!(row.caldav_href, None);
+            // Local rows may be marked dirty for persistence. They have no
+            // provider write queued and cannot route to another account.
+            let queued: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM pending_actions
+                 WHERE account_id = 0 AND kind = 'cal_put'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(queued, 0);
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_chosen_calendar_that_became_unwritable_is_not_silently_replaced_by_a_default() {
+    let (_temp, core, _) = core(EVENT).await;
+    for (field, value) in [("read_only", 1), ("enabled", 0)] {
+        core.calendar_db
+            .write(move |conn| {
+                conn.execute(
+                    &format!("UPDATE calendars SET {field} = ?1 WHERE id = 1"),
+                    [value],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let before = core.list_events(0, 2_000_000_000_000).await.unwrap().len();
+        let error = core
+            .create_event(CreateEventArgs {
+                attendees: Vec::new(),
+                ..planning(Some(1))
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("read-only") || error.to_string().contains("disabled"),
+            "{error}"
+        );
+        assert_eq!(
+            core.list_events(0, 2_000_000_000_000).await.unwrap().len(),
+            before
+        );
+        core.calendar_db
+            .write(|conn| {
+                conn.execute(
+                    "UPDATE calendars SET read_only = 0, enabled = 1 WHERE id = 1",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn an_account_that_only_receives_makes_only_meetings_its_server_invites_to() {
     let (_temp, core, _) = core(EVENT).await;

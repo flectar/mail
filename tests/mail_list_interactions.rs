@@ -29,6 +29,7 @@ slint::slint! {
         in-out property <bool> dense-rows: false;
         in-out property <bool> compact-rows: false;
         in-out property <bool> show-avatars: true;
+        in-out property <bool> spans-accounts: true;
         in-out property <int> selection-count: 0;
         in-out property <bool> trash-view: false;
         callback selected(int);
@@ -43,6 +44,7 @@ slint::slint! {
             dense: root.dense-rows;
             compact-rows: root.compact-rows;
             show-avatars: root.show-avatars;
+            spans-accounts: root.spans-accounts;
             selection-count: root.selection-count;
             trash_view: root.trash-view;
             surface: #18191a;
@@ -292,11 +294,13 @@ fn show_row(ui: &DesktopListHarness, email: EmailRow) {
 
 fn settle(window: &MinimalSoftwareWindow, advance: Duration) {
     CLOCK.set(CLOCK.get() + advance);
-    let mut pixels = vec![slint::Rgb8Pixel::default(); 397 * 260];
+    let size = window.size();
+    let width = size.width as usize;
+    let mut pixels = vec![slint::Rgb8Pixel::default(); width * size.height as usize];
     for _ in 0..3 {
         slint::platform::update_timers_and_animations();
         window.draw_if_needed(|renderer| {
-            renderer.render(&mut pixels, 397);
+            renderer.render(&mut pixels, width);
         });
     }
 }
@@ -844,6 +848,75 @@ fn hover_actions_take_the_place_of_the_time() {
 }
 
 #[test]
+fn rows_name_their_account_only_in_a_view_across_accounts() {
+    let preview = "Security updates were merged into main";
+    let list = desktop_list(EmailRow {
+        id: 3,
+        sender: "GitHub".into(),
+        subject: "Dependabot".into(),
+        preview: preview.into(),
+        time: "8:16 AM".into(),
+        account: "Work".into(),
+        ..Default::default()
+    });
+    list.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1000, 260));
+    let window = list.ui.window();
+    let shown = |text: &str| {
+        bounds(
+            &labelled(window, text, Some(AccessibleRole::Text))
+                .unwrap_or_else(|| panic!("{text} shows")),
+        )
+    };
+    let row_label = || {
+        with_id(window, "mail-row-3")
+            .and_then(|row| row.accessible_string_property(AccessibleStringProperty::Label))
+            .expect("the row's label")
+            .to_string()
+    };
+    for (case, dense, compact) in [
+        ("comfortable", false, false),
+        ("compact", false, true),
+        ("dense", true, false),
+    ] {
+        list.ui.set_dense_rows(dense);
+        list.ui.set_compact_rows(compact);
+        // Dense rows give the account a column of its own.
+        let account = if dense { "Account: Work" } else { "Work" };
+        for spans in [true, false] {
+            list.ui.set_spans_accounts(spans);
+            settle(&list.window, Duration::ZERO);
+            assert_eq!(
+                labelled(window, account, Some(AccessibleRole::Text)).is_some(),
+                spans,
+                "{case} rows name the account only in a view across accounts"
+            );
+            assert_eq!(
+                row_label().contains("Work"),
+                spans,
+                "{case}: a screen reader hears what the row shows: {}",
+                row_label()
+            );
+            // The preview takes the room the account leaves.
+            let (time_x, _, time_width, _) = shown("8:16 AM");
+            let (preview_x, _, preview_width, _) = shown(preview);
+            let end = preview_x + preview_width;
+            let expected = match (dense, spans) {
+                (true, true) => time_x - 54.0 - 12.0,
+                (true, false) => time_x - 12.0,
+                (false, true) => time_x + time_width - 98.0,
+                (false, false) => time_x + time_width,
+            };
+            assert!(
+                (end - expected).abs() < 0.5,
+                "{case}: the preview ends at {end}, not {expected}"
+            );
+        }
+    }
+}
+
+#[test]
 fn unread_dot_keeps_its_place_whatever_the_name() {
     let unread = |sender: &str| EmailRow {
         id: 1,
@@ -925,5 +998,63 @@ fn unread_dot_keeps_its_place_whatever_the_name() {
         row_label().starts_with("Bo, Subject"),
         "a read row isn't called unread: {}",
         row_label()
+    );
+}
+
+#[test]
+fn a_dense_subject_takes_the_room_it_needs() {
+    let preview = "Security updates were merged into main";
+    let row = |subject: &str| EmailRow {
+        id: 1,
+        sender: "GitHub".into(),
+        subject: subject.into(),
+        preview: preview.into(),
+        time: "8:16 AM".into(),
+        account: "Work".into(),
+        ..Default::default()
+    };
+    let short = "Hello";
+    let long = "Quarterly planning notes for the design, engineering and marketing teams, \
+        with the agenda and the budget attached";
+    let list = desktop_list(row(short));
+    list.ui.set_dense_rows(true);
+    list.ui
+        .window()
+        .set_size(slint::PhysicalSize::new(1100, 260));
+    settle(&list.window, Duration::ZERO);
+    let window = list.ui.window();
+    let shown = |text: &str| {
+        bounds(
+            &labelled(window, text, Some(AccessibleRole::Text))
+                .unwrap_or_else(|| panic!("{text} shows")),
+        )
+    };
+
+    // A short subject keeps its own length, and its preview follows it.
+    let (subject_x, _, subject_width, _) = shown(short);
+    let (preview_x, ..) = shown(preview);
+    assert!(subject_width < 100.0, "{short} takes {subject_width}px");
+    assert!(
+        (preview_x - (subject_x + subject_width + 12.0)).abs() < 0.5,
+        "the preview starts at {preview_x}, {short} ends at {}",
+        subject_x + subject_width
+    );
+
+    // A long one takes most of the line, past the 260px it once had, and
+    // leaves the rest to its preview.
+    show_row(&list.ui, row(long));
+    settle(&list.window, Duration::ZERO);
+    let (subject_x, _, subject_width, _) = shown(long);
+    let (account_x, ..) = shown("Account: Work");
+    let room = account_x - subject_x - 2.0;
+    assert!(
+        subject_width > 260.0 && (subject_width - room * 0.6).abs() < 0.5,
+        "the subject takes {subject_width}px of {room}px"
+    );
+    let (preview_x, ..) = shown(preview);
+    assert!(
+        (preview_x - (subject_x + subject_width + 12.0)).abs() < 0.5,
+        "the preview starts at {preview_x}, the subject ends at {}",
+        subject_x + subject_width
     );
 }

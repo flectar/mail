@@ -602,6 +602,7 @@ pub(super) fn render_current(
     saved_searches::show(app, &state.borrow());
     let title = list_title(&state.borrow());
     show_list_title(app, &title);
+    app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
     app.set_trash_view(is_trash_scope(scope));
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
@@ -1635,6 +1636,7 @@ pub(super) fn refresh_list_metadata(app: &AppWindow, state: &Rc<RefCell<InboxSta
     saved_searches::show(app, &state.borrow());
     let title = list_title(&state.borrow());
     show_list_title(app, &title);
+    app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
     app.set_trash_view(is_trash_scope(scope));
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
@@ -2478,6 +2480,7 @@ mod tests {
             mime_type: Some("text/plain".into()),
             size: Some(42),
             is_inline: false,
+            in_body: false,
         }];
         let html_ptr = old[0].html.as_ref().unwrap().as_ptr();
         let text_ptr = old[0].text.as_ref().unwrap().as_ptr();
@@ -2707,6 +2710,7 @@ mod tests {
             mime_type: Some("application/pdf".into()),
             size: Some(2048),
             is_inline: false,
+            in_body: false,
         });
         email.attachment_total = 3;
         let row = project_row(&email);

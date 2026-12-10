@@ -599,6 +599,8 @@ pub(super) fn refresh_connected_accounts(app: &AppWindow, state: &Rc<RefCell<Inb
             .into(),
     );
     prefer_shown_compose_account(app, &state);
+    // An account or mail kept on this device can join or leave the view.
+    app.set_mail_spans_accounts(state.view_spans_accounts());
     drop(state);
     app.global::<AccountMailPreferences>()
         .invoke_context_changed();

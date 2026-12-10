@@ -43,6 +43,25 @@ use rusqlite::ToSql;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSqlOutput, Type, ValueRef};
 use serde::de::DeserializeOwned;
 
+/// SQL that holds for an attachment row `$a` that counts as a file where no
+/// body is drawn: every part but an inline image with a Content-ID, which an
+/// HTML body shows through a `cid:` link. [`crate::mime::is_file_part`] is
+/// the same rule in Rust.
+macro_rules! is_a_file {
+    ($a:literal) => {
+        concat!(
+            "NOT (",
+            $a,
+            ".is_inline = 1 AND COALESCE(",
+            $a,
+            ".content_id, '') <> '' AND COALESCE(",
+            $a,
+            ".mime_type, '') LIKE 'image/%')"
+        )
+    };
+}
+pub(crate) use is_a_file;
+
 /// Account and calendar enums are stored as their stable names. An unknown
 /// name is a conversion error, never a fallback to another protocol, sign-in
 /// method or calendar service.

@@ -361,6 +361,19 @@ public final class FlectarActivity extends NativeActivity {
 
     /** Entra binds Android redirects to the certificate of the installed APK. */
     public String microsoftRedirectUri() {
+        byte[] digest = signingCertificateDigest("SHA-1");
+        if (digest == null) {
+            return null;
+        }
+        String hash = Base64.encodeToString(digest, Base64.NO_WRAP);
+        return "msauth://" + getPackageName() + "/" + Uri.encode(hash);
+    }
+
+    /**
+     * Called from Rust. The digest of the certificate that signed the
+     * installed APK, by an algorithm such as "SHA-256", or null.
+     */
+    public byte[] signingCertificateDigest(String algorithm) {
         try {
             Signature signature;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -376,9 +389,7 @@ public final class FlectarActivity extends NativeActivity {
                 Signature legacySignature = info.signatures[0];
                 signature = legacySignature;
             }
-            byte[] digest = MessageDigest.getInstance("SHA-1").digest(signature.toByteArray());
-            String hash = Base64.encodeToString(digest, Base64.NO_WRAP);
-            return "msauth://" + getPackageName() + "/" + Uri.encode(hash);
+            return MessageDigest.getInstance(algorithm).digest(signature.toByteArray());
         } catch (PackageManager.NameNotFoundException | NoSuchAlgorithmException
                  | NullPointerException | ArrayIndexOutOfBoundsException error) {
             return null;

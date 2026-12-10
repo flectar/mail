@@ -136,7 +136,7 @@ impl MimePlan {
 
     /// The paperclip signal deliberately excludes embedded CID images.
     pub fn has_file_attachments(&self) -> bool {
-        self.attachments.iter().any(|part| !part.is_inline)
+        self.attachments.iter().any(PlannedAttachment::is_file)
     }
 
     /// The message carries a read receipt's report (RFC 8098). The part is
@@ -376,6 +376,45 @@ pub fn part_is_inline(disposition: Option<&str>, has_content_id: bool) -> bool {
         Some(value) if value.eq_ignore_ascii_case("attachment") => false,
         Some(value) if value.eq_ignore_ascii_case("inline") => true,
         _ => has_content_id,
+    }
+}
+
+/// Whether a part counts as a file where no body is drawn: for the
+/// paperclip, the chips, the Files library and agents. That is every part
+/// but an inline image with a Content-ID, which an HTML body shows through a
+/// `cid:` link (RFC 2392) and mail apps leave out of their lists. The reader,
+/// which draws the body, knows which parts it shows
+/// ([`crate::models::AttachmentMeta::in_body`]).
+/// `crate::db::repo::is_a_file!` is the same rule in SQL.
+pub fn is_file_part(is_inline: bool, content_id: Option<&str>, mime_type: Option<&str>) -> bool {
+    !(is_inline
+        && content_id.is_some_and(|id| !id.is_empty())
+        && mime_type.is_some_and(|mime| {
+            mime.as_bytes()
+                .get(..6)
+                .is_some_and(|family| family.eq_ignore_ascii_case(b"image/"))
+        }))
+}
+
+impl ParsedAttachment {
+    /// Whether the part is a file of its own, by [`is_file_part`].
+    pub fn is_file(&self) -> bool {
+        is_file_part(
+            self.is_inline,
+            self.content_id.as_deref(),
+            self.mime_type.as_deref(),
+        )
+    }
+}
+
+impl PlannedAttachment {
+    /// Whether the part is a file of its own, by [`is_file_part`].
+    pub fn is_file(&self) -> bool {
+        is_file_part(
+            self.is_inline,
+            self.content_id.as_deref(),
+            Some(&self.mime_type),
+        )
     }
 }
 
@@ -2012,22 +2051,21 @@ struct CidReference<'h> {
     range: std::ops::Range<usize>,
     before: &'static str,
     after: &'static str,
+    /// An image's `src`, as opposed to a background.
+    source: bool,
 }
 
 fn cid_references(html: &str) -> impl Iterator<Item = CidReference<'_>> {
     CID_REFERENCE.captures_iter(html).filter_map(|caps| {
         if let Some(name) = caps.get(1) {
             let id = caps.get(2).or_else(|| caps.get(3))?;
-            let before = if name.as_str().eq_ignore_ascii_case("src") {
-                "src=\""
-            } else {
-                "background=\""
-            };
+            let source = name.as_str().eq_ignore_ascii_case("src");
             Some(CidReference {
                 id: id.as_str(),
                 range: caps.get(0)?.range(),
-                before,
+                before: if source { "src=\"" } else { "background=\"" },
                 after: "\"",
+                source,
             })
         } else {
             let id = (4..=7).find_map(|group| caps.get(group))?;
@@ -2036,10 +2074,17 @@ fn cid_references(html: &str) -> impl Iterator<Item = CidReference<'_>> {
                 range: id.start() - "cid:".len()..id.end(),
                 before: "",
                 after: "",
+                source: false,
             })
         }
     })
 }
+
+/// The attribute that names the attachment an image shows, which the reader
+/// opens and saves from its menu. The core writes it only into an `<img>`
+/// whose `src` it fills, and the sanitizer keeps no `data-` attribute of a
+/// sender's, so the body can't name another file.
+pub const IMAGE_ATTACHMENT_ATTRIBUTE: &str = "data-attachment";
 
 /// Normalize a Content-ID / `cid:` reference for matching (drop `<>` + spaces).
 pub fn normalize_cid(id: &str) -> String {
@@ -2058,14 +2103,24 @@ pub fn referenced_cids(html: &str) -> std::collections::HashSet<String> {
 
 /// Replace each `cid:` reference that `image` finds an image for with the
 /// image's URL, which is `url_len` bytes long and which `write_url` writes.
+/// An image's `src` is followed by the attachment `mark` names for it, if
+/// any.
 fn rewrite_cid_references<V>(
     html: &str,
     image: impl Fn(&str) -> Option<V>,
     url_len: impl Fn(&V) -> usize,
-    write_url: impl Fn(&mut String, &V),
+    mut write_url: impl FnMut(&mut String, &V),
+    mark: impl Fn(&V) -> Option<i64>,
 ) -> String {
     let image_for = |reference: &CidReference| {
         image(reference.id.trim().trim_matches(|c| c == '<' || c == '>'))
+    };
+    let mark_for = |reference: &CidReference, image: &V| {
+        reference
+            .source
+            .then(|| mark(image))
+            .flatten()
+            .map(|id| format!(" {IMAGE_ATTACHMENT_ATTRIBUTE}=\"{id}\""))
     };
     let mut capacity = html.len();
     let mut found = false;
@@ -2074,8 +2129,11 @@ fn rewrite_cid_references<V>(
             continue;
         };
         found = true;
+        let mark_len = mark_for(&reference, &image).map_or(0, |text| text.len());
         capacity = capacity
-            .checked_add(reference.before.len() + url_len(&image) + reference.after.len())
+            .checked_add(
+                reference.before.len() + url_len(&image) + reference.after.len() + mark_len,
+            )
             .and_then(|size| size.checked_sub(reference.range.len()))
             .expect("rewritten CID HTML length overflow");
     }
@@ -2092,6 +2150,9 @@ fn rewrite_cid_references<V>(
         rewritten.push_str(reference.before);
         write_url(&mut rewritten, &image);
         rewritten.push_str(reference.after);
+        if let Some(text) = mark_for(&reference, &image) {
+            rewritten.push_str(&text);
+        }
         offset = reference.range.end;
     }
     rewritten.push_str(&html[offset..]);
@@ -2107,37 +2168,54 @@ pub fn rewrite_cid_src(html: &str, map: &std::collections::HashMap<String, Strin
         |id| map.get(id),
         |data_uri| data_uri.len(),
         |rewritten, data_uri| rewritten.push_str(data_uri),
+        |_| None,
     )
+}
+
+/// An image of a message that its body names by Content-ID.
+#[derive(Debug, Clone)]
+pub struct CidImage {
+    /// The attachment it is.
+    pub attachment_id: i64,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
 }
 
 /// Write cached CID image bytes directly into the final HTML. This avoids a
 /// second set of large base64 strings while the rewritten document is built.
+/// Also says which attachments the HTML now shows. With `mark`, each image's
+/// `src` names its attachment ([`IMAGE_ATTACHMENT_ATTRIBUTE`]).
 pub fn rewrite_cid_src_with_images(
     html: &str,
-    map: &std::collections::HashMap<String, (String, Vec<u8>)>,
-) -> String {
+    map: &std::collections::HashMap<String, CidImage>,
+    mark: bool,
+) -> (String, std::collections::HashSet<i64>) {
     use base64::Engine;
 
+    let mut shown = std::collections::HashSet::new();
     // The type is written into the URL as it is, so only a plain image type
     // ever is: a stored one can hold quotes and markup.
-    rewrite_cid_references(
+    let html = rewrite_cid_references(
         html,
         |id| {
-            let (mime, bytes) = map.get(id)?;
-            Some((image_media_type(mime)?, bytes))
+            let image = map.get(id)?;
+            Some((image_media_type(&image.mime_type)?, image))
         },
-        |(mime, bytes)| {
-            let encoded_len = base64::encoded_len(bytes.len(), true)
+        |(mime, image)| {
+            let encoded_len = base64::encoded_len(image.bytes.len(), true)
                 .expect("bounded inline CID image cannot overflow base64 length");
             "data:;base64,".len() + mime.len() + encoded_len
         },
-        |rewritten, (mime, bytes)| {
+        |rewritten, (mime, image)| {
+            shown.insert(image.attachment_id);
             rewritten.push_str("data:");
             rewritten.push_str(mime);
             rewritten.push_str(";base64,");
-            base64::engine::general_purpose::STANDARD.encode_string(bytes, rewritten);
+            base64::engine::general_purpose::STANDARD.encode_string(&image.bytes, rewritten);
         },
-    )
+        |(_, image)| mark.then_some(image.attachment_id),
+    );
+    (html, shown)
 }
 
 #[cfg(test)]
@@ -2207,30 +2285,81 @@ mod media_type_tests {
 
 #[cfg(test)]
 mod cid_tests {
-    use super::{normalize_cid, referenced_cids, rewrite_cid_src, rewrite_cid_src_with_images};
-    use std::collections::HashMap;
+    use super::{
+        CidImage, normalize_cid, referenced_cids, rewrite_cid_src, rewrite_cid_src_with_images,
+    };
+    use std::collections::{HashMap, HashSet};
+
+    fn image(attachment_id: i64, mime_type: &str, bytes: &[u8]) -> CidImage {
+        CidImage {
+            attachment_id,
+            mime_type: mime_type.to_owned(),
+            bytes: bytes.to_vec(),
+        }
+    }
 
     #[test]
     fn only_plain_image_types_are_written_into_the_markup() {
         let map = HashMap::from([
             (
                 "a".to_owned(),
-                (
-                    "image/png\"><svg><image href=\"/x.png\"/></svg><img src=\"x".to_owned(),
-                    vec![1, 2, 3],
+                image(
+                    1,
+                    "image/png\"><svg><image href=\"/x.png\"/></svg><img src=\"x",
+                    &[1, 2, 3],
                 ),
             ),
-            ("b".to_owned(), ("IMAGE/PNG".to_owned(), vec![1, 2, 3])),
+            ("b".to_owned(), image(2, "IMAGE/PNG", &[1, 2, 3])),
             (
                 "c".to_owned(),
-                ("application/octet-stream".to_owned(), vec![1, 2, 3]),
+                image(3, "application/octet-stream", &[1, 2, 3]),
             ),
         ]);
         let html = "<img src=\"cid:a\"><img src=\"cid:b\"><img src=\"cid:c\">";
+        let (rewritten, shown) = rewrite_cid_src_with_images(html, &map, false);
         assert_eq!(
-            rewrite_cid_src_with_images(html, &map),
+            rewritten,
             "<img src=\"cid:a\"><img src=\"data:image/png;base64,AQID\"><img src=\"cid:c\">"
         );
+        // Only the image the HTML now draws counts as shown.
+        assert_eq!(shown, HashSet::from([2]));
+    }
+
+    #[test]
+    fn marks_each_image_source_with_its_attachment() {
+        let map = HashMap::from([
+            ("logo@x".to_owned(), image(7, "image/png", &[1, 2, 3])),
+            ("unused@x".to_owned(), image(8, "image/png", &[4])),
+        ]);
+        let html = concat!(
+            r#"<img SRC='cid:<logo@x>' alt="Logo"><td background="cid:logo@x">"#,
+            r#"<p style="background:url(cid:logo@x)"><img src="cid:gone@x">"#,
+        );
+        let (rewritten, shown) = rewrite_cid_src_with_images(html, &map, true);
+        assert_eq!(
+            rewritten,
+            concat!(
+                r#"<img src="data:image/png;base64,AQID" data-attachment="7" alt="Logo">"#,
+                r#"<td background="data:image/png;base64,AQID">"#,
+                r#"<p style="background:url(data:image/png;base64,AQID)"><img src="cid:gone@x">"#,
+            )
+        );
+        assert_eq!(rewritten.capacity(), rewritten.len());
+        // An image the HTML never names isn't shown, whatever the map holds.
+        assert_eq!(shown, HashSet::from([7]));
+        // Unmarked, the same images are drawn without naming attachments.
+        let (unmarked, shown) = rewrite_cid_src_with_images(html, &map, false);
+        assert!(!unmarked.contains("data-attachment"));
+        assert_eq!(shown, HashSet::from([7]));
+    }
+
+    #[test]
+    fn draws_nothing_without_a_named_image() {
+        let map = HashMap::from([("logo@x".to_owned(), image(7, "image/png", &[1]))]);
+        let html = "<img src=\"cid:other@x\">";
+        let (rewritten, shown) = rewrite_cid_src_with_images(html, &map, true);
+        assert_eq!(rewritten, html);
+        assert!(shown.is_empty());
     }
 
     #[test]
@@ -2254,10 +2383,7 @@ mod cid_tests {
         use base64::Engine;
 
         let mut bytes = HashMap::new();
-        bytes.insert(
-            "logo@x".to_string(),
-            ("image/png".to_string(), vec![0, 1, 2, 255]),
-        );
+        bytes.insert("logo@x".to_string(), image(1, "image/png", &[0, 1, 2, 255]));
         let uri = format!(
             "data:image/png;base64,{}",
             base64::engine::general_purpose::STANDARD.encode([0, 1, 2, 255])
@@ -2265,7 +2391,7 @@ mod cid_tests {
         let strings = HashMap::from([("logo@x".to_string(), uri)]);
         let html = "é<img src='cid:<logo@x>'><img SRC=\"cid:logo@x\"><img src='cid:unknown'>尾";
         assert_eq!(
-            rewrite_cid_src_with_images(html, &bytes),
+            rewrite_cid_src_with_images(html, &bytes, false).0,
             rewrite_cid_src(html, &strings)
         );
     }
@@ -4785,11 +4911,23 @@ pub fn normalize_subject(subject: &str) -> String {
     static PREFIX: Lazy<regex::Regex> = Lazy::new(|| {
         regex::Regex::new(r"(?i)^\s*((re|fwd?|fw|aw|sv)\s*(\[\d+\])?\s*:\s*)+").unwrap()
     });
-    static BRACKETS: Lazy<regex::Regex> =
-        Lazy::new(|| regex::Regex::new(r"^\s*\[[^\]]{1,60}\]\s*").unwrap());
     let s = PREFIX.replace(subject, "");
-    let s = BRACKETS.replace(&s, "");
-    s.trim().to_lowercase()
+    strip_list_tag(&s).trim().to_lowercase()
+}
+
+/// Drop one leading tag in brackets of 1 to 60 characters, as a mailing list
+/// puts before its subjects, with the whitespace around it.
+///
+/// Written out by hand: as a pattern, the 60 repeats of "any character but a
+/// closing bracket" compiled to over 100 KiB that stayed for the app's life.
+fn strip_list_tag(subject: &str) -> &str {
+    let Some(tagged) = subject.trim_start().strip_prefix('[') else {
+        return subject;
+    };
+    match tagged.char_indices().take(61).find(|(_, c)| *c == ']') {
+        Some((end, _)) if end > 0 => tagged[end + 1..].trim_start(),
+        _ => subject,
+    }
 }
 
 #[cfg(test)]
@@ -5022,6 +5160,43 @@ mod tests {
         assert_eq!(normalize_subject("Re: Re: Hello World"), "hello world");
         assert_eq!(normalize_subject("Fwd: [team] Standup"), "standup");
         assert_eq!(normalize_subject("FW: RE: x"), "x");
+    }
+
+    #[test]
+    fn a_list_tag_is_stripped_as_its_pattern_did() {
+        // Threads are found by the stored result, so it must not change.
+        let pattern = regex::Regex::new(r"^\s*\[[^\]]{1,60}\]\s*").unwrap();
+        let mut subjects: Vec<String> = [
+            "",
+            "plain",
+            "[team] Standup",
+            "  [team]\u{a0}\u{3000}Standup",
+            "[team][ops] Standup",
+            "[] empty",
+            "[ ] space",
+            "] [team] x",
+            "[team",
+            "[a\nb] across lines",
+            "x [team] later",
+            "[team]",
+            " \t",
+        ]
+        .map(String::from)
+        .to_vec();
+        // The longest tag, in characters of one to four bytes.
+        for fill in ["a", "é", "日", "😀"] {
+            for count in [1, 59, 60, 61, 62] {
+                subjects.push(format!(" [{}] x", fill.repeat(count)));
+                subjects.push(format!("[{}", fill.repeat(count)));
+            }
+        }
+        for subject in subjects {
+            assert_eq!(
+                strip_list_tag(&subject),
+                pattern.replace(&subject, ""),
+                "{subject:?}"
+            );
+        }
     }
 
     #[test]

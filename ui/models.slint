@@ -25,6 +25,12 @@ export struct StorageUsageRow {
 // lets the list and every responsive sidebar use the same DnD contract.
 export global MailDragApi {
     pure callback make-transfer(int, int) -> data-transfer;
+    // The drag holds mail from the list, which can open closed sidebar rows.
+    pure callback carries-mail(data-transfer) -> bool;
+    // Mail from the list starts being dragged, then the drag finishes,
+    // dropped or not.
+    callback drag-started();
+    callback drag-finished(bool);
     pure callback can-drop-on-mailbox(data-transfer, string, int, int) -> bool;
     callback drop-on-mailbox(data-transfer, string, int, int) -> bool;
 }
@@ -742,6 +748,9 @@ export global EmailReader {
     callback retry-images();
     in-out property <int> failed-images;
     pure callback link-at(float, float) -> string;
+    // The attachment the image at a point shows, as its id, or "" when no
+    // image of the message's own is there.
+    pure callback image-at(float, float) -> string;
     // A name and address as one mailbox, quoted as a header would quote it.
     pure callback mailbox-text(string, string) -> string;
     callback command(string);
@@ -757,6 +766,8 @@ export global EmailReader {
     in-out property <float> width-ratio: 1;
     in-out property <string> destination;
     in-out property <string> context-link;
+    // The attachment the image under the body's menu shows.
+    in-out property <string> context-image;
     in-out property <string> query;
     in-out property <string> find-status;
     in-out property <string> notice;
@@ -793,6 +804,10 @@ export global MailAttachments {
     in-out property <[MailAttachment]> rows;
     // The rows' names, for the reader's attachments menu.
     in-out property <[string]> names;
+    // The body shows as the message draws it, so the rows leave out the
+    // images it shows. Views that show it as text list every file.
+    in-out property <bool> body-drawn: true;
+    callback view-changed();
     in-out property <bool> open: false;
     in-out property <bool> busy: false;
     in-out property <string> name;
