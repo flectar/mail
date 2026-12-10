@@ -1915,6 +1915,22 @@ export component AppWindow inherits Window {
         && !(root.active_view == "contacts" && root.contacts-detail-visible)
         && !(root.active_view == "files" && FilesUi.preview-open);
     private property <length> compact-primary-nav-height: LayoutMetrics.compact-navigation-height;
+    // The navigation slides away with the mail list's bars while the user
+    // scrolls the list down, and comes back with them.
+    private property <bool> mail-list-bars-hidden: false;
+    private property <bool> compact-nav-shown: root.compact-primary-nav-visible
+        && !(root.active_view == "mail" && root.mail-list-bars-hidden);
+    private property <float> compact-nav-opacity: root.compact-nav-shown ? 1 : 0;
+    animate compact-nav-opacity { duration: 160ms; easing: ease-out; }
+    // How far below its place the navigation is. Reduce motion fades it out
+    // in place for the list instead, and drops it once it's gone.
+    private property <length> compact-nav-drop: root.compact-nav-shown
+        || (root.compact-primary-nav-visible && !MotionSettings.movement && root.compact-nav-opacity > 0)
+        ? 0px : root.compact-primary-nav-height;
+    animate compact-nav-drop { duration: 240ms; easing: spring(0); enabled: MotionSettings.movement; }
+    // How much of the window's bottom the navigation covers now.
+    private property <length> compact-nav-cover: root.compact-layout
+        ? root.compact-primary-nav-height - root.compact-nav-drop : 0px;
     private property <bool> folder-dialog-open: false;
     private property <bool> trash-delete-open: false;
     private property <string> trash-delete-kind: "";
@@ -2271,9 +2287,10 @@ export component AppWindow inherits Window {
             select-view(view) => { root.active_view = view; }
         }
 
+        // The phone's navigation goes over the mail list, which keeps clear
+        // of it, so that it can slide away while the list scrolls.
         if root.active_view == "mail" : WorkspaceFrame {
             compact: root.compact-layout;
-            reserve-compact-navigation: root.compact-primary-nav-visible;
             available-width: parent.width;
             available-height: parent.height;
 
@@ -2285,8 +2302,12 @@ export component AppWindow inherits Window {
                 ReaderUi.email-viewport-height = self.email-viewport-height;
                 ReaderUi.email-scroll-document-height = self.email-scroll-document-height;
                 root.mail-dialog = self.dialog-area;
+                root.mail-list-bars-hidden = self.list-bars-hidden;
             }
             changed dialog-area => { root.mail-dialog = self.dialog-area; }
+            changed list-bars-hidden => { root.mail-list-bars-hidden = self.list-bars-hidden; }
+            navigation-height: root.compact-layout ? root.compact-primary-nav-height : 0px;
+            navigation-cover: root.compact-nav-cover;
             changed email-viewport-width => { ReaderUi.email-viewport-width = self.email-viewport-width; }
             changed email-viewport-height => { ReaderUi.email-viewport-height = self.email-viewport-height; }
             changed email-scroll-document-height => { ReaderUi.email-scroll-document-height = self.email-scroll-document-height; }
@@ -2922,17 +2943,13 @@ export component AppWindow inherits Window {
             // Keep compact navigation mounted so entering/leaving a detail
             // screen can slide it instead of popping it in and out.
             visible: root.compact-layout
-                && (root.compact-primary-nav-visible || self.opacity > 0);
+                && (root.compact-nav-shown || self.opacity > 0);
             x: 0px;
-            y: root.compact-primary-nav-visible
-                ? parent.height - root.compact-primary-nav-height
-                : parent.height;
+            y: parent.height - root.compact-primary-nav-height + root.compact-nav-drop;
             width: parent.width;
             height: root.compact-primary-nav-height;
-            opacity: root.compact-primary-nav-visible ? 1 : 0;
-            interactive: root.compact-primary-nav-visible;
-            animate y { duration: 240ms; easing: spring(0); enabled: MotionSettings.movement; }
-            animate opacity { duration: 160ms; easing: ease-out; }
+            opacity: root.compact-nav-opacity;
+            interactive: root.compact-nav-shown;
             active-view <=> root.active_view;
             background-color: root.sidebar-bg;
             divider-color: root.border;
@@ -2991,7 +3008,7 @@ export component AppWindow inherits Window {
             // Above the phone's navigation, and above the compose button
             // where it shows.
             y: parent.height - self.height - 20px
-                - (root.compact-primary-nav-visible ? root.compact-primary-nav-height : 0px)
+                - root.compact-nav-cover
                 - (root.active_view == "mail" && (root.compact-layout || root.mail_sidebar_collapsed)
                     ? LayoutMetrics.touch-target + 12px : 0px);
             z: 9000;
