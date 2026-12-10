@@ -1144,6 +1144,42 @@ pub fn fetch_body_again(conn: &Connection, id: i64) -> Result<()> {
     body_read_again(conn, id)
 }
 
+/// Whether live mail, the user's actions or bodies still to download are
+/// under way: an account syncing, a mail action waiting for the server, or
+/// an IMAP body to download whose download hasn't failed. Background work
+/// waits for them. With none under way, looking reads every message, so a
+/// worker looks every few seconds at most.
+pub fn foreground_busy(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM accounts WHERE sync_state = 'syncing'
+            UNION ALL
+            SELECT 1 FROM pending_actions
+             WHERE state IN ('pending','inflight')
+               AND kind NOT LIKE 'cal!_%' ESCAPE '!'
+            UNION ALL
+            SELECT 1
+              FROM messages m
+              JOIN accounts a ON a.id = m.account_id
+              JOIN folders f ON f.id = m.folder_id
+             WHERE m.uid IS NOT NULL
+               AND (a.provider = 'gmail' OR COALESCE(f.role, '') <> 'all')
+               AND (
+                 m.body_state = 'fetching'
+                 OR (
+                   m.body_state = 'none'
+                   AND NOT EXISTS (
+                     SELECT 1 FROM sync_failures sf
+                      WHERE sf.stage = 'content' AND sf.message_id = m.id
+                   )
+                 )
+               )
+         )",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 /// The newest message of each of `thread_ids` when it is received mail from
 /// `since` on, its body is unread, no code was found in its subject and
 /// preview, and reading its body has not failed recently:

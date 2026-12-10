@@ -24,6 +24,7 @@ pub mod files;
 pub mod googlecal;
 pub mod graph;
 pub mod graphcal;
+mod html_bodies;
 mod http_body;
 pub mod imap;
 mod invitation_card;
@@ -1540,6 +1541,12 @@ impl Core {
         {
             let c = core.clone();
             tokio::spawn(async move { c.cleanup_loop().await });
+        }
+
+        // Kept bodies of HTML mail read again after the upgrade to step 086.
+        {
+            let c = core.clone();
+            tokio::spawn(async move { c.html_bodies_loop().await });
         }
 
         Ok(core)
