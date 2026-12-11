@@ -515,13 +515,12 @@ mod tests {
         let global = app.global::<crate::AppIcon>();
         for icon in models::AppIcon::ALL {
             assert_eq!(choice(variant(icon)), icon);
-            let window_icon = global.invoke_window_image(variant(icon)).size();
+            // The window icon is the variant's SVG, which keeps no decoded
+            // pixels. The winit backend draws it at 256 px.
+            let logo = global.invoke_logo(variant(icon));
+            let logo: &i_slint_core::graphics::ImageInner = (&logo).into();
+            assert!(logo.is_svg(), "{icon:?}");
             let tray_icon = global.invoke_tray_image(variant(icon)).size();
-            assert_eq!(
-                (window_icon.width, window_icon.height),
-                (256, 256),
-                "{icon:?}"
-            );
             assert_eq!((tray_icon.width, tray_icon.height), (64, 64), "{icon:?}");
         }
 

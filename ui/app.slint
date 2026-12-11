@@ -1120,7 +1120,7 @@ export component ComposerWindow inherits Window {
     in-out property <bool> render-suspended: false;
 
     title: ComposerUi.subject != "" ? ComposerUi.subject : ComposerText.mode-title(ComposerUi.mode);
-    icon: AppIcon.window-image(AppIcon.variant);
+    icon: AppIcon.logo(AppIcon.variant);
     default-font-family: "Google Sans Flex";
     default-font-size: root.interface-text-size;
     preferred-width: 760px;
@@ -1170,7 +1170,7 @@ export component ComposerWindow inherits Window {
 
 export component AppWindow inherits Window {
     title: @tr("Flectar Mail");
-    icon: AppIcon.window-image(AppIcon.variant);
+    icon: AppIcon.logo(AppIcon.variant);
     // Windows keeps its native frame and macOS its traffic lights in the
     // integrated frame; only Linux removes the window manager's decorations.
     no-frame: WindowChrome.integrated && WindowChrome.platform == "linux";

@@ -5,8 +5,8 @@ icon set and the Microsoft Store package logos.
 Every variant is the master icon with its own colors; the default orange icon
 is the master itself and is not generated. Outputs:
 
-- resources/app-icon/variants: masked SVGs, the window, tray and 512 px PNGs
-  used on the desktop, 512 px renderings for the macOS Dock, and the icons the
+- resources/app-icon/variants: masked SVGs, the tray and 512 px PNGs used on
+  the desktop, 512 px renderings for the macOS Dock, and the icons the
   Windows executable embeds for its shortcuts and taskbar pins;
 - resources/app-icon/flectar-mail.iconset: the master icon at every size of
   the macOS .icns;
@@ -53,10 +53,10 @@ VARIANTS = {
 }
 ICONS = ["orange", *VARIANTS]
 
-# Logical name, pixel size. The window and tray sizes match the master's
-# flectar-mail-window.png and flectar-mail-tray.png; 512 px feeds the Dock and
-# the Linux icon theme.
-RASTERS = (("512", 512), ("window", 256), ("tray", 64))
+# Logical name, pixel size. The tray size matches the master's
+# flectar-mail-tray.png; 512 px feeds the Dock and the Linux icon theme. Window
+# icons are drawn from the masked SVGs (ui/app-icon.slint).
+RASTERS = (("512", 512), ("tray", 64))
 
 # The sizes of flectar-mail.ico, the executable's own icon. Each variant's
 # icon has the same sizes, as PNG images, which Windows reads at every size.
