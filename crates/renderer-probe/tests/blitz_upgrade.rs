@@ -2557,3 +2557,19 @@ fn ex_and_cap_come_from_the_glyphs_when_the_font_does_not_give_them() {
     close(glyph_ex, ex);
     close(glyph_cap, cap);
 }
+
+#[test]
+fn style_text_keeps_its_character_references() {
+    // A style element holds raw text, so its character references stay as
+    // written, as in browsers. `&gt;` is not a child combinator and `&amp;`
+    // in an attribute selector doesn't match the decoded attribute, so only
+    // the last rule applies.
+    let doc = document(
+        "<style>div &gt; #a{width:10px}#b[title='x&amp;y']{width:20px}#c{width:30px}</style>
+         <div><p id='a'>a</p></div><p id='b' title='x&amp;y'>b</p><p id='c'>c</p>",
+    );
+    let width = |selector| node(&doc, selector).final_layout().size.width;
+    close(width("#a"), 400.0);
+    close(width("#b"), 400.0);
+    close(width("#c"), 30.0);
+}

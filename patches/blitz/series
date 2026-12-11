@@ -40,4 +40,5 @@
 0041-canvas-backgrounds.patch
 0042-x-height-and-cap-height-from-glyphs.patch
 0043-no-warning-without-svg.patch
+0044-style-text-as-written.patch
 0090-svg-images-load-nothing.patch
