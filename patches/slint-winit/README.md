@@ -79,13 +79,22 @@ systems take it from the application, and winit drops one set there. Flectar
 Mail's window icon is 256 by 256 pixels, so on those systems 256 KiB of pixels
 stayed in memory for as long as the app ran without ever being shown.
 
+## A full-size SVG window icon
+
+Where the icon is shown, a raster icon's decoded pixels stay in Slint's image
+cache for as long as the app runs, 256 KiB for Flectar Mail's 256 by 256 PNG.
+An SVG icon keeps only its parsed tree, about 4 KiB, but Slint draws it at 64
+logical pixels for winit, and X11 window switchers show the icon at up to 256
+pixels. Drawn from its SVG at 256 pixels, the icon has the same pixels as the
+PNG, which the same resvg drew from the same SVG.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.0 archive, revision
-`e436f546f71481d786cbc2a74316b1be1ef678c1`, plus seven patches.
+`e436f546f71481d786cbc2a74316b1be1ef678c1`, plus eight patches.
 `0001-dependency-scanner.patch` lists five dependencies that the release
 declares but does not import, so `cargo machete` can scan the crate. The other
-six are ours.
+seven are ours.
 
 `0002-wayland-file-drops.patch` gives the clipboard a drop handler that sends
 each drag to the event loop, which finds the window by its Wayland surface and
@@ -150,6 +159,10 @@ it (`src/window_places.rs`).
 property unread on macOS, iOS, Android, the web and Wayland, where winit's
 `set_window_icon` does nothing, so its image is never decoded there.
 
+`0009-draw-an-svg-window-icon-at-full-size.patch` draws an SVG window icon at
+256 pixels, or at 64 logical pixels where that is larger. The drawn pixels are
+freed once winit has the icon. A raster icon keeps its own size.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -181,6 +194,6 @@ goes together with smithay-clipboard, as `patches/smithay-clipboard/README.md`
 lists. The frame patches stay until a Slint release paces and presents software
 frames the same way, and the window patches until it places windows in the work
 area, keeps their size and place across hiding and gives a size set before
-showing to the client area. The icon patch stays until a Slint release leaves
-the icon alone where it is not shown. Remove the vendored crate when none is
-left.
+showing to the client area. The icon patches stay until a Slint release leaves
+the icon alone where it is not shown and draws an SVG icon at the size window
+switchers show. Remove the vendored crate when none is left.

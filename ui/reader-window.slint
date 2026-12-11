@@ -44,7 +44,7 @@ export component ReaderWindow inherits Window {
     callback request-close();
 
     title: ReaderUi.selected_subject != "" ? ReaderUi.selected_subject : @tr("(No subject)");
-    icon: AppIcon.window-image(AppIcon.variant);
+    icon: AppIcon.logo(AppIcon.variant);
     default-font-family: "Google Sans Flex";
     default-font-size: root.interface-text-size;
     preferred-width: 880px;
