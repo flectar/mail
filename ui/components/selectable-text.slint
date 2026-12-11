@@ -14,6 +14,7 @@ export component SelectableText {
     // Copy and Select all still take all of the text. 0 shows every line.
     in property <int> max-lines: 0;
     in property <string> accessible-text: root.text;
+    out property <bool> focused: input.has-focus;
 
     private property <length> line-height: input.font-metrics.ascent - input.font-metrics.descent;
     private property <bool> cut: root.max-lines > 0 && input.preferred-height > root.max-lines * root.line-height + 0.5px;

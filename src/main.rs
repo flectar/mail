@@ -6758,31 +6758,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if !header_exists {
             return;
         }
-        let motion_enabled = app.global::<MotionSettings>().get_movement();
-        let generation = {
-            let mut state = state_for_mail_group.borrow_mut();
-            let (generation, _) = state.mail_groups.toggle(&key);
-            if !motion_enabled {
-                state.mail_groups.finish_transition(&key, generation);
-            }
-            generation
-        };
+        state_for_mail_group.borrow_mut().mail_groups.toggle(&key);
         refresh_rows_only(&app, &state_for_mail_group, &runtime_for_mail_group);
-        if motion_enabled {
-            let state = Rc::downgrade(&state_for_mail_group);
-            let runtime = runtime_for_mail_group.clone();
-            let app_weak = app.as_weak();
-            Timer::single_shot(Duration::from_millis(330), move || {
-                let Some(state) = state.upgrade() else {
-                    return;
-                };
-                if state.borrow_mut().mail_groups.finish_transition(&key, generation)
-                    && let Some(app) = app_weak.upgrade()
-                {
-                    refresh_rows_only(&app, &state, &runtime);
-                }
-            });
-        }
     });
 
     let app_weak = app.as_weak();

@@ -157,7 +157,6 @@ impl Platform for Headless {
 
 fn message(id: i32) -> MailListEntry {
     MailListEntry {
-        show_row: true,
         email_index: id - 1,
         email: EmailRow {
             id,
@@ -185,19 +184,16 @@ fn header(key: &str) -> MailListEntry {
 fn targets_follow_visible_message_order_and_identity() {
     let mut selected = message(7);
     selected.email.selected = true;
-    let mut hidden = message(8);
-    hidden.show_row = false;
     let entries = ModelRc::new(VecModel::from(vec![
         header("today"),
         selected,
-        hidden,
         header("earlier"),
         message(3),
         message(20),
     ]));
     let next = mail_navigation::target(entries.clone(), 7, "next".into(), 1);
-    assert_eq!(next.id, 3, "skip group headers and collapsed rows");
-    assert_eq!(next.entry_index, 4);
+    assert_eq!(next.id, 3, "skip group headers");
+    assert_eq!(next.entry_index, 3);
     assert_eq!(next.preceding_headers, 2);
     assert_eq!(next.preceding_messages, 1);
     let previous = mail_navigation::target(entries.clone(), 3, "previous".into(), 1);

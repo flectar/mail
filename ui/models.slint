@@ -255,16 +255,15 @@ export struct EmailRow {
     checked: bool,
 }
 
-// Section controls and messages share a virtualized ListView. Closing rows
-// stay in the model briefly at zero height so the accordion can settle.
+// Section controls and messages share a virtualized ListView. A closed
+// section's messages are not in the model, so the list builds only the rows
+// it shows.
 export struct MailListEntry {
     is_header: bool,
     group_key: string,
     group_kind: string,
     group_count: int,
     expanded: bool,
-    show_row: bool,
-    reveal_row: bool,
     email_index: int,
     email: EmailRow,
 }

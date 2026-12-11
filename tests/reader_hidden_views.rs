@@ -33,7 +33,7 @@ slint::slint! {
             has_selected: true;
             emails: [{ id: 1, sender: "Sender", subject: "Hello", selected: true }];
             list_entries: [
-                { show_row: true, email_index: 0, email: { id: 1, sender: "Sender", subject: "Hello", selected: true } },
+                { email_index: 0, email: { id: 1, sender: "Sender", subject: "Hello", selected: true } },
             ];
             accent: AppTheme.accent;
             accent-soft: AppTheme.accent-soft;
