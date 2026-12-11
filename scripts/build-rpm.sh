@@ -29,7 +29,8 @@ if [[ "${FLECTAR_SKIP_BUILD:-0}" == "1" ]]; then
     exit 1
   fi
 else
-  cargo build "${build_args[@]}"
+  # Packed relative relocations, as in CI (.github/workflows/native-platforms.yml).
+  cargo rustc "${build_args[@]}" -- -C link-arg=-Wl,-z,pack-relative-relocs
 fi
 architecture="$(python3 "$project_dir/scripts/linux-elf.py" arch "$executable")"
 read -r machine _ pdfium_target <<<"$architecture"
