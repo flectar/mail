@@ -7,3 +7,4 @@ crates/smithay-clipboard/** linguist-vendored -whitespace
 crates/fontique/** linguist-vendored -whitespace
 crates/vello/** linguist-vendored -whitespace
 crates/jmap-client/** linguist-vendored -whitespace
+crates/winit/** linguist-vendored -whitespace

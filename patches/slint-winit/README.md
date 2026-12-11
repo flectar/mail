@@ -102,13 +102,21 @@ window to it, which un-maximized it.
 [Slint #15092](https://github.com/slint-ui/slint/issues/15092) describes the
 same gap after a size set before showing, and its fix left this case open.
 
+## The accent menu of a held key
+
+On macOS, the letter picked from a held key's accent menu replaces the letter
+typed before the cursor. AppKit gives the range to replace in the text input's
+text, so the patched winit (see `patches/winit/README.md`) takes the text
+around the cursor from the application and reports the range as
+`Ime::DeleteSurrounding`, as winit 0.31 does.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.0 archive, revision
-`e436f546f71481d786cbc2a74316b1be1ef678c1`, plus ten patches.
+`e436f546f71481d786cbc2a74316b1be1ef678c1`, plus eleven patches.
 `0001-dependency-scanner.patch` lists five dependencies that the release
 declares but does not import, so `cargo machete` can scan the crate. The other
-nine are ours.
+ten are ours.
 
 `0002-wayland-file-drops.patch` gives the clipboard a drop handler that sends
 each drag to the event loop, which finds the window by its Wayland surface and
@@ -182,6 +190,12 @@ of a maximized or full screen window again after a scale change on Windows, so
 the window item gets that size at the new scale factor. Other windows keep
 waiting for the resize winit makes after the change.
 
+`0011-macos-surrounding-text-for-the-input-method.patch` gives winit on macOS
+up to 4000 bytes of the focused text input's text around the cursor, with the
+cursor and selection, and turns `Ime::DeleteSurrounding` into an empty
+composition commit whose replacement range covers those bytes and the
+selection.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -217,4 +231,5 @@ showing to the client area. The icon patches stay until a Slint release leaves
 the icon alone where it is not shown and draws an SVG icon at the size window
 switchers show. The scale change patch stays until a Slint release announces
 the size of a window that keeps its size in pixels through a scale change.
-Remove the vendored crate when none is left.
+Patch 0011 goes together with the patched winit, as
+`patches/winit/README.md` lists. Remove the vendored crate when none is left.

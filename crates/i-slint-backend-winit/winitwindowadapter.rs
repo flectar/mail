@@ -829,6 +829,25 @@ impl WinitWindowAdapter {
         self.renderer.as_ref()
     }
 
+    /// The byte range, from the focused text input's cursor, that winit's
+    /// `Ime::DeleteSurrounding` removes around the selection, together with the selection.
+    fn delete_surrounding_range(
+        &self,
+        before_bytes: usize,
+        after_bytes: usize,
+    ) -> Option<core::ops::Range<i32>> {
+        let focus_item = WindowInner::from_pub(self.window()).focus_item.borrow().upgrade()?;
+        let text_input = focus_item.downcast::<corelib::items::TextInput>()?;
+        let text_input = text_input.as_pin_ref();
+        let text = text_input.text();
+        let cursor = text_input.cursor_position(&text) as i32;
+        let (start, end) = text_input.selection_anchor_and_cursor();
+        let start = start.saturating_sub(before_bytes);
+        let end = end.saturating_add(after_bytes).min(text.len());
+        (text.is_char_boundary(start) && text.is_char_boundary(end))
+            .then(|| start as i32 - cursor..end as i32 - cursor)
+    }
+
     /// Whether the windowing system shows an icon that a window gives it. macOS, Wayland, the
     /// mobile systems and the web take the icon from the application, and winit drops one set
     /// there.
@@ -1898,6 +1917,21 @@ impl WinitWindowAdapter {
                 };
                 self.dispatch_internal_event(event);
             }
+            WinitWindowEvent::Ime(winit::event::Ime::DeleteSurrounding {
+                before_bytes,
+                after_bytes,
+            }) => {
+                // An empty commit with a replacement range deletes the range. It takes the
+                // selection too, which the preedit or commit that follows replaces anyway.
+                if let Some(range) = self.delete_surrounding_range(*before_bytes, *after_bytes) {
+                    let event = InternalKeyEvent {
+                        event_type: KeyEventType::CommitComposition,
+                        replacement_range: Some(range),
+                        ..Default::default()
+                    };
+                    self.dispatch_internal_event(event);
+                }
+            }
             WinitWindowEvent::CursorMoved { position, .. } => {
                 self.current_resize_direction.set(handle_cursor_move_for_resize(
                     winit_window,
@@ -2677,6 +2711,16 @@ impl WindowAdapterInternal for WinitWindowAdapter {
                 position_for_winit(position_to_winit(&props.cursor_rect_origin.into())),
                 size_for_winit(window_size_to_winit(&props.cursor_rect_size.into())),
             );
+            #[cfg(target_os = "macos")]
+            {
+                use winit::platform::macos::WindowExtMacOS;
+                let (text, cursor, anchor) = surrounding_text_excerpt(
+                    &props.text,
+                    props.cursor_position,
+                    props.anchor_position.unwrap_or(props.cursor_position),
+                );
+                winit_window.set_ime_surrounding_text(text, cursor, anchor);
+            }
         }
 
         #[cfg(target_arch = "wasm32")]
@@ -2961,4 +3005,22 @@ fn canvas_has_explicit_size_set(canvas: &web_sys::HtmlCanvasElement) -> bool {
 
     computed_style.get_property_value("width").ok().as_deref() != Some("auto")
         || computed_style.get_property_value("height").ok().as_deref() != Some("auto")
+}
+
+/// An excerpt of at most 4000 bytes of `text` around the cursor, as winit 0.31 takes, with the
+/// cursor and anchor offsets in it. An anchor outside the excerpt moves to its edge.
+#[cfg(target_os = "macos")]
+fn surrounding_text_excerpt(text: &str, cursor: usize, anchor: usize) -> (String, usize, usize) {
+    const MAX_BYTES: usize = 4000;
+    let floor = |mut offset: usize| {
+        while !text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        offset
+    };
+    let cursor = floor(cursor.min(text.len()));
+    let start = floor(cursor.saturating_sub(MAX_BYTES / 2).min(text.len().saturating_sub(MAX_BYTES)));
+    let end = floor((start + MAX_BYTES).min(text.len()));
+    let anchor = floor(anchor.clamp(start, end));
+    (text[start..end].to_owned(), cursor - start, anchor - start)
 }
