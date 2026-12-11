@@ -899,6 +899,12 @@ export component MailReadingPane inherits FocusScope {
         root.restart-content-reveal();
         heading-scroll.show();
     }
+    // Where the scroll stops to show a message from its header. It stops one
+    // edge fade short, so the fade lies over the message above and the
+    // sender shows clear.
+    pure function header-scroll-y(header-y: length) -> length {
+        return min(0px, message-fade.fade-height - header-y);
+    }
     changed selected-thread-index => {
         root.restart-content-reveal();
         root.syncing-accordion-scroll = true;
@@ -907,8 +913,8 @@ export component MailReadingPane inherits FocusScope {
         // very large conversation. Renderer-local scrolling remains at the
         // top of that message's body. The target, not the animated
         // selected-header-y, counts the messages kept open above it.
-        root.accordion-scroll-y = -root.accordion-selected-index * root.thread-item-stride
-            - root.kept-open-above(root.thread-messages[root.accordion-selected-index]);
+        root.accordion-scroll-y = root.header-scroll-y(root.accordion-selected-index * root.thread-item-stride
+            + root.kept-open-above(root.thread-messages[root.accordion-selected-index]));
         root.syncing-accordion-scroll = false;
         heading-scroll.show();
     }
@@ -919,7 +925,7 @@ export component MailReadingPane inherits FocusScope {
     changed alternate-body-active => {
         root.syncing-accordion-scroll = true;
         root.email-scroll-y = 0px;
-        root.accordion-scroll-y = -root.selected-header-y;
+        root.accordion-scroll-y = root.header-scroll-y(root.selected-header-y);
         email-scroll.content-x = 0px;
         root.syncing-accordion-scroll = false;
         root.report-email-scroll();
@@ -928,7 +934,7 @@ export component MailReadingPane inherits FocusScope {
     changed email-scroll-y => {
         if (!root.syncing-accordion-scroll) {
             root.accordion-scroll-y = root.email-scroll-y == 0px
-                ? (root.alternate-body-active ? -root.selected-header-y : 0px)
+                ? (root.alternate-body-active ? root.header-scroll-y(root.selected-header-y) : 0px)
                 : root.email-scroll-y - root.message-body-y;
             // The app moved it, for a key or a link, and asked to paint the
             // part below the heading. A slid-away heading shows more.
@@ -2697,7 +2703,7 @@ export component MailReadingPane inherits FocusScope {
 
                                 // The same edge fade as the folder and message lists, from
                                 // under the heading while it shows.
-                                ScrollFade {
+                                message-fade := ScrollFade {
                                     y: root.heading-cover;
                                     width: email-scroll.visible-width;
                                     height: email-scroll.visible-height - root.heading-cover;
