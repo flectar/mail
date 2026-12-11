@@ -150,7 +150,8 @@ own. A conversation window opens at the size the last one had.
 The search field finds mail stored on this device. Every word has to match,
 in the subject, the sender and recipients, or the text, and a word also finds
 the longer words it starts. Put words in quotes to find them as a phrase. When
-nothing has every word, the list shows mail with any of them.
+nothing has every word, the list shows mail with any of them. To start over,
+clear the field with the × at its end or with **Esc**.
 
 Operators narrow a search, as in Gmail:
 

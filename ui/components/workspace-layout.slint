@@ -332,6 +332,7 @@ export component WorkspaceSearchToolbar inherits Rectangle {
     in property <bool> filter-active: false;
     in property <string> filter-tooltip;
     in property <string> filter-accessible-id;
+    in property <string> clear-accessible-id;
     // Phones refresh mail by pulling the list down. There the button gives way
     // to an item at the end of the menu, which still checks with one tap.
     in property <bool> show-refresh: true;
@@ -420,6 +421,9 @@ export component WorkspaceSearchToolbar inherits Rectangle {
                 leading-icon: @image-url("../icons/lucide/outline/search.svg");
                 leading-icon-color: AppTheme.secondary;
                 trailing-content-width: LayoutMetrics.medium-control-height;
+                // Its clear button comes before the filter button.
+                clearable: true;
+                clear-accessible-id: root.clear-accessible-id;
                 edited(value) => { root.edited(value); }
                 accepted(value) => { root.submitted(value); }
             }
