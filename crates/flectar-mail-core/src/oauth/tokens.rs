@@ -604,6 +604,7 @@ pub(super) fn token_response_error(body: &str, rejected: &str, invalid: &str) ->
         "redirect_uri_mismatch",
         "interaction_required",
         "consent_required",
+        "invalid_resource",
     ];
     let response: Option<serde_json::Value> = serde_json::from_str(body).ok();
     let code = response.as_ref().and_then(|value| value["error"].as_str());
@@ -894,6 +895,10 @@ mod tests {
         assert_eq!(
             refresh_response_error(rejection, true).to_string(),
             "auth failed: OAuth provider rejected the scoped token request (invalid_client)"
+        );
+        assert_eq!(
+            refresh_response_error(r#"{"error":"invalid_resource"}"#, false).to_string(),
+            "auth failed: OAuth provider rejected the token refresh (invalid_resource)"
         );
         let unknown = r#"{"error":"fictional_value","error_description":"reader@example.test"}"#;
         assert_eq!(
