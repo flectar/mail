@@ -14,6 +14,7 @@
   </div>
   <p>
     <a href="https://flectar.com">Sitio web</a> ·
+    <a href="#-consigue-flectar-mail">Descargar</a> ·
     <a href="https://github.com/flectar/mail/issues">Informar de un problema</a> ·
     <a href="../../CONTRIBUTING.md">Contribuir</a>
   </p>
@@ -45,7 +46,7 @@ una fracción de la memoria de un cliente de correo típico basado en tecnologí
 | Ventaja | Detalles |
 | --- | --- |
 | **Rápido desde el primer clic** | Una interfaz nativa y un acceso a los datos que prioriza el almacenamiento local te llevan a tu bandeja de entrada sin esperar a que se cargue un entorno de navegador. |
-| **Unos 20 MB de memoria privada en reposo** | Unos 105 MB contando su código y bibliotecas, y la doceava parte de la memoria privada que usa Thunderbird con el mismo buzón. Consulta [Rendimiento](#-rendimiento). |
+| **Unos 20 MB de memoria privada en reposo** | Unos 110 MB contando su código y bibliotecas, y la doceava parte de la memoria privada que usa Thunderbird con el mismo buzón. Consulta [Rendimiento](#-rendimiento). |
 | **Todo en un mismo lugar** | Pasa del correo a los calendarios y contactos sin tener que combinar varias aplicaciones independientes. |
 | **Sin conexión por diseño** | Tu buzón y tu calendario se guardan localmente, así que los datos sincronizados siguen siendo útiles sin conexión. |
 | **Compatible con tus cuentas** | Conecta Gmail, Outlook y Microsoft 365, o servicios basados en los estándares IMAP, POP3, SMTP, JMAP, CalDAV y CardDAV. |
@@ -59,13 +60,13 @@ una fracción de la memoria de un cliente de correo típico basado en tecnologí
 
 | En reposo, mismo buzón | Memoria privada | Con código y bibliotecas (PSS) | Renderiza el correo con |
 | --- | ---: | ---: | --- |
-| **Flectar Mail** | **19,6 – 19,8 MiB** | **101,6 – 101,8 MiB** | Blitz |
-| Geary 46 | 126,1 – 126,2 MiB (+540 %) | 309,6 – 311,4 MiB (+205 %) | WebKitGTK |
-| Evolution 3.56 | 191,0 – 192,2 MiB (+873 %) | 395,0 – 395,9 MiB (+289 %) | WebKitGTK |
-| Thunderbird 159 | 244,1 – 248,1 MiB (+1149 %) | 424,4 – 427,1 MiB (+318 %) | Gecko |
-| Betterbird 153 | 243,9 – 247,8 MiB (+1148 %) | 411,9 – 419,7 MiB (+309 %) | Gecko |
-| Mailspring 1.26 | 311,4 – 314,9 MiB (+1490 %) | 551,1 – 551,7 MiB (+442 %) | Chromium |
-| Aerion 0.3.6 | 421,9 – 437,3 MiB (+2081 %) | 660,4 – 678,0 MiB (+558 %) | WebKitGTK |
+| **Flectar Mail** | **18,2 – 18,3 MiB** | **102,9 – 102,9 MiB** | Blitz |
+| Geary 46 | 126,1 – 126,2 MiB (+592 %) | 309,6 – 311,4 MiB (+202 %) | WebKitGTK |
+| Evolution 3.56 | 191,0 – 192,2 MiB (+952 %) | 395,0 – 395,9 MiB (+284 %) | WebKitGTK |
+| Thunderbird 159 | 244,1 – 248,1 MiB (+1251 %) | 424,4 – 427,1 MiB (+314 %) | Gecko |
+| Betterbird 153 | 243,9 – 247,8 MiB (+1249 %) | 411,9 – 419,7 MiB (+304 %) | Gecko |
+| Mailspring 1.26 | 311,4 – 314,9 MiB (+1619 %) | 551,1 – 551,7 MiB (+436 %) | Chromium |
+| Aerion 0.3.6 | 421,9 – 437,3 MiB (+2258 %) | 660,4 – 678,0 MiB (+550 %) | WebKitGTK |
 
 Mediciones realizadas en Linux con una cuenta IMAP (860 mensajes), la bandeja de
 entrada abierta y un boletín HTML en pantalla, 60 segundos después de abrir la
@@ -321,7 +322,12 @@ sobre [el renderizador y las opciones de CPU y GPU](../features.md#html-renderin
 ## 📥 Consigue Flectar Mail
 
 Flectar Mail está en desarrollo y todavía no es estable. Las versiones de prueba
-se publican en [GitHub Releases](https://github.com/flectar/mail/releases/latest).
+se publican en [GitHub Releases](https://github.com/flectar/mail/releases/latest) y
+[Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail).
+
+<p>
+  <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-es.svg" height="56" alt="Disponible en Google Play"></a>
+</p>
 
 > [!WARNING]
 > **La verificación OAuth de Google requiere una evaluación de seguridad CASA
@@ -337,7 +343,7 @@ se publican en [GitHub Releases](https://github.com/flectar/mail/releases/latest
 | Linux x64 y arm64 | AppImage, `.deb` para Debian/Ubuntu, `.rpm` para Fedora/openSUSE/RHEL 10 o un paquete Flatpak | Necesita un llavero compatible con Secret Service. El Flatpak es una versión de prueba para instalar manualmente y todavía no está en Flathub. |
 | Windows x64 y arm64 | Instalador `.exe` o ZIP | Versiones de prueba sin firmar |
 | macOS 14+ (Apple silicon o Intel) | DMG o ZIP de la aplicación | Firma ad hoc, sin notarizar |
-| Android 8.0+ (arm64) | APK firmado | Las versiones de prueba y las estables comparten una misma identidad de aplicación. |
+| Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) o APK firmado | Las versiones de prueba, las estables y Google Play comparten una misma identidad de aplicación. |
 | iOS 17+ (iPhone y iPad) | `.ipa` sin firmar | Se instala con AltStore, SideStore o Sideloadly usando tu ID de Apple. |
 | HarmonyOS y OpenHarmony | [Adaptación comunitaria](../../platform/ohos/README.md) de [springmin](https://github.com/springmin) | No forma parte de las publicaciones de GitHub; compílala desde el código fuente. |
 

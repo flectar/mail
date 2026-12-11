@@ -754,23 +754,11 @@ export component SidebarSearch inherits Rectangle {
         show-leading-icon: true;
         leading-icon: @image-url("../icons/lucide/outline/search.svg");
         leading-icon-color: root.muted-color;
-        trailing-content-width: root.query == "" ? 0px : 32px;
+        clearable: true;
+        clear-label: root.clear-tooltip;
+        clear-icon-size: 14px;
+        clear-hover-background: root.hover-background;
         edited(value) => { root.edited(value); }
-    }
-
-    if root.query != "" : IconButton {
-        x: parent.width - 32px;
-        width: 32px;
-        height: parent.height;
-        icon: @image-url("../icons/lucide/outline/x.svg");
-        icon-size: 14px;
-        icon-color: root.muted-color;
-        hover-background: root.hover-background;
-        tooltip-text: root.clear-tooltip;
-        clicked => {
-            root.query = "";
-            root.edited("");
-        }
     }
 }
 

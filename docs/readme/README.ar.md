@@ -14,6 +14,7 @@
   </div>
   <p>
     <a href="https://flectar.com">الموقع</a> ·
+    <a href="#-احصل-على-flectar-mail">التنزيل</a> ·
     <a href="https://github.com/flectar/mail/issues">الإبلاغ عن مشكلة</a> ·
     <a href="../../CONTRIBUTING.md">المساهمة</a>
   </p>
@@ -45,7 +46,7 @@
 | الميزة | التفاصيل |
 | --- | --- |
 | **سريع من النقرة الأولى** | توصلك الواجهة الأصيلة والوصول إلى البيانات الذي يعطي الأولوية للتخزين المحلي إلى صندوق الوارد دون انتظار بيئة تشغيل متصفح. |
-| **نحو 20 MB من الذاكرة الخاصة في وضع الخمول** | نحو 105 MB مع احتساب الشيفرة والمكتبات، وما يعادل جزءًا من اثني عشر من الذاكرة الخاصة التي يستهلكها Thunderbird مع صندوق البريد نفسه. راجع [الأداء](#-الأداء). |
+| **نحو 20 MB من الذاكرة الخاصة في وضع الخمول** | نحو 110 MB مع احتساب الشيفرة والمكتبات، وما يعادل جزءًا من اثني عشر من الذاكرة الخاصة التي يستهلكها Thunderbird مع صندوق البريد نفسه. راجع [الأداء](#-الأداء). |
 | **كل شيء في مكان واحد** | انتقل بين البريد والتقويمات وجهات الاتصال دون الحاجة إلى تجميع تطبيقات منفصلة. |
 | **مصمم للعمل دون اتصال** | يُخزّن صندوق البريد والتقويم محليًا، فتبقى بياناتك المتزامنة مفيدة دون اتصال بالإنترنت. |
 | **يعمل مع حساباتك** | اربط Gmail وOutlook وMicrosoft 365، أو خدمات تعتمد معايير IMAP وPOP3 وSMTP وJMAP وCalDAV وCardDAV. |
@@ -63,13 +64,13 @@
 
 | في وضع الخمول، بصندوق البريد نفسه | الذاكرة الخاصة | مع احتساب الشيفرة والمكتبات (PSS) | يعرض البريد عبر |
 | --- | ---: | ---: | --- |
-| **Flectar Mail** | **19.6 – 19.8 MiB** | **101.6 – 101.8 MiB** | Blitz |
-| Geary 46 | 126.1 – 126.2 MiB (+540%) | 309.6 – 311.4 MiB (+205%) | WebKitGTK |
-| Evolution 3.56 | 191.0 – 192.2 MiB (+873%) | 395.0 – 395.9 MiB (+289%) | WebKitGTK |
-| Thunderbird 159 | 244.1 – 248.1 MiB (+1,149%) | 424.4 – 427.1 MiB (+318%) | Gecko |
-| Betterbird 153 | 243.9 – 247.8 MiB (+1,148%) | 411.9 – 419.7 MiB (+309%) | Gecko |
-| Mailspring 1.26 | 311.4 – 314.9 MiB (+1,490%) | 551.1 – 551.7 MiB (+442%) | Chromium |
-| Aerion 0.3.6 | 421.9 – 437.3 MiB (+2,081%) | 660.4 – 678.0 MiB (+558%) | WebKitGTK |
+| **Flectar Mail** | **18.2 – 18.3 MiB** | **102.9 – 102.9 MiB** | Blitz |
+| Geary 46 | 126.1 – 126.2 MiB (+592%) | 309.6 – 311.4 MiB (+202%) | WebKitGTK |
+| Evolution 3.56 | 191.0 – 192.2 MiB (+952%) | 395.0 – 395.9 MiB (+284%) | WebKitGTK |
+| Thunderbird 159 | 244.1 – 248.1 MiB (+1,251%) | 424.4 – 427.1 MiB (+314%) | Gecko |
+| Betterbird 153 | 243.9 – 247.8 MiB (+1,249%) | 411.9 – 419.7 MiB (+304%) | Gecko |
+| Mailspring 1.26 | 311.4 – 314.9 MiB (+1,619%) | 551.1 – 551.7 MiB (+436%) | Chromium |
+| Aerion 0.3.6 | 421.9 – 437.3 MiB (+2,258%) | 660.4 – 678.0 MiB (+550%) | WebKitGTK |
 
 </div>
 
@@ -333,7 +334,11 @@
 
 ## 📥 احصل على Flectar Mail
 
-لا يزال Flectar Mail قيد التطوير ولم يصل إلى الاستقرار بعد. تتوفر نسخ المعاينة على [GitHub Releases](https://github.com/flectar/mail/releases/latest).
+لا يزال Flectar Mail قيد التطوير ولم يصل إلى الاستقرار بعد. تتوفر نسخ المعاينة على [GitHub Releases](https://github.com/flectar/mail/releases/latest) و[Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail).
+
+<p>
+  <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play.svg" height="56" alt="احصل عليه من Google Play"></a>
+</p>
 
 > [!WARNING]
 > **يتطلب تحقق Google OAuth تقييمًا أمنيًا سنويًا من CASA.** Flectar مشروع مجتمعي مفتوح المصدر، لذا يعتمد إجراء هذا التقييم على دعم الرعاة. لن يكون إصدار مستقر مع Gmail OAuth مهيأ افتراضيًا ممكنًا قبل تمويل التحقق المطلوب وإتمامه. إذا أردت المساعدة في توفير تسجيل الدخول المدمج إلى Gmail، يرجى [رعاية Flectar](https://github.com/sponsors/flectar).
@@ -345,7 +350,7 @@
 | Linux x64 و arm64 | AppImage، أو ‎`.deb` لـ Debian/Ubuntu، أو ‎`.rpm` لـ Fedora/openSUSE/RHEL 10، أو حزمة Flatpak | يتطلب مخزن مفاتيح يدعم Secret Service. حزمة Flatpak نسخة معاينة للتثبيت اليدوي، وليست متاحة على Flathub بعد. |
 | Windows x64 و arm64 | مثبّت ‎`.exe` أو ملف ZIP | نسخ معاينة غير موقعة |
 | macOS 14+‎ (بمعالج Apple silicon أو Intel) | ملف DMG أو ZIP للتطبيق | تحمل توقيعًا مؤقتًا ad hoc ولم تخضع للتوثيق |
-| Android 8.0+ (arm64) | ملف APK موقّع | تشترك نسخ المعاينة والإصدارات المستقرة في هوية تطبيق واحدة. |
+| Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) أو ملف APK موقّع | تشترك نسخ المعاينة والإصدارات المستقرة وGoogle Play في هوية تطبيق واحدة. |
 | iOS 17+‎ (iPhone وiPad) | ملف ‎`.ipa` غير موقّع | ثبّته تثبيتًا جانبيًا عبر AltStore أو SideStore أو Sideloadly باستخدام Apple ID الخاص بك. |
 | HarmonyOS وOpenHarmony | [نسخة مجتمعية منقولة](../../platform/ohos/README.md) يطوّرها [springmin](https://github.com/springmin) | ليست ضمن إصدارات GitHub؛ ابنِها من المصدر. |
 

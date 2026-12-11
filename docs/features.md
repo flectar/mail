@@ -150,7 +150,8 @@ own. A conversation window opens at the size the last one had.
 The search field finds mail stored on this device. Every word has to match,
 in the subject, the sender and recipients, or the text, and a word also finds
 the longer words it starts. Put words in quotes to find them as a phrase. When
-nothing has every word, the list shows mail with any of them.
+nothing has every word, the list shows mail with any of them. To start over,
+clear the field with the × at its end or with **Esc**.
 
 Operators narrow a search, as in Gmail:
 
@@ -810,7 +811,12 @@ in a window of its own on the desktop, and in place of Settings on phones,
 with the signature's name where a message has its subject. A signature goes
 into a message under a `-- ` line, its pictures as parts of the message, and
 its plain text takes the message's own font and size. It holds pictures of
-its own, never ones from the web, and up to 256 KB in all.
+its own, never ones from the web, and up to 256 KB in all. A signature with a
+`-- ` line of its own gets no second one, and above the original in a reply or
+forward a signature goes in without the line, as mail apps take everything
+below the line for the signature. Turning off **Separator line above
+signature** on the account's **Signatures** tab leaves the line out of its
+messages, though mail apps then quote the signature in replies.
 
 A signature pasted with a layout of its own, such as a table with the logo
 beside the name and details, keeps that layout, as does one imported from
@@ -978,9 +984,9 @@ your own needs the Google Drive API turned on in its Cloud project first. A
 message uses its account's Google Drive or OneDrive when that's on, and the
 server otherwise. Files too large for a message go up as they're added, as do
 files shared with **Share files by link** beside **Attach files**, into a Mail
-attachments folder, and the message carries a block listing them with their
-sizes and until when their links work, 30 days unless that's changed, or less
-where the server limits links. Google Drive links, and OneDrive ones without
+attachments folder, and the message carries a block listing them above the
+signature, with their sizes and until when their links work, 30 days unless
+that's changed, or less where the server limits links. Google Drive links, and OneDrive ones without
 Microsoft 365, last until the file is deleted. A Nextcloud or ownCloud link can
 ask for a password, which the message leaves out for you to pass on another
 way. Sending waits for the uploads, removing a file before sending takes its
@@ -1529,8 +1535,9 @@ its Tools › Export archive, or `prefs.js`) and from Thunderbird for Android or
 K-9 Mail (`.k9s` settings exports). You review each account before anything is
 added: settings Flectar Mail can't reproduce, such as an Exchange server, are
 explained instead of changed silently, and POP3 accounts keep their rule for
-removing mail from the server. Existing accounts are never modified, and
-passwords are never imported.
+removing mail from the server. Thunderbird identities set to leave out the
+`-- ` line above signatures keep doing so. Existing accounts are never
+modified, and passwords are never imported.
 
 Saved mail comes over the same way: Thunderbird's Local Folders and the mail
 its POP3 accounts downloaded, mbox files such as a Google Takeout export or

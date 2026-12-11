@@ -55,7 +55,6 @@ impl Platform for Clock {
 
 fn entry(id: i32) -> MailListEntry {
     MailListEntry {
-        show_row: true,
         email_index: id - 1,
         email: EmailRow {
             id,

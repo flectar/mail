@@ -25,6 +25,9 @@ export global AppIcon {
     ];
     callback choose(AppIconVariant);
 
+    // Also the window icon. An SVG keeps no decoded pixels, where a raster
+    // icon's stay for the life of the process, and the winit backend draws it
+    // at the 256 px window switchers show (patches/slint-winit, 0009).
     public pure function logo(variant: AppIconVariant) -> image {
         return variant == AppIconVariant.graphite ? @image-url("../resources/app-icon/variants/graphite.svg")
             : variant == AppIconVariant.light ? @image-url("../resources/app-icon/variants/light.svg")
@@ -32,17 +35,6 @@ export global AppIcon {
             : variant == AppIconVariant.green ? @image-url("../resources/app-icon/variants/green.svg")
             : variant == AppIconVariant.purple ? @image-url("../resources/app-icon/variants/purple.svg")
             : @image-url("../resources/app-icon/flectar-mail-masked.svg");
-    }
-
-    // Window managers show this at 256 px at most, and the decoded pixels stay
-    // resident for the life of the process, including while in the tray.
-    public pure function window-image(variant: AppIconVariant) -> image {
-        return variant == AppIconVariant.graphite ? @image-url("../resources/app-icon/variants/graphite-window.png")
-            : variant == AppIconVariant.light ? @image-url("../resources/app-icon/variants/light-window.png")
-            : variant == AppIconVariant.blue ? @image-url("../resources/app-icon/variants/blue-window.png")
-            : variant == AppIconVariant.green ? @image-url("../resources/app-icon/variants/green-window.png")
-            : variant == AppIconVariant.purple ? @image-url("../resources/app-icon/variants/purple-window.png")
-            : @image-url("../resources/app-icon/flectar-mail-window.png");
     }
 
     // Trays draw at 16-44 px. The tray backends keep several decoded copies

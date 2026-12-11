@@ -14,6 +14,7 @@
   </div>
   <p>
     <a href="https://flectar.com">Site</a> ·
+    <a href="#-baixe-o-flectar-mail">Baixar</a> ·
     <a href="https://github.com/flectar/mail/issues">Relatar um problema</a> ·
     <a href="../../CONTRIBUTING.md">Contribuir</a>
   </p>
@@ -43,7 +44,7 @@ O Flectar Mail é um aplicativo nativo e leve para seus e-mails, calendários e 
 | Benefício | Detalhes |
 | --- | --- |
 | **Rápido desde o primeiro clique** | A interface nativa e o acesso a dados que prioriza o armazenamento local levam você à caixa de entrada sem esperar por um ambiente de navegador. |
-| **Cerca de 20 MB de memória privada em repouso** | Cerca de 105 MB contando o código e as bibliotecas, e doze vezes menos memória privada que o Thunderbird com a mesma caixa de e-mail. Consulte [Desempenho](#-desempenho). |
+| **Cerca de 20 MB de memória privada em repouso** | Cerca de 110 MB contando o código e as bibliotecas, e doze vezes menos memória privada que o Thunderbird com a mesma caixa de e-mail. Consulte [Desempenho](#-desempenho). |
 | **Tudo em um só lugar** | Alterne entre e-mails, calendários e contatos sem precisar combinar aplicativos separados. |
 | **Feito para funcionar offline** | A caixa de e-mail e o calendário ficam armazenados localmente, então os dados sincronizados continuam úteis sem conexão. |
 | **Compatível com suas contas** | Conecte Gmail, Outlook e Microsoft 365 ou serviços baseados nos padrões IMAP, POP3, SMTP, JMAP, CalDAV e CardDAV. |
@@ -57,13 +58,13 @@ O Flectar Mail é um aplicativo nativo e leve para seus e-mails, calendários e 
 
 | Em repouso, mesma caixa de e-mail | Memória privada | Incluindo código e bibliotecas (PSS) | Renderiza e-mails com |
 | --- | ---: | ---: | --- |
-| **Flectar Mail** | **19,6 – 19,8 MiB** | **101,6 – 101,8 MiB** | Blitz |
-| Geary 46 | 126,1 – 126,2 MiB (+540%) | 309,6 – 311,4 MiB (+205%) | WebKitGTK |
-| Evolution 3.56 | 191,0 – 192,2 MiB (+873%) | 395,0 – 395,9 MiB (+289%) | WebKitGTK |
-| Thunderbird 159 | 244,1 – 248,1 MiB (+1.149%) | 424,4 – 427,1 MiB (+318%) | Gecko |
-| Betterbird 153 | 243,9 – 247,8 MiB (+1.148%) | 411,9 – 419,7 MiB (+309%) | Gecko |
-| Mailspring 1.26 | 311,4 – 314,9 MiB (+1.490%) | 551,1 – 551,7 MiB (+442%) | Chromium |
-| Aerion 0.3.6 | 421,9 – 437,3 MiB (+2.081%) | 660,4 – 678,0 MiB (+558%) | WebKitGTK |
+| **Flectar Mail** | **18,2 – 18,3 MiB** | **102,9 – 102,9 MiB** | Blitz |
+| Geary 46 | 126,1 – 126,2 MiB (+592%) | 309,6 – 311,4 MiB (+202%) | WebKitGTK |
+| Evolution 3.56 | 191,0 – 192,2 MiB (+952%) | 395,0 – 395,9 MiB (+284%) | WebKitGTK |
+| Thunderbird 159 | 244,1 – 248,1 MiB (+1.251%) | 424,4 – 427,1 MiB (+314%) | Gecko |
+| Betterbird 153 | 243,9 – 247,8 MiB (+1.249%) | 411,9 – 419,7 MiB (+304%) | Gecko |
+| Mailspring 1.26 | 311,4 – 314,9 MiB (+1.619%) | 551,1 – 551,7 MiB (+436%) | Chromium |
+| Aerion 0.3.6 | 421,9 – 437,3 MiB (+2.258%) | 660,4 – 678,0 MiB (+550%) | WebKitGTK |
 
 Medições feitas no Linux com uma conta IMAP (860 mensagens), a caixa de entrada aberta e uma newsletter em HTML na tela, 60 segundos após abrir o aplicativo e com o renderizador por CPU, que é o padrão. Cada faixa abrange duas medições, e cada porcentagem mostra quanta memória a mais um aplicativo usa em relação ao Flectar Mail, com base na média dessas medições. São contados todos os processos que cada aplicativo inicia. A memória privada é o que o Gerenciador de Tarefas do Windows mostra como **Memória**. No Windows, com 7 contas reais e cerca de 69.000 mensagens não lidas, o Gerenciador de Tarefas mostrou 37,8 MiB com a janela aberta e 4,2 MiB depois de fechá-la para a bandeja do sistema. Consulte [como medimos e como verificar por conta própria](../performance.md).
 
@@ -303,7 +304,11 @@ O Flectar Mail renderiza os e-mails com o [Blitz](https://github.com/DioxusLabs/
 
 ## 📥 Baixe o Flectar Mail
 
-O Flectar Mail está em desenvolvimento e ainda não é estável. As versões de teste são publicadas em [GitHub Releases](https://github.com/flectar/mail/releases/latest).
+O Flectar Mail está em desenvolvimento e ainda não é estável. As versões de teste são publicadas em [GitHub Releases](https://github.com/flectar/mail/releases/latest) e no [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail).
+
+<p>
+  <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-pt-br.svg" height="56" alt="Disponível no Google Play"></a>
+</p>
 
 > [!WARNING]
 > **A verificação OAuth do Google exige uma avaliação anual de segurança CASA.** O Flectar é um projeto comunitário de código aberto, então essa avaliação depende do apoio de patrocinadores. Até que a verificação necessária seja financiada e concluída, não será possível oferecer uma versão estável com OAuth do Gmail configurado por padrão. Para ajudar a disponibilizar o login integrado do Gmail, [patrocine o Flectar](https://github.com/sponsors/flectar).
@@ -313,7 +318,7 @@ O Flectar Mail está em desenvolvimento e ainda não é estável. As versões de
 | Linux x64 e arm64 | AppImage, `.deb` para Debian/Ubuntu, `.rpm` para Fedora/openSUSE/RHEL 10 ou pacote Flatpak | Requer um chaveiro compatível com o Secret Service. O Flatpak é uma versão de teste para instalação manual e ainda não está no Flathub. |
 | Windows x64 e arm64 | Instalador `.exe` ou ZIP | Versões de teste não assinadas |
 | macOS 14+ (Apple silicon ou Intel) | DMG ou ZIP do aplicativo | Assinatura ad hoc, sem notarização |
-| Android 8.0+ (arm64) | APK assinado | Versões de teste e estáveis compartilham uma identidade de aplicativo. |
+| Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) ou APK assinado | Versões de teste, versões estáveis e o Google Play compartilham uma identidade de aplicativo. |
 | iOS 17+ (iPhone e iPad) | `.ipa` sem assinatura | Instale com AltStore, SideStore ou Sideloadly usando seu ID Apple. |
 | HarmonyOS e OpenHarmony | [Adaptação comunitária](../../platform/ohos/README.md) de [springmin](https://github.com/springmin) | Não faz parte dos lançamentos no GitHub; compile a partir do código-fonte. |
 

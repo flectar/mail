@@ -5,55 +5,31 @@ use chrono::{DateTime, Datelike, Duration, Local, Utc, Weekday};
 use flectar_mail_core::models::ListOrder;
 use std::collections::{HashMap, HashSet};
 
+/// The closed date sections. A section opens and closes at once: its rows
+/// join or leave the list in one change, so the list only ever builds the
+/// rows it shows.
 #[derive(Default)]
 pub(super) struct MailGroupState {
     pub collapsed: HashSet<String>,
-    pub opening: HashSet<String>,
-    pub closing: HashSet<String>,
-    generations: HashMap<String, u64>,
-    next_generation: u64,
 }
 
 impl MailGroupState {
     pub fn clear(&mut self) {
         self.collapsed.clear();
-        self.opening.clear();
-        self.closing.clear();
-        self.generations.clear();
-        self.next_generation = self.next_generation.wrapping_add(1);
     }
 
-    /// Returns the generation and whether the group is now expanded.
-    pub fn toggle(&mut self, key: &str) -> (u64, bool) {
-        self.next_generation = self.next_generation.wrapping_add(1);
-        let generation = self.next_generation;
-        self.generations.insert(key.to_owned(), generation);
-        let expanded = self.collapsed.remove(key);
-        if expanded {
-            self.closing.remove(key);
-            self.opening.insert(key.to_owned());
-        } else {
+    /// Opens a closed section or closes an open one, and returns whether it
+    /// is open now.
+    pub fn toggle(&mut self, key: &str) -> bool {
+        let opened = self.collapsed.remove(key);
+        if !opened {
             self.collapsed.insert(key.to_owned());
-            self.opening.remove(key);
-            self.closing.insert(key.to_owned());
         }
-        (generation, expanded)
+        opened
     }
 
     pub fn reveal(&mut self, key: &str) {
-        if self.collapsed.remove(key) {
-            self.next_generation = self.next_generation.wrapping_add(1);
-            self.generations.insert(key.to_owned(), self.next_generation);
-            self.closing.remove(key);
-            self.opening.remove(key);
-        }
-    }
-
-    pub fn finish_transition(&mut self, key: &str, generation: u64) -> bool {
-        if self.generations.get(key).copied() != Some(generation) {
-            return false;
-        }
-        self.opening.remove(key) | self.closing.remove(key)
+        self.collapsed.remove(key);
     }
 }
 
@@ -127,7 +103,7 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
         return rows
             .iter()
             .enumerate()
-            .map(|(index, email)| message_entry(email, index, "", true, false))
+            .map(|(index, email)| message_entry(email, index, ""))
             .collect();
     }
 
@@ -181,21 +157,15 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
             group_kind: group.kind.into(),
             group_count: i32::try_from(group_rows.len()).unwrap_or(i32::MAX),
             expanded: !collapsed,
-            show_row: false,
-            reveal_row: false,
             email_index: -1,
             email: EmailRow::default(),
         });
+        if collapsed {
+            display_index += group_rows.len();
+            continue;
+        }
         for row in group_rows {
-            if !collapsed || groups.closing.contains(&group.key) {
-                entries.push(message_entry(
-                    row,
-                    display_index,
-                    &group.key,
-                    !collapsed,
-                    groups.opening.contains(&group.key),
-                ));
-            }
+            entries.push(message_entry(row, display_index, &group.key));
             display_index += 1;
         }
     }
@@ -206,7 +176,7 @@ pub(super) fn project_mail_list<M: std::borrow::Borrow<MailMessage>>(
 /// Rows without a section, which stay shown whatever is collapsed.
 fn push_flat(entries: &mut Vec<MailListEntry>, display_index: &mut usize, rows: Vec<&EmailRow>) {
     for row in rows {
-        entries.push(message_entry(row, *display_index, "", true, false));
+        entries.push(message_entry(row, *display_index, ""));
         *display_index += 1;
     }
 }
@@ -220,8 +190,6 @@ pub(super) fn earlier_entry() -> MailListEntry {
         group_kind: "earlier".into(),
         group_count: 0,
         expanded: false,
-        show_row: false,
-        reveal_row: false,
         email_index: -1,
         email: EmailRow::default(),
     }
@@ -237,8 +205,6 @@ pub(super) fn server_only_entry(count: u32) -> MailListEntry {
         group_kind: "server-only".into(),
         group_count: i32::try_from(count).unwrap_or(i32::MAX),
         expanded: false,
-        show_row: false,
-        reveal_row: false,
         email_index: -1,
         email: EmailRow::default(),
     }
@@ -253,28 +219,18 @@ pub(super) fn server_search_entry() -> MailListEntry {
         group_kind: "server-search".into(),
         group_count: 0,
         expanded: false,
-        show_row: false,
-        reveal_row: false,
         email_index: -1,
         email: EmailRow::default(),
     }
 }
 
-fn message_entry(
-    row: &EmailRow,
-    index: usize,
-    group_key: &str,
-    show_row: bool,
-    reveal_row: bool,
-) -> MailListEntry {
+fn message_entry(row: &EmailRow, index: usize, group_key: &str) -> MailListEntry {
     MailListEntry {
         is_header: false,
         group_key: group_key.into(),
         group_kind: "".into(),
         group_count: 0,
         expanded: false,
-        show_row,
-        reveal_row,
         email_index: i32::try_from(index).unwrap_or(i32::MAX),
         email: row.clone(),
     }
@@ -286,8 +242,6 @@ pub(super) fn same_mail_list_entry(a: &MailListEntry, b: &MailListEntry) -> bool
         && a.group_kind == b.group_kind
         && a.group_count == b.group_count
         && a.expanded == b.expanded
-        && a.show_row == b.show_row
-        && a.reveal_row == b.reveal_row
         && a.email_index == b.email_index
         && (a.is_header || same_email_row(&a.email, &b.email))
 }
@@ -348,25 +302,6 @@ mod tests {
     }
 
     #[test]
-    fn fast_reversal_does_not_finish_a_newer_transition() {
-        let mut groups = MailGroupState::default();
-        let (first, expanded) = groups.toggle("day:2026-01-05");
-        assert!(!expanded);
-        let (second, expanded) = groups.toggle("day:2026-01-05");
-        assert!(expanded);
-        assert!(!groups.finish_transition("day:2026-01-05", first));
-        assert!(groups.opening.contains("day:2026-01-05"));
-        assert!(groups.finish_transition("day:2026-01-05", second));
-
-        let (before_scope_change, _) = groups.toggle("day:2026-01-05");
-        groups.clear();
-        let (after_scope_change, _) = groups.toggle("day:2026-01-05");
-        assert_ne!(before_scope_change, after_scope_change);
-        assert!(!groups.finish_transition("day:2026-01-05", before_scope_change));
-        assert!(groups.finish_transition("day:2026-01-05", after_scope_change));
-    }
-
-    #[test]
     fn collapsed_sections_keep_headers_and_other_messages_in_order() {
         let now = local_day(2026, 1, 5);
         let mut messages = crate::mail::fixture_messages();
@@ -396,21 +331,8 @@ mod tests {
         assert_eq!(expanded[2].email_index, 1);
         assert_eq!(expanded[4].email.id, messages[2].id);
 
-        let (generation, is_open) = groups.toggle(&today_key);
-        assert!(!is_open);
-        let closing = project_mail_list(
-            &messages,
-            &rows,
-            &groups,
-            true,
-            ListOrder::NewestFirst,
-            now,
-            Weekday::Mon,
-        );
-        assert!(!closing[1].show_row);
-        assert_eq!(closing.len(), 5);
-
-        assert!(groups.finish_transition(&today_key, generation));
+        // Closing, the section's rows leave the list at once.
+        assert!(!groups.toggle(&today_key));
         let closed = project_mail_list(
             &messages,
             &rows,
@@ -425,6 +347,26 @@ mod tests {
         assert!(!closed[0].expanded);
         assert_eq!(closed[2].email_index, 2);
 
+        // Opening, they come back at once, as they were.
+        assert!(groups.toggle(&today_key));
+        let reopened = project_mail_list(
+            &messages,
+            &rows,
+            &groups,
+            true,
+            ListOrder::NewestFirst,
+            now,
+            Weekday::Mon,
+        );
+        assert_eq!(reopened.len(), expanded.len());
+        assert!(
+            reopened
+                .iter()
+                .zip(&expanded)
+                .all(|(a, b)| same_mail_list_entry(a, b))
+        );
+
+        groups.toggle(&today_key);
         groups.reveal(&today_key);
         let revealed = project_mail_list(
             &messages,
@@ -437,7 +379,6 @@ mod tests {
         );
         assert_eq!(revealed.len(), 5);
         assert!(revealed[0].expanded);
-        assert!(!revealed[1].reveal_row);
 
         let reordered_messages = vec![messages[2].clone(), messages[0].clone(), messages[1].clone()];
         let reordered_rows = vec![rows[2].clone(), rows[0].clone(), rows[1].clone()];
@@ -477,7 +418,7 @@ mod tests {
             Weekday::Mon,
         );
         assert_eq!(entries.len(), 2);
-        assert!(entries.iter().all(|entry| !entry.is_header && entry.show_row));
+        assert!(entries.iter().all(|entry| !entry.is_header));
     }
 
     #[test]
@@ -563,8 +504,7 @@ mod tests {
             message.date_ms = date;
             // Include stale collapse state for older months as well.
             let key = mail_group_key(date, now, Weekday::Mon);
-            let (generation, _) = groups.toggle(&key);
-            groups.finish_transition(&key, generation);
+            groups.toggle(&key);
         }
         let rows = messages
             .iter()
@@ -590,8 +530,6 @@ mod tests {
         );
         for (index, entry) in entries[5..].iter().enumerate() {
             assert!(!entry.is_header);
-            assert!(entry.show_row);
-            assert!(!entry.reveal_row);
             assert!(entry.group_key.is_empty());
             assert_eq!(entry.email.id, (index + 5) as i32);
             assert_eq!(entry.email_index, (index + 5) as i32);
