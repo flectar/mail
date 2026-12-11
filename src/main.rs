@@ -3267,6 +3267,31 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         );
     });
 
+    // A pull on the list, or Reload, checks the address books with their
+    // servers. What they change loads into the list as it comes, and a list
+    // that never loaded loads now.
+    let app_weak = app.as_weak();
+    let inbox_for_contact_refresh = Rc::clone(&state);
+    let runtime_for_contact_refresh = runtime.clone();
+    app.on_refresh_contacts(move || {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        app.invoke_load_contacts();
+        if app.get_contacts_refreshing() {
+            return;
+        }
+        let Some(core) = inbox_for_contact_refresh.borrow().core.clone() else {
+            return;
+        };
+        app.set_contacts_refreshing(true);
+        let app = app.as_weak();
+        runtime_for_contact_refresh.spawn(async move {
+            core.sync_contacts_now().await;
+            let _ = app.upgrade_in_event_loop(|app| app.set_contacts_refreshing(false));
+        });
+    });
+
     // The calendar is always backed by the standalone local calendar store.
     // Provider sync enriches the same store but is never required to use it.
     let calendar_today = Local::now().date_naive();
@@ -3316,6 +3341,29 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             composer::date_fields_changed(today, true);
             reader_window::date_fields_changed(today, true);
         }
+    });
+
+    // A pull on the calendar checks the calendars with their servers. What
+    // they change shows as it comes.
+    let app_weak = app.as_weak();
+    let inbox_for_calendar_refresh = Rc::clone(&state);
+    let runtime_for_calendar_refresh = runtime.clone();
+    app.on_refresh_calendars(move || {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        if app.get_calendar_refreshing() {
+            return;
+        }
+        let Some(core) = inbox_for_calendar_refresh.borrow().core.clone() else {
+            return;
+        };
+        app.set_calendar_refreshing(true);
+        let app = app.as_weak();
+        runtime_for_calendar_refresh.spawn(async move {
+            core.sync_calendars_now().await;
+            let _ = app.upgrade_in_event_loop(|app| app.set_calendar_refreshing(false));
+        });
     });
 
     let app_weak = app.as_weak();

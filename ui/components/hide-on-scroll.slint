@@ -1,3 +1,6 @@
+import { ScrollView } from "std-widgets.slint";
+import { MotionSettings } from "../design-system.slint";
+
 // Shared by the reader's heading and the phone's bars. They slide out of the
 // way while the user scrolls their content down and come back as soon as the
 // user scrolls it up, the way phone apps hide their bars.
@@ -6,6 +9,8 @@ export component HideOnScroll inherits Rectangle {
     height: 0px;
     // Off keeps them shown.
     in property <bool> enabled: true;
+    // How tall they are.
+    in property <length> bars-height: 0px;
     // The content's position, as a Flickable's content-y.
     in property <length> content-y;
     // While the content is this close to its top they stay, so that hiding
@@ -15,6 +20,14 @@ export component HideOnScroll inherits Rectangle {
     // such as a finger settling at the end of a swipe, leave them be.
     in property <length> threshold: 24px;
     out property <bool> hidden: false;
+    // How far they have slid up. Reduce motion fades them out in place
+    // instead, and what they cover shows once they're gone.
+    out property <length> bars-shift: root.hidden && MotionSettings.movement ? root.bars-height : 0px;
+    animate bars-shift { duration: 240ms; easing: spring(0); enabled: MotionSettings.movement; }
+    out property <float> bars-opacity: root.hidden && !MotionSettings.movement ? 0 : 1;
+    animate bars-opacity { duration: 160ms; easing: ease-out; enabled: MotionSettings.enabled; }
+    // How far down they reach, where the content shows from.
+    out property <length> bars-cover: root.bars-opacity == 0 ? 0px : root.bars-height - root.bars-shift;
     private property <length> last-y: 0px;
     // Where the content was when it last changed direction.
     private property <length> turn-y: 0px;
@@ -95,4 +108,41 @@ export component HideOnScroll inherits Rectangle {
             root.hidden = direction == 1;
         }
     }
+}
+
+// Bars that slide up out of view, as HideOnScroll moves them. A Flickable
+// that doesn't scroll clips them rather than a plain clip, so that while
+// they're away the keyboard still reaches them and their focus stays there.
+// Put them ahead of what they cover, so that they're read first.
+export component SlidingBars inherits Flickable {
+    // From HideOnScroll.
+    in property <length> bars-cover;
+    in property <float> bars-opacity: 1;
+    // Behind the bars, over what they cover.
+    in property <brush> background: transparent;
+    content-width: self.width;
+    content-height: self.height;
+    interactive: false;
+
+    Rectangle {
+        y: root.bars-cover - root.height;
+        height: root.height;
+        background: root.background;
+        opacity: root.bars-opacity;
+        @children
+    }
+}
+
+// A list's scrollbar for a list that reaches under bars at its top and the
+// navigation at its bottom: a scroll of its own along the list's right edge,
+// tied to the list's, draws it clear of them where the list's own would be.
+// Turn the list's own off.
+export component ListScrollbar inherits ScrollView {
+    in property <length> list-content-height;
+    in property <length> list-visible-height;
+    // The width of the style's scrollbar.
+    width: 14px;
+    content-width: self.width;
+    content-height: root.list-content-height - root.list-visible-height + self.visible-height;
+    horizontal-scrollbar-policy: always-off;
 }

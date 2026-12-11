@@ -25,7 +25,7 @@ import { Shortcuts } from "../shortcuts.slint";
 import { LocalMailUi } from "../local-mail.slint";
 import { Unsubscribe } from "../unsubscribe.slint";
 import { ScrollFade } from "../components/scroll-fade.slint";
-import { HideOnScroll } from "../components/hide-on-scroll.slint";
+import { HideOnScroll, SlidingBars } from "../components/hide-on-scroll.slint";
 import { ReadReceipts, ReceiptRequestBar, ReturnedReceiptList } from "../read-receipts.slint";
 import { Translation, TranslationBar } from "../translation.slint";
 import { AiSummary, SummaryCard } from "../ai-summary.slint";
@@ -683,19 +683,14 @@ export component MailReadingPane inherits FocusScope {
     // The part of the message's scroll below the heading.
     private property <length> below-heading-height: email-scroll.visible-height - root.heading-height;
     heading-scroll := HideOnScroll {
+        bars-height: root.heading-height;
         content-y: root.accordion-scroll-y;
         keep-near-top: root.heading-height;
     }
-    // How far the heading has slid up. Reduce motion fades it out in place
-    // instead, and the message takes its room once it's gone.
-    private property <length> heading-shift: heading-scroll.hidden && MotionSettings.movement ? root.heading-height : 0px;
-    animate heading-shift { duration: 240ms; easing: spring(0); enabled: MotionSettings.movement; }
-    private property <float> heading-opacity: heading-scroll.hidden && !MotionSettings.movement ? 0 : 1;
-    animate heading-opacity { duration: 160ms; easing: ease-out; enabled: MotionSettings.enabled; }
     // How far down the pane the heading reaches, where the message, its
     // scrollbar and the edge fade start. A faded-out heading reaches nowhere,
     // and the message takes its room.
-    private property <length> heading-cover: root.heading-opacity == 0 ? 0px : root.heading-height - root.heading-shift;
+    private property <length> heading-cover: heading-scroll.bars-cover;
     // Moving the keyboard into the heading brings it back, here for the
     // subject and through the summary card for its buttons.
     private property <bool> subject-focused: subject.focused;
@@ -1501,22 +1496,15 @@ export component MailReadingPane inherits FocusScope {
                             enabled: MotionSettings.enabled && root.content-reveal > 0;
                         }
 
-                        // Ahead of the message, so that it's read first. A
-                        // Flickable that doesn't scroll clips it rather than a
-                        // plain clip, so that while the heading is slid away the
-                        // keyboard still reaches it and its focus stays there.
-                        Flickable {
+                        // Ahead of the message, so that it's read first.
+                        SlidingBars {
                             y: 0px;
                             height: root.heading-height;
-                            content-width: self.width;
-                            content-height: self.height;
-                            interactive: false;
+                            bars-cover: heading-scroll.bars-cover;
+                            bars-opacity: heading-scroll.bars-opacity;
 
-                            heading := Rectangle {
-                                y: root.heading-cover - root.heading-height;
-                                height: root.heading-height;
+                            Rectangle {
                                 background: root.surface-raised;
-                                opacity: root.heading-opacity;
 
                                 heading-layout := VerticalLayout {
                                     padding-top: root.compact ? 14px : 20px;
