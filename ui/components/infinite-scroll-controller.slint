@@ -42,11 +42,14 @@ export component InfiniteScrollController inherits Rectangle {
         root.request-height = -1px;
         root.schedule-check();
     }
+    // Checked once the list has laid out its rows. A view that focuses its
+    // list as it's created gets here first, while the list still reports its
+    // own height as its content's, which reads as the end of the list.
     public function user-scrolled() {
         if !root.loading && !root.armed && root.revision == root.request-revision {
             root.armed = true;
         }
-        root.check();
+        root.schedule-check();
     }
     changed content-height => {
         if !root.armed && root.revision != root.request-revision && root.content-height != root.request-height { root.armed = true; }

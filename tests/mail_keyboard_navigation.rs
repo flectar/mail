@@ -320,6 +320,8 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
     assert_eq!(ui.get_cursor(), 1);
     ui.set_more(true);
     key(ui.window(), Key::End);
+    // The list asks for a page a moment later, once it has laid out its rows.
+    std::thread::sleep(std::time::Duration::from_millis(2));
     render(&window, 500, 400, "last-message");
     assert_eq!(ui.get_cursor(), 30);
     assert!(
