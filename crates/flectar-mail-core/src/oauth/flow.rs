@@ -216,11 +216,8 @@ pub async fn authorize_with_broker(
         .inspect_err(
             |e| tracing::warn!(?provider, error = %e, "oauth: token endpoint unreachable"),
         )?;
-    let tok: ExchangeResponse = serde_json::from_str(&body).map_err(|_| {
-        let detail = crate::http_body::single_line_excerpt(&body, 512);
-        tracing::warn!(?provider, response = %detail, "oauth: token exchange rejected");
-        CoreError::Auth(format!("token exchange failed: {detail}"))
-    })?;
+    let tok = parse_exchange_response(&body)
+        .inspect_err(|error| tracing::warn!(?provider, %error, "oauth: token exchange rejected"))?;
     super::tokens::validate_token_fields(
         &tok.access_token,
         tok.expires_in,
@@ -275,6 +272,16 @@ pub async fn authorize_with_broker(
         refresh_token: tok.refresh_token,
         client_id,
         client_secret,
+    })
+}
+
+fn parse_exchange_response(body: &str) -> Result<ExchangeResponse> {
+    serde_json::from_str(body).map_err(|_| {
+        super::tokens::token_response_error(
+            body,
+            "OAuth provider rejected the token exchange",
+            "token exchange returned an invalid response",
+        )
     })
 }
 
@@ -402,6 +409,29 @@ mod tests {
             matches!(&error, CoreError::Auth(message) if message == "refused by the platform"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn exchange_errors_do_not_include_the_response() {
+        for (body, expected) in [
+            (
+                r#"{"access_token":"fictional-value","expires_in":"invalid"}"#,
+                "auth failed: token exchange returned an invalid response",
+            ),
+            (
+                r#"{"error":"redirect_uri_mismatch","error_description":"reader@example.test"}"#,
+                "auth failed: OAuth provider rejected the token exchange (redirect_uri_mismatch)",
+            ),
+            (
+                r#"{"error":"fictional_value"}"#,
+                "auth failed: OAuth provider rejected the token exchange",
+            ),
+        ] {
+            assert_eq!(
+                parse_exchange_response(body).err().unwrap().to_string(),
+                expected
+            );
+        }
     }
 
     #[test]
