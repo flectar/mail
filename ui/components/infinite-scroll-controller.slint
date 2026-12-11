@@ -28,12 +28,12 @@ export component InfiniteScrollController inherits Rectangle {
             root.load-more();
         }
     }
-    // `restart` alone re-arms a timer that has stopped itself and leaves
-    // `running` false. Its `stop` then changes nothing, and the check runs
-    // every millisecond for as long as the window stays open.
+    // Only `start`: the timer then runs once Slint has seen `running` turn
+    // true, so its own `stop` ends it. `restart` runs it at once, and if it
+    // fires before Slint has looked, `running` goes from false to false and
+    // the check repeats every millisecond while the window is open.
     function schedule-check() {
         check-timer.start();
-        check-timer.restart();
     }
     public function reset() {
         root.armed = true;
