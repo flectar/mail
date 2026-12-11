@@ -1788,18 +1788,9 @@ impl RichComposeDocument {
     /// [`Self::body_html`], or the HTML for what the user wrote above the original a reply
     /// quotes, without the blank lines the text ends with, with the images `file` gives
     /// another file for written with that one, as photos go out shrunk. They show at the same
-    /// size.
+    /// size. The HTML of `block` goes above the first line that starts at its offset or after
+    /// it, as the block of files shared by link goes in above the signature.
     pub(crate) fn body_html_with(
-        &self,
-        above_quote: bool,
-        file: impl Fn(&InlineImage) -> Option<Arc<[u8]>>,
-    ) -> Option<String> {
-        self.body_html_with_block(above_quote, None, file)
-    }
-
-    /// [`Self::body_html_with`], with the HTML of `block` above the first line that starts at
-    /// its offset or after it, as the block of files shared by link goes in above the signature.
-    pub(crate) fn body_html_with_block(
         &self,
         above_quote: bool,
         block: Option<(usize, &str)>,
@@ -5966,7 +5957,7 @@ mod tests {
         let smaller: Arc<[u8]> = png(4, 2).into();
         let encoded = base64::engine::general_purpose::STANDARD.encode(&smaller);
         let swap = |image: &InlineImage| (image.id == swapped).then(|| Arc::clone(&smaller));
-        let html = document.body_html_with(false, swap).unwrap();
+        let html = document.body_html_with(false, None, swap).unwrap();
         // The other file, at the size the image shows, and the image left as it was.
         assert!(
             html.contains(&format!(
@@ -5977,7 +5968,7 @@ mod tests {
         );
         assert_eq!(html.matches("<img ").count(), 2);
         assert!(html.ends_with("<div><br></div><div><br></div>"), "{html}");
-        let above = document.body_html_with(true, swap).unwrap();
+        let above = document.body_html_with(true, None, swap).unwrap();
         assert!(above.contains(&encoded) && !above.ends_with("<div><br></div>"));
         // The document keeps its own files.
         assert_eq!(
@@ -5985,7 +5976,7 @@ mod tests {
             png(40, 20).len()
         );
         assert_eq!(
-            document.body_html_with(false, |_| None),
+            document.body_html_with(false, None, |_| None),
             document.body_html()
         );
     }
@@ -6001,7 +5992,7 @@ mod tests {
         // It goes in above the next line, after a list it ends, and at the end when no line
         // starts at its offset or after it.
         let html = document
-            .body_html_with_block(false, Some((at, block)), |_| None)
+            .body_html_with(false, Some((at, block)), |_| None)
             .unwrap();
         assert_eq!(html.replacen(block, "", 1), document.body_html().unwrap());
         let (list, files, line) = (
@@ -6011,14 +6002,14 @@ mod tests {
         );
         assert!(list < files && files < line, "{html}");
         let end = document
-            .body_html_with_block(true, Some((text.len(), block)), |_| None)
+            .body_html_with(true, Some((text.len(), block)), |_| None)
             .unwrap();
         assert!(end.ends_with(block));
         // Or first, above a line that starts the text.
         let mut signed = RichComposeDocument::default();
         signed.load("-- \nAlex", 0, 0);
         let first = signed
-            .body_html_with_block(false, Some((0, block)), |_| None)
+            .body_html_with(false, Some((0, block)), |_| None)
             .unwrap();
         assert_eq!(first, format!("{block}{}", signed.body_html().unwrap()));
         // In plain text, a link keeps its address with its text, above the split.
@@ -6600,7 +6591,7 @@ mod tests {
         let mut message = RichComposeDocument::default();
         message.load("Thanks", 6, 6);
         message.replace_signature(None, 6, Some(&html), false, true);
-        let draft_html = message.body_html_with(false, |_| None).unwrap();
+        let draft_html = message.body_html_with(false, None, |_| None).unwrap();
         let draft_text = message.text().to_owned();
         assert_eq!(draft_text, "Thanks\n\n-- \n\u{fffc}");
 

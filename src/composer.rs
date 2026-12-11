@@ -4099,7 +4099,7 @@ impl ComposeSession {
             // both parts, so a reopened draft finds where the quote starts.
             // Photos go out shrunk when the message's photos do.
             let html = document
-                .body_html_with_block(self.quote.borrow().is_some(), html_block, |image| {
+                .body_html_with(self.quote.borrow().is_some(), html_block, |image| {
                     self.photos.shrunk(image)
                 })
                 .or_else(|| html_block.map(|(_, html)| html.to_owned()));
