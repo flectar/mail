@@ -22,14 +22,13 @@ import { LocalMailUi } from "../local-mail.slint";
 import { SavedSearchUi } from "../saved-searches.slint";
 import { ServerSearchUi } from "../server-search.slint";
 import { ActivitySpinner } from "../components/activity-spinner.slint";
-import { PullToRefresh } from "../components/pull-to-refresh.slint";
-import { HideOnScroll } from "../components/hide-on-scroll.slint";
+import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
+import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
 import { SearchTips } from "../components/search-tips.slint";
 import { ImportActivity } from "../dialogs/import-dialog.slint";
 import { AutoReplyActivity } from "../auto-replies.slint";
 import { MovePickerUi } from "../dialogs/move-dialog.slint";
 import { SnoozeUi } from "../dialogs/when-dialog.slint";
-import { AppIcon } from "../app-icon.slint";
 import { PopupMenu } from "../components/popup-menu.slint";
 
 // A chip on a message-list row that acts on what it shows instead of
@@ -454,10 +453,8 @@ component EarlierMailRow inherits Rectangle {
 export component MailListPane inherits FocusScope {
     enabled: false;
     in property <bool> compact: false;
-    // Phones check mail by pulling the list down, so the toolbar needs no
-    // refresh button there.
-    private property <bool> pull-refreshes: root.compact
-        && (AppIcon.platform == "android" || AppIcon.platform == "ios" || AppIcon.platform == "ohos");
+    // Phones check mail by pulling the list down.
+    private property <bool> pull-refreshes: root.compact && PullRefresh.native;
     // Single-surface navigation is also used by the desktop Minimal layout;
     // keep it separate from compact sizing so desktop controls stay dense.
     in property <bool> single-pane-navigation: root.compact;
@@ -728,17 +725,12 @@ export component MailListPane inherits FocusScope {
     bars-scroll := HideOnScroll {
         // Not while the user picks messages or types a search.
         enabled: root.bars-overlay && !root.selection-mode && !search-toolbar.search-focused;
+        bars-height: root.bars-height;
         content-y: mail-list-scroll.content-y;
         keep-near-top: root.bars-room;
     }
-    // How far the bars have slid up. Reduce motion fades them out in place
-    // instead, and the list takes their room once they're gone.
-    private property <length> bars-shift: bars-scroll.hidden && MotionSettings.movement ? root.bars-height : 0px;
-    animate bars-shift { duration: 240ms; easing: spring(0); enabled: MotionSettings.movement; }
-    private property <float> bars-opacity: bars-scroll.hidden && !MotionSettings.movement ? 0 : 1;
-    animate bars-opacity { duration: 160ms; easing: ease-out; enabled: MotionSettings.enabled; }
     // How far down the pane the bars reach, where the list shows from.
-    private property <length> bars-cover: root.bars-opacity == 0 ? 0px : root.bars-height - root.bars-shift;
+    private property <length> bars-cover: bars-scroll.bars-cover;
     // How much of the list's scroll they cover. None on desktops, where the
     // list starts below them.
     private property <length> list-top-cover: root.bars-cover - root.bars-height + root.bars-room;
@@ -919,23 +911,13 @@ export component MailListPane inherits FocusScope {
                 vertical-stretch: 1;
                 Rectangle { background: root.surface; }
 
-                // Ahead of the list, so that they're read first. A Flickable
-                // that doesn't scroll clips them rather than a plain clip, so
-                // that while they're slid away the keyboard still reaches them
-                // and their focus stays there.
-                Flickable {
+                SlidingBars {
                     x: 0px;
                     y: 0px;
                     width: parent.width;
                     height: root.bars-height;
-                    content-width: self.width;
-                    content-height: self.height;
-                    interactive: false;
-
-                bars := Rectangle {
-                    y: root.bars-cover - root.bars-height;
-                    height: root.bars-height;
-                    opacity: root.bars-opacity;
+                    bars-cover: bars-scroll.bars-cover;
+                    bars-opacity: bars-scroll.bars-opacity;
 
                 bars-layout := VerticalLayout {
                     Rectangle {
@@ -1150,7 +1132,6 @@ export component MailListPane inherits FocusScope {
                         compact: root.compact;
                         keyboard-entered => { bars-scroll.show(); }
                     }
-                }
                 }
                 }
 
@@ -1986,19 +1967,15 @@ export component MailListPane inherits FocusScope {
                         }
 
                         // The list's scrollbar, from below the bars while they
-                        // show. A scroll of its own along the right edge, tied
-                        // to the list's, draws it where the list's own would be.
-                        ScrollView {
+                        // show.
+                        ListScrollbar {
                             visible: root.bars-overlay;
                             x: mail-list-scroll.x + mail-list-scroll.width - self.width;
                             y: mail-list-scroll.y + root.list-top-cover;
-                            // The width of the style's scrollbar.
-                            width: 14px;
                             height: max(0px, mail-list-scroll.visible-height - root.list-top-cover - root.navigation-cover);
-                            content-width: self.width;
-                            content-height: mail-list-scroll.content-height - mail-list-scroll.visible-height + self.visible-height;
+                            list-content-height: mail-list-scroll.content-height;
+                            list-visible-height: mail-list-scroll.visible-height;
                             content-y <=> mail-list-scroll.content-y;
-                            horizontal-scrollbar-policy: always-off;
                             scrolled => { root.list-scrolled(); }
                         }
 

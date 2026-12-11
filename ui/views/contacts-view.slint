@@ -15,6 +15,8 @@ import { CollapsibleWorkspaceSidebar, WorkspacePaneResizeHandle, WorkspaceSearch
 import { WorkspaceListLoadingRow, WorkspaceListTransition } from "../components/workspace-list.slint";
 import { WindowChrome, WindowControlsClearance } from "../window-chrome.slint";
 import { PopupMenu } from "../components/popup-menu.slint";
+import { HideOnScroll, ListScrollbar, SlidingBars } from "../components/hide-on-scroll.slint";
+import { PullRefresh, PullToRefresh } from "../components/pull-to-refresh.slint";
 
 component FieldLabel inherits Text {
     in property <string> label;
@@ -96,6 +98,17 @@ export component ContactsView inherits Rectangle {
     private property <bool> list-visible: !root.single-surface || !root.detail-page-visible;
     private property <bool> detail-visible: !root.single-surface || root.detail-page-visible;
     private property <bool> list-loading: root.loading-more && root.contacts.length == 0;
+    // A phone's navigation along the bottom of the window covers the bottom
+    // of the list, which keeps room for it below its last row.
+    in property <length> navigation-height: 0px;
+    // How much of the list's bottom the navigation covers now, as it slides.
+    // The new contact button and the edge fade stay above it.
+    in property <length> navigation-cover: 0px;
+    // Reloading the contacts and checking the address books, after a pull.
+    in property <bool> refreshing: false;
+    // The bars above the list have slid away, and the window's navigation
+    // follows them.
+    out property <bool> bars-hidden: bars-scroll.hidden;
 
     in property <color> accent;
     in property <color> accent-soft;
@@ -135,8 +148,43 @@ export component ContactsView inherits Rectangle {
         load-more => { root.load-more(); }
     }
     function reset-pagination() {
-        contact-list.content-y = 0px;
+        root.scroll-to-top();
         pagination.reset();
+    }
+
+    // Phones reload contacts by pulling the list down.
+    private property <bool> pull-refreshes: root.compact && PullRefresh.native;
+    // On phones the bars above the list slide away while the user scrolls it
+    // down and come back as soon as they scroll it up. The list keeps room
+    // for them above its first row and shows from below them, so the rows
+    // don't move.
+    private property <bool> bars-overlay: root.compact;
+    private property <length> bars-height: bars-layout.preferred-height;
+    private property <length> bars-room: root.bars-overlay ? root.bars-height : 0px;
+    bars-scroll := HideOnScroll {
+        // Not while the user types a search.
+        enabled: root.bars-overlay && !search-toolbar.search-focused;
+        bars-height: root.bars-height;
+        content-y: contact-list.content-y;
+        keep-near-top: root.bars-room;
+    }
+    // How much of the list's scroll the bars cover. None on desktops, where
+    // the list starts below them.
+    private property <length> list-top-cover: bars-scroll.bars-cover - root.bars-height + root.bars-room;
+
+    function list-scrolled() {
+        pagination.user-scrolled();
+        bars-scroll.user-scrolled();
+    }
+    // On phones the list seeks its first row itself. Moved there by its
+    // offset alone, it would put that row where its estimate for the rows
+    // above says, which leaves out the room above it.
+    function scroll-to-top() {
+        if root.bars-overlay && root.contacts.length > 0 {
+            contact-list.ensure-row-visible(0, ScrollBehavior.instant);
+        } else {
+            contact-list.content-y = 0px;
+        }
     }
     changed selected-id => { root.delete-confirming = false; }
     changed query => {
@@ -293,7 +341,7 @@ export component ContactsView inherits Rectangle {
             }
         }
 
-        Rectangle {
+        list-column := Rectangle {
             visible: root.list-visible;
             min-width: root.single-surface ? 0px : root.effective-list-pane-width;
             preferred-width: root.single-surface ? 0px : root.effective-list-pane-width;
@@ -301,17 +349,20 @@ export component ContactsView inherits Rectangle {
             horizontal-stretch: root.list-visible && root.single-surface ? 1 : 0;
             background: root.surface;
 
-            VerticalBox {
+            // Ahead of the list, so that they're read first.
+            SlidingBars {
                 x: 0px;
                 y: 0px;
                 width: parent.width;
-                height: parent.height;
-                padding: 0px;
-                spacing: 0px;
+                height: root.bars-height;
+                bars-cover: bars-scroll.bars-cover;
+                bars-opacity: bars-scroll.bars-opacity;
+                background: root.surface;
 
+            bars-layout := VerticalLayout {
                 Rectangle {
                     height: root.compact ? LayoutMetrics.compact-header-height : LayoutMetrics.desktop-mail-toolbar-height;
-                    WorkspaceSearchToolbar {
+                    search-toolbar := WorkspaceSearchToolbar {
                         x: root.compact ? LayoutMetrics.compact-inset : LayoutMetrics.content-inset;
                         y: (parent.height - self.height) / 2;
                         width: parent.width - 2 * self.x;
@@ -332,12 +383,14 @@ export component ContactsView inherits Rectangle {
                         filter-tooltip: @tr("Filter contacts");
                         filter-accessible-id: "contacts-filter-button";
                         clear-accessible-id: "contacts-clear-search-button";
+                        show-refresh: !root.pull-refreshes;
                         refresh-tooltip: @tr("Reload contacts");
                         refresh-accessible-id: "contacts-refresh-button";
                         leading-clicked => { root.sidebar-collapsed = !root.sidebar-collapsed; }
                         edited(value) => { root.search(value); }
                         filter-selected(value) => { root.open-filter(value); }
                         refresh => { root.refresh(); }
+                        keyboard-entered => { bars-scroll.show(); }
 
                         Rectangle {
                             width: LayoutMetrics.desktop-icon-button-size;
@@ -350,6 +403,11 @@ export component ContactsView inherits Rectangle {
                                 tooltip-text: @tr("More contact actions");
                                 accessible-id: "contacts-more-button";
                                 clicked => { contacts-more-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
+                                changed focus-visible => {
+                                    if self.focus-visible {
+                                        bars-scroll.show();
+                                    }
+                                }
                             }
 
                             contacts-more-menu := PopupMenu {
@@ -384,8 +442,32 @@ export component ContactsView inherits Rectangle {
                     }
                 }
 
-                Rectangle {
-                    vertical-stretch: 1;
+            }
+            }
+
+            // The list shows from below the bars. On phones its scroll keeps
+            // its place and size while they slide over it, so the rows don't
+            // move.
+            Rectangle {
+                y: bars-scroll.bars-cover;
+                width: parent.width;
+                height: max(0px, parent.height - bars-scroll.bars-cover);
+                clip: true;
+
+                PullToRefresh {
+                    y: root.bars-height - root.bars-room - bars-scroll.bars-cover;
+                    width: parent.width;
+                    height: max(0px, list-column.height - root.bars-height + root.bars-room);
+                    // The spinner comes down from under the bars.
+                    top-inset: root.bars-room;
+                    background: root.surface;
+                    // On phones, pulling the list down from its top reloads
+                    // the contacts and checks the address books.
+                    enabled: root.bars-overlay && !root.list-loading;
+                    at-top: contact-list.content-y >= -1px;
+                    refreshing: root.refreshing;
+                    refresh => { root.refresh(); }
+
                     WorkspaceListTransition {
                         x: 0px;
                         y: 0px;
@@ -401,11 +483,19 @@ export component ContactsView inherits Rectangle {
                         height: parent.height;
                         visible: !root.list-loading;
                         horizontal-scrollbar-policy: always-off;
+                        vertical-scrollbar-policy: root.bars-overlay ? always-off : as-needed;
                         mouse-drag-pan-enabled: root.compact;
-                        scrolled => { pagination.user-scrolled(); }
+                        scrolled => { root.list-scrolled(); }
 
-                            for contact in root.contacts : Rectangle {
+                            // Room for the bars above the first row, and for
+                            // the navigation below the last.
+                            for contact[index] in root.contacts : Rectangle {
+                                height: (index == 0 ? root.bars-room : 0px) + contact-row.height
+                                    + (index == root.contacts.length - 1 ? root.navigation-height : 0px);
+
+                            contact-row := Rectangle {
                                 x: LayoutMetrics.list-row-inset;
+                                y: index == 0 ? root.bars-room : 0px;
                                 width: max(0px, contact-list.visible-width - 2 * LayoutMetrics.list-row-inset);
                                 height: contact-lines.y + contact-lines.height + 9px;
                                 border-radius: LayoutMetrics.small-radius;
@@ -488,14 +578,28 @@ export component ContactsView inherits Rectangle {
                                     mouse-cursor: pointer;
                                 }
                             }
+                            }
                         }
+                    }
+
+                    // The list's scrollbar, from below the bars while they
+                    // show.
+                    ListScrollbar {
+                        visible: root.bars-overlay;
+                        x: contact-list.x + contact-list.width - self.width;
+                        y: contact-list.y + root.list-top-cover;
+                        height: max(0px, contact-list.visible-height - root.list-top-cover - root.navigation-cover);
+                        list-content-height: contact-list.content-height;
+                        list-visible-height: contact-list.visible-height;
+                        content-y <=> contact-list.content-y;
+                        scrolled => { root.list-scrolled(); }
                     }
 
                     if root.list-loading : Rectangle {
                         x: LayoutMetrics.list-row-inset;
-                        y: 0px;
+                        y: root.bars-room;
                         width: max(0px, parent.width - 2 * LayoutMetrics.list-row-inset);
-                        height: parent.height;
+                        height: max(0px, parent.height - root.bars-room);
                         background: root.surface;
                         clip: true;
 
@@ -514,8 +618,9 @@ export component ContactsView inherits Rectangle {
 
                     if root.contacts.length == 0 && !root.list-loading : Text {
                         x: 20px;
+                        y: root.bars-room;
                         width: parent.width - 40px;
-                        height: min(parent.height, 130px);
+                        height: min(max(0px, parent.height - root.bars-room), 130px);
                         text: root.query != "" ? @tr("No contacts match this search.")
                             : root.selected-scope == "Suggestions" ? @tr("No suggested people yet. People you email can appear here for faster addressing.")
                             : @tr("No contacts yet. Create one or connect an address book.");
@@ -526,11 +631,12 @@ export component ContactsView inherits Rectangle {
                         vertical-alignment: center;
                     }
 
+                    // From below the bars and above the navigation.
                     ScrollFade {
                         x: contact-list.x;
-                        y: contact-list.y;
+                        y: contact-list.y + root.list-top-cover;
                         width: contact-list.visible-width;
-                        height: contact-list.visible-height;
+                        height: max(0px, contact-list.visible-height - root.list-top-cover - root.navigation-cover);
                         surface-color: root.surface;
                         content-y: contact-list.content-y;
                         content-height: contact-list.content-height;
@@ -542,7 +648,8 @@ export component ContactsView inherits Rectangle {
                         // contact groups are collapsed or unavailable.
                         visible: root.compact || root.sidebar-collapsed;
                         x: parent.width - self.width - 16px;
-                        y: parent.height - self.height - 16px;
+                        // Above the navigation, riding along as it slides.
+                        y: parent.height - self.height - 16px - root.navigation-cover;
                         icon: @image-url("../icons/lucide/filled/person-add.svg");
                         tooltip-text: @tr("New contact");
                         accessible-id: "contacts-new-button";
