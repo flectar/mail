@@ -4080,47 +4080,47 @@ impl ComposeSession {
     /// The plain-text and HTML parts the message saves as, from `body`, the editor's text:
     /// as it goes out when `send`, or else as a draft.
     fn saved_parts(&self, body: &str, send: bool) -> (String, Option<String>) {
-        let (body_html, described) = {
+        let rich = !self.plain_text.get();
+        // Files sent by link go in a block after what's written, above the signature. A draft
+        // keeps the block in its HTML only, with each link's details, to reopen as the files.
+        let links = self.link_blocks(!send);
+        let signature = self.signature.borrow();
+        let (body, body_html) = {
             let mut document = self.document.borrow_mut();
             if document.text() != body {
                 document.synchronize(body, body.len() as i32, body.len() as i32);
             }
+            let block_at = |text: &str| link_block::block_offset(text, signature.as_deref());
+            let html_block = links
+                .as_ref()
+                .filter(|_| rich)
+                .map(|(html, _)| (block_at(document.text()), html.as_str()));
             // Blank lines at the end give way to the one above the quote, in
             // both parts, so a reopened draft finds where the quote starts.
             // Photos go out shrunk when the message's photos do.
-            let html = document.body_html_with(self.quote.borrow().is_some(), |image| {
-                self.photos.shrunk(image)
-            });
+            let html = document
+                .body_html_with(self.quote.borrow().is_some(), html_block, |image| {
+                    self.photos.shrunk(image)
+                })
+                .or_else(|| html_block.map(|(_, html)| html.to_owned()));
             // Mail read as plain text has each link's address and each image's name in
             // its place. So does a draft's, as servers, other mail apps and saved files
             // show it, and its HTML reopens as what was written (load_html). A
             // plain-text draft has no HTML to reopen from, and keeps its text as the
             // editor writes it.
-            let rich = !self.plain_text.get();
-            (html, (send || rich).then(|| document.plain_text()))
-        };
-        let body = described.as_deref().unwrap_or(body);
-        // Files sent by link go in a block after what's written. A draft keeps the block in
-        // its HTML only, with each link's details, to reopen as the files.
-        let (body, body_html) = match self.link_blocks(!send) {
-            Some((html_block, text_block)) => {
-                let rich = !self.plain_text.get();
-                let text = if send || !rich {
-                    match body.trim_end() {
-                        "" => text_block,
-                        written => format!("{written}\n\n{text_block}"),
-                    }
-                } else {
-                    body.to_owned()
-                };
-                let html = if rich {
-                    Some(format!("{}{html_block}", body_html.unwrap_or_default()))
-                } else {
-                    body_html
-                };
-                (text, html)
-            }
-            None => (body.to_owned(), body_html),
+            let text = match &links {
+                Some((_, block)) if send => {
+                    let (above, below) = document.plain_text_around(block_at(document.text()));
+                    link_block::with_block_text(&above, block, &below)
+                }
+                Some((_, block)) if !rich => {
+                    let (above, below) = body.split_at(block_at(body));
+                    link_block::with_block_text(above, block, below)
+                }
+                _ if send || rich => document.plain_text(),
+                _ => body.to_owned(),
+            };
+            (text, html)
         };
         let body = body.as_str();
         // The original goes below what the user wrote, in both parts.
@@ -5400,6 +5400,103 @@ mod tests {
         let document = reopened.document.borrow();
         assert_eq!(document.text(), written);
         assert_eq!(document.body_html(), written_html);
+    }
+
+    /// Files shared by link go in a block after what's written and above the signature, in
+    /// both parts of a sent message (#751). A draft keeps the block in its HTML alone and
+    /// reopens with the text as written and the files as links. A plain-text draft keeps the
+    /// block in its text.
+    #[test]
+    fn files_shared_by_link_go_above_the_signature() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("ana@example.test".into());
+        let session = composers.in_app().unwrap();
+        *session.signatures.borrow_mut() = vec![signature("<div>Alex</div>")];
+        session.load_text("Hi");
+        session.choose_signature(1);
+        let written = session.document.borrow().text().to_owned();
+        assert_eq!(written, "Hi\n\n-- \nAlex");
+        let link = flectar_mail_core::links::SharedLink {
+            service_id: 1,
+            url: "https://cloud.example.com/s/plan".into(),
+            name: "plan.pdf".into(),
+            size: 2048,
+            expires_on: None,
+            password: None,
+            share_id: "7".into(),
+            folder: "Mail attachments".into(),
+        };
+        let words = link_block::BlockWords {
+            header: "1 files shared by link".into(),
+            password: "password protected".into(),
+        };
+        let kept = link_block::block_html(&[&link], &words, str::to_owned, true);
+        assert_eq!(session.restore_links(&kept), "");
+        let (block_html, block_text) = session.link_blocks(false).unwrap();
+        let block_text = block_text.trim_end();
+
+        let (sent_text, sent_html) = session.saved_parts(&written, true);
+        assert_eq!(sent_text, format!("Hi\n\n{block_text}\n\n-- \nAlex"));
+        // A reply quoting the message leaves out the signature and keeps the links.
+        assert_eq!(
+            crate::compose_quote::without_signature(&sent_text),
+            format!("Hi\n\n{block_text}")
+        );
+        let sent_html = sent_html.unwrap();
+        let written_html = session.document.borrow().body_html().unwrap();
+        assert_eq!(sent_html.replacen(&block_html, "", 1), written_html);
+        let (files, line) = (
+            sent_html.find(&block_html).unwrap(),
+            sent_html.find("--&nbsp;").unwrap(),
+        );
+        assert!(files < line, "{sent_html}");
+
+        let (draft_text, draft_html) = session.saved_parts(&written, false);
+        assert_eq!(draft_text, written);
+        let draft_html = draft_html.unwrap();
+        let (rest, links) = link_block::take_block(&draft_html);
+        assert_eq!((rest, links.len()), (written_html, 1));
+        session.dispose();
+
+        composers.show_draft(
+            &app,
+            SaveDraftArgs {
+                draft_id: Some(9),
+                account_id: 1,
+                from: None,
+                to: vec![Address {
+                    name: None,
+                    email: "ana@example.test".into(),
+                }],
+                cc: Vec::new(),
+                bcc: Vec::new(),
+                subject: "Plan".into(),
+                body_text: draft_text,
+                body_html: Some(draft_html),
+                mode: "new".into(),
+                in_reply_to_message_id: None,
+                in_reply_to_header: None,
+                attachments: Vec::new(),
+                request_read_receipt: false,
+                importance: Default::default(),
+            },
+        );
+        let reopened = composers.holding_draft(9).unwrap();
+        assert_eq!(reopened.document.borrow().text(), written);
+        let names = reopened
+            .links
+            .borrow()
+            .iter()
+            .map(|file| file.name.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["plan.pdf"]);
+        reopened.plain_text.set(true);
+        assert_eq!(reopened.saved_parts(&written, false), (sent_text, None));
     }
 
     #[test]
