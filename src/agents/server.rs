@@ -951,10 +951,12 @@ fn render_message(
     if !folders.is_empty() {
         lines.push(format!("Folders: {}", folders.join(", ")));
     }
+    // An agent reads no drawn body, so the parts' headers tell which are
+    // files: images a body shows through `cid:` links are not.
     let attachments = message
         .attachments
         .iter()
-        .filter(|attachment| !attachment.is_inline)
+        .filter(|attachment| !attachment.in_body)
         .collect::<Vec<_>>();
     if !attachments.is_empty() {
         lines.push(format!(
@@ -2199,6 +2201,7 @@ mod tests {
             mime_type: Some("application/pdf".into()),
             size: Some(10),
             is_inline: false,
+            in_body: false,
         }];
         let rendered = render_message(&mail, &["Inbox\nTrash".into()], 100);
         let (inside, after) = between_markers(&rendered.text);
@@ -2265,6 +2268,7 @@ mod tests {
             mime_type: Some("application/octet-stream".into()),
             size: Some(100),
             is_inline: false,
+            in_body: false,
         }];
         assert!(
             render_message(&encrypted, &[], 100)

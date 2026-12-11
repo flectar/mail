@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 mod embedded;
 pub mod flowed;
+mod html_text;
 mod nesting;
 mod seven_bit;
 
@@ -16,6 +17,7 @@ pub use seven_bit::{seven_bit, seven_bit_for_signing};
 
 pub use embedded::{EmbeddedHeaders, is_message_type, message_file_name, message_file_stem};
 pub(crate) use embedded::{planned_messages, shows_in_body, with_messages};
+pub(crate) use html_text::html_to_text;
 
 /// Retains our submission identity when a provider replaces Message-ID.
 pub const SUBMISSION_ID_HEADER: &str = "X-Flectar-Submission-ID";
@@ -134,7 +136,7 @@ impl MimePlan {
 
     /// The paperclip signal deliberately excludes embedded CID images.
     pub fn has_file_attachments(&self) -> bool {
-        self.attachments.iter().any(|part| !part.is_inline)
+        self.attachments.iter().any(PlannedAttachment::is_file)
     }
 
     /// The message carries a read receipt's report (RFC 8098). The part is
@@ -374,6 +376,45 @@ pub fn part_is_inline(disposition: Option<&str>, has_content_id: bool) -> bool {
         Some(value) if value.eq_ignore_ascii_case("attachment") => false,
         Some(value) if value.eq_ignore_ascii_case("inline") => true,
         _ => has_content_id,
+    }
+}
+
+/// Whether a part counts as a file where no body is drawn: for the
+/// paperclip, the chips, the Files library and agents. That is every part
+/// but an inline image with a Content-ID, which an HTML body shows through a
+/// `cid:` link (RFC 2392) and mail apps leave out of their lists. The reader,
+/// which draws the body, knows which parts it shows
+/// ([`crate::models::AttachmentMeta::in_body`]).
+/// `crate::db::repo::is_a_file!` is the same rule in SQL.
+pub fn is_file_part(is_inline: bool, content_id: Option<&str>, mime_type: Option<&str>) -> bool {
+    !(is_inline
+        && content_id.is_some_and(|id| !id.is_empty())
+        && mime_type.is_some_and(|mime| {
+            mime.as_bytes()
+                .get(..6)
+                .is_some_and(|family| family.eq_ignore_ascii_case(b"image/"))
+        }))
+}
+
+impl ParsedAttachment {
+    /// Whether the part is a file of its own, by [`is_file_part`].
+    pub fn is_file(&self) -> bool {
+        is_file_part(
+            self.is_inline,
+            self.content_id.as_deref(),
+            self.mime_type.as_deref(),
+        )
+    }
+}
+
+impl PlannedAttachment {
+    /// Whether the part is a file of its own, by [`is_file_part`].
+    pub fn is_file(&self) -> bool {
+        is_file_part(
+            self.is_inline,
+            self.content_id.as_deref(),
+            Some(&self.mime_type),
+        )
     }
 }
 
@@ -1702,7 +1743,7 @@ pub fn sanitize_html(html: &str) -> String {
     sanitized_document(html).unwrap_or_else(|| {
         // Markup nested deeper than that keeps only its text, which is flat,
         // so it never comes back here.
-        let text = mail_parser::decoders::html::html_to_text(html);
+        let text = html_to_text(html);
         sanitized_document(&mail_parser::decoders::html::text_to_html(&text)).unwrap_or_default()
     })
 }
@@ -1725,7 +1766,9 @@ fn sanitized_document(html: &str) -> Option<String> {
     // Sanitize the inert head and renderable body independently, then restore
     // their semantic boundary. This also keeps class/id hooks meaningful for
     // the sanitized stylesheet without special-casing email template names.
-    let head = match html_document_section(html, "head") {
+    // A head whose end tag is left out ends where the body begins, as the
+    // HTML parser ends it, or it would hold the body a second time.
+    let head = match html_document_section(&html[..body.start], "head") {
         Some(section) => clean(section.content)?,
         None => String::new(),
     };
@@ -1759,6 +1802,8 @@ fn sanitized_document(html: &str) -> Option<String> {
 
 #[derive(Clone, Copy)]
 struct HtmlDocumentSection<'a> {
+    /// Where its start tag starts.
+    start: usize,
     attributes: &'a str,
     content: &'a str,
 }
@@ -1778,6 +1823,7 @@ fn html_document_section<'a>(html: &'a str, tag: &str) -> Option<HtmlDocumentSec
     let close_start = find_html_tag(html, tag, open_end + 1, true).unwrap_or(html.len());
     let content = html.get(open_end + 1..close_start)?;
     Some(HtmlDocumentSection {
+        start: open_start,
         attributes,
         content,
     })
@@ -1904,9 +1950,35 @@ fn sanitized_section<'a>(html: &'a str, tag: &str) -> Option<HtmlDocumentSection
         .find(|found| found.closing && found.name.eq_ignore_ascii_case(tag))
         .map_or(html.len(), |found| found.start);
     Some(HtmlDocumentSection {
+        start: open.start,
         attributes: html.get(open.start + 1 + tag.len()..open.end)?,
         content: html.get(open.end + 1..close)?,
     })
+}
+
+/// Where a document [`sanitize_html`] wrote holds its body a second time, in
+/// its head. Before a head left open ended where the body begins, such a
+/// head ran to the end of the document: it held its own content, then the
+/// body's, which showed twice. The range runs from that copy to the end of
+/// the head. None when the head holds no copy.
+pub(crate) fn body_copied_into_head(html: &str) -> Option<std::ops::Range<usize>> {
+    let mut tags = sanitized_tags(html);
+    let named = |tag: &SanitizedTag, name: &str, closing: bool| {
+        tag.closing == closing && tag.name.eq_ignore_ascii_case(name)
+    };
+    tags.next().filter(|tag| named(tag, "html", false))?;
+    let head = tags.next().filter(|tag| named(tag, "head", false))?;
+    let head_end = tags.find(|tag| named(tag, "head", true))?;
+    let body = tags
+        .next()
+        .filter(|tag| named(tag, "body", false) && tag.start == head_end.end + 1)?;
+    let body_content = html
+        .get(body.end + 1..)?
+        .strip_suffix("</body></html>")?
+        .trim_end();
+    let head_content = html.get(head.end + 1..head_end.start)?.trim_end();
+    (!body_content.trim_start().is_empty() && head_content.ends_with(body_content))
+        .then(|| head.end + 1 + head_content.len() - body_content.len()..head_end.start)
 }
 
 /// Where the first end tag named `tag` starts in markup the sanitizer wrote.
@@ -1969,7 +2041,7 @@ pub fn make_snippet(text: &str) -> String {
 /// length and whitespace rules. `ammonia::clean_text` is an HTML *escaper*,
 /// not a tag stripper, and caused previews such as `&#10;&lt;div...`.
 pub fn make_html_snippet(html: &str) -> String {
-    make_snippet(&mail_parser::decoders::html::html_to_text(html))
+    make_snippet(&html_to_text(html))
 }
 
 /// Build a preview with the same precedence everywhere. A whitespace-only
@@ -1987,11 +2059,7 @@ pub fn body_text<'a>(
 ) -> Option<std::borrow::Cow<'a, str>> {
     text.filter(|value| !value.trim().is_empty())
         .map(std::borrow::Cow::Borrowed)
-        .or_else(|| {
-            html.map(|html| {
-                std::borrow::Cow::Owned(mail_parser::decoders::html::html_to_text(html))
-            })
-        })
+        .or_else(|| html.map(|html| std::borrow::Cow::Owned(html_to_text(html))))
 }
 
 /// A `cid:` reference to an inline image in a body: an image's `src` or a
@@ -2014,22 +2082,21 @@ struct CidReference<'h> {
     range: std::ops::Range<usize>,
     before: &'static str,
     after: &'static str,
+    /// An image's `src`, as opposed to a background.
+    source: bool,
 }
 
 fn cid_references(html: &str) -> impl Iterator<Item = CidReference<'_>> {
     CID_REFERENCE.captures_iter(html).filter_map(|caps| {
         if let Some(name) = caps.get(1) {
             let id = caps.get(2).or_else(|| caps.get(3))?;
-            let before = if name.as_str().eq_ignore_ascii_case("src") {
-                "src=\""
-            } else {
-                "background=\""
-            };
+            let source = name.as_str().eq_ignore_ascii_case("src");
             Some(CidReference {
                 id: id.as_str(),
                 range: caps.get(0)?.range(),
-                before,
+                before: if source { "src=\"" } else { "background=\"" },
                 after: "\"",
+                source,
             })
         } else {
             let id = (4..=7).find_map(|group| caps.get(group))?;
@@ -2038,10 +2105,17 @@ fn cid_references(html: &str) -> impl Iterator<Item = CidReference<'_>> {
                 range: id.start() - "cid:".len()..id.end(),
                 before: "",
                 after: "",
+                source: false,
             })
         }
     })
 }
+
+/// The attribute that names the attachment an image shows, which the reader
+/// opens and saves from its menu. The core writes it only into an `<img>`
+/// whose `src` it fills, and the sanitizer keeps no `data-` attribute of a
+/// sender's, so the body can't name another file.
+pub const IMAGE_ATTACHMENT_ATTRIBUTE: &str = "data-attachment";
 
 /// Normalize a Content-ID / `cid:` reference for matching (drop `<>` + spaces).
 pub fn normalize_cid(id: &str) -> String {
@@ -2060,14 +2134,24 @@ pub fn referenced_cids(html: &str) -> std::collections::HashSet<String> {
 
 /// Replace each `cid:` reference that `image` finds an image for with the
 /// image's URL, which is `url_len` bytes long and which `write_url` writes.
+/// An image's `src` is followed by the attachment `mark` names for it, if
+/// any.
 fn rewrite_cid_references<V>(
     html: &str,
     image: impl Fn(&str) -> Option<V>,
     url_len: impl Fn(&V) -> usize,
-    write_url: impl Fn(&mut String, &V),
+    mut write_url: impl FnMut(&mut String, &V),
+    mark: impl Fn(&V) -> Option<i64>,
 ) -> String {
     let image_for = |reference: &CidReference| {
         image(reference.id.trim().trim_matches(|c| c == '<' || c == '>'))
+    };
+    let mark_for = |reference: &CidReference, image: &V| {
+        reference
+            .source
+            .then(|| mark(image))
+            .flatten()
+            .map(|id| format!(" {IMAGE_ATTACHMENT_ATTRIBUTE}=\"{id}\""))
     };
     let mut capacity = html.len();
     let mut found = false;
@@ -2076,8 +2160,11 @@ fn rewrite_cid_references<V>(
             continue;
         };
         found = true;
+        let mark_len = mark_for(&reference, &image).map_or(0, |text| text.len());
         capacity = capacity
-            .checked_add(reference.before.len() + url_len(&image) + reference.after.len())
+            .checked_add(
+                reference.before.len() + url_len(&image) + reference.after.len() + mark_len,
+            )
             .and_then(|size| size.checked_sub(reference.range.len()))
             .expect("rewritten CID HTML length overflow");
     }
@@ -2094,6 +2181,9 @@ fn rewrite_cid_references<V>(
         rewritten.push_str(reference.before);
         write_url(&mut rewritten, &image);
         rewritten.push_str(reference.after);
+        if let Some(text) = mark_for(&reference, &image) {
+            rewritten.push_str(&text);
+        }
         offset = reference.range.end;
     }
     rewritten.push_str(&html[offset..]);
@@ -2109,37 +2199,54 @@ pub fn rewrite_cid_src(html: &str, map: &std::collections::HashMap<String, Strin
         |id| map.get(id),
         |data_uri| data_uri.len(),
         |rewritten, data_uri| rewritten.push_str(data_uri),
+        |_| None,
     )
+}
+
+/// An image of a message that its body names by Content-ID.
+#[derive(Debug, Clone)]
+pub struct CidImage {
+    /// The attachment it is.
+    pub attachment_id: i64,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
 }
 
 /// Write cached CID image bytes directly into the final HTML. This avoids a
 /// second set of large base64 strings while the rewritten document is built.
+/// Also says which attachments the HTML now shows. With `mark`, each image's
+/// `src` names its attachment ([`IMAGE_ATTACHMENT_ATTRIBUTE`]).
 pub fn rewrite_cid_src_with_images(
     html: &str,
-    map: &std::collections::HashMap<String, (String, Vec<u8>)>,
-) -> String {
+    map: &std::collections::HashMap<String, CidImage>,
+    mark: bool,
+) -> (String, std::collections::HashSet<i64>) {
     use base64::Engine;
 
+    let mut shown = std::collections::HashSet::new();
     // The type is written into the URL as it is, so only a plain image type
     // ever is: a stored one can hold quotes and markup.
-    rewrite_cid_references(
+    let html = rewrite_cid_references(
         html,
         |id| {
-            let (mime, bytes) = map.get(id)?;
-            Some((image_media_type(mime)?, bytes))
+            let image = map.get(id)?;
+            Some((image_media_type(&image.mime_type)?, image))
         },
-        |(mime, bytes)| {
-            let encoded_len = base64::encoded_len(bytes.len(), true)
+        |(mime, image)| {
+            let encoded_len = base64::encoded_len(image.bytes.len(), true)
                 .expect("bounded inline CID image cannot overflow base64 length");
             "data:;base64,".len() + mime.len() + encoded_len
         },
-        |rewritten, (mime, bytes)| {
+        |rewritten, (mime, image)| {
+            shown.insert(image.attachment_id);
             rewritten.push_str("data:");
             rewritten.push_str(mime);
             rewritten.push_str(";base64,");
-            base64::engine::general_purpose::STANDARD.encode_string(bytes, rewritten);
+            base64::engine::general_purpose::STANDARD.encode_string(&image.bytes, rewritten);
         },
-    )
+        |(_, image)| mark.then_some(image.attachment_id),
+    );
+    (html, shown)
 }
 
 #[cfg(test)]
@@ -2209,30 +2316,81 @@ mod media_type_tests {
 
 #[cfg(test)]
 mod cid_tests {
-    use super::{normalize_cid, referenced_cids, rewrite_cid_src, rewrite_cid_src_with_images};
-    use std::collections::HashMap;
+    use super::{
+        CidImage, normalize_cid, referenced_cids, rewrite_cid_src, rewrite_cid_src_with_images,
+    };
+    use std::collections::{HashMap, HashSet};
+
+    fn image(attachment_id: i64, mime_type: &str, bytes: &[u8]) -> CidImage {
+        CidImage {
+            attachment_id,
+            mime_type: mime_type.to_owned(),
+            bytes: bytes.to_vec(),
+        }
+    }
 
     #[test]
     fn only_plain_image_types_are_written_into_the_markup() {
         let map = HashMap::from([
             (
                 "a".to_owned(),
-                (
-                    "image/png\"><svg><image href=\"/x.png\"/></svg><img src=\"x".to_owned(),
-                    vec![1, 2, 3],
+                image(
+                    1,
+                    "image/png\"><svg><image href=\"/x.png\"/></svg><img src=\"x",
+                    &[1, 2, 3],
                 ),
             ),
-            ("b".to_owned(), ("IMAGE/PNG".to_owned(), vec![1, 2, 3])),
+            ("b".to_owned(), image(2, "IMAGE/PNG", &[1, 2, 3])),
             (
                 "c".to_owned(),
-                ("application/octet-stream".to_owned(), vec![1, 2, 3]),
+                image(3, "application/octet-stream", &[1, 2, 3]),
             ),
         ]);
         let html = "<img src=\"cid:a\"><img src=\"cid:b\"><img src=\"cid:c\">";
+        let (rewritten, shown) = rewrite_cid_src_with_images(html, &map, false);
         assert_eq!(
-            rewrite_cid_src_with_images(html, &map),
+            rewritten,
             "<img src=\"cid:a\"><img src=\"data:image/png;base64,AQID\"><img src=\"cid:c\">"
         );
+        // Only the image the HTML now draws counts as shown.
+        assert_eq!(shown, HashSet::from([2]));
+    }
+
+    #[test]
+    fn marks_each_image_source_with_its_attachment() {
+        let map = HashMap::from([
+            ("logo@x".to_owned(), image(7, "image/png", &[1, 2, 3])),
+            ("unused@x".to_owned(), image(8, "image/png", &[4])),
+        ]);
+        let html = concat!(
+            r#"<img SRC='cid:<logo@x>' alt="Logo"><td background="cid:logo@x">"#,
+            r#"<p style="background:url(cid:logo@x)"><img src="cid:gone@x">"#,
+        );
+        let (rewritten, shown) = rewrite_cid_src_with_images(html, &map, true);
+        assert_eq!(
+            rewritten,
+            concat!(
+                r#"<img src="data:image/png;base64,AQID" data-attachment="7" alt="Logo">"#,
+                r#"<td background="data:image/png;base64,AQID">"#,
+                r#"<p style="background:url(data:image/png;base64,AQID)"><img src="cid:gone@x">"#,
+            )
+        );
+        assert_eq!(rewritten.capacity(), rewritten.len());
+        // An image the HTML never names isn't shown, whatever the map holds.
+        assert_eq!(shown, HashSet::from([7]));
+        // Unmarked, the same images are drawn without naming attachments.
+        let (unmarked, shown) = rewrite_cid_src_with_images(html, &map, false);
+        assert!(!unmarked.contains("data-attachment"));
+        assert_eq!(shown, HashSet::from([7]));
+    }
+
+    #[test]
+    fn draws_nothing_without_a_named_image() {
+        let map = HashMap::from([("logo@x".to_owned(), image(7, "image/png", &[1]))]);
+        let html = "<img src=\"cid:other@x\">";
+        let (rewritten, shown) = rewrite_cid_src_with_images(html, &map, true);
+        assert_eq!(rewritten, html);
+        assert!(shown.is_empty());
     }
 
     #[test]
@@ -2256,10 +2414,7 @@ mod cid_tests {
         use base64::Engine;
 
         let mut bytes = HashMap::new();
-        bytes.insert(
-            "logo@x".to_string(),
-            ("image/png".to_string(), vec![0, 1, 2, 255]),
-        );
+        bytes.insert("logo@x".to_string(), image(1, "image/png", &[0, 1, 2, 255]));
         let uri = format!(
             "data:image/png;base64,{}",
             base64::engine::general_purpose::STANDARD.encode([0, 1, 2, 255])
@@ -2267,7 +2422,7 @@ mod cid_tests {
         let strings = HashMap::from([("logo@x".to_string(), uri)]);
         let html = "é<img src='cid:<logo@x>'><img SRC=\"cid:logo@x\"><img src='cid:unknown'>尾";
         assert_eq!(
-            rewrite_cid_src_with_images(html, &bytes),
+            rewrite_cid_src_with_images(html, &bytes, false).0,
             rewrite_cid_src(html, &strings)
         );
     }
@@ -3710,14 +3865,20 @@ pub fn preview(raw: &[u8], text: &str) -> Vec<u8> {
     out
 }
 
-/// The text of `message`'s first text body, as `body_text(0)` gives it, with
-/// a format=flowed part's paragraphs each back on one line (RFC 3676).
+/// The text of `message`'s first text body, with a format=flowed part's
+/// paragraphs each back on one line (RFC 3676). A message without a plain
+/// part reads as its HTML, converted as every HTML body is.
 pub(crate) fn first_body_text(message: &mail_parser::Message<'_>) -> Option<String> {
-    let text = message.body_text(0)?;
-    let format = message.text_part(0).map_or(flowed::Format::Fixed, |part| {
-        flowed::Format::of(part.content_type())
-    });
-    Some(format.read(&text).into_owned())
+    let part = message.text_part(0)?;
+    match &part.body {
+        mail_parser::PartType::Text(text) => Some(
+            flowed::Format::of(part.content_type())
+                .read(text)
+                .into_owned(),
+        ),
+        mail_parser::PartType::Html(html) => Some(html_to_text(html)),
+        _ => None,
+    }
 }
 
 pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
@@ -4779,15 +4940,26 @@ pub fn quote_body(original_text: &str, from: &Address, date_ms: i64) -> String {
 /// The Re:/Fwd: prefixes a subject starts with.
 static SUBJECT_PREFIX: Lazy<regex::Regex> =
     Lazy::new(|| regex::Regex::new(r"(?i)^\s*((re|fwd?|fw|aw|sv)\s*(\[\d+\])?\s*:\s*)+").unwrap());
-/// The tag a subject starts with, such as a mailing list's `[name]`.
-static SUBJECT_TAG: Lazy<regex::Regex> =
-    Lazy::new(|| regex::Regex::new(r"^\s*\[[^\]]{1,60}\]\s*").unwrap());
 
 /// Strip Re:/Fwd: prefixes and normalize whitespace/case for subject threading.
 pub fn normalize_subject(subject: &str) -> String {
     let s = SUBJECT_PREFIX.replace(subject, "");
-    let s = SUBJECT_TAG.replace(&s, "");
-    s.trim().to_lowercase()
+    strip_list_tag(&s).trim().to_lowercase()
+}
+
+/// Drop one leading tag in brackets of 1 to 60 characters, as a mailing list
+/// puts before its subjects, with the whitespace around it.
+///
+/// Written out by hand: as a pattern, the 60 repeats of "any character but a
+/// closing bracket" compiled to over 100 KiB that stayed for the app's life.
+fn strip_list_tag(subject: &str) -> &str {
+    let Some(tagged) = subject.trim_start().strip_prefix('[') else {
+        return subject;
+    };
+    match tagged.char_indices().take(61).find(|(_, c)| *c == ']') {
+        Some((end, _)) if end > 0 => tagged[end + 1..].trim_start(),
+        _ => subject,
+    }
 }
 
 /// Whether a subject says its message answers or forwards another one: it
@@ -4795,8 +4967,12 @@ pub fn normalize_subject(subject: &str) -> String {
 /// tag alone says nothing of the kind, as new mail carries one too.
 pub(crate) fn subject_is_reply(subject: &str) -> bool {
     let mut rest = subject;
-    while let Some(tag) = SUBJECT_TAG.find(rest) {
-        rest = &rest[tag.end()..];
+    loop {
+        let untagged = strip_list_tag(rest);
+        if untagged.len() == rest.len() {
+            break;
+        }
+        rest = untagged;
     }
     SUBJECT_PREFIX.is_match(rest)
 }
@@ -5048,6 +5224,43 @@ mod tests {
             "[team]",
         ] {
             assert!(!subject_is_reply(new), "{new}");
+        }
+    }
+
+    #[test]
+    fn a_list_tag_is_stripped_as_its_pattern_did() {
+        // Threads are found by the stored result, so it must not change.
+        let pattern = regex::Regex::new(r"^\s*\[[^\]]{1,60}\]\s*").unwrap();
+        let mut subjects: Vec<String> = [
+            "",
+            "plain",
+            "[team] Standup",
+            "  [team]\u{a0}\u{3000}Standup",
+            "[team][ops] Standup",
+            "[] empty",
+            "[ ] space",
+            "] [team] x",
+            "[team",
+            "[a\nb] across lines",
+            "x [team] later",
+            "[team]",
+            " \t",
+        ]
+        .map(String::from)
+        .to_vec();
+        // The longest tag, in characters of one to four bytes.
+        for fill in ["a", "é", "日", "😀"] {
+            for count in [1, 59, 60, 61, 62] {
+                subjects.push(format!(" [{}] x", fill.repeat(count)));
+                subjects.push(format!("[{}", fill.repeat(count)));
+            }
+        }
+        for subject in subjects {
+            assert_eq!(
+                strip_list_tag(&subject),
+                pattern.replace(&subject, ""),
+                "{subject:?}"
+            );
         }
     }
 
@@ -5384,6 +5597,32 @@ mod tests {
     }
 
     #[test]
+    fn html_only_mail_keeps_its_words_apart() {
+        // As a Google Scholar alert comes: no plain part, a style sheet with
+        // a type in a head with a language, and blocks with nothing between.
+        let raw = "From: Scholar Alerts <alerts@scholar.example>\r\n\
+            MIME-Version: 1.0\r\n\
+            Content-Type: text/html; charset=utf-8\r\n\
+            \r\n\
+            <html><head lang=\"en\"><style type=\"text/css\">.gse{padding:0}</style></head>\
+            <body><h3>Sparse attention</h3><div>A Smith&nbsp;- arXiv, 2026</div>\
+            <table><tr><td>Save</td><td>Twitter</td></tr></table></body></html>";
+        let parsed = parse_message(raw.as_bytes()).unwrap();
+        assert_eq!(
+            parsed.text.as_deref(),
+            Some("Sparse attention\nA Smith\u{a0}- arXiv, 2026\nSave Twitter\n")
+        );
+        assert_eq!(
+            parsed.snippet,
+            "Sparse attention A Smith - arXiv, 2026 Save Twitter"
+        );
+        assert_eq!(
+            make_html_snippet("<div>New articles</div><div>Citations</div>"),
+            "New articles Citations"
+        );
+    }
+
+    #[test]
     fn sanitizing_html_keeps_css_but_removes_scripts() {
         let cleaned = sanitize_html(
             r#"<style>body { font-family: Georgia, serif; }</style><script>alert(1)</script><p>Mail</p>"#,
@@ -5477,6 +5716,47 @@ mod tests {
                     .expect("body should follow head"),
             "cleaned: {cleaned}"
         );
+    }
+
+    #[test]
+    fn a_head_left_open_ends_where_the_body_begins() {
+        // The end tag of a head is optional, and some mail leaves it out.
+        let cleaned = sanitize_html(
+            "<html><head><title>Receipt</title><style>.total{font-weight:bold}</style>\
+             <body class=\"mail\"><p class=\"total\">Total 12.00</p></body></html>",
+        );
+        assert_eq!(
+            cleaned,
+            "<html><head><title>Receipt</title><style>.total{font-weight:bold}</style></head>\
+             <body class=\"mail\"><p class=\"total\">Total 12.00</p></body></html>"
+        );
+    }
+
+    #[test]
+    fn the_copy_of_a_body_a_head_left_open_held_is_found() {
+        let html = "<html><head><title>Receipt</title><style>.total{font-weight:bold}</style>\n\
+             <body class=\"mail\">\n<p class=\"total\">Total 12.00</p>\n</body>\n</html>\n";
+        // As it was kept before: its head read to the end of the document.
+        let body = html_document_section(html, "body").unwrap();
+        let kept = format!(
+            "<html><head>{}</head><body{}>{}</body></html>",
+            clean(&html[html.find("<head>").unwrap() + "<head>".len()..]).unwrap(),
+            sanitize_container_attributes(body.attributes, &BODY_SANITIZER),
+            clean(body.content).unwrap(),
+        );
+        assert_eq!(kept.matches("Total 12.00").count(), 2, "{kept}");
+        let mut repaired = kept.clone();
+        repaired.replace_range(body_copied_into_head(&kept).unwrap(), "");
+        assert_eq!(repaired, sanitize_html(html));
+        // A head with its own content alone holds no copy.
+        assert_eq!(body_copied_into_head(&repaired), None);
+        assert_eq!(
+            body_copied_into_head(&sanitize_html(
+                "<html><head><title>Total 12.00</title></head><body>Total 12.00</body></html>"
+            )),
+            None
+        );
+        assert_eq!(body_copied_into_head(&sanitize_html("<p>Total</p>")), None);
     }
 
     #[test]

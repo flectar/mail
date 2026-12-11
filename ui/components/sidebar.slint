@@ -293,6 +293,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         muted-color: root.muted-color;
                         icon-color: root.monochrome-icons ? root.body-color : MailIconPalette.inbox;
                         open: entry.open;
+                        opens-on-drag: true;
                         toggled(open) => { root.toggle-section(entry.key, open); }
                     }
 
@@ -421,6 +422,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         icon: @image-url("../icons/lucide/filled/tag.svg");
                         icon-color: root.monochrome-icons ? root.body-color : MailIconPalette.inbox;
                         open: entry.open;
+                        opens-on-drag: true;
                         toggled(open) => { root.toggle-section(entry.key, open); }
                     }
 
@@ -515,6 +517,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         icon: @image-url("../icons/lucide/filled/tag.svg");
                         icon-color: root.monochrome-icons ? root.body-color : MailIconPalette.folders;
                         open: entry.open;
+                        opens-on-drag: true;
                         toggled(open) => { root.toggle-section(entry.key, open); }
                     }
 
@@ -641,6 +644,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         can-add-shared-mailbox: entry.mailbox.opens_shared_mailboxes;
                         status: entry.mailbox.status;
                         touch-mode: root.touch-mode;
+                        opens-on-drag: true;
                         toggled(open) => { root.toggle-section(entry.key, open); }
                         check-mail => { root.sync-account(entry.mailbox.account_id); }
                         account-settings => { root.account-settings(entry.mailbox.account_id); }
@@ -709,6 +713,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                             : entry.mailbox.has_custom_color ? entry.mailbox.color
                             : MailIconPalette.folders;
                         mark-all-read(scope, name) => { root.request-mark-all-read(scope, name); }
+                        opens-on-drag: true;
                         clicked(scope) => {
                             if (entry.mailbox.is_selectable || entry.mailbox.role != MailboxRole.none) {
                                 root.select-scope(scope);
@@ -742,6 +747,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         icon: @image-url("../icons/lucide/filled/tag.svg");
                         icon-color: root.monochrome-icons ? root.body-color : MailIconPalette.folders;
                         open: entry.open;
+                        opens-on-drag: true;
                         toggled(open) => { root.toggle-section(entry.key, open); }
                     }
 
@@ -784,6 +790,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                             ? (root.selected-scope == "AccountLabel:" + entry.label.id ? root.accent-color : root.muted-color)
                             : entry.label.color;
                         mark-all-read(scope, name) => { root.request-mark-all-read(scope, name); }
+                        opens-on-drag: true;
                         clicked(scope) => { root.select-scope(scope); }
                         toggled(label-id, expanded) => { root.toggle-section(entry.key, expanded); }
                         new-child-label(account-id, label-id, path, account) => {
@@ -817,6 +824,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         body-color: root.body-color;
                         muted-color: root.muted-color;
                         icon-color: root.muted-color;
+                        opens-on-drag: true;
                         clicked(scope) => { root.toggle-section(entry.key, !entry.open); }
                     }
 
@@ -840,6 +848,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         body-color: root.body-color;
                         muted-color: root.muted-color;
                         icon-color: root.muted-color;
+                        opens-on-drag: true;
                         clicked(scope) => { root.toggle-section(entry.key, !entry.open); }
                     }
 

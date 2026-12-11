@@ -8,8 +8,8 @@
 //! the window's `date-formats-changed` callback then rebuilds its date text.
 
 use crate::{AppWindow, I18n};
-use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike};
-use flectar_mail_core::models::TimeFormat;
+use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike, Weekday};
+use flectar_mail_core::models::{FirstWeekday, TimeFormat};
 use slint::ComponentHandle;
 use std::{cell::RefCell, fmt::Write, rc::Rc, time::Duration};
 
@@ -76,6 +76,8 @@ pub(crate) struct DateFormats {
     patterns: Vec<Pattern>,
     range: Join,
     date_at_time: Join,
+    /// The day weeks start on in the calendar and date pickers.
+    first_weekday: Weekday,
 }
 
 impl DateFormats {
@@ -121,7 +123,20 @@ impl DateFormats {
             date_at_time: Join::parse(&vocabulary.join(JoinKey::DateAtTime))
                 .or_else(|| Join::parse(JoinKey::DateAtTime.english()))
                 .expect("source date and time template parses"),
+            first_weekday: Weekday::Mon,
         }
+    }
+
+    /// These formats with weeks that start on `first_weekday`.
+    pub(crate) fn with_first_weekday(self, first_weekday: Weekday) -> Self {
+        Self {
+            first_weekday,
+            ..self
+        }
+    }
+
+    pub(crate) fn first_weekday(&self) -> Weekday {
+        self.first_weekday
     }
 
     pub(crate) fn date(&self, style: DateStyle, date: NaiveDate) -> String {
@@ -184,6 +199,218 @@ impl DateFormats {
             None => hour,
         };
         (hour < 24 && minute < 60).then_some((hour, minute))
+    }
+
+    /// Reads a typed date: in this language's order, as its short date
+    /// writes it ("22.10.2026" in German, "10/22/2026" in English), year
+    /// first as ISO 8601 has it ("2026-10-22"), or as the formats print it
+    /// ("Thu, Oct 22, 2026"). Any separators work, and month names may be
+    /// full, abbreviated or cut short ("sept"). Weekday names and the
+    /// patterns' own words are skipped, so a weekday left over from an edit
+    /// never contradicts the day. A date typed without its year is the one
+    /// nearest `reference`, and a two-digit year falls within 80 years before
+    /// and 20 years after it, as ICU reads them.
+    pub(crate) fn parse_date(&self, text: &str, reference: NaiveDate) -> Option<NaiveDate> {
+        // Names run together are split by trying each length, so a paste
+        // much longer than any date stops here.
+        if text.chars().count() > 64 {
+            return None;
+        }
+        let words = self.date_words();
+        let mut numbers = Vec::new();
+        let (mut months, mut weekday_or_months) = (Vec::new(), Vec::new());
+        for token in tokens(text) {
+            match token {
+                Token::Number(number) => numbers.push(number),
+                Token::Word(word) => {
+                    for meaning in words.read(&word)? {
+                        match meaning {
+                            WordMeaning::Month(month) => months.push(month),
+                            WordMeaning::WeekdayOrMonth(month) => weekday_or_months.push(month),
+                            WordMeaning::Filler => {}
+                        }
+                    }
+                }
+            }
+        }
+        // A word that names a weekday and a month too, as Spanish "mar." does
+        // Tuesday and March, is the month only when nothing else can be.
+        weekday_or_months.sort_unstable();
+        weekday_or_months.dedup();
+        let month_name = match (months.as_slice(), weekday_or_months.as_slice()) {
+            ([month], _) => Some(*month),
+            ([], [month]) if numbers.len() < 3 => Some(*month),
+            ([], _) => None,
+            _ => return None,
+        };
+        if numbers.iter().any(|number| number.digits > 4) {
+            return None;
+        }
+        let order = self.numeric_order();
+        let (year, month, day) = match (month_name, numbers.as_slice()) {
+            (Some(month), [day]) => (None, month, *day),
+            (Some(month), [first, second]) => {
+                let looks_like_year = |number: &Number| number.digits > 2 || number.value > 31;
+                let day_first = match (looks_like_year(first), looks_like_year(second)) {
+                    (false, true) => true,
+                    (true, false) => false,
+                    (false, false) => self.day_before_year(),
+                    (true, true) => return None,
+                };
+                if day_first {
+                    (Some(*second), month, *first)
+                } else {
+                    (Some(*first), month, *second)
+                }
+            }
+            (None, [first, second, third]) => {
+                // Four digits first is a year, as ISO 8601 and East Asian
+                // dates put it.
+                let order = if first.digits == 4 {
+                    [DatePart::Year, DatePart::Month, DatePart::Day]
+                } else {
+                    order
+                };
+                let mut parts = (None, 0, Number::default());
+                for (part, number) in order.into_iter().zip([*first, *second, *third]) {
+                    match part {
+                        DatePart::Year => parts.0 = Some(number),
+                        DatePart::Month => parts.1 = numeric_month(number)?,
+                        DatePart::Day => parts.2 = number,
+                    }
+                }
+                parts
+            }
+            (None, [first, second]) => {
+                if first.digits > 2 || second.digits > 2 {
+                    return None;
+                }
+                let day_first = order.iter().position(|part| *part == DatePart::Day)
+                    < order.iter().position(|part| *part == DatePart::Month);
+                let (day, month) = if day_first {
+                    (*first, *second)
+                } else {
+                    (*second, *first)
+                };
+                (None, numeric_month(month)?, day)
+            }
+            _ => return None,
+        };
+        if day.digits > 2 {
+            return None;
+        }
+        let day = day.value;
+        match year {
+            Some(Number { value, digits: 4 }) => {
+                NaiveDate::from_ymd_opt(value as i32, month, day).filter(|date| date.year() >= 1)
+            }
+            Some(Number { value, digits: 2 }) => {
+                // ICU: within 80 years before and 20 years after.
+                let earliest = reference.year() - 80;
+                let mut year = earliest - earliest.rem_euclid(100) + value as i32;
+                if year < earliest {
+                    year += 100;
+                }
+                NaiveDate::from_ymd_opt(year, month, day)
+            }
+            Some(_) => None,
+            None => (-1..=1)
+                .filter_map(|offset| NaiveDate::from_ymd_opt(reference.year() + offset, month, day))
+                .min_by_key(|date| (*date - reference).num_days().abs()),
+        }
+    }
+
+    /// The order of year, month and day in this language's numeric dates:
+    /// its short date's, else its date's, else year first.
+    fn numeric_order(&self) -> [DatePart; 3] {
+        [PatternKey::ShortDate, PatternKey::Date]
+            .into_iter()
+            .find_map(|key| {
+                let parts: Vec<_> = self.patterns[key as usize]
+                    .0
+                    .iter()
+                    .filter_map(|field| match field {
+                        Field::Year(_) => Some(DatePart::Year),
+                        Field::Month(_) | Field::StandaloneMonth(_) => Some(DatePart::Month),
+                        Field::Day(_) => Some(DatePart::Day),
+                        _ => None,
+                    })
+                    .collect();
+                <[DatePart; 3]>::try_from(parts).ok().filter(|parts| {
+                    parts.contains(&DatePart::Year)
+                        && parts.contains(&DatePart::Month)
+                        && parts.contains(&DatePart::Day)
+                })
+            })
+            .unwrap_or([DatePart::Year, DatePart::Month, DatePart::Day])
+    }
+
+    /// Whether a date written with its month's name puts the day before the
+    /// year, as this language's date pattern does.
+    fn day_before_year(&self) -> bool {
+        let fields = &self.patterns[PatternKey::Date as usize].0;
+        let day = fields
+            .iter()
+            .position(|field| matches!(field, Field::Day(_)));
+        let year = fields
+            .iter()
+            .position(|field| matches!(field, Field::Year(_)));
+        day.zip(year).is_none_or(|(day, year)| day < year)
+    }
+
+    /// The words a typed date may hold: month names, and the weekday names
+    /// and pattern words that are skipped.
+    fn date_words(&self) -> DateWords {
+        let word = |name: &str| match tokens(name).as_slice() {
+            [Token::Word(word)] => Some(word.clone()),
+            _ => None,
+        };
+        let months = [
+            &self.months,
+            &self.abbreviated_months,
+            &self.standalone_months,
+        ]
+        .into_iter()
+        .flat_map(|names| names.iter().zip(1..))
+        .filter_map(|(name, month)| Some((word(name)?, month)))
+        .collect();
+        // Every word of a weekday's name is skipped, as of Portuguese
+        // "segunda-feira".
+        let weekdays = self
+            .weekdays
+            .iter()
+            .chain(&self.abbreviated_weekdays)
+            .flat_map(|name| tokens(name))
+            .filter_map(|token| match token {
+                Token::Word(word) => Some(word),
+                Token::Number(_) => None,
+            })
+            .collect();
+        let literals = [
+            PatternKey::ShortDayMonth,
+            PatternKey::ShortDate,
+            PatternKey::Date,
+            PatternKey::WeekdayDate,
+            PatternKey::WeekdayDayMonth,
+            PatternKey::MonthYear,
+        ]
+        .into_iter()
+        .flat_map(|key| &self.patterns[key as usize].0)
+        .filter_map(|field| match field {
+            Field::Literal(literal) => Some(tokens(literal)),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|token| match token {
+            Token::Word(word) => Some(word),
+            Token::Number(_) => None,
+        })
+        .collect();
+        DateWords {
+            months,
+            weekdays,
+            literals,
+        }
     }
 
     /// A whole hour, as calendar time rulers label them.
@@ -294,6 +521,191 @@ fn push_number(text: &mut String, value: i32, width: usize) {
     let _ = write!(text, "{value:0width$}");
 }
 
+/// A run of digits in typed text, with how many digits it has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Number {
+    value: u32,
+    digits: usize,
+}
+
+/// A run of digits, or of letters, in typed text. Anything else only
+/// separates them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Token {
+    Number(Number),
+    /// Lowercased, see `fold`.
+    Word(String),
+}
+
+fn tokens(text: &str) -> Vec<Token> {
+    let mut tokens = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(&ch) = chars.peek() {
+        if decimal_digit(ch).is_some() {
+            let mut number = Number::default();
+            while let Some(digit) = chars.peek().copied().and_then(decimal_digit) {
+                chars.next();
+                number.value = number.value.saturating_mul(10).saturating_add(digit);
+                number.digits += 1;
+            }
+            tokens.push(Token::Number(number));
+        } else if ch.is_alphabetic() {
+            let mut word = String::new();
+            while let Some(&ch) = chars.peek().filter(|ch| ch.is_alphabetic()) {
+                chars.next();
+                word.extend(ch.to_lowercase());
+            }
+            tokens.push(Token::Word(fold(&word)));
+        } else {
+            chars.next();
+        }
+    }
+    tokens
+}
+
+/// An ASCII digit, or a full-width one as Japanese and Chinese input methods
+/// may type.
+fn decimal_digit(ch: char) -> Option<u32> {
+    ch.to_digit(10)
+        .or_else(|| ('０'..='９').contains(&ch).then(|| ch as u32 - '０' as u32))
+}
+
+/// Matches lowercased words whatever the dotted and dotless i that Turkish
+/// keeps apart: "EKİM" lowercases to "eki̇m" with a combining dot, and
+/// "KASIM" to "kasim" for "kasım".
+fn fold(word: &str) -> String {
+    word.chars()
+        .filter(|&ch| ch != '\u{307}')
+        .map(|ch| if ch == 'ı' { 'i' } else { ch })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DatePart {
+    Year,
+    Month,
+    Day,
+}
+
+fn numeric_month(number: Number) -> Option<u32> {
+    (number.digits <= 2 && (1..=12).contains(&number.value)).then_some(number.value)
+}
+
+/// The words a typed date may hold, folded as `tokens` folds them.
+struct DateWords {
+    /// Month names in every form, with the month each names.
+    months: Vec<(String, u32)>,
+    weekdays: Vec<String>,
+    /// The date patterns' own words, such as Spanish "de" or Russian "г".
+    literals: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WordMeaning {
+    Month(u32),
+    /// A weekday's name that also names this month, or begins its name.
+    WeekdayOrMonth(u32),
+    /// A weekday's name or a pattern's own word, which is skipped.
+    Filler,
+}
+
+impl DateWords {
+    /// What `word` means: one name, or names run together as scripts
+    /// without spaces write them ("日周四"). None for a word no date holds.
+    fn read(&self, word: &str) -> Option<Vec<WordMeaning>> {
+        match self.meaning(word, true) {
+            Some(meaning) => Some(vec![meaning]),
+            None => self.split(word),
+        }
+    }
+
+    /// `word` as one name. A word of three letters or more may also begin
+    /// one ("sept", "thurs"), unless it is a name of its own.
+    fn meaning(&self, word: &str, beginning: bool) -> Option<WordMeaning> {
+        let beginning = beginning && word.chars().count() >= 3;
+        let matching = |exact: bool| {
+            let mut months: Vec<u32> = self
+                .months
+                .iter()
+                .filter(|(name, _)| {
+                    if exact {
+                        name == word
+                    } else {
+                        name.starts_with(word)
+                    }
+                })
+                .map(|(_, month)| *month)
+                .collect();
+            months.sort_unstable();
+            months.dedup();
+            months
+        };
+        let mut months = matching(true);
+        if months.is_empty() && beginning {
+            months = matching(false);
+        }
+        let weekday = self
+            .weekdays
+            .iter()
+            .any(|name| name == word || (beginning && name.starts_with(word)));
+        let filler = weekday || self.literals.iter().any(|literal| literal == word);
+        match (months.as_slice(), filler) {
+            ([month], false) => Some(WordMeaning::Month(*month)),
+            ([month], true) => Some(WordMeaning::WeekdayOrMonth(*month)),
+            (_, true) => Some(WordMeaning::Filler),
+            (_, false) => None,
+        }
+    }
+
+    /// `word` as whole names run together, trying the longest name first.
+    fn split(&self, word: &str) -> Option<Vec<WordMeaning>> {
+        if word.is_empty() {
+            return Some(Vec::new());
+        }
+        word.char_indices()
+            .map(|(at, ch)| at + ch.len_utf8())
+            .rev()
+            .find_map(|end| {
+                let meaning = self.meaning(&word[..end], false)?;
+                let mut rest = self.split(&word[end..])?;
+                rest.insert(0, meaning);
+                Some(rest)
+            })
+    }
+}
+
+/// The date and time fields write and read the UI language's dates and the
+/// user's clock.
+impl crate::date_fields::FieldText for DateFormats {
+    fn date(&self, date: NaiveDate) -> String {
+        DateFormats::date(self, DateStyle::WeekdayMedium, date)
+    }
+
+    fn parse_date(&self, text: &str, reference: NaiveDate) -> Option<NaiveDate> {
+        DateFormats::parse_date(self, text, reference)
+    }
+
+    fn month_title(&self, month: NaiveDate) -> String {
+        DateFormats::date(self, DateStyle::MonthYear, month)
+    }
+
+    fn month_name(&self, month0: u32) -> String {
+        self.month(month0, true).to_owned()
+    }
+
+    fn time(&self, minutes: u32) -> String {
+        DateFormats::time(self, minutes / 60, minutes % 60)
+    }
+
+    fn parse_time(&self, text: &str) -> Option<u32> {
+        DateFormats::parse_time(self, text).map(|(hour, minute)| hour * 60 + minute)
+    }
+
+    fn first_weekday(&self) -> Weekday {
+        self.first_weekday
+    }
+}
+
 thread_local! {
     // The UI thread formats every date, so each thread keeps its own formats
     // and tests running in parallel threads stay independent.
@@ -306,13 +718,27 @@ pub(crate) fn current() -> Rc<DateFormats> {
     CURRENT.with(|current| Rc::clone(&current.borrow()))
 }
 
-/// Loads the formats after the language or the time format changed. When
-/// they differ, the window rebuilds its date text on the next event-loop turn,
-/// outside whatever state the caller is holding.
+/// Loads the formats after the language, the time format or the first day of
+/// the week changed. When they differ, the window rebuilds its date text on
+/// the next event-loop turn, outside whatever state the caller is holding.
 pub(crate) fn reload(app: &AppWindow) {
     let preference = TimeFormat::parse(&app.get_time_format()).unwrap_or_default();
-    let formats = DateFormats::load(&app.global::<I18n>(), HourCycle::for_preference(preference));
+    let locale = time_locale();
+    let regional_weekday = regional_first_weekday(locale.as_deref());
+    let first_weekday = match FirstWeekday::parse(&app.get_first_weekday()).unwrap_or_default() {
+        FirstWeekday::Automatic => regional_weekday,
+        FirstWeekday::Monday => Weekday::Mon,
+        FirstWeekday::Sunday => Weekday::Sun,
+        FirstWeekday::Saturday => Weekday::Sat,
+    };
+    let formats = DateFormats::load(&app.global::<I18n>(), HourCycle::for_preference(preference))
+        .with_first_weekday(first_weekday);
     app.set_time_format_sample(formats.time(13, 30).into());
+    app.set_regional_first_weekday(
+        formats
+            .weekday(regional_weekday.num_days_from_monday(), false)
+            .into(),
+    );
     let changed = CURRENT.with(|current| {
         let mut current = current.borrow_mut();
         let changed = **current != formats;
@@ -325,6 +751,7 @@ pub(crate) fn reload(app: &AppWindow) {
         let app = app.as_weak();
         slint::Timer::single_shot(Duration::ZERO, move || {
             if let Some(app) = app.upgrade() {
+                crate::date_fields_ui::formats_changed(&app, &*current());
                 app.invoke_date_formats_changed();
             }
         });
@@ -355,8 +782,9 @@ const TWELVE_HOUR_LANGUAGES: [&str; 51] = [
     "tl", "to", "ur",
 ];
 
-/// The clock a locale such as `en_US.UTF-8` or `zh-Hans-TW` prefers.
-fn regional_hour_cycle(locale: Option<&str>) -> HourCycle {
+/// The language and region a locale such as `en_US.UTF-8` or `zh-Hans-TW`
+/// names, such as "en" and "US", or "zh" and "TW".
+fn language_and_region(locale: Option<&str>) -> (String, Option<String>) {
     let tag = locale
         .and_then(|locale| locale.split(['.', '@']).next())
         .unwrap_or_default();
@@ -368,6 +796,12 @@ fn regional_hour_cycle(locale: Option<&str>) -> HourCycle {
                 || (subtag.len() == 3 && subtag.bytes().all(|byte| byte.is_ascii_digit()))
         })
         .map(str::to_ascii_uppercase);
+    (language, region)
+}
+
+/// The clock a locale such as `en_US.UTF-8` or `zh-Hans-TW` prefers.
+fn regional_hour_cycle(locale: Option<&str>) -> HourCycle {
+    let (language, region) = language_and_region(locale);
     let twelve = match region.as_deref() {
         Some(region) => {
             let locale = (language.as_str(), region);
@@ -388,6 +822,64 @@ fn regional_hour_cycle(locale: Option<&str>) -> HourCycle {
     } else {
         HourCycle::TwentyFour
     }
+}
+
+/// Regions whose weeks start on Sunday, from CLDR 48 `weekData`. The others
+/// start them on Monday, but for those below.
+const SUNDAY_REGIONS: [&str; 56] = [
+    "AG", "AS", "BD", "BR", "BS", "BT", "BW", "BZ", "CA", "CO", "DM", "DO", "ET", "GT", "GU", "HK",
+    "HN", "ID", "IL", "IN", "IS", "JM", "JP", "KE", "KH", "KR", "LA", "MH", "MM", "MO", "MT", "MX",
+    "MZ", "NI", "NP", "PA", "PE", "PH", "PK", "PR", "PT", "PY", "SA", "SG", "SV", "TH", "TT", "TW",
+    "UM", "US", "VE", "VI", "WS", "YE", "ZA", "ZW",
+];
+
+/// Regions whose weeks start on Saturday.
+const SATURDAY_REGIONS: [&str; 14] = [
+    "AF", "BH", "DJ", "DZ", "EG", "IQ", "IR", "JO", "KW", "LY", "OM", "QA", "SD", "SY",
+];
+
+/// Regions whose weeks start on Friday.
+const FRIDAY_REGIONS: [&str; 1] = ["MV"];
+
+/// Languages whose likely region starts weeks on Sunday, for locales that
+/// name no region (CLDR 48 `likelySubtags`).
+const SUNDAY_LANGUAGES: [&str; 61] = [
+    "aa", "af", "am", "as", "bn", "ch", "cr", "dz", "en", "gn", "gu", "he", "hi", "id", "ik", "in",
+    "is", "iu", "iw", "ja", "jv", "jw", "ki", "km", "kn", "ko", "ks", "lo", "mh", "ml", "mr", "mt",
+    "my", "nd", "ne", "nr", "nv", "oj", "om", "or", "pa", "pt", "qu", "sa", "sd", "sm", "sn", "ss",
+    "st", "su", "ta", "te", "th", "ti", "tl", "tn", "ts", "ur", "ve", "xh", "zu",
+];
+
+/// Languages whose likely region starts weeks on Saturday.
+const SATURDAY_LANGUAGES: [&str; 4] = ["ae", "ar", "fa", "ps"];
+
+/// Languages whose likely region starts weeks on Friday.
+const FRIDAY_LANGUAGES: [&str; 1] = ["dv"];
+
+/// The day weeks start on where a locale such as `en_US.UTF-8` is used.
+fn regional_first_weekday(locale: Option<&str>) -> Weekday {
+    let (language, region) = language_and_region(locale);
+    let (key, days) = match region.as_deref() {
+        Some(region) => (
+            region,
+            [
+                (&SUNDAY_REGIONS[..], Weekday::Sun),
+                (&SATURDAY_REGIONS[..], Weekday::Sat),
+                (&FRIDAY_REGIONS[..], Weekday::Fri),
+            ],
+        ),
+        None => (
+            language.as_str(),
+            [
+                (&SUNDAY_LANGUAGES[..], Weekday::Sun),
+                (&SATURDAY_LANGUAGES[..], Weekday::Sat),
+                (&FRIDAY_LANGUAGES[..], Weekday::Fri),
+            ],
+        ),
+    };
+    days.into_iter()
+        .find(|(codes, _)| codes.binary_search(&key).is_ok())
+        .map_or(Weekday::Mon, |(_, day)| day)
 }
 
 /// The locale whose conventions govern times. POSIX systems can set the time
@@ -777,20 +1269,37 @@ mod tests {
     struct Translation {
         patterns: &'static [(PatternKey, &'static str)],
         months: Option<[&'static str; 12]>,
+        abbreviated_months: Option<[&'static str; 12]>,
+        standalone_months: Option<[&'static str; 12]>,
+        weekdays: Option<[&'static str; 7]>,
+        abbreviated_weekdays: Option<[&'static str; 7]>,
         day_periods: Option<(&'static str, &'static str)>,
         joins: Option<(&'static str, &'static str)>,
     }
 
     impl Vocabulary for Translation {
         fn month(&self, form: MonthForm, month: u32) -> String {
-            match (form, self.months) {
-                (MonthForm::Wide, Some(months)) => months[month as usize - 1].to_owned(),
-                _ => English.month(form, month),
+            let names = match form {
+                MonthForm::Wide => self.months,
+                MonthForm::Abbreviated => self.abbreviated_months,
+                MonthForm::Standalone => self.standalone_months,
+            };
+            match names {
+                Some(names) => names[month as usize - 1].to_owned(),
+                None => English.month(form, month),
             }
         }
 
         fn weekday(&self, abbreviated: bool, days_from_monday: u32) -> String {
-            English.weekday(abbreviated, days_from_monday)
+            let names = if abbreviated {
+                self.abbreviated_weekdays
+            } else {
+                self.weekdays
+            };
+            match names {
+                Some(names) => names[days_from_monday as usize].to_owned(),
+                None => English.weekday(abbreviated, days_from_monday),
+            }
         }
 
         fn day_period(&self, pm: bool) -> String {
@@ -994,6 +1503,354 @@ mod tests {
     }
 
     #[test]
+    fn typed_dates_follow_the_language_order_or_iso() {
+        let english = DateFormats::english(HourCycle::TwentyFour);
+        let reference = date(2026, 6, 15);
+        let october = Some(date(2026, 10, 22));
+        for (text, expected) in [
+            ("Thu, Oct 22, 2026", october),
+            ("Oct 22, 2026", october),
+            ("october 22 2026", october),
+            ("22 Oct 2026", october),
+            ("THURSDAY, OCTOBER 22, 2026", october),
+            ("Thurs Oct 22 2026", october),
+            ("Sept 3, 2026", Some(date(2026, 9, 3))),
+            ("2026-10-22", october),
+            ("2026/1/5", Some(date(2026, 1, 5))),
+            ("10/22/2026", october),
+            ("10.22.2026", october),
+            ("10 22 2026", october),
+            ("10/22/26", october),
+            ("10/22", october),
+            ("Oct 22", october),
+            // A weekday left from before an edit doesn't contradict the day.
+            ("Mon, Oct 22, 2026", october),
+            ("２０２６－１０－２２", october),
+            ("22/10/2026", None),
+            ("Feb 30, 2026", None),
+            ("Oct Nov 22, 2026", None),
+            ("Ju 22, 2026", None),
+            ("tomorrow", None),
+            ("", None),
+            ("2026", None),
+            ("2026-10", None),
+            ("10/22/2026 9:00", None),
+            ("0000-01-01", None),
+            ("12026-01-01", None),
+            ("10/22/202", None),
+            ("100/22/2026", None),
+        ] {
+            assert_eq!(english.parse_date(text, reference), expected, "{text:?}");
+        }
+
+        // Without its year, the date nearest the reference.
+        assert_eq!(
+            english.parse_date("Jan 3", date(2026, 12, 30)),
+            Some(date(2027, 1, 3))
+        );
+        assert_eq!(
+            english.parse_date("12/30", date(2026, 1, 2)),
+            Some(date(2025, 12, 30))
+        );
+        assert_eq!(
+            english.parse_date("Feb 29", date(2027, 6, 1)),
+            Some(date(2028, 2, 29))
+        );
+        // ICU's own example: within 80 years before and 20 after.
+        let icu = date(1997, 1, 1);
+        assert_eq!(english.parse_date("01/11/12", icu), Some(date(2012, 1, 11)));
+        assert_eq!(english.parse_date("05/04/64", icu), Some(date(1964, 5, 4)));
+        assert_eq!(
+            english.parse_date("1/1/46", reference),
+            Some(date(1946, 1, 1))
+        );
+        assert_eq!(
+            english.parse_date("1/1/45", reference),
+            Some(date(2045, 1, 1))
+        );
+        // Names run together are tried by length, which a long paste skips.
+        assert_eq!(english.parse_date(&"x".repeat(65), reference), None);
+    }
+
+    #[test]
+    fn translated_dates_read_their_own_names_and_order() {
+        let reference = date(2026, 6, 15);
+        let german = DateFormats::from_vocabulary(
+            &Translation {
+                patterns: &[
+                    (PatternKey::ShortDate, "dd.MM.yy"),
+                    (PatternKey::Date, "d. MMM y"),
+                    (PatternKey::WeekdayDate, "EEE, d. MMM y"),
+                ],
+                months: Some([
+                    "Januar",
+                    "Februar",
+                    "März",
+                    "April",
+                    "Mai",
+                    "Juni",
+                    "Juli",
+                    "August",
+                    "September",
+                    "Oktober",
+                    "November",
+                    "Dezember",
+                ]),
+                abbreviated_months: Some([
+                    "Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.",
+                    "Nov.", "Dez.",
+                ]),
+                abbreviated_weekdays: Some(["Mo.", "Di.", "Mi.", "Do.", "Fr.", "Sa.", "So."]),
+                ..Default::default()
+            },
+            HourCycle::TwentyFour,
+        );
+        for text in [
+            "Do., 22. Okt. 2026",
+            "22.10.26",
+            "22.10.2026",
+            "22. Oktober 2026",
+            "22.10.",
+            "2026-10-22",
+        ] {
+            assert_eq!(
+                german.parse_date(text, reference),
+                Some(date(2026, 10, 22)),
+                "{text:?}"
+            );
+        }
+        assert_eq!(german.parse_date("10/22/2026", reference), None);
+
+        // Spanish names Tuesday and March alike.
+        let spanish = DateFormats::from_vocabulary(
+            &Translation {
+                patterns: &[
+                    (PatternKey::ShortDate, "d MMM y"),
+                    (PatternKey::Date, "d MMM y"),
+                    (PatternKey::WeekdayDate, "EEE, d MMM y"),
+                ],
+                abbreviated_months: Some([
+                    "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov",
+                    "dic",
+                ]),
+                abbreviated_weekdays: Some(["lun", "mar", "mié", "jue", "vie", "sáb", "dom"]),
+                ..Default::default()
+            },
+            HourCycle::TwentyFour,
+        );
+        let march = Some(date(2026, 3, 3));
+        assert_eq!(spanish.parse_date("mar, 3 mar 2026", reference), march);
+        assert_eq!(spanish.parse_date("3 mar 2026", reference), march);
+        assert_eq!(
+            spanish.parse_date("mar, 7 abr 2026", reference),
+            Some(date(2026, 4, 7))
+        );
+        assert_eq!(
+            spanish.parse_date("mar, 6 oct 2026", reference),
+            Some(date(2026, 10, 6))
+        );
+        assert_eq!(spanish.parse_date("mar, 03/03/2026", reference), march);
+
+        // Turkish keeps a dotted and a dotless i apart.
+        let turkish = DateFormats::from_vocabulary(
+            &Translation {
+                patterns: &[(PatternKey::WeekdayDate, "d MMM y EEE")],
+                months: Some([
+                    "Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos",
+                    "Eylül", "Ekim", "Kasım", "Aralık",
+                ]),
+                abbreviated_months: Some([
+                    "Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas",
+                    "Ara",
+                ]),
+                abbreviated_weekdays: Some(["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]),
+                ..Default::default()
+            },
+            HourCycle::TwentyFour,
+        );
+        assert_eq!(
+            turkish.parse_date("22 EKİM 2026", reference),
+            Some(date(2026, 10, 22))
+        );
+        assert_eq!(
+            turkish.parse_date("5 KASIM 2026 PER", reference),
+            Some(date(2026, 11, 5))
+        );
+
+        // Chinese runs the day's sign and the weekday together.
+        let chinese = DateFormats::from_vocabulary(
+            &Translation {
+                patterns: &[
+                    (PatternKey::ShortDate, "y/M/d"),
+                    (PatternKey::Date, "y年M月d日"),
+                    (PatternKey::WeekdayDate, "y年M月d日EEE"),
+                ],
+                abbreviated_weekdays: Some([
+                    "周一", "周二", "周三", "周四", "周五", "周六", "周日",
+                ]),
+                ..Default::default()
+            },
+            HourCycle::TwentyFour,
+        );
+        for text in [
+            "2026年10月22日周四",
+            "2026年10月22日",
+            "2026/10/22",
+            "10/22",
+            "２０２６年１０月２２日",
+        ] {
+            assert_eq!(
+                chinese.parse_date(text, reference),
+                Some(date(2026, 10, 22)),
+                "{text:?}"
+            );
+        }
+        assert_eq!(chinese.parse_date("2026年10月22日周", reference), None);
+    }
+
+    /// A language's vocabulary as its catalog in lang/ translates it.
+    struct Catalogued(std::collections::HashMap<(String, String), String>);
+
+    impl Catalogued {
+        fn load(path: &std::path::Path) -> Option<Self> {
+            let catalog = std::fs::read_to_string(path).ok()?;
+            let mut entries = std::collections::HashMap::new();
+            for entry in catalog.split("\n\n") {
+                let field = |name: &str| {
+                    entry
+                        .lines()
+                        .find_map(|line| line.strip_prefix(name))
+                        .map(|value| value.trim_matches('"').replace("\\\"", "\""))
+                };
+                if let (Some(id), Some(translation)) = (field("msgid "), field("msgstr "))
+                    && !id.is_empty()
+                    && !translation.is_empty()
+                {
+                    entries.insert((field("msgctxt ").unwrap_or_default(), id), translation);
+                }
+            }
+            Some(Self(entries))
+        }
+
+        fn get(&self, context: &str, id: &str) -> String {
+            self.0
+                .get(&(context.to_owned(), id.to_owned()))
+                .cloned()
+                .unwrap_or_else(|| id.to_owned())
+        }
+    }
+
+    /// The context each pattern has in `ui/app.slint`.
+    fn pattern_context(key: PatternKey) -> &'static str {
+        match key {
+            PatternKey::ShortDayMonth => {
+                "date pattern (CLDR): day and month of recent mail in lists"
+            }
+            PatternKey::ShortDate => {
+                "date pattern (CLDR): date of older mail in lists, keep it short"
+            }
+            PatternKey::Date => "date pattern (CLDR): a date on its own",
+            PatternKey::WeekdayDate => "date pattern (CLDR): a date with its weekday",
+            PatternKey::WeekdayDayMonth => "date pattern (CLDR): day heading in the agenda",
+            PatternKey::MonthYear => {
+                "date pattern (CLDR): month heading, LLLL is the month name on its own"
+            }
+            PatternKey::SameMonthStart => {
+                "date pattern (CLDR): first date of a range within one month"
+            }
+            PatternKey::SameMonthEnd => {
+                "date pattern (CLDR): last date of a range within one month"
+            }
+            PatternKey::SameYearStart => {
+                "date pattern (CLDR): first date of a range within one year"
+            }
+            PatternKey::SameYearEnd => "date pattern (CLDR): last date of a range within one year",
+            PatternKey::Time24 => "time pattern (CLDR): 24-hour clock",
+            PatternKey::Time12 => "time pattern (CLDR): 12-hour clock, a is AM or PM",
+            PatternKey::Hour12 => "time pattern (CLDR): whole hour on a 12-hour clock",
+        }
+    }
+
+    impl Vocabulary for Catalogued {
+        fn month(&self, form: MonthForm, month: u32) -> String {
+            let context = match form {
+                MonthForm::Abbreviated => "abbreviated month in a date",
+                MonthForm::Wide => "month in a date",
+                MonthForm::Standalone => "month on its own",
+            };
+            self.get(context, &English.month(form, month))
+        }
+
+        fn weekday(&self, abbreviated: bool, days_from_monday: u32) -> String {
+            self.get("", &English.weekday(abbreviated, days_from_monday))
+        }
+
+        fn day_period(&self, pm: bool) -> String {
+            self.get("time of day", &English.day_period(pm))
+        }
+
+        fn yesterday(&self) -> String {
+            self.get("", "Yesterday")
+        }
+
+        fn pattern(&self, key: PatternKey) -> String {
+            self.get(pattern_context(key), key.english())
+        }
+
+        fn join(&self, key: JoinKey) -> String {
+            let context = match key {
+                JoinKey::Range => "date range",
+                JoinKey::DateAtTime => "date and time",
+            };
+            self.get(context, key.english())
+        }
+    }
+
+    /// A date field shows its date with its weekday and reads back whatever
+    /// it shows, in every language.
+    #[test]
+    fn every_language_reads_back_the_dates_it_prints() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let source = std::fs::read_to_string(root.join("ui/app.slint")).unwrap();
+        for key in PatternKey::ALL {
+            let message = format!("@tr(\"{}\" => \"{}\")", pattern_context(key), key.english());
+            assert!(source.contains(&message), "{message}");
+        }
+        let mut languages = vec![("en".to_owned(), DateFormats::english(HourCycle::TwentyFour))];
+        for language in std::fs::read_dir(root.join("lang")).unwrap() {
+            let language = language.unwrap().path();
+            if let Some(catalog) = Catalogued::load(&language.join("LC_MESSAGES/flectar-mail.po")) {
+                let name = language.file_name().unwrap().to_string_lossy().into_owned();
+                languages.push((
+                    name,
+                    DateFormats::from_vocabulary(&catalog, HourCycle::TwentyFour),
+                ));
+            }
+        }
+        assert!(languages.len() > 10, "{}", languages.len());
+        let reference = date(2026, 6, 15);
+        for (language, formats) in &languages {
+            for day in date(2025, 12, 1)
+                .iter_days()
+                .take_while(|day| *day <= date(2028, 3, 31))
+            {
+                for style in [
+                    DateStyle::WeekdayMedium,
+                    DateStyle::Medium,
+                    DateStyle::Short,
+                ] {
+                    let text = formats.date(style, day);
+                    assert_eq!(
+                        formats.parse_date(&text, reference),
+                        Some(day),
+                        "{language} {style:?} {text:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn patterns_quote_literals_and_reject_unknown_symbols() {
         assert_eq!(
             Pattern::parse("d 'de' MMMM 'de' y").unwrap().0[1],
@@ -1128,5 +1985,50 @@ mod tests {
         }
         assert!(TWELVE_HOUR_REGIONS.is_sorted());
         assert!(TWELVE_HOUR_LANGUAGES.is_sorted());
+    }
+
+    #[test]
+    fn regional_weeks_start_as_cldr_has_them() {
+        for (locale, expected) in [
+            (Some("en_US.UTF-8"), Weekday::Sun),
+            (Some("en-GB"), Weekday::Mon),
+            (Some("en"), Weekday::Sun),
+            (Some("de_DE.UTF-8@euro"), Weekday::Mon),
+            (Some("pt-BR"), Weekday::Sun),
+            (Some("pt-PT"), Weekday::Sun),
+            (Some("es-419"), Weekday::Mon),
+            (Some("zh-Hant-TW"), Weekday::Sun),
+            (Some("zh"), Weekday::Mon),
+            (Some("ja_JP"), Weekday::Sun),
+            (Some("ar-EG"), Weekday::Sat),
+            (Some("ar"), Weekday::Sat),
+            (Some("ar-MA"), Weekday::Mon),
+            (Some("fa_IR"), Weekday::Sat),
+            (Some("dv-MV"), Weekday::Fri),
+            (Some("en-001"), Weekday::Mon),
+            (Some("C"), Weekday::Mon),
+            (None, Weekday::Mon),
+        ] {
+            assert_eq!(regional_first_weekday(locale), expected, "{locale:?}");
+        }
+        for codes in [
+            &SUNDAY_REGIONS[..],
+            &SATURDAY_REGIONS[..],
+            &FRIDAY_REGIONS[..],
+            &SUNDAY_LANGUAGES[..],
+            &SATURDAY_LANGUAGES[..],
+            &FRIDAY_LANGUAGES[..],
+        ] {
+            assert!(codes.is_sorted());
+        }
+    }
+
+    #[test]
+    fn formats_start_weeks_on_monday_until_told_otherwise() {
+        let formats = DateFormats::english(HourCycle::TwentyFour);
+        assert_eq!(formats.first_weekday(), Weekday::Mon);
+        let sunday = formats.with_first_weekday(Weekday::Sun);
+        assert_eq!(sunday.first_weekday(), Weekday::Sun);
+        assert_ne!(sunday, DateFormats::english(HourCycle::TwentyFour));
     }
 }

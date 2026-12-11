@@ -1,7 +1,10 @@
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
 import { Button } from "../components/button.slint";
-import { LineEdit, ToolbarIconButton } from "../components/controls.slint";
+import { ToolbarIconButton } from "../components/controls.slint";
+import { DateField } from "../components/date-field.slint";
+import { DateTimeFields } from "../components/date-time-fields.slint";
+import { TimeField } from "../components/time-field.slint";
 
 // One preset time in the time picker.
 export struct WhenChoice {
@@ -21,15 +24,17 @@ export global WhenUi {
     // What the time is for: "snooze", "send" or "remind".
     in property <string> purpose: "snooze";
     in property <[WhenChoice]> choices: [];
-    // "Pick date and time", prefilled with tomorrow morning.
+    // "Pick date and time", prefilled with tomorrow morning: an ISO 8601
+    // date and minutes after midnight. The date can't be before `earliest`,
+    // the day the picker opened.
     in-out property <string> date;
-    in-out property <string> time;
-    in property <string> time-placeholder;
+    in-out property <int> minutes: -1;
+    in property <string> earliest;
     // Why the picked date and time were refused: "invalid" or "past", or
     // empty.
     in-out property <string> error;
     callback choose(/* index */ int);
-    callback choose-custom(/* date */ string, /* time */ string);
+    callback choose-custom(/* date */ string, /* minutes */ int);
 
     public pure function label(kind: string) -> string {
         if kind == "later-today" { return @tr("Later today"); }
@@ -96,6 +101,133 @@ export global ReminderUi {
     callback dismiss();
 }
 
+// "Pick date and time": the date and time fields, side by side or one under
+// the other when the row is too narrow for both, as in the event editor.
+// What is wrong with them shows under them, and the picker's button comes
+// last.
+component WhenFields inherits VerticalLayout {
+    in property <bool> compact;
+    // What the button says, such as "Snooze".
+    in property <string> confirm;
+
+    private property <length> field-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+    // The room each field needs for its text, its padding and its button.
+    private property <length> date-room: date-probe.preferred-width + 24px + root.field-height;
+    private property <length> time-room: max(time-probe.preferred-width, wide-time-probe.preferred-width) + 24px + root.field-height;
+    private property <bool> stacked: fields.width < root.date-room + root.time-room + 8px;
+
+    // Reads what was typed and asks for that time, or moves to the field
+    // whose text isn't a date or a time, which then says why.
+    function pick() {
+        let date-read = date-field.commit();
+        let time-read = time-field.commit();
+        if !date-read {
+            date-field.focus();
+        } else if !time-read {
+            time-field.focus();
+        } else {
+            WhenUi.choose-custom(WhenUi.date, WhenUi.minutes);
+        }
+    }
+
+    fields := Rectangle {
+        height: root.stacked ? 2 * root.field-height + 8px : root.field-height;
+
+        date-probe := Text {
+            x: 0px;
+            y: 0px;
+            visible: false;
+            text: DateTimeFields.format-date("2026-09-30", DateTimeFields.revision);
+            font-size: TypeScale.body;
+        }
+        time-probe := Text {
+            x: 0px;
+            y: 0px;
+            visible: false;
+            text: DateTimeFields.format-time(22 * 60 + 58, DateTimeFields.revision);
+            font-size: TypeScale.body;
+        }
+        // Zeros are wider than most digits.
+        wide-time-probe := Text {
+            x: 0px;
+            y: 0px;
+            visible: false;
+            text: DateTimeFields.format-time(20 * 60, DateTimeFields.revision);
+            font-size: TypeScale.body;
+        }
+
+        date-field := DateField {
+            x: 0px;
+            y: 0px;
+            width: root.stacked ? parent.width : parent.width - time-field.width - 8px;
+            height: root.field-height;
+            value <=> WhenUi.date;
+            earliest: WhenUi.earliest;
+            label: @tr("Date");
+            picker-label: @tr("Choose date");
+            compact: root.compact;
+            edited => { WhenUi.error = ""; }
+            accepted => { root.pick(); }
+        }
+
+        time-field := TimeField {
+            x: root.stacked ? 0px : parent.width - self.width;
+            y: root.stacked ? root.field-height + 8px : 0px;
+            // Two fifths of the row, within what each field needs.
+            width: root.stacked ? parent.width
+                : max(root.time-room, min((parent.width - 8px) * 0.4, parent.width - 8px - root.date-room));
+            height: root.field-height;
+            minutes <=> WhenUi.minutes;
+            label: @tr("Time");
+            list-label: @tr("Choose time");
+            compact: root.compact;
+            edited => { WhenUi.error = ""; }
+            accepted => { root.pick(); }
+        }
+    }
+
+    // Kept in place while empty, so that screen readers read a new mistake.
+    Text {
+        height: self.text == "" ? 0px : self.preferred-height + 6px;
+        vertical-alignment: bottom;
+        text: date-field.error != "" ? date-field.error
+            : time-field.error != "" ? time-field.error
+            : WhenUi.error == "past" ? @tr("Choose a time in the future.")
+            : WhenUi.error != "" ? @tr("Enter a date such as {}", DateTimeFields.format-date(DateTimeFields.today, DateTimeFields.revision))
+            : "";
+        color: AppTheme.destructive-text;
+        font-size: TypeScale.caption;
+        wrap: word-wrap;
+        accessible-live-region: polite;
+    }
+
+    // The whole row on a phone, as the picker's other rows.
+    if root.compact : VerticalLayout {
+        padding-top: 8px;
+
+        Button {
+            height: root.field-height;
+            text: root.confirm;
+            primary: true;
+            clicked => { root.pick(); }
+        }
+    }
+
+    if !root.compact : HorizontalLayout {
+        padding-top: 8px;
+        alignment: end;
+
+        Button {
+            width: max(64px, self.content-width);
+            height: root.field-height;
+            text: root.confirm;
+            primary: true;
+            clicked => { root.pick(); }
+        }
+    }
+
+}
+
 export component WhenDialog inherits Rectangle {
     in property <bool> compact: false;
 
@@ -122,10 +254,6 @@ export component WhenDialog inherits Rectangle {
         if root.highlighted < 0 || root.highlighted >= WhenUi.choices.length { return; }
         WhenUi.open = false;
         WhenUi.choose(root.highlighted);
-    }
-
-    function pick() {
-        WhenUi.choose-custom(WhenUi.date, WhenUi.time);
     }
 
     init => {
@@ -270,65 +398,9 @@ export component WhenDialog inherits Rectangle {
                     font-weight: 600;
                 }
 
-                if !root.compact : HorizontalLayout {
-                    spacing: 8px;
-                    LineEdit {
-                        height: LayoutMetrics.medium-control-height;
-                        text <=> WhenUi.date;
-                        placeholder-text: "YYYY-MM-DD";
-                        input-label: @tr("Date");
-                        accepted => { root.pick(); }
-                    }
-                    LineEdit {
-                        width: 110px;
-                        height: LayoutMetrics.medium-control-height;
-                        text <=> WhenUi.time;
-                        placeholder-text: WhenUi.time-placeholder;
-                        input-label: @tr("Time");
-                        accepted => { root.pick(); }
-                    }
-                    Button {
-                        height: LayoutMetrics.medium-control-height;
-                        text: root.confirm;
-                        primary: true;
-                        clicked => { root.pick(); }
-                    }
-                }
-
-                if root.compact : VerticalLayout {
-                    spacing: 8px;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        LineEdit {
-                            height: LayoutMetrics.touch-target;
-                            text <=> WhenUi.date;
-                            placeholder-text: "YYYY-MM-DD";
-                            input-label: @tr("Date");
-                            accepted => { root.pick(); }
-                        }
-                        LineEdit {
-                            width: 110px;
-                            height: LayoutMetrics.touch-target;
-                            text <=> WhenUi.time;
-                            placeholder-text: WhenUi.time-placeholder;
-                            input-label: @tr("Time");
-                            accepted => { root.pick(); }
-                        }
-                    }
-                    Button {
-                        height: LayoutMetrics.touch-target;
-                        text: root.confirm;
-                        primary: true;
-                        clicked => { root.pick(); }
-                    }
-                }
-
-                if WhenUi.error != "" : Text {
-                    text: WhenUi.error == "past" ? @tr("Choose a time in the future.")
-                        : @tr("Enter the date as YYYY-MM-DD and a time, such as {}.", WhenUi.time-placeholder);
-                    color: AppTheme.destructive;
-                    font-size: TypeScale.caption;
-                    wrap: word-wrap;
+                WhenFields {
+                    compact: root.compact;
+                    confirm: root.confirm;
                 }
             }
         }

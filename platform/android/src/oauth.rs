@@ -387,11 +387,19 @@ impl OAuthRedirectBroker for AndroidOAuthBroker {
         scopes: &[&str],
         interactive: bool,
     ) -> Option<Result<PlatformAuthorization>> {
-        if provider == Provider::Gmail {
-            Some(self.authorize_google(scopes, interactive).await)
-        } else {
-            None
+        if provider != Provider::Gmail {
+            return None;
         }
+        // Play services takes this copy to the Cloud project that registered
+        // its signing key. New consent goes there only where it may, while
+        // tokens already granted keep coming.
+        if interactive && !flectar_mail::platform::google_sign_in_available() {
+            return Some(Err(CoreError::Auth(
+                "this copy of the app can't sign in with Google; use a Google app password for Gmail"
+                    .into(),
+            )));
+        }
+        Some(self.authorize_google(scopes, interactive).await)
     }
 }
 

@@ -238,8 +238,6 @@ fixture_row!(MailListEntry {
     group_kind,
     group_count,
     expanded,
-    show_row,
-    reveal_row,
     email_index,
     email
 });

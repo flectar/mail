@@ -65,6 +65,10 @@ export component NoticeToast inherits Rectangle {
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
+            // A long notice stops at ten lines, the last ending in "…".
+            // Eliding also lets the text be narrower than its longest word,
+            // which then breaks across lines: a server's code or a long
+            // address can't widen the notice and push Close out of reach.
             Text {
                 height: max(20px, self.preferred-height);
                 text: root.text;
@@ -72,6 +76,8 @@ export component NoticeToast inherits Rectangle {
                 font-size: TypeScale.secondary;
                 vertical-alignment: center;
                 wrap: word-wrap;
+                overflow: elide;
+                max-lines: 10;
             }
         }
         if root.action-label != "" : NoticeButton {

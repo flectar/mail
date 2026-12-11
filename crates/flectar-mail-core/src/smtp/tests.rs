@@ -534,3 +534,36 @@ fn a_shared_mailbox_signs_in_to_smtp_as_its_outlook_account() {
         "user=delegate@contoso.test\x01auth=Bearer token\x01\x01"
     );
 }
+
+/// Exchange Online follows a refusal with diagnostics for Microsoft, which
+/// filled a whole window when Microsoft refused a shared mailbox's message
+/// (PR #655). Errors keep only what names the cause.
+#[test]
+fn smtp_errors_leave_out_exchanges_diagnostics() {
+    let send_as_denied = "permanent error (554): 5.2.252 SendAsDenied; megan@contoso.test not allowed to send as sales@contoso.test; STOREDRV.Submission.Exception:SendAsDeniedException.MapiExceptionSendAsDenied; Failed to process message due to a permanent exception with message [BeginDiagnosticData]Cannot submit message. 1.84300:0A000000, 1.84300:0E000000, 1.73948:00000000, 5.50564:00000000532D312D352D32312D3730313433393238312D3334323036333034302D, 1.42738:05000000, 0.37698:81000000 [Hostname=AM0PR04MB1234.eurprd04.prod.outlook.com]";
+    assert_eq!(
+        without_exchange_diagnostics(send_as_denied),
+        "permanent error (554): 5.2.252 SendAsDenied; megan@contoso.test not allowed to send as sales@contoso.test"
+    );
+    // Exchange's older reply names the cause only in its exception.
+    assert_eq!(
+        without_exchange_diagnostics(
+            "permanent error (554): 5.2.0 STOREDRV.Submission.Exception:SendAsDeniedException.MapiExceptionSendAsDenied; Failed to process message due to a permanent exception with message Cannot submit message. 16.55847:6C0F0000, 0.35180:0A00D681, 255.23226:00000000 [Hostname=BY2PR0101MB1478.prod.exchangelabs.com]"
+        ),
+        "permanent error (554): 5.2.0 STOREDRV.Submission.Exception:SendAsDeniedException.MapiExceptionSendAsDenied"
+    );
+    assert_eq!(
+        without_exchange_diagnostics(
+            "permanent error (550): 5.2.252 SendAsDenied; Sender throttled due to continuous send as denied errors. [Hostname=AM0PR04MB1234.eurprd04.prod.outlook.com]"
+        ),
+        "permanent error (550): 5.2.252 SendAsDenied; Sender throttled due to continuous send as denied errors."
+    );
+    // Other replies stay whole.
+    for reply in [
+        "permanent error (554): 5.7.1 Message refused",
+        "permanent error (535): 5.7.139 Authentication unsuccessful, SmtpClientAuthentication is disabled for the Tenant. Visit https://aka.ms/smtp_auth_disabled for more information. [SN4PR0501CA0056.namprd05.prod.outlook.com 2026-12-08T21:00:00.000Z 08DD1A2B3C4D5E6F]",
+        "transient error (451): 4.3.0 Try again later;",
+    ] {
+        assert_eq!(without_exchange_diagnostics(reply), reply);
+    }
+}

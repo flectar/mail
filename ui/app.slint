@@ -1,4 +1,6 @@
 export { AccountMailPreferences, SignatureChoice } from "components/account-mail-preferences.slint";
+export { CalendarEditorCalendars, CalendarEditorProblem, CalendarEditorTarget, CalendarEditorTimes } from "dialogs/calendar-event-dialog.slint";
+export { DateGridDay, DateStep, DateTimeFields } from "components/date-time-fields.slint";
 import { OpenPgpReader } from "components/account-mail-preferences.slint";
 import { MailAttachments } from "models.slint";
 import { ReaderUi } from "reader-ui.slint";
@@ -21,6 +23,7 @@ export { LinkServices, LinkServiceRow } from "link-services.slint";
 export { RendererSettings } from "renderer-settings.slint";
 export { WindowChrome } from "window-chrome.slint";
 export { AppIcon, AppIconVariant } from "app-icon.slint";
+export { AndroidSigning } from "android-signing.slint";
 export { DefaultEmailApp } from "default-email-app.slint";
 export { SystemNotifications } from "system-notifications.slint";
 export { Updates } from "updates.slint";
@@ -494,6 +497,9 @@ export global I18n {
         if (key == "Time format updated for this session.") { return @tr("Time format updated for this session."); }
         if (key == "Time format preference saved.") { return @tr("Time format preference saved."); }
         if (key == "Could not save time format: {}") { return @tr("Could not save time format: {}", argument); }
+        if (key == "First day of week updated for this session.") { return @tr("First day of week updated for this session."); }
+        if (key == "First day of week saved.") { return @tr("First day of week saved."); }
+        if (key == "Could not save first day of week: {}") { return @tr("Could not save first day of week: {}", argument); }
         if (key == "Sidebar icon style updated for this session.") { return @tr("Sidebar icon style updated for this session."); }
         if (key == "Sidebar icon preference saved.") { return @tr("Sidebar icon preference saved."); }
         if (key == "Could not save sidebar icon preference: {}") { return @tr("Could not save sidebar icon preference: {}", argument); }
@@ -711,6 +717,7 @@ export global I18n {
     ui-message-calendar(key, argument, second-argument, third-argument) => {
         if (key == "Local calendar") { return @tr("Local calendar"); }
         if (key == "Calendar") { return @tr("Calendar"); }
+        if (key == "Choose a calendar before saving.") { return @tr("Choose a calendar before saving."); }
         if (key == "Could not load calendar: {}") { return @tr("Could not load calendar: {}", argument); }
         if (key == "Calendar shown and syncing.") { return @tr("Calendar shown and syncing."); }
         if (key == "Calendar hidden and sync paused.") { return @tr("Calendar hidden and sync paused."); }
@@ -747,17 +754,17 @@ export global I18n {
         if (key == "The text changed while the AI server worked, so it stays as it is.") { return @tr("The text changed while the AI server worked, so it stays as it is."); }
         if (key == "Changed by AI. Check it before you send it. Undo restores your text.") { return @tr("Changed by AI. Check it before you send it. Undo restores your text."); }
         if (key == "The AI server found nothing to change.") { return @tr("The AI server found nothing to change."); }
+        // Display language: the first choice, which follows the system.
+        if (key == "System language") { return @tr("System language"); }
         // Translate into: the language translations go into until one is chosen.
         if (key == "Automatic ({})") { return @tr("Automatic ({})", argument); }
         if (key == "Could not mark all as read: {}") { return @tr("Could not mark all as read: {}", argument); }
-        if (key == "Use YYYY-MM-DD for the date and a time such as {}.") { return @tr("Use YYYY-MM-DD for the date and a time such as {}.", argument); }
-        if (key == "Event duration must be a number of minutes.") { return @tr("Event duration must be a number of minutes."); }
-        if (key == "Add a title and choose a duration from 15 to 1440 minutes.") { return @tr("Add a title and choose a duration from 15 to 1440 minutes."); }
-        if (key == "That local time does not exist in the current time zone.") { return @tr("That local time does not exist in the current time zone."); }
+        if (key == "Add an event title.") { return @tr("Add an event title."); }
         if (key == "This event changed since you opened it. Open it again to edit it.") { return @tr("This event changed since you opened it. Open it again to edit it."); }
         if (key == "Could not save event: {}") { return @tr("Could not save event: {}", argument); }
         if (key == "Event saved, but refresh failed: {}") { return @tr("Event saved, but refresh failed: {}", argument); }
-        if (key == "Event saved. Provider sync will run when enabled.") { return @tr("Event saved. Provider sync will run when enabled."); }
+        if (key == "Event saved on this device only. It will not sync to a calendar server.") { return @tr("Event saved on this device only. It will not sync to a calendar server."); }
+        if (key == "Event saved. Changes are queued for its calendar server.") { return @tr("Event saved. Changes are queued for its calendar server."); }
         return "";
     }
 
@@ -1052,6 +1059,7 @@ export global I18n {
         if (key == "Saved.") { return @tr("Saved."); }
         if (key == "Could not save automatic replies: {}") { return @tr("Could not save automatic replies: {}", argument); }
         if (key == "Add app keys in Sign-in settings to enable this provider.") { return @tr("Add app keys in Sign-in settings to enable this provider."); }
+        if (key == "Gmail can’t sign in with Google in this copy of the app. Add it with a Google app password instead.") { return @tr("Gmail can’t sign in with Google in this copy of the app. Add it with a Google app password instead."); }
         if (key == "Choose Gmail or Outlook OAuth.") { return @tr("Choose Gmail or Outlook OAuth."); }
         if (key == "Complete sign-in in your browser, or choose Cancel here.") { return @tr("Complete sign-in in your browser, or choose Cancel here."); }
         if (key == "Cancelling browser sign-in…") { return @tr("Cancelling browser sign-in…"); }
@@ -1123,8 +1131,10 @@ export component ComposerWindow inherits Window {
 
     init => {
         root.apply-theme();
+        PopupMenuSpace.window-width = self.width;
         PopupMenuSpace.window-height = self.height;
     }
+    changed width => { PopupMenuSpace.window-width = self.width; }
     changed height => { PopupMenuSpace.window-height = self.height; }
     changed theme => { root.apply-theme(); }
     request-close => { composer.back-requested(); }
@@ -1266,6 +1276,7 @@ export component AppWindow inherits Window {
     // The effective language selection, forwarded to a native host app language.
     callback app_language_changed(string, string);
     callback save_time_format(string);
+    callback save_first_weekday(string);
     callback save_sidebar_icon_style(bool);
     callback save_notification_settings(bool, bool, string);
     callback save_unread_badge(bool);
@@ -1347,9 +1358,10 @@ export component AppWindow inherits Window {
     // RECURRENCE-ID (else empty).
     callback calendar-edit-event(int, string);
     callback calendar-delete-event(int, string);
-    // The title, date, start time, duration and color, and whether the change
-    // is for every event in a repeating series.
-    callback calendar-save-event(string, string, string, string, int, bool);
+    // Saves the event in the editor, whose times are in CalendarEditorTimes;
+    // the argument is whether the change is for every event in a repeating
+    // series.
+    callback calendar-save-event(bool);
     callback select-contact(int);
     callback search-contacts(string);
     callback select-contact-scope(string);
@@ -1404,6 +1416,9 @@ export component AppWindow inherits Window {
     in property <[SidebarRow]> sidebar_rows: [];
     in-out property <string> folder_filter_query: "";
     in property <[AccountRow]> connected_accounts: [];
+    // Whether the mail list can hold more than one account's mail, so its
+    // rows name each message's account.
+    in property <bool> mail_spans_accounts: true;
     in property <bool> has_device_mail: false;
     in property <bool> mail_export_running: false;
     in property <LocalizedMessage> mail-export-message;
@@ -1493,10 +1508,7 @@ export component AppWindow inherits Window {
     out property <bool> calendar_editor_shown: root.calendar_editor_open && root.active_view == "calendar";
     in-out property <bool> calendar_event_editing: false;
     in-out property <string> calendar_event_title: "";
-    in-out property <string> calendar_event_date: "";
-    in-out property <string> calendar_event_time: "09:00";
-    in-out property <string> calendar_event_duration: "60";
-    in-out property <int> calendar_event_color: 0;
+    in-out property <string> calendar_event_location: "";
     // The event edited is one of a repeating series, and the date it had.
     in-out property <bool> calendar_event_repeats: false;
     in-out property <string> calendar_event_opened_date: "";
@@ -1662,9 +1674,18 @@ export component AppWindow inherits Window {
     in-out property <string> workspace_layout: "default";
     in-out property <length> workspace_list_pane_width: LayoutMetrics.list-pane-width;
     in-out property <string> language_mode: "system";
+    // Settings' Display language choices, "system" first, with their codes.
+    in property <[string]> language_choices;
+    in property <[string]> language_codes;
+    in property <int> language_index;
     // "automatic" follows the regional clock; "12h" and "24h" fix it.
     in-out property <string> time_format: "automatic";
     in property <string> time_format_sample: "13:30";
+    // "automatic" for the region's first day of the week, or "monday",
+    // "sunday" or "saturday".
+    in-out property <string> first_weekday: "automatic";
+    // The region's first day of the week, named in the UI language.
+    in property <string> regional_first_weekday: "Monday";
     // Every sidebar follows Settings' "Monochrome sidebar icons".
     in-out property <bool> monochrome_sidebar_icons <=> SidebarStyle.monochrome-icons;
     in-out property <bool> notifications_enabled: true;
@@ -1894,6 +1915,22 @@ export component AppWindow inherits Window {
         && !(root.active_view == "contacts" && root.contacts-detail-visible)
         && !(root.active_view == "files" && FilesUi.preview-open);
     private property <length> compact-primary-nav-height: LayoutMetrics.compact-navigation-height;
+    // The navigation slides away with the mail list's bars while the user
+    // scrolls the list down, and comes back with them.
+    private property <bool> mail-list-bars-hidden: false;
+    private property <bool> compact-nav-shown: root.compact-primary-nav-visible
+        && !(root.active_view == "mail" && root.mail-list-bars-hidden);
+    private property <float> compact-nav-opacity: root.compact-nav-shown ? 1 : 0;
+    animate compact-nav-opacity { duration: 160ms; easing: ease-out; }
+    // How far below its place the navigation is. Reduce motion fades it out
+    // in place for the list instead, and drops it once it's gone.
+    private property <length> compact-nav-drop: root.compact-nav-shown
+        || (root.compact-primary-nav-visible && !MotionSettings.movement && root.compact-nav-opacity > 0)
+        ? 0px : root.compact-primary-nav-height;
+    animate compact-nav-drop { duration: 240ms; easing: spring(0); enabled: MotionSettings.movement; }
+    // How much of the window's bottom the navigation covers now.
+    private property <length> compact-nav-cover: root.compact-layout
+        ? root.compact-primary-nav-height - root.compact-nav-drop : 0px;
     private property <bool> folder-dialog-open: false;
     private property <bool> trash-delete-open: false;
     private property <string> trash-delete-kind: "";
@@ -2139,9 +2176,13 @@ export component AppWindow inherits Window {
     };
     changed appearance => { root.appearance-changed(); }
 
-    changed width => { root.sync-window-chrome(); }
-    // Menus open above their button when there's no room below it. No init
-    // sets it, as scripts/generate-screenshots.sh adds this window's init.
+    changed width => {
+        root.sync-window-chrome();
+        PopupMenuSpace.window-width = self.width;
+    }
+    // Menus open above their button when there's no room below it, and a
+    // phone's date picker centers on the window. No init sets the size, as
+    // scripts/generate-screenshots.sh adds this window's init.
     changed height => { PopupMenuSpace.window-height = self.height; }
     changed full-screen => { root.sync-window-chrome(); }
     changed compact-layout => { root.sync-window-chrome(); }
@@ -2246,9 +2287,10 @@ export component AppWindow inherits Window {
             select-view(view) => { root.active_view = view; }
         }
 
+        // The phone's navigation goes over the mail list, which keeps clear
+        // of it, so that it can slide away while the list scrolls.
         if root.active_view == "mail" : WorkspaceFrame {
             compact: root.compact-layout;
-            reserve-compact-navigation: root.compact-primary-nav-visible;
             available-width: parent.width;
             available-height: parent.height;
 
@@ -2260,8 +2302,12 @@ export component AppWindow inherits Window {
                 ReaderUi.email-viewport-height = self.email-viewport-height;
                 ReaderUi.email-scroll-document-height = self.email-scroll-document-height;
                 root.mail-dialog = self.dialog-area;
+                root.mail-list-bars-hidden = self.list-bars-hidden;
             }
             changed dialog-area => { root.mail-dialog = self.dialog-area; }
+            changed list-bars-hidden => { root.mail-list-bars-hidden = self.list-bars-hidden; }
+            navigation-height: root.compact-layout ? root.compact-primary-nav-height : 0px;
+            navigation-cover: root.compact-nav-cover;
             changed email-viewport-width => { ReaderUi.email-viewport-width = self.email-viewport-width; }
             changed email-viewport-height => { ReaderUi.email-viewport-height = self.email-viewport-height; }
             changed email-scroll-document-height => { ReaderUi.email-scroll-document-height = self.email-scroll-document-height; }
@@ -2286,6 +2332,7 @@ export component AppWindow inherits Window {
             profiles-in-sidebar: !root.top-bar && !root.compact-layout;
             active_mail_profile: root.active_mail_profile;
             account_count: root.connected_accounts.length;
+            spans_accounts: root.mail_spans_accounts;
             select_mail_profile(id) => { root.select_mail_profile(id); }
             create_mail_profile => {
                 root.settings_tab = "Accounts";
@@ -2685,8 +2732,13 @@ export component AppWindow inherits Window {
             show_account_markers <=> root.show_account_markers;
             workspace_layout <=> root.workspace_layout;
             language_mode <=> root.language_mode;
+            language-choices: root.language_choices;
+            language-codes: root.language_codes;
+            language-index: root.language_index;
             time_format <=> root.time_format;
             time_format_sample: root.time_format_sample;
+            first_weekday <=> root.first_weekday;
+            regional_first_weekday: root.regional_first_weekday;
             monochrome_sidebar_icons <=> root.monochrome_sidebar_icons;
             notifications_enabled <=> root.notifications_enabled;
             notification_sound_enabled <=> root.notification_sound_enabled;
@@ -2811,6 +2863,7 @@ export component AppWindow inherits Window {
             save_workspace_layout(mode) => { root.save_workspace_layout(mode); }
             save_language(language) => { root.save_language(language); }
             save_time_format(format) => { root.save_time_format(format); }
+            save_first_weekday(choice) => { root.save_first_weekday(choice); }
             save_sidebar_icon_style(monochrome) => { root.save_sidebar_icon_style(monochrome); }
             save_notification_settings(enabled, sound-enabled, scope) => {
                 root.save_notification_settings(enabled, sound-enabled, scope);
@@ -2890,17 +2943,13 @@ export component AppWindow inherits Window {
             // Keep compact navigation mounted so entering/leaving a detail
             // screen can slide it instead of popping it in and out.
             visible: root.compact-layout
-                && (root.compact-primary-nav-visible || self.opacity > 0);
+                && (root.compact-nav-shown || self.opacity > 0);
             x: 0px;
-            y: root.compact-primary-nav-visible
-                ? parent.height - root.compact-primary-nav-height
-                : parent.height;
+            y: parent.height - root.compact-primary-nav-height + root.compact-nav-drop;
             width: parent.width;
             height: root.compact-primary-nav-height;
-            opacity: root.compact-primary-nav-visible ? 1 : 0;
-            interactive: root.compact-primary-nav-visible;
-            animate y { duration: 240ms; easing: spring(0); enabled: MotionSettings.movement; }
-            animate opacity { duration: 160ms; easing: ease-out; }
+            opacity: root.compact-nav-opacity;
+            interactive: root.compact-nav-shown;
             active-view <=> root.active_view;
             background-color: root.sidebar-bg;
             divider-color: root.border;
@@ -2938,17 +2987,11 @@ export component AppWindow inherits Window {
             calendar_editor_open <=> root.calendar_editor_open;
             calendar_event_editing: root.calendar_event_editing;
             calendar_event_title <=> root.calendar_event_title;
-            calendar_event_date <=> root.calendar_event_date;
-            calendar_event_time <=> root.calendar_event_time;
-            time-placeholder: root.time_format_sample;
-            calendar_event_duration <=> root.calendar_event_duration;
-            calendar_event_color <=> root.calendar_event_color;
+            calendar_event_location <=> root.calendar_event_location;
             calendar_event_repeats: root.calendar_event_repeats;
             calendar_event_opened_date: root.calendar_event_opened_date;
             calendar_event_untitled: root.calendar_event_untitled;
-            calendar-save-event(title, date, time, duration, color, series) => {
-                root.calendar-save-event(title, date, time, duration, color, series);
-            }
+            calendar-save-event(series) => { root.calendar-save-event(series); }
         }
 
         // A message on its way out, with a way to take it back. A phone's
@@ -2965,7 +3008,7 @@ export component AppWindow inherits Window {
             // Above the phone's navigation, and above the compose button
             // where it shows.
             y: parent.height - self.height - 20px
-                - (root.compact-primary-nav-visible ? root.compact-primary-nav-height : 0px)
+                - root.compact-nav-cover
                 - (root.active_view == "mail" && (root.compact-layout || root.mail_sidebar_collapsed)
                     ? LayoutMetrics.touch-target + 12px : 0px);
             z: 9000;

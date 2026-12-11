@@ -355,7 +355,11 @@ pub(super) fn select_message(
             return Ok(());
         };
         if state.query.trim().is_empty() && app.get_group_mail_by_date() {
-            state.mail_groups.reveal(&mail_group_key(date_ms, Local::now()));
+            state.mail_groups.reveal(&mail_group_key(
+                date_ms,
+                Local::now(),
+                date_format::current().first_weekday(),
+            ));
         }
         // A restored tab's open message belongs to its own conversation.
         if state
@@ -561,6 +565,7 @@ pub(super) fn render_current(
             query.trim().is_empty() && app.get_group_mail_by_date(),
             state.list_order,
             Local::now(),
+            date_format::current().first_weekday(),
         );
         add_server_only_note(
             &mut list_projection,
@@ -602,6 +607,7 @@ pub(super) fn render_current(
     saved_searches::show(app, &state.borrow());
     let title = list_title(&state.borrow());
     show_list_title(app, &title);
+    app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
     app.set_trash_view(is_trash_scope(scope));
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
@@ -1469,6 +1475,7 @@ pub(super) fn refresh_rows_only(
             state.query.trim().is_empty() && app.get_group_mail_by_date(),
             state.list_order,
             Local::now(),
+            date_format::current().first_weekday(),
         );
         add_server_only_note(
             &mut list_projection,
@@ -1635,6 +1642,7 @@ pub(super) fn refresh_list_metadata(app: &AppWindow, state: &Rc<RefCell<InboxSta
     saved_searches::show(app, &state.borrow());
     let title = list_title(&state.borrow());
     show_list_title(app, &title);
+    app.set_mail_spans_accounts(state.borrow().view_spans_accounts());
     app.set_trash_view(is_trash_scope(scope));
     app.global::<SnoozeUi>().set_view(scope == Scope::Snoozed);
     app.set_mail_oldest_first(state.borrow().list_order == ListOrder::OldestFirst);
@@ -2478,6 +2486,7 @@ mod tests {
             mime_type: Some("text/plain".into()),
             size: Some(42),
             is_inline: false,
+            in_body: false,
         }];
         let html_ptr = old[0].html.as_ref().unwrap().as_ptr();
         let text_ptr = old[0].text.as_ref().unwrap().as_ptr();
@@ -2707,6 +2716,7 @@ mod tests {
             mime_type: Some("application/pdf".into()),
             size: Some(2048),
             is_inline: false,
+            in_body: false,
         });
         email.attachment_total = 3;
         let row = project_row(&email);

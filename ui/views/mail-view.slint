@@ -38,6 +38,8 @@ export component MailView inherits FocusScope {
     in property <bool> profiles-in-sidebar: false;
     in property <MailProfileRow> active_mail_profile;
     in property <int> account_count;
+    // Whether the list can hold more than one account's mail.
+    in property <bool> spans_accounts: true;
     callback select_mail_profile(string);
     callback create_mail_profile();
     in-out property <string> folder_filter_query: "";
@@ -77,6 +79,14 @@ export component MailView inherits FocusScope {
     in-out property <int> settings_add_shared_account: -1;
     in-out property <string> compact-page: "list";
     in-out property <bool> folders-open: false;
+    // A phone's navigation along the bottom of the window: its height, and
+    // how much of it shows now, as it slides. The message list keeps clear
+    // of it.
+    in property <length> navigation-height: 0px;
+    in property <length> navigation-cover: 0px;
+    // The list's bars have slid away while the user scrolls it down, and the
+    // navigation follows them.
+    out property <bool> list-bars-hidden: root.compact && root.compact-page == "list" && compact-list-pane.bars-hidden;
     private property <bool> focus-search-after-page-change: false;
     out property <bool> list-focus-visible: root.single-pane
         ? compact-list-pane.keyboard-focus-visible : desktop-list-pane.keyboard-focus-visible;
@@ -265,6 +275,8 @@ export component MailView inherits FocusScope {
         else { root.focus-list(false); }
     }
     changed compact-page => {
+        // Back at the list, its bars show again.
+        if root.compact-page == "list" { compact-list-pane.show-bars(); }
         if root.compact-page == "list" && root.focus-search-after-page-change {
             root.focus-search-after-page-change = false;
             compact-list-pane.focus-search();
@@ -395,6 +407,7 @@ export component MailView inherits FocusScope {
             }
 
             desktop-list-pane := MailListPane {
+                spans-accounts: root.spans_accounts;
                 restores-scroll: !root.single-pane;
                 width: root.effective-list-pane-width;
                 show-avatars: root.show-avatars;
@@ -591,6 +604,7 @@ export component MailView inherits FocusScope {
             }
 
             compact-list-pane := MailListPane {
+                spans-accounts: root.spans_accounts;
                 restores-scroll: root.single-pane;
                 loading: root.loading;
                 visible: root.compact-page == "list";
@@ -605,6 +619,8 @@ export component MailView inherits FocusScope {
                 compact: root.compact;
                 single-pane-navigation: root.compact;
                 preview-on-navigation: false;
+                navigation-height: root.navigation-height;
+                navigation-cover: root.navigation-cover;
                 show-avatars: root.show-avatars;
                 dense: !root.compact;
                 emails: root.emails;

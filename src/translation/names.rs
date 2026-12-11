@@ -5,14 +5,15 @@ mod data {
     include!("names_data.rs");
 }
 
-/// The names in the app's language, else in English.
-fn names_in(app_language: &str) -> &'static [(&'static str, &'static str)] {
+/// The names in the app's language, else in English, a line for each language:
+/// its tag, a tab and its name.
+fn names_in(app_language: &str) -> &'static str {
     let wanted = app_language.replace('-', "_");
     data::NAMES
         .iter()
         .find(|(code, _)| code.eq_ignore_ascii_case(&wanted))
         .or_else(|| data::NAMES.iter().find(|(code, _)| *code == "en"))
-        .map_or(&[], |(_, names)| names)
+        .map_or("", |(_, names)| names)
 }
 
 /// A language tag's name in the app's language, as written in a sentence.
@@ -24,9 +25,10 @@ pub(crate) fn name(app_language: &str, tag: &str, fallback: &str) -> String {
     let tag = tag.trim().replace('_', "-");
     let lookup = |wanted: &str| {
         names
-            .iter()
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
             .find(|(code, _)| code.eq_ignore_ascii_case(wanted))
-            .map(|(_, name)| (*name).to_owned())
+            .map(|(_, name)| name.to_owned())
     };
     let mut parts = tag.split('-');
     let primary = parts.next().unwrap_or_default().to_ascii_lowercase();
@@ -95,6 +97,20 @@ mod tests {
         // A variant without its own name is named as its language.
         assert_eq!(name("en", "de-AT", ""), "German");
         assert_eq!(name("en", "nn", ""), "Norwegian Bokmål");
+    }
+
+    #[test]
+    fn every_line_is_a_tag_and_its_name() {
+        for (code, names) in data::NAMES {
+            assert!(names.lines().count() > 100, "{code}");
+            for line in names.lines() {
+                let fields: Vec<&str> = line.split('\t').collect();
+                assert!(
+                    matches!(fields[..], [tag, name] if !tag.is_empty() && !name.is_empty()),
+                    "{code}: {line:?}"
+                );
+            }
+        }
     }
 
     #[test]

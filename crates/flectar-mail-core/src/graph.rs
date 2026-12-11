@@ -1012,7 +1012,7 @@ fn body_text(body: &serde_json::Value) -> Option<String> {
         .and_then(|kind| kind.as_str())
         .is_some_and(|kind| kind.eq_ignore_ascii_case("html"));
     let text = if html {
-        mail_parser::decoders::html::html_to_text(content)
+        crate::mime::html_to_text(content)
     } else {
         content.replace("\r\n", "\n")
     };

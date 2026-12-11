@@ -383,8 +383,8 @@ An IMAP or JMAP account can also leave folders out of what this device syncs,
 such as a large archive. Turn off a folder's **Sync** switch in **Folders**, and
 its mail stops downloading in the background, while the mail already here
 stays. Opening the folder checks it then. Mail that's in a synced folder too
-keeps syncing. The Inbox, Sent and Drafts always sync, and each device keeps its
-own choice.
+keeps syncing. The Inbox, Sent, Drafts and Scheduled always sync, and each
+device keeps its own choice.
 
 ## Mailboxes in the sidebar
 
@@ -401,6 +401,13 @@ until you choose otherwise. Sent and Archive hold mail from an account's first
 days, so they offer no **If not empty**. The Inbox always shows, and so does the
 mailbox you have open, below **More** when it's under it. A mailbox with folders
 in it keeps its row while it's empty.
+
+Mail dragged from the list to a mailbox, folder or label in the sidebar goes
+there. Held for a second over a closed row, such as **More**, an account, or a
+folder or label with others in it, the mail opens the row, so it can go to one
+inside. Let go where it can't go, and the rows it opened close again. Held near
+the top or bottom of the sidebar, the mail scrolls it to the mailboxes out of
+view.
 
 ## Sender addresses
 
@@ -749,6 +756,10 @@ changed on their own keep those changes. Moving one event to another day
 changes only that event. A repeating event keeps to the clock of its own time
 zone, so a meeting at 10:00 in Madrid stays at 10:00 there when the clocks
 change, wherever you are.
+Weeks start on the day your region starts them on, in the calendar, the date
+pickers and the message list's **This week** and **Last week** sections. To
+start them on Monday, Sunday or Saturday instead, choose it under **First day
+of week** in Settings → General.
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
 files offline, and previews PDFs, images and text.
 [Contacts and CardDAV](carddav-contacts.md) describes how contacts are stored
@@ -781,7 +792,12 @@ in a window of its own on the desktop, and in place of Settings on phones,
 with the signature's name where a message has its subject. A signature goes
 into a message under a `-- ` line, its pictures as parts of the message, and
 its plain text takes the message's own font and size. It holds pictures of
-its own, never ones from the web, and up to 256 KB in all.
+its own, never ones from the web, and up to 256 KB in all. A signature with a
+`-- ` line of its own gets no second one, and above the original in a reply or
+forward a signature goes in without the line, as mail apps take everything
+below the line for the signature. Turning off **Separator line above
+signature** on the account's **Signatures** tab leaves the line out of its
+messages, though mail apps then quote the signature in replies.
 
 A signature pasted with a layout of its own, such as a table with the logo
 beside the name and details, keeps that layout, as does one imported from
@@ -1069,7 +1085,9 @@ the background** in the Flatpak) in Settings → General → System integration,
 closing the window keeps it running. If Flectar Mail isn't running at the time, the
 message goes out as soon as it starts again. A JMAP server that holds
 scheduled mail itself, in a Scheduled mailbox, sends the message even with
-all your devices off.
+all your devices off. **Scheduled** shows what waits in that mailbox, also
+messages scheduled in another app, so the mailbox has no folder row of its
+own.
 
 With [Flectar Mail Sync](#flectar-mail-sync), scheduled messages show on all
 your devices, and any of them that is running sends a message when the device
@@ -1498,8 +1516,9 @@ its Tools › Export archive, or `prefs.js`) and from Thunderbird for Android or
 K-9 Mail (`.k9s` settings exports). You review each account before anything is
 added: settings Flectar Mail can't reproduce, such as an Exchange server, are
 explained instead of changed silently, and POP3 accounts keep their rule for
-removing mail from the server. Existing accounts are never modified, and
-passwords are never imported.
+removing mail from the server. Thunderbird identities set to leave out the
+`-- ` line above signatures keep doing so. Existing accounts are never
+modified, and passwords are never imported.
 
 Saved mail comes over the same way: Thunderbird's Local Folders and the mail
 its POP3 accounts downloaded, mbox files such as a Google Takeout export or

@@ -187,10 +187,12 @@ pub struct Email<State = Get> {
     #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
     headers: AHashMap<Header, Option<HeaderValue>>,
 
+    /// `mailboxIds/…` and `keywords/…` paths: true adds the key, and `None`
+    /// is the null that removes it (RFC 8620, section 5.3).
     #[serde(flatten)]
     #[serde(skip_deserializing)]
     #[serde(skip_serializing_if = "Option::is_none")]
-    patch: Option<AHashMap<String, bool>>,
+    patch: Option<AHashMap<String, Option<bool>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
