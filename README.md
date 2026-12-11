@@ -46,7 +46,7 @@ fraction of the memory of a typical web-based mail client.
 | Benefit | Details |
 | --- | --- |
 | **Fast from the first click** | A native interface and local-first data path get you to your inbox without waiting on a browser runtime. |
-| **About 20 MB of private memory at idle** | About 105 MB counting its code and libraries, and a twelfth of Thunderbird's private memory with the same mailbox. See [Performance](#-performance). |
+| **About 20 MB of private memory at idle** | About 110 MB counting its code and libraries, and a twelfth of Thunderbird's private memory with the same mailbox. See [Performance](#-performance). |
 | **Everything in one place** | Move between mail, calendars, and contacts without stitching together separate apps. |
 | **Offline by design** | Your mailbox and calendar are stored locally, so your synced data stays useful without a connection. |
 | **Works with your accounts** | Gmail, Outlook and Microsoft 365, or standards-based IMAP, POP3, SMTP, JMAP, CalDAV, and CardDAV services. |
@@ -60,13 +60,13 @@ fraction of the memory of a typical web-based mail client.
 
 | Idle, same mailbox | Private memory | Including code and libraries (PSS) | Renders email with |
 | --- | ---: | ---: | --- |
-| **Flectar Mail** | **19.6 – 19.8 MiB** | **101.6 – 101.8 MiB** | Blitz |
-| Geary 46 | 126.1 – 126.2 MiB (+540%) | 309.6 – 311.4 MiB (+205%) | WebKitGTK |
-| Evolution 3.56 | 191.0 – 192.2 MiB (+873%) | 395.0 – 395.9 MiB (+289%) | WebKitGTK |
-| Thunderbird 159 | 244.1 – 248.1 MiB (+1,149%) | 424.4 – 427.1 MiB (+318%) | Gecko |
-| Betterbird 153 | 243.9 – 247.8 MiB (+1,148%) | 411.9 – 419.7 MiB (+309%) | Gecko |
-| Mailspring 1.26 | 311.4 – 314.9 MiB (+1,490%) | 551.1 – 551.7 MiB (+442%) | Chromium |
-| Aerion 0.3.6 | 421.9 – 437.3 MiB (+2,081%) | 660.4 – 678.0 MiB (+558%) | WebKitGTK |
+| **Flectar Mail** | **18.2 – 18.3 MiB** | **102.9 – 102.9 MiB** | Blitz |
+| Geary 46 | 126.1 – 126.2 MiB (+592%) | 309.6 – 311.4 MiB (+202%) | WebKitGTK |
+| Evolution 3.56 | 191.0 – 192.2 MiB (+952%) | 395.0 – 395.9 MiB (+284%) | WebKitGTK |
+| Thunderbird 159 | 244.1 – 248.1 MiB (+1,251%) | 424.4 – 427.1 MiB (+314%) | Gecko |
+| Betterbird 153 | 243.9 – 247.8 MiB (+1,249%) | 411.9 – 419.7 MiB (+304%) | Gecko |
+| Mailspring 1.26 | 311.4 – 314.9 MiB (+1,619%) | 551.1 – 551.7 MiB (+436%) | Chromium |
+| Aerion 0.3.6 | 421.9 – 437.3 MiB (+2,258%) | 660.4 – 678.0 MiB (+550%) | WebKitGTK |
 
 Measured on Linux with one IMAP account (860 messages), the inbox open and an
 HTML newsletter displayed, 60 seconds after launch, with the default CPU
