@@ -1052,6 +1052,8 @@ pub(crate) fn apply_tray(app: &AppWindow, settings: &Settings) {
 pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     app.global::<MessageColors>()
         .set_preference(settings.message_appearance.as_str().into());
+    app.global::<crate::MotionSettings>()
+        .set_preference(settings.reduce_motion.as_str().into());
     apply_reading(app, settings);
     app.global::<SyncUi>()
         .set_sync_sign_ins(settings.sync_sign_ins);
@@ -1695,5 +1697,28 @@ mod warm_start_tests {
         // Caches written before profiles filtered mail show every account.
         assert_eq!(snapshot.profile_accounts, None);
         assert_eq!(snapshot.grouping, MailGrouping::Conversations);
+    }
+
+    #[test]
+    fn startup_applies_the_saved_reduce_motion_choice() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(
+            window,
+            Rc::new(Cell::new(Duration::ZERO)),
+        )))
+        .unwrap();
+        let app = AppWindow::new().unwrap();
+        assert_eq!(
+            app.global::<crate::MotionSettings>().get_preference(),
+            "system"
+        );
+        let settings = Settings {
+            reduce_motion: flectar_mail_core::models::ReduceMotion::On,
+            ..Settings::default()
+        };
+
+        apply_settings(&app, &settings);
+
+        assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
     }
 }
