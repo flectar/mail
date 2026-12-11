@@ -14,6 +14,7 @@
   </div>
   <p>
     <a href="https://flectar.com">Site</a> ·
+    <a href="#-baixe-o-flectar-mail">Baixar</a> ·
     <a href="https://github.com/flectar/mail/issues">Relatar um problema</a> ·
     <a href="../../CONTRIBUTING.md">Contribuir</a>
   </p>
@@ -303,7 +304,11 @@ O Flectar Mail renderiza os e-mails com o [Blitz](https://github.com/DioxusLabs/
 
 ## 📥 Baixe o Flectar Mail
 
-O Flectar Mail está em desenvolvimento e ainda não é estável. As versões de teste são publicadas em [GitHub Releases](https://github.com/flectar/mail/releases/latest).
+O Flectar Mail está em desenvolvimento e ainda não é estável. As versões de teste são publicadas em [GitHub Releases](https://github.com/flectar/mail/releases/latest) e no [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail).
+
+<p>
+  <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-pt-br.svg" height="56" alt="Disponível no Google Play"></a>
+</p>
 
 > [!WARNING]
 > **A verificação OAuth do Google exige uma avaliação anual de segurança CASA.** O Flectar é um projeto comunitário de código aberto, então essa avaliação depende do apoio de patrocinadores. Até que a verificação necessária seja financiada e concluída, não será possível oferecer uma versão estável com OAuth do Gmail configurado por padrão. Para ajudar a disponibilizar o login integrado do Gmail, [patrocine o Flectar](https://github.com/sponsors/flectar).
@@ -313,7 +318,7 @@ O Flectar Mail está em desenvolvimento e ainda não é estável. As versões de
 | Linux x64 e arm64 | AppImage, `.deb` para Debian/Ubuntu, `.rpm` para Fedora/openSUSE/RHEL 10 ou pacote Flatpak | Requer um chaveiro compatível com o Secret Service. O Flatpak é uma versão de teste para instalação manual e ainda não está no Flathub. |
 | Windows x64 e arm64 | Instalador `.exe` ou ZIP | Versões de teste não assinadas |
 | macOS 14+ (Apple silicon ou Intel) | DMG ou ZIP do aplicativo | Assinatura ad hoc, sem notarização |
-| Android 8.0+ (arm64) | APK assinado | Versões de teste e estáveis compartilham uma identidade de aplicativo. |
+| Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) ou APK assinado | Versões de teste, versões estáveis e o Google Play compartilham uma identidade de aplicativo. |
 | iOS 17+ (iPhone e iPad) | `.ipa` sem assinatura | Instale com AltStore, SideStore ou Sideloadly usando seu ID Apple. |
 | HarmonyOS e OpenHarmony | [Adaptação comunitária](../../platform/ohos/README.md) de [springmin](https://github.com/springmin) | Não faz parte dos lançamentos no GitHub; compile a partir do código-fonte. |
 

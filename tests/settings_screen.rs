@@ -180,7 +180,6 @@ fn window(width: u32, height: u32) -> (AppWindow, Rc<MinimalSoftwareWindow>) {
         .iter()
         .enumerate()
         .map(|(index, email)| MailListEntry {
-            show_row: true,
             email_index: index as i32,
             email: email.clone(),
             ..Default::default()

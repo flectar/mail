@@ -14,6 +14,7 @@
   </div>
   <p>
     <a href="https://flectar.com">Website</a> ·
+    <a href="#-get-flectar-mail">Download</a> ·
     <a href="https://github.com/flectar/mail/issues">Report an issue</a> ·
     <a href="CONTRIBUTING.md">Contribute</a>
   </p>
@@ -320,7 +321,12 @@ WebView. If a message renders incorrectly, please
 ## 📥 Get Flectar Mail
 
 Flectar Mail is in development and not yet stable. Preview builds are on
-[GitHub Releases](https://github.com/flectar/mail/releases/latest).
+[GitHub Releases](https://github.com/flectar/mail/releases/latest) and
+[Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail).
+
+<p>
+  <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="resources/badges/google-play.svg" height="56" alt="Get it on Google Play"></a>
+</p>
 
 > [!WARNING]
 > **Google OAuth verification requires an annual CASA security assessment.**
@@ -335,7 +341,7 @@ Flectar Mail is in development and not yet stable. Preview builds are on
 | Linux x64 and arm64 | AppImage, Debian/Ubuntu `.deb`, Fedora/openSUSE/RHEL 10 `.rpm`, or a Flatpak bundle | Needs a Secret Service keyring. The Flatpak is a sideloaded preview, not on Flathub yet. |
 | Windows x64 and arm64 | Setup `.exe` or ZIP | Unsigned previews |
 | macOS 14+ (Apple silicon or Intel) | DMG or application ZIP | Ad-hoc signed, not notarized |
-| Android 8.0+ (arm64) | Signed APK | Previews and stable releases share one app identity. |
+| Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) or signed APK | Previews, stable releases and Google Play share one app identity. |
 | iOS 17+ (iPhone and iPad) | Unsigned `.ipa` | Sideload it with AltStore, SideStore, or Sideloadly and your Apple ID. |
 | HarmonyOS and OpenHarmony | [Community port](platform/ohos/README.md) by [springmin](https://github.com/springmin) | Not part of GitHub releases; build it from source. |
 

@@ -248,6 +248,7 @@ fn account(element: &Element, version: u32) -> AccountCandidate {
             .and_then(|settings| settings.value("chipColor"))
             .and_then(color),
         retention,
+        signature_separator: true,
     }
 }
 

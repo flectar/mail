@@ -317,6 +317,10 @@ export component FilesView inherits Rectangle {
     }
 
     Timer { interval: 60s; running: root.active && FilesUi.connected && !FilesUi.attachments && !FilesUi.busy && FilesUi.dialog == "" && !FilesUi.preview-open; triggered => { FilesUi.command("poll", "", ""); } }
+    // Rust keeps the sync worker on the profile in use and says how far a
+    // transfer has come. It does both on these, so neither runs at rest.
+    Timer { interval: 500ms; running: root.active; triggered => { FilesUi.command("worker", "", ""); } }
+    Timer { interval: 100ms; running: FilesUi.busy; triggered => { FilesUi.command("progress", "", ""); } }
     in-out property <bool> setup <=> FilesUi.setup-open;
     // The dialogs below cover the whole view. The window dims around it
     // while one is open.

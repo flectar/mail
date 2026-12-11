@@ -18,6 +18,7 @@ where
 {
     let fields = component.global::<DateTimeFields>();
     let text = Rc::new(text);
+    fields.set_first_weekday(days_from_monday(text().first_weekday()));
 
     let formats = Rc::clone(&text);
     fields.on_format_date(move |iso, _revision| {
@@ -153,14 +154,17 @@ where
     }
 }
 
-/// The language or the clock changed: the fields write their dates and
-/// times again.
-pub(crate) fn formats_changed<C>(component: &C)
+/// The language, the clock or the first day of the week changed: the fields
+/// write their dates and times again, and the pickers start weeks on the day
+/// `formats` gives.
+pub(crate) fn formats_changed<C, T>(component: &C, formats: &T)
 where
     C: ComponentHandle,
     for<'a> DateTimeFields<'a>: Global<'a, C>,
+    T: FieldText + ?Sized,
 {
     let fields = component.global::<DateTimeFields>();
+    fields.set_first_weekday(days_from_monday(formats.first_weekday()));
     fields.set_revision(fields.get_revision().wrapping_add(1));
 }
 
@@ -169,6 +173,11 @@ fn bounds(earliest: &str, latest: &str) -> DateBounds {
         earliest: date_fields::parse_iso(earliest),
         latest: date_fields::parse_iso(latest),
     }
+}
+
+/// A day counted from Monday, as the UI counts the first day of the week.
+fn days_from_monday(weekday: Weekday) -> i32 {
+    weekday.num_days_from_monday() as i32
 }
 
 /// The first day of the week, counted from Monday as the UI does.
