@@ -616,6 +616,14 @@ pub(super) fn token_response_error(body: &str, rejected: &str, invalid: &str) ->
     CoreError::Auth(message)
 }
 
+/// Whether `message` is a refresh rejection from [`token_response_error`],
+/// with or without a recognized code.
+pub(crate) fn is_refresh_rejection(message: &str) -> bool {
+    message
+        .strip_prefix(TOKEN_REFRESH_REJECTED)
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(" ("))
+}
+
 fn token_error_requires_reauth(body: &str) -> bool {
     let lower = body.to_ascii_lowercase();
     [
@@ -909,6 +917,30 @@ mod tests {
         assert!(
             matches!(refresh_response_error(invalid, false), CoreError::Auth(message) if message == "token refresh returned an invalid response")
         );
+    }
+
+    #[test]
+    fn device_sync_recognizes_every_refresh_rejection() {
+        let refresh_message = |body, scoped| match refresh_response_error(body, scoped) {
+            CoreError::Auth(message) => message,
+            error => panic!("{error}"),
+        };
+        for body in [
+            r#"{"error":"invalid_client"}"#,
+            r#"{"error":"fictional_value"}"#,
+        ] {
+            assert!(is_refresh_rejection(&refresh_message(body, false)));
+        }
+        // A scoped request is not the sign-in device sync checks, and a page
+        // that isn't JSON came from something in between.
+        assert!(!is_refresh_rejection(&refresh_message(
+            r#"{"error":"invalid_client"}"#,
+            true
+        )));
+        assert!(!is_refresh_rejection(&refresh_message(
+            "<html><title>Sign in to the network</title>",
+            false
+        )));
     }
 
     #[test]
