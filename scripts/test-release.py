@@ -4,6 +4,7 @@
 import base64
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import plistlib
@@ -1035,7 +1036,7 @@ output.write_text(json.dumps({
             root = Path(directory)
             layout = root / "package/windows"
             (layout / "LICENSES").mkdir(parents=True)
-            for name in ("flectar-mail.exe", "pdfium.dll", "LICENSE", "LICENSES/MIT.txt"):
+            for name in ("flectar-mail.exe", "pdfium.dll", "dxcompiler.dll", "LICENSE", "LICENSES/MIT.txt"):
                 (layout / name).write_text(name)
             # Stand-ins for the Windows SDK tools record their arguments and
             # keep what they would have packaged.
@@ -1090,6 +1091,7 @@ else:
                 self.assertIn("placeholder identity", result.stdout)
                 packaged = keep / f"flectar-mail-{arch}.msix"
                 self.assertEqual((packaged / "flectar-mail.exe").read_text(), "flectar-mail.exe")
+                self.assertEqual((packaged / "dxcompiler.dll").read_text(), "dxcompiler.dll")
                 self.assertTrue((packaged / "LICENSES/MIT.txt").is_file())
                 manifest = ET.parse(packaged / "AppxManifest.xml").getroot()
                 ns = {
@@ -1160,14 +1162,55 @@ else:
                     )
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("Major.Minor.Build.0", result.stderr)
-            (layout / "pdfium.dll").unlink()
-            result = subprocess.run(
-                [*build, "pack", "--arch", "x64", "--version", "1.100.8.0", str(layout),
-                 str(root / "out/incomplete.msix")],
-                env=environment, capture_output=True, text=True,
-            )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("pdfium.dll is missing", result.stderr)
+            for name in ("pdfium.dll", "dxcompiler.dll"):
+                with self.subTest(missing=name):
+                    (layout / name).unlink()
+                    result = subprocess.run(
+                        [*build, "pack", "--arch", "x64", "--version", "1.100.8.0", str(layout),
+                         str(root / "out/incomplete.msix")],
+                        env=environment, capture_output=True, text=True,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"{name} is missing", result.stderr)
+                    (layout / name).write_text(name)
+
+    def test_windows_packages_stage_the_pinned_shader_compiler(self):
+        stage_dxc = load_script("stage-dxc")
+        package = io.BytesIO()
+        with zipfile.ZipFile(package, "w") as archive:
+            for arch in ("x64", "arm64"):
+                archive.writestr(f"build/native/bin/{arch}/dxcompiler.dll", f"compiler {arch}")
+                archive.writestr(f"build/native/bin/{arch}/dxil.dll", f"validator {arch}")
+            archive.writestr("LICENSE-LLVM.txt", "NCSA")
+            archive.writestr("LICENSE-MS.txt", "Microsoft terms")
+        data = package.getvalue()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "dxc.nupkg").write_bytes(data)
+            with patch.object(stage_dxc, "CHECKSUM", hashlib.sha256(data).hexdigest()):
+                for arch in ("x64", "arm64"):
+                    with self.subTest(arch=arch):
+                        layout = root / arch
+                        stage_dxc.stage(arch, layout, root / "dxc.nupkg")
+                        notices = layout / "LICENSES/DirectX Shader Compiler"
+                        self.assertEqual(
+                            sorted(str(path.relative_to(layout)) for path in layout.rglob("*") if path.is_file()),
+                            sorted(["dxcompiler.dll", str(notices.relative_to(layout) / "LICENSE-LLVM.txt"),
+                                    str(notices.relative_to(layout) / "build.json")]),
+                        )
+                        self.assertEqual((layout / "dxcompiler.dll").read_text(), f"compiler {arch}")
+                        self.assertEqual((notices / "LICENSE-LLVM.txt").read_text(), "NCSA")
+                        self.assertEqual(json.loads((notices / "build.json").read_text())["url"], stage_dxc.URL)
+            # The pinned digest guards the download as well as a local copy.
+            with patch.object(stage_dxc.urllib.request, "urlopen", return_value=io.BytesIO(data)):
+                with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                    stage_dxc.stage("x64", root / "rejected")
+            self.assertFalse((root / "rejected").exists())
+        self.assertIn(stage_dxc.VERSION, stage_dxc.URL)
+        workflow = (SCRIPTS.parent / ".github/workflows/native-platforms.yml").read_text()
+        self.assertIn("python scripts/stage-dxc.py $env:ARCH target/package/windows", workflow)
+        notices = (SCRIPTS.parent / "THIRD_PARTY_NOTICES.md").read_text()
+        self.assertIn(f"Microsoft.Direct3D.DXC {stage_dxc.VERSION}", notices)
 
     def test_ios_app_packages_into_an_unsigned_ipa(self):
         with tempfile.TemporaryDirectory() as directory:
