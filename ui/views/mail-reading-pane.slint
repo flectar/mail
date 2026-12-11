@@ -943,6 +943,11 @@ export component MailReadingPane inherits FocusScope {
     }
     // Wide messages scroll sideways too.
     private property <bool> wide-message: !root.alternate-body-active && EmailReader.width-ratio > 1.01;
+    // The style's sideways scrollbar runs along the bottom of the pane while a
+    // wide message shows. The scroll ends this far lower, so that the bar
+    // doesn't cover the last card.
+    private property <length> sideways-scrollbar-height: root.wide-message
+        && email-scroll.content-width > email-scroll.visible-width ? 14px : 0px;
     // After the user scrolls the message.
     function sync-email-scroll() {
         root.syncing-accordion-scroll = true;
@@ -1617,6 +1622,7 @@ export component MailReadingPane inherits FocusScope {
                                                 + root.expanded-message-height
                                                 + root.kept-open-total
                                                 + root.scroll-end-gap
+                                                + root.sideways-scrollbar-height
                                         );
                                         content-y <=> root.accordion-scroll-y;
                                         horizontal-scrollbar-policy: root.wide-message ? as-needed : always-off;
@@ -2702,8 +2708,7 @@ export component MailReadingPane inherits FocusScope {
                                     y: root.heading-cover;
                                     // The width of the style's scrollbar.
                                     width: 14px;
-                                    height: max(0px, parent.height - root.heading-cover
-                                        - (root.wide-message && email-scroll.content-width > email-scroll.visible-width ? 14px : 0px));
+                                    height: max(0px, parent.height - root.heading-cover - root.sideways-scrollbar-height);
                                     content-width: self.width;
                                     content-height: email-scroll.content-height - email-scroll.visible-height + self.visible-height;
                                     content-y <=> root.accordion-scroll-y;
