@@ -6,8 +6,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-03 16:27+0000\n"
-"Last-Translator: Admin <admin@flectar.com>\n"
+"PO-Revision-Date: 2026-12-07 03:32+0000\n"
+"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Russian <https://translate.flectar.com/projects/flectar-mail/"
 "mail/ru/>\n"
 "Language: ru\n"
@@ -8105,10 +8105,8 @@ msgid "Block"
 msgstr "Заблокировать"
 
 #: ui/dialogs/calendar-details-dialog.slint:160
-#, fuzzy
-#| msgid "Continue editing"
 msgid "Join meeting"
-msgstr "Продолжить редактирование"
+msgstr "Присоединиться к встрече"
 
 #: ui/dialogs/calendar-details-dialog.slint:183
 #, fuzzy
@@ -8196,7 +8194,7 @@ msgstr "МЕСТО"
 
 #: ui/dialogs/calendar-details-dialog.slint:519
 msgid "LINK"
-msgstr ""
+msgstr "ССЫЛКА"
 
 #: ui/dialogs/calendar-details-dialog.slint:520
 msgid "ORGANIZER"

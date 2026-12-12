@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-01 22:35+0000\n"
+"PO-Revision-Date: 2026-12-07 16:53+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Chinese (Simplified Han script) <https://"
 "translate.flectar.com/projects/flectar-mail/mail/zh_Hans/>\n"
@@ -769,10 +769,8 @@ msgid "No account sends mail"
 msgstr "没有账户可以发送邮件"
 
 #: ui/app.slint:292
-#, fuzzy
-#| msgid "Account order saved."
 msgid "Account you're viewing"
-msgstr "账户顺序已保存。"
+msgstr "正在查看的账户"
 
 #: ui/app.slint:294
 msgid "{n} interaction"
@@ -843,15 +841,11 @@ msgid "Join"
 msgstr "加入"
 
 #: ui/app.slint:321
-#, fuzzy
-#| msgid "Snooze"
 msgctxt "a reminder's button that shows it again a few minutes later"
 msgid "Snooze"
 msgstr "延后"
 
 #: ui/app.slint:323
-#, fuzzy
-#| msgid "Dismiss"
 msgctxt "a reminder's button that takes it away"
 msgid "Dismiss"
 msgstr "忽略"
@@ -867,10 +861,8 @@ msgstr "明天"
 
 #. Android's notification channels for reminders, with and without sound.
 #: ui/app.slint:327 ui/components/event-reminder-settings.slint:59
-#, fuzzy
-#| msgid "Cancel reminder"
 msgid "Event reminders"
-msgstr "取消提醒"
+msgstr "活动提醒"
 
 #: ui/app.slint:328
 #, fuzzy
@@ -987,16 +979,12 @@ msgid "Could not save the cleanup preference: {}"
 msgstr "无法保存清理偏好设置：{}"
 
 #: ui/app.slint:387
-#, fuzzy
-#| msgid "Allow Flectar Mail to change Gmail settings in your browser."
 msgid "Allow Flectar Mail to change Outlook settings in your browser."
-msgstr "在浏览器中允许 Flectar Mail 更改 Gmail 设置。"
+msgstr "在浏览器中允许 Flectar Mail 更改 Outlook 设置。"
 
 #: ui/app.slint:388
-#, fuzzy
-#| msgid "Could not run the rule: {}"
 msgid "Could not run the rules on the server: {}"
-msgstr "无法执行规则：{}"
+msgstr "无法在服务器上运行规则：{}"
 
 #: ui/app.slint:389
 msgid "Notification preferences are active for this session."
@@ -1230,10 +1218,8 @@ msgid "Writing window preference saved."
 msgstr "撰写窗口偏好设置已保存。"
 
 #: ui/app.slint:442
-#, fuzzy
-#| msgid "Message list preference saved."
 msgid "New message preference saved."
-msgstr "邮件列表偏好设置已保存。"
+msgstr "新邮件偏好设置已保存。"
 
 #: ui/app.slint:443
 msgid "Could not save notifications: {}"
@@ -1256,10 +1242,8 @@ msgid "Could not save the writing window preference: {}"
 msgstr "无法保存撰写窗口偏好设置：{}"
 
 #: ui/app.slint:448
-#, fuzzy
-#| msgid "Could not save the undo send preference: {}"
 msgid "Could not save the new message preference: {}"
-msgstr "无法保存撤回发送偏好设置：{}"
+msgstr "无法保存新邮件偏好设置：{}"
 
 #: ui/app.slint:449
 msgid "Could not save the signature: {}"
@@ -5606,16 +5590,12 @@ msgid "Delete this template from this device?"
 msgstr "从此设备删除该模板？"
 
 #: ui/components/event-reminder-settings.slint:18
-#, fuzzy
-#| msgid "Default calendar"
 msgid "Default reminder"
-msgstr "默认日历"
+msgstr "默认提醒"
 
 #: ui/components/event-reminder-settings.slint:27
-#, fuzzy
-#| msgid "Cancel reminder"
 msgid "Add reminder"
-msgstr "取消提醒"
+msgstr "添加提醒"
 
 #: ui/components/event-reminder-settings.slint:65
 #, fuzzy
@@ -5624,52 +5604,40 @@ msgid "Remind me before events start."
 msgstr "在 Flectar Mail 运行时用于 Dock 和菜单栏。"
 
 #: ui/components/event-reminder-settings.slint:66
-#, fuzzy
-#| msgid "Used for the Dock and the menu bar while Flectar Mail is running."
 msgid "Remind me before events start, while Flectar Mail is running."
-msgstr "在 Flectar Mail 运行时用于 Dock 和菜单栏。"
+msgstr "在活动开始前提醒我（Flectar Mail 运行时）。"
 
 #: ui/components/event-reminder-settings.slint:83
-#, fuzzy
-#| msgid "Default calendar"
 msgid "Default reminders"
-msgstr "默认日历"
+msgstr "默认提醒"
 
 #: ui/components/event-reminder-settings.slint:91
 msgid ""
 "For events you make here and invitations you answer from mail. Events from a "
 "calendar server keep the reminders set there."
 msgstr ""
+"适用于您在此创建的活动以及您从邮件中答复的邀请。来自日历服务器的活动保留其在"
+"服务器上设置的提醒。"
 
 #: ui/components/event-reminder-settings.slint:124
-#, fuzzy
-#| msgid "Snooze"
 msgid "Snooze for"
-msgstr "延后"
+msgstr "延后时长"
 
 #: ui/components/event-reminder-settings.slint:125
-#, fuzzy
-#| msgid ""
-#| "How long a sent message waits before it leaves, so that you can take it "
-#| "back."
 msgid "How long a snoozed reminder waits before it shows again."
-msgstr "已发送的邮件在发出前等待的时间，以便您将其收回。"
+msgstr "已延后的提醒在再次显示前的等待时长。"
 
 #: ui/components/event-reminder-settings.slint:135
-#, fuzzy
-#| msgid "Reminder removed."
 msgid "Reminder sound"
-msgstr "提醒已移除。"
+msgstr "提醒声音"
 
 #: ui/components/event-reminder-settings.slint:137
 msgid "Your desktop decides whether notifications play a sound."
 msgstr "通知是否播放声音由您的桌面环境决定。"
 
 #: ui/components/event-reminder-settings.slint:138
-#, fuzzy
-#| msgid "Play a sound with new mail notifications."
 msgid "Play a sound with reminders."
-msgstr "新邮件通知时播放声音。"
+msgstr "提醒时播放声音。"
 
 #: ui/components/invitation-card.slint:72
 msgid "You sent this invitation"
@@ -6153,10 +6121,8 @@ msgid "Edit profiles…"
 msgstr "编辑配置文件…"
 
 #: ui/components/reminder-row.slint:31
-#, fuzzy
-#| msgid "Remove email"
 msgid "Remove reminder"
-msgstr "移除邮箱"
+msgstr "移除提醒"
 
 #: ui/components/rule-editor.slint:15
 msgctxt "rule field"
@@ -6487,54 +6453,38 @@ msgstr ""
 "则。"
 
 #: ui/components/rule-editor.slint:482
-#, fuzzy
-#| msgid ""
-#| "Runs while Flectar Mail is open, as the server can't tell attachments the "
-#| "way Flectar Mail does."
 msgid ""
 "Runs while Flectar Mail is open, as the server doesn't compare text the way "
 "Flectar Mail does."
-msgstr ""
-"需在 Flectar Mail 打开时运行，因为服务器无法像 Flectar Mail 那样识别附件。"
+msgstr "需在 Flectar Mail 打开时运行，因为服务器比较文本的方式与 Flectar Mail 不同。"
 
 #: ui/components/rule-editor.slint:483
-#, fuzzy
-#| msgid ""
-#| "Runs while Flectar Mail is open, as the server can't file mail into one "
-#| "of its folders."
 msgid ""
 "Runs while Flectar Mail is open, as the server only compares whole addresses "
 "in From, or in To or Cc."
-msgstr "需在 Flectar Mail 打开时运行，因为服务器无法将邮件归入其文件夹。"
+msgstr ""
+"需在 Flectar Mail 打开时运行，因为服务器对“发件人”或“收件人/抄送”只比较完整地"
+"址。"
 
 #: ui/components/rule-editor.slint:484
-#, fuzzy
-#| msgid ""
-#| "Runs while Flectar Mail is open, as the server can't tell attachments the "
-#| "way Flectar Mail does."
 msgid ""
 "Runs while Flectar Mail is open, as the server can't combine its conditions "
 "the way Flectar Mail does."
-msgstr ""
-"需在 Flectar Mail 打开时运行，因为服务器无法像 Flectar Mail 那样识别附件。"
+msgstr "需在 Flectar Mail 打开时运行，因为服务器无法像 Flectar Mail 那样组合条件。"
 
 #: ui/components/rule-editor.slint:485
-#, fuzzy
-#| msgid "Runs while Flectar Mail is open, as the server can't do all it asks."
 msgid ""
 "Runs while Flectar Mail is open, as the server measures message size another "
 "way."
-msgstr "需在 Flectar Mail 打开时运行，因为服务器无法完成其全部要求。"
+msgstr "需在 Flectar Mail 打开时运行，因为服务器衡量邮件大小的方式不同。"
 
 #: ui/components/rule-editor.slint:486
-#, fuzzy
-#| msgid ""
-#| "Runs while Flectar Mail is open, as the server can't file mail into one "
-#| "of its folders."
 msgid ""
 "Runs while Flectar Mail is open, as the server would run it even after a "
 "rule above it files mail away or stops the rules."
-msgstr "需在 Flectar Mail 打开时运行，因为服务器无法将邮件归入其文件夹。"
+msgstr ""
+"需在 Flectar Mail 打开时运行，因为即便上方的规则已将邮件归档或停止了后续规则"
+"，服务器仍会运行它。"
 
 #: ui/components/rule-editor.slint:487
 msgid "Runs while Flectar Mail is open."
@@ -7810,10 +7760,8 @@ msgid "Block"
 msgstr "屏蔽"
 
 #: ui/dialogs/calendar-details-dialog.slint:160
-#, fuzzy
-#| msgid "Continue editing"
 msgid "Join meeting"
-msgstr "继续编辑"
+msgstr "加入会议"
 
 #: ui/dialogs/calendar-details-dialog.slint:183
 #, fuzzy
@@ -7901,7 +7849,7 @@ msgstr "地点"
 
 #: ui/dialogs/calendar-details-dialog.slint:519
 msgid "LINK"
-msgstr ""
+msgstr "链接"
 
 #: ui/dialogs/calendar-details-dialog.slint:520
 msgid "ORGANIZER"
@@ -9331,7 +9279,7 @@ msgstr "撰写 默认文本样式 字体 字型 文字大小"
 
 #: ui/dialogs/settings-dialog.slint:998
 msgid "send new messages from account sender address"
-msgstr ""
+msgstr "从账户发件地址发送新邮件"
 
 #: ui/dialogs/settings-dialog.slint:999
 msgid "message list density compact comfortable rows preview lines"
@@ -9809,17 +9757,12 @@ msgid "Writing"
 msgstr "撰写"
 
 #: ui/dialogs/settings-dialog.slint:1957
-#, fuzzy
-#| msgid "{n} new message"
-#| msgid_plural "{n} new messages"
 msgid "Send new messages from"
-msgstr "{n} 条新邮件"
+msgstr "新邮件发件地址"
 
 #: ui/dialogs/settings-dialog.slint:1958
-#, fuzzy
-#| msgid "Replies and forwards to plain-text messages start as plain text."
 msgid "Replies and forwards still go from the address the message reached."
-msgstr "对纯文本邮件的回复和转发默认以纯文本开始。"
+msgstr "回复和转发仍会从接收该邮件的地址发出。"
 
 #: ui/dialogs/settings-dialog.slint:1972
 msgid ""
@@ -10187,18 +10130,24 @@ msgid ""
 "Gmail still runs filters Flectar Mail put there for {}. Google asks you to "
 "let Flectar Mail change Gmail settings again, so it can remove them."
 msgstr ""
+"Gmail 仍在运行 Flectar Mail 为 {} 添加的筛选器。Google 要求您再次允许 "
+"Flectar Mail 更改 Gmail 设置，以便将其移除。"
 
 #: ui/dialogs/settings-dialog.slint:2702
 msgid ""
 "Outlook still runs inbox rules Flectar Mail put there for {}. Microsoft asks "
 "you to let Flectar Mail change Outlook settings again, so it can remove them."
 msgstr ""
+"Outlook 仍在运行 Flectar Mail 为 {} 添加的收件箱规则。Microsoft 要求您再次允"
+"许 Flectar Mail 更改 Outlook 设置，以便将其移除。"
 
 #: ui/dialogs/settings-dialog.slint:2703
 msgid ""
 "Gmail can run some of these rules for {}, so they work while Flectar Mail is "
 "closed. Google asks you to let Flectar Mail change Gmail settings first."
 msgstr ""
+"Gmail 可以为 {} 运行其中部分规则，因此它们在 Flectar Mail 关闭时也能生效。"
+"Google 要求您先允许 Flectar Mail 更改 Gmail 设置。"
 
 #: ui/dialogs/settings-dialog.slint:2704
 msgid ""
@@ -10206,28 +10155,20 @@ msgid ""
 "is closed. Microsoft asks you to let Flectar Mail change Outlook settings "
 "and see your folders first."
 msgstr ""
+"Outlook 可以为 {} 运行其中部分规则，因此它们在 Flectar Mail 关闭时也能生效。"
+"Microsoft 要求您先允许 Flectar Mail 更改 Outlook 设置并查看您的文件夹。"
 
 #: ui/dialogs/settings-dialog.slint:2705
-#, fuzzy
-#| msgid ""
-#| "The script Flectar Mail keeps on the server for {} was changed elsewhere, "
-#| "so the rules here run while Flectar Mail is open."
 msgid ""
 "The rules Flectar Mail put on the server for {} were changed elsewhere, so "
 "the rules here run while Flectar Mail is open."
 msgstr ""
-"Flectar Mail 保存在 {} 服务器上的脚本已在其他地方被更改，因此此处的规则需在 "
+"Flectar Mail 为 {} 放在服务器上的规则已在其他地方被更改，因此此处的规则需在 "
 "Flectar Mail 打开时运行。"
 
 #: ui/dialogs/settings-dialog.slint:2706
-#, fuzzy
-#| msgid ""
-#| "The script Flectar Mail keeps on the server for {} was changed elsewhere, "
-#| "so the rules here run while Flectar Mail is open."
 msgid "The rules Flectar Mail put on the server for {} were changed elsewhere."
-msgstr ""
-"Flectar Mail 保存在 {} 服务器上的脚本已在其他地方被更改，因此此处的规则需在 "
-"Flectar Mail 打开时运行。"
+msgstr "Flectar Mail 为 {} 放在服务器上的规则已在其他地方被更改。"
 
 #: ui/dialogs/settings-dialog.slint:2707
 msgid ""
@@ -10235,6 +10176,9 @@ msgid ""
 "can run its rules on Gmail too, so they work while it's closed, but Gmail "
 "would then run them on that mail as well."
 msgstr ""
+"您为 {} 自建的 Gmail 筛选器会将部分邮件移出收件箱。Flectar Mail 也可以在 "
+"Gmail 上运行其规则，使其在关闭时也能生效，但这样 Gmail 也会对这些邮件运行您的"
+"筛选器。"
 
 #: ui/dialogs/settings-dialog.slint:2708
 msgid ""
@@ -10242,6 +10186,9 @@ msgid ""
 "after them. Flectar Mail can run its rules on Outlook too, so they work "
 "while it's closed, but Outlook would then run them on that mail as well."
 msgstr ""
+"您为 {} 自建的 Outlook 规则会移动部分邮件，但不会停止其后的规则。Flectar "
+"Mail 也可以在 Outlook 上运行其规则，使其在关闭时也能生效，但这样 Outlook 也会"
+"对这些邮件运行您的规则。"
 
 #: ui/dialogs/settings-dialog.slint:2709
 msgid "The rules couldn't go to the server for {}. {}"
@@ -10264,10 +10211,8 @@ msgid "Replace the changes"
 msgstr "替换这些更改"
 
 #: ui/dialogs/settings-dialog.slint:2728
-#, fuzzy
-#| msgid "Yellow"
 msgid "Allow"
-msgstr "黄色"
+msgstr "允许"
 
 #: ui/dialogs/settings-dialog.slint:2762
 msgid "No rules yet. New mail stays where it arrives."
@@ -11711,28 +11656,19 @@ msgid "Enter the date as YYYY-MM-DD and a time, such as {}."
 msgstr "请按 YYYY-MM-DD 格式输入日期和时间，例如 {}。"
 
 #: ui/event-reminders.slint:21 ui/event-reminders.slint:52
-#, fuzzy
-#| msgid "At the same time as {} and one other event"
-#| msgid_plural "At the same time as {} and {n} other events"
 msgid "At the time of the event"
-msgstr "与 {} 及另外 {n} 个活动同一时间"
+msgstr "活动开始时"
 
 #: ui/event-reminders.slint:22 ui/event-reminders.slint:23
 #: ui/event-reminders.slint:25
-#, fuzzy
-#| msgid "+{n} more"
-#| msgid_plural "+{n} more"
 msgid "{n} minute before"
 msgid_plural "{n} minutes before"
-msgstr[0] "另有 {n} 项"
+msgstr[0] "提前 {n} 分钟"
 
 #: ui/event-reminders.slint:26 ui/event-reminders.slint:27
-#, fuzzy
-#| msgid "{n} more file"
-#| msgid_plural "{n} more files"
 msgid "{n} hour before"
 msgid_plural "{n} hours before"
-msgstr[0] "另有 {n} 个文件"
+msgstr[0] "提前 {n} 小时"
 
 #: ui/event-reminders.slint:28 ui/event-reminders.slint:29
 #, fuzzy
