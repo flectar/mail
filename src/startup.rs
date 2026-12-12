@@ -1098,6 +1098,8 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
     crate::account_controller::apply_new_mail_account(app, settings.new_mail_account);
     app.set_compose_text_size(settings.compose_text_size.as_str().into());
     app.set_mark_read(settings.mark_read.as_str().into());
+    app.global::<crate::ReadReceipts>()
+        .set_policy(settings.read_receipts.as_str().into());
     app.set_collect_outgoing_contacts(settings.collect_outgoing_contacts);
     app.set_collect_incoming_contacts(settings.collect_incoming_contacts);
     app.set_contact_suggest_all_accounts(settings.contact_suggest_all_accounts);
@@ -1747,5 +1749,25 @@ mod warm_start_tests {
             app.get_interface_text_size(),
             system * InterfaceTextSize::Large.factor()
         );
+    }
+
+    #[test]
+    fn startup_applies_the_saved_read_receipts_choice() {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(
+            window,
+            Rc::new(Cell::new(Duration::ZERO)),
+        )))
+        .unwrap();
+        let app = AppWindow::new().unwrap();
+        assert_eq!(app.global::<crate::ReadReceipts>().get_policy(), "never");
+        let settings = Settings {
+            read_receipts: flectar_mail_core::models::ReadReceiptPolicy::Ask,
+            ..Settings::default()
+        };
+
+        apply_settings(&app, &settings);
+
+        assert_eq!(app.global::<crate::ReadReceipts>().get_policy(), "ask");
     }
 }
