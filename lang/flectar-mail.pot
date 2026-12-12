@@ -7444,23 +7444,27 @@ msgstr ""
 msgid "Close tabs to the right"
 msgstr ""
 
-#: ui/components/zoom-controls.slint:20 ui/dialogs/settings-dialog.slint:4351
+#: ui/components/zoom-controls.slint:22 ui/dialogs/settings-dialog.slint:4351
 msgid "Zoom out"
 msgstr ""
 
-#: ui/components/zoom-controls.slint:21
+#: ui/components/zoom-controls.slint:23
 msgid "Reset zoom ({}%)"
 msgstr ""
 
-#: ui/components/zoom-controls.slint:34
+#: ui/components/zoom-controls.slint:36
 msgid "Zoom percentage"
 msgstr ""
 
-#: ui/components/zoom-controls.slint:39 ui/dialogs/settings-dialog.slint:4350
+#: ui/components/zoom-controls.slint:41 ui/dialogs/settings-dialog.slint:4350
 msgid "Zoom in"
 msgstr ""
 
-#: ui/components/zoom-controls.slint:40
+#: ui/components/zoom-controls.slint:42
+msgid "Zoom to fit"
+msgstr ""
+
+#: ui/components/zoom-controls.slint:42
 msgid "Fit to width"
 msgstr ""
 
