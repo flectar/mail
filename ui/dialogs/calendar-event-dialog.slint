@@ -217,6 +217,9 @@ export component CalendarEventDialog inherits Rectangle {
             start-row.focus-mistake();
         } else if !end-read {
             end-row.focus-mistake();
+        } else if extras-read && root.calendar_event_editing && CalendarEditorForm.unchanged() {
+            // Nothing changed, so the event isn't written again.
+            root.calendar_editor_open = false;
         } else if CalendarEditorTimes.problem == CalendarEditorProblem.start-not-on-clock {
             start-row.focus-mistake();
         } else if CalendarEditorTimes.problem != CalendarEditorProblem.none {

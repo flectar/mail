@@ -1084,5 +1084,34 @@ fn the_editor_takes_typed_and_picked_times() {
     }
     click(&ui, "Cancel");
     assert!(!ui.get_open());
+
+    // An edit that changes nothing closes without saving.
+    ui.set_dark(false);
+    ui.window().set_size(slint::PhysicalSize::new(390, 844));
+    show_times(
+        &ui,
+        &timing,
+        ("2026-12-10", 9 * 60),
+        ("2026-12-10", 10 * 60),
+        false,
+    );
+    let unchanged = Rc::new(Cell::new(true));
+    let answer = unchanged.clone();
+    ui.global::<CalendarEditorForm>()
+        .on_unchanged(move || answer.get());
+    let reopen = || {
+        ui.set_open(true);
+        settle();
+    };
+    ui.set_editing(true);
+    reopen();
+    let count = saved.borrow().len();
+    click(&ui, "Save");
+    assert!(!ui.get_open());
+    assert_eq!(saved.borrow().len(), count);
+    unchanged.set(false);
+    reopen();
+    click(&ui, "Save");
+    assert_eq!(saved.borrow().len(), count + 1);
     ui.hide().unwrap();
 }

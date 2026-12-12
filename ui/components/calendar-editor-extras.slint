@@ -49,6 +49,9 @@ export global CalendarEditorForm {
     callback validate() -> bool;
     validate() => { return true; }
     pure callback recurrence-changed() -> bool;
+    // Whether the form still holds the event as it opened: saving would
+    // change nothing, and closing loses nothing.
+    callback unchanged() -> bool;
     pure callback validation-error(string) -> string;
     validation-error(code) => {
         if code == "interval" { return @tr("Choose a repeat interval from 1 to 10000."); }
