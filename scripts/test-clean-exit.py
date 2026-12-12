@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Close the app from its window and require a clean exit.
 
-Usage: python scripts/test-clean-exit.py target/package/windows/flectar-mail.exe [--gdi]
+Usage: python scripts/test-clean-exit.py target/package/windows/flectar-mail.exe [--gdi | --gpu]
 
 Starts the app with the current user's profile (a fresh one on CI), waits
 until its local data is ready, posts WM_CLOSE to its window the way the title
@@ -14,8 +14,13 @@ Store package test, start from a clean profile. Windows only.
 
 A fresh profile starts in CPU mode, which must present its frames through a
 DXGI swap chain rather than GDI blits that tear (#343). With --gdi it must use
-the GDI fallback that SLINT_SOFTWARE_GDI selects. The result line includes the
-app's memory once it is ready, so the two can be compared.
+the GDI fallback that SLINT_SOFTWARE_GDI selects. With --gpu it starts in GPU
+mode, which must draw through DX12 and compile its shaders with the
+dxcompiler.dll the package ships. Without that DLL wgpu falls back to Windows'
+own d3dcompiler_47.dll, which holds the window back for seconds (#608). The
+runners have no GPU, so SLINT_WGPU_CPU lets the renderer take Windows' software
+adapter. The result line includes the app's memory once it is ready, so the
+modes can be compared.
 
 Without --gdi it also maximizes the window and changes the display scale up a
 step and back, as Settings does. The app must keep running and the window must
@@ -33,10 +38,14 @@ import time
 from pathlib import Path
 
 METRIC_PREFIX = "FLECTAR_STARTUP_METRIC "
+RENDERER_PREFIX = "FLECTAR_RENDERER "
 DXGI_PRESENT = "Slint: Presenting software frames through DXGI"
 GDI_FALLBACK = "Presenting through DXGI"
 READY_EVENT = "core_ready_frame"
 READY_SECONDS = 180
+GPU_READY_SECONDS = 60
+SHADER_COMPILER = "dxcompiler.dll"
+SYSTEM_SHADER_COMPILER = "d3dcompiler_47.dll"
 SETTLE_SECONDS = 2
 EXIT_SECONDS = 30
 WM_CLOSE = 0x0010
@@ -86,6 +95,33 @@ def drain(lines, output, seconds):
         if line is None:
             return
         output.append(line)
+
+
+def renderer_event(output, name):
+    """The payload of the app's first FLECTAR_RENDERER line for this event."""
+    for line in output:
+        if line.startswith(RENDERER_PREFIX):
+            try:
+                payload = json.loads(line[len(RENDERER_PREFIX):])
+            except ValueError:
+                continue
+            if payload.get("event") == name:
+                return payload
+    return None
+
+
+def loaded_modules(pid):
+    """The lowercase file names of the DLLs the process has loaded."""
+    listed = subprocess.run(
+        ["tasklist", "/m", "/fi", f"PID eq {pid}", "/fo", "csv", "/nh"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    names = set()
+    for line in listed.splitlines():
+        columns = line.split('","')
+        if len(columns) >= 3:
+            names.update(name.strip().lower() for name in columns[2].strip('"').split(","))
+    return names
 
 
 def app_windows(pid):
@@ -402,12 +438,14 @@ def fail(message, output):
     sys.exit(1)
 
 
-def main(binary, gdi=False):
+def main(binary, mode):
     if os.name != "nt":
         sys.exit("test-clean-exit.py closes a native Windows window; run it on Windows")
     environment = dict(os.environ, FLECTAR_STARTUP_METRICS="1")
-    if gdi:
+    if mode == "GDI":
         environment["SLINT_SOFTWARE_GDI"] = "1"
+    if mode == "GPU":
+        environment.update(FLECTAR_RENDERER="gpu", SLINT_WGPU_CPU="1")
     # Only a profile this run creates is removed, never one that was there.
     created = [path for path in profile_dirs() if not path.exists()]
     process = subprocess.Popen(
@@ -428,10 +466,22 @@ def main(binary, gdi=False):
         if process.poll() is not None:
             drain(lines, output, 5)
             fail(f"the app exited with {exit_code(process.returncode)} before it was closed", output)
+        if mode == "GPU":
+            deadline = time.monotonic() + GPU_READY_SECONDS
+            while (gpu := renderer_event(output, "gpu_ready")) is None and time.monotonic() < deadline:
+                drain(lines, output, 0.5)
+            if gpu is None:
+                fail(f"GPU mode was not ready within {GPU_READY_SECONDS} s", output)
+            if (gpu.get("backend"), gpu.get("blitz")) != ("Dx12", "vello-gpu"):
+                fail(f"GPU mode drew with {gpu.get('backend')} and {gpu.get('blitz')}, not Dx12 and vello-gpu", output)
+            modules = loaded_modules(process.pid)
+            if SHADER_COMPILER not in modules or SYSTEM_SHADER_COMPILER in modules:
+                compilers = sorted(modules & {SHADER_COMPILER, SYSTEM_SHADER_COMPILER}) or ["none"]
+                fail(f"GPU mode compiled its shaders with {', '.join(compilers)}, not {SHADER_COMPILER} alone", output)
         private, working_set = memory(process.pid)
         for window, work in windows_outside_work_area(process.pid):
             fail(f"a window at {window} reaches beyond its monitor's work area {work}", output)
-        scale = "" if gdi else maximized_scale_change(process, lines, output)
+        scale = "" if mode == "GDI" else maximized_scale_change(process, lines, output)
         if close_windows(process.pid) == 0:
             fail("the app showed no window to close", output)
         closed = time.monotonic()
@@ -447,13 +497,12 @@ def main(binary, gdi=False):
             fail(f"the app exited with {exit_code(process.returncode)} after WM_CLOSE", output)
         if any("' panicked at " in line for line in output):
             fail("the app panicked while closing", output)
-        if gdi and DXGI_PRESENT in output:
+        if mode == "GDI" and DXGI_PRESENT in output:
             fail("SLINT_SOFTWARE_GDI did not select GDI", output)
-        if not gdi and (DXGI_PRESENT not in output or any(GDI_FALLBACK in line for line in output)):
+        if mode == "DXGI" and (DXGI_PRESENT not in output or any(GDI_FALLBACK in line for line in output)):
             fail("CPU mode did not present its frames through DXGI", output)
-        presenter = "GDI" if gdi else "DXGI"
         print(
-            f"PASS ({presenter}): ready after {ready:.1f} s with {private:.1f} MiB private, "
+            f"PASS ({mode}): ready after {ready:.1f} s with {private:.1f} MiB private, "
             f"{working_set:.1f} MiB working set, {scale}exited cleanly {exited:.1f} s after "
             "WM_CLOSE"
         )
@@ -465,6 +514,7 @@ def main(binary, gdi=False):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["--gdi"]):
+    modes = {(): "DXGI", ("--gdi",): "GDI", ("--gpu",): "GPU"}
+    if len(sys.argv) < 2 or tuple(sys.argv[2:]) not in modes:
         sys.exit(__doc__)
-    main(sys.argv[1], gdi=sys.argv[2:] == ["--gdi"])
+    main(sys.argv[1], modes[tuple(sys.argv[2:])])

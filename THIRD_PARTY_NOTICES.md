@@ -157,6 +157,17 @@ The Rust interface is [pdfium-render](https://github.com/ajrcarey/pdfium-render)
 [seccompiler](https://github.com/rust-vmm/seccompiler), under their Apache-2.0
 options. Rust package versions and source checksums are recorded in `Cargo.lock`.
 
+## DirectX Shader Compiler
+
+Windows packages include `dxcompiler.dll` from the
+[DirectX Shader Compiler](https://github.com/microsoft/DirectXShaderCompiler),
+taken from Microsoft's Microsoft.Direct3D.DXC 1.10.2611.19 NuGet package. The
+GPU renderer compiles its shaders with it. The package version and SHA-256
+digest are pinned in `scripts/stage-dxc.py`. The package's release notes place
+the library under the LLVM Release License (University of Illinois/NCSA Open
+Source License), and every Windows package keeps that license and the build
+provenance under `LICENSES/DirectX Shader Compiler`.
+
 ## Lucide Icons
 
 The original SVG inputs in `ui/icons/lucide/sources` are sourced from
