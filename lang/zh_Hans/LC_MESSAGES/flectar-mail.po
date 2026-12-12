@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-07 16:53+0000\n"
+"PO-Revision-Date: 2026-12-07 18:00+0000\n"
 "Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
 "Language-Team: Chinese (Simplified Han script) <https://"
 "translate.flectar.com/projects/flectar-mail/mail/zh_Hans/>\n"
@@ -865,10 +865,8 @@ msgid "Event reminders"
 msgstr "活动提醒"
 
 #: ui/app.slint:328
-#, fuzzy
-#| msgid "New mail without sound"
 msgid "Event reminders without sound"
-msgstr "无提示音的新邮件"
+msgstr "无声音的活动提醒"
 
 #: ui/app.slint:329
 msgid "Checking for new mail"
@@ -2158,16 +2156,12 @@ msgid "Could not answer: {}"
 msgstr "无法答复：{}"
 
 #: ui/app.slint:703
-#, fuzzy
-#| msgid "Could not add the event: {}"
 msgid "Could not load the event's reminders: {}"
-msgstr "无法添加活动：{}"
+msgstr "无法加载活动的提醒：{}"
 
 #: ui/app.slint:704
-#, fuzzy
-#| msgid "Could not set the reminder: {}"
 msgid "Could not change the event's reminders: {}"
-msgstr "无法设置提醒：{}"
+msgstr "无法更改活动的提醒：{}"
 
 #: ui/app.slint:705
 msgid "Could not remove the event: {}"
@@ -2285,7 +2279,7 @@ msgstr "该本地时间在当前时区不存在。"
 
 #: ui/app.slint:735
 msgid "This event changed since you opened it. Open it again to edit it."
-msgstr ""
+msgstr "此活动在您打开后发生了变化。请重新打开以进行编辑。"
 
 #: ui/app.slint:736
 msgid "Could not save event: {}"
@@ -2631,17 +2625,15 @@ msgstr "这封邮件已不再定时发送。"
 msgid ""
 "A scheduled message stays where it is until it's sent. Cancel send to move "
 "it."
-msgstr ""
+msgstr "定时邮件在发送前会保留在原处。要移动它，请取消发送。"
 
 #: ui/app.slint:834
 msgid "A message that is being sent can't be moved."
-msgstr ""
+msgstr "正在发送的邮件无法移动。"
 
 #: ui/app.slint:835
-#, fuzzy
-#| msgid "Messages on the mail server will not be deleted."
 msgid "A message that is being sent can't be deleted."
-msgstr "邮件服务器上的邮件不会被删除。"
+msgstr "正在发送的邮件无法删除。"
 
 #: ui/app.slint:836
 msgid "Choose a reminder after the time the message goes out."
@@ -3578,16 +3570,12 @@ msgid "Delete permanently"
 msgstr "永久删除"
 
 #: ui/app.slint:3057
-#, fuzzy
-#| msgid "Move to trash"
 msgid "Move to Trash?"
-msgstr "移到废纸篓"
+msgstr "移到回收站？"
 
 #: ui/app.slint:3060
-#, fuzzy
-#| msgid "This message is too long to translate."
 msgid "This message is scheduled to send. Moving it to Trash cancels the send."
-msgstr "这封邮件太长，无法翻译。"
+msgstr "这封邮件已设定为定时发送。将其移到回收站会取消发送。"
 
 #: ui/app.slint:3062
 msgid ""
@@ -3596,7 +3584,7 @@ msgid ""
 msgid_plural ""
 "This conversation has {n} scheduled messages. Moving it to Trash cancels "
 "their sends."
-msgstr[0] ""
+msgstr[0] "此会话有 {n} 封定时发送的邮件。将其移到回收站会取消发送。"
 
 #: ui/app.slint:3063
 msgid ""
@@ -3605,18 +3593,16 @@ msgid ""
 msgid_plural ""
 "The selected mail has {n} scheduled messages. Moving it to Trash cancels "
 "their sends."
-msgstr[0] ""
+msgstr[0] "所选邮件中有 {n} 封定时发送的邮件。将其移到回收站会取消发送。"
 
 #: ui/app.slint:3064
 msgid "Undo brings the mail back, but the send stays cancelled."
 msgid_plural "Undo brings the mail back, but the sends stay cancelled."
-msgstr[0] ""
+msgstr[0] "撤消可找回邮件，但发送仍保持取消。"
 
 #: ui/app.slint:3065
-#, fuzzy
-#| msgid "Move to trash"
 msgid "Move to Trash"
-msgstr "移到废纸篓"
+msgstr "移到回收站"
 
 #: ui/app.slint:3083
 msgid "Mark all as read?"
@@ -4771,10 +4757,8 @@ msgstr "该日期没有日程"
 
 #. One event of a repeating series goes alone, or with all the others.
 #: ui/components/calendar.slint:1303
-#, fuzzy
-#| msgid "Delete this event?"
 msgid "Delete a repeating event?"
-msgstr "删除此日程？"
+msgstr "删除重复活动？"
 
 #. One event of a repeating series goes alone, or with all the others.
 #: ui/components/calendar.slint:1303
@@ -4782,30 +4766,24 @@ msgid "Delete this event?"
 msgstr "删除此日程？"
 
 #: ui/components/calendar.slint:1305
-#, fuzzy
-#| msgid "Answer for only this event, or for every event in the series?"
 msgid "Delete only this event, or every event in the series?"
-msgstr "仅答复此活动，还是答复系列中的每个活动？"
+msgstr "仅删除此活动，还是删除系列中的所有活动？"
 
 #: ui/components/calendar.slint:1306
 msgid "This event will be removed from your calendar."
 msgstr "此日程将从您的日历中移除。"
 
 #: ui/components/calendar.slint:1308
-#, fuzzy
-#| msgid "Delete this event?"
 msgid "Delete this event"
-msgstr "删除此日程？"
+msgstr "删除此活动"
 
 #: ui/components/calendar.slint:1308
 msgid "Delete event"
 msgstr "删除日程"
 
 #: ui/components/calendar.slint:1309
-#, fuzzy
-#| msgid "Delete event"
 msgid "Delete all events"
-msgstr "删除日程"
+msgstr "删除所有活动"
 
 #: ui/components/calendar.slint:1310
 msgid "Keep event"
@@ -5190,10 +5168,8 @@ msgid "https://example.com"
 msgstr "https://example.com"
 
 #: ui/components/composer-actions.slint:1601
-#, fuzzy
-#| msgid "Sign-in address"
 msgid "Link address"
-msgstr "登录地址"
+msgstr "链接地址"
 
 #: ui/components/composer-actions.slint:1683
 msgid "Translate the selection"
@@ -5271,10 +5247,8 @@ msgid "Minimize"
 msgstr "最小化"
 
 #: ui/components/composer-fields.slint:93
-#, fuzzy
-#| msgid "Restore"
 msgid "Restore size"
-msgstr "还原"
+msgstr "恢复大小"
 
 #: ui/components/composer-fields.slint:93 ui/window-chrome.slint:202
 msgid "Maximize"
@@ -5624,10 +5598,8 @@ msgid "Add reminder"
 msgstr "添加提醒"
 
 #: ui/components/event-reminder-settings.slint:65
-#, fuzzy
-#| msgid "Used for the Dock and the menu bar while Flectar Mail is running."
 msgid "Remind me before events start."
-msgstr "在 Flectar Mail 运行时用于 Dock 和菜单栏。"
+msgstr "活动开始前提醒我。"
 
 #: ui/components/event-reminder-settings.slint:66
 msgid "Remind me before events start, while Flectar Mail is running."
@@ -7792,28 +7764,24 @@ msgid "Join meeting"
 msgstr "加入会议"
 
 #: ui/dialogs/calendar-details-dialog.slint:183
-#, fuzzy
-#| msgid "Remind me"
 msgid "Reminder"
-msgstr "提醒我"
+msgstr "提醒"
 
 #: ui/dialogs/calendar-details-dialog.slint:213
 msgid "REMINDERS"
-msgstr ""
+msgstr "提醒"
 
 #: ui/dialogs/calendar-details-dialog.slint:239
 msgid "Your default reminders, from Settings."
-msgstr ""
+msgstr "来自设置的默认提醒。"
 
 #: ui/dialogs/calendar-details-dialog.slint:245
 msgid "It also has reminders set in another app, which stay as they are."
-msgstr ""
+msgstr "它还有在其他应用中设置的提醒，这些提醒保持不变。"
 
 #: ui/dialogs/calendar-details-dialog.slint:251
-#, fuzzy
-#| msgid "Answer for only this event, or for every event in the series?"
 msgid "Reminders are for every event in the series."
-msgstr "仅答复此活动，还是答复系列中的每个活动？"
+msgstr "提醒适用于该系列中的每个活动。"
 
 #: ui/dialogs/calendar-details-dialog.slint:274
 msgid "MY RESPONSE"
@@ -7965,23 +7933,19 @@ msgstr "创建"
 
 #: ui/dialogs/calendar-event-dialog.slint:124
 msgid "Save a repeating event?"
-msgstr ""
+msgstr "保存重复活动？"
 
 #: ui/dialogs/calendar-event-dialog.slint:125
-#, fuzzy
-#| msgid "Answer for only this event, or for every event in the series?"
 msgid "Change only this event, or every event in the series?"
-msgstr "仅答复此活动，还是答复系列中的每个活动？"
+msgstr "仅更改此活动，还是更改系列中的所有活动？"
 
 #: ui/dialogs/calendar-event-dialog.slint:126
 msgid "Events changed on their own keep those changes."
-msgstr ""
+msgstr "自动发生变化的活动会保留这些变化。"
 
 #: ui/dialogs/compose-dialog.slint:118 ui/dialogs/compose-dialog.slint:160
-#, fuzzy
-#| msgid "Show the quoted message"
 msgid "Show the message"
-msgstr "显示引用的邮件"
+msgstr "显示邮件"
 
 #: ui/dialogs/contact-import-dialog.slint:101
 msgid "{n} new contact"
@@ -8053,10 +8017,8 @@ msgid "Delete “{}” from “{}”? Messages will not be deleted."
 msgstr "从“{}”中删除“{}”？邮件不会被删除。"
 
 #: ui/dialogs/folder-dialog.slint:114
-#, fuzzy
-#| msgid "Delete “{}” and its contents from the mail server?"
 msgid "Delete “{}” and its contents from this device? This can't be undone."
-msgstr "从邮件服务器上删除“{}”及其全部内容？"
+msgstr "从此设备删除“{}”及其内容？此操作无法撤消。"
 
 #: ui/dialogs/folder-dialog.slint:115
 msgid "Delete “{}” and its contents from the mail server?"
@@ -8075,10 +8037,8 @@ msgid "Create a label in “{}”."
 msgstr "在“{}”中创建标签。"
 
 #: ui/dialogs/folder-dialog.slint:123
-#, fuzzy
-#| msgid "Mail is removed from the server once it's on this device."
 msgid "Mail in this folder is kept only on this device."
-msgstr "邮件下载到此设备后即从服务器上移除。"
+msgstr "此文件夹中的邮件仅保留在此设备上。"
 
 #: ui/dialogs/folder-dialog.slint:125
 msgid "Create at the top level"
@@ -8089,10 +8049,8 @@ msgid "Inside “{}”"
 msgstr "在“{}”内"
 
 #: ui/dialogs/folder-dialog.slint:138
-#, fuzzy
-#| msgid "Notifications"
 msgid "Location"
-msgstr "通知"
+msgstr "位置"
 
 #: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2646
 msgid "Create label"
@@ -8633,10 +8591,8 @@ msgid "Recent"
 msgstr "最近"
 
 #: ui/dialogs/move-dialog.slint:63
-#, fuzzy
-#| msgid "New folder"
 msgid "New folder…"
-msgstr "新建文件夹"
+msgstr "新建文件夹…"
 
 #: ui/dialogs/move-dialog.slint:89 ui/dialogs/move-dialog.slint:222
 msgid "Copy to"
@@ -10709,14 +10665,10 @@ msgid ""
 msgstr "查看 Flectar Mail 在本地存储的内容，并管理本设备上的数据。"
 
 #: ui/dialogs/settings-dialog.slint:3932
-#, fuzzy
-#| msgid ""
-#| "Mail you imported. It is kept only here, so export it to keep a copy "
-#| "elsewhere."
 msgid ""
 "Mail you imported or moved to this device. It is kept only here, so export "
 "it to keep a copy elsewhere."
-msgstr "您导入的邮件。它仅保留在此处，请导出以在其他地方保留副本。"
+msgstr "您导入或移动到此设备的邮件。它仅保留在此处，请导出以在其他地方保留副本。"
 
 #: ui/dialogs/settings-dialog.slint:3934 ui/dialogs/settings-dialog.slint:5516
 msgid "One message"
@@ -10785,15 +10737,11 @@ msgid ""
 msgstr "从此设备移除账户、已下载的邮件、日历、联系人、偏好设置和凭据。"
 
 #: ui/dialogs/settings-dialog.slint:3981
-#, fuzzy
-#| msgid ""
-#| "Imported mail and the mail of any POP3 account are stored only on this "
-#| "device. Nothing is deleted from Gmail, Outlook, or IMAP servers."
 msgid ""
 "Mail on this device and the mail of any POP3 account are stored only here. "
 "Nothing is deleted from Gmail, Outlook, or IMAP servers."
 msgstr ""
-"导入的邮件和所有 POP3 账户的邮件仅存储在此设备上。不会从 Gmail、Outlook 或 "
+"此设备上的邮件和所有 POP3 账户的邮件仅存储在此处。不会从 Gmail、Outlook 或 "
 "IMAP 服务器删除任何内容。"
 
 #: ui/dialogs/settings-dialog.slint:3981
@@ -11368,17 +11316,12 @@ msgstr ""
 "好设置和凭据。"
 
 #: ui/dialogs/settings-dialog.slint:5474
-#, fuzzy
-#| msgid ""
-#| "Imported mail and the mail of any POP3 account are stored only on this "
-#| "device and will be deleted. Mail and events on Gmail, Outlook, and IMAP "
-#| "servers will not be deleted."
 msgid ""
 "Mail on this device and the mail of any POP3 account are stored only here "
 "and will be deleted. Mail and events on Gmail, Outlook, and IMAP servers "
 "will not be deleted."
 msgstr ""
-"导入的邮件和所有 POP3 账户的邮件仅存储在此设备上，将被删除。Gmail、Outlook "
+"此设备上的邮件和所有 POP3 账户的邮件仅存储在此处，将被删除。Gmail、Outlook "
 "和 IMAP 服务器上的邮件和活动不会被删除。"
 
 #: ui/dialogs/settings-dialog.slint:5476
@@ -11427,10 +11370,8 @@ msgid "Delete mail on this device?"
 msgstr "删除此设备上的邮件？"
 
 #: ui/dialogs/settings-dialog.slint:5517
-#, fuzzy
-#| msgid "Delete the mail you imported and its folders from this device."
 msgid "Delete this mail and its folders from this device."
-msgstr "从此设备上删除您导入的邮件及其文件夹。"
+msgstr "从此设备删除这些邮件及其文件夹。"
 
 #: ui/dialogs/settings-dialog.slint:5518
 msgid "It exists only here. Export it first to keep a copy."
@@ -11713,33 +11654,25 @@ msgid_plural "{n} hours before"
 msgstr[0] "提前 {n} 小时"
 
 #: ui/event-reminders.slint:28 ui/event-reminders.slint:29
-#, fuzzy
-#| msgid "{n} tab open"
-#| msgid_plural "{n} tabs open"
 msgid "{n} day before"
 msgid_plural "{n} days before"
-msgstr[0] "已打开 {n} 个标签页"
+msgstr[0] "提前 {n} 天"
 
 #: ui/event-reminders.slint:30 ui/event-reminders.slint:55
 msgid "{n} week before"
 msgid_plural "{n} weeks before"
-msgstr[0] ""
+msgstr[0] "提前 {n} 周"
 
 #: ui/event-reminders.slint:34 ui/event-reminders.slint:35
 #: ui/event-reminders.slint:37
-#, fuzzy
-#| msgid "1 minute"
 msgid "{n} minute"
 msgid_plural "{n} minutes"
-msgstr[0] "1 分钟"
+msgstr[0] "{n} 分钟"
 
 #: ui/event-reminders.slint:38
-#, fuzzy
-#| msgid "+{n} more"
-#| msgid_plural "+{n} more"
 msgid "{n} hour"
 msgid_plural "{n} hours"
-msgstr[0] "另有 {n} 项"
+msgstr[0] "{n} 小时"
 
 #: ui/folder-roles.slint:158
 msgid ""
