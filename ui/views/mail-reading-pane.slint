@@ -2324,6 +2324,7 @@ export component MailReadingPane inherits FocusScope {
                                                     x: 16px;
                                                     y: 14px;
                                                     width: parent.width - 32px;
+                                                    compact: root.compact;
                                                     text: @tr("Copy this HTML into your GitHub rendering issue.");
                                                     text-color: root.secondary-text;
                                                     buttons: [
@@ -2347,6 +2348,7 @@ export component MailReadingPane inherits FocusScope {
                                                         x: 16px;
                                                         y: 14px;
                                                         width: parent.width - 32px;
+                                                        compact: root.compact;
                                                         text: MessageSource.loading ? @tr("Reading the message source…")
                                                             : MessageSource.error != "" ? MessageSource.error
                                                             : MessageSource.partial ? @tr("Only the start. Save it to see all of it.")
