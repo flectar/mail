@@ -4937,44 +4937,100 @@ pub fn quote_body(original_text: &str, from: &Address, date_ms: i64) -> String {
     quoted
 }
 
-/// The Re:/Fwd: prefixes a subject starts with.
-static SUBJECT_PREFIX: Lazy<regex::Regex> =
-    Lazy::new(|| regex::Regex::new(r"(?i)^\s*((re|fwd?|fw|aw|sv)\s*(\[\d+\])?\s*:\s*)+").unwrap());
-
-/// Strip Re:/Fwd: prefixes and normalize whitespace/case for subject threading.
+/// The key subject threading matches threads by, from `base_subject`.
 pub fn normalize_subject(subject: &str) -> String {
-    let s = SUBJECT_PREFIX.replace(subject, "");
-    strip_list_tag(&s).trim().to_lowercase()
+    base_subject(subject).0
 }
 
-/// Drop one leading tag in brackets of 1 to 60 characters, as a mailing list
-/// puts before its subjects, with the whitespace around it.
+/// A subject's base subject as RFC 5256 section 2.1 defines it, in lower
+/// case, and whether finding it removed a reply or forward marker.
 ///
-/// Written out by hand: as a pattern, the 60 repeats of "any character but a
-/// closing bracket" compiled to over 100 KiB that stayed for the app's life.
-fn strip_list_tag(subject: &str) -> &str {
-    let Some(tagged) = subject.trim_start().strip_prefix('[') else {
-        return subject;
-    };
-    match tagged.char_indices().take(61).find(|(_, c)| *c == ']') {
-        Some((end, _)) if end > 0 => tagged[end + 1..].trim_start(),
-        _ => subject,
-    }
-}
-
-/// Whether a subject says its message answers or forwards another one: it
-/// has a Re:/Fwd: prefix, after the tags it starts with if it has any. A
-/// tag alone says nothing of the kind, as new mail carries one too.
-pub(crate) fn subject_is_reply(subject: &str) -> bool {
-    let mut rest = subject;
+/// Markers are Re:, Fwd: and Fw: prefixes, a "(fwd)" ending and a
+/// "[Fwd: ...]" wrapper. Aw: and Sv:, the German and Nordic Re:, count too.
+/// A prefix may have a counter or tag before its colon, as in Re[2]:.
+/// Leading tags in brackets go as well, before the prefixes or after them,
+/// unless nothing would be left. They mark nothing, since new mail starts
+/// with them too. Runs of whitespace become single spaces.
+///
+/// Both answers come from one pass, so the markers that make a subject a
+/// reply are exactly the ones its key leaves out. The pass reads each
+/// character a bounded number of times, however many tags a subject has.
+pub(crate) fn base_subject(subject: &str) -> (String, bool) {
+    let spaced = subject.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut base = spaced.as_str();
+    let mut marked = false;
     loop {
-        let untagged = strip_list_tag(rest);
-        if untagged.len() == rest.len() {
+        base = base.trim_end();
+        while let Some(rest) = strip_suffix_ignore_case(base, "(fwd)") {
+            base = rest.trim_end();
+            marked = true;
+        }
+        loop {
+            base = base.trim_start();
+            let mut untagged = base;
+            let mut last_tag = None;
+            while let Some(rest) = strip_tag(untagged) {
+                last_tag = Some(untagged);
+                untagged = rest;
+            }
+            if let Some(rest) = strip_reply_prefix(untagged) {
+                // The prefix goes with the tags before it.
+                base = rest;
+                marked = true;
+                continue;
+            }
+            // Without a prefix after them the tags go too, but the last stays
+            // when nothing follows it, as it is the subject then.
+            base = match last_tag {
+                Some(tag) if untagged.is_empty() => tag,
+                _ => untagged,
+            };
             break;
         }
-        rest = untagged;
+        // A whole "[Fwd: ...]", then the same steps again inside it.
+        match strip_prefix_ignore_case(base, "[fwd:").and_then(|inner| inner.strip_suffix(']')) {
+            Some(inner) => {
+                base = inner;
+                marked = true;
+            }
+            None => break,
+        }
     }
-    SUBJECT_PREFIX.is_match(rest)
+    (base.to_lowercase(), marked)
+}
+
+/// The words a reply or forward prefix starts with. Fwd comes before Fw, as
+/// the first that fits is taken.
+const REPLY_PREFIXES: [&str; 5] = ["re", "fwd", "fw", "aw", "sv"];
+
+/// What follows a reply or forward prefix at the start, such as "Re[2]: ".
+fn strip_reply_prefix(subject: &str) -> Option<&str> {
+    let rest = REPLY_PREFIXES
+        .into_iter()
+        .find_map(|word| strip_prefix_ignore_case(subject, word))?
+        .trim_start();
+    strip_tag(rest).unwrap_or(rest).strip_prefix(':')
+}
+
+/// What follows a tag in brackets at the start, such as a mailing list puts
+/// before its subjects, without the whitespace after it. A tag holds no
+/// brackets of its own.
+fn strip_tag(subject: &str) -> Option<&str> {
+    let inside = subject.strip_prefix('[')?;
+    let end = inside.find(['[', ']'])?;
+    inside[end..].strip_prefix(']').map(str::trim_start)
+}
+
+/// `text` without `prefix` at its start, ASCII letters matched in either case.
+fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let (head, rest) = text.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(rest)
+}
+
+/// `text` without `suffix` at its end, ASCII letters matched in either case.
+fn strip_suffix_ignore_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
+    let (rest, tail) = text.split_at_checked(text.len().checked_sub(suffix.len())?)?;
+    tail.eq_ignore_ascii_case(suffix).then_some(rest)
 }
 
 #[cfg(test)]
@@ -5210,57 +5266,97 @@ mod tests {
     }
 
     #[test]
-    fn a_prefix_makes_a_subject_a_reply_and_a_tag_does_not() {
-        for reply in ["Re: Hello", "RE[2]: x", "Fwd: [team] Standup", "AW: Hallo"] {
-            assert!(subject_is_reply(reply), "{reply}");
-        }
-        // A list may write its tags before the prefix.
-        assert!(subject_is_reply("[team] Re: Standup"));
-        assert!(subject_is_reply("[lists] [team] Fwd: Standup"));
-        for new in [
-            "Hello",
-            "[team] Standup",
-            "[Shop A] [#42] Shipped",
-            "[team]",
+    fn a_subject_gives_its_base_and_whether_it_marks_a_reply() {
+        for (subject, base, marked) in [
+            // New mail, with tags or without.
+            ("", "", false),
+            (" \t", "", false),
+            ("Hello World", "hello world", false),
+            ("[team] Standup", "standup", false),
+            ("[Shop A] [#42] Shipped", "shipped", false),
+            ("[team][ops] Standup", "standup", false),
+            ("  [team]\u{a0}\u{3000}Standup", "standup", false),
+            ("[a\nb] across lines", "across lines", false),
+            ("[] empty", "empty", false),
+            ("[日本] x", "x", false),
+            // A tag stays when nothing would be left, or when it isn't one.
+            ("[team]", "[team]", false),
+            ("[a] [b]", "[b]", false),
+            ("[team", "[team", false),
+            ("[a [b] x", "[a [b] x", false),
+            ("] [team] x", "] [team] x", false),
+            ("x [team] later", "x [team] later", false),
+            // Prefixes, in any case, with counters and spaces.
+            ("Re: Re: Hello World", "hello world", true),
+            ("FW: RE: x", "x", true),
+            ("Fwd: [team] Standup", "standup", true),
+            ("RE[2]: x", "x", true),
+            ("Re [list] : x", "x", true),
+            ("re :x", "x", true),
+            ("AW: Hallo", "hallo", true),
+            ("Sv:Hej", "hej", true),
+            // Tags before a prefix, as some lists write them.
+            ("[team] Re: Standup", "standup", true),
+            ("[lists] [team] Fwd: Standup", "standup", true),
+            ("Re: [team] Re: Standup", "standup", true),
+            ("[team] Re:", "", true),
+            ("Re: [team]", "[team]", true),
+            // Older forward markers.
+            ("Lunch (fwd)", "lunch", true),
+            ("Lunch (FWD) (fwd)", "lunch", true),
+            ("é(fwd)", "é", true),
+            ("[Fwd: Re: Lunch]", "lunch", true),
+            ("[team] [Fwd: Lunch ]", "lunch", true),
+            // Whitespace runs count as one space.
+            ("Re:  Lunch \t at  noon ", "lunch at noon", true),
+            // Words that only start like a prefix.
+            ("Reply: x", "reply: x", false),
+            ("Awesome: news", "awesome: news", false),
+            ("Fwd x", "fwd x", false),
+            ("Re[2 x", "re[2 x", false),
+            ("Ré: x", "ré: x", false),
+            ("(fwd)é", "(fwd)é", false),
         ] {
-            assert!(!subject_is_reply(new), "{new}");
+            assert_eq!(
+                base_subject(subject),
+                (base.to_owned(), marked),
+                "{subject:?}"
+            );
         }
     }
 
     #[test]
-    fn a_list_tag_is_stripped_as_its_pattern_did() {
-        // Threads are found by the stored result, so it must not change.
-        let pattern = regex::Regex::new(r"^\s*\[[^\]]{1,60}\]\s*").unwrap();
-        let mut subjects: Vec<String> = [
-            "",
-            "plain",
-            "[team] Standup",
-            "  [team]\u{a0}\u{3000}Standup",
-            "[team][ops] Standup",
-            "[] empty",
-            "[ ] space",
-            "] [team] x",
-            "[team",
-            "[a\nb] across lines",
-            "x [team] later",
-            "[team]",
-            " \t",
-        ]
-        .map(String::from)
-        .to_vec();
-        // The longest tag, in characters of one to four bytes.
+    fn a_subject_of_many_tags_takes_one_pass() {
+        // Read in a pass per tag, these would take minutes, not milliseconds.
+        let tags = "[a] ".repeat(100_000);
+        let started = std::time::Instant::now();
+        assert_eq!(base_subject(&format!("{tags}x")), ("x".to_owned(), false));
+        assert_eq!(
+            base_subject(&format!("{tags}Re: x")),
+            ("x".to_owned(), true)
+        );
+        assert_eq!(base_subject(&tags), ("[a]".to_owned(), false));
+        assert_eq!(
+            base_subject(&format!(
+                "{}x{}",
+                "[Fwd: ".repeat(100_000),
+                "]".repeat(100_000)
+            )),
+            ("x".to_owned(), true)
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_tag_of_any_length_goes() {
         for fill in ["a", "é", "日", "😀"] {
-            for count in [1, 59, 60, 61, 62] {
-                subjects.push(format!(" [{}] x", fill.repeat(count)));
-                subjects.push(format!("[{}", fill.repeat(count)));
-            }
-        }
-        for subject in subjects {
+            let tag = format!("[{}]", fill.repeat(80));
+            assert_eq!(base_subject(&format!("{tag} x")), ("x".to_owned(), false));
             assert_eq!(
-                strip_list_tag(&subject),
-                pattern.replace(&subject, ""),
-                "{subject:?}"
+                base_subject(&format!("{tag} Re: x")),
+                ("x".to_owned(), true)
             );
+            assert_eq!(base_subject(&tag), (tag.to_lowercase(), false));
         }
     }
 

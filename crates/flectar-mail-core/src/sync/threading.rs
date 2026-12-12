@@ -3,7 +3,7 @@
 
 use crate::db::repo;
 use crate::error::Result;
-use crate::mime::{ParsedHeaders, normalize_subject, subject_is_reply};
+use crate::mime::{ParsedHeaders, base_subject};
 use rusqlite::Connection;
 
 const SUBJECT_WINDOW_MS: i64 = 14 * 24 * 3600 * 1000;
@@ -14,7 +14,7 @@ pub fn resolve_thread(
     headers: &ParsedHeaders,
     date_ms: i64,
 ) -> Result<i64> {
-    let subject_norm = normalize_subject(&headers.subject);
+    let (subject_norm, subject_marks_reply) = base_subject(&headers.subject);
 
     if !headers.references.is_empty()
         && let Some(tid) = repo::threads::by_references(conn, account_id, &headers.references)?
@@ -24,7 +24,7 @@ pub fn resolve_thread(
 
     // Subject fallback only for replies (has a Re:-style prefix) or when
     // references exist but matched nothing yet.
-    let looks_like_reply = subject_is_reply(&headers.subject) || !headers.references.is_empty();
+    let looks_like_reply = subject_marks_reply || !headers.references.is_empty();
     if looks_like_reply
         && !subject_norm.is_empty()
         && let Some(tid) =
@@ -116,16 +116,19 @@ mod tests {
         let conn = testutil::conn();
         testutil::seed_account(&conn);
         let thread = arrive(&conn, 1, "ana@example.com", "[team] Standup");
-        assert_eq!(
-            arrive(&conn, 2, "bob@example.com", "Re: [team] Standup"),
-            thread
-        );
-        assert_eq!(arrive(&conn, 3, "eve@example.com", "Fwd: Standup"), thread);
-        // A list that writes its tag before the prefix.
-        let listed = arrive(&conn, 4, "bob@example.com", "[team] Re: Lunch");
-        assert_eq!(
-            arrive(&conn, 5, "eve@example.com", "[team] Re: Lunch"),
-            listed
-        );
+        for (day, subject) in [
+            (2, "Re: [team] Standup"),
+            (3, "Fwd: Standup"),
+            // Lists that write their tags before the prefix.
+            (4, "[team] Re: Standup"),
+            (5, "[lists] [team] Re: Standup"),
+            (6, "Re: [team] Re: Standup"),
+        ] {
+            assert_eq!(
+                arrive(&conn, day, "bob@example.com", subject),
+                thread,
+                "{subject}"
+            );
+        }
     }
 }
