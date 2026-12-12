@@ -4752,6 +4752,11 @@ pub struct InvitationCard {
     pub organized: bool,
     /// The calendar has a newer version of the event than this message.
     pub out_of_date: bool,
+    /// The message would change or cancel an event the calendar has, From
+    /// its organizer, but that From wasn't confirmed (the message has no
+    /// sender verification). The calendar keeps its version until the user
+    /// trusts the message (`Core::trust_invitation`).
+    pub unconfirmed: bool,
     /// The event is cancelled.
     pub cancelled: bool,
     /// For an answer: who answered, and how.
