@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 license = "AGPL-3.0-only"
-description = "Better Mail shell for OpenHarmony"
+description = "Flectar Mail shell for OpenHarmony"
 publish = false
 
 [lib]

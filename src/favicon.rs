@@ -79,7 +79,7 @@ pub struct FaviconLoader {
 /// settings change.
 static FAVICON_HTTP: SharedClient = SharedClient::new(|builder| {
     builder
-        .user_agent("Better Mail native sender icon/0.1")
+        .user_agent("Flectar Mail native sender icon/0.1")
         .connect_timeout(Duration::from_secs(3))
         .timeout(Duration::from_secs(8))
         .redirect(service_redirect_policy("twenty-icons.com"))
@@ -87,7 +87,7 @@ static FAVICON_HTTP: SharedClient = SharedClient::new(|builder| {
 
 static AVATAR_HTTP: SharedClient = SharedClient::new(|builder| {
     builder
-        .user_agent("Better Mail native account avatar/0.1")
+        .user_agent("Flectar Mail native account avatar/0.1")
         .connect_timeout(Duration::from_secs(3))
         .timeout(Duration::from_secs(8))
         .redirect(service_redirect_policy("googleusercontent.com"))

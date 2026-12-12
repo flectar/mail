@@ -365,7 +365,7 @@ impl MailConnectionSettings {
     }
 }
 
-/// How Better Mail signs in to a server with a password (#252).
+/// How Flectar Mail signs in to a server with a password (#252).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LoginMethod {
@@ -619,7 +619,7 @@ pub struct AccountSettings {
     pub identity_copies: std::collections::BTreeMap<String, AutomaticCopies>,
     /// The folders of an IMAP account chosen by hand for roles such as Sent,
     /// as their paths by role (#252). A role without one goes to the folder
-    /// the server suggests. Always written, empty too: Better Mail Sync
+    /// the server suggests. Always written, empty too: Flectar Mail Sync
     /// keeps the fields a record leaves out as a newer version's.
     #[serde(default)]
     pub folder_roles: std::collections::BTreeMap<String, String>,
@@ -875,7 +875,7 @@ mod account_settings_tests {
     fn copies_join_the_account_the_identity_and_its_provider() {
         let mut settings: AccountSettings = serde_json::from_str(MINIMAL_SETTINGS).unwrap();
         assert!(settings.copies.is_empty() && settings.identity_copies.is_empty());
-        // Always written, so Better Mail Sync carries an emptied list too.
+        // Always written, so Flectar Mail Sync carries an emptied list too.
         let json = serde_json::to_value(&settings).unwrap();
         assert_eq!(json["copies"], serde_json::json!({"cc": [], "bcc": []}));
         assert_eq!(json["identityCopies"], serde_json::json!({}));
@@ -976,7 +976,7 @@ mod account_settings_tests {
     }
 
     /// No folder starts hidden, and the hidden ones are always written, so
-    /// Better Mail Sync carries showing the last one again (#253).
+    /// Flectar Mail Sync carries showing the last one again (#253).
     #[test]
     fn hidden_folders_start_empty_and_are_always_written() {
         let mut settings: AccountSettings = serde_json::from_str(MINIMAL_SETTINGS).unwrap();
@@ -2337,7 +2337,7 @@ pub enum ServerRulesState {
     /// The server runs the user's own filter script, named here. Rules run
     /// on the server once the user lets the app's script run before it.
     RunBefore(String),
-    /// Better Mail's script on the server was changed elsewhere. Rules run
+    /// Flectar Mail's script on the server was changed elsewhere. Rules run
     /// there again once the user lets the app replace those changes.
     Edited,
     /// Gmail or Microsoft can run some of the rules once the user lets the
@@ -2961,7 +2961,7 @@ pub struct AccountFolder {
     pub synced: bool,
     /// The Inbox, Sent, Drafts and Scheduled always sync.
     pub always_synced: bool,
-    /// A folder Better Mail syncs at all: one that holds mail, but not the
+    /// A folder Flectar Mail syncs at all: one that holds mail, but not the
     /// All Mail folder that repeats every other one.
     pub syncable: bool,
 }
@@ -3266,7 +3266,7 @@ pub struct SavedSearch {
 
 /// A local, user-owned grouping for connected mail accounts.
 ///
-/// Profiles organize account provenance in Better Mail only. They never map
+/// Profiles organize account provenance in Flectar Mail only. They never map
 /// to a provider object and therefore cannot mutate remote mailboxes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -3858,7 +3858,7 @@ pub struct Settings {
     /// What to do when a message asks for a read receipt.
     #[serde(default)]
     pub read_receipts: ReadReceiptPolicy,
-    /// For how many days mail stays in Trash before Better Mail deletes
+    /// For how many days mail stays in Trash before Flectar Mail deletes
     /// it for good, counted from when it went there. 0 keeps it.
     #[serde(default)]
     pub empty_trash_after_days: u32,
@@ -4130,7 +4130,7 @@ pub struct Settings {
     /// Show which account each mail-list row belongs to with a color marker.
     #[serde(default)]
     pub show_account_badges: bool,
-    /// Better Mail Sync carries passwords and sign-ins between the user's
+    /// Flectar Mail Sync carries passwords and sign-ins between the user's
     /// devices too, end-to-end encrypted, so accounts arrive signed in.
     #[serde(default = "default_true")]
     pub sync_sign_ins: bool,
@@ -4563,7 +4563,7 @@ pub struct CalendarEvent {
     pub url: Option<String>,
     /// Our response to the invite: ACCEPTED | TENTATIVE | DECLINED.
     pub rsvp_status: Option<String>,
-    /// Created in Better Mail, rather than received from a calendar server
+    /// Created in Flectar Mail, rather than received from a calendar server
     /// or an incoming invitation. This records origin, not editing rights.
     pub is_local: bool,
     /// The user's event on a writable calendar, regardless of which client

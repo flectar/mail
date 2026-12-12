@@ -214,7 +214,7 @@ fn sealing_failed() -> CoreError {
 
 fn unreadable(path: &Path) -> CoreError {
     CoreError::CredentialStoreUnavailable(format!(
-        "{} can't be opened with the secret the desktop keyring holds for Better Mail",
+        "{} can't be opened with the secret the desktop keyring holds for Flectar Mail",
         path.display()
     ))
 }

@@ -662,7 +662,7 @@ pub(crate) struct PendingCoreUpdates {
     pub(crate) device_sync: DeviceSyncUpdates,
 }
 
-/// What Better Mail Sync reported since the window last looked.
+/// What Flectar Mail Sync reported since the window last looked.
 #[derive(Default)]
 pub(crate) struct DeviceSyncUpdates {
     /// Where sync stands, as last reported.

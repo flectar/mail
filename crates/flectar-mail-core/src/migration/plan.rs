@@ -716,7 +716,7 @@ fn check_security(
 
 /// `oauth_allowed_with` is the incoming method under which an OAuth server can
 /// fall back to an app password.
-/// Report a sign-in Better Mail can't reproduce. Only an SMTP server
+/// Report a sign-in Flectar Mail can't reproduce. Only an SMTP server
 /// (`none_allowed`) may take mail without one.
 fn check_password_auth(
     server: &ServerCandidate,

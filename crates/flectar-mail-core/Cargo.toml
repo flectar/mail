@@ -78,7 +78,7 @@ async-trait = "0.1"
 ews = "0.1"
 ntlmclient = "0.2"
 
-# Better Mail Sync (issue #39): end-to-end encrypted sync of the app's setup
+# Flectar Mail Sync (issue #39): end-to-end encrypted sync of the app's setup
 # between the user's devices. See flectar/mail-sync-client.
 flectar-mail-sync-client = { git = "https://github.com/flectar/mail-sync-client", rev = "f09489df8b9c7c870e95a0421ec1818d0ff1eaf6" }
 flectar-mail-sync-crypto = { git = "https://github.com/flectar/mail-sync-client", rev = "f09489df8b9c7c870e95a0421ec1818d0ff1eaf6" }

@@ -1,6 +1,6 @@
 //! Send later on every device (issue #39).
 //!
-//! A device that schedules a send with Better Mail Sync shares it as a
+//! A device that schedules a send with Flectar Mail Sync shares it as a
 //! `scheduled` record and holds its send. Shortly before the send time, each
 //! device that can send it claims it in that record. The server takes the
 //! changes to one record one at a time, so the first claim to reach it wins
@@ -14,8 +14,8 @@
 //! POP3 account keeps drafts on the device that wrote them, so there the
 //! record carries the message itself, which other devices keep as a draft
 //! until it goes out. A message too large for a record goes into a file in
-//! Better Mail Sync's storage instead: the record carries a preview that
-//! other devices show, and only the device that sends it downloads it. When Better Mail Sync cannot be reached, only the
+//! Flectar Mail Sync's storage instead: the record carries a preview that
+//! other devices show, and only the device that sends it downloads it. When Flectar Mail Sync cannot be reached, only the
 //! device that scheduled it sends it, a little late, after checking that no
 //! other device did.
 
@@ -49,7 +49,7 @@ pub(crate) const MAYBE_SENT: &str = "maybe-sent";
 /// A claim whose send still waits, for example to retry, is renewed when
 /// this little of it is left.
 const RENEW_LEFT_MS: i64 = 5 * 60_000;
-/// When Better Mail Sync cannot be reached, the device that scheduled a send
+/// When Flectar Mail Sync cannot be reached, the device that scheduled a send
 /// sends it this long after its time, so a device that claimed it before
 /// had time to send it, and its copy reached Sent.
 const UNREACHABLE_DELAY_MS: i64 = 10 * 60_000;
@@ -109,7 +109,7 @@ impl Record<'_> {
     }
 }
 
-/// A file in Better Mail Sync's storage, as records name it: its id, the
+/// A file in Flectar Mail Sync's storage, as records name it: its id, the
 /// key it is sealed under, and its sealed size.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct FileRef {
@@ -529,7 +529,7 @@ pub(super) fn put(
 /// Cancel, on every device, the shared send that the user stopped here as
 /// `action`, if it is one. Returns whether another device may still send
 /// it: it holds the claim on it or said it may be sending it, or it can't
-/// hear of the cancel in time, as this device can't reach Better Mail
+/// hear of the cancel in time, as this device can't reach Flectar Mail
 /// Sync, or waits for the group's payment while the device that scheduled
 /// it sends it on its own. Such a send stays linked to `action`, so its end
 /// still reaches this device and the draft's conversation.
@@ -618,7 +618,7 @@ fn set_send_at(conn: &Connection, action_id: i64, send_at: i64) -> Result<()> {
     Ok(())
 }
 
-/// Whether Better Mail Sync can take claims right now.
+/// Whether Flectar Mail Sync can take claims right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reach {
     /// The last run reached the server, which takes this device's changes.
@@ -933,7 +933,7 @@ pub(crate) fn drive(
         }
 
         if reach != Reach::Usable {
-            // Without Better Mail Sync, only the device that scheduled it
+            // Without Flectar Mail Sync, only the device that scheduled it
             // sends it, and then without a claim. Where no other device can
             // have claimed it (the group waits for a payment, or has no
             // other device) it sends on time. Otherwise another device may

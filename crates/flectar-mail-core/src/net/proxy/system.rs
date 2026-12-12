@@ -118,7 +118,7 @@ fn blocking<T>(work: impl FnOnce() -> T) -> T {
 }
 
 /// The proxy variables of the environment, read as reqwest read them before
-/// Better Mail had its own proxy settings, and as Go reads them: `HTTP_PROXY`
+/// Flectar Mail had its own proxy settings, and as Go reads them: `HTTP_PROXY`
 /// for `http` URLs, `HTTPS_PROXY` for `https` ones, `ALL_PROXY` for the rest
 /// and as the fallback, and `NO_PROXY` for the servers they skip. Each name
 /// counts in capitals or in lower case, the capitals first. A program run as

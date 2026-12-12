@@ -4,7 +4,7 @@ Slint 1.19 starts no fling when the operating system asks for less motion
 ([Slint #13630](https://github.com/slint-ui/slint/pull/13630)). On Android it
 takes that from `ValueAnimator.areAnimatorsEnabled()`, which Battery Saver and
 the animator duration scale in Developer options turn off as well as Remove
-animations. Every list in Better Mail then stopped dead where the finger left
+animations. Every list in Flectar Mail then stopped dead where the finger left
 the screen, while Android's own lists keep moving: `OverScroller` times a fling
 with the frame clock and never reads the animation scale. WCAG counts the
 movement of scrolling itself as essential, not as animation to remove.
@@ -14,7 +14,7 @@ offscreen layer as large as the item, even when only part of it is in view, and
 asks the GPU for that texture without checking the device's limit
 ([Slint #15025](https://github.com/slint-ui/slint/issues/15025)). An item taller
 than `max_texture_dimension_2d` fails wgpu validation, which aborts the app.
-Better Mail keeps tall items out of layers, and the core's layer renderer skips
+Flectar Mail keeps tall items out of layers, and the core's layer renderer skips
 a layer beyond the limit as a last resort. The limit comes from the OHOS shell
 and the desktop GPU path.
 

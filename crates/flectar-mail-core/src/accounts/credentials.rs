@@ -49,9 +49,9 @@ pub enum Slot {
     /// CardDAV app password. Kept separate because a user may configure
     /// different DAV providers for calendars and contacts.
     CarddavPassword,
-    /// This device's Better Mail Sync keys (stored under account id 0).
+    /// This device's Flectar Mail Sync keys (stored under account id 0).
     DeviceSync,
-    /// The Better Mail Sync servers this device had a free trial on, so a
+    /// The Flectar Mail Sync servers this device had a free trial on, so a
     /// group it starts there again begins without one (stored under account
     /// id 0). Not a secret: the credential store keeps it because it outlives
     /// the app's own data where the platform allows.

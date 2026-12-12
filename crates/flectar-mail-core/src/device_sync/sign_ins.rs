@@ -4,7 +4,7 @@
 //!
 //! A secret is never readable in the app database. Records carry it sealed
 //! under a key derived from the group's root key, which lives in the system
-//! credential store with the rest of Better Mail Sync's keys, so the sync
+//! credential store with the rest of Flectar Mail Sync's keys, so the sync
 //! mirror and outbox only ever hold ciphertext; each device moves it straight
 //! into its own credential store. Flectar's server sees it encrypted twice.
 //!
@@ -227,9 +227,9 @@ fn newest_key(secrets: &Secrets) -> Result<(u64, [u8; 32])> {
         .roots
         .keys()
         .next_back()
-        .ok_or_else(|| CoreError::Other("Better Mail Sync has no keys yet".into()))?;
+        .ok_or_else(|| CoreError::Other("Flectar Mail Sync has no keys yet".into()))?;
     let key = key(secrets, epoch)
-        .ok_or_else(|| CoreError::Other("Better Mail Sync has no keys yet".into()))?;
+        .ok_or_else(|| CoreError::Other("Flectar Mail Sync has no keys yet".into()))?;
     Ok((epoch, key))
 }
 
@@ -265,7 +265,7 @@ pub(super) fn fingerprint(secrets: &Secrets, secret: &[u8]) -> Result<Vec<u8>> {
         .keys()
         .next()
         .and_then(|epoch| key(secrets, *epoch))
-        .ok_or_else(|| CoreError::Other("Better Mail Sync has no keys yet".into()))?;
+        .ok_or_else(|| CoreError::Other("Flectar Mail Sync has no keys yet".into()))?;
     Ok(flectar_mail_sync_crypto::hkdf_sha256(&key, &[FINGERPRINT_LABEL, secret]).to_vec())
 }
 

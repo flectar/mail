@@ -3,7 +3,7 @@
 //! Snooze: mail leaves the inbox until a time the user picks, then comes back
 //! to the top of it. Send later: a message waits until a time, then goes out.
 //! Remind me if no reply: unless someone replies by a time, the conversation
-//! comes back to the top of the inbox. With Better Mail Sync all three
+//! comes back to the top of the inbox. With Flectar Mail Sync all three
 //! follow the user to every device, and any of the user's devices sends a
 //! scheduled message.
 

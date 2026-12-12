@@ -130,18 +130,18 @@ global ImportText {
     public pure function finding(code: string, detail: string, count: int) -> string {
         if code == "missing-email" { return @tr("No valid email address was found."); }
         if code == "missing-incoming-server" { return @tr("No incoming mail server is configured."); }
-        if code == "incoming-protocol-unsupported" { return @tr("The incoming server {} uses a protocol Better Mail does not support.", detail); }
+        if code == "incoming-protocol-unsupported" { return @tr("The incoming server {} uses a protocol Flectar Mail does not support.", detail); }
         if code == "missing-outgoing-server" { return @tr("No outgoing mail server is configured, so the account only receives mail."); }
-        if code == "outgoing-protocol-unsupported" { return @tr("The outgoing server {} uses a protocol Better Mail does not support.", detail); }
+        if code == "outgoing-protocol-unsupported" { return @tr("The outgoing server {} uses a protocol Flectar Mail does not support.", detail); }
         if code == "unencrypted-incoming" { return @tr("The incoming server {} is not encrypted, so your password and mail cross the network unprotected.", detail); }
         if code == "unencrypted-outgoing" { return @tr("The outgoing server {} is not encrypted, so your password and mail cross the network unprotected.", detail); }
-        if code == "unprotected-password" { return @tr("{} keeps your password off its unencrypted connection, but Better Mail would send it in the clear. Turn on SSL/TLS or STARTTLS for this server first.", detail); }
+        if code == "unprotected-password" { return @tr("{} keeps your password off its unencrypted connection, but Flectar Mail would send it in the clear. Turn on SSL/TLS or STARTTLS for this server first.", detail); }
         // Methods with a product name share one sentence; the others are worded.
-        if code == "incoming-sign-in-unsupported" && detail == "none" { return @tr("The incoming server connects without signing in, which Better Mail does not support."); }
-        if code == "incoming-sign-in-unsupported" && detail == "client certificate" { return @tr("The incoming server signs in with a client certificate, which Better Mail does not support."); }
-        if code == "incoming-sign-in-unsupported" { return @tr("The incoming server signs in with {}, which Better Mail does not support.", detail); }
-        if code == "outgoing-sign-in-unsupported" && detail == "client certificate" { return @tr("The outgoing server signs in with a client certificate, which Better Mail does not support."); }
-        if code == "outgoing-sign-in-unsupported" { return @tr("The outgoing server signs in with {}, which Better Mail does not support.", detail); }
+        if code == "incoming-sign-in-unsupported" && detail == "none" { return @tr("The incoming server connects without signing in, which Flectar Mail does not support."); }
+        if code == "incoming-sign-in-unsupported" && detail == "client certificate" { return @tr("The incoming server signs in with a client certificate, which Flectar Mail does not support."); }
+        if code == "incoming-sign-in-unsupported" { return @tr("The incoming server signs in with {}, which Flectar Mail does not support.", detail); }
+        if code == "outgoing-sign-in-unsupported" && detail == "client certificate" { return @tr("The outgoing server signs in with a client certificate, which Flectar Mail does not support."); }
+        if code == "outgoing-sign-in-unsupported" { return @tr("The outgoing server signs in with {}, which Flectar Mail does not support.", detail); }
         if code == "separate-outgoing-login" { return @tr("The outgoing server signs in as {}. If its password differs from the account's, enter it in Advanced settings when you sign in.", detail); }
         if code == "missing-username" { return @tr("The incoming server has no user name."); }
         if code == "invalid-server" { return @tr("The server settings for {} are not valid.", detail); }
@@ -150,7 +150,7 @@ global ImportText {
         if code == "microsoft-sign-in-replaces-password" { return @tr("You will sign in with Microsoft instead of a password."); }
         if code == "google-sign-in-replaces-password" { return @tr("You will sign in with Google instead of a password."); }
         if code == "oauth-login-unsupported" { return @tr("The account signs in as {}, which is not an email address. Add it with its own address instead.", detail); }
-        if code == "oauth-replaced-by-password" { return @tr("Better Mail cannot use browser sign-in for {}. Sign in with an app password.", detail); }
+        if code == "oauth-replaced-by-password" { return @tr("Flectar Mail cannot use browser sign-in for {}. Sign in with an app password.", detail); }
         if code == "outgoing-server-replaced" { return @tr("The provider's standard outgoing server replaces {}.", detail); }
         if code == "provider-sync-replaces-pop3" { return @tr("This account syncs with {} instead of downloading mail with POP3.", detail); }
         if code == "removes-server-mail" && detail == "untilDownloaded" { return @tr("Mail is removed from the server once it's on this device."); }
@@ -167,7 +167,7 @@ global ImportText {
     public pure function error(code: string, detail: string) -> string {
         if code == "unreadable" { return @tr("The file could not be read: {}", detail); }
         if code == "too-large" { return @tr("The settings file is too large."); }
-        if code == "unknown-format" { return @tr("This is not a supported settings export or mail file. Choose a .k9s file, a Thunderbird profile export or prefs.js, a Better Mail backup, or mail saved as .mbox or .eml files."); }
+        if code == "unknown-format" { return @tr("This is not a supported settings export or mail file. Choose a .k9s file, a Thunderbird profile export or prefs.js, a Flectar Mail backup, or mail saved as .mbox or .eml files."); }
         if code == "malformed" { return @tr("The file is damaged: {}", detail); }
         if code == "unsupported-version" { return @tr("This settings format (version {}) is not supported.", detail); }
         if code == "no-accounts" { return @tr("The settings contain no mail accounts."); }
@@ -489,7 +489,7 @@ export component ImportDialog inherits Rectangle {
                     spacing: 12px;
                     vertical-stretch: 1;
                     Text {
-                        text: @tr("Bring your accounts from Thunderbird, Thunderbird for Android, K-9 Mail, or a Better Mail backup, and mail from Thunderbird or saved mail files. Passwords are never imported: you sign in to each account afterward.");
+                        text: @tr("Bring your accounts from Thunderbird, Thunderbird for Android, K-9 Mail, or a Flectar Mail backup, and mail from Thunderbird or saved mail files. Passwords are never imported: you sign in to each account afterward.");
                         color: AppTheme.secondary;
                         font-size: TypeScale.secondary;
                         wrap: word-wrap;
@@ -572,8 +572,8 @@ export component ImportDialog inherits Rectangle {
                     Text {
                         // Only desktops can choose a profile folder.
                         text: AccountImport.folder-supported
-                            ? @tr("Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird profile exports (.zip), profile folders and prefs.js, Better Mail backups (.json), and mail saved as .mbox or .eml files, in maildir folders, or in ZIP archives of them.")
-                            : @tr("Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird profile exports (.zip) and prefs.js, Better Mail backups (.json), and mail saved as .mbox or .eml files or in ZIP archives of them.");
+                            ? @tr("Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird profile exports (.zip), profile folders and prefs.js, Flectar Mail backups (.json), and mail saved as .mbox or .eml files, in maildir folders, or in ZIP archives of them.")
+                            : @tr("Supported: Thunderbird for Android and K-9 Mail settings (.k9s), Thunderbird profile exports (.zip) and prefs.js, Flectar Mail backups (.json), and mail saved as .mbox or .eml files or in ZIP archives of them.");
                         color: AppTheme.faint;
                         font-size: TypeScale.caption;
                         wrap: word-wrap;
@@ -685,7 +685,7 @@ export component ImportDialog inherits Rectangle {
                                             overflow: elide;
                                         }
                                         Text {
-                                            text: account.status == "already-added" ? @tr("Already in Better Mail")
+                                            text: account.status == "already-added" ? @tr("Already in Flectar Mail")
                                                 : account.status == "unsupported" ? @tr("Cannot be imported")
                                                 : account.sign-in == "google" ? @tr("Sign in with Google after import")
                                                 : account.sign-in == "microsoft" ? @tr("Sign in with Microsoft after import")
@@ -759,7 +759,7 @@ export component ImportDialog inherits Rectangle {
                         wrap: word-wrap;
                     }
                     if AccountImport.account-results && AccountImport.already-present > 0 : Text {
-                        text: @tr("One account was already in Better Mail and was left unchanged." | "{n} accounts were already in Better Mail and were left unchanged." % AccountImport.already-present);
+                        text: @tr("One account was already in Flectar Mail and was left unchanged." | "{n} accounts were already in Flectar Mail and were left unchanged." % AccountImport.already-present);
                         color: AppTheme.secondary;
                         font-size: TypeScale.secondary;
                         wrap: word-wrap;

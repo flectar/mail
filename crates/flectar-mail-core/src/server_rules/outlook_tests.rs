@@ -66,7 +66,7 @@ fn whole_addresses_go_to_inbox_rules() {
         items(&planned, &folders),
         vec![
             json!({
-                "displayName": "Better Mail: Rule 1",
+                "displayName": "Flectar Mail: Rule 1",
                 "isEnabled": true,
                 "conditions": {
                     "fromAddresses": [{ "emailAddress": { "address": "news@example.com" } }],
@@ -75,7 +75,7 @@ fn whole_addresses_go_to_inbox_rules() {
                 "actions": { "moveToFolder": "bills-id", "stopProcessingRules": true },
             }),
             json!({
-                "displayName": "Better Mail: Rule 2",
+                "displayName": "Flectar Mail: Rule 2",
                 "isEnabled": true,
                 "conditions": {
                     "sentToAddresses": [{ "emailAddress": { "address": "team@example.com" } }],
@@ -84,7 +84,7 @@ fn whole_addresses_go_to_inbox_rules() {
             }),
             // Each with a name of its own.
             json!({
-                "displayName": "Better Mail: Rule 2 (2)",
+                "displayName": "Flectar Mail: Rule 2 (2)",
                 "isEnabled": true,
                 "conditions": {
                     "fromAddresses": [{ "emailAddress": { "address": "boss@example.com" } }],
@@ -201,7 +201,7 @@ fn what_inbox_rules_match_another_way_stays_in_the_app() {
 
 #[test]
 fn rule_names_stay_on_one_line_and_short() {
-    assert_eq!(name("Bills\nand more"), "Better Mail: Bills and more");
+    assert_eq!(name("Bills\nand more"), "Flectar Mail: Bills and more");
     assert_eq!(
         name(&"x".repeat(500)).chars().count(),
         PREFIX.len() + MOST_NAME_CHARS
@@ -444,12 +444,12 @@ async fn inbox_rules_follow_the_rules_after_the_users_own() {
             .collect::<Vec<_>>(),
         vec![
             // After the user's own rule, third.
-            ("Better Mail: News", 4, "bills-id"),
+            ("Flectar Mail: News", 4, "bills-id"),
             // The Inbox by the name Graph knows it by in any language.
-            ("Better Mail: Receipts", 5, "receipts-id"),
-            ("Better Mail: Spam", 6, "junk-id"),
+            ("Flectar Mail: Receipts", 5, "receipts-id"),
+            ("Flectar Mail: Spam", 6, "junk-id"),
             // Deleted Items, though named in another language there.
-            ("Better Mail: Old", 7, "deleted-id"),
+            ("Flectar Mail: Old", 7, "deleted-id"),
         ]
     );
     assert_eq!(made[1]["actions"]["markAsRead"], json!(true));

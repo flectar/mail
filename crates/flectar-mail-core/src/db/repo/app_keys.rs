@@ -1,4 +1,4 @@
-//! App keys Better Mail Sync carries between the user's devices of one kind
+//! App keys Flectar Mail Sync carries between the user's devices of one kind
 //! (migration 070): the Google and Microsoft app registrations entered in
 //! Sign-in settings. They travel sealed for the group; this device's
 //! settings hold the keys it uses.

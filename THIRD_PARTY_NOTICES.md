@@ -1,12 +1,12 @@
 # Third-party notices
 
-Better Mail contains third-party open-source software. The source and binary
+Flectar Mail contains third-party open-source software. The source and binary
 forms remain subject to the licenses and copyright notices of their respective
 authors.
 
 ## Slint
 
-Slint 1.19 is copyright © SixtyFPS GmbH and Slint contributors. Better Mail
+Slint 1.19 is copyright © SixtyFPS GmbH and Slint contributors. Flectar Mail
 uses Slint under the `GPL-3.0-only` option offered by the Slint crates. The
 license text is in [`LICENSES/GPL-3.0-only.txt`](LICENSES/GPL-3.0-only.txt), and
 the upstream source is <https://github.com/slint-ui/slint>. The locally patched
@@ -32,7 +32,7 @@ local patches are documented in
 
 ## Vello
 
-Better Mail's GPU renderer paints mail with Vello, copyright © the Vello
+Flectar Mail's GPU renderer paints mail with Vello, copyright © the Vello
 Authors and used under its `MIT` option. The locally patched `vello` 0.11.0
 crate retains its license texts in
 [`crates/vello/LICENSE-MIT`](crates/vello/LICENSE-MIT) and
@@ -54,7 +54,7 @@ checksum, the patch, and its removal condition are documented in
 
 ## jmap-client
 
-Better Mail talks to JMAP servers with the locally patched `jmap-client` 0.4.2
+Flectar Mail talks to JMAP servers with the locally patched `jmap-client` 0.4.2
 crate, copyright © Stalwart Labs LLC and used under its `MIT` option. It
 retains its license texts in
 [`crates/jmap-client/LICENSE-MIT`](crates/jmap-client/LICENSE-MIT) and
@@ -86,7 +86,7 @@ Published packages and checksums are pinned in `Cargo.lock`.
 
 ## fontique
 
-Slint, Parley and Better Mail share the locally patched `fontique` 0.12.0
+Slint, Parley and Flectar Mail share the locally patched `fontique` 0.12.0
 crate, which finds and matches fonts. It is copyright © the Parley Authors and,
 like Parley, used under the Apache-2.0 option, whose text it retains in
 [`crates/fontique/LICENSE-APACHE`](crates/fontique/LICENSE-APACHE). The upstream
@@ -174,7 +174,7 @@ The original SVG inputs in `ui/icons/lucide/sources` are sourced from
 [Lucide](https://lucide.dev) Static 1.46.0. The displayed outlines in
 `ui/icons/lucide/outline` preserve that geometry with an adjusted stroke weight.
 The active and sidebar variants in `ui/icons/lucide/filled` are modifications
-created for Better Mail from the same 24px Lucide geometry. Lucide is licensed
+created for Flectar Mail from the same 24px Lucide geometry. Lucide is licensed
 under the ISC License, with Feather-derived icons covered by the MIT License.
 Both notices are retained in `ui/icons/lucide/LICENSE`. Source mappings are
 recorded in `ui/icons/lucide/sources.json` and `ui/icons/lucide/solid_recipes.py`.

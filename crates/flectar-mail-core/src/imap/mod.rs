@@ -876,7 +876,7 @@ where
     })
 }
 
-/// Identify Better Mail to servers that implement RFC 2971. Some services
+/// Identify Flectar Mail to servers that implement RFC 2971. Some services
 /// accept authentication but reject mailbox access until the client sends this
 /// command. Keep the payload limited to public application metadata.
 async fn identify_client(session: &mut Session) {
@@ -896,7 +896,7 @@ async fn identify_client(session: &mut Session) {
 
     match session
         .id([
-            ("name", Some("Better Mail")),
+            ("name", Some("Flectar Mail")),
             ("version", Some(env!("CARGO_PKG_VERSION"))),
             ("vendor", Some("Flectar")),
         ])

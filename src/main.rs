@@ -1715,7 +1715,7 @@ pub struct PlatformContext {
     /// The system's spell checker, where the app has none of its own for the
     /// platform: Android's. `None` elsewhere.
     pub spelling: Option<Arc<dyn SpellingHost>>,
-    /// The phone's QR code scanner, for pairing devices in Better Mail
+    /// The phone's QR code scanner, for pairing devices in Flectar Mail
     /// Sync. `None` on computers, which show codes but don't scan them.
     pub qr_scanner: Option<Arc<dyn QrScannerHost>>,
     pub paths: Paths,
@@ -1848,7 +1848,7 @@ fn startup_diagnostic_id(error: &str) -> String {
 
 fn startup_diagnostics(paths: &Paths, diagnostic_id: &str, error: &str) -> String {
     format!(
-        "Better Mail {}\nplatform={}\nabi={}\ndiagnostic_id={}\nmail_db={}\ncalendar_db={}\nmail_db_exists={}\ncalendar_db_exists={}\nstartup_error={}\n",
+        "Flectar Mail {}\nplatform={}\nabi={}\ndiagnostic_id={}\nmail_db={}\ncalendar_db={}\nmail_db_exists={}\ncalendar_db_exists={}\nstartup_error={}\n",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,
@@ -1946,7 +1946,7 @@ fn spawn_startup_load(
 }
 
 /// Keep the launcher's activation token and clear it from the environment,
-/// so programs Better Mail starts do not inherit it.
+/// so programs Flectar Mail starts do not inherit it.
 ///
 /// # Safety
 ///
@@ -2011,11 +2011,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             Ok(Acquired::Forwarded) => return Ok(()),
             Ok(Acquired::Unresponsive(error)) => {
                 return Err(
-                    format!("Better Mail is already running but did not respond: {error}").into(),
+                    format!("Flectar Mail is already running but did not respond: {error}").into(),
                 );
             }
             Err(error) => {
-                eprintln!("could not coordinate with other Better Mail processes: {error}");
+                eprintln!("could not coordinate with other Flectar Mail processes: {error}");
                 None
             }
         }
@@ -3746,7 +3746,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         else {
             undo::warn(
                 &app,
-                UiMessage::plain("Only events created in Better Mail can be deleted."),
+                UiMessage::plain("Only events created in Flectar Mail can be deleted."),
             );
             return;
         };

@@ -1,4 +1,4 @@
-//! Scheduled sends that Better Mail Sync shares between the user's devices,
+//! Scheduled sends that Flectar Mail Sync shares between the user's devices,
 //! so another device sends one when the device that scheduled it is off.
 //! What syncs is the schedule and which device claimed the send. A Gmail or
 //! JMAP message waits in the account's Drafts on the mail server; an IMAP or
@@ -201,7 +201,7 @@ pub fn release_finished_files(conn: &Connection, origin: &str) -> Result<usize> 
 }
 
 /// The files `origin` stored that nothing needs any more, to remove from
-/// Better Mail Sync's storage. Other devices remove their own.
+/// Flectar Mail Sync's storage. Other devices remove their own.
 pub fn files_gone(conn: &Connection, origin: &str) -> Result<Vec<String>> {
     conn.execute(
         "DELETE FROM synced_send_files_gone WHERE origin IS NOT ?1",
@@ -214,7 +214,7 @@ pub fn files_gone(conn: &Connection, origin: &str) -> Result<Vec<String>> {
     Ok(files)
 }
 
-/// A file removed from Better Mail Sync's storage.
+/// A file removed from Flectar Mail Sync's storage.
 pub fn file_removed(conn: &Connection, file: &str) -> Result<()> {
     conn.execute(
         "DELETE FROM synced_send_files_gone WHERE file = ?1",

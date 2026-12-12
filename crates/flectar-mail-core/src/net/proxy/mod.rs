@@ -154,7 +154,7 @@ pub enum ProxyError {
     /// The proxy asks for a way of signing in that isn't supported, such as
     /// Kerberos or NTLM. `offered` names the ways, when the proxy said.
     #[error(
-        "the proxy {proxy} asks for a way of signing in Better Mail doesn't support{}",
+        "the proxy {proxy} asks for a way of signing in Flectar Mail doesn't support{}",
         in_parentheses(.offered)
     )]
     UnsupportedSignIn { proxy: String, offered: String },
@@ -337,7 +337,7 @@ pub async fn connect_for(
     }
     Err(first_error.unwrap_or_else(|| {
         ProxyError::Settings(
-            "the system's proxy settings name a kind of proxy Better Mail can't use for mail"
+            "the system's proxy settings name a kind of proxy Flectar Mail can't use for mail"
                 .into(),
         )
         .into()

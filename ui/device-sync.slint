@@ -1,4 +1,4 @@
-// Better Mail Sync: this device's setup kept the same on the user's other
+// Flectar Mail Sync: this device's setup kept the same on the user's other
 // devices. Rust keeps `SyncUi` up to date and handles its callbacks.
 
 import { HorizontalBox, ScrollView, VerticalBox } from "std-widgets.slint";
@@ -376,7 +376,7 @@ component PricingCard inherits Rectangle {
         padding: 22px;
         spacing: 10px;
         Text {
-            text: @tr("Better Mail Sync");
+            text: @tr("Flectar Mail Sync");
             color: AppTheme.accent;
             font-size: TypeScale.secondary;
             font-weight: 700;
@@ -416,7 +416,7 @@ component PricingCard inherits Rectangle {
             @tr("Scheduled emails go out from any of your devices"),
             @tr("Snoozes, reply reminders and templates on every device"),
             @tr("Accounts, sign-ins, signatures, profiles and preferences"),
-            @tr("End-to-end encrypted: not even Better Mail can read it"),
+            @tr("End-to-end encrypted: not even Flectar Mail can read it"),
         ] : Rectangle {
             // Sized from the text at its width, so lines that wrap on a
             // narrow phone make the card taller.
@@ -623,7 +623,7 @@ export component SyncSettingsPage inherits VerticalBox {
     }
     Text {
         height: max(root.compact ? 51px : 34px, self.preferred-height);
-        text: @tr("Keep your accounts, preferences, templates, snoozes and reply reminders the same on all your devices, and let any of them send your scheduled emails. Everything is end-to-end encrypted, so not even Better Mail can read it. Your mail, contacts and calendars keep syncing with your mail provider.");
+        text: @tr("Keep your accounts, preferences, templates, snoozes and reply reminders the same on all your devices, and let any of them send your scheduled emails. Everything is end-to-end encrypted, so not even Flectar Mail can read it. Your mail, contacts and calendars keep syncing with your mail provider.");
         color: root.secondary-text;
         font-size: TypeScale.secondary;
         wrap: word-wrap;
@@ -711,7 +711,7 @@ export component SyncSettingsPage inherits VerticalBox {
         vertical-stretch: 0;
         server-card := SettingsCard {
             title: @tr("Sync server");
-            description: @tr("Leave empty to use Better Mail Sync, or enter your own server.");
+            description: @tr("Leave empty to use Flectar Mail Sync, or enter your own server.");
             surface: root.surface;
             card-border-color: root.card-border-color;
             heading: root.heading;
@@ -1101,7 +1101,7 @@ component PairingOutcome inherits Text {
         : SyncUi.pairing-stage == "expired" ? root.expired-text
         : SyncUi.pairing-stage == "not-found" ? root.not-found-text
         : SyncUi.pairing-stage == "server" ? @tr("Enter the sync server's address, such as https://sync.example.com.")
-        : SyncUi.pairing-stage == "camera" ? @tr("Turn on camera access for Better Mail in your phone's settings to scan a QR code.")
+        : SyncUi.pairing-stage == "camera" ? @tr("Turn on camera access for Flectar Mail in your phone's settings to scan a QR code.")
         : SyncUi.pairing-stage == "scanner" ? @tr("The QR code scanner didn't start. Try again, or use a code instead.")
         : SyncUi.pairing-error;
     color: root.body-text;
@@ -1110,7 +1110,7 @@ component PairingOutcome inherits Text {
 }
 
 // Redeeming a code that makes syncing free for a while, such as a year for
-// someone who contributed to Better Mail.
+// someone who contributed to Flectar Mail.
 export component RedeemCodeDialog inherits SyncModal {
     in property <color> body-text;
     in property <color> secondary-text;
@@ -1130,10 +1130,10 @@ export component RedeemCodeDialog inherits SyncModal {
     }
 
     Text {
-        text: !root.redeemed ? @tr("Enter the code you were given. Better Mail Sync is then free on all your devices for the time the code covers.")
-            : SyncUi.billing == "free" ? @tr("Better Mail Sync is free until {} on all your devices.", SyncUi.billing-date)
-            : SyncUi.free-until != "" ? @tr("Better Mail Sync is free until {} on all your devices.", SyncUi.free-until)
-            : @tr("Better Mail Sync is free on all your devices for the time the code covers.");
+        text: !root.redeemed ? @tr("Enter the code you were given. Flectar Mail Sync is then free on all your devices for the time the code covers.")
+            : SyncUi.billing == "free" ? @tr("Flectar Mail Sync is free until {} on all your devices.", SyncUi.billing-date)
+            : SyncUi.free-until != "" ? @tr("Flectar Mail Sync is free until {} on all your devices.", SyncUi.free-until)
+            : @tr("Flectar Mail Sync is free on all your devices for the time the code covers.");
         color: root.body-text;
         font-size: TypeScale.secondary;
         wrap: word-wrap;
@@ -1190,10 +1190,10 @@ export component RecoveryWordsDialog inherits SyncModal {
     private property <bool> copied;
     // The saved file: the words on one line, as Copy puts them, so they
     // paste into another device's recovery code field.
-    private property <string> file-text: @tr("Better Mail Sync recovery code") + "\n\n"
+    private property <string> file-text: @tr("Flectar Mail Sync recovery code") + "\n\n"
         + SyncUi.recovery-text + "\n\n"
-        + @tr("On a new device, open Settings in Better Mail, then Sync, choose Recovery code and enter these 24 words in order.") + "\n\n"
-        + @tr("Anyone who has these words can restore your Better Mail Sync, with the accounts, passwords and sign-ins it carries. Keep this file somewhere only you can reach, such as a password manager or a USB drive.") + "\n";
+        + @tr("On a new device, open Settings in Flectar Mail, then Sync, choose Recovery code and enter these 24 words in order.") + "\n\n"
+        + @tr("Anyone who has these words can restore your Flectar Mail Sync, with the accounts, passwords and sign-ins it carries. Keep this file somewhere only you can reach, such as a password manager or a USB drive.") + "\n";
 
     open: SyncUi.recovery-words.length > 0;
     title: @tr("Save your recovery code");
@@ -1201,8 +1201,8 @@ export component RecoveryWordsDialog inherits SyncModal {
 
     Text {
         text: SyncUi.sync-sign-ins
-            ? @tr("If you lose all your devices, these 24 words bring everything back, signed in. Anyone who has them can read your mail and send as you, so write them down or save them somewhere only you can reach, such as a password manager. Better Mail cannot show them again.")
-            : @tr("If you lose all your devices, these 24 words bring your sync back. Anyone who has them can read your synced setup, so write them down or save them somewhere only you can reach, such as a password manager. Better Mail cannot show them again.");
+            ? @tr("If you lose all your devices, these 24 words bring everything back, signed in. Anyone who has them can read your mail and send as you, so write them down or save them somewhere only you can reach, such as a password manager. Flectar Mail cannot show them again.")
+            : @tr("If you lose all your devices, these 24 words bring your sync back. Anyone who has them can read your synced setup, so write them down or save them somewhere only you can reach, such as a password manager. Flectar Mail cannot show them again.");
         color: root.body-text;
         font-size: TypeScale.secondary;
         wrap: word-wrap;
@@ -1298,7 +1298,7 @@ export component InviteDeviceDialog inherits SyncModal {
         wrap: word-wrap;
     }
     if SyncUi.pairing-stage == "code" && !root.with-code : Text {
-        text: @tr("On your phone or other device, open Better Mail, go to Settings → Sync → Connect this device, and scan this code.");
+        text: @tr("On your phone or other device, open Flectar Mail, go to Settings → Sync → Connect this device, and scan this code.");
         color: root.body-text;
         font-size: TypeScale.secondary;
         wrap: word-wrap;
@@ -1308,7 +1308,7 @@ export component InviteDeviceDialog inherits SyncModal {
         label: @tr("QR code for adding a device");
     }
     if SyncUi.pairing-stage == "code" && root.with-code : Text {
-        text: @tr("On your other device, open Better Mail and choose Enter code, on the welcome screen or in Settings → Sync → Connect this device. Then type:");
+        text: @tr("On your other device, open Flectar Mail and choose Enter code, on the welcome screen or in Settings → Sync → Connect this device. Then type:");
         color: root.body-text;
         font-size: TypeScale.secondary;
         wrap: word-wrap;
@@ -1354,7 +1354,7 @@ export component InviteDeviceDialog inherits SyncModal {
         body-text: root.body-text;
         declined-text: @tr("The device was not added.");
         expired-text: @tr("The code expired. Start again to get a new one.");
-        not-found-text: @tr("That QR code isn't for Better Mail Sync, or it expired.");
+        not-found-text: @tr("That QR code isn't for Flectar Mail Sync, or it expired.");
     }
     // A phone's dialog is too narrow for every button in one row, so the
     // ways to pair get a row of their own.
@@ -1489,7 +1489,7 @@ export component JoinDeviceDialog inherits SyncModal {
         expired-text: @tr("The code expired. Get a new one on your other device.");
         not-found-text: root.method == "recovery" ? @tr("No sync on this server uses these words. Check each word, and the server address.")
             : root.method == "code" ? @tr("That code didn't work. Check it, or get a new one on your other device.")
-            : @tr("That QR code isn't for Better Mail Sync, or it expired.");
+            : @tr("That QR code isn't for Flectar Mail Sync, or it expired.");
     }
     if (SyncUi.pairing-stage == "" && !root.typing) || SyncUi.pairing-stage == "starting" : Text {
         text: root.method == "qr" ? @tr("Getting a code…")

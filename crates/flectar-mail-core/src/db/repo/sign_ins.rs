@@ -1,4 +1,4 @@
-//! Passwords and sign-ins Better Mail Sync carries between the user's
+//! Passwords and sign-ins Flectar Mail Sync carries between the user's
 //! devices (migration 039). Every secret here stays sealed for the group;
 //! only the system credential store holds one in the clear.
 

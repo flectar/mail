@@ -1,6 +1,6 @@
 # spellbook
 
-Better Mail checks spelling with the operating system's own spell checker
+Flectar Mail checks spelling with the operating system's own spell checker
 where there is one. Linux has no spell-check service, so there the app reads
 the system's Hunspell dictionaries with
 [spellbook](https://github.com/helix-editor/spellbook), a Rust port of the

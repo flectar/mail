@@ -789,7 +789,7 @@ mod tests {
 
     #[test]
     fn links_open_each_apps_own_review() {
-        let launch = launch("/opt/Better Mail/flectar-mail");
+        let launch = launch("/opt/Flectar Mail/flectar-mail");
         let vscode = Client::VsCode.install_url(&launch).unwrap();
         let json = vscode.strip_prefix("vscode:mcp/install?").unwrap();
         assert!(!json.contains(' ') && !json.contains('{'));
@@ -810,7 +810,7 @@ mod tests {
         let entry: Value = serde_json::from_slice(&decoded).unwrap();
         assert_eq!(
             entry,
-            json!({ "command": "/opt/Better Mail/flectar-mail", "args": ["mcp"] })
+            json!({ "command": "/opt/Flectar Mail/flectar-mail", "args": ["mcp"] })
         );
         assert_eq!(Client::Zed.install_url(&launch), None);
     }
@@ -834,8 +834,8 @@ mod tests {
         assert_eq!(shell_word("/usr/bin/flectar-mail"), "/usr/bin/flectar-mail");
         if !cfg!(windows) {
             assert_eq!(
-                shell_word("/Applications/Better Mail.app/x"),
-                "'/Applications/Better Mail.app/x'"
+                shell_word("/Applications/Flectar Mail.app/x"),
+                "'/Applications/Flectar Mail.app/x'"
             );
             assert_eq!(shell_word("it's"), r"'it'\''s'");
         }

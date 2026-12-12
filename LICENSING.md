@@ -1,7 +1,7 @@
-# Better Mail licensing
+# Flectar Mail licensing
 
-Better Mail is one open-source application. There is currently no separate
-“community edition”, “commercial edition”, or proprietary Better Mail client.
+Flectar Mail is one open-source application. There is currently no separate
+“community edition”, “commercial edition”, or proprietary Flectar Mail client.
 
 ## Open-source application
 
@@ -24,7 +24,7 @@ decisions cannot revoke the rights already granted for that version.
 Flectar may fund development by operating optional paid services that require
 ongoing infrastructure, such as hosted encrypted synchronization, relays,
 storage, managed processing, or support. A subscription purchases access to
-that service; it does not purchase a differently licensed Better Mail client.
+that service; it does not purchase a differently licensed Flectar Mail client.
 
 The software and operational configuration used to run a Flectar-hosted
 service may be developed separately and may not be included in this repository.
@@ -60,7 +60,7 @@ directory. Flectar cannot offer commercial rights to material it does not own.
 
 ## Practical summary
 
-| Use | Better Mail |
+| Use | Flectar Mail |
 |---|---|
 | Use privately or commercially | Yes |
 | Modify or fork | Yes |

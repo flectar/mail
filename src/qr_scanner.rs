@@ -1,5 +1,5 @@
 //! Scanning a QR code with the device's camera, to pair it with another
-//! device in Better Mail Sync.
+//! device in Flectar Mail Sync.
 //!
 //! Each phone scans with what its platform has: Google's code scanner on
 //! Android and Scan Kit on HarmonyOS, which need no camera permission of the
@@ -43,7 +43,7 @@ pub trait QrScannerHost: Send + Sync + 'static {
     fn scan(&self, texts: ScanTexts) -> ScanFuture;
 }
 
-/// Whether `text` is a Better Mail Sync pairing code, which both ways of
+/// Whether `text` is a Flectar Mail Sync pairing code, which both ways of
 /// pairing share. Any other code never reaches the sync server.
 pub(crate) fn is_pairing_code(text: &str) -> bool {
     text.starts_with("flectar-mail-sync:pair?")

@@ -1916,7 +1916,7 @@ impl VacationResponder {
 }
 
 /// The account's Gmail filters, which run the app's rules as mail arrives,
-/// also while Better Mail is closed (#238). Listing them needs mail access
+/// also while Flectar Mail is closed (#238). Listing them needs mail access
 /// alone, making and deleting them Gmail's settings permission.
 pub(crate) struct Filters {
     api: GmailApi,
@@ -4038,7 +4038,7 @@ async fn prepare_draft(
 
     // A draft created in another Gmail client has descriptors rather than
     // staged composer files. Preserve those attachments when it is edited or
-    // sent from Better Mail.
+    // sent from Flectar Mail.
     if attachments.is_empty()
         && let Some(gm_msgid) = gm_msgid.as_deref()
     {

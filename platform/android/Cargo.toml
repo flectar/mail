@@ -82,7 +82,7 @@ name = "android.permission.ACCESS_NETWORK_STATE"
 name = "android.permission.POST_NOTIFICATIONS"
 
 [package.metadata.android.application]
-label = "Better Mail"
+label = "Flectar Mail"
 theme = "@android:style/Theme.Material.Light.NoActionBar"
 # Provider traffic is TLS-only. Local development exceptions must use adb
 # reverse-port forwarding instead of weakening every endpoint in the APK.

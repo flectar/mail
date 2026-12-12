@@ -6,5 +6,5 @@ management and meeting invitations. This branch also carries the
 server-side search, original restores, transfers, mail import and
 stored-MIME attachment access finished afterwards.
 
-The series also includes the Better Mail rename from the same work;
+The series also includes the Flectar Mail rename from the same work;
 it is not required by EWS and can be split out.

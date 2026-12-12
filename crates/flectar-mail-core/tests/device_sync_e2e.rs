@@ -1,4 +1,4 @@
-//! Better Mail Sync between two app cores through a real sync server, started
+//! Flectar Mail Sync between two app cores through a real sync server, started
 //! from the binary that `FLECTAR_MAIL_SYNC_SERVER` names (build it in
 //! flectar/mail-sync with `cargo build -p flectar-mail-sync-server`). The
 //! test is skipped without it: the server is not part of the app's build.
@@ -1288,7 +1288,7 @@ async fn an_imap_message_scheduled_on_one_device_waits_on_the_other() {
     assert_eq!(send_of(&phone).await.unwrap().0, "cancelled");
 }
 
-/// An IMAP message too large for its record goes into a file in Better Mail
+/// An IMAP message too large for its record goes into a file in Flectar Mail
 /// Sync's storage, sealed. Other devices show it from the preview the record
 /// carries, and the one that sends it fetches it first: here the phone, once
 /// the laptop that scheduled it is lost and removed from the group.

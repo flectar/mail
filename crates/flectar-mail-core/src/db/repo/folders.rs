@@ -299,7 +299,7 @@ fn update_folder_choices(
 }
 
 /// Whether a folder of an IMAP or JMAP account always syncs: the Inbox, and
-/// Sent, Drafts and Scheduled, which Better Mail files its own mail in
+/// Sent, Drafts and Scheduled, which Flectar Mail files its own mail in
 /// (#253). Scheduled has no folder row to open and check, either.
 pub fn always_synced(path: &str, role: Option<&str>) -> bool {
     path.eq_ignore_ascii_case("INBOX")

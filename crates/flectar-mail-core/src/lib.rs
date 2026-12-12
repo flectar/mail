@@ -1151,7 +1151,7 @@ pub struct Core {
     /// Whether downloading ahead of time waits on a metered connection
     /// (#253).
     metered: Arc<net::metered::Metered>,
-    /// Better Mail Sync: this device's setup kept the same on the user's other
+    /// Flectar Mail Sync: this device's setup kept the same on the user's other
     /// devices.
     device_sync: Arc<device_sync::Service>,
     /// Set once the startup has started the account workers.
@@ -1548,7 +1548,7 @@ impl Core {
             tokio::spawn(async move { c.prefetch_loop().await });
         }
 
-        // Better Mail Sync, when this device has it on.
+        // Flectar Mail Sync, when this device has it on.
         {
             let c = core.clone();
             tokio::spawn(async move { c.device_sync_loop().await });
@@ -2456,7 +2456,7 @@ impl Core {
 
     /// Hide a folder, with the folders in it, from the sidebar and the Move
     /// to list, or show it again (#253). Its mail still syncs, and the other
-    /// devices of Better Mail Sync hide it too.
+    /// devices of Flectar Mail Sync hide it too.
     pub async fn set_folder_hidden(&self, folder_id: i64, hidden: bool) -> Result<()> {
         let (account_id, settings) = self
             .db
@@ -3635,7 +3635,7 @@ impl Core {
         Ok(())
     }
 
-    /// A password or sign-in was entered here: Better Mail Sync shares it
+    /// A password or sign-in was entered here: Flectar Mail Sync shares it
     /// with the user's other devices.
     async fn share_fresh_sign_in(&self, account_id: i64) {
         let _ = self
@@ -4130,10 +4130,10 @@ impl Core {
     /// database connections usable. This is the in-app equivalent of a fresh
     /// profile; it deliberately does not touch anything on provider servers.
     pub async fn delete_all_local_data(&self) -> Result<()> {
-        // Leave Better Mail Sync first: deleting accounts, templates and
+        // Leave Flectar Mail Sync first: deleting accounts, templates and
         // settings while it runs would delete them on every device.
         if let Err(error) = self.device_sync_leave_for_reset().await {
-            tracing::warn!(%error, "could not turn Better Mail Sync off");
+            tracing::warn!(%error, "could not turn Flectar Mail Sync off");
         }
         let account_ids = self
             .db
@@ -7114,7 +7114,7 @@ impl Core {
     /// Remind the user at `remind_at` unless someone replies by then to the
     /// mail they sent in a conversation: `message_id`, or else the newest
     /// message they sent there. This follows them to every device with
-    /// Better Mail Sync. The conversation then comes back to the top of the
+    /// Flectar Mail Sync. The conversation then comes back to the top of the
     /// inbox until a reply arrives or the user dismisses it.
     pub async fn set_reply_reminder(
         &self,
@@ -8281,7 +8281,7 @@ impl Core {
         crate::mail_security::Gpg::default()
             .preflight(&policy, &sender, &recipients)
             .await?;
-        // With Better Mail Sync, a scheduled send can go out from any of
+        // With Flectar Mail Sync, a scheduled send can go out from any of
         // the user's devices: a Gmail or JMAP draft waits on the mail
         // server, and an IMAP or POP3 message travels in its record. A
         // protected draft never reaches the mail server, so a Gmail or JMAP
@@ -11192,7 +11192,7 @@ impl Core {
         if prompt.is_empty() {
             return Ok(AiAutomationPlan {
                 issues: vec![
-                    "Describe the emails to match and what Better Mail should do.".into(),
+                    "Describe the emails to match and what Flectar Mail should do.".into(),
                 ],
                 ..AiAutomationPlan::default()
             });
@@ -11212,7 +11212,7 @@ impl Core {
 
     pub async fn set_ai_key(&self, api_key: String) -> Result<()> {
         if api_key.trim().is_empty() {
-            // Only this key: account 0 also holds this device's Better Mail Sync
+            // Only this key: account 0 also holds this device's Flectar Mail Sync
             // keys, the translation services' keys and the passwords of the
             // services files go by link from.
             return credentials::delete_async(self.credentials.clone(), 0, Slot::AiApiKey).await;
@@ -13965,7 +13965,7 @@ async fn stage_draft_attachment(
 }
 
 /// Schedule `draft` to go out at `send_at` from whichever of the user's
-/// devices claims it first, through Better Mail Sync, as device `me`.
+/// devices claims it first, through Flectar Mail Sync, as device `me`.
 /// This device holds its send until then; the draft's latest edit uploads
 /// first, under a Message-ID the other devices find it by. Scheduling a
 /// shared draft again moves it. Returns the send's action id.
@@ -15537,7 +15537,7 @@ mod held_send_tests {
 
     #[tokio::test]
     async fn stopping_a_send_the_other_devices_cant_hear_of_says_it_may_still_go_out() {
-        // Without Better Mail Sync, the cancel reaches no other device.
+        // Without Flectar Mail Sync, the cancel reaches no other device.
         for delete in [false, true] {
             let tmp = tempfile::tempdir().unwrap();
             let core = Core::start(Paths::for_tests(tmp.path())).await.unwrap();
@@ -21322,7 +21322,7 @@ mod label_list_visibility_tests {
                 serde_json::json!({"providerId": "Label_1", "listVisibility": "labelHide"})
             )]
         );
-        // A label of Better Mail's own isn't in Gmail's label list.
+        // A label of Flectar Mail's own isn't in Gmail's label list.
         assert!(
             core.set_label_list_visibility(41, LabelListVisibility::Hide)
                 .await

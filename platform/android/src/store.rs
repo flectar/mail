@@ -1,5 +1,5 @@
 //! Where this copy came from. Google Play requires its own billing for
-//! what an app sells, so a copy Play installed doesn't offer Better Mail
+//! what an app sells, so a copy Play installed doesn't offer Flectar Mail
 //! Sync's web checkout.
 use jni::{
     JNIEnv, JavaVM,

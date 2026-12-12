@@ -156,17 +156,17 @@ pub enum CoreEvent {
         account_id: i64,
     },
     /// Settings changed outside the settings screens, such as by another
-    /// device through Better Mail Sync.
+    /// device through Flectar Mail Sync.
     SettingsChanged,
     /// Accounts were added or changed outside the account screens, such as
-    /// by another device through Better Mail Sync. Sync never removes one.
+    /// by another device through Flectar Mail Sync. Sync never removes one.
     AccountsChanged,
     /// Another device blocked a sender, or stopped blocking one, through
-    /// Better Mail Sync.
+    /// Flectar Mail Sync.
     BlockedSendersChanged,
-    /// Where Better Mail Sync stands on this device.
+    /// Where Flectar Mail Sync stands on this device.
     DeviceSync(Box<crate::device_sync::DeviceSyncStatus>),
-    /// Progress of adding a device to Better Mail Sync, in the pairing the call
+    /// Progress of adding a device to Flectar Mail Sync, in the pairing the call
     /// that started it returned.
     DeviceSyncPairing {
         pairing: u64,

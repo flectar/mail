@@ -259,10 +259,10 @@ impl Core {
 }
 
 /// Which of an account's `folders` that hold mail are its own rather than
-/// other people's or shared with the user, as far as Better Mail can tell,
+/// other people's or shared with the user, as far as Flectar Mail can tell,
 /// for agents moving mail. On IMAP that takes working out; with every other
 /// protocol each folder is the account's own. Gmail labels belong to one
-/// account, Better Mail reads only the JMAP account the user signed in to,
+/// account, Flectar Mail reads only the JMAP account the user signed in to,
 /// which JMAP keeps apart from the accounts of mailboxes others share, and
 /// POP3 folders and mail on this device exist only here.
 pub fn own_folder_ids(protocol: MailProtocol, folders: &[&FolderInfo]) -> HashSet<i64> {
@@ -281,7 +281,7 @@ pub fn own_folder_ids(protocol: MailProtocol, folders: &[&FolderInfo]) -> HashSe
 }
 
 /// An IMAP server lists other users' and shared folders with the account's
-/// own (RFC 2342 namespaces), and Better Mail doesn't ask which are which:
+/// own (RFC 2342 namespaces), and Flectar Mail doesn't ask which are which:
 /// imap-proto can't read the NAMESPACE answer. Those folders sit under a
 /// namespace root such as "Other Users/" or "Shared Folders/", which holds no
 /// mail, so a folder counts when every folder above it holds mail. A folder of

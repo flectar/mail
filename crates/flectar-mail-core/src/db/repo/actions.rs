@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::parse_json_column;
 
-/// `not_before` of a send held for Better Mail Sync: it never comes due on
+/// `not_before` of a send held for Flectar Mail Sync: it never comes due on
 /// its own, and goes out only once this device's claim on it holds.
 pub const HELD: i64 = i64::MAX;
 
@@ -526,7 +526,7 @@ pub fn set_payload(conn: &Connection, id: i64, payload: &serde_json::Value) -> R
 /// cancelled (or otherwise transitioned) since being read - the executor must
 /// skip it in that case.
 ///
-/// A send shared through Better Mail Sync goes out only while this device
+/// A send shared through Flectar Mail Sync goes out only while this device
 /// may send it; otherwise it is held again until its claim holds. Sends
 /// live in the mail database only: the calendar store's own queue has no
 /// shared sends to check.

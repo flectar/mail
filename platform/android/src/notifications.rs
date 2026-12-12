@@ -197,7 +197,7 @@ impl AndroidNotifications {
         match shown {
             Ok(true) => Ok(()),
             Ok(false) => Err(Failure::Unavailable(
-                "notifications are off for Better Mail".into(),
+                "notifications are off for Flectar Mail".into(),
             )),
             Err(error) => Err(Failure::Retry(error)),
         }

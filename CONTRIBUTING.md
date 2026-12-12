@@ -1,15 +1,15 @@
-# Contributing to Better Mail
+# Contributing to Flectar Mail
 
-Thank you for helping improve Better Mail. Keep changes focused, reviewable,
+Thank you for helping improve Flectar Mail. Keep changes focused, reviewable,
 and safe for a mail client that handles private user data.
 
-## Better Mail Sync, free for contributors
+## Flectar Mail Sync, free for contributors
 
 Anyone with a non-trivial contribution in the past 12 months gets a year of
-Better Mail Sync for free: a merged pull request, a meaningful translation
+Flectar Mail Sync for free: a merged pull request, a meaningful translation
 on Weblate, or a valid security report. The maintainers decide what counts
 as non-trivial. Email [hello@flectar.com](mailto:hello@flectar.com) with a
-link to your contribution, and you'll get a code to enter in Better Mail
+link to your contribution, and you'll get a code to enter in Flectar Mail
 under Settings → Sync → Redeem a code. The year covers all your devices and
 starts after any trial or paid time you have left. Contribute again for
 another year.
@@ -108,6 +108,6 @@ Icon sources, generation and sizing are documented in
 
 ## Licensing of accepted contributions
 
-Accepted contributions are published as part of Better Mail under
+Accepted contributions are published as part of Flectar Mail under
 `AGPL-3.0-only`, unless a file is explicitly identified as third-party material
 under another compatible license.

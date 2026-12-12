@@ -227,7 +227,7 @@ fn ics_for(item: &Message) -> Option<String> {
         .filter(|uid| !uid.trim().is_empty())
         .unwrap_or_else(|| {
             format!(
-                "ews-{}@better-mail",
+                "ews-{}@flectar-mail",
                 item.item_id
                     .as_ref()
                     .map(|id| id.id.as_str())
@@ -235,7 +235,7 @@ fn ics_for(item: &Message) -> Option<String> {
             )
         });
     let mut ics = String::from(
-        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Better Mail//Exchange//EN\r\nBEGIN:VEVENT\r\n",
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Flectar Mail//Exchange//EN\r\nBEGIN:VEVENT\r\n",
     );
     push_prop(&mut ics, "UID", &uid);
     push_prop(&mut ics, "DTSTAMP", &fmt_utc(now_ms()));
@@ -365,6 +365,6 @@ mod tests {
         assert_eq!(event.summary.as_deref(), Some("Weekly sync"));
         assert_eq!(event.location.as_deref(), Some("Room 1"));
         assert_eq!(event.organizer.as_deref(), Some("ana@example.com"));
-        assert_eq!(event.uid, "ews-AAA@better-mail");
+        assert_eq!(event.uid, "ews-AAA@flectar-mail");
     }
 }

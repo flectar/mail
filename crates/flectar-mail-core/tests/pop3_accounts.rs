@@ -875,7 +875,7 @@ async fn interrupted_mail_writes_are_removed_at_startup() {
     assert!(cache.exists());
 }
 
-/// Another device scheduled a message from the account, and Better Mail
+/// Another device scheduled a message from the account, and Flectar Mail
 /// Sync carried it here, where it waits as a draft: it goes out as that
 /// device built it, dated when it goes, without its Bcc header.
 #[tokio::test(flavor = "multi_thread")]

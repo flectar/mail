@@ -46,24 +46,24 @@ impl Platform for Headless {
 fn the_tooltip_says_the_count_under_the_name() {
     slint::platform::set_platform(Box::new(Headless)).unwrap();
     let tray = TrayHarness::new().unwrap();
-    assert_eq!(tray.get_shown_tooltip(), "Better Mail");
+    assert_eq!(tray.get_shown_tooltip(), "Flectar Mail");
     tray.set_count(3);
-    assert_eq!(tray.get_shown_tooltip(), "Better Mail\n3 unread messages");
+    assert_eq!(tray.get_shown_tooltip(), "Flectar Mail\n3 unread messages");
     tray.set_count(1);
-    assert_eq!(tray.get_shown_tooltip(), "Better Mail\n1 unread message");
+    assert_eq!(tray.get_shown_tooltip(), "Flectar Mail\n1 unread message");
     tray.set_count(0);
-    assert_eq!(tray.get_shown_tooltip(), "Better Mail");
+    assert_eq!(tray.get_shown_tooltip(), "Flectar Mail");
     // The count is of conversations where the mail list shows those.
     tray.set_grouped(true);
     tray.set_count(4);
     assert_eq!(
         tray.get_shown_tooltip(),
-        "Better Mail\n4 unread conversations"
+        "Flectar Mail\n4 unread conversations"
     );
     tray.set_count(1);
     assert_eq!(
         tray.get_shown_tooltip(),
-        "Better Mail\n1 unread conversation"
+        "Flectar Mail\n1 unread conversation"
     );
 }
 
@@ -71,11 +71,11 @@ fn the_tooltip_says_the_count_under_the_name() {
 fn the_name_beside_the_icon_can_be_left_out() {
     slint::platform::set_platform(Box::new(Headless)).unwrap();
     let tray = TrayHarness::new().unwrap();
-    assert_eq!(tray.get_shown_title(), "Better Mail");
+    assert_eq!(tray.get_shown_title(), "Flectar Mail");
     tray.set_name_shown(false);
     assert_eq!(tray.get_shown_title(), "");
     // The tooltip keeps the name.
-    assert_eq!(tray.get_shown_tooltip(), "Better Mail");
+    assert_eq!(tray.get_shown_tooltip(), "Flectar Mail");
 }
 
 #[test]

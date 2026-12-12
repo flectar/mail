@@ -1,6 +1,6 @@
 //! Senders whose mail goes to Spam (#227). Sync turns away what they send to
 //! an inbox (see `crate::turn_away`), and blocking one moves what is in an
-//! inbox now. Better Mail Sync carries the list to the user's other devices.
+//! inbox now. Flectar Mail Sync carries the list to the user's other devices.
 use crate::error::Result;
 use crate::models::BlockedSender;
 use rusqlite::{Connection, params};

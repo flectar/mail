@@ -1,4 +1,4 @@
-//! The name Better Mail Sync lists this device by, read from the system
+//! The name Flectar Mail Sync lists this device by, read from the system
 //! parameters through Basic Services Kit's `deviceinfo.h`. ArkTS's
 //! `deviceInfo.marketName` and `deviceInfo.productModel` read the same ones.
 

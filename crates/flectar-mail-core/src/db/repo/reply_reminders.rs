@@ -2,7 +2,7 @@
 //! message by the time the user chose, its conversation comes back to the
 //! top of the inbox, marked as waiting for a reply, until a reply arrives or
 //! the user dismisses it. Each reminder names its message by Message-ID, so
-//! Better Mail Sync carries it to the user's other devices, and each device
+//! Flectar Mail Sync carries it to the user's other devices, and each device
 //! finds the conversation there.
 
 use crate::error::Result;

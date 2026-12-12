@@ -218,7 +218,7 @@ fn recount_files(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Conversations snoozed before Better Mail Sync reach the user's other
+/// Conversations snoozed before Flectar Mail Sync reach the user's other
 /// devices too, like those snoozed since. The local mail account never syncs.
 fn sync_existing_snoozes(conn: &Connection) -> Result<()> {
     let snoozes: Vec<(i64, i64, i64)> = conn

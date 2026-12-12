@@ -92,7 +92,7 @@ impl Reader {
             return None;
         }
         if script.session.is_none() {
-            let agent = wide("Better Mail");
+            let agent = wide("Flectar Mail");
             // SAFETY: the agent name is a live NUL-terminated string, and the
             // null proxy name and bypass list are what NO_PROXY takes.
             let session = unsafe {
