@@ -8,12 +8,15 @@ import { Select } from "../components/select.slint";
 import { TimeField } from "../components/time-field.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { CalendarEditorExtras, CalendarEditorForm } from "../components/calendar-editor-extras.slint";
+import { CalendarDescription, CalendarDescriptionLinkEditor } from "../components/calendar-description.slint";
 
 export struct CalendarEditorTarget {
     calendar-id: string,
     account-id: string,
     label: string,
     local: bool,
+    provider: string,
     // Its account's calendar sync is turned off in Settings.
     paused: bool,
 }
@@ -195,6 +198,13 @@ export component CalendarEventDialog inherits Rectangle {
     // whether the change is for every event of a repeating series.
     callback calendar-save-event(bool);
     private property <bool> asking-series: false;
+    changed calendar_editor_open => {
+        if !root.calendar_editor_open {
+            CalendarDescription.link-editor-open = false;
+            CalendarEditorForm.confirm-discard = false;
+            root.asking-series = false;
+        }
+    }
 
     // Reads what was typed first. Instead of saving, it moves to a field
     // whose text isn't a date or a time, or to the time the editor finds
@@ -202,6 +212,7 @@ export component CalendarEventDialog inherits Rectangle {
     function request-save() {
         let start-read = start-row.commit();
         let end-read = end-row.commit();
+        let extras-read = extras.commit();
         if !start-read {
             start-row.focus-mistake();
         } else if !end-read {
@@ -210,7 +221,12 @@ export component CalendarEventDialog inherits Rectangle {
             start-row.focus-mistake();
         } else if CalendarEditorTimes.problem != CalendarEditorProblem.none {
             end-row.focus-mistake();
-        } else if root.calendar_event_repeats && CalendarEditorTimes.start-date == root.calendar_event_opened_date {
+        } else if !extras-read {
+            // The description/recurrence/reminder field explains the mistake.
+            fields-scroll.content-y = clamp(fields-scroll.content-y + fields-scroll.absolute-position.y + 8px - extras.mistake-y(),
+                min(0px, fields-scroll.visible-height - fields-scroll.content-height), 0px);
+            extras.focus-mistake();
+        } else if root.calendar_event_repeats && (CalendarEditorTimes.start-date == root.calendar_event_opened_date || CalendarEditorForm.recurrence-changed()) {
             root.asking-series = true;
         } else {
             root.calendar-save-event(!root.calendar_event_repeats);
@@ -225,7 +241,7 @@ export component CalendarEventDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 500;
-            TouchArea { clicked => { root.calendar_editor_open = false; } }
+            TouchArea { clicked => { CalendarEditorForm.confirm-discard = true; } }
 
             Rectangle {
                 accessible-role: groupbox;
@@ -241,9 +257,20 @@ export component CalendarEventDialog inherits Rectangle {
                 TouchArea { }
 
                 event-heading := Text { x: 24px; y: 22px; width: parent.width - 48px; height: max(28px, self.preferred-height); text: root.calendar_event_editing ? @tr("Edit event") : @tr("New event"); color: root.title-color; font-size: TypeScale.title-small; font-weight: 700; }
+                event-error := Text {
+                    x: 24px;
+                    y: event-heading.y + event-heading.height + 8px;
+                    width: parent.width - 48px;
+                    height: CalendarEditorForm.error == "" ? 0px : min(parent.height / 4,self.preferred-height);
+                    text: CalendarEditorForm.error;
+                    color: AppTheme.destructive-text;
+                    font-size: TypeScale.body;
+                    wrap: word-wrap;
+                    accessible-live-region: polite;
+                }
                 fields-scroll := ScrollView {
                     x: 20px;
-                    y: event-heading.y + event-heading.height + 12px;
+                    y: event-heading.y + event-heading.height + 12px + event-error.height;
                     // The scrollbar occupies the margin, not the fields' edge.
                     width: parent.width - 24px;
                     height: max(0px, event-divider.y - self.y - 12px);
@@ -287,6 +314,11 @@ export component CalendarEventDialog inherits Rectangle {
                                 enabled: !root.calendar_event_editing;
                                 compact: root.compact;
                                 accessible-label: @tr("Calendar");
+                                selected => {
+                                    CalendarEditorForm.microsoft = CalendarEditorCalendars.targets[self.current-index].provider == "microsoft";
+                                    CalendarEditorForm.most-reminders = CalendarEditorForm.microsoft ? 1 : 5;
+                                    CalendarEditorForm.request-category-suggestions();
+                                }
                             }
                             if CalendarEditorCalendars.local || CalendarEditorCalendars.paused : Text {
                                 text: CalendarEditorCalendars.local
@@ -334,6 +366,7 @@ export component CalendarEventDialog inherits Rectangle {
                             minutes <=> CalendarEditorTimes.end-minutes;
                             edited => { CalendarEditorTimes.end-changed(); }
                         }
+                        extras := CalendarEditorExtras { compact: root.compact; start-date: CalendarEditorTimes.start-date; all-day: CalendarEditorTimes.all-day; }
                     }
                 }
                 event-divider := Rectangle { x: 0px; y: parent.height - (root.compact ? 72px : 86px); width: parent.width; height: 1px; background: root.border-subtle; }
@@ -356,10 +389,12 @@ export component CalendarEventDialog inherits Rectangle {
             height: parent.height;
             open <=> root.asking-series;
             title: @tr("Save a repeating event?");
-            description: @tr("Change only this event, or every event in the series?");
+            description: CalendarEditorForm.recurrence-changed()
+                ? @tr("The repeating pattern changes every event in the series.")
+                : @tr("Change only this event, or every event in the series?");
             detail: @tr("Events changed on their own keep those changes.");
-            confirm-label: @tr("This event");
-            alternative-label: @tr("All events");
+            confirm-label: CalendarEditorForm.recurrence-changed() ? @tr("All events") : @tr("This event");
+            alternative-label: CalendarEditorForm.recurrence-changed() ? "" : @tr("All events");
             destructive: false;
             icon: @image-url("../icons/lucide/outline/calendar.svg");
             surface: root.surface;
@@ -367,7 +402,28 @@ export component CalendarEventDialog inherits Rectangle {
             title-color: root.title-color;
             body-color: root.title-color;
             muted-color: root.muted-text;
-            confirmed => { root.calendar-save-event(false); }
+            confirmed => { root.calendar-save-event(CalendarEditorForm.recurrence-changed()); }
             alternative-confirmed => { root.calendar-save-event(true); }
+        }
+        if CalendarEditorForm.confirm-discard : ConfirmationDialog {
+            width: parent.width; height: parent.height;
+            open <=> CalendarEditorForm.confirm-discard;
+            title: @tr("Discard event changes?");
+            description: @tr("The event has not been saved.");
+            detail: "";
+            confirm-label: @tr("Discard changes");
+            cancel-label: @tr("Keep editing");
+            icon: @image-url("../icons/lucide/outline/calendar.svg");
+            surface: root.surface;
+            dialog-border-color: root.border-subtle;
+            title-color: root.title-color;
+            body-color: root.title-color;
+            muted-color: root.muted-text;
+            confirmed => { root.calendar_editor_open = false; }
+        }
+        CalendarDescriptionLinkEditor {
+            width: parent.width;
+            height: parent.height;
+            compact: root.compact;
         }
 }

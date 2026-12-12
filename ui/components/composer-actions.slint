@@ -7,7 +7,7 @@ import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { SettingsSelect } from "settings-components.slint";
 import { TranslationWords } from "../translation.slint";
-import { PopupMenu } from "popup-menu.slint";
+import { PopupMenu, PopupMenuSpace } from "popup-menu.slint";
 
 // A color the composer offers, with its name for screen readers.
 struct ComposerSwatch {
@@ -111,6 +111,8 @@ component ToolbarButton inherits IconButton {
 
 component ColorPicker inherits Rectangle {
     in property <bool> compact: false;
+    // Editors low in a scrolling form need their palette to stay on screen.
+    in property <bool> fit-popup-to-window: false;
     in property <image> icon;
     in property <string> tooltip-text;
     // The first choice, which takes the color off.
@@ -137,6 +139,8 @@ component ColorPicker inherits Rectangle {
     private property <int> highlighted: -1;
     private property <bool> keyboard-used: false;
     private property <bool> open: palette-popup.is-open;
+    private property <length> popup-width: root.grid-width + 2 * root.inset;
+    private property <length> popup-height: root.none-height + root.grid-height + 2 * root.inset + 6px;
 
     width: 32px;
     height: 32px;
@@ -184,10 +188,16 @@ component ColorPicker inherits Rectangle {
     }
 
     palette-popup := PopupWindow {
-        x: 0px;
-        y: root.height + 4px;
-        width: root.grid-width + 2 * root.inset;
-        height: root.none-height + root.grid-height + 2 * root.inset + 6px;
+        x: !root.fit-popup-to-window || PopupMenuSpace.window-width <= 0px ? 0px
+            : clamp(0px, 8px - root.absolute-position.x,
+                max(8px - root.absolute-position.x, PopupMenuSpace.window-width - root.absolute-position.x - root.popup-width - 8px));
+        y: !root.fit-popup-to-window || PopupMenuSpace.window-height <= 0px ? root.height + 4px
+            : clamp(root.absolute-position.y + root.height + 4px + root.popup-height <= PopupMenuSpace.window-height
+                    ? root.height + 4px : -root.popup-height - 4px,
+                8px - root.absolute-position.y,
+                max(8px - root.absolute-position.y, PopupMenuSpace.window-height - root.absolute-position.y - root.popup-height - 8px));
+        width: root.popup-width;
+        height: root.popup-height;
         close-policy: close-on-click-outside;
         forward-focus: palette-keys;
 
@@ -391,6 +401,10 @@ export component ComposerToolbar inherits Rectangle {
     // The message goes out as plain text, with no formatting to apply; signatures always have it.
     in property <bool> plain-text: false;
     in property <bool> format-switch-shown: true;
+    // Calendar descriptions share the writing tools without supporting pictures.
+    // Mail and signatures keep their existing image insertion by default.
+    in property <bool> image-insertion-shown: true;
+    in property <bool> fit-popups-to-window: false;
     callback apply-format(string);
     callback plain-text-chosen(bool);
     callback insert-image();
@@ -533,6 +547,7 @@ export component ComposerToolbar inherits Rectangle {
 
                 ColorPicker {
                     compact: root.compact;
+                    fit-popup-to-window: root.fit-popups-to-window;
                     icon: @image-url("../icons/lucide/outline/text-color.svg");
                     tooltip-text: @tr("Text color");
                     none-title: @tr("text color" => "Automatic");
@@ -548,6 +563,7 @@ export component ComposerToolbar inherits Rectangle {
 
                 ColorPicker {
                     compact: root.compact;
+                    fit-popup-to-window: root.fit-popups-to-window;
                     icon: @image-url("../icons/lucide/outline/highlight.svg");
                     tooltip-text: @tr("Highlight");
                     none-title: @tr("No highlight");
@@ -595,7 +611,7 @@ export component ComposerToolbar inherits Rectangle {
                 ToolbarButton { icon: @image-url("../icons/lucide/outline/quote.svg"); icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Quote"); clicked => { root.apply-format("quote"); } }
                 ToolbarButton { icon: root.code-active ? @image-url("../icons/lucide/filled/code.svg") : @image-url("../icons/lucide/outline/code.svg"); icon-color: root.code-active ? root.accent-color : root.secondary-color; active: root.code-active; hover-background: root.control-hover-color; active-background: root.accent-background; tooltip-text: @tr("Inline code"); clicked => { root.apply-format("code"); } }
                 ToolbarButton { icon: root.link-active ? @image-url("../icons/lucide/filled/link.svg") : @image-url("../icons/lucide/outline/link.svg"); icon-color: root.link-active ? root.accent-color : root.secondary-color; active: root.link-active; active-background: root.accent-background; interactive: root.can-link; hover-background: root.control-hover-color; tooltip-text: root.can-link ? @tr("Add or edit link") : @tr("Select text to add a link"); clicked => { root.apply-format("link"); } }
-                ToolbarButton { icon: @image-url("../icons/lucide/outline/insert-image.svg"); icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Insert image"); clicked => { root.insert-image(); } }
+                if root.image-insertion-shown : ToolbarButton { icon: @image-url("../icons/lucide/outline/insert-image.svg"); icon-color: root.secondary-color; hover-background: root.control-hover-color; tooltip-text: @tr("Insert image"); clicked => { root.insert-image(); } }
             }
 
             if root.templates-shown && !root.plain-text : Rectangle { width: 1px; height: 18px; background: root.subtle-border-color; }
