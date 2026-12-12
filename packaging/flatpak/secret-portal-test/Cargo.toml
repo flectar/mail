@@ -28,9 +28,6 @@ blitz-paint = { path = "../../../crates/blitz-paint" }
 # patches/smithay-clipboard/README.md explain.
 i-slint-backend-winit = { path = "../../../crates/i-slint-backend-winit" }
 smithay-clipboard = { path = "../../../crates/smithay-clipboard" }
-# Slint 1.19's software renderer panics on a rounded clip far out of view; see
-# patches/slint-renderer-software/README.md.
-i-slint-renderer-software = { path = "../../../crates/i-slint-renderer-software" }
 # Fontique 0.12 slants italics from a font's `slnt` axis the wrong way, so
 # variable fonts without an italic face, such as the bundled Google Sans Flex,
 # stay upright; see patches/fontique/README.md.

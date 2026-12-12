@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/flectar-mail-core", "crates/flectar-spell", "crates/renderer-probe"]
-exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/smithay-clipboard", "crates/spellbook", "crates/vello"]
+exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-core", "crates/jmap-client", "crates/smithay-clipboard", "crates/spellbook", "crates/vello"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -20,9 +20,6 @@ blitz-paint = { path = "crates/blitz-paint" }
 # patches/smithay-clipboard/README.md explain.
 i-slint-backend-winit = { path = "crates/i-slint-backend-winit" }
 smithay-clipboard = { path = "crates/smithay-clipboard" }
-# Slint 1.19's software renderer panics on a rounded clip far out of view; see
-# patches/slint-renderer-software/README.md.
-i-slint-renderer-software = { path = "crates/i-slint-renderer-software" }
 # Slint 1.19 stops a fling when the system asks for less motion, so lists
 # stop dead where the finger lifts; see patches/slint-core/README.md.
 i-slint-core = { path = "crates/i-slint-core" }
@@ -149,7 +146,7 @@ tempfile = "3"
 # Linux enables both Wayland and X11; Apple and Windows use their native winit
 # integrations. Android supplies its dedicated activity backend separately.
 # The `gpu-renderer` feature adds WGPU and exposes its device/queue to Vello.
-slint = { version = "1.19.0", default-features = false, features = [
+slint = { version = "1.19.1", default-features = false, features = [
     "std",
     "renderer-software",
     "system-tray",
@@ -158,7 +155,7 @@ slint = { version = "1.19.0", default-features = false, features = [
 ] }
 # The GPU layer guard reads the device's maximum texture dimension through
 # this crate; the renderer and the app share one i-slint-core version.
-i-slint-core = { version = "=1.19.0", default-features = false }
+i-slint-core = { version = "=1.19.1", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "fs", "process"] }
 tracing.workspace = true
 unicode-properties = { version = "0.1", default-features = false, features = ["emoji"] }
@@ -237,7 +234,7 @@ ashpd = { version = "0.11", default-features = false, features = ["async-std"] }
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 landlock = "0.4.7"
 seccompiler = "0.5"
-slint = { version = "1.19.0", default-features = false, features = ["backend-winit", "unstable-winit-030"] }
+slint = { version = "1.19.1", default-features = false, features = ["backend-winit", "unstable-winit-030"] }
 # Integrated window controls follow live desktop settings from the portal
 # stream and ask X11 window managers for their window menu. Both crates are
 # already part of the Linux build through ashpd and winit.
@@ -255,7 +252,7 @@ wayland-protocols = { version = "0.32", default-features = false, features = ["c
 
 # Integrated window frames use winit window attributes and native window events.
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "ios"))'.dependencies]
-slint = { version = "1.19.0", default-features = false, features = ["backend-winit", "unstable-winit-030"] }
+slint = { version = "1.19.1", default-features = false, features = ["backend-winit", "unstable-winit-030"] }
 
 # The integrated title bar adjusts the native window, which winit cannot
 # change after creation, and the chosen app icon replaces the Dock icon.
@@ -330,7 +327,7 @@ ignored = ["fontique_0_12", "wayland-backend", "slint-build", "winresource", "cc
 # tests/text_fit.rs measures laid-out text through Slint's item tree, which
 # only the internal crate exposes. It must stay on the version `slint` uses.
 [dev-dependencies]
-i-slint-core = { version = "=1.19.0", default-features = false }
+i-slint-core = { version = "=1.19.1", default-features = false }
 # src/updates.rs tests its schedule on tokio's paused clock.
 tokio = { version = "1", features = ["macros", "test-util"] }
 # src/platform/web_authentication.rs, which only iOS builds otherwise.
@@ -342,7 +339,7 @@ cfg_aliases = "0.2"
 # Reads the translation catalogs as Slint does, for notification words
 # without the window (build.rs).
 rspolib = "0.1.2"
-slint-build = "1.19.0"
+slint-build = "1.19.1"
 winresource = "0.1"
 
 [profile.release]

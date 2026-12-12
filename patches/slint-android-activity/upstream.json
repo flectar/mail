@@ -1,7 +1,5 @@
 {
-  "version": "1.19.0",
-  "revision": "e436f546f71481d786cbc2a74316b1be1ef678c1",
-  "sha256": "1c1abcf6132800250b5c70198f5949a4fc42bf5e13f7e54cb6d34aa0d281522f",
-  "adaptation": "https://github.com/slint-ui/slint/pull/14495",
-  "adaptation_revision": "04fe0cc568e4f1b90fc63f6ee8f66d33423c513d"
+  "version": "1.19.1",
+  "revision": "5d235f5fbf237c74d18c1c6af4dd1821fe46acd0",
+  "sha256": "ee75286caf6135e251f83e1494631a625e2f80b1b435037f3d344138134fd0f6"
 }

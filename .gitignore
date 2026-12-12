@@ -36,7 +36,7 @@
 # Slint's winit backend resolves through the application lockfiles.
 /crates/i-slint-backend-winit/Cargo.lock
 /crates/i-slint-backend-android-activity/Cargo.lock
-/crates/i-slint-renderer-software/Cargo.lock
+/crates/i-slint-core/Cargo.lock
 /crates/fontique/Cargo.lock
 /crates/vello/Cargo.lock
 /crates/jmap-client/Cargo.lock
