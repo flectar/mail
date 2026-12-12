@@ -34,6 +34,8 @@ static HIDE_IME: AtomicUsize = AtomicUsize::new(0);
 static IME_UPDATE_CURSOR: AtomicUsize = AtomicUsize::new(0);
 static READ_CLIPBOARD: AtomicUsize = AtomicUsize::new(0);
 static NOTIFY: AtomicUsize = AtomicUsize::new(0);
+static WITHDRAW_NOTIFICATIONS: AtomicUsize = AtomicUsize::new(0);
+static SET_BADGE: AtomicUsize = AtomicUsize::new(0);
 static WITHDRAW_PRIVACY: AtomicUsize = AtomicUsize::new(0);
 static REQUEST_NOTIFICATION_PERMISSION: AtomicUsize = AtomicUsize::new(0);
 static OPEN_NOTIFICATION_SETTINGS: AtomicUsize = AtomicUsize::new(0);
@@ -44,7 +46,6 @@ static APP_LANGUAGE: OnceLock<flectar_mail::AppLanguage> = OnceLock::new();
 
 /// Request ids for the callback-based picker flows.
 static NEXT_REQUEST: AtomicI64 = AtomicI64::new(1);
-
 /// A picker's reported path and picked name, or why it failed.
 type PickerReply = Result<(String, String), String>;
 
@@ -53,14 +54,23 @@ const PICKER_TIMEOUT: Duration = Duration::from_secs(600);
 /// Several documents can be gigabytes of mail to copy.
 const SEVERAL_TIMEOUT: Duration = Duration::from_secs(3600);
 
-/// Arguments of one `notify` call: the notification's title and text, already
-/// translated, and the ids the page derives the notification id from. This
-/// bridge only marshals them to ArkTS.
+/// Arguments of one `notify` call, as JSON for the ArkTS page: the
+/// notification's localized words, stable id, actions and the payload that
+/// brings a click or a button back to the app.
 struct NotifyRequest {
     sender: String,
     subject: String,
-    thread_id: i64,
-    message_id: i64,
+    preview: String,
+    expires_at: i64,
+    sound: bool,
+    group: String,
+    open: String,
+    actions: Vec<NotifyAction>,
+}
+
+struct NotifyAction {
+    title: String,
+    payload: String,
 }
 
 /// One open picker: where its result goes, and the hold that keeps the Slint
@@ -140,6 +150,14 @@ pub(super) unsafe extern "C" fn set_bridge(
             call_request_id,
         );
         install_property(env, argv[0], b"notify\0", &NOTIFY, call_notify);
+        install_property(
+            env,
+            argv[0],
+            b"withdrawNotifications\0",
+            &WITHDRAW_NOTIFICATIONS,
+            call_string_arg,
+        );
+        install_property(env, argv[0], b"setBadge\0", &SET_BADGE, call_int_arg);
         install_property(
             env,
             argv[0],
@@ -400,34 +418,85 @@ pub(super) async fn pick_save(
     Ok((!path.is_empty()).then_some(path))
 }
 
-/// Above any thread id: the page numbers an account's summary from here, so
-/// summaries replace each other per account and never a conversation's.
+/// Above any message id: a summary gets one notification id per account, so
+/// summaries replace each other and never a conversation's.
 const SUMMARY_IDS: i64 = 1 << 30;
+const MESSAGE_IDS: i64 = 0x1fff_ffff;
+
+/// The number `notificationManager` uses for this alert, kept in the signed
+/// 31-bit range the API accepts. `None` for a reminder, which this host does
+/// not show yet.
+fn notification_id(id: flectar_mail::AlertId) -> Option<i64> {
+    use flectar_mail::AlertId;
+    match id {
+        AlertId::Message { message_id, .. } => {
+            let id = message_id & MESSAGE_IDS;
+            Some(if id == 0 { 1 } else { id })
+        }
+        AlertId::Summary { account_id } => Some(SUMMARY_IDS | (account_id & 0x0fff_ffff)),
+        AlertId::Reminder { .. } => None,
+    }
+}
+
+/// The group a notification belongs to: a conversation or an account, so the
+/// system can bundle and cancel it with its siblings. `None` for a reminder.
+fn notification_group(id: flectar_mail::AlertId, open: flectar_mail::Route) -> Option<String> {
+    use flectar_mail::AlertId;
+    match id {
+        AlertId::Message { account_id, .. } => Some(open.thread_id.map_or_else(
+            || format!("account-{account_id}"),
+            |thread_id| format!("thread-{thread_id}"),
+        )),
+        AlertId::Summary { account_id } => Some(format!("account-{account_id}")),
+        AlertId::Reminder { .. } => None,
+    }
+}
 
 /// Publish a new-mail notification through the ArkTS NotificationKit hook.
 /// Fails while the page hasn't installed the hook, so core tries again later.
-/// The page keys a notification by its conversation, else by its message id.
+/// The page keys a notification by its stable id, and every click or button
+/// carries a payload that [`notification_response`] hands back to core.
 pub(super) fn notify(alert: &flectar_mail::Alert) -> Result<(), String> {
-    let (thread_id, message_id) = match alert.id {
-        flectar_mail::AlertId::Message { message_id, .. } => {
-            (alert.open.thread_id.unwrap_or(0), message_id)
-        }
-        flectar_mail::AlertId::Summary { account_id } => (0, SUMMARY_IDS + account_id),
-        // The app raises reminders only on the desktop.
-        flectar_mail::AlertId::Reminder { .. } => {
-            return Err("reminders are not shown on this system".into());
-        }
+    let Some(id) = notification_id(alert.id) else {
+        return Err("reminders are not shown on this system".into());
     };
-    call_closure(
-        &NOTIFY,
-        "notify",
-        NotifyRequest {
-            sender: alert.title.clone(),
-            subject: alert.body.clone(),
-            thread_id,
-            message_id,
-        },
-    )
+    let Some(group) = notification_group(alert.id, alert.open) else {
+        return Err("reminders are not shown on this system".into());
+    };
+    let request = NotifyRequest {
+        sender: alert.title.clone(),
+        subject: alert.body.clone(),
+        preview: alert.preview.clone().unwrap_or_default(),
+        expires_at: alert.expires_at.unwrap_or(0),
+        sound: alert.sound,
+        group,
+        open: flectar_mail::payload(alert.open, flectar_mail::Act::Open),
+        actions: alert
+            .actions
+            .iter()
+            .map(|(act, title)| NotifyAction {
+                title: title.clone(),
+                payload: flectar_mail::payload(alert.open, *act),
+            })
+            .collect(),
+    };
+    let json = serde_json::json!({
+        "id": id,
+        "title": request.sender,
+        "body": request.subject,
+        "preview": request.preview,
+        "expiresAt": request.expires_at,
+        "sound": request.sound,
+        "group": request.group,
+        "open": request.open,
+        "actions": request.actions.iter().map(|action| serde_json::json!({
+            "title": action.title,
+            "payload": action.payload,
+        })).collect::<Vec<_>>(),
+    });
+    let json = CString::new(json.to_string())
+        .map_err(|_| "the notification contains an interior NUL".to_owned())?;
+    call_closure(&NOTIFY, "notify", json)
 }
 
 /// Ask the ArkTS page to clear the stored consent and stop the app.
@@ -834,6 +903,49 @@ pub(super) unsafe extern "C" fn ime_function(
     }
 }
 
+/// Take these notifications back from the system.
+pub(super) fn withdraw(ids: &[flectar_mail::AlertId]) -> Result<(), String> {
+    let ids = ids
+        .iter()
+        .filter_map(|id| notification_id(*id))
+        .collect::<Vec<_>>();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let json = serde_json::to_string(&ids)
+        .map_err(|error| format!("could not encode notification ids: {error}"))?;
+    let json = CString::new(json)
+        .map_err(|_| "the notification ids contain an interior NUL".to_owned())?;
+    call_closure(&WITHDRAW_NOTIFICATIONS, "withdrawNotifications", json)
+}
+
+/// Show `count` on the app icon, or clear it with zero.
+pub(super) fn set_badge(count: u32) -> Result<(), String> {
+    call_closure(&SET_BADGE, "setBadge", i64::from(count))
+}
+
+/// A click or a button on a notification, from ArkTS. The shared app queues
+/// it until the window's mail store is ready, then opens the conversation or
+/// performs the action. A payload from an untrusted Want may only open.
+pub(super) fn notification_response(payload: &str, actions_allowed: bool) {
+    let Some((route, act)) = flectar_mail::parse_payload(payload) else {
+        slint_ohos_backend::ohos_error!("mail: unrecognized notification payload");
+        return;
+    };
+    if !actions_allowed && !matches!(act, flectar_mail::Act::Open) {
+        slint_ohos_backend::ohos_error!(
+            "mail: refused a notification action from an untrusted want"
+        );
+        return;
+    }
+    slint_ohos_backend::ohos_info!("mail: notification response ({act:?})");
+    flectar_mail::respond(flectar_mail::Response {
+        route,
+        act,
+        activation_token: None,
+    });
+}
+
 /// Queue one thread-safe call to an ArkTS closure, boxing `payload` for the
 /// trampoline (which owns and drops it).
 fn call_closure<T>(slot: &AtomicUsize, name: &str, payload: T) -> Result<(), String> {
@@ -1082,30 +1194,85 @@ unsafe extern "C" fn call_cursor_update(
     unsafe { call_with_args(env, js_callback, &args, "imeUpdateCursor") };
 }
 
-/// JS-thread half of [`notify`] (sender, subject, thread id, message id).
+/// JS-thread half of [`notify`] (one JSON string).
 unsafe extern "C" fn call_notify(
     env: napi_env,
     js_callback: napi_value,
     _context: *mut c_void,
     data: *mut c_void,
 ) {
-    // SAFETY: `data` is the `NotifyRequest` boxed by `call_closure`.
-    let request = unsafe { Box::from_raw(data.cast::<NotifyRequest>()) };
+    // SAFETY: `data` is the `CString` boxed by `call_closure`.
+    let request = unsafe { Box::from_raw(data.cast::<CString>()) };
+    // SAFETY: NAPI call on the JS thread; the string lives for the call.
+    if let Some(value) = unsafe { string_value(env, request.as_bytes()) } {
+        unsafe { call_with_args(env, js_callback, &[value], "notify") };
+    }
+}
+
+/// JS-thread half of [`withdraw`] (one JSON string).
+unsafe extern "C" fn call_string_arg(
+    env: napi_env,
+    js_callback: napi_value,
+    _context: *mut c_void,
+    data: *mut c_void,
+) {
+    // SAFETY: `data` is the `CString` boxed by `call_closure`.
+    let request = unsafe { Box::from_raw(data.cast::<CString>()) };
+    // SAFETY: NAPI call on the JS thread; the string lives for the call.
+    if let Some(value) = unsafe { string_value(env, request.as_bytes()) } {
+        unsafe { call_with_args(env, js_callback, &[value], "notification") };
+    }
+}
+
+/// JS-thread half of [`set_badge`] (one integer).
+unsafe extern "C" fn call_int_arg(
+    env: napi_env,
+    js_callback: napi_value,
+    _context: *mut c_void,
+    data: *mut c_void,
+) {
+    // SAFETY: `data` is the `i64` payload boxed by `call_closure`.
+    let number = unsafe { Box::from_raw(data.cast::<i64>()) };
+    // SAFETY: NAPI call on the JS thread; the number lives for the call.
+    if let Some(value) = unsafe { int_value(env, *number) } {
+        unsafe { call_with_args(env, js_callback, &[value], "setBadge") };
+    }
+}
+
+/// `notificationResponse(payload, openOnly)` from the ArkTS page: a click or
+/// a button on a notification, queued until the window's mail store is ready.
+pub(super) unsafe extern "C" fn notification_response_napi(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info` from the NAPI runtime; `argv` holds the payload
+    // and whether the Want may only open.
     unsafe {
-        let (Some(sender), Some(subject), Some(thread), Some(message)) = (
-            string_value(env, request.sender.as_bytes()),
-            string_value(env, request.subject.as_bytes()),
-            int_value(env, request.thread_id),
-            int_value(env, request.message_id),
-        ) else {
-            return;
-        };
-        call_with_args(
+        let mut argc: usize = 2;
+        let mut argv: [napi_value; 2] = [core::ptr::null_mut(); 2];
+        let rc = ffi::napi_get_cb_info(
             env,
-            js_callback,
-            &[sender, subject, thread, message],
-            "notify",
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
         );
+        // A missing or invalid second argument must not grant actions.
+        let mut open_only = true;
+        if argc >= 2 {
+            let mut value = false;
+            if ffi::napi_get_value_bool(env, argv[1], &mut value) == ffi::NAPI_OK {
+                open_only = value;
+            }
+        }
+        if rc == ffi::NAPI_OK
+            && argc >= 1
+            && let Some(payload) = read_string(env, argv[0])
+        {
+            notification_response(&payload, !open_only);
+        }
+        undefined(env)
     }
 }
 
@@ -1233,5 +1400,54 @@ unsafe fn read_string(env: napi_env, value: napi_value) -> Option<String> {
         }
         buffer.truncate(length);
         String::from_utf8(buffer).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notification_ids_are_stable_and_in_range() {
+        let message = flectar_mail::AlertId::Message {
+            account_id: 1,
+            message_id: 42,
+        };
+        assert_eq!(notification_id(message), Some(42));
+        assert_eq!(
+            notification_id(flectar_mail::AlertId::Summary { account_id: 2 }),
+            Some(SUMMARY_IDS | 2)
+        );
+        let reminder = flectar_mail::AlertId::Reminder {
+            account_id: 1,
+            event_id: 2,
+            occurrence: 3,
+        };
+        assert_eq!(notification_id(reminder), None);
+    }
+
+    #[test]
+    fn groups_follow_the_conversation_or_account() {
+        let open = flectar_mail::Route {
+            account_id: 4,
+            thread_id: Some(9),
+            message_id: None,
+            event: None,
+        };
+        assert_eq!(
+            notification_group(
+                flectar_mail::AlertId::Message {
+                    account_id: 4,
+                    message_id: 1
+                },
+                open
+            )
+            .as_deref(),
+            Some("thread-9")
+        );
+        assert_eq!(
+            notification_group(flectar_mail::AlertId::Summary { account_id: 4 }, open).as_deref(),
+            Some("account-4")
+        );
     }
 }
