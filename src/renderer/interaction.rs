@@ -3,6 +3,10 @@ use super::*;
 use parley::layout::{Affinity, Cursor, Selection};
 use unicode_segmentation::UnicodeSegmentation;
 
+/// Logical-pixel movement ignored after a long press before word-by-word
+/// selection extension begins (matches Android's 8dp touch slop).
+const LONG_PRESS_TOUCH_SLOP: f32 = 8.0;
+
 impl GpuEmailRenderer {
     pub(super) fn pointer_input(
         &mut self,
@@ -42,6 +46,9 @@ impl GpuEmailRenderer {
                 if kind == "long-press" {
                     self.click_count = 2;
                 }
+                self.selection_unit = None;
+                self.unit_order.clear();
+                self.long_press_origin = (kind == "long-press").then_some((x, y));
                 if let Some((id, offset)) = email.document.find_text_position(x, y) {
                     if !mods.shift || self.selection_anchor.is_none() {
                         self.selection_anchor = Some((id, offset));
@@ -49,29 +56,19 @@ impl GpuEmailRenderer {
                     self.selection_focus = Some((id, offset));
                     if self.click_count >= 2 {
                         self.press_link = None;
-                        if let Some(inline) = email
-                            .document
-                            .get_node(id)
-                            .and_then(|n| n.element_data())
-                            .and_then(|e| e.inline_layout_data.as_ref())
+                        if let Some(range) =
+                            unit_at(&email.document, id, offset, self.click_count == 3)
                         {
-                            let range = if self.click_count == 3 {
-                                0..inline.text.len()
-                            } else {
-                                inline
-                                    .text
-                                    .split_word_bound_indices()
-                                    .find(|(i, w)| *i <= offset && offset < i + w.len())
-                                    .map(|(i, w)| i..i + w.len())
-                                    .unwrap_or(offset..offset)
-                            };
                             self.selection_anchor = Some((id, range.start));
                             self.selection_focus = Some((id, range.end));
+                            self.selection_unit = Some((id, range.start, range.end));
+                            self.unit_order = details::inline_roots(&email.document);
                         }
                     }
                 } else {
                     self.selection_anchor = None;
                     self.selection_focus = None;
+                    self.long_press_origin = None;
                     email.document.clear_text_selection();
                 }
             }
@@ -89,12 +86,64 @@ impl GpuEmailRenderer {
                 {
                     self.press_section = None;
                 }
-                if let Some(pos) = email.document.find_text_position(x, y) {
-                    self.selection_focus = Some(pos);
+                let within_long_press_slop = self.long_press_origin.is_some_and(|(ox, oy)| {
+                    (x - ox).abs() <= LONG_PRESS_TOUCH_SLOP
+                        && (y - oy).abs() <= LONG_PRESS_TOUCH_SLOP
+                });
+                if !within_long_press_slop {
+                    self.long_press_origin = None;
+                    if let Some(pos) = email.document.find_text_position(x, y) {
+                        if let Some((unit, start, end)) = self.selection_unit {
+                            // After a long press or a double click the selection
+                            // grows a word (or paragraph) at a time and keeps the
+                            // first one, so a finger that shifts a little while it
+                            // lifts doesn't cut the word short.
+                            let whole = self.click_count == 3;
+                            if self.unit_order.is_empty() {
+                                self.unit_order = details::inline_roots(&email.document);
+                            }
+                            let rank = |id: NodeId, offset: usize| {
+                                (
+                                    self.unit_order
+                                        .iter()
+                                        .position(|&n| n == id)
+                                        .unwrap_or(usize::MAX),
+                                    offset,
+                                )
+                            };
+                            let here = unit_at(&email.document, pos.0, pos.1, whole)
+                                .unwrap_or(pos.1..pos.1);
+                            if rank(pos.0, pos.1) < rank(unit, start) {
+                                self.selection_anchor = Some((unit, end));
+                                self.selection_focus = Some((pos.0, here.start));
+                            } else if rank(pos.0, pos.1) >= rank(unit, end) {
+                                self.selection_anchor = Some((unit, start));
+                                self.selection_focus = Some((pos.0, here.end));
+                            } else {
+                                self.selection_anchor = Some((unit, start));
+                                self.selection_focus = Some((unit, end));
+                            }
+                        } else {
+                            self.selection_focus = Some(pos);
+                        }
+                    }
                 }
             }
             "up" => {
                 self.pointer_down = false;
+                self.selection_unit = None;
+                self.long_press_origin = None;
+                if let (Some(anchor), Some(focus)) = (self.selection_anchor, self.selection_focus) {
+                    let order = if self.unit_order.is_empty() {
+                        details::inline_roots(&email.document)
+                    } else {
+                        std::mem::take(&mut self.unit_order)
+                    };
+                    let (start, end) = ordered_positions(&order, anchor, focus);
+                    self.selection_anchor = Some(start);
+                    self.selection_focus = Some(end);
+                }
+                self.unit_order.clear();
                 if let Some((_, _, url)) = self.press_link.take()
                     && link.as_ref() == Some(&url)
                     && self.click_count == 1
@@ -110,6 +159,9 @@ impl GpuEmailRenderer {
                 }
             }
             "extend-start" | "extend-end" => {
+                self.selection_unit = None;
+                self.unit_order.clear();
+                self.long_press_origin = None;
                 if let Some(pos) = email.document.find_text_position(x, y) {
                     if kind == "extend-start" {
                         self.selection_anchor = Some(pos);
@@ -122,6 +174,9 @@ impl GpuEmailRenderer {
                 self.pointer_down = false;
                 self.press_link = None;
                 self.press_section = None;
+                self.selection_unit = None;
+                self.unit_order.clear();
+                self.long_press_origin = None;
             }
             _ => {}
         }
@@ -156,6 +211,9 @@ impl GpuEmailRenderer {
         email.document.clear_text_selection();
         self.selection_anchor = None;
         self.selection_focus = None;
+        self.selection_unit = None;
+        self.unit_order.clear();
+        self.long_press_origin = None;
         details::toggle(&mut email.document, section);
         self.relayout_now();
     }
@@ -176,6 +234,9 @@ impl GpuEmailRenderer {
         }
         self.selection_anchor = None;
         self.selection_focus = None;
+        self.selection_unit = None;
+        self.unit_order.clear();
+        self.long_press_origin = None;
         self.paint_dirty = true;
     }
     pub(super) fn move_selection(&mut self, key: Key, mods: InputModifiers) {
@@ -484,7 +545,21 @@ impl GpuEmailRenderer {
                 valid: true,
             }
         };
-        (caret(self.selection_anchor), caret(self.selection_focus))
+        let (start, end) = match (self.selection_anchor, self.selection_focus) {
+            (Some(anchor), Some(focus)) => {
+                let order = if !self.unit_order.is_empty() {
+                    std::borrow::Cow::Borrowed(self.unit_order.as_slice())
+                } else if let Some(email) = self.email.as_ref() {
+                    std::borrow::Cow::Owned(details::inline_roots(&email.document))
+                } else {
+                    std::borrow::Cow::Borrowed(&[][..])
+                };
+                let (s, e) = ordered_positions(&order, anchor, focus);
+                (Some(s), Some(e))
+            }
+            other => other,
+        };
+        (caret(start), caret(end))
     }
     pub fn selection_bookmark(&self) -> Option<(usize, usize)> {
         let email = self.email.as_ref()?;
@@ -550,4 +625,45 @@ fn text_runs(document: &blitz_dom::BaseDocument) -> Vec<(NodeId, usize)> {
             Some((id, inline.text.len()))
         })
         .collect()
+}
+
+/// The word at `offset` in a run of text, or the whole run for a paragraph.
+fn unit_at(
+    document: &blitz_dom::BaseDocument,
+    id: NodeId,
+    offset: usize,
+    paragraph: bool,
+) -> Option<std::ops::Range<usize>> {
+    let inline = document
+        .get_node(id)?
+        .element_data()?
+        .inline_layout_data
+        .as_ref()?;
+    if paragraph {
+        return Some(0..inline.text.len());
+    }
+    Some(
+        inline
+            .text
+            .split_word_bound_indices()
+            .find(|(i, w)| *i <= offset && offset < i + w.len())
+            .map(|(i, w)| i..i + w.len())
+            .unwrap_or(offset..offset),
+    )
+}
+
+/// Order two text positions by their place in `order` (inline-root order, then
+/// byte offset) so the start handle always precedes the end handle.
+fn ordered_positions(
+    order: &[NodeId],
+    a: (NodeId, usize),
+    b: (NodeId, usize),
+) -> ((NodeId, usize), (NodeId, usize)) {
+    let rank = |(id, offset): (NodeId, usize)| {
+        (
+            order.iter().position(|&n| n == id).unwrap_or(usize::MAX),
+            offset,
+        )
+    };
+    if rank(a) <= rank(b) { (a, b) } else { (b, a) }
 }

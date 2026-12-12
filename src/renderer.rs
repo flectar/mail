@@ -241,6 +241,15 @@ pub struct GpuEmailRenderer {
     pub(crate) activation: Option<String>,
     pub(crate) selection_anchor: Option<(NodeId, usize)>,
     pub(crate) selection_focus: Option<(NodeId, usize)>,
+    /// The word, or paragraph, a double click, triple click or long press
+    /// selected, which a drag that follows grows from and never shrinks below.
+    pub(crate) selection_unit: Option<(NodeId, usize, usize)>,
+    /// Cached inline-root order while dragging a unit selection, cleared with
+    /// the selection so DOM walks don't repeat on every pointer move.
+    pub(crate) unit_order: Vec<NodeId>,
+    /// Where a long press landed, so small finger jitter before lifting
+    /// doesn't grow the selection until the pointer moves past touch slop.
+    pub(crate) long_press_origin: Option<(f32, f32)>,
     pub(crate) click_count: u8,
     pub(crate) find_matches: Vec<FindMatch>,
     pub(crate) find_index: usize,
@@ -303,6 +312,9 @@ impl GpuEmailRenderer {
             activation: None,
             selection_anchor: None,
             selection_focus: None,
+            selection_unit: None,
+            unit_order: Vec::new(),
+            long_press_origin: None,
             click_count: 0,
             find_matches: Vec::new(),
             find_index: 0,
@@ -508,6 +520,9 @@ impl GpuEmailRenderer {
         self.metadata_revision += 1;
         self.selection_anchor = None;
         self.selection_focus = None;
+        self.selection_unit = None;
+        self.unit_order.clear();
+        self.long_press_origin = None;
         self.painted_marks = PaintedMarks::default();
         self.find_matches.clear();
         self.find_query.clear();
@@ -2550,7 +2565,10 @@ mod tests {
             prepared.document.resolve(0.0);
             let node_id = prepared.document.query_selector("#x").unwrap().unwrap();
             let node = prepared.document.get_node(node_id).unwrap();
-            format!("{:?}", node.primary_styles().unwrap().get_font().font_family)
+            format!(
+                "{:?}",
+                node.primary_styles().unwrap().get_font().font_family
+            )
         };
         let fallback = family(r#"<p id="x">x</p>"#);
         assert!(fallback.contains("Arial"), "{fallback}");
@@ -2560,7 +2578,10 @@ mod tests {
             r#"<body><header>h</header><p id="x" style="font-family: Georgia">x</p></body>"#,
         ] {
             let family = family(html);
-            assert!(family.contains("Georgia") && !family.contains("Arial"), "{html}: {family}");
+            assert!(
+                family.contains("Georgia") && !family.contains("Arial"),
+                "{html}: {family}"
+            );
         }
     }
 
