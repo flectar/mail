@@ -4363,7 +4363,7 @@ pub fn normalized_window_frame(frame: &str) -> &'static str {
 }
 
 /// Presentation preferences read before the main window is first shown.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone)]
 pub struct StartupPresentation {
     pub workspace_list_pane_width: Option<i64>,
     pub window_frame: Option<String>,
@@ -4380,6 +4380,9 @@ pub struct StartupPresentation {
     /// Where the first sidebar, and the cached one shown before it, shows
     /// each built-in mailbox (#665).
     pub sidebar_views: SidebarViews,
+    /// All the saved settings, when they read as a whole, so the first frame
+    /// already shows the chosen look (#793). Normal startup loads them again.
+    pub settings: Option<Settings>,
 }
 fn default_theme_preset() -> String {
     "default".into()

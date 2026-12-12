@@ -17,6 +17,2197 @@ const EVENT: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n\
     BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\n\
     END:VEVENT\r\nEND:VCALENDAR\r\n";
 
+#[tokio::test]
+async fn metadata_only_saves_keep_sequence_skip_guest_mail_and_survive_reopening() {
+    use calendar::editor::EventEditorPatch;
+    for scope in ["event", "series", "occurrence"] {
+        for field in ["categories", "description", "html"] {
+            let mut raw = meeting().replace(
+                "SUMMARY:Appointment",
+                "SUMMARY:Appointment\r\nDESCRIPTION:Original body\r\n\
+                 X-ALT-DESC;FMTTYPE=text/html:<p><b>Original body</b></p>",
+            );
+            if scope != "event" {
+                raw = raw.replace(
+                    "SUMMARY:Appointment",
+                    "SUMMARY:Appointment\r\nRRULE:FREQ=DAILY;COUNT=3",
+                );
+            }
+            let (temp, core, id) = core(&raw).await;
+            core.db
+                .write(|conn| {
+                    conn.execute("UPDATE accounts SET smtp_host = '' WHERE id = 1", [])?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            let before = listed(&core, id).await;
+            let occurrence = (scope == "occurrence").then_some(before.recurrence_id.unwrap_or(0));
+            let mut args = unchanged_edit(&before);
+            args.occurrence = occurrence;
+            args.notify = true;
+            let patch = match field {
+                "categories" => EventEditorPatch {
+                    categories: Some(vec!["Edited category".into()]),
+                    html: Some("<p><b>Original body</b></p>".into()),
+                    rrule: (scope != "event").then(|| "FREQ=DAILY;COUNT=3".into()),
+                    ..Default::default()
+                },
+                "description" => {
+                    args.description = Some("Edited plain body".into());
+                    EventEditorPatch::default()
+                }
+                _ => EventEditorPatch {
+                    html: Some(
+                        "<h2>Edited rich body</h2><p><b>Bold</b> <i>Italic</i> \
+                         <u>Underline</u> <span style=\"color:#b91c1c\">Color</span><br>Next line</p>\
+                         <ul><li>Bullet one</li><li>Bullet two</li></ul>\
+                         <ol><li>Number one</li><li>Number two</li></ol>\
+                         <p><a href=\"https://example.com/agenda\">Agenda link</a></p>\
+                         <table><tbody><tr><td>First cell</td><td>Second cell</td></tr></tbody></table>"
+                            .into(),
+                    ),
+                    ..Default::default()
+                },
+            };
+            core.update_event_with_details(args, patch).await.unwrap();
+            assert!(mailed(&core).await.is_empty(), "{scope}/{field}");
+            let read = move |conn: &mut rusqlite::Connection| -> Result<_> {
+                let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+                assert_eq!(row.sequence, 0, "{scope}/{field}");
+                let raw = crate::caldav::push::build_put_body(&row, None);
+                let event = calendar::parse_ics(&raw)
+                    .into_iter()
+                    .find(|event| event.recurrence_id_ms == occurrence)
+                    .unwrap();
+                assert_eq!(event.sequence, 0, "{scope}/{field}");
+                if field == "html" {
+                    let plain = event.description.as_deref().unwrap();
+                    assert!(plain.contains("• Bullet one\n• Bullet two"), "{plain}");
+                    assert!(plain.contains("1. Number one\n2. Number two"), "{plain}");
+                    assert!(plain.contains("https://example.com/agenda"), "{plain}");
+                    assert!(
+                        plain.contains("First cell") && plain.contains("Second cell"),
+                        "{plain}"
+                    );
+                    assert!(plain.contains("Next line\n"), "{plain}");
+                }
+                Ok((raw, row.edited))
+            };
+            let (saved_raw, edited) = core.calendar_db.read(read).await.unwrap();
+            if occurrence.is_none() {
+                assert_eq!(
+                    edited,
+                    if field == "categories" {
+                        repo::calendar::EditedFields::CATEGORIES
+                    } else {
+                        repo::calendar::EditedFields::DESCRIPTION
+                    }
+                );
+            }
+            let details = core.event_editor_details(id, occurrence).await.unwrap();
+            if field == "categories" {
+                assert_eq!(details.categories, vec!["Edited category"]);
+            } else if field == "html" {
+                let html = details.html.as_ref().unwrap();
+                for retained in [
+                    "<h2>",
+                    "<b>",
+                    "<i>",
+                    "<u>",
+                    "color:#b91c1c",
+                    "<ul>",
+                    "<ol>",
+                    "<table>",
+                    "https://example.com/agenda",
+                ] {
+                    assert!(html.contains(retained), "lost {retained}: {html}");
+                }
+            } else {
+                assert!(
+                    details.html.is_none(),
+                    "old HTML cannot hide the edited plain text"
+                );
+            }
+            core.calendar_db
+                .read(move |conn| {
+                    let kind = if occurrence.is_some() {
+                        crate::caldav::task::OCCURRENCE_KIND
+                    } else {
+                        "cal_put"
+                    };
+                    assert!(conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM pending_actions WHERE kind = ?1 AND state = 'pending')",
+                        [kind],
+                        |row| row.get::<_, bool>(0),
+                    )?);
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            drop(core);
+            let reopened = Core::start_mail_ui(Paths::for_tests(temp.path()))
+                .await
+                .unwrap();
+            assert_eq!(
+                reopened.event_editor_details(id, occurrence).await.unwrap(),
+                details
+            );
+            reopened
+                .calendar_db
+                .read(move |conn| {
+                    let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+                    let raw = crate::caldav::push::build_put_body(&row, None);
+                    let text = |raw: &str| {
+                        calendar::parse_ics(raw)
+                            .into_iter()
+                            .find(|event| event.recurrence_id_ms == occurrence)
+                            .unwrap()
+                            .description
+                    };
+                    assert_eq!(text(&raw), text(&saved_raw));
+                    assert_eq!(row.edited, edited);
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert!(mailed(&reopened).await.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn old_push_ack_keeps_newer_same_sequence_metadata_and_its_queue() {
+    for field in ["categories", "html", "description"] {
+        let raw = meeting().replace(
+            "SUMMARY:Appointment",
+            "SUMMARY:Appointment\r\nRRULE:FREQ=DAILY;COUNT=3\r\nDESCRIPTION:Original body\r\n\
+             X-ALT-DESC;FMTTYPE=text/html:<p><b>Original body</b></p>",
+        );
+        let (_temp, core, id) = core(&raw).await;
+        let before = listed(&core, id).await;
+        core.update_event(edit(&before)).await.unwrap();
+        let pushed = core
+            .calendar_db
+            .read(move |conn| repo::calendar::sync_row_for(conn, id))
+            .await
+            .unwrap()
+            .unwrap();
+        let pushed_raw = crate::caldav::push::build_put_body(&pushed, None);
+        let mut args = unchanged_edit(&pushed.event);
+        args.notify = true;
+        let mut patch = calendar::editor::EventEditorPatch::default();
+        match field {
+            "categories" => patch.categories = Some(vec!["Newer category".into()]),
+            "html" => patch.html = Some("<p><i>Original body</i></p>".into()),
+            _ => args.description = Some("Newer plain body".into()),
+        }
+        core.update_event_with_details(args, patch).await.unwrap();
+        core.calendar_db
+            .write(move |conn| {
+                let newer = repo::calendar::sync_row_for(conn, id)?.unwrap();
+                let newer_raw = newer.ical_raw.clone();
+                assert_eq!(newer.sequence, pushed.sequence, "{field}");
+                if field == "html" {
+                    assert_eq!(newer.event.description, pushed.event.description);
+                }
+                repo::calendar::clear_dirty_set_etag(
+                    conn, id, pushed.sequence, 1, "/cal/existing.ics", Some("\"ack-old\""), &pushed_raw,
+                )?;
+                let after = repo::calendar::sync_row_for(conn, id)?.unwrap();
+                assert_eq!(after.ical_raw, newer_raw, "don't overwrite {field}");
+                assert_eq!(after.server_raw.as_deref(), Some(pushed_raw.as_str()));
+                assert_eq!(after.etag.as_deref(), Some("\"ack-old\""));
+                assert_eq!(after.edited, newer.edited);
+                assert_eq!(repo::calendar::dirty_rows(conn, 1)?.len(), 1);
+                assert!(conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pending_actions WHERE kind = 'cal_put' AND state = 'pending')",
+                    [], |row| row.get::<_, bool>(0),
+                )?);
+                let body = crate::caldav::push::build_put_body(&after, None);
+                repo::calendar::clear_dirty_set_etag(
+                    conn, id, after.sequence, 1, "/cal/existing.ics", Some("\"ack-new\""), &body,
+                )?;
+                let clean = repo::calendar::sync_row_for(conn, id)?.unwrap();
+                assert!(clean.edited.is_empty());
+                assert!(clean.server_raw.is_none());
+                assert!(repo::calendar::dirty_rows(conn, 1)?.is_empty());
+                Ok(())
+            })
+            .await.unwrap();
+        assert!(mailed(&core).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn occurrence_saves_do_not_reschedule_a_pending_metadata_only_series_edit() {
+    for field in ["categories", "description", "summary"] {
+        let raw = meeting().replace(
+            "SUMMARY:Appointment",
+            "SUMMARY:Appointment\r\nRRULE:FREQ=DAILY;COUNT=3",
+        );
+        let (_temp, core, id) = core(&raw).await;
+        let before = listed(&core, id).await;
+        core.update_event_with_details(
+            unchanged_edit(&before),
+            calendar::editor::EventEditorPatch {
+                categories: Some(vec!["Pending series category".into()]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let pushed = core
+            .calendar_db
+            .read(move |conn| repo::calendar::sync_row_for(conn, id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pushed.sequence, 0);
+        let pushed_raw = crate::caldav::push::build_put_body(&pushed, None);
+        let mut args = unchanged_edit(&before);
+        args.occurrence = before.recurrence_id;
+        let mut patch = calendar::editor::EventEditorPatch::default();
+        match field {
+            "categories" => patch.categories = Some(vec!["Pending occurrence category".into()]),
+            "description" => args.description = Some("Pending occurrence body".into()),
+            _ => args.summary = "Pending occurrence title".into(),
+        }
+        core.update_event_with_details(args, patch).await.unwrap();
+        core.calendar_db
+            .write(move |conn| {
+                let newer = repo::calendar::sync_row_for(conn, id)?.unwrap();
+                assert_eq!(
+                    newer.sequence, 0,
+                    "an occurrence edit doesn't increment the master: {field}"
+                );
+                repo::calendar::clear_dirty_set_etag(
+                    conn,
+                    id,
+                    pushed.sequence,
+                    1,
+                    "/cal/existing.ics",
+                    Some("\"old-ack\""),
+                    &pushed_raw,
+                )?;
+                let after = repo::calendar::sync_row_for(conn, id)?.unwrap();
+                assert_eq!(after.ical_raw, newer.ical_raw);
+                assert_eq!(after.edited, newer.edited);
+                assert_eq!(repo::calendar::dirty_rows(conn, 1)?.len(), 1);
+                assert_eq!(repo::actions::waiting_occurrences(conn, 1)?.len(), 1);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn supplied_unchanged_occurrence_metadata_keeps_reminder_saves_private() {
+    let (_temp, core, id) = graph_series().await;
+    let before = listed(&core, id).await;
+    let occurrence = before.recurrence_id;
+    let shown = core.event_editor_details(id, occurrence).await.unwrap();
+    assert_eq!(shown.categories, vec!["Instance category"]);
+    assert_ne!(
+        shown.categories,
+        core.event_editor_details(id, None)
+            .await
+            .unwrap()
+            .categories
+    );
+    let snapshot = core
+        .calendar_db
+        .read(move |conn| {
+            let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+            Ok((row.sequence, row.ical_raw, row.edited))
+        })
+        .await
+        .unwrap();
+    core.update_event_with_details(
+        UpdateEventArgs {
+            occurrence,
+            notify: true,
+            ..unchanged_edit(&before)
+        },
+        calendar::editor::EventEditorPatch {
+            categories: Some(shown.categories),
+            html: shown.html,
+            rrule: shown.rrule,
+            reminders: Some(vec![30]),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(mailed(&core).await.is_empty());
+    assert_eq!(
+        core.event_reminder_choice(id, occurrence)
+            .await
+            .unwrap()
+            .minutes,
+        vec![30]
+    );
+    core.calendar_db
+        .read(move |conn| {
+            let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+            assert_eq!((row.sequence, row.ical_raw, row.edited), snapshot);
+            assert!(repo::calendar::dirty_rows(conn, 1)?.is_empty());
+            let kinds = conn
+                .prepare("SELECT kind FROM pending_actions WHERE state = 'pending'")?
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(kinds, vec![crate::caldav::task::REMINDERS_KIND]);
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn pending_graph_whole_series_edits_and_deletes_override_provider_instances() {
+    let (_temp, core, id) = graph_series().await;
+    let provider = core.list_events(0, 2_000_000_000_000).await.unwrap();
+    assert_eq!(provider.len(), 2);
+    assert!(
+        provider
+            .iter()
+            .all(|event| event.id == id && event.editable)
+    );
+    let master = core
+        .calendar_db
+        .read(move |conn| repo::calendar::sync_row_for(conn, id))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut args = unchanged_edit(&master.event);
+    args.summary = "Pending whole-series title".into();
+    args.starts_at += 7_200_000;
+    args.ends_at = args.ends_at.map(|end| end + 7_200_000);
+    args.series = true;
+    core.update_event(args).await.unwrap();
+    let pending = core.list_events(0, 2_000_000_000_000).await.unwrap();
+    assert_eq!(
+        pending.len(),
+        3,
+        "use the pending local expansion, not two stale instances"
+    );
+    for (index, event) in pending.iter().enumerate() {
+        assert_eq!(event.id, id);
+        assert!(event.editable);
+        assert_eq!(event.summary.as_deref(), Some("Pending whole-series title"));
+        assert_eq!(
+            event.starts_at,
+            master.event.starts_at + 7_200_000 + index as i64 * 86_400_000
+        );
+    }
+    core.calendar_db
+        .read(move |conn| {
+            assert_eq!(repo::calendar::dirty_rows(conn, 1)?.len(), 1);
+            assert_eq!(conn.query_row(
+            "SELECT COUNT(*) FROM calendar_events WHERE series_master_id = 'created-master'",
+            [], |row| row.get::<_, i64>(0),
+        )?, 2, "listing does not delete the provider copies");
+            Ok(())
+        })
+        .await
+        .unwrap();
+    core.delete_event(id, false).await.unwrap();
+    assert!(
+        core.list_events(0, 2_000_000_000_000)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    core.calendar_db.read(move |conn| {
+        let rows = repo::calendar::dirty_rows(conn, 1)?;
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].deleted);
+        assert!(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pending_actions WHERE kind = 'cal_delete' AND state = 'pending')",
+            [], |row| row.get::<_, bool>(0),
+        )?);
+        Ok(())
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn pending_graph_metadata_and_recurrence_removal_do_not_show_stale_instances() {
+    for remove_rule in [false, true] {
+        let (_temp, core, id) = graph_series().await;
+        let master = core
+            .calendar_db
+            .read(move |conn| repo::calendar::sync_row_for(conn, id))
+            .await
+            .unwrap()
+            .unwrap();
+        core.update_event_with_details(
+            unchanged_edit(&master.event),
+            calendar::editor::EventEditorPatch {
+                categories: Some(vec!["Pending series category".into()]),
+                rrule: remove_rule.then(String::new),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let events = core.list_events(0, 2_000_000_000_000).await.unwrap();
+        assert_eq!(events.len(), if remove_rule { 1 } else { 3 });
+        assert!(
+            events
+                .iter()
+                .all(|event| event.id == id && event.summary.as_deref() == Some("Appointment"))
+        );
+        if !remove_rule {
+            let reopened = core
+                .event_editor_details(id, events[0].recurrence_id)
+                .await
+                .unwrap();
+            assert_eq!(
+                reopened.categories,
+                vec!["Pending series category"],
+                "the editor must not overlay stale provider metadata"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn graph_series_precedence_does_not_grant_remote_master_edit_rights() {
+    let (_temp, core, id) = graph_series().await;
+    core.calendar_db
+        .write(move |conn| {
+            conn.execute(
+                "UPDATE calendar_events SET is_local = 0, dirty = 1 WHERE id = ?1",
+                [id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let events = core.list_events(0, 2_000_000_000_000).await.unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(
+        events
+            .iter()
+            .all(|event| event.id != id && !event.editable && !event.is_local)
+    );
+    assert!(core.update_event(unchanged_edit(&events[0])).await.is_err());
+}
+
+#[tokio::test]
+async fn reminder_only_editor_saves_are_private_for_events_and_occurrences() {
+    use calendar::editor::EventEditorPatch;
+    for repeating in [false, true] {
+        let raw = if repeating {
+            meeting().replace(
+                "SUMMARY:Appointment",
+                "SUMMARY:Appointment\r\nRRULE:FREQ=DAILY;COUNT=3",
+            )
+        } else {
+            meeting()
+        };
+        let raw = raw.replace(
+            "SUMMARY:Appointment",
+            "SUMMARY:Appointment\r\nDESCRIPTION:Styled body\r\n\
+             X-ALT-DESC;FMTTYPE=text/html:<p><b>Styled body</b></p>",
+        );
+        let (_temp, core, id) = core(&raw).await;
+        let before = listed(&core, id).await;
+        let unchanged = core
+            .event_editor_details(id, before.recurrence_id)
+            .await
+            .unwrap();
+        let snapshot = core
+            .calendar_db
+            .read(move |conn| {
+                let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+                Ok((row.sequence, row.ical_raw, row.edited))
+            })
+            .await
+            .unwrap();
+        let mut saved = edit(&before);
+        saved.summary = before.summary.clone().unwrap_or_default();
+        saved.starts_at = before.starts_at;
+        saved.ends_at = before.ends_at;
+        saved.occurrence = before.recurrence_id;
+        saved.notify = true;
+        core.update_event_with_details(
+            saved,
+            EventEditorPatch {
+                reminders: Some(vec![5, 45]),
+                categories: Some(unchanged.categories),
+                html: unchanged.html,
+                rrule: Some(unchanged.rrule.unwrap_or_default()),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            mailed(&core).await.is_empty(),
+            "a private alarm sends no invitation"
+        );
+        assert_eq!(
+            core.event_reminder_choice(id, before.recurrence_id)
+                .await
+                .unwrap()
+                .minutes,
+            vec![5, 45]
+        );
+        core.calendar_db
+            .read(move |conn| {
+                let after = repo::calendar::sync_row_for(conn, id)?.unwrap();
+                assert_eq!((after.sequence, after.ical_raw, after.edited), snapshot);
+                assert!(repo::calendar::dirty_rows(conn, 1)?.is_empty());
+                let actions: Vec<String> = conn
+                    .prepare("SELECT kind FROM pending_actions WHERE state = 'pending'")?
+                    .query_map([], |row| row.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                assert_eq!(actions, vec![crate::caldav::task::REMINDERS_KIND]);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn reminder_only_save_rolls_back_if_its_sync_action_cannot_be_queued() {
+    let (_temp, core, id) = core(&meeting()).await;
+    let before = listed(&core, id).await;
+    core.calendar_db
+        .write(|conn| {
+            conn.execute_batch(
+                "CREATE TRIGGER reject_reminder_queue BEFORE INSERT ON pending_actions
+                 WHEN NEW.kind = 'cal_reminders'
+                 BEGIN SELECT RAISE(FAIL, 'test reminder queue unavailable'); END;",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let mut args = edit(&before);
+    args.summary = before.summary.clone().unwrap();
+    args.starts_at = before.starts_at;
+    args.ends_at = before.ends_at;
+    args.notify = true;
+    let patch = calendar::editor::EventEditorPatch {
+        reminders: Some(vec![5, 45]),
+        ..Default::default()
+    };
+    let failed = core
+        .update_event_with_details(args.clone(), patch.clone())
+        .await;
+    assert!(
+        failed
+            .unwrap_err()
+            .to_string()
+            .contains("reminder queue unavailable")
+    );
+    assert_eq!(
+        core.event_reminder_choice(id, None).await.unwrap().minutes,
+        vec![15]
+    );
+    assert!(mailed(&core).await.is_empty());
+    core.calendar_db
+        .read(move |conn| {
+            let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+            assert_eq!(row.sequence, 0);
+            assert!(row.edited.is_empty());
+            assert!(repo::calendar::dirty_rows(conn, 1)?.is_empty());
+            assert_eq!(
+                conn.query_row("SELECT COUNT(*) FROM pending_actions", [], |row| row
+                    .get::<_, i64>(0))?,
+                0
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+    core.calendar_db
+        .write(|conn| {
+            conn.execute_batch("DROP TRIGGER reject_reminder_queue")?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    core.update_event_with_details(args, patch).await.unwrap();
+    assert_eq!(
+        core.event_reminder_choice(id, None).await.unwrap().minutes,
+        vec![5, 45]
+    );
+    assert!(
+        mailed(&core).await.is_empty(),
+        "retrying a private save still does not notify guests"
+    );
+}
+
+#[tokio::test]
+async fn reminder_only_provider_limit_errors_preserve_existing_choices_and_public_fields() {
+    let (_temp, core, id) = core(&meeting()).await;
+    core.calendar_db
+        .write(move |conn| {
+            conn.execute("UPDATE calendar_connections SET kind = 'microsoft'", [])?;
+            conn.execute(
+                "UPDATE calendar_events SET is_local = 1 WHERE id = ?1",
+                [id],
+            )?;
+            repo::event_reminders::choose(conn, id, &[15])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let before = listed(&core, id).await;
+    assert_eq!(
+        core.event_reminder_choice(id, None).await.unwrap().minutes,
+        vec![15]
+    );
+    let mut args = edit(&before);
+    args.summary = before.summary.clone().unwrap();
+    args.starts_at = before.starts_at;
+    args.ends_at = before.ends_at;
+    args.notify = true;
+    let error = core
+        .update_event_with_details(
+            args,
+            calendar::editor::EventEditorPatch {
+                reminders: Some(vec![5, 45]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("at most 1 reminders"));
+    assert_eq!(
+        core.event_reminder_choice(id, None).await.unwrap().minutes,
+        vec![15]
+    );
+    assert!(mailed(&core).await.is_empty());
+    core.calendar_db
+        .read(move |conn| {
+            let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+            assert_eq!(row.sequence, 0);
+            assert!(row.edited.is_empty());
+            assert!(repo::calendar::dirty_rows(conn, 1)?.is_empty());
+            assert_eq!(
+                conn.query_row("SELECT COUNT(*) FROM pending_actions", [], |row| row
+                    .get::<_, i64>(0))?,
+                0
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn invitations_strip_real_private_alarms_without_erasing_the_stored_copy() {
+    let raw = meeting().replace("DESCRIPTION:Reminder", "DESCRIPTION:PRIVATE-ALARM-FIXTURE");
+    let (_temp, core, id) = core(&raw).await;
+    core.calendar_db
+        .write(|conn| {
+            conn.execute("UPDATE calendar_connections SET auto_schedule = 0", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    core.calendar_db
+        .read(move |conn| {
+            let raw = repo::calendar::sync_row_for(conn, id)?
+                .unwrap()
+                .ical_raw
+                .unwrap();
+            assert!(raw.contains("BEGIN:VALARM") && raw.contains("PRIVATE-ALARM-FIXTURE"));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let before = listed(&core, id).await;
+    core.update_event(UpdateEventArgs {
+        notify: true,
+        ..edit(&before)
+    })
+    .await
+    .unwrap();
+    let sent = mailed(&core).await;
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].2.contains("METHOD:REQUEST"));
+    assert!(!sent[0].2.contains("BEGIN:VALARM"));
+    assert!(!sent[0].2.contains("PRIVATE-ALARM-FIXTURE"));
+    core.calendar_db
+        .read(move |conn| {
+            let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+            let raw = crate::caldav::push::build_put_body(&row, None);
+            assert!(raw.contains("BEGIN:VALARM") && raw.contains("PRIVATE-ALARM-FIXTURE"));
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn category_suggestions_do_not_leak_between_calendars_or_accounts() {
+    let (_temp, core, _id) = core(EVENT).await;
+    core.calendar_db
+        .write(|conn| {
+            conn.execute_batch(
+                "INSERT INTO calendars (id, account_id, connection_id, url)
+                 VALUES (2, 1, 1, 'https://dav.calendar.example/other/');
+                 INSERT INTO calendar_connections (id, account_id, kind, base_url)
+                 VALUES (2, 2, 'generic', 'https://other.example/');
+                 INSERT INTO calendars (id, account_id, connection_id, url)
+                 VALUES (3, 2, 2, 'https://other.example/cal/');",
+            )?;
+            for (account, calendar_id, uid, category) in [
+                (1, Some(1), "second", "Work"),
+                (1, Some(2), "other-calendar", "Other calendar"),
+                (2, Some(3), "other-account", "Other account"),
+                (0, None, "local", "Local"),
+            ] {
+                let raw = EVENT
+                    .replace("appointment@calendar.example", uid)
+                    .replace("CATEGORIES:Private", &format!("CATEGORIES:{category}"));
+                let event = calendar::parse_ics(&raw).remove(0);
+                let id = repo::calendar::insert_local(
+                    conn,
+                    account,
+                    calendar_id,
+                    uid,
+                    "Category fixture",
+                    None,
+                    None,
+                    None,
+                    "",
+                    &[],
+                    event.starts_at_ms,
+                    event.ends_at_ms.unwrap(),
+                    false,
+                )?;
+                repo::calendar::set_ical_raw(conn, id, &raw)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        core.event_category_suggestions(1, Some(1)).await.unwrap(),
+        vec!["Private", "Work"]
+    );
+    assert_eq!(
+        core.event_category_suggestions(1, Some(2)).await.unwrap(),
+        vec!["Other calendar"]
+    );
+    assert_eq!(
+        core.event_category_suggestions(0, None).await.unwrap(),
+        vec!["Local"]
+    );
+    assert!(
+        core.event_category_suggestions(2, Some(1))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn editing_a_new_series_keeps_its_named_clock_across_daylight_saving() {
+    use chrono::{Local, TimeZone};
+    let temp = tempfile::tempdir().unwrap();
+    let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+        .await
+        .unwrap();
+    let start = Local
+        .with_ymd_and_hms(2026, 3, 22, 9, 0, 0)
+        .single()
+        .unwrap()
+        .timestamp_millis();
+    let made = core
+        .create_event_with_details(
+            CreateEventArgs {
+                account_id: 0,
+                calendar_id: None,
+                summary: "Weekly plan".into(),
+                description: None,
+                location: None,
+                join_url: None,
+                starts_at: start,
+                ends_at: start + 3_600_000,
+                all_day: false,
+                attendees: vec![],
+            },
+            calendar::editor::EventEditorPatch {
+                rrule: Some("FREQ=WEEKLY;COUNT=3".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let next_day = start + 86_400_000;
+    core.update_event(UpdateEventArgs {
+        event_id: made.id,
+        summary: "Weekly plan".into(),
+        description: None,
+        location: None,
+        join_url: None,
+        starts_at: next_day,
+        ends_at: Some(next_day + 3_600_000),
+        all_day: false,
+        attendees: vec![],
+        notify: false,
+        occurrence: None,
+        series: true,
+    })
+    .await
+    .unwrap();
+    let events = core
+        .list_events(start - 1, start + 24 * 86_400_000)
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 3);
+    for event in events {
+        assert_eq!(
+            Local
+                .timestamp_millis_opt(event.starts_at)
+                .single()
+                .unwrap()
+                .format("%H:%M")
+                .to_string(),
+            "09:00"
+        );
+    }
+    let id = made.id;
+    core.calendar_db
+        .read(move |conn| {
+            let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+            let raw = crate::caldav::push::build_put_body(&row, None);
+            if raw.contains("DTSTART;TZID=") {
+                assert!(raw.contains("BEGIN:VTIMEZONE"), "{raw}");
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[test]
+fn unavailable_device_zone_rejects_repeating_creation_without_leaving_a_partial_event() {
+    const CHILD: &str = "FLECTAR_TEST_UNAVAILABLE_CALENDAR_ZONE";
+    if std::env::var_os(CHILD).is_none() {
+        // TZ is process-wide. Exercise the real environment lookup without
+        // changing it underneath other calendar tests running in parallel.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "event_edit::tests::unavailable_device_zone_rejects_repeating_creation_without_leaving_a_partial_event",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("TZ", "Missing/CalendarZone")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let temp = tempfile::tempdir().unwrap();
+            let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+                .await
+                .unwrap();
+            let args = CreateEventArgs {
+                account_id: 0,
+                calendar_id: None,
+                summary: "Must not partly save".into(),
+                description: None,
+                location: None,
+                join_url: None,
+                starts_at: 1_797_000_000_000,
+                ends_at: 1_797_003_600_000,
+                all_day: false,
+                attendees: vec![],
+            };
+            let failed = core
+                .create_event_with_details(
+                    args.clone(),
+                    calendar::editor::EventEditorPatch {
+                        categories: Some(vec!["Must not partly save".into()]),
+                        rrule: Some("FREQ=WEEKLY;COUNT=3".into()),
+                        reminders: Some(vec![60]),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                failed
+                    .to_string()
+                    .contains("local time zone is unavailable")
+            );
+            core.calendar_db
+                .read(|conn| {
+                    assert_eq!(
+                        conn.query_row("SELECT COUNT(*) FROM calendar_events", [], |row| row
+                            .get::<_, i64>(0))?,
+                        0
+                    );
+                    assert_eq!(
+                        conn.query_row("SELECT COUNT(*) FROM pending_actions", [], |row| row
+                            .get::<_, i64>(0))?,
+                        0
+                    );
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            // A non-repeating event does not require guessing a recurrence
+            // clock and remains usable while the device zone is unavailable.
+            core.create_event(args).await.unwrap();
+        });
+}
+
+#[tokio::test]
+async fn microsoft_occurrence_edits_wait_even_before_the_master_is_uploaded() {
+    let raw = EVENT.replace(
+        "SUMMARY:Appointment",
+        "SUMMARY:Appointment\r\nRRULE:FREQ=DAILY;COUNT=3",
+    );
+    let (_temp, core, id) = core(&raw).await;
+    core.calendar_db
+        .write(move |conn| {
+            conn.execute("UPDATE calendar_connections SET kind = 'microsoft'", [])?;
+            conn.execute(
+                "UPDATE calendar_events SET is_local = 1, caldav_href = NULL WHERE id = ?1",
+                [id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let occurrence = listed(&core, id).await;
+    let original = occurrence.recurrence_id.unwrap();
+    core.update_event_with_details(
+        UpdateEventArgs {
+            occurrence: Some(original),
+            ..edit(&occurrence)
+        },
+        calendar::editor::EventEditorPatch {
+            categories: Some(vec!["Only this instance".into()]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    core.calendar_db
+        .read(move |conn| {
+            let payload: String = conn.query_row(
+                "SELECT payload FROM pending_actions WHERE kind = ?1 AND state = 'pending'",
+                [crate::caldav::task::OCCURRENCE_KIND],
+                |row| row.get(0),
+            )?;
+            let queued: crate::caldav::task::QueuedOccurrence = serde_json::from_str(&payload)?;
+            assert_eq!(queued.event_id, id);
+            assert_eq!(queued.occurrence, original);
+            let change = queued.change.unwrap();
+            assert_eq!(change.summary.as_deref(), Some("Moved appointment"));
+            assert_eq!(
+                change.editor.unwrap().categories,
+                Some(vec!["Only this instance".into()])
+            );
+            assert!(
+                repo::calendar::sync_row_for(conn, id)?
+                    .unwrap()
+                    .caldav_href
+                    .is_none()
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn graph_instance_metadata_is_the_editor_baseline_and_queue_errors_roll_back() {
+    let raw = EVENT.replace(
+        "SUMMARY:Appointment",
+        "SUMMARY:Appointment\r\nDESCRIPTION:Master body\r\n\
+         X-ALT-DESC;FMTTYPE=text/html:<p><b>Master body</b></p>\r\nRRULE:FREQ=DAILY;COUNT=3",
+    );
+    let (_temp, core, id) = core(&raw).await;
+    let original = calendar::parse_dt("20261211T090000Z").unwrap().0;
+    core.calendar_db
+        .write(move |conn| {
+            conn.execute("UPDATE calendar_connections SET kind = 'microsoft'", [])?;
+            conn.execute(
+                "UPDATE calendar_events SET is_local = 1, caldav_href = 'created-master' WHERE id = ?1",
+                [id],
+            )?;
+            repo::event_reminders::choose(conn, id, &[15])?;
+            let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:instance@graph\r\n\
+                DTSTART:20261211T090000Z\r\nDTEND:20261211T100000Z\r\n\
+                RECURRENCE-ID:20261211T090000Z\r\nSUMMARY:Instance title\r\n\
+                DESCRIPTION:Instance body\r\nX-ALT-DESC;FMTTYPE=text/html:<p><i>Instance body</i></p>\r\n\
+                CATEGORIES:Instance category\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+            let event = calendar::parse_ics(raw).remove(0);
+            repo::calendar::upsert_remote(conn, 1, 1, "graph-instance", "etag", raw, &event)?;
+            repo::calendar::set_series_master(conn, 1, "graph-instance", "created-master", "appointment@calendar.example")?;
+            conn.execute_batch(
+                "CREATE TRIGGER reject_occurrence_queue BEFORE INSERT ON pending_actions
+                 WHEN NEW.kind = 'cal_occurrence'
+                 BEGIN SELECT RAISE(FAIL, 'test occurrence queue unavailable'); END;",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let before = listed(&core, id).await;
+    assert_eq!(before.summary.as_deref(), Some("Instance title"));
+    assert_eq!(
+        core.event_reminder_choice(id, None).await.unwrap().minutes,
+        vec![15],
+        "the rollback fixture starts with a real saved reminder choice"
+    );
+    let details = core.event_editor_details(id, Some(original)).await.unwrap();
+    assert_eq!(details.categories, vec!["Instance category"]);
+    assert!(details.html.unwrap().contains("<i>Instance body</i>"));
+    let mut args = edit(&before);
+    args.summary = before.summary.clone().unwrap();
+    args.description = before.description.clone();
+    args.starts_at = before.starts_at;
+    args.ends_at = before.ends_at;
+    args.occurrence = Some(original);
+    let patch = calendar::editor::EventEditorPatch {
+        categories: Some(vec!["Pending category".into()]),
+        reminders: Some(vec![30]),
+        ..Default::default()
+    };
+    let failed = core
+        .update_event_with_details(args.clone(), patch.clone())
+        .await;
+    assert!(
+        failed
+            .unwrap_err()
+            .to_string()
+            .contains("occurrence queue unavailable")
+    );
+    let details = core.event_editor_details(id, Some(original)).await.unwrap();
+    assert_eq!(details.categories, vec!["Instance category"]);
+    assert!(details.html.unwrap().contains("<i>Instance body</i>"));
+    assert_eq!(
+        core.event_reminder_choice(id, None).await.unwrap().minutes,
+        vec![15]
+    );
+    core.calendar_db
+        .write(|conn| {
+            assert_eq!(
+                conn.query_row("SELECT COUNT(*) FROM pending_actions", [], |row| row
+                    .get::<_, i64>(0))?,
+                0
+            );
+            conn.execute_batch("DROP TRIGGER reject_occurrence_queue")?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    core.update_event_with_details(args, patch).await.unwrap();
+    let details = core.event_editor_details(id, Some(original)).await.unwrap();
+    assert_eq!(details.categories, vec!["Pending category"]);
+    assert!(details.html.unwrap().contains("<i>Instance body</i>"));
+    assert_eq!(
+        core.event_editor_details(id, None)
+            .await
+            .unwrap()
+            .categories,
+        vec!["Private"]
+    );
+    assert_eq!(
+        core.event_reminder_choice(id, None).await.unwrap().minutes,
+        vec![30]
+    );
+    assert!(mailed(&core).await.is_empty());
+}
+
+#[tokio::test]
+async fn recurrence_must_include_dtstart_on_creation_and_edit_without_partial_saves() {
+    let raw = meeting()
+        .replace("DTSTART:20261210T090000Z", "DTSTART;VALUE=DATE:20261210")
+        .replace("DTEND:20261210T100000Z", "DTEND;VALUE=DATE:20261211");
+    let (_temp, core, id) = core(&raw).await;
+    let before = listed(&core, id).await;
+    for rule in [
+        "FREQ=WEEKLY;BYDAY=FR;COUNT=3",
+        "FREQ=MONTHLY;BYMONTHDAY=11;COUNT=3",
+        "FREQ=MONTHLY;BYDAY=1MO;COUNT=3",
+    ] {
+        let patch = calendar::editor::EventEditorPatch {
+            rrule: Some(rule.into()),
+            categories: Some(vec!["Must not partly save".into()]),
+            reminders: Some(vec![60]),
+            ..Default::default()
+        };
+        let made = core
+            .create_event_with_details(
+                CreateEventArgs {
+                    account_id: 0,
+                    calendar_id: None,
+                    summary: "Invalid new series".into(),
+                    description: None,
+                    location: None,
+                    join_url: None,
+                    starts_at: before.starts_at,
+                    ends_at: before.ends_at.unwrap(),
+                    all_day: true,
+                    attendees: vec![],
+                },
+                patch.clone(),
+            )
+            .await;
+        assert!(
+            made.unwrap_err()
+                .to_string()
+                .contains("include the event's start date"),
+            "{rule}"
+        );
+        let changed = core
+            .update_event_with_details(
+                UpdateEventArgs {
+                    notify: true,
+                    ..edit(&before)
+                },
+                patch,
+            )
+            .await;
+        assert!(
+            changed
+                .unwrap_err()
+                .to_string()
+                .contains("include the event's start date"),
+            "{rule}"
+        );
+        core.calendar_db
+            .read(move |conn| {
+                let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+                assert_eq!(row.sequence, 0);
+                assert_eq!(row.event.summary.as_deref(), Some("Appointment"));
+                assert!(row.event.rrule.is_none());
+                assert!(row.edited.is_empty());
+                assert!(repo::calendar::dirty_rows(conn, 1)?.is_empty());
+                assert_eq!(
+                    conn.query_row("SELECT COUNT(*) FROM calendar_events", [], |row| row
+                        .get::<_, i64>(0))?,
+                    1
+                );
+                assert_eq!(
+                    conn.query_row("SELECT COUNT(*) FROM pending_actions", [], |row| row
+                        .get::<_, i64>(0))?,
+                    0
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            core.event_editor_details(id, None)
+                .await
+                .unwrap()
+                .categories,
+            vec!["Private"]
+        );
+        assert_eq!(
+            core.event_reminder_choice(id, None).await.unwrap().minutes,
+            vec![15]
+        );
+        assert!(mailed(&core).await.is_empty());
+    }
+    core.update_event_with_details(
+        UpdateEventArgs {
+            notify: true,
+            ..unchanged_edit(&before)
+        },
+        calendar::editor::EventEditorPatch {
+            rrule: Some("FREQ=WEEKLY;BYDAY=TH;COUNT=3".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    core.calendar_db
+        .read(move |conn| {
+            let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+            assert_eq!(
+                row.sequence, 1,
+                "a recurrence-only edit advances SEQUENCE once"
+            );
+            assert!(row.edited.any(repo::calendar::EditedFields::RECURRENCE));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        mailed(&core).await.len(),
+        1,
+        "an actual rescheduling still tells guests"
+    );
+}
+
+#[tokio::test]
+async fn metadata_save_preserves_a_floating_dtstart_and_floating_until() {
+    let raw = meeting()
+        .replace(
+            "SUMMARY:Appointment",
+            "SUMMARY:Appointment\r\nRRULE:FREQ=DAILY;UNTIL=20261220T090000",
+        )
+        .replace("T090000Z", "T090000")
+        .replace("T100000Z", "T100000");
+    let (_temp, core, id) = core(&raw).await;
+    let before = listed(&core, id).await;
+    core.update_event_with_details(
+        UpdateEventArgs {
+            notify: true,
+            ..unchanged_edit(&before)
+        },
+        calendar::editor::EventEditorPatch {
+            categories: Some(vec!["Floating event".into()]),
+            rrule: Some("FREQ=DAILY;UNTIL=20261220T090000".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    core.calendar_db
+        .read(move |conn| {
+            let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+            let raw = crate::caldav::push::build_put_body(&row, None);
+            assert!(raw.contains("DTSTART:20261210T090000\r\n"), "{raw}");
+            assert!(
+                raw.contains("RRULE:FREQ=DAILY;UNTIL=20261220T090000\r\n"),
+                "{raw}"
+            );
+            assert_eq!(row.sequence, 0);
+            assert_eq!(row.edited, repo::calendar::EditedFields::CATEGORIES);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(mailed(&core).await.is_empty());
+}
+
+#[tokio::test]
+async fn new_local_repeat_validates_dtstart_on_its_clock_not_the_utc_date() {
+    use chrono::TimeZone;
+    let temp = tempfile::tempdir().unwrap();
+    let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+        .await
+        .unwrap();
+    let start = chrono::Local
+        .with_ymd_and_hms(2026, 12, 11, 0, 30, 0)
+        .unwrap()
+        .timestamp_millis();
+    let made = core
+        .create_event_with_details(
+            CreateEventArgs {
+                account_id: 0,
+                calendar_id: None,
+                summary: "Friday just after midnight".into(),
+                description: None,
+                location: None,
+                join_url: None,
+                starts_at: start,
+                ends_at: start + 3_600_000,
+                all_day: false,
+                attendees: vec![],
+            },
+            calendar::editor::EventEditorPatch {
+                rrule: Some("FREQ=WEEKLY;BYDAY=FR;COUNT=3".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(made.starts_at, start);
+    assert_eq!(
+        core.event_editor_details(made.id, None)
+            .await
+            .unwrap()
+            .rrule
+            .as_deref(),
+        Some("FREQ=WEEKLY;BYDAY=FR;COUNT=3")
+    );
+}
+
+#[tokio::test]
+async fn unchanged_outlook_month_end_rule_does_not_block_metadata_saves() {
+    let (_temp, core, id) = graph_series().await;
+    let row = core
+        .calendar_db
+        .write(move |conn| {
+            let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+            let raw = row
+                .ical_raw
+                .unwrap()
+                .replace("FREQ=DAILY;COUNT=3", "FREQ=MONTHLY;BYMONTHDAY=31;COUNT=3");
+            repo::calendar::set_series_copy(
+                conn,
+                id,
+                &raw,
+                Some("FREQ=MONTHLY;BYMONTHDAY=31;COUNT=3"),
+            )?;
+            Ok(repo::calendar::sync_row_for(conn, id)?.unwrap())
+        })
+        .await
+        .unwrap();
+    core.update_event_with_details(
+        unchanged_edit(&row.event),
+        calendar::editor::EventEditorPatch {
+            categories: Some(vec!["Metadata only".into()]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let details = core.event_editor_details(id, None).await.unwrap();
+    assert_eq!(details.categories, vec!["Metadata only"]);
+    assert_eq!(
+        details.rrule.as_deref(),
+        Some("FREQ=MONTHLY;BYMONTHDAY=31;COUNT=3")
+    );
+}
+
+#[test]
+fn mode_changes_keep_moved_exception_identities_and_exdates_on_both_clocks() {
+    const CHILD: &str = "FLECTAR_TEST_EXCEPTION_MODE_CLOCK";
+    if std::env::var_os(CHILD).is_none() {
+        for zone in ["UTC", "Europe/Copenhagen"] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "event_edit::tests::mode_changes_keep_moved_exception_identities_and_exdates_on_both_clocks",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("TZ", zone)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{zone}: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        return;
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            for (named, duration_property, midnight) in [
+                (false, false, false),
+                (true, false, false),
+                (false, true, false),
+                (true, true, false),
+                (false, false, true),
+                (true, false, true),
+            ] {
+                let mut raw = mode_exception_fixture(named, "090000", "100000");
+                if duration_property {
+                    let end = if named {
+                        "DTEND;TZID=Europe/Copenhagen:20261212T100000"
+                    } else {
+                        "DTEND:20261212T100000Z"
+                    };
+                    raw = raw.replace(end, "DURATION:PT1H");
+                }
+                if midnight {
+                    raw = raw
+                        .replace("T090000", "T000000")
+                        .replace("T100000", "T010000")
+                        .replace("UNTIL=20261214T080000Z", "UNTIL=20261213T230000Z");
+                }
+                let parsed = calendar::parse_ics(&raw);
+                let source = parsed
+                    .iter()
+                    .find(|event| event.recurrence_id_ms.is_none())
+                    .unwrap()
+                    .clone();
+                let exception = parsed
+                    .iter()
+                    .find(|event| event.recurrence_id_ms.is_some())
+                    .unwrap()
+                    .clone();
+                for selected_exception in [false, true] {
+                let (_temp, core, id) = core(&raw).await;
+                let before = core.list_events(0, 2_000_000_000_000).await.unwrap();
+                assert_eq!(before.len(), 4);
+                let own = before
+                    .iter()
+                    .find(|event| event.recurrence_id == exception.recurrence_id_ms)
+                    .unwrap();
+                assert_eq!(own.summary.as_deref(), Some("Own title"));
+                assert_eq!(own.starts_at, exception.starts_at_ms);
+                assert_eq!(own.description.as_deref(), Some("Own body"));
+                let mut pending = unchanged_edit(own);
+                pending.summary = "Pending own title".into();
+                pending.starts_at += 86_400_000;
+                pending.ends_at = pending.ends_at.map(|end| end + 86_400_000);
+                pending.occurrence = own.recurrence_id;
+                core.update_event(pending).await.unwrap();
+                core.calendar_db.write(move |conn| {
+                    // A queued duration can already equal the master's after
+                    // an earlier edit. It must still acquire the new units.
+                    conn.execute(
+                        "UPDATE pending_actions SET payload = json_set(payload, '$.change.length', 3600000)
+                         WHERE kind = 'cal_occurrence' AND state = 'pending'
+                           AND json_extract(payload, '$.eventId') = ?1",
+                        [id],
+                    )?;
+                    Ok(())
+                }).await.unwrap();
+                for all_day in [true, false] {
+                    let master = core
+                        .calendar_db
+                        .read(move |conn| repo::calendar::get(conn, id))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    let start = if all_day {
+                        calendar::parse_dt("20261210").unwrap().0
+                    } else {
+                        source.starts_at_ms
+                    };
+                    let duration = if all_day { 86_400_000 } else { 3_600_000 };
+                    let shown = core.list_events(0, 2_000_000_000_000).await.unwrap();
+                    let selected = shown.iter().find(|event| event.recurrence_id
+                        == Some(master.starts_at + if selected_exception { 86_400_000 } else { 0 })).unwrap();
+                    let selected_start = start + if selected_exception { 3 * 86_400_000 } else { 0 };
+                    let mut args = unchanged_edit(selected);
+                    args.starts_at = selected_start;
+                    args.ends_at = Some(selected_start + duration);
+                    args.all_day = all_day;
+                    args.occurrence = selected.recurrence_id;
+                    args.series = true;
+                    core.update_event_with_details(args, Default::default())
+                        .await
+                        .unwrap();
+                    let original = start + 86_400_000;
+                    let events = core.list_events(0, 2_000_000_000_000).await.unwrap();
+                    assert_eq!(
+                        events.len(),
+                        4,
+                        "mode {all_day}: EXDATE still excludes the same date"
+                    );
+                    assert!(
+                        !events
+                            .iter()
+                            .any(|event| event.recurrence_id == Some(start + 3 * 86_400_000))
+                    );
+                    let own = events
+                        .iter()
+                        .find(|event| event.recurrence_id == Some(original))
+                        .unwrap();
+                    assert_eq!(
+                        own.starts_at,
+                        start + 3 * 86_400_000,
+                        "keep the independently moved day"
+                    );
+                    assert_eq!(own.ends_at, Some(own.starts_at + duration));
+                    assert_eq!(own.all_day, all_day);
+                    assert_eq!(own.summary.as_deref(), Some("Pending own title"));
+                    assert_eq!(own.description.as_deref(), Some("Own body"));
+                    assert!(
+                        core.event_editor_details(id, Some(original))
+                            .await
+                            .unwrap()
+                            .html
+                            .unwrap()
+                            .contains("<b>Own body</b>")
+                    );
+                    core.calendar_db
+                        .read(move |conn| {
+                            let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+                            let raw = row.ical_raw.unwrap();
+                            let own = calendar::parse_ics(&raw)
+                                .into_iter()
+                                .find(|event| event.recurrence_id_ms == Some(original))
+                                .unwrap();
+                            assert_eq!(own.all_day, all_day);
+                            assert_eq!(own.starts_at_ms, start + 3 * 86_400_000);
+                            assert_eq!(own.ends_at_ms, Some(own.starts_at_ms + duration));
+                            if duration_property {
+                                assert!(
+                                    raw.contains(if all_day {
+                                        "DURATION:P1D\r\n"
+                                    } else {
+                                        "DURATION:PT1H\r\n"
+                                    }),
+                                    "{raw}"
+                                );
+                            }
+                            if all_day {
+                                assert!(
+                                    raw.contains("RECURRENCE-ID;VALUE=DATE:20261211\r\n"),
+                                    "{raw}"
+                                );
+                                assert!(raw.contains("EXDATE;VALUE=DATE:20261213\r\n"), "{raw}");
+                                assert!(raw.contains("DTSTART;VALUE=DATE:20261213\r\n"), "{raw}");
+                            } else {
+                                assert!(
+                                    raw.contains(&format!(
+                                        "RECURRENCE-ID:{}\r\n",
+                                        calendar::fmt_utc(original)
+                                    )),
+                                    "{raw}"
+                                );
+                                assert!(!raw.contains("RECURRENCE-ID;VALUE=DATE:"), "{raw}");
+                            }
+                            let pending = repo::actions::waiting_occurrences(conn, 1)?;
+                            assert_eq!(pending.len(), 1);
+                            let pending: crate::caldav::task::QueuedOccurrence = serde_json::from_value(pending[0].clone())?;
+                            assert_eq!(pending.occurrence, original);
+                            let change = pending.change.unwrap();
+                            assert_eq!(change.starts_at, Some(start + 3 * 86_400_000));
+                            assert_eq!(change.length, Some(duration));
+                            assert_eq!(change.summary.as_deref(), Some("Pending own title"));
+                            Ok(())
+                        })
+                        .await
+                        .unwrap();
+                }
+                }
+            }
+        });
+}
+
+#[tokio::test]
+async fn mode_changes_reject_unrepresentable_exception_timing_without_partial_saves() {
+    for (start, end) in [("090000", "110000"), ("130000", "140000")] {
+        let raw = mode_exception_fixture(false, start, end);
+        assert!(!calendar::edit::mode_change_preserves_exceptions(
+            &raw,
+            "appointment@calendar.example",
+            true
+        ));
+        let (_temp, core, id) = core(&raw).await;
+        let before = core
+            .calendar_db
+            .read(move |conn| repo::calendar::sync_row_for(conn, id))
+            .await
+            .unwrap()
+            .unwrap();
+        let shown = core.list_events(0, 2_000_000_000_000).await.unwrap();
+        let selected = shown
+            .iter()
+            .find(|event| event.summary.as_deref() == Some("Own title"))
+            .unwrap();
+        let mut args = unchanged_edit(selected);
+        args.all_day = true;
+        args.starts_at = calendar::parse_dt("20261212").unwrap().0;
+        args.ends_at = Some(args.starts_at + 86_400_000);
+        args.occurrence = selected.recurrence_id;
+        args.series = true;
+        let error = core
+            .update_event_with_details(args, Default::default())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("exceptions"), "{error}");
+        core.calendar_db
+            .read(move |conn| {
+                let after = repo::calendar::sync_row_for(conn, id)?.unwrap();
+                assert_eq!(after.event.all_day, before.event.all_day);
+                assert_eq!(after.event.starts_at, before.event.starts_at);
+                assert_eq!(after.sequence, before.sequence);
+                assert_eq!(after.ical_raw, before.ical_raw);
+                assert_eq!(after.edited, before.edited);
+                assert!(repo::calendar::dirty_rows(conn, 1)?.is_empty());
+                assert_eq!(
+                    conn.query_row("SELECT COUNT(*) FROM pending_actions", [], |row| row
+                        .get::<_, i64>(0))?,
+                    0
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let after = core.list_events(0, 2_000_000_000_000).await.unwrap();
+        assert_eq!(
+            after
+                .iter()
+                .map(|event| (
+                    event.recurrence_id,
+                    event.starts_at,
+                    event.ends_at,
+                    &event.summary
+                ))
+                .collect::<Vec<_>>(),
+            shown
+                .iter()
+                .map(|event| (
+                    event.recurrence_id,
+                    event.starts_at,
+                    event.ends_at,
+                    &event.summary
+                ))
+                .collect::<Vec<_>>(),
+        );
+    }
+}
+
+fn mode_exception_fixture(named: bool, own_start: &str, own_end: &str) -> String {
+    let time = |name: &str, date: &str, time: &str| {
+        if named {
+            format!("{name};TZID=Europe/Copenhagen:{date}T{time}")
+        } else {
+            format!("{name}:{date}T{time}Z")
+        }
+    };
+    let raw = meeting()
+        .replace("DTSTART:20261210T090000Z", &time("DTSTART", "20261210", "090000"))
+        .replace("DTEND:20261210T100000Z", &time("DTEND", "20261210", "100000"))
+        .replace("SUMMARY:Appointment", &format!(
+            "SUMMARY:Appointment\r\nDESCRIPTION:Series body\r\nRRULE:FREQ=DAILY;UNTIL=20261214T{}Z\r\n{}",
+            if named { "080000" } else { "090000" },
+            time("EXDATE", "20261213", "090000"),
+        ));
+    raw.replace("END:VCALENDAR\r\n", &format!(
+        "BEGIN:VEVENT\r\nUID:appointment@calendar.example\r\n{}\r\n{}\r\n{}\r\n\
+         SUMMARY:Own title\r\nDESCRIPTION:Own body\r\nX-ALT-DESC;FMTTYPE=text/html:<p><b>Own body</b></p>\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n",
+        time("RECURRENCE-ID", "20261211", "090000"),
+        time("DTSTART", "20261212", own_start),
+        time("DTEND", "20261212", own_end),
+    ))
+}
+
+#[tokio::test]
+async fn save_all_moves_the_series_to_another_day_only_with_an_explicit_rule_change() {
+    for changed_rule in [false, true] {
+        let raw = EVENT.replace(
+            "SUMMARY:Appointment",
+            "SUMMARY:Appointment\r\nRRULE:FREQ=WEEKLY;BYDAY=TH;COUNT=3",
+        );
+        let (_temp, core, id) = core(&raw).await;
+        let before = core.list_events(0, 2_000_000_000_000).await.unwrap();
+        assert_eq!(before.len(), 3);
+        let selected = &before[1];
+        let mut args = unchanged_edit(selected);
+        args.starts_at += 86_400_000;
+        args.ends_at = args.ends_at.map(|end| end + 86_400_000);
+        args.occurrence = selected.recurrence_id;
+        args.series = true;
+        core.update_event_with_details(
+            args,
+            calendar::editor::EventEditorPatch {
+                rrule: changed_rule.then(|| "FREQ=WEEKLY;BYDAY=FR;COUNT=3".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let after = core.list_events(0, 2_000_000_000_000).await.unwrap();
+        assert_eq!(after.len(), 3);
+        for (index, event) in after.iter().enumerate() {
+            let moved = changed_rule || index == 1;
+            assert_eq!(
+                event.starts_at,
+                before[index].starts_at + if moved { 86_400_000 } else { 0 }
+            );
+        }
+        core.calendar_db
+            .read(move |conn| {
+                let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+                assert_eq!(
+                    row.event.rrule.as_deref(),
+                    Some(if changed_rule {
+                        "FREQ=WEEKLY;BYDAY=FR;COUNT=3"
+                    } else {
+                        "FREQ=WEEKLY;BYDAY=TH;COUNT=3"
+                    })
+                );
+                assert_eq!(
+                    repo::actions::waiting_occurrences(conn, 1)?.len(),
+                    if changed_rule { 0 } else { 1 }
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn switching_event_mode_converts_unchanged_until_and_rejects_invalid_explicit_ends_atomically()
+ {
+    let timed = EVENT.replace(
+        "SUMMARY:Appointment",
+        "SUMMARY:Appointment\r\nRRULE:FREQ=DAILY;UNTIL=20261220T090000Z",
+    );
+    let all_day = timed
+        .replace("DTSTART:20261210T090000Z", "DTSTART;VALUE=DATE:20261210")
+        .replace("DTEND:20261210T100000Z", "DTEND;VALUE=DATE:20261211")
+        .replace("UNTIL=20261220T090000Z", "UNTIL=20261220");
+    let floating = timed
+        .replace("T090000Z", "T090000")
+        .replace("T100000Z", "T100000");
+    for raw in [timed, floating, all_day] {
+        let (_temp, core, id) = core(&raw).await;
+        let before = listed(&core, id).await;
+        let snapshot = core
+            .calendar_db
+            .read(move |conn| {
+                let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+                Ok((
+                    row.sequence,
+                    row.ical_raw,
+                    row.event.all_day,
+                    row.event.summary,
+                ))
+            })
+            .await
+            .unwrap();
+        let mut saved = edit(&before);
+        saved.occurrence = None;
+        saved.series = true;
+        saved.all_day = !before.all_day;
+        saved.starts_at = calendar::parse_dt(if saved.all_day {
+            "20261210"
+        } else {
+            "20261210T090000Z"
+        })
+        .unwrap()
+        .0;
+        saved.ends_at = Some(saved.starts_at + if saved.all_day { 86_400_000 } else { 3_600_000 });
+        let patch = calendar::editor::EventEditorPatch {
+            categories: Some(vec!["Must not partly save".into()]),
+            reminders: Some(vec![60]),
+            ..Default::default()
+        };
+        assert!(
+            core.update_event_with_details(
+                saved.clone(),
+                calendar::editor::EventEditorPatch {
+                    rrule: Some(
+                        if saved.all_day {
+                            "FREQ=DAILY;UNTIL=20261221T090000Z"
+                        } else {
+                            "FREQ=DAILY;UNTIL=20261221"
+                        }
+                        .into()
+                    ),
+                    ..patch.clone()
+                }
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("repeat end")
+        );
+        core.calendar_db
+            .read(move |conn| {
+                let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+                assert_eq!(
+                    (
+                        row.sequence,
+                        row.ical_raw,
+                        row.event.all_day,
+                        row.event.summary
+                    ),
+                    snapshot
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            core.event_editor_details(id, None)
+                .await
+                .unwrap()
+                .categories,
+            vec!["Private"]
+        );
+        assert_eq!(
+            core.event_reminder_choice(id, None).await.unwrap().minutes,
+            vec![15]
+        );
+        let rule = if saved.all_day {
+            "FREQ=DAILY;UNTIL=20261220"
+        } else {
+            "FREQ=DAILY;UNTIL=20261220T235959Z"
+        };
+        let changed = core.update_event_with_details(saved, patch).await.unwrap();
+        assert_ne!(changed.all_day, before.all_day);
+        assert_eq!(
+            core.event_editor_details(id, None)
+                .await
+                .unwrap()
+                .rrule
+                .as_deref(),
+            Some(rule)
+        );
+    }
+}
+
+#[tokio::test]
+async fn series_html_updates_only_occurrences_that_inherit_both_description_forms() {
+    for own_html in ["<p><b>Series body</b></p>", "<p><u>Own body</u></p>"] {
+        let master = EVENT.replace(
+            "SUMMARY:Appointment",
+            "SUMMARY:Appointment\r\nDESCRIPTION:Series body\r\n\
+             X-ALT-DESC;FMTTYPE=text/html:<p><b>Series body</b></p>\r\n\
+             RRULE:FREQ=DAILY;COUNT=3",
+        );
+        let overrides = format!(
+            "BEGIN:VEVENT\r\nUID:appointment@calendar.example\r\n\
+             RECURRENCE-ID:20261211T090000Z\r\nDTSTART:20261211T090000Z\r\n\
+             DTEND:20261211T100000Z\r\nSUMMARY:Appointment\r\nDESCRIPTION:Own body\r\n\
+             X-ALT-DESC;FMTTYPE=text/html:{own_html}\r\nEND:VEVENT\r\n\
+             BEGIN:VEVENT\r\nUID:appointment@calendar.example\r\n\
+             RECURRENCE-ID:20261212T090000Z\r\nDTSTART:20261212T090000Z\r\n\
+             DTEND:20261212T100000Z\r\nSUMMARY:Appointment\r\nDESCRIPTION:Series body\r\n\
+             X-ALT-DESC;FMTTYPE=text/html:<p><b>Series body</b></p>\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        let raw = master.replace("END:VCALENDAR\r\n", &overrides);
+        let (_temp, core, id) = core(&raw).await;
+        let before = listed(&core, id).await;
+        let mut saved = edit(&before);
+        saved.summary = before.summary.clone().unwrap_or_default();
+        saved.starts_at = before.starts_at;
+        saved.ends_at = before.ends_at;
+        saved.description = Some("New series body".into());
+        saved.occurrence = None;
+        saved.series = true;
+        core.update_event_with_details(
+            saved,
+            calendar::editor::EventEditorPatch {
+                html: Some("<p><b>New series body</b></p>".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let own = calendar::parse_dt("20261211T090000Z").unwrap().0;
+        let inherited = calendar::parse_dt("20261212T090000Z").unwrap().0;
+        let events = core.list_events(0, 2_000_000_000_000).await.unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .find(|event| event.recurrence_id == Some(own))
+                .unwrap()
+                .description
+                .as_deref(),
+            Some("Own body")
+        );
+        assert_eq!(
+            events
+                .iter()
+                .find(|event| event.recurrence_id == Some(inherited))
+                .unwrap()
+                .description
+                .as_deref(),
+            Some("New series body")
+        );
+        let details = core.event_editor_details(id, Some(own)).await.unwrap();
+        if own_html.contains("Own body") {
+            assert!(details.html.unwrap().contains("Own body"));
+        } else {
+            assert!(
+                details.html.is_none(),
+                "stale series HTML cannot replace an occurrence's plain text"
+            );
+        }
+        assert!(
+            core.event_editor_details(id, Some(inherited))
+                .await
+                .unwrap()
+                .html
+                .unwrap()
+                .contains("New series body")
+        );
+    }
+}
+
+#[tokio::test]
+async fn full_editor_metadata_round_trips_and_can_be_cleared() {
+    use calendar::editor::EventEditorPatch;
+    let (_temp, core, id) = core(EVENT).await;
+    let before = listed(&core, id).await;
+    let patch = EventEditorPatch {
+        categories: Some(vec!["Team, private".into(), "Ærinder".into()]),
+        html: Some("<p><b>Agenda</b> <span style=\"color:#b91c1c\">red</span></p>".into()),
+        rrule: Some("FREQ=WEEKLY;COUNT=4".into()),
+        reminders: Some(vec![5, 60]),
+    };
+    core.update_event_with_details(edit(&before), patch.clone())
+        .await
+        .unwrap();
+    let details = core.event_editor_details(id, None).await.unwrap();
+    assert_eq!(details.categories, patch.categories.unwrap());
+    assert_eq!(details.rrule.as_deref(), Some("FREQ=WEEKLY;COUNT=4"));
+    let html = details.html.unwrap();
+    assert!(
+        html.contains("<b>Agenda</b>") && html.contains("color:#b91c1c"),
+        "{html}"
+    );
+    assert_eq!(
+        core.event_reminder_choice(id, None).await.unwrap().minutes,
+        vec![5, 60]
+    );
+    core.calendar_db
+        .read(move |conn| {
+            let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+            let raw = crate::caldav::push::build_put_body(&row, None);
+            assert!(raw.contains("X-OTHER-CLIENT:keep this"));
+            assert!(raw.contains("X-ALT-DESC;FMTTYPE=text/html:"));
+            assert!(row.edited.any(
+                repo::calendar::EditedFields::CATEGORIES | repo::calendar::EditedFields::RECURRENCE
+            ));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let now = core
+        .calendar_db
+        .read(move |conn| repo::calendar::get(conn, id))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut args = edit(&now);
+    args.starts_at = now.starts_at;
+    args.ends_at = now.ends_at;
+    core.update_event_with_details(
+        args,
+        EventEditorPatch {
+            categories: Some(vec![]),
+            html: Some(String::new()),
+            rrule: Some(String::new()),
+            reminders: Some(vec![]),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        core.event_editor_details(id, None).await.unwrap(),
+        Default::default()
+    );
+    assert!(
+        core.event_reminder_choice(id, None)
+            .await
+            .unwrap()
+            .minutes
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn editor_saves_are_atomic_and_untouched_metadata_stays_untouched() {
+    use calendar::editor::EventEditorPatch;
+    let (_temp, core, id) = core(EVENT).await;
+    let before = listed(&core, id).await;
+    let result = core
+        .update_event_with_details(
+            edit(&before),
+            EventEditorPatch {
+                rrule: Some("FREQ=DAILY;UNTIL=20200101".into()),
+                categories: Some(vec!["Must not save".into()]),
+                reminders: Some(vec![60]),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(result.is_err());
+    let after = listed(&core, id).await;
+    assert_eq!(after.summary, before.summary);
+    assert_eq!(after.starts_at, before.starts_at);
+    assert_eq!(
+        core.event_editor_details(id, None)
+            .await
+            .unwrap()
+            .categories,
+        vec!["Private"]
+    );
+    assert_eq!(
+        core.event_reminder_choice(id, None).await.unwrap().minutes,
+        vec![15]
+    );
+    core.update_event(edit(&before)).await.unwrap();
+    assert_eq!(
+        core.event_editor_details(id, None)
+            .await
+            .unwrap()
+            .categories,
+        vec!["Private"]
+    );
+}
+
+#[tokio::test]
+async fn occurrence_metadata_and_buffered_reminders_keep_the_series() {
+    use calendar::editor::EventEditorPatch;
+    let raw = EVENT.replace(
+        "SUMMARY:Appointment",
+        "RRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Appointment",
+    );
+    let (_temp, core, id) = core(&raw).await;
+    let events = core.list_events(0, 2_000_000_000_000).await.unwrap();
+    let occurrence = events.iter().find(|e| e.id == id).unwrap();
+    let original = occurrence.recurrence_id.unwrap();
+    let mut args = edit(occurrence);
+    args.occurrence = Some(original);
+    core.update_event_with_details(
+        args,
+        EventEditorPatch {
+            categories: Some(vec!["Only this day".into()]),
+            html: Some("<p><i>Only this day</i></p>".into()),
+            reminders: Some(vec![30]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        core.event_editor_details(id, Some(original))
+            .await
+            .unwrap()
+            .categories,
+        vec!["Only this day"]
+    );
+    assert_eq!(
+        core.event_editor_details(id, None)
+            .await
+            .unwrap()
+            .categories,
+        vec!["Private"]
+    );
+    assert_eq!(
+        core.event_reminder_choice(id, None).await.unwrap().minutes,
+        vec![30]
+    );
+    core.calendar_db
+        .read(move |conn| {
+            let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+            assert_eq!(row.event.rrule.as_deref(), Some("FREQ=DAILY;COUNT=3"));
+            assert!(row.ical_raw.unwrap().contains("RECURRENCE-ID:"));
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn local_creation_keeps_all_editor_fields_and_expands_the_rule() {
+    use calendar::editor::EventEditorPatch;
+    let temp = tempfile::tempdir().unwrap();
+    let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+        .await
+        .unwrap();
+    let event = core
+        .create_event_with_details(
+            CreateEventArgs {
+                account_id: 0,
+                calendar_id: None,
+                summary: "Workshop".into(),
+                description: Some("Agenda".into()),
+                location: Some("Room 4".into()),
+                join_url: None,
+                starts_at: 1_797_000_000_000,
+                ends_at: 1_797_003_600_000,
+                all_day: false,
+                attendees: vec![],
+            },
+            EventEditorPatch {
+                categories: Some(vec!["Work".into()]),
+                html: Some("<p><b>Agenda</b></p>".into()),
+                rrule: Some("FREQ=DAILY;COUNT=3".into()),
+                reminders: Some(vec![5, 15]),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(event.rrule.as_deref(), Some("FREQ=DAILY;COUNT=3"));
+    assert_eq!(
+        core.event_editor_details(event.id, None)
+            .await
+            .unwrap()
+            .categories,
+        vec!["Work"]
+    );
+    assert_eq!(
+        core.event_reminder_choice(event.id, None)
+            .await
+            .unwrap()
+            .minutes,
+        vec![5, 15]
+    );
+    let events = core
+        .list_events(event.starts_at - 1, event.starts_at + 4 * 86_400_000)
+        .await
+        .unwrap();
+    assert_eq!(events.iter().filter(|e| e.id == event.id).count(), 3);
+}
+
+#[tokio::test]
+async fn outlook_provider_limits_reject_the_whole_editor_save() {
+    let (_temp, core, _id) = core(EVENT).await;
+    core.calendar_db
+        .write(|conn| {
+            conn.execute(
+                "UPDATE calendar_connections SET kind = 'microsoft' WHERE id = 1",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let args = CreateEventArgs {
+        account_id: 1,
+        calendar_id: Some(1),
+        summary: "Outlook".into(),
+        description: None,
+        location: None,
+        join_url: None,
+        starts_at: 1_797_000_000_000,
+        ends_at: 1_797_003_600_000,
+        all_day: false,
+        attendees: vec![],
+    };
+    let failed = core
+        .create_event_with_details(
+            args,
+            calendar::editor::EventEditorPatch {
+                categories: Some(vec!["Must not save".into()]),
+                reminders: Some(vec![5, 60]),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(
+        failed
+            .unwrap_err()
+            .to_string()
+            .contains("at most 1 reminders")
+    );
+    core.calendar_db
+        .read(|conn| {
+            let count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM calendar_events WHERE summary = 'Outlook'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(count, 0);
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
 async fn core(raw: &str) -> (tempfile::TempDir, Core, i64) {
     let temp = tempfile::tempdir().unwrap();
     let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
@@ -64,6 +2255,37 @@ async fn core(raw: &str) -> (tempfile::TempDir, Core, i64) {
     (temp, core, id)
 }
 
+async fn graph_series() -> (tempfile::TempDir, Core, i64) {
+    let raw = meeting().replace(
+        "SUMMARY:Appointment",
+        "SUMMARY:Appointment\r\nDESCRIPTION:Master body\r\n\
+         X-ALT-DESC;FMTTYPE=text/html:<p><b>Master body</b></p>\r\nRRULE:FREQ=DAILY;COUNT=3",
+    );
+    let (temp, core, id) = core(&raw).await;
+    core.calendar_db.write(move |conn| {
+        conn.execute("UPDATE calendar_connections SET kind = 'microsoft'", [])?;
+        conn.execute(
+            "UPDATE calendar_events SET is_local = 1, caldav_href = 'created-master' WHERE id = ?1",
+            [id],
+        )?;
+        for date in ["20261211", "20261212"] {
+            let raw = meeting()
+                .replace("appointment@calendar.example", &format!("{date}@graph"))
+                .replace("20261210", date)
+                .replace("CATEGORIES:Private", "CATEGORIES:Instance category")
+                .replace("SUMMARY:Appointment", &format!(
+                    "SUMMARY:Provider instance\r\nRECURRENCE-ID:{date}T090000Z\r\n\
+                     DESCRIPTION:Instance body\r\nX-ALT-DESC;FMTTYPE=text/html:<p><i>Instance body</i></p>",
+                ));
+            let event = calendar::parse_ics(&raw).remove(0);
+            repo::calendar::upsert_remote(conn, 1, 1, date, "etag", &raw, &event)?;
+            repo::calendar::set_series_master(conn, 1, date, "created-master", "appointment@calendar.example")?;
+        }
+        Ok(())
+    }).await.unwrap();
+    (temp, core, id)
+}
+
 async fn listed(core: &Core, id: i64) -> CalendarEvent {
     core.list_events(0, 2_000_000_000_000)
         .await
@@ -94,6 +2316,168 @@ fn edit(event: &CalendarEvent) -> UpdateEventArgs {
         notify: false,
         occurrence: None,
         series: false,
+    }
+}
+
+fn unchanged_edit(event: &CalendarEvent) -> UpdateEventArgs {
+    UpdateEventArgs {
+        summary: event.summary.clone().unwrap_or_default(),
+        starts_at: event.starts_at,
+        ends_at: event.ends_at,
+        ..edit(event)
+    }
+}
+
+#[tokio::test]
+async fn pending_graph_move_appears_once_in_its_new_window() {
+    let (_temp, core, id) = graph_series().await;
+    let before = listed(&core, id).await;
+    let mut args = unchanged_edit(&before);
+    args.occurrence = before.recurrence_id;
+    args.starts_at -= 86_400_000;
+    args.ends_at = args.ends_at.map(|e| e - 86_400_000);
+    let new = args.starts_at;
+    core.update_event(args).await.unwrap();
+    let old_range = core
+        .list_events(before.starts_at - 1, before.starts_at + 1)
+        .await
+        .unwrap();
+    let new_range = core.list_events(new - 1, new + 1).await.unwrap();
+    let wide = core
+        .list_events(new - 1, before.starts_at + 1)
+        .await
+        .unwrap();
+    assert_eq!((old_range.len(), new_range.len(), wide.len()), (0, 1, 1));
+    assert_eq!(new_range[0].starts_at, new);
+    assert_eq!(new_range[0].recurrence_id, before.recurrence_id);
+}
+
+#[tokio::test]
+async fn save_all_updates_the_selected_exception_and_its_pending_metadata() {
+    let raw = EVENT.replace(
+        "SUMMARY:Appointment",
+        "SUMMARY:Appointment\r\nRRULE:FREQ=DAILY;COUNT=3",
+    );
+    let (_temp, core, id) = core(&raw).await;
+    let before = listed(&core, id).await;
+    let mut args = unchanged_edit(&before);
+    args.occurrence = before.recurrence_id;
+    for (name, series) in [("First", false), ("Final", true)] {
+        args.series = series;
+        core.update_event_with_details(
+            args.clone(),
+            calendar::editor::EventEditorPatch {
+                categories: Some(vec![name.into()]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let opened = core
+            .event_editor_details(id, args.occurrence)
+            .await
+            .unwrap();
+        assert_eq!(opened.categories, vec![name]);
+    }
+    assert_eq!(
+        core.event_editor_details(id, None)
+            .await
+            .unwrap()
+            .categories,
+        ["Final"]
+    );
+    let pending = core
+        .calendar_db
+        .read(|conn| repo::actions::waiting_occurrences(conn, 1))
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        pending[0]["change"]["editor"]["categories"],
+        serde_json::json!(["Final"])
+    );
+}
+
+#[tokio::test]
+async fn series_move_retargets_other_pending_edits_and_deletions() {
+    let raw = EVENT.replace(
+        "SUMMARY:Appointment",
+        "SUMMARY:Appointment\r\nRRULE:FREQ=DAILY;COUNT=3",
+    );
+    let (_temp, core, id) = core(&raw).await;
+    let events = core.list_events(0, 2_000_000_000_000).await.unwrap();
+    let mut args = unchanged_edit(&events[1]);
+    args.occurrence = events[1].recurrence_id;
+    args.summary = "Only this one".into();
+    args.starts_at += 7_200_000;
+    args.ends_at = args.ends_at.map(|end| end + 7_200_000);
+    let independent_start = args.starts_at;
+    core.update_event(args).await.unwrap();
+    core.delete_occurrence(id, events[2].recurrence_id.unwrap())
+        .await
+        .unwrap();
+    let mut args = unchanged_edit(&events[0]);
+    args.occurrence = events[0].recurrence_id;
+    args.series = true;
+    args.starts_at += 3_600_000;
+    args.ends_at = args.ends_at.map(|end| end + 3_600_000);
+    core.update_event(args).await.unwrap();
+    let now = core.list_events(0, 2_000_000_000_000).await.unwrap();
+    let payload = core
+        .calendar_db
+        .read(|conn| repo::actions::waiting_occurrences(conn, 1))
+        .await
+        .unwrap();
+    assert_eq!(now.len(), 2);
+    assert_eq!(now[1].starts_at, independent_start);
+    assert_eq!(payload.len(), 2);
+    assert_eq!(payload[0]["occurrence"].as_i64(), now[1].recurrence_id);
+    assert_eq!(payload[0]["change"]["startsAt"], independent_start);
+    assert_eq!(payload[1]["occurrence"], events[2].starts_at + 3_600_000);
+    assert!(payload[1].get("change").is_none());
+}
+
+#[tokio::test]
+async fn failed_save_all_rolls_back_the_series_and_pending_occurrence() {
+    let raw = EVENT.replace(
+        "SUMMARY:Appointment",
+        "SUMMARY:Appointment\r\nRRULE:FREQ=DAILY;COUNT=3",
+    );
+    let (_temp, core, id) = core(&raw).await;
+    let before = listed(&core, id).await;
+    let mut args = unchanged_edit(&before);
+    args.occurrence = before.recurrence_id;
+    args.summary = "Only this one".into();
+    core.update_event(args.clone()).await.unwrap();
+    let snapshot = move |conn: &mut rusqlite::Connection| {
+        let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+        Ok((
+            row.event.summary,
+            row.ical_raw,
+            row.sequence,
+            row.edited,
+            repo::actions::waiting_occurrences(conn, 1)?,
+        ))
+    };
+    let original = core.calendar_db.read(snapshot).await.unwrap();
+    assert_eq!(original.4.len(), 1);
+    args.series = true;
+    args.summary = "Must roll back".into();
+    for kind in ["cal_occurrence", "cal_put"] {
+        core.calendar_db
+            .write(move |conn| {
+                conn.execute_batch(&format!(
+                    "DROP TRIGGER IF EXISTS reject_queue;
+                 CREATE TRIGGER reject_queue BEFORE INSERT ON pending_actions
+                 WHEN NEW.kind = '{kind}' BEGIN SELECT RAISE(FAIL, 'queue unavailable'); END;"
+                ))?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let error = core.update_event(args.clone()).await.unwrap_err();
+        assert!(error.to_string().contains("queue unavailable"), "{error}");
+        assert_eq!(core.calendar_db.read(snapshot).await.unwrap(), original);
     }
 }
 
@@ -638,7 +3022,19 @@ async fn a_new_meetings_guests_are_invited_by_its_server_or_from_here() {
         })
         .await
         .unwrap();
-    core.create_event(planning(None)).await.unwrap();
+    let mut args = planning(None);
+    args.description = Some("Agenda".into());
+    core.create_event_with_details(
+        args,
+        calendar::editor::EventEditorPatch {
+            categories: Some(vec!["Planning".into()]),
+            html: Some("<p><b>Agenda</b></p>".into()),
+            rrule: Some("FREQ=WEEKLY;COUNT=3".into()),
+            reminders: Some(vec![15]),
+        },
+    )
+    .await
+    .unwrap();
     let mailed = mailed(&core).await;
     assert_eq!(mailed.len(), 1, "{mailed:?}");
     let (to, subject, invitation) = &mailed[0];
@@ -647,6 +3043,19 @@ async fn a_new_meetings_guests_are_invited_by_its_server_or_from_here() {
     assert_eq!(subject, "Invitation: Planning");
     assert!(invitation.contains("METHOD:REQUEST"), "{invitation}");
     assert!(invitation.contains("SUMMARY:Planning"), "{invitation}");
+    assert!(invitation.contains("CATEGORIES:Planning"), "{invitation}");
+    assert!(
+        invitation.contains("X-ALT-DESC;FMTTYPE=text/html:"),
+        "{invitation}"
+    );
+    assert!(
+        invitation.contains("RRULE:FREQ=WEEKLY;COUNT=3"),
+        "{invitation}"
+    );
+    assert!(
+        !invitation.contains("BEGIN:VALARM"),
+        "invitations do not send the organizer's private alarms"
+    );
 }
 
 #[derive(Default)]

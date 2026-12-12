@@ -8,7 +8,8 @@
 use std::sync::Arc;
 
 pub(crate) const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
-const MAX_EDGE: u32 = 2880;
+/// The longest side of a preview bitmap, for PDF pages and pictures alike.
+pub(crate) const MAX_EDGE: u32 = 2880;
 #[cfg(desktop)]
 const MAGIC: &[u8; 4] = b"FPD1";
 /// The argument that starts the desktop executable as the PDF worker.
