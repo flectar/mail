@@ -118,6 +118,29 @@ pub trait OpenPGPKey {
     fn add_certification(&mut self, certification: Signature) -> Result<()>;
 
     // Associated functions
+    fn check_seipdv2(key: &SignedPublicKey) -> Result<bool> {
+        // Check self-signatures for SEIPDv2
+        for user in &key.details.users {
+            for sig in &user.signatures {
+                if let Some(features) = sig.features() {
+                    if features.seipd_v2() {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+
+        for sig in &key.details.direct_signatures {
+            if let Some(features) = sig.features() {
+                if features.seipd_v2() {
+                    return Ok(true);
+                }
+            }
+        }
+
+        Ok(false)
+    }
+
     // Encrypt to V4 keys
     fn encrypt_v4(
         data: &'static [u8],
@@ -134,8 +157,16 @@ pub trait OpenPGPKey {
             return Err(error("Too many recipients"));
         }
 
-        if sender.version() != KeyVersion::V4 {
-            return Err(error("Sender key is not V4"));
+        if sender.version() == KeyVersion::V6 {
+            for recipient in &recipients_v4 {
+                if !Self::check_seipdv2(&recipient.key).is_ok() {
+                    return Err(error(
+                        "Sender key is V6, but a recipient keys does not support SEIPDv2",
+                    ));
+                } else if Self::check_seipdv2(&recipient.key).is_err() {
+                    return Err(error("Error checking SEIPD"));
+                }
+            }
         }
 
         let mut rng = thread_rng();
@@ -146,6 +177,7 @@ pub trait OpenPGPKey {
             MessageBuilder::from_bytes("", data).seipd_v1(&mut rng, symmetric_algo);
 
         // Encrypt message to sender
+        // TODO: Check if (sub)key is revoked
         builder_v4
             .encrypt_to_key_anonymous(&mut rng, &sender)
             .map_err(|e| error(&format!("Error encrypting to V4 key: {}", e).to_string()))
@@ -198,10 +230,6 @@ pub trait OpenPGPKey {
 
         if recipients_v6.len() > MAX_RECIPIENTS {
             return Err(error("Too many recipients"));
-        }
-
-        if sender.version() != KeyVersion::V6 {
-            return Err(error("Sender key is not V6"));
         }
 
         let mut rng = thread_rng();
