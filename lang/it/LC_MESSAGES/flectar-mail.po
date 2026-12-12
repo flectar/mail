@@ -3,8 +3,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: flectar-mail 0.1.0\n"
 "POT-Creation-Date: 2026-10-16 12:17+0000\n"
-"PO-Revision-Date: 2026-12-07 18:00+0000\n"
-"Last-Translator: MoeShinX <lajimao520@gmail.com>\n"
+"PO-Revision-Date: 2026-12-09 19:27+0000\n"
+"Last-Translator: PCAlfo <contatoalfonso@gmail.com>\n"
 "Language-Team: Italian <https://translate.flectar.com/projects/flectar-mail/"
 "mail/it/>\n"
 "Language: it\n"
@@ -1400,10 +1400,8 @@ msgid "Could not save the corners: {}"
 msgstr "Impossibile salvare gli angoli: {}"
 
 #: ui/app.slint:482
-#, fuzzy
-#| msgid "Could not save the file: {}"
 msgid "Could not save the sidebar: {}"
-msgstr "Impossibile salvare il file: {}"
+msgstr "Impossibile salvare la barra laterale: {}"
 
 #: ui/app.slint:483
 msgid "Could not save theme: {}"
@@ -2105,49 +2103,60 @@ msgstr "Impossibile scegliere la cartella: {}"
 
 #: ui/app.slint:657
 msgid "Enter the shared mailbox's email address."
-msgstr ""
+msgstr "Inserisci l'indirizzo email della casella di posta condivisa."
 
 #: ui/app.slint:658
 msgid "Only work or school Outlook accounts open shared mailboxes."
 msgstr ""
+"Solo gli account Outlook di lavoro o scuola aprono le caselle di posta "
+"condivise."
 
 #: ui/app.slint:659
 msgid "That's this account's own address. Enter the shared mailbox's."
 msgstr ""
+"È l'indirizzo di questo account. Inserisci quello della casella di posta "
+"condivisa."
 
 #: ui/app.slint:660
 msgid "{} is added already."
-msgstr ""
+msgstr "{} è già presente."
 
 #: ui/app.slint:661
 msgid ""
 "{} is already an account on this device. Remove it first to add it as a "
 "shared mailbox."
 msgstr ""
+"{} è già un account su questo dispositivo. Rimuovilo prima di aggiungerlo "
+"come casella di posta condivisa."
 
 #: ui/app.slint:662
 msgid ""
 "{} needs to sign in again first. Choose Reconnect on its card, then add the "
 "mailbox."
 msgstr ""
+"{} deve prima effettuare di nuovo l'accesso. Scegli Riconnetti nella sua "
+"scheda, poi aggiungi la casella."
 
 #: ui/app.slint:663
 msgid ""
 "Microsoft signed in {} but didn't open {}. Check that it's the mailbox's "
 "main address, not an alias, and that this account has Full Access to it."
 msgstr ""
+"Microsoft ha effettuato l'accesso come {} ma non ha aperto {}. Controlla che "
+"sia l'indirizzo principale della casella, non un alias, e che questo account "
+"abbia Accesso completo alla casella."
 
 #: ui/app.slint:664
 msgid ""
 "Microsoft refused to open {}. Check the address, and that this account has "
 "Full Access to it."
 msgstr ""
+"Microsoft ha rifiutato di aprire {}. Controlla l'indirizzo e che questo "
+"account abbia Accesso completo alla casella."
 
 #: ui/app.slint:665
-#, fuzzy
-#| msgid "Could not add the event: {}"
 msgid "Could not add the shared mailbox: {}"
-msgstr "Impossibile aggiungere l'evento: {}"
+msgstr "Impossibile aggiungere la casella di posta condivisa: {}"
 
 #: ui/app.slint:670
 msgid "Connect an account before creating a backup."
@@ -2478,10 +2487,14 @@ msgstr "Evento salvato, ma l'aggiornamento non è riuscito: {}"
 #: ui/app.slint:761
 msgid "Event saved on this device only. It will not sync to a calendar server."
 msgstr ""
+"Evento salvato solo su questo dispositivo. Non verrà sincronizzato con un "
+"server di calendario."
 
 #: ui/app.slint:762
 msgid "Event saved. Changes are queued for its calendar server."
 msgstr ""
+"Evento salvato. Le modifiche sono in coda per il relativo server di "
+"calendario."
 
 #: ui/app.slint:767
 msgid "Email resource render failed: {}"
@@ -3614,6 +3627,9 @@ msgid ""
 "the web, open the mailbox with Open another mailbox, then set them in its "
 "settings."
 msgstr ""
+"Flectar Mail non può impostare le risposte automatiche di una casella di "
+"posta condivisa. In Outlook sul web, apri la casella con «Apri un'altra "
+"casella», poi impostale nelle sue impostazioni."
 
 #: ui/app.slint:1038
 msgid ""
@@ -3724,6 +3740,8 @@ msgid ""
 "Gmail can’t sign in with Google in this copy of the app. Add it with a "
 "Google app password instead."
 msgstr ""
+"Gmail non può effettuare l'accesso con Google in questa copia dell'app. "
+"Aggiungila con una password per le app di Google."
 
 #: ui/app.slint:1058
 msgid "Choose Gmail or Outlook OAuth."
@@ -7023,11 +7041,11 @@ msgstr "Sempre"
 
 #: ui/components/settings-components.slint:254
 msgid "If not empty"
-msgstr ""
+msgstr "Se non vuoto"
 
 #: ui/components/settings-components.slint:254
 msgid "Under More"
-msgstr ""
+msgstr "In «Altro»"
 
 #: ui/components/settings-components.slint:448
 msgid "or"
@@ -7226,7 +7244,7 @@ msgstr "Altro"
 
 #: ui/components/sidebar.slint:815
 msgid "Labels Gmail's label list doesn't show"
-msgstr ""
+msgstr "Etichette che l'elenco etichette di Gmail non mostra"
 
 #: ui/components/sidebar.slint:840
 #, fuzzy
@@ -8442,7 +8460,7 @@ msgstr "Modifica evento calendario"
 
 #: ui/dialogs/calendar-event-dialog.slint:232
 msgid "New calendar event"
-msgstr "Nuovo evento calendario"
+msgstr "Nuovo evento del calendario"
 
 #: ui/dialogs/calendar-event-dialog.slint:243
 msgid "Edit event"
@@ -8457,103 +8475,78 @@ msgid "Event title"
 msgstr "Titolo evento"
 
 #: ui/dialogs/calendar-event-dialog.slint:276
-#, fuzzy
-#| msgid "Add action"
 msgid "Add a location"
-msgstr "Aggiungi azione"
+msgstr "Aggiungi una posizione"
 
 #: ui/dialogs/calendar-event-dialog.slint:277
 msgid "Location"
 msgstr "Posizione"
 
 #: ui/dialogs/calendar-event-dialog.slint:293
-#, fuzzy
-#| msgid ""
-#| "POP3 mail is stored only on this device. Nothing is deleted from Gmail, "
-#| "Outlook, or IMAP servers."
 msgid "Saved only on this device. Not synced to a calendar server."
 msgstr ""
-"La posta POP3 è memorizzata solo su questo dispositivo. Non viene eliminato "
-"nulla da Gmail, Outlook o dai server IMAP."
+"L'evento è memorizzato solo su questo dispositivo. Non viene sincronizzato "
+"con un server di calendario."
 
 #: ui/dialogs/calendar-event-dialog.slint:294
 msgid ""
 "Sync is paused for this calendar. Changes wait until you turn it back on in "
 "Settings."
 msgstr ""
+"La sincronizzazione è in pausa per questo calendario. Le modifiche restano "
+"in attesa finché non la riattivi nelle Impostazioni."
 
 #: ui/dialogs/calendar-event-dialog.slint:306
 msgid "FROM"
-msgstr ""
+msgstr "DA"
 
 #: ui/dialogs/calendar-event-dialog.slint:307
-#, fuzzy
-#| msgid "Smart category"
 msgid "Start date"
-msgstr "Categoria intelligente"
+msgstr "Data di inizio"
 
 #: ui/dialogs/calendar-event-dialog.slint:308
-#, fuzzy
-#| msgid "Star message"
 msgid "Start time"
-msgstr "Aggiungi stellina al messaggio"
+msgstr "Ora di inizio"
 
 #: ui/dialogs/calendar-event-dialog.slint:309
 msgid "Choose start date"
-msgstr ""
+msgstr "Scegli la data di inizio"
 
 #: ui/dialogs/calendar-event-dialog.slint:310
-#, fuzzy
-#| msgid "Choose profile"
 msgid "Choose start time"
-msgstr "Scegli profilo"
+msgstr "Scegli ora di inizio"
 
 #: ui/dialogs/calendar-event-dialog.slint:315
 msgid "That local time does not exist in the current time zone."
 msgstr "Quest'ora locale non esiste nel fuso orario corrente."
 
 #: ui/dialogs/calendar-event-dialog.slint:321
-#, fuzzy
-#| msgctxt "Tuesday initial"
-#| msgid "T"
 msgid "TO"
-msgstr "M"
+msgstr "A"
 
 #: ui/dialogs/calendar-event-dialog.slint:322
-#, fuzzy
-#| msgid "Today's date"
 msgid "End date"
-msgstr "Data odierna"
+msgstr "Data di fine"
 
 #: ui/dialogs/calendar-event-dialog.slint:323
-#, fuzzy
-#| msgid "Change time"
 msgid "End time"
-msgstr "Cambia ora"
+msgstr "Ora di fine"
 
 #: ui/dialogs/calendar-event-dialog.slint:324
-#, fuzzy
-#| msgid "Choose folders"
 msgid "Choose end date"
-msgstr "Scegli cartelle"
+msgstr "Scegli data di fine"
 
 #: ui/dialogs/calendar-event-dialog.slint:325
-#, fuzzy
-#| msgid "Choose folders"
 msgid "Choose end time"
-msgstr "Scegli cartelle"
+msgstr "Scegli ora di fine"
 
 #: ui/dialogs/calendar-event-dialog.slint:330
-#, fuzzy
-#| msgid "Choose a reminder after the time the message goes out."
 msgid "Choose an end date on or after the start date."
-msgstr "Scegli un promemoria dopo l'ora di partenza del messaggio."
+msgstr "Scegli una data di fine uguale o successiva a quella di inizio."
 
 #: ui/dialogs/calendar-event-dialog.slint:330
-#, fuzzy
-#| msgid "Choose a reminder after the time the message goes out."
 msgid "Choose an end date and time after the start."
-msgstr "Scegli un promemoria dopo l'ora di partenza del messaggio."
+msgstr "Scegli una data e un'ora di fine successive a quella di inizio."
 
 #: ui/dialogs/calendar-event-dialog.slint:346
 msgid "Create"
@@ -9339,7 +9332,7 @@ msgstr "Microsoft"
 
 #: ui/dialogs/oauth-setup-dialog.slint:143
 msgid "This copy is signed with your own key"
-msgstr ""
+msgstr "Questa copia è firmata con la tua chiave personale"
 
 #: ui/dialogs/oauth-setup-dialog.slint:143
 msgid "Using the app’s built-in Google keys"
@@ -9347,7 +9340,7 @@ msgstr "Utilizzo delle chiavi Google integrate nell'app"
 
 #: ui/dialogs/oauth-setup-dialog.slint:143
 msgid "Your own Google keys can’t be used here"
-msgstr ""
+msgstr "Le tue chiavi Google personali non possono essere usate qui"
 
 #: ui/dialogs/oauth-setup-dialog.slint:144
 msgid "Using your saved Google app keys"
@@ -9424,6 +9417,9 @@ msgid ""
 "and only one project can register each key. This copy is signed by Flectar, "
 "so it can’t use another project."
 msgstr ""
+"Su Android, Google sceglie il progetto Cloud in base alla chiave che ha "
+"firmato l'app, e solo un progetto può registrare ogni chiave. Questa copia è "
+"firmata da Flectar, quindi non può usare un altro progetto."
 
 #: ui/dialogs/oauth-setup-dialog.slint:179
 msgid ""
@@ -9431,6 +9427,9 @@ msgid ""
 "registered. Create an Android client there with the package and SHA-1 below, "
 "and enable the Gmail API."
 msgstr ""
+"Il sign-in di Google passa dal progetto Google Cloud in cui è registrata "
+"questa chiave. Crea lì un client Android con il package name e lo SHA-1 "
+"riportati sotto, e abilita le API di Gmail."
 
 #: ui/dialogs/oauth-setup-dialog.slint:180
 msgid ""
@@ -9501,6 +9500,8 @@ msgstr ""
 #: ui/dialogs/oauth-setup-dialog.slint:208
 msgid "To use your own Google Cloud project, sign the app with your own key."
 msgstr ""
+"Per usare il tuo progetto Google Cloud personale, firma l'app con la tua "
+"chiave."
 
 #: ui/dialogs/oauth-setup-dialog.slint:213
 msgid ""
@@ -10056,6 +10057,8 @@ msgid ""
 "sidebar mailboxes show hide more if not empty starred snoozed sent scheduled "
 "archive spam junk trash drafts"
 msgstr ""
+"barra laterale caselle di posta mostra nascondi altro se non vuoto preferiti "
+"posticipati inviati pianificati archivio spam indesiderata cestino bozze"
 
 #: ui/dialogs/settings-dialog.slint:1026
 msgid "mark read opened delay receipts"
@@ -10066,6 +10069,8 @@ msgid ""
 "system integration tray icon notification area close window minimized start "
 "automatically default email app mailto links"
 msgstr ""
+"integrazione di sistema icona area di notifica chiudi finestra minimize "
+"avvia automaticamente app di posta predefinita collegamenti mailto"
 
 #: ui/dialogs/settings-dialog.slint:1029
 msgid ""
@@ -10389,13 +10394,16 @@ msgstr "Minimale"
 
 #: ui/dialogs/settings-dialog.slint:1819
 msgid "Sidebar"
-msgstr ""
+msgstr "Barra laterale"
 
 #: ui/dialogs/settings-dialog.slint:1821
 msgid ""
 "Choose when the sidebar shows each mailbox, in every account. The Inbox "
 "always shows, and so does the mailbox you have open."
 msgstr ""
+"Scegli quando la barra laterale mostra ogni casella di posta, in ogni "
+"account. La Posta in arrivo è sempre visibile, così come la casella che hai "
+"aperta."
 
 #: ui/dialogs/settings-dialog.slint:1850
 msgid "Language and time"
@@ -10693,7 +10701,7 @@ msgstr "Avvia Flectar Mail nell'area di notifica quando effettui l'accesso."
 
 #: ui/dialogs/settings-dialog.slint:2210
 msgid "Minimize to tray on close"
-msgstr ""
+msgstr "Alla chiusura, riduci a icona nell'area di notifica"
 
 #: ui/dialogs/settings-dialog.slint:2210
 msgid "Keep running in the background"
@@ -10735,7 +10743,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:2235
 msgid "Start minimized to tray"
-msgstr ""
+msgstr "Avvia ridotto a icona nell'area di notifica"
 
 #: ui/dialogs/settings-dialog.slint:2235
 #, fuzzy
@@ -10748,6 +10756,9 @@ msgid ""
 "When Flectar Mail starts automatically, its window stays closed while mail "
 "syncs. Opening it yourself always shows the window."
 msgstr ""
+"Quando Flectar Mail si avvia automaticamente, la sua finestra resta chiusa "
+"mentre la posta si sincronizza. Aprire l'app manualmente mostra sempre la "
+"finestra."
 
 #: ui/dialogs/settings-dialog.slint:2261
 msgid "Default email app"
@@ -11520,10 +11531,12 @@ msgstr "Blocco condiviso"
 #: ui/dialogs/settings-dialog.slint:3793
 msgid "Mailboxes your organization shares with you, such as a team's"
 msgstr ""
+"Caselle di posta che la tua organizzazione condivide con te, come quella di "
+"un team"
 
 #: ui/dialogs/settings-dialog.slint:3804
 msgid "Add…"
-msgstr ""
+msgstr "Aggiungi…"
 
 #: ui/dialogs/settings-dialog.slint:3805 ui/dialogs/settings-dialog.slint:5628
 #, fuzzy
@@ -13240,12 +13253,17 @@ msgid ""
 "Open a mailbox your organization shares with you, such as a team's address. "
 "It signs in with this account."
 msgstr ""
+"Apri una casella di posta che la tua organizzazione condivide con te, come "
+"un indirizzo di team. L'accesso avviene con questo account."
 
 #: ui/shared-mailboxes.slint:136
 msgid ""
 "This account needs Full Access to the mailbox, and Send As to send from it. "
 "New permissions can take up to an hour to apply."
 msgstr ""
+"Questo account richiede l'accesso completo alla casella e i permessi «Invia "
+"come» per inviare da essa. Le nuove autorizzazioni possono richiedere fino a "
+"un'ora per essere attive."
 
 #: ui/shared-mailboxes.slint:153 ui/shared-mailboxes.slint:168
 #, fuzzy
@@ -13255,7 +13273,7 @@ msgstr "Invio…"
 
 #: ui/shared-mailboxes.slint:153 ui/shared-mailboxes.slint:168
 msgid "Add"
-msgstr ""
+msgstr "Aggiungi"
 
 #: ui/translation.slint:76
 msgid "Choose a translation service in Settings to translate messages."
@@ -14585,7 +14603,7 @@ msgstr "Riprova immagini"
 
 #: ui/views/mail-reading-pane.slint:1797
 msgid "Reload message"
-msgstr "Ricarica messaggio"
+msgstr "Ricarica il messaggio"
 
 #: ui/views/mail-reading-pane.slint:1856
 msgid "Remote images were blocked to protect your privacy."
@@ -14605,7 +14623,7 @@ msgstr "Immagine bloccata"
 
 #: ui/views/mail-reading-pane.slint:1897
 msgid "Image exceeds limits"
-msgstr "Immagine oltre i limiti"
+msgstr "L'immagine eccede i limiti"
 
 #: ui/views/mail-reading-pane.slint:1897
 msgid "Image unavailable"
@@ -14641,16 +14659,12 @@ msgstr "Salva…"
 
 #. A picture in the message, opened or saved like an attachment.
 #: ui/views/mail-reading-pane.slint:2158
-#, fuzzy
-#| msgid "Open message"
 msgid "Open image"
-msgstr "Apri messaggio"
+msgstr "Apri immagine"
 
 #: ui/views/mail-reading-pane.slint:2159
-#, fuzzy
-#| msgid "Remove image"
 msgid "Save image"
-msgstr "Rimuovi immagine"
+msgstr "Salva immagine"
 
 #: ui/views/mail-reading-pane.slint:2160
 msgid "Copy selected text"
