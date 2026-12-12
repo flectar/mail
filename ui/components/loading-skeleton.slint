@@ -1,7 +1,8 @@
-import { LayoutMetrics } from "../design-system.slint";
+import { LayoutMetrics, MotionSettings } from "../design-system.slint";
 // Shared loading placeholder used by workspace lists and the retained message
 // renderer. The shimmer only ticks while active, so settled screens do not
-// keep requesting animation frames.
+// keep requesting animation frames. While motion is reduced it doesn't run,
+// and the placeholder stays still.
 export component LoadingSkeletonBlock inherits Rectangle {
     in property <bool> active: true;
     in property <color> base-color;
@@ -12,7 +13,7 @@ export component LoadingSkeletonBlock inherits Rectangle {
     border-radius: root.radius;
     clip: true;
 
-    if root.active : Rectangle {
+    if root.active && MotionSettings.movement : Rectangle {
         private property <float> phase: mod(animation-tick(), 1400ms) / 1400ms;
         x: -self.width + self.phase * (parent.width + self.width);
         width: max(64px, parent.width * 0.42);
