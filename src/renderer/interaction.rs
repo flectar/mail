@@ -18,7 +18,9 @@ impl GpuEmailRenderer {
         if kind == "move" && !self.pointer_down {
             return false;
         }
-        let link = self.link_at(x * self.zoom, y * self.zoom);
+        let link = matches!(kind, "down" | "up")
+            .then(|| self.link_at(x * self.zoom, y * self.zoom))
+            .flatten();
         let Some(email) = self.email.as_mut() else {
             return false;
         };
@@ -223,7 +225,7 @@ impl GpuEmailRenderer {
         self.activation.take()
     }
     pub fn selection_active(&self) -> bool {
-        self.pointer_down
+        self.pointer_down || self.handle_drags_anchor.is_some()
     }
     pub fn set_zoom(&mut self, zoom: f32) {
         self.zoom = zoom.clamp(0.5, 3.0);

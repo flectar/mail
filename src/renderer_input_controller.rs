@@ -170,16 +170,29 @@ pub(super) fn register_renderer_input_callbacks(
             if kind == "up" || kind == "cancel" {
                 update_email_selection(&host, &r);
             }
-            if changed && !pending.replace(true) {
-                let reader = host.host();
-                let r = Rc::downgrade(&r);
-                let pending = pending.clone();
-                Timer::single_shot(Duration::from_millis(16), move || {
-                    pending.set(false);
-                    if let (Some(host), Some(r)) = (reader.upgrade(), r.upgrade()) {
-                        repaint_reader(&host, &r, gpu);
-                    }
-                });
+            if changed {
+                // Move the selection handles immediately so they track the
+                // finger without waiting for a full CPU tile repaint.
+                let (start, end) = r.borrow().selection_carets();
+                let reader_ui = host.email();
+                reader_ui.set_selection_start(start);
+                reader_ui.set_selection_end(end);
+                if !pending.replace(true) {
+                    let reader = host.host();
+                    let r = Rc::downgrade(&r);
+                    let pending = pending.clone();
+                    let delay = if gpu {
+                        Duration::from_millis(16)
+                    } else {
+                        Duration::from_millis(48)
+                    };
+                    Timer::single_shot(delay, move || {
+                        pending.set(false);
+                        if let (Some(host), Some(r)) = (reader.upgrade(), r.upgrade()) {
+                            repaint_reader(&host, &r, gpu);
+                        }
+                    });
+                }
             }
         });
     let reader = host.host();
