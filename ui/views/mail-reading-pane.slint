@@ -2021,23 +2021,23 @@ export component MailReadingPane inherits FocusScope {
                                                     border-width: 1px;
                                                     border-color: root.border;
 
-                                                    HorizontalBox {
-                                                        padding-left: 10px;
-                                                        padding-right: 8px;
-                                                        spacing: 10px;
-                                                        Text {
-                                                            text: @tr("Remote images were blocked to protect your privacy.");
-                                                            color: root.secondary-text;
-                                                            font-size: TypeScale.secondary;
-                                                            vertical-alignment: center;
-                                                            horizontal-stretch: 1;
-                                                            overflow: elide;
-                                                        }
-                                                        Button {
-                                                            height: LayoutMetrics.small-control-height;
-                                                            text: @tr("Load images");
-                                                            clicked => { root.load-remote-images-for-message(); }
-                                                        }
+                                                    // Placed by hand: a Button doesn't size itself to its label,
+                                                    // and a box's padding pushed it out of the banner.
+                                                    Text {
+                                                        x: 10px; width: max(0px, load-images.x - self.x - 8px);
+                                                        height: parent.height;
+                                                        text: @tr("Remote images were blocked to protect your privacy.");
+                                                        color: root.secondary-text; font-size: TypeScale.secondary;
+                                                        vertical-alignment: center; overflow: elide;
+                                                    }
+                                                    load-images := Button {
+                                                        width: min(self.content-width, parent.width / 2);
+                                                        height: min(LayoutMetrics.small-control-height, parent.height - 6px);
+                                                        x: parent.width - self.width - 3px;
+                                                        y: (parent.height - self.height) / 2;
+                                                        text: @tr("Load images");
+                                                        label-overflow: elide;
+                                                        clicked => { root.load-remote-images-for-message(); }
                                                     }
                                                 }
 
