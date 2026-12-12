@@ -1054,6 +1054,7 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
         .set_preference(settings.message_appearance.as_str().into());
     app.global::<crate::MotionSettings>()
         .set_preference(settings.reduce_motion.as_str().into());
+    crate::text_size::apply(app, settings.interface_text_size);
     apply_reading(app, settings);
     app.global::<SyncUi>()
         .set_sync_sign_ins(settings.sync_sign_ins);
@@ -1720,5 +1721,31 @@ mod warm_start_tests {
         apply_settings(&app, &settings);
 
         assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
+    }
+
+    #[test]
+    fn startup_applies_the_saved_interface_text_size() {
+        use flectar_mail_core::models::InterfaceTextSize;
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(
+            window,
+            Rc::new(Cell::new(Duration::ZERO)),
+        )))
+        .unwrap();
+        let app = AppWindow::new().unwrap();
+        assert_eq!(app.global::<crate::InterfaceText>().get_size(), "default");
+        let system = app.get_base_text_size();
+        let settings = Settings {
+            interface_text_size: InterfaceTextSize::Large,
+            ..Settings::default()
+        };
+
+        apply_settings(&app, &settings);
+
+        assert_eq!(app.global::<crate::InterfaceText>().get_size(), "large");
+        assert_eq!(
+            app.get_interface_text_size(),
+            system * InterfaceTextSize::Large.factor()
+        );
     }
 }
