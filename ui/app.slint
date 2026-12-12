@@ -2136,7 +2136,7 @@ export component AppWindow inherits Window {
         } else if step == "composer" {
             root.compose-back-request += 1;
         } else if step == "calendar-editor" {
-            CalendarEditorForm.confirm-discard = true;
+            CalendarEditorForm.back-presses += 1;
         } else if step == "settings" {
             root.close-settings();
         } else if step == "mail-folders" {
