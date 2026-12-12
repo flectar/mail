@@ -326,8 +326,8 @@ oxk lint entry/src/main/ets --config .oxlintrc.jsonc --threads 1
 
 HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
 
-- IMAP IDLE sync, SMTP sending, OAuth sign-in through the system browser and
-  the loopback broker.
+- IMAP IDLE sync, SMTP sending, OAuth sign-in through the system browser
+  (Gmail's loopback listener and Outlook's custom-scheme callback).
 - CJK glyphs in mail bodies (Blitz/Parley) and the compose editor.
 - Compose attachments, account-backup export, database-snapshot export and
   certificate import through the system pickers.
@@ -336,6 +336,9 @@ HarmonyOS 7.0.0.111 (API 26), 2-in-1 (HUAWEI MateBook Pro):
   attachment preview through the bundled PDFium.
 - Fresh install signed with the AGC release and debug profiles under the AGC
   bundle.
+- NetStack's system certificate checks on API 26 (`backend=system`), the
+  foreground state flipping on Home and return, and a custom-scheme callback
+  reaching the broker (a callback with no waiting sign-in is rejected).
 
 ## Known limitations
 
