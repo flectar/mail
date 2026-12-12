@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/flectar-mail-core", "crates/flectar-spell", "crates/renderer-probe"]
-exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/smithay-clipboard", "crates/spellbook", "crates/vello"]
+exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/winit"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -19,6 +19,9 @@ blitz-paint = { path = "crates/blitz-paint" }
 # through the clipboard's data device, as patches/slint-winit/README.md and
 # patches/smithay-clipboard/README.md explain.
 i-slint-backend-winit = { path = "crates/i-slint-backend-winit" }
+# winit 0.30 on macOS keeps the accent menu of a held key closed; see
+# patches/winit/README.md.
+winit = { path = "crates/winit" }
 smithay-clipboard = { path = "crates/smithay-clipboard" }
 # Slint 1.19's software renderer panics on a rounded clip far out of view; see
 # patches/slint-renderer-software/README.md.
