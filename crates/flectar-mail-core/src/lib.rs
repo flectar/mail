@@ -7442,22 +7442,13 @@ impl Core {
                     None
                 };
 
-                // Thread: replies join the parent's thread when it is this
-                // account's. A reply sent from another account, such as one
-                // to local mail, starts a thread of its own there.
-                let thread_id = match args.in_reply_to_message_id {
-                    Some(parent_id) => repo::messages::get_row(&tx, parent_id)?
-                        .filter(|parent| parent.account_id == args.account_id)
-                        .and_then(|parent| parent.thread_id),
-                    None => None,
-                };
-
                 // A requested read receipt goes to the From address.
                 let receipt_to = if args.request_read_receipt {
                     vec![sender.clone()]
                 } else {
                     Vec::new()
                 };
+                let mut left_thread = None;
                 let draft_id = match in_place {
                     Some(id) => {
                         let updated = tx.execute(
@@ -7484,9 +7475,31 @@ impl Core {
                         if updated != 1 {
                             return Err(CoreError::NotFound("draft".into()));
                         }
+                        left_thread =
+                            crate::sync::threading::place_reply_draft(&tx, id, now_ms())?;
                         id
                     }
                     None => {
+                        // A reply joins the conversation of the message it
+                        // answers while it keeps to its topic, as it would on
+                        // arrival, and its thread follows its subject on each
+                        // save. One sent from another account, such as a reply
+                        // to local mail, starts a thread of its own there.
+                        let parent = match args.in_reply_to_message_id {
+                            Some(parent_id) => repo::messages::get_row(&tx, parent_id)?
+                                .filter(|parent| parent.account_id == args.account_id),
+                            None => None,
+                        };
+                        let thread_id = match &parent {
+                            Some(parent) => crate::sync::threading::reply_thread(
+                                &tx,
+                                parent,
+                                &args.subject,
+                                now_ms(),
+                                None,
+                            )?,
+                            None => None,
+                        };
                         let tid = match thread_id {
                             Some(t) => t,
                             None => repo::threads::create(
@@ -7630,10 +7643,10 @@ impl Core {
                     None => repo::agent_drafts::forget(&tx, draft_id)?,
                 }
                 tx.commit()?;
-                Ok((draft_id, thread_id, sync_remote_account, old_paths))
+                Ok((draft_id, thread_id, left_thread, sync_remote_account, old_paths))
             })
             .await;
-        let (draft_id, thread_id, sync_remote_account, old_paths) = match save_result {
+        let (draft_id, thread_id, left_thread, sync_remote_account, old_paths) = match save_result {
             Ok(value) => value,
             Err(error) => {
                 for path in &created_paths {
@@ -7647,10 +7660,9 @@ impl Core {
                 remove_staged_attachment(&staging_root, &path).await;
             }
         }
-        if let Some(thread_id) = thread_id {
-            self.bus.emit(CoreEvent::MailUpdated {
-                thread_ids: vec![thread_id],
-            });
+        let thread_ids: Vec<i64> = thread_id.into_iter().chain(left_thread).collect();
+        if !thread_ids.is_empty() {
+            self.bus.emit(CoreEvent::MailUpdated { thread_ids });
         }
         if let Some(account_id) = sync_remote_account {
             self.nudge(Some(account_id), || SyncCmd::RunActions).await;
@@ -16667,14 +16679,14 @@ mod draft_staging_tests {
             })
             .await
             .unwrap();
-        let reply = |parent: i64| SaveDraftArgs {
+        let reply = |parent: i64, subject: &str| SaveDraftArgs {
             draft_id: None,
             account_id: 1,
             from: None,
             to: Vec::new(),
             cc: Vec::new(),
             bcc: Vec::new(),
-            subject: "Re: reply".into(),
+            subject: subject.into(),
             body_text: "body".into(),
             body_html: None,
             mode: "reply".into(),
@@ -16701,12 +16713,143 @@ mod draft_staging_tests {
             }
         };
 
-        let own_reply = core.save_draft(reply(own_parent)).await.unwrap();
+        let own_reply = core
+            .save_draft(reply(own_parent, "Re: here"))
+            .await
+            .unwrap();
         assert_eq!(thread_of(own_reply).await, (own_thread, 1));
-        let other_reply = core.save_draft(reply(other_parent)).await.unwrap();
+        let other_reply = core
+            .save_draft(reply(other_parent, "Re: elsewhere"))
+            .await
+            .unwrap();
         let (thread, account) = thread_of(other_reply).await;
         assert_eq!(account, 1);
         assert_ne!(thread, thread_of(other_parent).await.0);
+    }
+
+    #[tokio::test]
+    async fn a_reply_draft_follows_its_subject_out_of_the_conversation_and_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let (budget, parent) = core
+            .db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                Ok(db::testutil::seed_message(
+                    conn,
+                    "sender@test.dev",
+                    "Budget 2027",
+                    false,
+                ))
+            })
+            .await
+            .unwrap();
+        let reply = |draft_id: Option<i64>, subject: &str| SaveDraftArgs {
+            draft_id,
+            account_id: 1,
+            from: None,
+            to: Vec::new(),
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: subject.into(),
+            body_text: "body".into(),
+            body_html: None,
+            mode: "reply".into(),
+            in_reply_to_message_id: Some(parent),
+            in_reply_to_header: None,
+            attachments: Vec::new(),
+            request_read_receipt: false,
+            importance: Default::default(),
+        };
+        let thread_of = |message_id: i64| {
+            let core = core.clone();
+            async move {
+                core.db
+                    .read(move |conn| {
+                        Ok(conn.query_row(
+                            "SELECT thread_id FROM messages WHERE id = ?1",
+                            [message_id],
+                            |row| row.get::<_, i64>(0),
+                        )?)
+                    })
+                    .await
+                    .unwrap()
+            }
+        };
+        let threads = || {
+            let core = core.clone();
+            async move {
+                core.db
+                    .read(|conn| {
+                        let mut statement = conn.prepare("SELECT id FROM threads ORDER BY id")?;
+                        Ok(statement
+                            .query_map([], |row| row.get::<_, i64>(0))?
+                            .collect::<rusqlite::Result<Vec<_>>>()?)
+                    })
+                    .await
+                    .unwrap()
+            }
+        };
+
+        let draft = core
+            .save_draft(reply(None, "Re: Budget 2027"))
+            .await
+            .unwrap();
+        assert_eq!(thread_of(draft).await, budget);
+        // A sync can give the draft its References, its parent among them.
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "INSERT INTO message_refs (message_id, ref_message_id)
+                     SELECT ?1, message_id FROM messages WHERE id = ?2",
+                    [draft, parent],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        // A new subject takes the draft out to a thread of its own, and both
+        // threads change.
+        let mut events = core.bus.subscribe();
+        core.save_draft(reply(Some(draft), "Lunch on Friday"))
+            .await
+            .unwrap();
+        let lunch = thread_of(draft).await;
+        assert_ne!(lunch, budget);
+        assert_eq!(thread_of(parent).await, budget);
+        let changed = loop {
+            match events.try_recv().unwrap() {
+                CoreEvent::MailUpdated { thread_ids } if !thread_ids.is_empty() => {
+                    break thread_ids;
+                }
+                _ => {}
+            }
+        };
+        assert_eq!(changed, [lunch, budget]);
+        // That thread is the draft's while its subject changes.
+        core.save_draft(reply(Some(draft), "Lunch on Saturday"))
+            .await
+            .unwrap();
+        assert_eq!(thread_of(draft).await, lunch);
+        assert_eq!(threads().await, [budget, lunch]);
+
+        // Back on topic, the draft rejoins, and the thread it had goes.
+        core.save_draft(reply(Some(draft), "RE: [team] Budget  2027"))
+            .await
+            .unwrap();
+        assert_eq!(thread_of(draft).await, budget);
+        assert_eq!(threads().await, [budget]);
+
+        // A reply written with a new subject starts a thread from the first.
+        let other = core
+            .save_draft(reply(None, "Lunch on Friday"))
+            .await
+            .unwrap();
+        assert_ne!(thread_of(other).await, budget);
+        assert_eq!(thread_of(draft).await, budget);
     }
 
     #[tokio::test]

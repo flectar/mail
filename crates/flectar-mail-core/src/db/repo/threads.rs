@@ -149,24 +149,29 @@ pub fn create_jmap(
 /// Thread of the first message whose subject `accepts` takes, among those
 /// that share a Message-ID in `refs`: the message with that ID, then the
 /// messages that referenced it too (sibling replies), for each ID in turn.
+/// Message `besides`, the one to place when it is stored already, counts
+/// for none.
 pub fn by_references(
     conn: &Connection,
     account_id: i64,
     refs: &[String],
+    besides: Option<i64>,
     accepts: impl Fn(&str) -> bool,
 ) -> Result<Option<i64>> {
     let mut by_id = conn.prepare_cached(
         "SELECT DISTINCT m.thread_id, m.subject FROM messages m
-         WHERE m.account_id = ?1 AND m.message_id = ?2 AND m.thread_id IS NOT NULL",
+         WHERE m.account_id = ?1 AND m.message_id = ?2 AND m.thread_id IS NOT NULL
+           AND m.id IS NOT ?3",
     )?;
     let mut by_reference = conn.prepare_cached(
         "SELECT DISTINCT m.thread_id, m.subject FROM message_refs mr
          JOIN messages m ON m.id = mr.message_id
-         WHERE m.account_id = ?1 AND mr.ref_message_id = ?2 AND m.thread_id IS NOT NULL",
+         WHERE m.account_id = ?1 AND mr.ref_message_id = ?2 AND m.thread_id IS NOT NULL
+           AND m.id IS NOT ?3",
     )?;
     for r in refs {
         for statement in [&mut by_id, &mut by_reference] {
-            let mut rows = statement.query(params![account_id, r])?;
+            let mut rows = statement.query(params![account_id, r, besides])?;
             while let Some(row) = rows.next()? {
                 if accepts(&row.get::<_, String>(1)?) {
                     return Ok(Some(row.get(0)?));
