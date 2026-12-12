@@ -215,13 +215,17 @@ component SourceBar {
     in property <string> text;
     in property <color> text-color;
     in property <[SourceBarButton]> buttons;
+    // On a phone, where the buttons take a finger's size.
+    in property <bool> compact;
     callback activated(id: string);
 
+    private property <length> button-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.small-control-height;
     // The buttons on one line, which a wrapping layout doesn't report.
     private property <length> row-width: row-probe.preferred-width;
-    private property <bool> inline: note-probe.preferred-width + 8px + root.row-width <= root.width;
+    // Whether the note and the buttons share one line.
+    out property <bool> inline: note-probe.preferred-width + 8px + root.row-width <= root.width;
 
-    height: root.inline ? 36px : note.preferred-height + 8px + row.preferred-height;
+    height: root.inline ? max(36px, root.button-height) : note.preferred-height + 8px + row.preferred-height;
 
     note-probe := Text {
         visible: false;
@@ -233,7 +237,7 @@ component SourceBar {
         visible: false;
         spacing: 8px;
         for button in root.buttons : Button {
-            height: LayoutMetrics.small-control-height;
+            height: root.button-height;
             preferred-width: self.content-width;
             text: button.title;
         }
@@ -262,7 +266,7 @@ component SourceBar {
         // rounding error mustn't drop the last one onto a line of its own.
         flex-wrap: root.inline ? no-wrap : wrap;
         for button in root.buttons : Button {
-            height: LayoutMetrics.small-control-height;
+            height: root.button-height;
             preferred-width: self.content-width;
             // Only a label wider than the whole bar, which no translation
             // comes near, would need it.
@@ -759,6 +763,12 @@ export component MailReadingPane inherits FocusScope {
         40px,
         email-surface.height - root.heading-height - root.thread-header-height - root.renderer-controls-height
     );
+    // The room the banner for blocked remote images takes over the body,
+    // with 12px over and under it. Its text wraps with the width, so it's
+    // measured even while it's hidden, and Rust maps scroll positions and
+    // keeps the body in place with it when the banner comes or goes.
+    out property <length> email-banner-height: remote-banner.height + 24px;
+    private property <length> banner-offset: root.remote-images-blocked ? root.email-banner-height : 0px;
     // The heading holds the subject, labels and summary. The message scrolls
     // under it, from below the room it keeps above the first card.
     private property <length> heading-height: heading-layout.preferred-height;
@@ -781,7 +791,7 @@ export component MailReadingPane inherits FocusScope {
             heading-scroll.show();
         }
     }
-    private property <length> rendered-email-height: root.email-viewport-width * EmailReader.width-ratio * root.email-content-aspect + (root.remote-images-blocked ? 60px : 0px);
+    private property <length> rendered-email-height: root.email-viewport-width * EmailReader.width-ratio * root.email-content-aspect + root.banner-offset;
     // Attachment rows share one height so the document height stays exact.
     private property <length> attachment-heading-line: max(20px, attachment-heading-probe.preferred-height);
     private property <length> attachment-name-line: max(22px, attachment-name-probe.preferred-height);
@@ -2074,34 +2084,31 @@ export component MailReadingPane inherits FocusScope {
 
                                                 // Like the card, the banner keeps its place
                                                 // while a wide message scrolls sideways, so
-                                                // its button stays in view.
-                                                if root.remote-images-blocked && !root.alternate-body-active : Rectangle {
+                                                // its button stays in view. Shown and hidden
+                                                // rather than built when needed, so the body
+                                                // can start below it at its wrapped height.
+                                                remote-banner := Rectangle {
+                                                    visible: root.remote-images-blocked && !root.alternate-body-active;
                                                     x: -email-scroll.content-x + root.card-padding;
                                                     y: 12px;
                                                     width: root.email-viewport-width - 2 * root.card-padding;
-                                                    height: 36px;
+                                                    height: remote-images-bar.height + 2 * remote-images-bar.y;
                                                     background: root.control-bg;
                                                     border-radius: LayoutMetrics.small-radius;
                                                     border-width: 1px;
                                                     border-color: root.border;
 
-                                                    // Placed by hand: a Button doesn't size itself to its label,
-                                                    // and a box's padding pushed it out of the banner.
-                                                    Text {
-                                                        x: 10px; width: max(0px, load-images.x - self.x - 8px);
-                                                        height: parent.height;
+                                                    // Close to the edges beside the button on one
+                                                    // line, with room around the text when it wraps.
+                                                    remote-images-bar := SourceBar {
+                                                        x: 10px;
+                                                        y: self.inline ? 2px : 8px;
+                                                        width: max(0px, parent.width - 14px);
+                                                        compact: root.compact;
                                                         text: @tr("Remote images were blocked to protect your privacy.");
-                                                        color: root.secondary-text; font-size: TypeScale.secondary;
-                                                        vertical-alignment: center; overflow: elide;
-                                                    }
-                                                    load-images := Button {
-                                                        width: min(self.content-width, parent.width / 2);
-                                                        height: min(LayoutMetrics.small-control-height, parent.height - 6px);
-                                                        x: parent.width - self.width - 3px;
-                                                        y: (parent.height - self.height) / 2;
-                                                        text: @tr("Load images");
-                                                        label-overflow: elide;
-                                                        clicked => { root.load-remote-images-for-message(); }
+                                                        text-color: root.secondary-text;
+                                                        buttons: [{ id: "load", title: @tr("Load images") }];
+                                                        activated(id) => { root.load-remote-images-for-message(); }
                                                     }
                                                 }
 
@@ -2117,7 +2124,7 @@ export component MailReadingPane inherits FocusScope {
                                                     for tile in root.email_tiles : Image {
                                                         source: tile.image;
                                                         x: email-scroll.content-x;
-                                                        y: tile.y * root.email-viewport-width * EmailReader.width-ratio + (root.remote-images-blocked ? 60px : 0px);
+                                                        y: tile.y * root.email-viewport-width * EmailReader.width-ratio + root.banner-offset;
                                                         width: root.email-viewport-width * EmailReader.width-ratio;
                                                         height: tile.height * root.email-viewport-width * EmailReader.width-ratio;
                                                         visible: !root.alternate-body-active;
@@ -2132,7 +2139,7 @@ export component MailReadingPane inherits FocusScope {
 
                                                     for missing in EmailReader.images : Rectangle {
                                                         visible: !root.alternate-body-active;
-                                                        x: email-scroll.content-x + missing.x * 1px; y: missing.y * 1px + (root.remote-images-blocked ? 60px : 0px);
+                                                        x: email-scroll.content-x + missing.x * 1px; y: missing.y * 1px + root.banner-offset;
                                                         width: missing.width * 1px; height: missing.height * 1px;
                                                         clip: true; accessible-role: image; accessible-label: missing.alt;
                                                         Rectangle {
@@ -2151,7 +2158,7 @@ export component MailReadingPane inherits FocusScope {
                                                 // document so its native text-selection state
                                                 // and selection highlights stay authoritative.
                                                 email-focus := FocusScope {
-                                                    y: root.remote-images-blocked ? 60px : 0px;
+                                                    y: root.banner-offset;
                                                     width: parent.width;
                                                     height: root.email-viewport-width * EmailReader.width-ratio * root.email-content-aspect;
                                                     enabled: root.has_selected && !root.alternate-body-active;
@@ -2244,14 +2251,14 @@ export component MailReadingPane inherits FocusScope {
 
                                                 if EmailReader.caret-mode && EmailReader.selection-end.valid && !root.has_selection && !root.text_mode && !root.source_mode : Rectangle {
                                                     x: EmailReader.selection-end.x * 1px;
-                                                    y: EmailReader.selection-end.y * 1px + (root.remote-images-blocked ? 60px : 0px);
+                                                    y: EmailReader.selection-end.y * 1px + root.banner-offset;
                                                     width: 2px; height: EmailReader.selection-end.height * 1px;
                                                     background: root.accent; accessible-role: none;
                                                 }
                                                 for caret[index] in [EmailReader.selection-start,EmailReader.selection-end] : Rectangle {
                                                     visible: root.compact && root.has_selection && caret.valid && !root.text_mode && !root.source_mode;
                                                     x: caret.x * 1px - 18px;
-                                                    y: (caret.y + caret.height) * 1px + (root.remote-images-blocked ? 60px : 0px) - 4px;
+                                                    y: (caret.y + caret.height) * 1px + root.banner-offset - 4px;
                                                     width: 36px; height: 36px;
                                                     Rectangle { x: 11px; y: 4px; width: 14px; height: 18px; border-radius: self.width / 2; background: root.accent; }
                                                     TouchArea {
@@ -2433,7 +2440,7 @@ export component MailReadingPane inherits FocusScope {
                                                 x: root.message-card-inset + root.message-card-border-width
                                                     + link.x * root.email-viewport-width;
                                                 y: root.message-body-y + link.y * root.email-viewport-width
-                                                    + (root.remote-images-blocked ? 60px : 0px);
+                                                    + root.banner-offset;
                                                 width: link.width * root.email-viewport-width;
                                                 height: link.height * root.email-viewport-width;
                                                 enabled: !root.alternate-body-active;

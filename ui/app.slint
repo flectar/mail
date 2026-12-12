@@ -2320,6 +2320,7 @@ export component AppWindow inherits Window {
                 ReaderUi.email-viewport-width = self.email-viewport-width;
                 ReaderUi.email-viewport-height = self.email-viewport-height;
                 ReaderUi.email-scroll-document-height = self.email-scroll-document-height;
+                ReaderUi.email-banner-height = self.email-banner-height;
                 root.mail-dialog = self.dialog-area;
                 root.view-bars-hidden("mail", self.list-bars-hidden);
             }
@@ -2330,6 +2331,7 @@ export component AppWindow inherits Window {
             changed email-viewport-width => { ReaderUi.email-viewport-width = self.email-viewport-width; }
             changed email-viewport-height => { ReaderUi.email-viewport-height = self.email-viewport-height; }
             changed email-scroll-document-height => { ReaderUi.email-scroll-document-height = self.email-scroll-document-height; }
+            changed email-banner-height => { ReaderUi.email-banner-height = self.email-banner-height; }
             compact-page <=> root.mail-compact-page;
             folders-open <=> root.mail-folders-open;
             loading: !root.startup_hydrated || root.mail_page_loading;
