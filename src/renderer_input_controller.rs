@@ -211,7 +211,7 @@ pub(super) fn register_renderer_input_callbacks(
                     copy_text(&host, text);
                 }
                 if r.borrow().needs_repaint() {
-                    let (_, caret) = r.borrow().selection_carets();
+                    let caret = r.borrow().focus_caret();
                     if caret.valid {
                         let top = (-host.ui().get_email_scroll_y() - banner_height(&host)).max(0.0);
                         let height = host.ui().get_email_viewport_height();

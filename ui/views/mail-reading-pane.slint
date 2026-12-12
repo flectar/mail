@@ -2228,10 +2228,14 @@ export component MailReadingPane inherits FocusScope {
                                                 }
 
                                                 // Inline touch selection bar: sits above the selection (or
-                                                // below the handles when there's no room above), hides while
-                                                // a finger drags, and never blocks touching the handles.
+                                                // below the handles when there's no room above, or at the
+                                                // top of the viewport when neither side fits, e.g. Select
+                                                // all on a long email), hides while a finger drags, and
+                                                // never blocks touching the handles.
                                                 if root.compact && root.has_selection && !root.selecting && EmailReader.selection-start.valid && EmailReader.selection-end.valid && !root.text_mode && !root.source_mode : selection-bar := Rectangle {
                                                     private property <length> banner-offset: root.remote-images-blocked ? 60px : 0px;
+                                                    private property <length> visible-top: -email-scroll.content-y + 8px;
+                                                    private property <length> visible-bottom: max(self.visible-top, -email-scroll.content-y + email-scroll.visible-height - self.height - 8px);
                                                     private property <length> above-y: EmailReader.selection-start.y * 1px + self.banner-offset - self.height - 8px;
                                                     private property <length> below-y: (EmailReader.selection-end.y + EmailReader.selection-end.height) * 1px + self.banner-offset + 48px;
                                                     private property <length> center-x: (EmailReader.selection-start.x + EmailReader.selection-end.x) * 0.5px;
@@ -2241,7 +2245,9 @@ export component MailReadingPane inherits FocusScope {
                                                     width: selection-bar-row.preferred-width;
                                                     height: selection-bar-row.preferred-height;
                                                     x: clamp(self.center-x - self.width / 2, self.min-x, self.max-x);
-                                                    y: self.above-y >= -email-scroll.content-y + 8px ? self.above-y : self.below-y;
+                                                    y: self.above-y >= self.visible-top ? min(self.above-y, self.visible-bottom)
+                                                        : self.below-y <= self.visible-bottom ? max(self.below-y, self.visible-top)
+                                                        : self.visible-top;
                                                     border-radius: LayoutMetrics.container-radius;
                                                     border-width: 1px;
                                                     border-color: root.border;
@@ -2256,12 +2262,14 @@ export component MailReadingPane inherits FocusScope {
                                                         for action in [
                                                             { id: "copy", label: @tr("Copy") },
                                                             { id: "select-all", label: @tr("Select all") },
-                                                            { id: "ask-ai", label: @tr("Ask AI") },
+                                                            { id: "explain", label: @tr("Explain") },
                                                         ] : Rectangle {
                                                             min-width: bar-label.preferred-width + 20px;
-                                                            height: LayoutMetrics.medium-control-height;
+                                                            height: LayoutMetrics.touch-target;
                                                             border-radius: LayoutMetrics.corner-radius;
-                                                            background: bar-touch.has-hover ? root.control-bg : transparent;
+                                                            background: bar-touch.pressed ? AppTheme.control-on
+                                                                : bar-touch.has-hover ? root.control-bg
+                                                                : transparent;
                                                             accessible-role: button;
                                                             accessible-label: action.label;
                                                             accessible-action-default => { bar-touch.clicked(); }
@@ -2279,9 +2287,10 @@ export component MailReadingPane inherits FocusScope {
                                                                     if action.id == "copy" {
                                                                         root.copy-to-clipboard(root.selected_text);
                                                                         root.copy_email_status("Copied selected text");
+                                                                        EmailReader.command("clear-selection");
                                                                     } else if action.id == "select-all" {
                                                                         root.select-email-text();
-                                                                    } else if action.id == "ask-ai" {
+                                                                    } else if action.id == "explain" {
                                                                         AiSummary.ask(-1, root.selected-text);
                                                                     }
                                                                 }

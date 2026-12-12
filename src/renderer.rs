@@ -244,12 +244,18 @@ pub struct GpuEmailRenderer {
     /// The word, or paragraph, a double click, triple click or long press
     /// selected, which a drag that follows grows from and never shrinks below.
     pub(crate) selection_unit: Option<(NodeId, usize, usize)>,
-    /// Cached inline-root order while dragging a unit selection, cleared with
-    /// the selection so DOM walks don't repeat on every pointer move.
+    /// Cached inline-root order for the current document (updated when a
+    /// document loads or a `<details>` section toggles), so handle sorting and
+    /// word drags don't walk the DOM on every repaint or pointer move.
     pub(crate) unit_order: Vec<NodeId>,
     /// Where a long press landed, so small finger jitter before lifting
     /// doesn't grow the selection until the pointer moves past touch slop.
     pub(crate) long_press_origin: Option<(f32, f32)>,
+    /// Which selection endpoint an active touch handle drag moves (`Some(true)`
+    /// for `selection_anchor`, `Some(false)` for `selection_focus`), chosen in
+    /// text order when the drag starts so `anchor` and `focus` keep their
+    /// keyboard meaning.
+    pub(crate) handle_drags_anchor: Option<bool>,
     pub(crate) click_count: u8,
     pub(crate) find_matches: Vec<FindMatch>,
     pub(crate) find_index: usize,
@@ -315,6 +321,7 @@ impl GpuEmailRenderer {
             selection_unit: None,
             unit_order: Vec::new(),
             long_press_origin: None,
+            handle_drags_anchor: None,
             click_count: 0,
             find_matches: Vec::new(),
             find_index: 0,
@@ -515,14 +522,15 @@ impl GpuEmailRenderer {
         {
             self.notice = Some(LIMITED_SURFACE.into());
         }
+        self.unit_order = details::inline_roots(&email.document);
         self.email = Some(email);
         self.layout_count += 1;
         self.metadata_revision += 1;
         self.selection_anchor = None;
         self.selection_focus = None;
         self.selection_unit = None;
-        self.unit_order.clear();
         self.long_press_origin = None;
+        self.handle_drags_anchor = None;
         self.painted_marks = PaintedMarks::default();
         self.find_matches.clear();
         self.find_query.clear();
@@ -624,6 +632,10 @@ impl GpuEmailRenderer {
         self.painted_marks = PaintedMarks::default();
         self.selection_anchor = None;
         self.selection_focus = None;
+        self.selection_unit = None;
+        self.unit_order.clear();
+        self.long_press_origin = None;
+        self.handle_drags_anchor = None;
         self.metadata_revision += 1;
         self.resource_poll_ticks.store(0, Ordering::Release);
         self.backend.borrow_mut().cpu_painter = None;

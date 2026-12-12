@@ -882,28 +882,49 @@ fn ctrl_a_unicode_shift_caret_and_selection_restore() {
     r.handle_pointer_event(15.0, 10.0, "long-press", InputModifiers::default());
     r.handle_pointer_event(15.0, 10.0, "up", InputModifiers::default());
     assert_eq!(r.selected_text().as_deref(), Some("Cafe\u{301}"));
-    // A small finger roll within touch slop right after a long press near the
-    // edge of a word does not pull in the adjacent space or word.
-    r.clear_selection();
+}
+
+#[test]
+fn touch_long_press_selection_slop_word_drag_and_handle_order() {
+    const BODY: &str = "<body style='margin:0;font-size:16px'>Cafe\u{301} hello <a href='https://example.com'>linked</a> world</body>";
+    let mut r = renderer(BODY);
+    assert!(!r.unit_order.is_empty());
+
+    // A small finger roll within 8px screen touch slop right after a long press
+    // near the edge of a word does not pull in the adjacent space or word.
     r.handle_pointer_event(28.0, 10.0, "long-press", InputModifiers::default());
     r.handle_pointer_event(34.0, 10.0, "move", InputModifiers::default());
     r.handle_pointer_event(34.0, 10.0, "up", InputModifiers::default());
     assert_eq!(r.selected_text().as_deref(), Some("Cafe\u{301}"));
-    assert!(r.unit_order.is_empty());
-    // A finger that shifts inside the word before it lifts keeps the word.
+
+    // Touch slop scales with zoom so 8 screen pixels stays 8 screen pixels:
+    // at 200% zoom, a 3px document move (6px on screen) stays inside slop.
+    r.set_zoom(2.0);
+    r.clear_selection();
+    assert!(!r.unit_order.is_empty());
+    r.handle_pointer_event(28.0, 10.0, "long-press", InputModifiers::default());
+    r.handle_pointer_event(31.0, 10.0, "move", InputModifiers::default());
+    r.handle_pointer_event(31.0, 10.0, "up", InputModifiers::default());
+    assert_eq!(r.selected_text().as_deref(), Some("Cafe\u{301}"));
+    r.set_zoom(1.0);
+
+    // A finger that shifts inside the word before lifting keeps the word.
     r.clear_selection();
     r.handle_pointer_event(15.0, 10.0, "long-press", InputModifiers::default());
     r.handle_pointer_event(5.0, 10.0, "move", InputModifiers::default());
     r.handle_pointer_event(5.0, 10.0, "up", InputModifiers::default());
     assert_eq!(r.selected_text().as_deref(), Some("Cafe\u{301}"));
-    // Dragging past touch slop after a long press takes whole words.
+
+    // Dragging past touch slop after a long press grows whole words.
     r.clear_selection();
     r.handle_pointer_event(15.0, 10.0, "long-press", InputModifiers::default());
     r.handle_pointer_event(55.0, 10.0, "move", InputModifiers::default());
     r.handle_pointer_event(55.0, 10.0, "up", InputModifiers::default());
     assert_eq!(r.selected_text().as_deref(), Some("Cafe\u{301} hello"));
-    // A backward drag keeps selection carets in text order (start before end)
-    // both during the drag and after lifting the finger.
+
+    // A backward drag draws carets in text order (start before end) while
+    // keeping selection_focus at the dragged (earlier) end for keyboard
+    // navigation and focus_caret() scrolling.
     r.clear_selection();
     r.handle_pointer_event(55.0, 10.0, "long-press", InputModifiers::default());
     r.handle_pointer_event(15.0, 10.0, "move", InputModifiers::default());
@@ -913,7 +934,16 @@ fn ctrl_a_unicode_shift_caret_and_selection_restore() {
     assert_eq!(r.selected_text().as_deref(), Some("Cafe\u{301} hello"));
     let (lift_start, lift_end) = r.selection_carets();
     assert!(lift_start.valid && lift_end.valid && lift_start.x < lift_end.x);
-    assert!(r.unit_order.is_empty());
+    assert_eq!(r.focus_caret().x, lift_start.x);
+    assert!(!r.unit_order.is_empty());
+
+    // Dragging the start handle after a backward drag moves the earlier end
+    // (selection_focus) rather than the later anchor.
+    let anchor_before = r.selection_anchor;
+    r.handle_pointer_event(35.0, 10.0, "extend-start", InputModifiers::default());
+    r.handle_pointer_event(0.0, 0.0, "up", InputModifiers::default());
+    assert_eq!(r.selection_anchor, anchor_before);
+    assert_eq!(r.selected_text().as_deref(), Some(" hello"));
 }
 
 #[test]

@@ -47,7 +47,7 @@ impl GpuEmailRenderer {
                     self.click_count = 2;
                 }
                 self.selection_unit = None;
-                self.unit_order.clear();
+                self.handle_drags_anchor = None;
                 self.long_press_origin = (kind == "long-press").then_some((x, y));
                 if let Some((id, offset)) = email.document.find_text_position(x, y) {
                     if !mods.shift || self.selection_anchor.is_none() {
@@ -62,7 +62,6 @@ impl GpuEmailRenderer {
                             self.selection_anchor = Some((id, range.start));
                             self.selection_focus = Some((id, range.end));
                             self.selection_unit = Some((id, range.start, range.end));
-                            self.unit_order = details::inline_roots(&email.document);
                         }
                     }
                 } else {
@@ -86,10 +85,10 @@ impl GpuEmailRenderer {
                 {
                     self.press_section = None;
                 }
-                let within_long_press_slop = self.long_press_origin.is_some_and(|(ox, oy)| {
-                    (x - ox).abs() <= LONG_PRESS_TOUCH_SLOP
-                        && (y - oy).abs() <= LONG_PRESS_TOUCH_SLOP
-                });
+                let slop = LONG_PRESS_TOUCH_SLOP / self.zoom;
+                let within_long_press_slop = self
+                    .long_press_origin
+                    .is_some_and(|(ox, oy)| (x - ox).abs() <= slop && (y - oy).abs() <= slop);
                 if !within_long_press_slop {
                     self.long_press_origin = None;
                     if let Some(pos) = email.document.find_text_position(x, y) {
@@ -99,9 +98,6 @@ impl GpuEmailRenderer {
                             // first one, so a finger that shifts a little while it
                             // lifts doesn't cut the word short.
                             let whole = self.click_count == 3;
-                            if self.unit_order.is_empty() {
-                                self.unit_order = details::inline_roots(&email.document);
-                            }
                             let rank = |id: NodeId, offset: usize| {
                                 (
                                     self.unit_order
@@ -133,17 +129,7 @@ impl GpuEmailRenderer {
                 self.pointer_down = false;
                 self.selection_unit = None;
                 self.long_press_origin = None;
-                if let (Some(anchor), Some(focus)) = (self.selection_anchor, self.selection_focus) {
-                    let order = if self.unit_order.is_empty() {
-                        details::inline_roots(&email.document)
-                    } else {
-                        std::mem::take(&mut self.unit_order)
-                    };
-                    let (start, end) = ordered_positions(&order, anchor, focus);
-                    self.selection_anchor = Some(start);
-                    self.selection_focus = Some(end);
-                }
-                self.unit_order.clear();
+                self.handle_drags_anchor = None;
                 if let Some((_, _, url)) = self.press_link.take()
                     && link.as_ref() == Some(&url)
                     && self.click_count == 1
@@ -160,10 +146,23 @@ impl GpuEmailRenderer {
             }
             "extend-start" | "extend-end" => {
                 self.selection_unit = None;
-                self.unit_order.clear();
                 self.long_press_origin = None;
-                if let Some(pos) = email.document.find_text_position(x, y) {
+                let drags_anchor = *self.handle_drags_anchor.get_or_insert_with(|| {
+                    let anchor_first = match (self.selection_anchor, self.selection_focus) {
+                        (Some(anchor), Some(focus)) => {
+                            position_rank(&self.unit_order, anchor)
+                                <= position_rank(&self.unit_order, focus)
+                        }
+                        _ => true,
+                    };
                     if kind == "extend-start" {
+                        anchor_first
+                    } else {
+                        !anchor_first
+                    }
+                });
+                if let Some(pos) = email.document.find_text_position(x, y) {
+                    if drags_anchor {
                         self.selection_anchor = Some(pos);
                     } else {
                         self.selection_focus = Some(pos);
@@ -175,8 +174,8 @@ impl GpuEmailRenderer {
                 self.press_link = None;
                 self.press_section = None;
                 self.selection_unit = None;
-                self.unit_order.clear();
                 self.long_press_origin = None;
+                self.handle_drags_anchor = None;
             }
             _ => {}
         }
@@ -212,10 +211,13 @@ impl GpuEmailRenderer {
         self.selection_anchor = None;
         self.selection_focus = None;
         self.selection_unit = None;
-        self.unit_order.clear();
         self.long_press_origin = None;
+        self.handle_drags_anchor = None;
         details::toggle(&mut email.document, section);
         self.relayout_now();
+        if let Some(email) = self.email.as_ref() {
+            self.unit_order = details::inline_roots(&email.document);
+        }
     }
     pub fn take_activation(&mut self) -> Option<String> {
         self.activation.take()
@@ -235,8 +237,8 @@ impl GpuEmailRenderer {
         self.selection_anchor = None;
         self.selection_focus = None;
         self.selection_unit = None;
-        self.unit_order.clear();
         self.long_press_origin = None;
+        self.handle_drags_anchor = None;
         self.paint_dirty = true;
     }
     pub(super) fn move_selection(&mut self, key: Key, mods: InputModifiers) {
@@ -512,54 +514,50 @@ impl GpuEmailRenderer {
 }
 
 impl GpuEmailRenderer {
-    pub fn selection_carets(&self) -> (crate::ReaderCaret, crate::ReaderCaret) {
-        let caret = |pos: Option<(NodeId, usize)>| -> crate::ReaderCaret {
-            let Some((id, offset)) = pos else {
-                return Default::default();
-            };
-            let Some(node) = self.email.as_ref().and_then(|e| e.document.get_node(id)) else {
-                return Default::default();
-            };
-            let Some(inline) = node
-                .element_data()
-                .and_then(|e| e.inline_layout_data.as_ref())
-            else {
-                return Default::default();
-            };
-            let rect = Cursor::from_byte_index(&inline.layout, offset, Affinity::Downstream)
-                .geometry(&inline.layout, 1.0);
-            let origin = node.absolute_position(0.0, 0.0);
-            let layout = node.final_layout();
-            crate::ReaderCaret {
-                x: (origin.x
-                    + layout.border.left
-                    + layout.padding.left
-                    + rect.x0 as f32 / inline.layout.scale())
-                    * self.zoom,
-                y: (origin.y
-                    + layout.border.top
-                    + layout.padding.top
-                    + rect.y0 as f32 / inline.layout.scale())
-                    * self.zoom,
-                height: (rect.y1 - rect.y0) as f32 / inline.layout.scale() * self.zoom,
-                valid: true,
-            }
+    fn caret_at(&self, pos: Option<(NodeId, usize)>) -> crate::ReaderCaret {
+        let Some((id, offset)) = pos else {
+            return Default::default();
         };
+        let Some(node) = self.email.as_ref().and_then(|e| e.document.get_node(id)) else {
+            return Default::default();
+        };
+        let Some(inline) = node
+            .element_data()
+            .and_then(|e| e.inline_layout_data.as_ref())
+        else {
+            return Default::default();
+        };
+        let rect = Cursor::from_byte_index(&inline.layout, offset, Affinity::Downstream)
+            .geometry(&inline.layout, 1.0);
+        let origin = node.absolute_position(0.0, 0.0);
+        let layout = node.final_layout();
+        crate::ReaderCaret {
+            x: (origin.x
+                + layout.border.left
+                + layout.padding.left
+                + rect.x0 as f32 / inline.layout.scale())
+                * self.zoom,
+            y: (origin.y
+                + layout.border.top
+                + layout.padding.top
+                + rect.y0 as f32 / inline.layout.scale())
+                * self.zoom,
+            height: (rect.y1 - rect.y0) as f32 / inline.layout.scale() * self.zoom,
+            valid: true,
+        }
+    }
+    pub fn focus_caret(&self) -> crate::ReaderCaret {
+        self.caret_at(self.selection_focus)
+    }
+    pub fn selection_carets(&self) -> (crate::ReaderCaret, crate::ReaderCaret) {
         let (start, end) = match (self.selection_anchor, self.selection_focus) {
             (Some(anchor), Some(focus)) => {
-                let order = if !self.unit_order.is_empty() {
-                    std::borrow::Cow::Borrowed(self.unit_order.as_slice())
-                } else if let Some(email) = self.email.as_ref() {
-                    std::borrow::Cow::Owned(details::inline_roots(&email.document))
-                } else {
-                    std::borrow::Cow::Borrowed(&[][..])
-                };
-                let (s, e) = ordered_positions(&order, anchor, focus);
+                let (s, e) = ordered_positions(&self.unit_order, anchor, focus);
                 (Some(s), Some(e))
             }
             other => other,
         };
-        (caret(start), caret(end))
+        (self.caret_at(start), self.caret_at(end))
     }
     pub fn selection_bookmark(&self) -> Option<(usize, usize)> {
         let email = self.email.as_ref()?;
@@ -652,6 +650,13 @@ fn unit_at(
     )
 }
 
+fn position_rank(order: &[NodeId], (id, offset): (NodeId, usize)) -> (usize, usize) {
+    (
+        order.iter().position(|&n| n == id).unwrap_or(usize::MAX),
+        offset,
+    )
+}
+
 /// Order two text positions by their place in `order` (inline-root order, then
 /// byte offset) so the start handle always precedes the end handle.
 fn ordered_positions(
@@ -659,11 +664,9 @@ fn ordered_positions(
     a: (NodeId, usize),
     b: (NodeId, usize),
 ) -> ((NodeId, usize), (NodeId, usize)) {
-    let rank = |(id, offset): (NodeId, usize)| {
-        (
-            order.iter().position(|&n| n == id).unwrap_or(usize::MAX),
-            offset,
-        )
-    };
-    if rank(a) <= rank(b) { (a, b) } else { (b, a) }
+    if position_rank(order, a) <= position_rank(order, b) {
+        (a, b)
+    } else {
+        (b, a)
+    }
 }
