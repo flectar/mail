@@ -1021,6 +1021,27 @@ export component MailReadingPane inherits FocusScope {
     pure function header-scroll-y(header-y: length) -> length {
         return min(0px, message-fade.fade-height - header-y);
     }
+    // How far the message scrolls. The scroll view takes the wheel only
+    // while there is some, so a scroll set past it would stay there, with
+    // the first card of a short thread under the fade.
+    private property <length> email-scroll-range: max(0px, email-scroll.content-height - email-scroll.visible-height);
+    // Where an opened message wants the scroll. Its body reports its height
+    // only once it renders, which moves the range, so the scroll keeps
+    // aiming here until the user or the app moves it.
+    private property <length> opening-scroll-y: 0px;
+    private property <bool> follows-opening-scroll: false;
+    function open-scroll-at(y: length) {
+        root.opening-scroll-y = y;
+        root.follows-opening-scroll = true;
+        root.accordion-scroll-y = max(-root.email-scroll-range, y);
+    }
+    changed email-scroll-range => {
+        // The opening keeps the body below the heading, so the app's scroll
+        // into the body stays at its top.
+        if root.follows-opening-scroll {
+            root.accordion-scroll-y = max(-root.email-scroll-range, root.opening-scroll-y);
+        }
+    }
     changed selected-thread-index => {
         root.restart-content-reveal();
         root.apply-email-scroll(0px);
@@ -1028,8 +1049,8 @@ export component MailReadingPane inherits FocusScope {
         // very large conversation. Renderer-local scrolling remains at the
         // top of that message's body. The target, not the animated
         // selected-header-y, counts the messages kept open above it.
-        root.accordion-scroll-y = root.header-scroll-y(root.accordion-selected-index * root.thread-item-stride
-            + root.kept-open-above(root.thread-messages[root.accordion-selected-index]));
+        root.open-scroll-at(root.header-scroll-y(root.accordion-selected-index * root.thread-item-stride
+            + root.kept-open-above(root.thread-messages[root.accordion-selected-index])));
         heading-scroll.show();
     }
     changed body-drawn => {
@@ -1038,7 +1059,7 @@ export component MailReadingPane inherits FocusScope {
     }
     changed alternate-body-active => {
         root.apply-email-scroll(0px);
-        root.accordion-scroll-y = root.header-scroll-y(root.selected-header-y);
+        root.open-scroll-at(root.header-scroll-y(root.selected-header-y));
         email-scroll.content-x = 0px;
         root.report-email-scroll();
         heading-scroll.show();
@@ -1046,6 +1067,7 @@ export component MailReadingPane inherits FocusScope {
     changed email-scroll-y => {
         if root.email-scroll-y != root.applied-email-scroll-y {
             root.applied-email-scroll-y = root.email-scroll-y;
+            root.follows-opening-scroll = false;
             root.accordion-scroll-y = root.email-scroll-y == 0px
                 ? (root.alternate-body-active ? root.header-scroll-y(root.selected-header-y) : 0px)
                 : root.email-scroll-y - root.message-body-y;
@@ -1063,6 +1085,7 @@ export component MailReadingPane inherits FocusScope {
         && email-scroll.content-width > email-scroll.visible-width ? 14px : 0px;
     // After the user scrolls the message.
     function sync-email-scroll() {
+        root.follows-opening-scroll = false;
         root.apply-email-scroll(min(0px, email-scroll.content-y + root.message-body-y));
         root.report-email-scroll();
         heading-scroll.user-scrolled();
@@ -1128,7 +1151,8 @@ export component MailReadingPane inherits FocusScope {
                 if screen-y < root.heading-cover + 28px || screen-y > email-surface.height - 28px {
                     let step = screen-y < root.heading-cover + 28px ? 16px : -16px;
                     let old = root.accordion-scroll-y;
-                    root.accordion-scroll-y = max(-max(0px,email-scroll.content-height - email-scroll.visible-height), min(0px,old + step));
+                    root.follows-opening-scroll = false;
+                    root.accordion-scroll-y = max(-root.email-scroll-range, min(0px,old + step));
                     root.drag-y += (old - root.accordion-scroll-y) / 1px;
                     root.apply-email-scroll(min(0px, root.accordion-scroll-y + root.message-body-y));
                     root.email-pointer-event(root.drag-x,root.drag-y,root.drag-kind,false,false,false,false);
