@@ -1,0 +1,382 @@
+diff --git a/crates/i-slint-renderer-software/draw_functions.rs b/crates/i-slint-renderer-software/draw_functions.rs
+index ee3321d..08a3f4e 100644
+--- a/crates/i-slint-renderer-software/draw_functions.rs
++++ b/crates/i-slint-renderer-software/draw_functions.rs
+@@ -7,6 +7,7 @@
+ //! This is the module for the functions that are drawing the pixels
+ //! on the line buffer
+ 
++use super::scene::texture_offset;
+ use super::{Fixed, PhysicalLength, PhysicalRect};
+ use crate::scene::{
+     GradientFactor, GradientPosition, LinearGradientPosition, PremultipliedGradientStop,
+@@ -36,27 +37,29 @@ pub(super) fn draw_texture_line(
+     } = *texture;
+ 
+     let source_size = texture.source_size().cast::<i32>();
++    let source_width = source_size.width;
++    let source_height = source_size.height;
+     let len = line_buffer.len();
++    if len == 0 {
++        return;
++    }
+     let y = line - span.origin.y_length();
+-    let y = if rotation.mirror_width() { span.size.height - y.get() - 1 } else { y.get() } as i32;
+-
+-    let off_y = Fixed::<i32, 8>::from_fixed(off_y);
+-    let dx = Fixed::<i32, 8>::from_fixed(dx);
+-    let dy = Fixed::<i32, 8>::from_fixed(dy);
+-    let off_x = Fixed::<i32, 8>::from_fixed(off_x);
++    let y = (if rotation.mirror_width() { span.size.height - y.get() - 1 } else { y.get() }) as i32;
+     let bpp = format.bpp();
++    let sdf_delta = Fixed::<i32, 8>::from_fixed(dy).max(Fixed(1));
+ 
+     if !rotation.is_transpose() {
+         let mut delta = dx;
+-        let row = off_y + dy * y;
++        let row = texture_offset(off_y, dy, y, source_height);
+         // The position where to start in the image array for a this row
+-        let row_offset = (row.truncate() % source_size.height) as usize * pixel_stride as usize;
++        let row_offset =
++            (row.truncate().rem_euclid(source_height) as usize) * pixel_stride as usize;
+         let mut tile_start = 0;
+ 
+         // the size of the tile in physical pixels in the target
+-        let tile_len = (Fixed::from_integer(source_size.width) / delta) as usize;
++        let tile_len = (Fixed::from_integer(source_width) / delta) as usize;
+         // the amount of missing image pixel on one tile
+-        let mut remainder = Fixed::from_integer(source_size.width) % delta;
++        let mut remainder = Fixed::from_integer(source_width) % delta;
+         // The position in image pixel where to get the image
+         let mut pos;
+         // the end index in the target buffer
+@@ -64,20 +67,19 @@ pub(super) fn draw_texture_line(
+         // the accumulated error in image pixels
+         let mut acc_err;
+         if rotation.mirror_height() {
+-            let o = (off_x + (delta * (extra_clip_end as i32 + len as i32 - 1)))
+-                % Fixed::from_integer(source_size.width);
++            let o =
++                texture_offset(off_x, delta, extra_clip_end as i32 + len as i32 - 1, source_width);
+             pos = o;
+-            tile_start = source_size.width;
++            tile_start = source_width;
+             end = (o / delta) as usize + 1;
+             acc_err = -delta + o % delta;
+             delta = -delta;
+             remainder = -remainder;
+         } else {
+-            let o =
+-                (off_x + delta * extra_clip_begin as i32) % Fixed::from_integer(source_size.width);
++            let o = texture_offset(off_x, delta, extra_clip_begin as i32, source_width);
+             pos = o;
+-            end = ((Fixed::from_integer(source_size.width) - o) / delta) as usize;
+-            acc_err = (Fixed::from_integer(source_size.width) - o) % delta;
++            end = ((Fixed::from_integer(source_width) - o) / delta) as usize;
++            acc_err = (Fixed::from_integer(source_width) - o) % delta;
+             if acc_err != Fixed::default() {
+                 acc_err = delta - acc_err;
+                 end += 1;
+@@ -103,7 +105,7 @@ pub(super) fn draw_texture_line(
+                     data,
+                     alpha,
+                     colorize,
+-                    (pixel_stride as usize, dy),
++                    (pixel_stride as usize, sdf_delta),
+                     #[inline(always)]
+                     |bpp| {
+                         let p =
+@@ -131,30 +133,33 @@ pub(super) fn draw_texture_line(
+             end = end.min(len);
+         }
+     } else {
+-        let col = off_x + dx * y;
++        let col = texture_offset(off_x, dx, y, source_width);
+         let col_fract = col.fract();
+-        let col = (col.truncate() % source_size.width) as usize * bpp;
++        let col = (col.truncate().rem_euclid(source_width) as usize) * bpp;
+         let stride = pixel_stride as usize * bpp;
+         let mut row_delta = dy;
+-        let tile_len = (Fixed::from_integer(source_size.height) / row_delta) as usize;
+-        let mut remainder = Fixed::from_integer(source_size.height) % row_delta;
++        let tile_len = (Fixed::from_integer(source_height) / row_delta) as usize;
++        let mut remainder = Fixed::from_integer(source_height) % row_delta;
+         let mut end;
+         let mut row_init = Fixed::default();
+         let mut row;
+         let mut acc_err;
+         if rotation.mirror_height() {
+-            row_init = Fixed::from_integer(source_size.height);
+-            row = (off_y + (row_delta * (extra_clip_end as i32 + len as i32 - 1)))
+-                % Fixed::from_integer(source_size.height);
++            row_init = Fixed::from_integer(source_height);
++            row = texture_offset(
++                off_y,
++                row_delta,
++                extra_clip_end as i32 + len as i32 - 1,
++                source_height,
++            );
+             end = (row / row_delta) as usize + 1;
+             acc_err = -row_delta + row % row_delta;
+             row_delta = -row_delta;
+             remainder = -remainder;
+         } else {
+-            row = (off_y + row_delta * extra_clip_begin as i32)
+-                % Fixed::from_integer(source_size.height);
+-            end = ((Fixed::from_integer(source_size.height) - row) / row_delta) as usize;
+-            acc_err = (Fixed::from_integer(source_size.height) - row) % row_delta;
++            row = texture_offset(off_y, row_delta, extra_clip_begin as i32, source_height);
++            end = ((Fixed::from_integer(source_height) - row) / row_delta) as usize;
++            acc_err = (Fixed::from_integer(source_height) - row) % row_delta;
+             if acc_err != Fixed::default() {
+                 acc_err = row_delta - acc_err;
+                 end += 1;
+@@ -169,7 +174,7 @@ pub(super) fn draw_texture_line(
+                 data,
+                 alpha,
+                 colorize,
+-                (stride, dy),
++                (stride, sdf_delta),
+                 #[inline(always)]
+                 |_| {
+                     let pos = (row.truncate() as usize * stride + col, col_fract, row.fract());
+@@ -2106,8 +2111,8 @@ fn unscaled_texture_line_wraps_into_next_tile() {
+             extra: SceneTextureExtra {
+                 dx: Fixed::from_integer(1),
+                 dy: Fixed::from_integer(1),
+-                off_x: Fixed(24),
+-                off_y: Fixed(0),
++                off_x: super::scene::TextureStep::from_fixed(Fixed::<u16, 4>(24)),
++                off_y: super::scene::TextureStep::default(),
+                 colorize: Color::default(),
+                 alpha: 0xff,
+                 rotation: Default::default(),
+diff --git a/crates/i-slint-renderer-software/lib.rs b/crates/i-slint-renderer-software/lib.rs
+index 863d90e..e8fe05e 100644
+--- a/crates/i-slint-renderer-software/lib.rs
++++ b/crates/i-slint-renderer-software/lib.rs
+@@ -2839,23 +2839,30 @@ impl<'a, T: ProcessScene> SceneBuilder<'a, T> {
+                             continue;
+                         }
+ 
+-                        let delta32 = Fixed::<i32, 8>::from_fixed(scale_delta);
++                        let delta = TextureStep::from_fixed(scale_delta);
+                         let normalize = |x: Fixed<i32, 8>| {
+                             if x < Fixed::from_integer(0) { x + Fixed::from_integer(1) } else { x }
+                         };
+-                        let fract_x = normalize((-glyph.x) - Fixed::from_integer(gl_x.get()));
+-                        let off_x = delta32 * off_x as i32 + fract_x;
+-                        let fract_y = normalize(glyph.y - Fixed::from_integer(gl_y.get()));
+-                        let off_y = delta32 * off_y as i32 + fract_y;
++                        let map_len = glyph.alpha_map.as_slice().len() - 1;
++                        let (map_width, map_height) =
++                            crate::scene::alpha_map_dimensions(map_len, pixel_stride);
++                        let fract_x = TextureStep::from_fixed(normalize(
++                            (-glyph.x) - Fixed::from_integer(gl_x.get() as _),
++                        ));
++                        let off_x = texture_offset(fract_x, delta, off_x as i32, map_width);
++                        let fract_y = TextureStep::from_fixed(normalize(
++                            glyph.y - Fixed::from_integer(gl_y.get() as _),
++                        ));
++                        let off_y = texture_offset(fract_y, delta, off_y as i32, map_height);
+                         let extra = SceneTextureExtra {
+                             colorize: color,
+                             // color already is mixed with global alpha
+                             alpha: color.alpha(),
+                             rotation: self.rotation.orientation,
+-                            dx: scale_delta,
+-                            dy: scale_delta,
+-                            off_x: Fixed::try_from_fixed(off_x).unwrap(),
+-                            off_y: Fixed::try_from_fixed(off_y).unwrap(),
++                            dx: delta.max(Fixed(1)),
++                            dy: delta.max(Fixed(1)),
++                            off_x,
++                            off_y,
+                         };
+                         let geometry = geometry.transformed(self.rotation);
+                         match &glyph.alpha_map {
+diff --git a/crates/i-slint-renderer-software/scene.rs b/crates/i-slint-renderer-software/scene.rs
+index 5a97a6b..1823341 100644
+--- a/crates/i-slint-renderer-software/scene.rs
++++ b/crates/i-slint-renderer-software/scene.rs
+@@ -424,14 +424,47 @@ impl<'a> SceneTexture<'a> {
+     }
+ }
+ 
++// i16 texture bounds make Q16 fit in i32, including negated steps.
++const TEXTURE_STEP_SHIFT: usize = 16;
++pub(super) type TextureStep = Fixed<i32, TEXTURE_STEP_SHIFT>;
++
++pub(super) fn texture_offset(
++    offset: TextureStep,
++    step: TextureStep,
++    index: i32,
++    source_size: i32,
++) -> TextureStep {
++    let modulus = (source_size as i64) << TEXTURE_STEP_SHIFT;
++    Fixed(((offset.0 as i64 + step.0 as i64 * index as i64).rem_euclid(modulus)) as i32)
++}
++
++pub(super) fn alpha_map_dimensions(map_len: usize, pixel_stride: u16) -> (i32, i32) {
++    let stride = pixel_stride as usize;
++    let width = if map_len.is_multiple_of(stride) { stride } else { map_len % stride } as i32;
++    let height = map_len.div_ceil(stride) as i32;
++    (width, height)
++}
++
++pub(super) fn texture_step(source_size: i32, destination_size: i32) -> TextureStep {
++    let step = Fixed::<i32, TEXTURE_STEP_SHIFT>::from_fraction(source_size, destination_size);
++    let last = step.0 as i64 * (destination_size - 1) as i64;
++    let last_pixel = ((source_size - 1) as i64) << TEXTURE_STEP_SHIFT;
++    if source_size < destination_size && last < last_pixel {
++        Fixed(step.0 + 1).max(Fixed(1))
++    } else {
++        step.max(Fixed(1))
++    }
++}
++
+ #[derive(Clone, Copy, Debug)]
+ pub struct SceneTextureExtra {
+     /// Delta x: the amount of "image pixel" that we need to skip for each physical pixel in the target buffer
+-    pub dx: Fixed<u16, 8>,
+-    pub dy: Fixed<u16, 8>,
+-    /// Offset which is the coordinate of the "image pixel" which going to be drawn at location SceneItem::pos
+-    pub off_x: Fixed<u16, 4>,
+-    pub off_y: Fixed<u16, 4>,
++    pub dx: TextureStep,
++    pub dy: TextureStep,
++    /// Q16 offset in source pixels for the destination pixel which is going to be drawn
++    /// at location SceneItem::pos
++    pub off_x: TextureStep,
++    pub off_y: TextureStep,
+     /// Color to colorize. When not transparent, consider that the image is an alpha map and always use that color.
+     /// The alpha of this color is ignored. (it is supposed to be mixed in `Self::alpha`)
+     pub colorize: Color,
+@@ -467,6 +500,11 @@ impl SceneTextureExtra {
+         };
+ 
+         let source_size = texture.source_size().cast::<i32>();
++        let (dst_width, dst_height) = if texture.rotation.is_transpose() {
++            (texture.dst_height, texture.dst_width)
++        } else {
++            (texture.dst_width, texture.dst_height)
++        };
+         let (dx, dy) = if let Some(tiling) = &texture.tiling {
+             offset -= euclid::vec2(tiling.offset_x, tiling.offset_y).cast();
+ 
+@@ -474,28 +512,32 @@ impl SceneTextureExtra {
+             let _ = tiling.gap_x;
+             let _ = tiling.gap_y;
+ 
+-            (Fixed::from_f32(tiling.scale_x)?, Fixed::from_f32(tiling.scale_y)?)
+-        } else {
+-            let (dst_w, dst_h) = if texture.rotation.is_transpose() {
+-                (texture.dst_height as i32, texture.dst_width as i32)
+-            } else {
+-                (texture.dst_width as i32, texture.dst_height as i32)
+-            };
+-            // Ensure at least 1/256 to avoid division by zero in draw_texture_line
+-            let dx = Fixed::<i32, 8>::from_fraction(source_size.width, dst_w).max(Fixed(1));
+-            let dy = Fixed::<i32, 8>::from_fraction(source_size.height, dst_h).max(Fixed(1));
++            let dx =
++                TextureStep::from_fixed(Fixed::<i32, 8>::from_f32(tiling.scale_x)?).max(Fixed(1));
++            let dy =
++                TextureStep::from_fixed(Fixed::<i32, 8>::from_f32(tiling.scale_y)?).max(Fixed(1));
+             (dx, dy)
++        } else {
++            (
++                texture_step(source_size.width, dst_width as i32),
++                texture_step(source_size.height, dst_height as i32),
++            )
+         };
++        Fixed::<u16, 8>::try_from_fixed(dx).ok()?;
++        Fixed::<u16, 8>::try_from_fixed(dy).ok()?;
++
++        let off_x = texture_offset(Fixed::default(), dx, offset.x, source_size.width);
++        let off_y = texture_offset(Fixed::default(), dy, offset.y, source_size.height);
+ 
+         Some((
+             Self {
+                 colorize: texture.colorize.unwrap_or_default(),
+                 alpha: texture.alpha,
+                 rotation: texture.rotation,
+-                dx: Fixed::try_from_fixed(dx).ok()?,
+-                dy: Fixed::try_from_fixed(dy).ok()?,
+-                off_x: Fixed::try_from_fixed(dx * offset.x).ok()?,
+-                off_y: Fixed::try_from_fixed(dy * offset.y).ok()?,
++                dx,
++                dy,
++                off_x,
++                off_y,
+             },
+             clipped_geometry.to_rect().cast(),
+         ))
+@@ -976,3 +1018,68 @@ fn touches_corner() {
+     // Zero radii have no corner at all.
+     assert!(!clip(PhysicalBorderRadius::default(), 0, 0, 0, 0).touches_corner(size));
+ }
++
++#[test]
++fn texture_positions_cover_upscaled_source_edges() {
++    for source_size in 1..=64 {
++        for destination_size in source_size..=4096 {
++            let step = texture_step(source_size, destination_size);
++            let first = texture_offset(Fixed(0), step, 0, source_size);
++            let last = texture_offset(Fixed(0), step, destination_size - 1, source_size);
++
++            assert_eq!(first.truncate(), 0, "{source_size} → {destination_size}");
++            assert_eq!(last.truncate(), source_size - 1, "{source_size} → {destination_size}");
++            assert!(last < Fixed::from_integer(source_size));
++
++            for sample in 0..=16 {
++                let index = sample * (destination_size - 1) / 16;
++                let forward = texture_offset(Fixed(0), step, index, source_size);
++                let reverse =
++                    texture_offset(last, -step, destination_size - 1 - index, source_size);
++                assert!(forward >= Fixed::default());
++                assert!(forward < Fixed::from_integer(source_size));
++                assert!(reverse >= Fixed::default());
++                assert!(reverse < Fixed::from_integer(source_size));
++            }
++        }
++    }
++
++    let last = texture_offset(Fixed(0), texture_step(32_766, 32_767), 32_766, 32_766);
++    assert_eq!(last.truncate(), 32_765);
++    assert!(last < Fixed::from_integer(32_766));
++
++    let max_dimension = texture_offset(Fixed(0), texture_step(32_767, 32_767), 32_766, 32_767);
++    assert_eq!(max_dimension.truncate(), 32_766);
++    assert!(max_dimension < Fixed::from_integer(32_767));
++
++    let max_accepted_step = texture_step(32_767, 128);
++    assert!(max_accepted_step.0 < (256 << TEXTURE_STEP_SHIFT));
++    assert!((-max_accepted_step).0 > i32::MIN);
++    let downscaled_position = texture_offset(Fixed(0), max_accepted_step, 127, 32_767);
++    assert!(downscaled_position < Fixed::from_integer(32_767));
++}
++
++#[test]
++fn upscaled_clipped_matches_unclipped_sample_columns() {
++    let sample_column = |step: TextureStep, clip_offset: i32, dest_pixel: i32, source_size: i32| {
++        let off = texture_offset(Fixed::default(), step, clip_offset, source_size);
++        texture_offset(off, step, dest_pixel, source_size).truncate().rem_euclid(source_size)
++    };
++    const PAIRS: &[(i32, i32)] = &[(3, 29), (5, 40), (5, 330), (50, 4000)];
++    for &(source, destination) in PAIRS {
++        let dx = texture_step(source, destination);
++        for clip in 0..destination {
++            let unclipped = sample_column(dx, 0, clip, source);
++            let clipped = sample_column(dx, clip, 0, source);
++            assert_eq!(
++                unclipped, clipped,
++                "{source}→{destination}: dest pixel {clip} should match unclipped"
++            );
++            for dest_pixel in 0..(destination - clip) {
++                let u = sample_column(dx, 0, clip + dest_pixel, source);
++                let c = sample_column(dx, clip, dest_pixel, source);
++                assert_eq!(u, c, "{source}→{destination} clip {clip} dest {dest_pixel}");
++            }
++        }
++    }
++}

@@ -38,8 +38,8 @@ blitz-paint = { path = "../../crates/blitz-paint" }
 # patches/smithay-clipboard/README.md explain.
 i-slint-backend-winit = { path = "../../crates/i-slint-backend-winit" }
 smithay-clipboard = { path = "../../crates/smithay-clipboard" }
-# Slint 1.19's software renderer panics on a rounded clip far out of view; see
-# patches/slint-renderer-software/README.md.
+# Slint 1.19's software renderer panics on a rounded clip far out of view and
+# cuts the edges of scaled pictures; see patches/slint-renderer-software/README.md.
 i-slint-renderer-software = { path = "../../crates/i-slint-renderer-software" }
 # Slint 1.19 stops a fling when the system asks for less motion, so lists
 # stop dead where the finger lifts; see patches/slint-core/README.md.
