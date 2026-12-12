@@ -882,6 +882,38 @@ fn ctrl_a_unicode_shift_caret_and_selection_restore() {
     r.handle_pointer_event(15.0, 10.0, "long-press", InputModifiers::default());
     r.handle_pointer_event(15.0, 10.0, "up", InputModifiers::default());
     assert_eq!(r.selected_text().as_deref(), Some("Cafe\u{301}"));
+    // A small finger roll within touch slop right after a long press near the
+    // edge of a word does not pull in the adjacent space or word.
+    r.clear_selection();
+    r.handle_pointer_event(28.0, 10.0, "long-press", InputModifiers::default());
+    r.handle_pointer_event(34.0, 10.0, "move", InputModifiers::default());
+    r.handle_pointer_event(34.0, 10.0, "up", InputModifiers::default());
+    assert_eq!(r.selected_text().as_deref(), Some("Cafe\u{301}"));
+    assert!(r.unit_order.is_empty());
+    // A finger that shifts inside the word before it lifts keeps the word.
+    r.clear_selection();
+    r.handle_pointer_event(15.0, 10.0, "long-press", InputModifiers::default());
+    r.handle_pointer_event(5.0, 10.0, "move", InputModifiers::default());
+    r.handle_pointer_event(5.0, 10.0, "up", InputModifiers::default());
+    assert_eq!(r.selected_text().as_deref(), Some("Cafe\u{301}"));
+    // Dragging past touch slop after a long press takes whole words.
+    r.clear_selection();
+    r.handle_pointer_event(15.0, 10.0, "long-press", InputModifiers::default());
+    r.handle_pointer_event(55.0, 10.0, "move", InputModifiers::default());
+    r.handle_pointer_event(55.0, 10.0, "up", InputModifiers::default());
+    assert_eq!(r.selected_text().as_deref(), Some("Cafe\u{301} hello"));
+    // A backward drag keeps selection carets in text order (start before end)
+    // both during the drag and after lifting the finger.
+    r.clear_selection();
+    r.handle_pointer_event(55.0, 10.0, "long-press", InputModifiers::default());
+    r.handle_pointer_event(15.0, 10.0, "move", InputModifiers::default());
+    let (drag_start, drag_end) = r.selection_carets();
+    assert!(drag_start.valid && drag_end.valid && drag_start.x < drag_end.x);
+    r.handle_pointer_event(15.0, 10.0, "up", InputModifiers::default());
+    assert_eq!(r.selected_text().as_deref(), Some("Cafe\u{301} hello"));
+    let (lift_start, lift_end) = r.selection_carets();
+    assert!(lift_start.valid && lift_end.valid && lift_start.x < lift_end.x);
+    assert!(r.unit_order.is_empty());
 }
 
 #[test]
