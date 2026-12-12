@@ -98,6 +98,7 @@ interface FlectarNativeModule {
     imagePath: string) => void;
   setNotificationAvailability?: (state: number) => void;
   notificationResponse?: (payload: string, openOnly: boolean) => void;
+  oauthRedirect?: (uri: string) => void;
 }
 
 @Entry
@@ -132,6 +133,14 @@ struct Index {
   };
   private appBackgroundHandler: () => void = (): void => {
     this.nativeModule?.suspendPreview?.();
+  };
+  private oauthRedirectHandler = (uri: string): void => {
+    if (this.nativeModule?.oauthRedirect !== undefined) {
+      AppStorage.setOrCreate('flectarOAuthRedirect', '');
+      this.nativeModule.oauthRedirect(uri);
+    } else {
+      AppStorage.setOrCreate('flectarOAuthRedirect', uri);
+    }
   };
   private notificationResponseHandler = (payload: string, openOnly?: boolean): void => {
     // Only the ability's word lets a payload act; anything else only opens,
@@ -178,6 +187,7 @@ struct Index {
       context.eventHub.on('flectarBackground', this.appBackgroundHandler);
       context.eventHub.on('flectarMemoryLevel', this.memoryLevelHandler);
       context.eventHub.on('flectarNotificationPayload', this.notificationResponseHandler);
+      context.eventHub.on('flectarOAuthRedirect', this.oauthRedirectHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'could not read the system color mode: %{public}s',
         (error as BusinessError).message);
@@ -231,6 +241,7 @@ struct Index {
       context.eventHub.off('flectarBackground', this.appBackgroundHandler);
       context.eventHub.off('flectarMemoryLevel', this.memoryLevelHandler);
       context.eventHub.off('flectarNotificationPayload', this.notificationResponseHandler);
+      context.eventHub.off('flectarOAuthRedirect', this.oauthRedirectHandler);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'background listener cleanup failed: %{public}s',
         (error as BusinessError).message);
@@ -751,6 +762,7 @@ struct Index {
     this.observeWindow();
     this.refreshNotificationAvailability();
     this.deliverPendingNotification();
+    this.deliverPendingOAuthRedirect();
   }
 
   // A notification that launched the app arrives before the XComponent has
@@ -764,6 +776,16 @@ struct Index {
     AppStorage.setOrCreate('flectarNotificationPayload', '');
     AppStorage.setOrCreate('flectarNotificationOpenOnly', true);
     this.nativeModule?.notificationResponse?.(pending, openOnly);
+  }
+
+  // A browser sign-in that returned while the page was still loading.
+  private deliverPendingOAuthRedirect(): void {
+    const pending = AppStorage.get<string>('flectarOAuthRedirect');
+    if (pending === undefined || pending.length === 0) {
+      return;
+    }
+    AppStorage.setOrCreate('flectarOAuthRedirect', '');
+    this.nativeModule?.oauthRedirect?.(pending);
   }
 
   private reportBridgeResult(

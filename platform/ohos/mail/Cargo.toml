@@ -19,6 +19,7 @@ default = ["scan-kit"]
 scan-kit = []
 
 [dependencies]
+async-trait = "0.1"
 libc = "0.2"
 flectar-mail = { path = "../../..", default-features = false, features = ["remote-content", "gpu-renderer"] }
 slint-ohos-backend = { path = "../backend" }
@@ -27,3 +28,6 @@ tokio = { version = "1", features = ["sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 url = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
