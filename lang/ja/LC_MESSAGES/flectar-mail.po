@@ -298,7 +298,7 @@ msgstr "API キー（サーバーが要求する場合）"
 
 #: ui/ai.slint:209 ui/components/account-mail-preferences.slint:665
 #: ui/dialogs/saved-search-dialog.slint:121 ui/network.slint:423
-#: ui/translation.slint:390 ui/views/mail-reading-pane.slint:2958
+#: ui/translation.slint:390 ui/views/mail-reading-pane.slint:2982
 msgid "Save"
 msgstr "保存"
 
@@ -830,7 +830,7 @@ msgstr "開く"
 
 #: ui/app.slint:312 ui/components/rule-editor.slint:69
 #: ui/views/mail-list-pane.slint:1103 ui/views/mail-list-pane.slint:2083
-#: ui/views/mail-reading-pane.slint:1362
+#: ui/views/mail-reading-pane.slint:1386
 msgid "Mark as read"
 msgstr "既読にする"
 
@@ -3717,7 +3717,7 @@ msgid "Could not mark message as read: {}"
 msgstr "メールを既読にできませんでした：{}"
 
 #: ui/app.slint:1078 ui/views/mail-reading-pane.slint:425
-#: ui/views/mail-reading-pane.slint:2009
+#: ui/views/mail-reading-pane.slint:2033
 msgid "Loading message…"
 msgstr "メールを読み込んでいます…"
 
@@ -4214,7 +4214,7 @@ msgstr "差出人情報を追加"
 #: ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695
 #: ui/link-services.slint:132 ui/network.slint:434
 #: ui/shared-mailboxes.slint:163 ui/views/files-view.slint:697
-#: ui/views/mail-reading-pane.slint:2953
+#: ui/views/mail-reading-pane.slint:2977
 msgid "Cancel"
 msgstr "キャンセル"
 
@@ -4720,7 +4720,7 @@ msgid "Setup for the chosen app"
 msgstr "選択したアプリの設定"
 
 #: ui/components/agent-access-page.slint:277 ui/device-sync.slint:1225
-#: ui/views/mail-reading-pane.slint:2299
+#: ui/views/mail-reading-pane.slint:2323
 msgid "Copy"
 msgstr "コピー"
 
@@ -5492,17 +5492,17 @@ msgid "Keep"
 msgstr "破棄しない"
 
 #: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:671
-#: ui/views/mail-reading-pane.slint:2682
+#: ui/views/mail-reading-pane.slint:2706
 msgid "Reply"
 msgstr "返信"
 
 #: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:672
-#: ui/views/mail-reading-pane.slint:2690
+#: ui/views/mail-reading-pane.slint:2714
 msgid "Reply all"
 msgstr "全員に返信"
 
 #: ui/components/composer-fields.slint:16 ui/views/mail-reading-pane.slint:673
-#: ui/views/mail-reading-pane.slint:2698
+#: ui/views/mail-reading-pane.slint:2722
 msgid "Forward"
 msgstr "転送"
 
@@ -6595,7 +6595,7 @@ msgstr "スターを付ける"
 
 #: ui/components/rule-editor.slint:72 ui/components/rule-editor.slint:82
 #: ui/views/mail-list-pane.slint:1077 ui/views/mail-list-pane.slint:2093
-#: ui/views/mail-reading-pane.slint:1381
+#: ui/views/mail-reading-pane.slint:1405
 msgid "Move to trash"
 msgstr "ゴミ箱に移動"
 
@@ -8574,7 +8574,7 @@ msgstr "最上位に作成"
 msgid "Inside “{}”"
 msgstr "「{}」内"
 
-#: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2900
+#: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2924
 msgid "Create label"
 msgstr "ラベルを作成"
 
@@ -9401,7 +9401,7 @@ msgid "Save settings"
 msgstr "設定を保存"
 
 #: ui/dialogs/rendering-info-dialog.slint:30
-#: ui/views/mail-reading-pane.slint:2786
+#: ui/views/mail-reading-pane.slint:2810
 msgid "About email rendering"
 msgstr "メールのレンダリングについて"
 
@@ -9487,8 +9487,8 @@ msgstr "ストレージの使用量を計算できませんでした。もう一
 msgid "Open Storage to calculate local usage."
 msgstr "ローカルの使用量を計算するには、「ストレージ」を開いてください。"
 
-#: ui/dialogs/settings-dialog.slint:267 ui/views/mail-reading-pane.slint:1944
-#: ui/views/mail-reading-pane.slint:2453
+#: ui/dialogs/settings-dialog.slint:267 ui/views/mail-reading-pane.slint:1968
+#: ui/views/mail-reading-pane.slint:2477
 msgid "Attachments"
 msgstr "添付ファイル"
 
@@ -11734,7 +11734,7 @@ msgid "Reading"
 msgstr "メールの閲覧"
 
 #: ui/dialogs/settings-dialog.slint:4349 ui/views/mail-reading-pane.slint:685
-#: ui/views/mail-reading-pane.slint:1964
+#: ui/views/mail-reading-pane.slint:1988
 msgid "Find in message"
 msgstr "メール内を検索"
 
@@ -11742,7 +11742,7 @@ msgstr "メール内を検索"
 msgid "Reset zoom"
 msgstr "拡大率をリセット"
 
-#: ui/dialogs/settings-dialog.slint:4353 ui/views/mail-reading-pane.slint:2367
+#: ui/dialogs/settings-dialog.slint:4353 ui/views/mail-reading-pane.slint:2391
 msgid "Caret browsing"
 msgstr "カーソルを使って本文を操作"
 
@@ -12154,7 +12154,7 @@ msgstr "プロファイル名"
 msgid "Personal or Work"
 msgstr "個人用や仕事用"
 
-#: ui/dialogs/settings-dialog.slint:5459 ui/views/mail-reading-pane.slint:2922
+#: ui/dialogs/settings-dialog.slint:5459 ui/views/mail-reading-pane.slint:2946
 msgid "Color"
 msgstr "色"
 
@@ -14093,7 +14093,7 @@ msgid "Delete selected permanently"
 msgstr "選択したメールを完全に削除"
 
 #: ui/views/mail-list-pane.slint:1090 ui/views/mail-list-pane.slint:1096
-#: ui/views/mail-reading-pane.slint:1601
+#: ui/views/mail-reading-pane.slint:1625
 msgid "More message actions"
 msgstr "その他のメール操作"
 
@@ -14272,11 +14272,11 @@ msgstr "{} に送信"
 msgid "Reminds you {}"
 msgstr "{} に通知します"
 
-#: ui/views/mail-reading-pane.slint:670 ui/views/mail-reading-pane.slint:2706
+#: ui/views/mail-reading-pane.slint:670 ui/views/mail-reading-pane.slint:2730
 msgid "Continue editing"
 msgstr "編集を続ける"
 
-#: ui/views/mail-reading-pane.slint:677 ui/views/mail-reading-pane.slint:1401
+#: ui/views/mail-reading-pane.slint:677 ui/views/mail-reading-pane.slint:1425
 msgid "Manage labels"
 msgstr "ラベルを管理"
 
@@ -14288,7 +14288,7 @@ msgstr "OpenPGP を復号 / 検証"
 msgid "Print message"
 msgstr "メールを印刷"
 
-#: ui/views/mail-reading-pane.slint:680 ui/views/mail-reading-pane.slint:2779
+#: ui/views/mail-reading-pane.slint:680 ui/views/mail-reading-pane.slint:2803
 msgid "Open in browser"
 msgstr "ブラウザーで開く"
 
@@ -14312,15 +14312,15 @@ msgstr "書式付きメールを表示"
 msgid "View plain text"
 msgstr "プレーンテキストを表示"
 
-#: ui/views/mail-reading-pane.slint:686 ui/views/mail-reading-pane.slint:1958
+#: ui/views/mail-reading-pane.slint:686 ui/views/mail-reading-pane.slint:1982
 msgid "Use message appearance"
 msgstr "メールの表示設定を使用"
 
-#: ui/views/mail-reading-pane.slint:686 ui/views/mail-reading-pane.slint:1958
+#: ui/views/mail-reading-pane.slint:686 ui/views/mail-reading-pane.slint:1982
 msgid "Show original colors"
 msgstr "元の色を表示"
 
-#: ui/views/mail-reading-pane.slint:687 ui/views/mail-reading-pane.slint:1959
+#: ui/views/mail-reading-pane.slint:687 ui/views/mail-reading-pane.slint:1983
 msgid "Show original layout"
 msgstr "元のレイアウトを表示"
 
@@ -14356,214 +14356,214 @@ msgstr "差出人をブロック…"
 msgid "Create rule…"
 msgstr "ルールを作成…"
 
-#: ui/views/mail-reading-pane.slint:1280
+#: ui/views/mail-reading-pane.slint:1304
 msgid "Close conversation"
 msgstr "スレッドを閉じる"
 
-#: ui/views/mail-reading-pane.slint:1290
+#: ui/views/mail-reading-pane.slint:1314
 msgid "Previous conversation"
 msgstr "前のスレッド"
 
-#: ui/views/mail-reading-pane.slint:1300
+#: ui/views/mail-reading-pane.slint:1324
 msgid "Next conversation"
 msgstr "次のスレッド"
 
-#: ui/views/mail-reading-pane.slint:1341
+#: ui/views/mail-reading-pane.slint:1365
 msgid "Archive message"
 msgstr "メールをアーカイブ"
 
-#: ui/views/mail-reading-pane.slint:1444
+#: ui/views/mail-reading-pane.slint:1468
 msgid "Search labels"
 msgstr "ラベルを検索"
 
-#: ui/views/mail-reading-pane.slint:1461
+#: ui/views/mail-reading-pane.slint:1485
 msgid "Available labels"
 msgstr "利用可能なラベル"
 
-#: ui/views/mail-reading-pane.slint:1500
+#: ui/views/mail-reading-pane.slint:1524
 msgid "Smart category"
 msgstr "スマートカテゴリ"
 
-#: ui/views/mail-reading-pane.slint:1541 ui/views/mail-reading-pane.slint:2900
+#: ui/views/mail-reading-pane.slint:1565 ui/views/mail-reading-pane.slint:2924
 msgid "Edit label"
 msgstr "ラベルを編集"
 
-#: ui/views/mail-reading-pane.slint:1560
+#: ui/views/mail-reading-pane.slint:1584
 msgid "No matching labels"
 msgstr "一致するラベルはありません"
 
-#: ui/views/mail-reading-pane.slint:1572
+#: ui/views/mail-reading-pane.slint:1596
 msgid "Create label…"
 msgstr "ラベルを作成…"
 
-#: ui/views/mail-reading-pane.slint:1966
+#: ui/views/mail-reading-pane.slint:1990
 msgid "Previous match"
 msgstr "前の一致"
 
-#: ui/views/mail-reading-pane.slint:1967
+#: ui/views/mail-reading-pane.slint:1991
 msgid "Next match"
 msgstr "次の一致"
 
-#: ui/views/mail-reading-pane.slint:1968
+#: ui/views/mail-reading-pane.slint:1992
 msgid "Close find"
 msgstr "検索を閉じる"
 
-#: ui/views/mail-reading-pane.slint:2004
+#: ui/views/mail-reading-pane.slint:2028
 msgid "Some images could not be loaded."
 msgstr "一部の画像を読み込めませんでした。"
 
-#: ui/views/mail-reading-pane.slint:2005 ui/views/mail-reading-pane.slint:2369
+#: ui/views/mail-reading-pane.slint:2029 ui/views/mail-reading-pane.slint:2393
 msgid "Retry images"
 msgstr "画像を再読み込み"
 
-#: ui/views/mail-reading-pane.slint:2010
+#: ui/views/mail-reading-pane.slint:2034
 msgid "Reload message"
 msgstr "メールを再読み込み"
 
-#: ui/views/mail-reading-pane.slint:2069
+#: ui/views/mail-reading-pane.slint:2093
 msgid "Remote images were blocked to protect your privacy."
 msgstr "プライバシー保護のため、リモート画像をブロックしました。"
 
-#: ui/views/mail-reading-pane.slint:2078
+#: ui/views/mail-reading-pane.slint:2102
 msgid "Load images"
 msgstr "画像を読み込む"
 
-#: ui/views/mail-reading-pane.slint:2119
+#: ui/views/mail-reading-pane.slint:2143
 msgid "Loading image…"
 msgstr "画像を読み込んでいます…"
 
-#: ui/views/mail-reading-pane.slint:2119
+#: ui/views/mail-reading-pane.slint:2143
 msgid "Blocked image"
 msgstr "ブロックされた画像"
 
-#: ui/views/mail-reading-pane.slint:2119
+#: ui/views/mail-reading-pane.slint:2143
 msgid "Image exceeds limits"
 msgstr "画像が上限を超えています"
 
-#: ui/views/mail-reading-pane.slint:2119
+#: ui/views/mail-reading-pane.slint:2143
 msgid "Image unavailable"
 msgstr "画像を利用できません"
 
-#: ui/views/mail-reading-pane.slint:2273
+#: ui/views/mail-reading-pane.slint:2297
 msgid "Show rendered email"
 msgstr "レンダリングされたメールを表示"
 
-#: ui/views/mail-reading-pane.slint:2296
+#: ui/views/mail-reading-pane.slint:2320
 msgid "Copy this HTML into your GitHub rendering issue."
 msgstr ""
 "この HTML をコピーして、GitHub のレンダリング issue に貼り付けてください。"
 
-#: ui/views/mail-reading-pane.slint:2300 ui/views/mail-reading-pane.slint:2327
+#: ui/views/mail-reading-pane.slint:2324 ui/views/mail-reading-pane.slint:2351
 msgid "Show email"
 msgstr "メールを表示"
 
-#: ui/views/mail-reading-pane.slint:2319
+#: ui/views/mail-reading-pane.slint:2343
 msgid "Reading the message source…"
 msgstr "メールのソースを読み取り中…"
 
-#: ui/views/mail-reading-pane.slint:2321
+#: ui/views/mail-reading-pane.slint:2345
 msgid "Only the start. Save it to see all of it."
 msgstr "先頭のみです。保存すると全体を確認できます。"
 
-#: ui/views/mail-reading-pane.slint:2322
+#: ui/views/mail-reading-pane.slint:2346
 msgid "The message as it arrived"
 msgstr "受信したままのメール"
 
-#: ui/views/mail-reading-pane.slint:2326
+#: ui/views/mail-reading-pane.slint:2350
 msgid "Save…"
 msgstr "保存…"
 
 #. A picture in the message, opened or saved like an attachment.
-#: ui/views/mail-reading-pane.slint:2358
+#: ui/views/mail-reading-pane.slint:2382
 #, fuzzy
 #| msgid "Open message"
 msgid "Open image"
 msgstr "メールを開く"
 
-#: ui/views/mail-reading-pane.slint:2359
+#: ui/views/mail-reading-pane.slint:2383
 #, fuzzy
 #| msgid "Remove image"
 msgid "Save image"
 msgstr "画像を削除"
 
-#: ui/views/mail-reading-pane.slint:2360
+#: ui/views/mail-reading-pane.slint:2384
 msgid "Copy selected text"
 msgstr "選択したテキストをコピー"
 
-#: ui/views/mail-reading-pane.slint:2361
+#: ui/views/mail-reading-pane.slint:2385
 msgid "Copy formatted selection"
 msgstr "書式付きで選択範囲をコピー"
 
-#: ui/views/mail-reading-pane.slint:2362
+#: ui/views/mail-reading-pane.slint:2386
 msgid "Copy all email text"
 msgstr "メールの全文をコピー"
 
-#: ui/views/mail-reading-pane.slint:2363
+#: ui/views/mail-reading-pane.slint:2387
 msgid "Select all email text"
 msgstr "メールの全文を選択"
 
 #. The user's prompts on the selected text (#241).
-#: ui/views/mail-reading-pane.slint:2365
+#: ui/views/mail-reading-pane.slint:2389
 msgid "Ask AI"
 msgstr "AI に質問"
 
-#: ui/views/mail-reading-pane.slint:2366
+#: ui/views/mail-reading-pane.slint:2390
 msgid "Explain"
 msgstr "説明"
 
-#: ui/views/mail-reading-pane.slint:2418
+#: ui/views/mail-reading-pane.slint:2442
 msgid "Link: {}"
 msgstr "リンク：{}"
 
-#: ui/views/mail-reading-pane.slint:2631
+#: ui/views/mail-reading-pane.slint:2655
 msgid "Heading: {}"
 msgstr "見出し：{}"
 
-#: ui/views/mail-reading-pane.slint:2715
+#: ui/views/mail-reading-pane.slint:2739
 msgid "Send now"
 msgstr "今すぐ送信"
 
-#: ui/views/mail-reading-pane.slint:2722
+#: ui/views/mail-reading-pane.slint:2746
 msgid "Change time"
 msgstr "時刻を変更"
 
-#: ui/views/mail-reading-pane.slint:2730
+#: ui/views/mail-reading-pane.slint:2754
 msgid "Cancel send"
 msgstr "送信をキャンセル"
 
-#: ui/views/mail-reading-pane.slint:2747
+#: ui/views/mail-reading-pane.slint:2771
 msgid "Cancel reminder"
 msgstr "リマインダーをキャンセル"
 
-#: ui/views/mail-reading-pane.slint:2771
+#: ui/views/mail-reading-pane.slint:2795
 msgid "This message is from a mailing list."
 msgstr "このメールはメーリングリストからのものです。"
 
-#: ui/views/mail-reading-pane.slint:2864
+#: ui/views/mail-reading-pane.slint:2888
 msgid "No message selected"
 msgstr "メールが選択されていません"
 
-#: ui/views/mail-reading-pane.slint:2865
+#: ui/views/mail-reading-pane.slint:2889
 msgid "Choose an email to read it here."
 msgstr "メールを選択すると、ここで読めます。"
 
-#: ui/views/mail-reading-pane.slint:2909 ui/views/mail-reading-pane.slint:2914
+#: ui/views/mail-reading-pane.slint:2933 ui/views/mail-reading-pane.slint:2938
 msgid "Label name"
 msgstr "ラベル名"
 
-#: ui/views/mail-reading-pane.slint:2934
+#: ui/views/mail-reading-pane.slint:2958
 msgid "Pink"
 msgstr "ピンク"
 
-#: ui/views/mail-reading-pane.slint:2936
+#: ui/views/mail-reading-pane.slint:2960
 msgid "Amber"
 msgstr "アンバー"
 
-#: ui/views/mail-reading-pane.slint:2939
+#: ui/views/mail-reading-pane.slint:2963
 msgid "Slate"
 msgstr "スレート"
 
-#: ui/views/mail-reading-pane.slint:2944
+#: ui/views/mail-reading-pane.slint:2968
 msgid "Use across all accounts (local only)"
 msgstr "すべてのアカウントで使用（ローカルのみ）"
 

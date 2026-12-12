@@ -295,7 +295,7 @@ msgstr "API-nøgle, hvis serveren beder om en"
 
 #: ui/ai.slint:209 ui/components/account-mail-preferences.slint:665
 #: ui/dialogs/saved-search-dialog.slint:121 ui/network.slint:423
-#: ui/translation.slint:390 ui/views/mail-reading-pane.slint:2958
+#: ui/translation.slint:390 ui/views/mail-reading-pane.slint:2982
 msgid "Save"
 msgstr "Gem"
 
@@ -830,7 +830,7 @@ msgstr "Åbn"
 
 #: ui/app.slint:312 ui/components/rule-editor.slint:69
 #: ui/views/mail-list-pane.slint:1103 ui/views/mail-list-pane.slint:2083
-#: ui/views/mail-reading-pane.slint:1362
+#: ui/views/mail-reading-pane.slint:1386
 msgid "Mark as read"
 msgstr "Markér som læst"
 
@@ -3762,7 +3762,7 @@ msgid "Could not mark message as read: {}"
 msgstr "Kunne ikke markere besked som læst: {}"
 
 #: ui/app.slint:1078 ui/views/mail-reading-pane.slint:425
-#: ui/views/mail-reading-pane.slint:2009
+#: ui/views/mail-reading-pane.slint:2033
 msgid "Loading message…"
 msgstr "Indlæser besked…"
 
@@ -4270,7 +4270,7 @@ msgstr "Tilføj afsenderadresse"
 #: ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695
 #: ui/link-services.slint:132 ui/network.slint:434
 #: ui/shared-mailboxes.slint:163 ui/views/files-view.slint:697
-#: ui/views/mail-reading-pane.slint:2953
+#: ui/views/mail-reading-pane.slint:2977
 msgid "Cancel"
 msgstr "Annullér"
 
@@ -4778,7 +4778,7 @@ msgid "Setup for the chosen app"
 msgstr "Opsætning til den valgte app"
 
 #: ui/components/agent-access-page.slint:277 ui/device-sync.slint:1225
-#: ui/views/mail-reading-pane.slint:2299
+#: ui/views/mail-reading-pane.slint:2323
 msgid "Copy"
 msgstr "Kopiér"
 
@@ -5553,17 +5553,17 @@ msgid "Keep"
 msgstr "Behold"
 
 #: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:671
-#: ui/views/mail-reading-pane.slint:2682
+#: ui/views/mail-reading-pane.slint:2706
 msgid "Reply"
 msgstr "Svar"
 
 #: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:672
-#: ui/views/mail-reading-pane.slint:2690
+#: ui/views/mail-reading-pane.slint:2714
 msgid "Reply all"
 msgstr "Svar alle"
 
 #: ui/components/composer-fields.slint:16 ui/views/mail-reading-pane.slint:673
-#: ui/views/mail-reading-pane.slint:2698
+#: ui/views/mail-reading-pane.slint:2722
 msgid "Forward"
 msgstr "Videresend"
 
@@ -6659,7 +6659,7 @@ msgstr "Sæt stjerne på besked"
 
 #: ui/components/rule-editor.slint:72 ui/components/rule-editor.slint:82
 #: ui/views/mail-list-pane.slint:1077 ui/views/mail-list-pane.slint:2093
-#: ui/views/mail-reading-pane.slint:1381
+#: ui/views/mail-reading-pane.slint:1405
 msgid "Move to trash"
 msgstr "Flyt til papirkurven"
 
@@ -8632,7 +8632,7 @@ msgstr "Opret på øverste niveau"
 msgid "Inside “{}”"
 msgstr "Inde i ”{}”"
 
-#: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2900
+#: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2924
 msgid "Create label"
 msgstr "Opret label"
 
@@ -9473,7 +9473,7 @@ msgid "Save settings"
 msgstr "Gem indstillinger"
 
 #: ui/dialogs/rendering-info-dialog.slint:30
-#: ui/views/mail-reading-pane.slint:2786
+#: ui/views/mail-reading-pane.slint:2810
 msgid "About email rendering"
 msgstr "Om e-mailgengivelse"
 
@@ -9559,8 +9559,8 @@ msgstr "Lagerforbruget kunne ikke beregnes. Prøv igen."
 msgid "Open Storage to calculate local usage."
 msgstr "Åbn Lagerplads for at beregne lokalt forbrug."
 
-#: ui/dialogs/settings-dialog.slint:267 ui/views/mail-reading-pane.slint:1944
-#: ui/views/mail-reading-pane.slint:2453
+#: ui/dialogs/settings-dialog.slint:267 ui/views/mail-reading-pane.slint:1968
+#: ui/views/mail-reading-pane.slint:2477
 msgid "Attachments"
 msgstr "Vedhæftede filer"
 
@@ -11780,7 +11780,7 @@ msgid "Reading"
 msgstr "Læsning"
 
 #: ui/dialogs/settings-dialog.slint:4349 ui/views/mail-reading-pane.slint:685
-#: ui/views/mail-reading-pane.slint:1964
+#: ui/views/mail-reading-pane.slint:1988
 msgid "Find in message"
 msgstr "Find i besked"
 
@@ -11788,7 +11788,7 @@ msgstr "Find i besked"
 msgid "Reset zoom"
 msgstr "Nulstil zoom"
 
-#: ui/dialogs/settings-dialog.slint:4353 ui/views/mail-reading-pane.slint:2367
+#: ui/dialogs/settings-dialog.slint:4353 ui/views/mail-reading-pane.slint:2391
 msgid "Caret browsing"
 msgstr "Tekstmarkørnavigation"
 
@@ -12199,7 +12199,7 @@ msgstr "Profilnavn"
 msgid "Personal or Work"
 msgstr "Privat eller Arbejde"
 
-#: ui/dialogs/settings-dialog.slint:5459 ui/views/mail-reading-pane.slint:2922
+#: ui/dialogs/settings-dialog.slint:5459 ui/views/mail-reading-pane.slint:2946
 msgid "Color"
 msgstr "Farve"
 
@@ -14153,7 +14153,7 @@ msgid "Delete selected permanently"
 msgstr "Slet valgte permanent"
 
 #: ui/views/mail-list-pane.slint:1090 ui/views/mail-list-pane.slint:1096
-#: ui/views/mail-reading-pane.slint:1601
+#: ui/views/mail-reading-pane.slint:1625
 msgid "More message actions"
 msgstr "Flere beskedhandlinger"
 
@@ -14334,11 +14334,11 @@ msgstr "Sender {}"
 msgid "Reminds you {}"
 msgstr "Påminde dig {}"
 
-#: ui/views/mail-reading-pane.slint:670 ui/views/mail-reading-pane.slint:2706
+#: ui/views/mail-reading-pane.slint:670 ui/views/mail-reading-pane.slint:2730
 msgid "Continue editing"
 msgstr "Fortsæt med at redigere"
 
-#: ui/views/mail-reading-pane.slint:677 ui/views/mail-reading-pane.slint:1401
+#: ui/views/mail-reading-pane.slint:677 ui/views/mail-reading-pane.slint:1425
 msgid "Manage labels"
 msgstr "Administrér labels"
 
@@ -14350,7 +14350,7 @@ msgstr "Dekryptér / verificér OpenPGP"
 msgid "Print message"
 msgstr "Udskriv besked"
 
-#: ui/views/mail-reading-pane.slint:680 ui/views/mail-reading-pane.slint:2779
+#: ui/views/mail-reading-pane.slint:680 ui/views/mail-reading-pane.slint:2803
 msgid "Open in browser"
 msgstr "Åbn i browser"
 
@@ -14374,15 +14374,15 @@ msgstr "Vis formateret e-mail"
 msgid "View plain text"
 msgstr "Vis almindelig tekst"
 
-#: ui/views/mail-reading-pane.slint:686 ui/views/mail-reading-pane.slint:1958
+#: ui/views/mail-reading-pane.slint:686 ui/views/mail-reading-pane.slint:1982
 msgid "Use message appearance"
 msgstr "Brug beskedudseende"
 
-#: ui/views/mail-reading-pane.slint:686 ui/views/mail-reading-pane.slint:1958
+#: ui/views/mail-reading-pane.slint:686 ui/views/mail-reading-pane.slint:1982
 msgid "Show original colors"
 msgstr "Vis originale farver"
 
-#: ui/views/mail-reading-pane.slint:687 ui/views/mail-reading-pane.slint:1959
+#: ui/views/mail-reading-pane.slint:687 ui/views/mail-reading-pane.slint:1983
 msgid "Show original layout"
 msgstr "Vis oprindeligt layout"
 
@@ -14418,213 +14418,213 @@ msgstr "Blokér afsender…"
 msgid "Create rule…"
 msgstr "Opret regel…"
 
-#: ui/views/mail-reading-pane.slint:1280
+#: ui/views/mail-reading-pane.slint:1304
 msgid "Close conversation"
 msgstr "Luk samtale"
 
-#: ui/views/mail-reading-pane.slint:1290
+#: ui/views/mail-reading-pane.slint:1314
 msgid "Previous conversation"
 msgstr "Forrige samtale"
 
-#: ui/views/mail-reading-pane.slint:1300
+#: ui/views/mail-reading-pane.slint:1324
 msgid "Next conversation"
 msgstr "Næste samtale"
 
-#: ui/views/mail-reading-pane.slint:1341
+#: ui/views/mail-reading-pane.slint:1365
 msgid "Archive message"
 msgstr "Arkivér besked"
 
-#: ui/views/mail-reading-pane.slint:1444
+#: ui/views/mail-reading-pane.slint:1468
 msgid "Search labels"
 msgstr "Søg i labels"
 
-#: ui/views/mail-reading-pane.slint:1461
+#: ui/views/mail-reading-pane.slint:1485
 msgid "Available labels"
 msgstr "Tilgængelige labels"
 
-#: ui/views/mail-reading-pane.slint:1500
+#: ui/views/mail-reading-pane.slint:1524
 msgid "Smart category"
 msgstr "Smart kategori"
 
-#: ui/views/mail-reading-pane.slint:1541 ui/views/mail-reading-pane.slint:2900
+#: ui/views/mail-reading-pane.slint:1565 ui/views/mail-reading-pane.slint:2924
 msgid "Edit label"
 msgstr "Redigér label"
 
-#: ui/views/mail-reading-pane.slint:1560
+#: ui/views/mail-reading-pane.slint:1584
 msgid "No matching labels"
 msgstr "Ingen matchende labels"
 
-#: ui/views/mail-reading-pane.slint:1572
+#: ui/views/mail-reading-pane.slint:1596
 msgid "Create label…"
 msgstr "Opret label…"
 
-#: ui/views/mail-reading-pane.slint:1966
+#: ui/views/mail-reading-pane.slint:1990
 msgid "Previous match"
 msgstr "Forrige forekomst"
 
-#: ui/views/mail-reading-pane.slint:1967
+#: ui/views/mail-reading-pane.slint:1991
 msgid "Next match"
 msgstr "Næste forekomst"
 
-#: ui/views/mail-reading-pane.slint:1968
+#: ui/views/mail-reading-pane.slint:1992
 msgid "Close find"
 msgstr "Luk søgning"
 
-#: ui/views/mail-reading-pane.slint:2004
+#: ui/views/mail-reading-pane.slint:2028
 msgid "Some images could not be loaded."
 msgstr "Nogle billeder kunne ikke indlæses."
 
-#: ui/views/mail-reading-pane.slint:2005 ui/views/mail-reading-pane.slint:2369
+#: ui/views/mail-reading-pane.slint:2029 ui/views/mail-reading-pane.slint:2393
 msgid "Retry images"
 msgstr "Prøv billeder igen"
 
-#: ui/views/mail-reading-pane.slint:2010
+#: ui/views/mail-reading-pane.slint:2034
 msgid "Reload message"
 msgstr "Genindlæs besked"
 
-#: ui/views/mail-reading-pane.slint:2069
+#: ui/views/mail-reading-pane.slint:2093
 msgid "Remote images were blocked to protect your privacy."
 msgstr "Fjernbilleder blev blokeret for at beskytte dit privatliv."
 
-#: ui/views/mail-reading-pane.slint:2078
+#: ui/views/mail-reading-pane.slint:2102
 msgid "Load images"
 msgstr "Indlæs billeder"
 
-#: ui/views/mail-reading-pane.slint:2119
+#: ui/views/mail-reading-pane.slint:2143
 msgid "Loading image…"
 msgstr "Indlæser billede…"
 
-#: ui/views/mail-reading-pane.slint:2119
+#: ui/views/mail-reading-pane.slint:2143
 msgid "Blocked image"
 msgstr "Blokeret billede"
 
-#: ui/views/mail-reading-pane.slint:2119
+#: ui/views/mail-reading-pane.slint:2143
 msgid "Image exceeds limits"
 msgstr "Billedet overskrider grænserne"
 
-#: ui/views/mail-reading-pane.slint:2119
+#: ui/views/mail-reading-pane.slint:2143
 msgid "Image unavailable"
 msgstr "Billedet er ikke tilgængeligt"
 
-#: ui/views/mail-reading-pane.slint:2273
+#: ui/views/mail-reading-pane.slint:2297
 msgid "Show rendered email"
 msgstr "Vis gengivet e-mail"
 
-#: ui/views/mail-reading-pane.slint:2296
+#: ui/views/mail-reading-pane.slint:2320
 msgid "Copy this HTML into your GitHub rendering issue."
 msgstr "Kopiér denne HTML ind i dit GitHub-gengivelsesissue."
 
-#: ui/views/mail-reading-pane.slint:2300 ui/views/mail-reading-pane.slint:2327
+#: ui/views/mail-reading-pane.slint:2324 ui/views/mail-reading-pane.slint:2351
 msgid "Show email"
 msgstr "Vis e-mail"
 
-#: ui/views/mail-reading-pane.slint:2319
+#: ui/views/mail-reading-pane.slint:2343
 msgid "Reading the message source…"
 msgstr "Læser beskedens kilde…"
 
-#: ui/views/mail-reading-pane.slint:2321
+#: ui/views/mail-reading-pane.slint:2345
 msgid "Only the start. Save it to see all of it."
 msgstr "Kun begyndelsen. Gem den for at se det hele."
 
-#: ui/views/mail-reading-pane.slint:2322
+#: ui/views/mail-reading-pane.slint:2346
 msgid "The message as it arrived"
 msgstr "Beskeden som den ankom"
 
-#: ui/views/mail-reading-pane.slint:2326
+#: ui/views/mail-reading-pane.slint:2350
 msgid "Save…"
 msgstr "Gem…"
 
 #. A picture in the message, opened or saved like an attachment.
-#: ui/views/mail-reading-pane.slint:2358
+#: ui/views/mail-reading-pane.slint:2382
 #, fuzzy
 #| msgid "Open message"
 msgid "Open image"
 msgstr "Åbn besked"
 
-#: ui/views/mail-reading-pane.slint:2359
+#: ui/views/mail-reading-pane.slint:2383
 #, fuzzy
 #| msgid "Remove image"
 msgid "Save image"
 msgstr "Fjern billede"
 
-#: ui/views/mail-reading-pane.slint:2360
+#: ui/views/mail-reading-pane.slint:2384
 msgid "Copy selected text"
 msgstr "Kopiér markeret tekst"
 
-#: ui/views/mail-reading-pane.slint:2361
+#: ui/views/mail-reading-pane.slint:2385
 msgid "Copy formatted selection"
 msgstr "Kopiér formateret markering"
 
-#: ui/views/mail-reading-pane.slint:2362
+#: ui/views/mail-reading-pane.slint:2386
 msgid "Copy all email text"
 msgstr "Kopiér al e-mailtekst"
 
-#: ui/views/mail-reading-pane.slint:2363
+#: ui/views/mail-reading-pane.slint:2387
 msgid "Select all email text"
 msgstr "Vælg al e-mailtekst"
 
 #. The user's prompts on the selected text (#241).
-#: ui/views/mail-reading-pane.slint:2365
+#: ui/views/mail-reading-pane.slint:2389
 msgid "Ask AI"
 msgstr "Spørg AI"
 
-#: ui/views/mail-reading-pane.slint:2366
+#: ui/views/mail-reading-pane.slint:2390
 msgid "Explain"
 msgstr "Forklar"
 
-#: ui/views/mail-reading-pane.slint:2418
+#: ui/views/mail-reading-pane.slint:2442
 msgid "Link: {}"
 msgstr "Link: {}"
 
-#: ui/views/mail-reading-pane.slint:2631
+#: ui/views/mail-reading-pane.slint:2655
 msgid "Heading: {}"
 msgstr "Overskrift: {}"
 
-#: ui/views/mail-reading-pane.slint:2715
+#: ui/views/mail-reading-pane.slint:2739
 msgid "Send now"
 msgstr "Send nu"
 
-#: ui/views/mail-reading-pane.slint:2722
+#: ui/views/mail-reading-pane.slint:2746
 msgid "Change time"
 msgstr "Ændr tid"
 
-#: ui/views/mail-reading-pane.slint:2730
+#: ui/views/mail-reading-pane.slint:2754
 msgid "Cancel send"
 msgstr "Annullér afsendelse"
 
-#: ui/views/mail-reading-pane.slint:2747
+#: ui/views/mail-reading-pane.slint:2771
 msgid "Cancel reminder"
 msgstr "Annullér påmindelse"
 
-#: ui/views/mail-reading-pane.slint:2771
+#: ui/views/mail-reading-pane.slint:2795
 msgid "This message is from a mailing list."
 msgstr "Denne besked er fra en postliste."
 
-#: ui/views/mail-reading-pane.slint:2864
+#: ui/views/mail-reading-pane.slint:2888
 msgid "No message selected"
 msgstr "Ingen besked valgt"
 
-#: ui/views/mail-reading-pane.slint:2865
+#: ui/views/mail-reading-pane.slint:2889
 msgid "Choose an email to read it here."
 msgstr "Vælg en e-mail for at læse den her."
 
-#: ui/views/mail-reading-pane.slint:2909 ui/views/mail-reading-pane.slint:2914
+#: ui/views/mail-reading-pane.slint:2933 ui/views/mail-reading-pane.slint:2938
 msgid "Label name"
 msgstr "Labelnavn"
 
-#: ui/views/mail-reading-pane.slint:2934
+#: ui/views/mail-reading-pane.slint:2958
 msgid "Pink"
 msgstr "Pink"
 
-#: ui/views/mail-reading-pane.slint:2936
+#: ui/views/mail-reading-pane.slint:2960
 msgid "Amber"
 msgstr "Rav"
 
-#: ui/views/mail-reading-pane.slint:2939
+#: ui/views/mail-reading-pane.slint:2963
 msgid "Slate"
 msgstr "Skifer"
 
-#: ui/views/mail-reading-pane.slint:2944
+#: ui/views/mail-reading-pane.slint:2968
 msgid "Use across all accounts (local only)"
 msgstr "Brug på tværs af alle konti (kun lokalt)"
 
