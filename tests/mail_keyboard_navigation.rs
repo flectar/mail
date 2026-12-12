@@ -157,7 +157,6 @@ impl Platform for Headless {
 
 fn message(id: i32) -> MailListEntry {
     MailListEntry {
-        show_row: true,
         email_index: id - 1,
         email: EmailRow {
             id,
@@ -185,19 +184,16 @@ fn header(key: &str) -> MailListEntry {
 fn targets_follow_visible_message_order_and_identity() {
     let mut selected = message(7);
     selected.email.selected = true;
-    let mut hidden = message(8);
-    hidden.show_row = false;
     let entries = ModelRc::new(VecModel::from(vec![
         header("today"),
         selected,
-        hidden,
         header("earlier"),
         message(3),
         message(20),
     ]));
     let next = mail_navigation::target(entries.clone(), 7, "next".into(), 1);
-    assert_eq!(next.id, 3, "skip group headers and collapsed rows");
-    assert_eq!(next.entry_index, 4);
+    assert_eq!(next.id, 3, "skip group headers");
+    assert_eq!(next.entry_index, 3);
     assert_eq!(next.preceding_headers, 2);
     assert_eq!(next.preceding_messages, 1);
     let previous = mail_navigation::target(entries.clone(), 3, "previous".into(), 1);
@@ -324,6 +320,8 @@ fn keyboard_navigation_keeps_focus_scrolls_and_respects_text_inputs() {
     assert_eq!(ui.get_cursor(), 1);
     ui.set_more(true);
     key(ui.window(), Key::End);
+    // The list asks for a page a moment later, once it has laid out its rows.
+    std::thread::sleep(std::time::Duration::from_millis(2));
     render(&window, 500, 400, "last-message");
     assert_eq!(ui.get_cursor(), 30);
     assert!(

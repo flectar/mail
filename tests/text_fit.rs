@@ -263,7 +263,6 @@ fn mail_entries(grouped: bool) -> Vec<MailListEntry> {
         group_kind: kind.into(),
         group_count: 2,
         expanded: true,
-        show_row: true,
         ..Default::default()
     };
     let mut entries = Vec::new();
@@ -272,7 +271,6 @@ fn mail_entries(grouped: bool) -> Vec<MailListEntry> {
             entries.push(header(if index == 0 { "today" } else { "last-week" }));
         }
         entries.push(MailListEntry {
-            show_row: true,
             email_index: index as i32,
             email,
             ..Default::default()

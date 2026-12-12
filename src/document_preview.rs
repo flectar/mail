@@ -63,8 +63,12 @@ pub(crate) async fn preview(data: Vec<u8>, media: &str, name: &str) -> Result<Pr
                 data,
                 8192,
                 "Could not decode this image safely. Download it to view locally.",
-            )?
-            .thumbnail(1800, 1400)
+            )?;
+            let image = if image.width() > 1800 || image.height() > 1400 {
+                image.thumbnail(1800, 1400)
+            } else {
+                image
+            }
             .into_rgba8();
             let (w, h) = image.dimensions();
             Ok(Preview::Image(image.into_raw(), w, h))
@@ -203,6 +207,40 @@ mod tests {
                 Some("This file does not look like a PDF. Download it to view locally.")
             );
         });
+    }
+
+    #[test]
+    fn image_preview_only_scales_down() {
+        let _turn = IMAGE_TESTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        for ((width, height), expected) in [
+            ((10, 10), (10, 10)),
+            ((1800, 100), (1800, 100)),
+            ((3600, 1200), (1800, 600)),
+            ((100, 2800), (50, 1400)),
+        ] {
+            let source =
+                image::RgbaImage::from_pixel(width, height, image::Rgba([24, 120, 176, 255]));
+            let mut encoded = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(source)
+                .write_to(&mut encoded, image::ImageFormat::Png)
+                .unwrap();
+            let result = runtime
+                .block_on(preview(encoded.into_inner(), "image/png", "fixture.png"))
+                .unwrap();
+            let Preview::Image(pixels, w, h) = result else {
+                panic!("expected an image preview");
+            };
+            assert_eq!((w, h), expected);
+            assert_eq!(pixels.len(), (w * h * 4) as usize);
+            assert_eq!(&pixels[..4], &[24, 120, 176, 255]);
+        }
     }
 
     #[test]

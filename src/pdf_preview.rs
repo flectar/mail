@@ -342,33 +342,26 @@ fn sandbox() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-// PDFium is loaded and the document read, so the worker needs nothing from
-// the system but memory and the output pipe it already holds. The built-in
-// pure computation profile denies opening files, networking, starting
-// processes and reaching other processes' services. Fonts can't be read
-// either, so PDFs that rely on installed fonts render with PDFium's built-in
-// ones. A worker that can't be sandboxed stops before it parses anything.
+// PDFium is loaded and the document read, so the worker only needs memory
+// and the output pipe it already holds. Deny every operation mediated by the
+// sandbox, including opening files and network connections. PDFs that need
+// installed fonts use PDFium's built-in fonts instead. If the sandbox fails
+// to initialize, the worker stops before parsing anything.
 #[cfg(target_os = "macos")]
 pub(crate) fn sandbox() -> Result<(), Box<dyn std::error::Error>> {
     use std::ffi::{CStr, c_char, c_int};
-    // These come from sandbox.h. Apple deprecated them, but the named profiles
-    // still work, and they need no entitlements or separate helper app.
     unsafe extern "C" {
-        static kSBXProfilePureComputation: c_char;
         fn sandbox_init(profile: *const c_char, flags: u64, error: *mut *mut c_char) -> c_int;
         fn sandbox_free_error(error: *mut c_char);
     }
-    const SANDBOX_NAMED: u64 = 1;
+    // The named pure-computation profile can terminate the process on newer
+    // macOS. Supply the deny-by-default profile inline instead.
+    const PROFILE: &CStr = c"(version 1) (deny default)";
     let mut error = std::ptr::null_mut();
-    // SAFETY: the profile is a NUL terminated name that the system library
-    // exports, and an error message is freed the way sandbox.h says.
+    // SAFETY: PROFILE is NUL-terminated, `error` is a valid out parameter,
+    // and sandbox_free_error deallocates any diagnostic the system returns.
     unsafe {
-        if sandbox_init(
-            &raw const kSBXProfilePureComputation,
-            SANDBOX_NAMED,
-            &mut error,
-        ) == 0
-        {
+        if sandbox_init(PROFILE.as_ptr(), 0, &mut error) == 0 {
             return Ok(());
         }
         let message = if error.is_null() {
@@ -409,6 +402,51 @@ fn library_path(executable: &std::path::Path) -> Result<std::path::PathBuf, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_pdf_sandbox_denies_files_and_network() {
+        use std::{io::ErrorKind, net::TcpListener, net::TcpStream, process::Command};
+
+        const FILE: &str = "FLECTAR_TEST_PDF_SANDBOX_FILE";
+        const ADDRESS: &str = "FLECTAR_TEST_PDF_SANDBOX_ADDRESS";
+        const DENIED: &str = "PDF worker denied file and network access";
+        if let Some(path) = std::env::var_os(FILE) {
+            let address = std::env::var(ADDRESS).unwrap().parse().unwrap();
+            let timeout = std::time::Duration::from_secs(2);
+            assert!(std::fs::read(&path).is_ok());
+            drop(TcpStream::connect_timeout(&address, timeout).unwrap());
+            sandbox().unwrap();
+            assert_eq!(
+                std::fs::read(path).unwrap_err().kind(),
+                ErrorKind::PermissionDenied
+            );
+            let error = TcpStream::connect_timeout(&address, timeout).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+            println!("{DENIED}");
+            return;
+        }
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "pdf_preview::tests::macos_pdf_sandbox_denies_files_and_network",
+                "--nocapture",
+            ])
+            .env(FILE, file.path())
+            .env(ADDRESS, listener.local_addr().unwrap().to_string())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains(DENIED),
+            "{}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
     #[test]
     fn reject_unbounded_renderer_dimensions() {
         assert!(dimensions(0, 10).is_err());

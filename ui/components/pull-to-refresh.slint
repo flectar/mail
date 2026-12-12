@@ -1,5 +1,13 @@
 import { ActivitySpinner } from "activity-spinner.slint";
 import { AppTheme, MotionSettings } from "../design-system.slint";
+import { AppIcon } from "../app-icon.slint";
+
+// Phones on Android, iOS and HarmonyOS refresh lists by pulling them down,
+// so their toolbars need no refresh button. It gives way to an item at the
+// end of the toolbar's menu there.
+export global PullRefresh {
+    out property <bool> native: AppIcon.platform == "android" || AppIcon.platform == "ios" || AppIcon.platform == "ohos";
+}
 
 // Pull to refresh for a touch list, as on Android and iOS. Dragging down from
 // the top of the list brings a spinner down with the finger, and letting go
@@ -16,6 +24,9 @@ export component PullToRefresh inherits Rectangle {
     in property <bool> at-top: true;
     // A refresh is running, whether a pull started it or not.
     in property <bool> refreshing: false;
+    // How far down the list starts, below bars drawn over its top. The
+    // spinner comes down from there.
+    in property <length> top-inset: 0px;
     // How far down the spinner has come while it is pulled.
     out property <length> travel: root.finger / 2 <= root.trigger ? root.finger / 2
         : min(root.trigger * 1.5, root.trigger + (root.finger / 2 - root.trigger) / 2);
@@ -74,6 +85,8 @@ export component PullToRefresh inherits Rectangle {
     }
 
     Rectangle {
+        y: root.top-inset;
+        height: max(0px, parent.height - root.top-inset);
         clip: true;
 
         disc := Rectangle {

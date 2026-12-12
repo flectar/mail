@@ -36,7 +36,13 @@ export component DocumentPreview inherits Rectangle {
     private property <float> natural-height: root.source.height / max(0.01, root.raster-zoom);
     // The page sits as a sheet on the canvas, inset like the email body.
     private property <length> sheet-gap: root.compact ? 8px : 16px;
-    private property <float> zoom: root.fitting ? clamp((canvas.visible-width - 2 * root.sheet-gap) / 1px / max(1, root.natural-width), 0.1, 3) : root.manual-zoom;
+    // Document pages fit their width and scroll from the top. A picture fits
+    // whole, never grows past its own size and sits centred, as image viewers
+    // show it.
+    private property <bool> paged: root.pages > 0;
+    private property <float> fit-width: (canvas.visible-width - 2 * root.sheet-gap) / 1px / max(1, root.natural-width);
+    private property <float> fit-height: (canvas.visible-height - 2 * root.sheet-gap) / 1px / max(1, root.natural-height);
+    private property <float> zoom: root.fitting ? (root.paged ? clamp(root.fit-width, 0.1, 3) : clamp(min(root.fit-width, root.fit-height), 0.1, 1)) : root.manual-zoom;
     changed document-revision => { root.fitting = true; root.manual-zoom = 1; canvas.content-x = 0px; canvas.content-y = 0px; }
     changed page => { canvas.content-x = 0px; canvas.content-y = 0px; }
     min-width: 0px; min-height: 0px; max-width: 100000px;
@@ -77,7 +83,7 @@ export component DocumentPreview inherits Rectangle {
         HorizontalBox {
             padding-top: 4px; padding-bottom: root.pages-below ? 0px : 4px; padding-left: root.toolbar-inset; padding-right: root.toolbar-inset;
             spacing: 4px; cross-axis-alignment: center;
-            zoom-controls := ZoomControls { compact: root.compact; zoom: root.zoom; minimum: 0.1; fitting: root.fitting; revision: root.revision; available: root.source.width > 0; command(action) => { root.command(action); } }
+            zoom-controls := ZoomControls { compact: root.compact; zoom: root.zoom; minimum: 0.1; fitting: root.fitting; fit-whole: !root.paged; revision: root.revision; available: root.source.width > 0; command(action) => { root.command(action); } }
             Rectangle { horizontal-stretch: 1; }
             if root.pages > 0 && !root.pages-below : PageNavigation {
                 compact: root.compact; busy: root.busy; page: root.page; pages: root.pages;
@@ -101,7 +107,7 @@ export component DocumentPreview inherits Rectangle {
                 content-height: max(self.visible-height, root.natural-height * root.zoom * 1px + 2 * root.sheet-gap);
                 Rectangle {
                     x: max(root.sheet-gap, (canvas.visible-width - self.width) / 2);
-                    y: root.sheet-gap;
+                    y: root.paged ? root.sheet-gap : max(root.sheet-gap, (canvas.visible-height - self.height) / 2);
                     width: root.natural-width * root.zoom * 1px;
                     height: root.natural-height * root.zoom * 1px;
                     Image { width: parent.width; height: parent.height; source: root.source; image-fit: contain; }

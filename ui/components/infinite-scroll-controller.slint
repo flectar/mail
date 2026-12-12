@@ -28,12 +28,12 @@ export component InfiniteScrollController inherits Rectangle {
             root.load-more();
         }
     }
-    // `restart` alone re-arms a timer that has stopped itself and leaves
-    // `running` false. Its `stop` then changes nothing, and the check runs
-    // every millisecond for as long as the window stays open.
+    // Only `start`: the timer then runs once Slint has seen `running` turn
+    // true, so its own `stop` ends it. `restart` runs it at once, and if it
+    // fires before Slint has looked, `running` goes from false to false and
+    // the check repeats every millisecond while the window is open.
     function schedule-check() {
         check-timer.start();
-        check-timer.restart();
     }
     public function reset() {
         root.armed = true;
@@ -42,11 +42,14 @@ export component InfiniteScrollController inherits Rectangle {
         root.request-height = -1px;
         root.schedule-check();
     }
+    // Checked once the list has laid out its rows. A view that focuses its
+    // list as it's created gets here first, while the list still reports its
+    // own height as its content's, which reads as the end of the list.
     public function user-scrolled() {
         if !root.loading && !root.armed && root.revision == root.request-revision {
             root.armed = true;
         }
-        root.check();
+        root.schedule-check();
     }
     changed content-height => {
         if !root.armed && root.revision != root.request-revision && root.content-height != root.request-height { root.armed = true; }

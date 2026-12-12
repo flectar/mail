@@ -187,6 +187,10 @@ pub(crate) fn select_backend(
         let mut settings = slint::wgpu_30::WGPUSettings::default();
         // Normal Vello uses compute/storage buffers, unavailable in WebGL2 limits.
         settings.device_required_limits = slint::wgpu_30::wgpu::Limits::default();
+        settings.backends = gpu_backends(
+            slint::wgpu_30::wgpu::Backends::from_env(),
+            cfg!(target_os = "windows"),
+        );
         initialize_step(true, || {
             winit()
                 .renderer_name("femtovg-wgpu".into())
@@ -201,6 +205,25 @@ pub(crate) fn select_backend(
     // Explicit selection wins over SLINT_BACKEND, including in GPU-capable builds.
     winit().renderer_name("software".into()).select()?;
     Ok(false)
+}
+
+/// The graphics APIs the GPU renderer may use. wgpu takes the first adapter it
+/// finds, looking for Vulkan before DX12. On Windows the window then takes
+/// about two seconds to maximize, against no wait with DX12 (#608), so Windows
+/// draws through DX12, its own API. DX12 relies on the dxcompiler.dll that
+/// Windows packages ship (`scripts/stage-dxc.py`), as Windows' own shader
+/// compiler holds the first window back for seconds. `WGPU_BACKEND` still
+/// chooses for itself.
+#[cfg(all(desktop, feature = "gpu-renderer"))]
+fn gpu_backends(
+    from_env: Option<slint::wgpu_30::wgpu::Backends>,
+    windows: bool,
+) -> slint::wgpu_30::wgpu::Backends {
+    match from_env {
+        Some(backends) => backends,
+        None if windows => slint::wgpu_30::wgpu::Backends::DX12,
+        None => slint::wgpu_30::wgpu::Backends::default(),
+    }
 }
 
 #[cfg(desktop)]
@@ -252,5 +275,15 @@ mod tests {
             std::fs::write(&path, bytes).unwrap();
             assert_eq!(load(&path), RendererMode::Cpu);
         }
+    }
+
+    #[cfg(all(desktop, feature = "gpu-renderer"))]
+    #[test]
+    fn windows_draws_through_dx12_unless_wgpu_backend_names_another_api() {
+        use slint::wgpu_30::wgpu::Backends;
+        assert_eq!(gpu_backends(None, true), Backends::DX12);
+        assert_eq!(gpu_backends(Some(Backends::VULKAN), true), Backends::VULKAN);
+        assert_eq!(gpu_backends(None, false), Backends::all());
+        assert_eq!(gpu_backends(Some(Backends::GL), false), Backends::GL);
     }
 }

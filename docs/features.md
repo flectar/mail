@@ -150,7 +150,8 @@ own. A conversation window opens at the size the last one had.
 The search field finds mail stored on this device. Every word has to match,
 in the subject, the sender and recipients, or the text, and a word also finds
 the longer words it starts. Put words in quotes to find them as a phrase. When
-nothing has every word, the list shows mail with any of them.
+nothing has every word, the list shows mail with any of them. To start over,
+clear the field with the × at its end or with **Esc**.
 
 Operators narrow a search, as in Gmail:
 
@@ -777,6 +778,13 @@ leave the ones you have as they are, add what's new to them, or import them
 again as copies. With an account's contacts open, new contacts go to its
 address book. **Export contacts…** saves every contact to one vCard file.
 
+To check for changes now on a phone, pull the calendar, your contacts or your
+files down from the top of the list. The calendar checks your calendars with
+their servers, the contacts check your address books, and the Files view lists
+its folder again. On the desktop, the refresh button beside the search field
+does this for contacts and files. On a phone it gives way to **Reload
+contacts** or **Refresh** at the end of the search field's menu.
+
 ## Signatures and OpenPGP
 
 The **Signatures** tab of an account's card in Settings → Accounts provides
@@ -965,9 +973,9 @@ your own needs the Google Drive API turned on in its Cloud project first. A
 message uses its account's Google Drive or OneDrive when that's on, and the
 server otherwise. Files too large for a message go up as they're added, as do
 files shared with **Share files by link** beside **Attach files**, into a Mail
-attachments folder, and the message carries a block listing them with their
-sizes and until when their links work, 30 days unless that's changed, or less
-where the server limits links. Google Drive links, and OneDrive ones without
+attachments folder, and the message carries a block listing them above the
+signature, with their sizes and until when their links work, 30 days unless
+that's changed, or less where the server limits links. Google Drive links, and OneDrive ones without
 Microsoft 365, last until the file is deleted. A Nextcloud or ownCloud link can
 ask for a password, which the message leaves out for you to pass on another
 way. Sending waits for the uploads, removing a file before sending takes its

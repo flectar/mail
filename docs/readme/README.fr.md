@@ -44,7 +44,7 @@ Flectar Mail est une application native et légère pour vos e-mails, calendrier
 | Avantage | Détails |
 | --- | --- |
 | **Rapide dès le premier clic** | Une interface native et un accès aux données privilégiant le stockage local vous conduisent à votre boîte de réception sans attendre le démarrage d’un environnement de navigateur. |
-| **Environ 20 Mo de mémoire privée au repos** | Environ 105 Mo en comptant son code et ses bibliothèques, et un douzième de la mémoire privée de Thunderbird avec la même boîte aux lettres. Voir [Performances](#-performances). |
+| **Environ 20 Mo de mémoire privée au repos** | Environ 110 Mo en comptant son code et ses bibliothèques, et un douzième de la mémoire privée de Thunderbird avec la même boîte aux lettres. Voir [Performances](#-performances). |
 | **Tout au même endroit** | Passez de la messagerie aux calendriers et aux contacts sans devoir assembler plusieurs applications. |
 | **Pensé pour fonctionner hors ligne** | Votre messagerie et votre calendrier sont stockés localement : vos données synchronisées restent donc utiles sans connexion. |
 | **Compatible avec vos comptes** | Gmail, Outlook et Microsoft 365, ou des services reposant sur IMAP, POP3, SMTP, JMAP, CalDAV et CardDAV. |
@@ -58,13 +58,13 @@ Flectar Mail est une application native et légère pour vos e-mails, calendrier
 
 | Au repos, même boîte aux lettres | Mémoire privée | Y compris le code et les bibliothèques (PSS) | Rendu des e-mails |
 | --- | ---: | ---: | --- |
-| **Flectar Mail** | **19,6 – 19,8 Mio** | **101,6 – 101,8 Mio** | Blitz |
-| Geary 46 | 126,1 – 126,2 Mio (+540 %) | 309,6 – 311,4 Mio (+205 %) | WebKitGTK |
-| Evolution 3.56 | 191,0 – 192,2 Mio (+873 %) | 395,0 – 395,9 Mio (+289 %) | WebKitGTK |
-| Thunderbird 159 | 244,1 – 248,1 Mio (+1 149 %) | 424,4 – 427,1 Mio (+318 %) | Gecko |
-| Betterbird 153 | 243,9 – 247,8 Mio (+1 148 %) | 411,9 – 419,7 Mio (+309 %) | Gecko |
-| Mailspring 1.26 | 311,4 – 314,9 Mio (+1 490 %) | 551,1 – 551,7 Mio (+442 %) | Chromium |
-| Aerion 0.3.6 | 421,9 – 437,3 Mio (+2 081 %) | 660,4 – 678,0 Mio (+558 %) | WebKitGTK |
+| **Flectar Mail** | **18,2 – 18,3 Mio** | **102,9 – 102,9 Mio** | Blitz |
+| Geary 46 | 126,1 – 126,2 Mio (+592 %) | 309,6 – 311,4 Mio (+202 %) | WebKitGTK |
+| Evolution 3.56 | 191,0 – 192,2 Mio (+952 %) | 395,0 – 395,9 Mio (+284 %) | WebKitGTK |
+| Thunderbird 159 | 244,1 – 248,1 Mio (+1 251 %) | 424,4 – 427,1 Mio (+314 %) | Gecko |
+| Betterbird 153 | 243,9 – 247,8 Mio (+1 249 %) | 411,9 – 419,7 Mio (+304 %) | Gecko |
+| Mailspring 1.26 | 311,4 – 314,9 Mio (+1 619 %) | 551,1 – 551,7 Mio (+436 %) | Chromium |
+| Aerion 0.3.6 | 421,9 – 437,3 Mio (+2 258 %) | 660,4 – 678,0 Mio (+550 %) | WebKitGTK |
 
 Mesures effectuées sur Linux avec un compte IMAP (860 messages), la boîte de réception ouverte et une newsletter HTML affichée, 60 secondes après le lancement, avec le moteur de rendu CPU par défaut. Chaque fourchette couvre deux mesures, et chaque pourcentage indique combien de mémoire une application utilise en plus de Flectar Mail, d’après la moyenne de ces mesures. Tous les processus lancés par chaque application sont comptés. La mémoire privée correspond à la colonne **Mémoire** du Gestionnaire des tâches de Windows. Sous Windows, avec 7 comptes réels et environ 69 000 messages non lus, le Gestionnaire des tâches affichait 37,8 Mio avec la fenêtre ouverte et 4,2 Mio une fois celle-ci fermée dans la zone de notification. Découvrez [comment nous mesurons et comment vérifier ces chiffres par vous-même](../performance.md).
 

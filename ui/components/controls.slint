@@ -619,6 +619,21 @@ export component LineEdit inherits Rectangle {
     // A search field: a soft fill with no edge at rest, which turns into a
     // form field while it has the focus (docs/design-system.md).
     in property <bool> filled: false;
+    // A search field's clear button: while there is text, a button at the
+    // end, before the trailing content, empties the field, and so does
+    // Escape. An empty field passes Escape on, so a dialog still closes on
+    // it. Clearing puts the caret in the field, and the button is not a Tab
+    // stop, as in the search fields of Windows, macOS and GNOME.
+    in property <bool> clearable: false;
+    // The clear button's tooltip, also what screen readers announce.
+    in property <string> clear-label: @tr("Clear search");
+    in property <string> clear-accessible-id;
+    in property <length> clear-icon-size: LayoutMetrics.icon-size;
+    in property <color> clear-hover-background: AppTheme.muted-control-bg;
+    private property <bool> can-clear: root.clearable && root.text != ""
+        && root.enabled && !root.read-only;
+    // The clear button is a square as tall as the field.
+    private property <length> clear-width: root.can-clear ? root.height : 0px;
     private property <length> text-inset: root.show-leading-icon ? 40px : 12px;
     // Password fields can be shown while typing (NIST SP 800-63B-4
     // 3.1.1.2), on desktop only: a shown password is plain text to the input
@@ -640,6 +655,12 @@ export component LineEdit inherits Rectangle {
         if root.text == "" {
             root.revealed = false;
         }
+    }
+
+    // What the clear button and Escape do. The list hears it as an edit.
+    function clear() {
+        root.text = "";
+        root.edited("");
     }
 
     height: LayoutMetrics.medium-control-height;
@@ -666,7 +687,7 @@ export component LineEdit inherits Rectangle {
 
         Text {
             x: root.text-inset;
-            width: max(0px, parent.width - root.text-inset - root.text-end-inset - root.trailing-content-width);
+            width: max(0px, parent.width - root.text-inset - root.text-end-inset - root.trailing-content-width - root.clear-width);
             height: parent.height;
             visible: root.text == "";
             text: root.placeholder-text;
@@ -678,7 +699,7 @@ export component LineEdit inherits Rectangle {
 
         editor := TextInput {
             x: root.text-inset;
-            width: max(0px, parent.width - root.text-inset - root.text-end-inset - root.trailing-content-width);
+            width: max(0px, parent.width - root.text-inset - root.text-end-inset - root.trailing-content-width - root.clear-width);
             height: parent.height;
             text <=> root.text;
             color: AppTheme.heading;
@@ -697,6 +718,16 @@ export component LineEdit inherits Rectangle {
                 root.edited(self.text);
             }
             accepted => { root.accepted(self.text); }
+            // Escape clears a search field with text and passes on otherwise.
+            key-pressed(event) => {
+                if root.can-clear && event.text == Key.Escape
+                    && !event.modifiers.control && !event.modifiers.alt
+                    && !event.modifiers.meta && !event.modifiers.shift {
+                    root.clear();
+                    return accept;
+                }
+                reject
+            }
         }
 
         if root.show-leading-icon : Image {
@@ -708,6 +739,28 @@ export component LineEdit inherits Rectangle {
             colorize: root.leading-icon-color;
             image-fit: contain;
             accessible-role: none;
+        }
+
+        if root.can-clear : IconButton {
+            x: parent.width - root.trailing-content-width - self.width;
+            width: root.clear-width;
+            height: parent.height;
+            icon: @image-url("../icons/lucide/outline/x.svg");
+            icon-size: root.clear-icon-size;
+            icon-color: root.leading-icon-color;
+            ghost: true;
+            hover-background: root.clear-hover-background;
+            active-background: root.clear-hover-background;
+            // It never takes the focus, so the caret stays in the field and
+            // nothing is left focused when the button goes with the text.
+            tab-focusable: false;
+            focus-on-click: false;
+            tooltip-text: root.clear-label;
+            accessible-id: root.clear-accessible-id;
+            clicked => {
+                root.clear();
+                editor.focus();
+            }
         }
 
         if root.can-reveal : IconButton {
