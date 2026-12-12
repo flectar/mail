@@ -228,6 +228,12 @@ handled (and asserted) in the script, do not "simplify" them away:
   environment, so the fallback is the safety net. The wgpu GL-backend
   subtleties (why `Backends::GL` must be requested explicitly) are documented
   in `backend/src/gpu.rs`.
+- **Event reminders**: the system's Reminder Agent only accepts reminders
+  from an app whose signing profile carries the `reminder_capability`
+  app-privilege capability. The local debug profile does not, so
+  `reminderAgentManager.publishReminder` fails with error 1700002 even though
+  `ohos.permission.PUBLISH_AGENT_REMINDER` is granted. A release/AGC profile
+  with that capability is required.
 - **Background checks**: `workScheduler.startWork` accepts a repeat no
   shorter than 20 minutes, and the system, not the app, chooses when the
   `WorkSchedulerExtensionAbility` actually runs. Each run has about two

@@ -6,7 +6,7 @@ import { inputMethod } from '@kit.IMEKit';
 import { image } from '@kit.ImageKit';
 import { i18n } from '@kit.LocalizationKit';
 import { notificationManager } from '@kit.NotificationKit';
-import { workScheduler } from '@kit.BackgroundTasksKit';
+import { reminderAgentManager, workScheduler } from '@kit.BackgroundTasksKit';
 import { preferences } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
@@ -65,6 +65,7 @@ interface FlectarBridge {
   withdrawNotifications: (ids: string) => void;
   setBadge: (count: number) => void;
   checksWanted: (wanted: boolean) => void;
+  scheduleReminders: (request: string) => void;
   withdrawPrivacyConsent: () => void;
   requestNotificationPermission: () => void;
   openNotificationSettings: () => void;
@@ -81,6 +82,35 @@ interface ImeCursor {
 interface StagedFile {
   path: string;
   name: string;
+}
+
+interface ReminderAction {
+  title: string;
+  type: string;
+}
+
+interface ScheduledReminder {
+  key: string;
+  accountId: number;
+  eventId: number;
+  occurrence: number;
+  at: number;
+  title: string;
+  body: string;
+  preview: string;
+  sound: boolean;
+  open: string;
+  actions: ReminderAction[];
+}
+
+interface ScheduleRemindersRequest {
+  requestId: number;
+  reminders: ScheduledReminder[];
+}
+
+interface HeldReminder {
+  key: string;
+  at: number;
 }
 
 // The exports of the native XComponent module (`onLoad` hands them over).
@@ -100,6 +130,7 @@ interface FlectarNativeModule {
     imagePath: string) => void;
   setNotificationAvailability?: (state: number) => void;
   notificationResponse?: (payload: string, openOnly: boolean) => void;
+  submitReminderResult?: (requestId: number, held: string) => boolean;
   appBecameActive?: () => void;
 }
 
@@ -739,6 +770,9 @@ struct Index {
       },
       checksWanted: (wanted: boolean): void => {
         this.checksWanted(wanted);
+      },
+      scheduleReminders: (request: string): void => {
+        this.scheduleReminders(request);
       },
       withdrawPrivacyConsent: (): void => {
         this.withdrawPrivacy();
@@ -1703,6 +1737,88 @@ struct Index {
           failure.message);
       }
     }
+  }
+
+  // Replace the system's Reminder Agent entries with the reminders still to
+  // come. The agent shows each at its time even when the app is closed, and
+  // reports which it accepted so the shared app doesn't show them twice.
+  private async scheduleReminders(json: string): Promise<void> {
+    const held: HeldReminder[] = [];
+    let requestId = 0;
+    try {
+      const request = JSON.parse(json) as ScheduleRemindersRequest;
+      requestId = request.requestId;
+      try {
+        const existing = await reminderAgentManager.getValidReminders();
+        hilog.info(0x0000, LOG_TAG, 'reminders before: %{public}d', existing.length);
+        await reminderAgentManager.cancelAllReminders();
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 200);
+        });
+        const remaining = await reminderAgentManager.getValidReminders();
+        hilog.info(0x0000, LOG_TAG, 'reminders after cancel: %{public}d', remaining.length);
+      } catch (error) {
+        hilog.error(0x0000, LOG_TAG, 'could not clear old reminders: %{public}s',
+          (error as BusinessError).message);
+      }
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      for (const reminder of request.reminders) {
+        if (held.length >= 20) {
+          break;
+        }
+        if (reminder.at <= Date.now()) {
+          continue;
+        }
+        const date = new Date(reminder.at);
+        const actions: reminderAgentManager.ActionButton[] = [];
+        for (const action of reminder.actions) {
+          actions.push({
+            title: action.title,
+            type: action.type === 'snooze'
+              ? reminderAgentManager.ActionButtonType.ACTION_BUTTON_TYPE_SNOOZE
+              : reminderAgentManager.ActionButtonType.ACTION_BUTTON_TYPE_CLOSE,
+          });
+        }
+        const title = reminder.title;
+        const body = reminder.body;
+        const calendar: reminderAgentManager.ReminderRequestCalendar = {
+          reminderType: reminderAgentManager.ReminderType.REMINDER_TYPE_CALENDAR,
+          dateTime: {
+            year: date.getFullYear(),
+            month: date.getMonth() + 1,
+            day: date.getDate(),
+            hour: date.getHours(),
+            minute: date.getMinutes(),
+            second: date.getSeconds(),
+          },
+          title,
+          content: body,
+          expiredContent: body,
+          wantAgent: {
+            pkgName: context.abilityInfo.bundleName,
+            abilityName: context.abilityInfo.name,
+            parameters: { flectar_payload: reminder.open },
+          },
+          ringChannel: reminder.sound
+            ? reminderAgentManager.RingChannel.RING_CHANNEL_ALARM
+            : reminderAgentManager.RingChannel.RING_CHANNEL_NOTIFICATION,
+          slotType: reminder.sound
+            ? notificationManager.SlotType.SERVICE_INFORMATION
+            : notificationManager.SlotType.CONTENT_INFORMATION,
+          snoozeTimes: 1,
+          timeInterval: 600,
+        };
+        if (actions.length > 0) {
+          calendar.actionButton = [actions[0], actions[1]];
+        }
+        await reminderAgentManager.publishReminder(calendar);
+        held.push({ key: reminder.key, at: reminder.at });
+      }
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'reminder scheduling failed: %{public}s',
+        (error as BusinessError).message);
+    }
+    this.nativeModule?.submitReminderResult?.(requestId, JSON.stringify({ held }));
   }
 
   // Copy a picked (URI-granted) file into the app cache so native code never

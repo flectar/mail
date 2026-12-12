@@ -231,6 +231,10 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
                 &b"notificationResponse\0"[..],
                 bridge::notification_response_napi as ffi::napi_callback,
             ),
+            (
+                &b"submitReminderResult\0"[..],
+                bridge::submit_reminder_result as ffi::napi_callback,
+            ),
         ] {
             let mut function: napi_value = core::ptr::null_mut();
             let rc = ffi::napi_create_function(
@@ -489,6 +493,17 @@ impl flectar_mail::NotificationHost for PageNotifications {
         if let Err(error) = bridge::checks_wanted(wanted) {
             tracing::warn!(%error, "notifications: could not schedule background checks");
         }
+    }
+
+    fn schedules_reminders(&self) -> bool {
+        true
+    }
+
+    fn schedule_reminders(
+        &self,
+        reminders: Vec<(flectar_mail::Alert, i64)>,
+    ) -> flectar_mail::HostFuture<Option<Vec<(flectar_mail::AlertId, i64)>>> {
+        bridge::schedule_reminders(reminders)
     }
 }
 

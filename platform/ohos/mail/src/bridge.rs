@@ -37,6 +37,7 @@ static NOTIFY: AtomicUsize = AtomicUsize::new(0);
 static WITHDRAW_NOTIFICATIONS: AtomicUsize = AtomicUsize::new(0);
 static SET_BADGE: AtomicUsize = AtomicUsize::new(0);
 static CHECKS_WANTED: AtomicUsize = AtomicUsize::new(0);
+static SCHEDULE_REMINDERS: AtomicUsize = AtomicUsize::new(0);
 static WITHDRAW_PRIVACY: AtomicUsize = AtomicUsize::new(0);
 static REQUEST_NOTIFICATION_PERMISSION: AtomicUsize = AtomicUsize::new(0);
 static OPEN_NOTIFICATION_SETTINGS: AtomicUsize = AtomicUsize::new(0);
@@ -47,6 +48,15 @@ static APP_LANGUAGE: OnceLock<flectar_mail::AppLanguage> = OnceLock::new();
 
 /// Request ids for the callback-based picker flows.
 static NEXT_REQUEST: AtomicI64 = AtomicI64::new(1);
+/// Request ids for reminder scheduling, whose held reminders come back
+/// asynchronously through `submitReminderResult`.
+static NEXT_REMINDER_REQUEST: AtomicI64 = AtomicI64::new(1);
+static REMINDER_RESULTS: OnceLock<Mutex<HashMap<i64, oneshot::Sender<String>>>> = OnceLock::new();
+
+fn reminder_results() -> &'static Mutex<HashMap<i64, oneshot::Sender<String>>> {
+    REMINDER_RESULTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// A picker's reported path and picked name, or why it failed.
 type PickerReply = Result<(String, String), String>;
 
@@ -165,6 +175,13 @@ pub(super) unsafe extern "C" fn set_bridge(
             b"checksWanted\0",
             &CHECKS_WANTED,
             call_checks_wanted,
+        );
+        install_property(
+            env,
+            argv[0],
+            b"scheduleReminders\0",
+            &SCHEDULE_REMINDERS,
+            call_string_arg,
         );
         install_property(
             env,
@@ -938,6 +955,172 @@ pub(super) fn checks_wanted(wanted: bool) -> Result<(), String> {
     call_closure(&CHECKS_WANTED, "checksWanted", wanted)
 }
 
+/// A reminder the system should show by itself at `at`, in milliseconds.
+struct ScheduledReminder {
+    alert: flectar_mail::Alert,
+    at: i64,
+}
+
+/// Turn one reminder into the JSON the ArkTS page hands to
+/// `reminderAgentManager`; only Snooze and Close exist as system buttons.
+fn scheduled_reminder_json(alert: &flectar_mail::Alert, at: i64) -> Option<serde_json::Value> {
+    let flectar_mail::AlertId::Reminder {
+        account_id,
+        event_id,
+        occurrence,
+    } = alert.id
+    else {
+        return None;
+    };
+    let actions = alert
+        .actions
+        .iter()
+        .filter_map(|(act, title)| {
+            let kind = match act {
+                flectar_mail::Act::Snooze => "snooze",
+                flectar_mail::Act::Dismiss => "close",
+                _ => return None,
+            };
+            Some(serde_json::json!({ "title": title, "type": kind }))
+        })
+        .collect::<Vec<_>>();
+    Some(serde_json::json!({
+        "key": alert.id.key(),
+        "accountId": account_id,
+        "eventId": event_id,
+        "occurrence": occurrence,
+        "at": at,
+        "title": alert.title,
+        "body": alert.body,
+        "preview": alert.preview.clone().unwrap_or_default(),
+        "sound": alert.sound,
+        "open": flectar_mail::payload(alert.open, flectar_mail::Act::Open),
+        "actions": actions,
+    }))
+}
+
+/// Publish the reminders still to come through the system's Reminder Agent,
+/// replacing the ones it held before, and report which it accepted.
+pub(super) fn schedule_reminders(
+    reminders: Vec<(flectar_mail::Alert, i64)>,
+) -> flectar_mail::HostFuture<Option<Vec<(flectar_mail::AlertId, i64)>>> {
+    if reminders.is_empty() {
+        return Box::pin(std::future::ready(Some(Vec::new())));
+    }
+    let reminders = reminders
+        .into_iter()
+        .map(|(alert, at)| ScheduledReminder { alert, at })
+        .collect::<Vec<_>>();
+    let entries = reminders
+        .iter()
+        .filter_map(|reminder| scheduled_reminder_json(&reminder.alert, reminder.at))
+        .collect::<Vec<_>>();
+    let request_id = NEXT_REMINDER_REQUEST.fetch_add(1, Ordering::SeqCst);
+    let (sender, receiver) = oneshot::channel();
+    if reminder_results()
+        .lock()
+        .map(|mut map| map.insert(request_id, sender))
+        .is_err()
+    {
+        return Box::pin(std::future::ready(None));
+    }
+    let request = serde_json::json!({
+        "requestId": request_id,
+        "reminders": entries,
+    });
+    let request = match CString::new(request.to_string()) {
+        Ok(request) => request,
+        Err(_) => {
+            reminder_results()
+                .lock()
+                .ok()
+                .map(|mut map| map.remove(&request_id));
+            return Box::pin(std::future::ready(None));
+        }
+    };
+    if let Err(error) = call_closure(&SCHEDULE_REMINDERS, "scheduleReminders", request) {
+        tracing::warn!(%error, "reminders: could not reach the reminder bridge");
+        reminder_results()
+            .lock()
+            .ok()
+            .map(|mut map| map.remove(&request_id));
+        return Box::pin(std::future::ready(None));
+    }
+    Box::pin(async move {
+        match tokio::time::timeout(Duration::from_secs(10), receiver).await {
+            Ok(Ok(json)) => held_reminders(&json),
+            _ => {
+                if let Ok(mut map) = reminder_results().lock() {
+                    map.remove(&request_id);
+                }
+                None
+            }
+        }
+    })
+}
+
+/// Parse the held reminders the page reports.
+fn held_reminders(json: &str) -> Option<Vec<(flectar_mail::AlertId, i64)>> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let held = value.get("held")?.as_array()?;
+    let mut reminders = Vec::with_capacity(held.len());
+    for reminder in held {
+        let key = reminder.get("key")?.as_str()?;
+        let at = reminder.get("at")?.as_i64()?;
+        reminders.push((reminder_id_from_key(key)?, at));
+    }
+    Some(reminders)
+}
+
+/// Parse the stable key of a reminder back into its alert id.
+fn reminder_id_from_key(key: &str) -> Option<flectar_mail::AlertId> {
+    let rest = key.strip_prefix("reminder-")?;
+    let mut parts = rest.split('-');
+    let account_id = parts.next()?.parse().ok()?;
+    let event_id = parts.next()?.parse().ok()?;
+    let occurrence = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(flectar_mail::AlertId::Reminder {
+        account_id,
+        event_id,
+        occurrence,
+    })
+}
+
+/// `submitReminderResult(requestId, heldJson)` from the ArkTS page.
+pub(super) unsafe extern "C" fn submit_reminder_result(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info` from the NAPI runtime; `argv` holds the two
+    // expected arguments.
+    unsafe {
+        let mut argc: usize = 2;
+        let mut argv: [napi_value; 2] = [core::ptr::null_mut(); 2];
+        let rc = ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        if rc != ffi::NAPI_OK || argc < 2 {
+            return boolean(env, false);
+        }
+        let request_id = read_int64(env, argv[0]).unwrap_or(0);
+        let json = read_string(env, argv[1]).unwrap_or_default();
+        let sender = reminder_results()
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(&request_id));
+        let accepted = sender.is_some_and(|sender| sender.send(json).is_ok());
+        boolean(env, accepted)
+    }
+}
+
 /// A click or a button on a notification, from ArkTS. The shared app queues
 /// it until the window's mail store is ready, then opens the conversation or
 /// performs the action. A payload from an untrusted Want may only open.
@@ -953,6 +1136,15 @@ pub(super) fn notification_response(payload: &str, actions_allowed: bool) {
         return;
     }
     slint_ohos_backend::ohos_info!("mail: notification response ({act:?})");
+    if act == flectar_mail::Act::Join {
+        let payload = payload.to_owned();
+        std::thread::spawn(move || {
+            if let Some(link) = flectar_mail::join_meeting(super::engine_services, &payload) {
+                let _ = open_url(&link);
+            }
+        });
+        return;
+    }
     flectar_mail::respond(flectar_mail::Response {
         route,
         act,
@@ -1223,7 +1415,7 @@ unsafe extern "C" fn call_notify(
     }
 }
 
-/// JS-thread half of [`withdraw`] (one JSON string).
+/// JS-thread half of [`withdraw`] and [`schedule_reminders`] (one JSON string).
 unsafe extern "C" fn call_string_arg(
     env: napi_env,
     js_callback: napi_value,
@@ -1456,6 +1648,59 @@ mod tests {
             occurrence: 3,
         };
         assert_eq!(notification_id(reminder), None);
+    }
+
+    #[test]
+    fn held_reminders_parse_the_page_answer() {
+        let held = held_reminders(r#"{"held":[{"key":"reminder-1-2-3","at":123}]}"#)
+            .expect("valid answer");
+        assert_eq!(
+            held,
+            vec![(
+                flectar_mail::AlertId::Reminder {
+                    account_id: 1,
+                    event_id: 2,
+                    occurrence: 3,
+                },
+                123
+            )]
+        );
+        assert_eq!(held_reminders("not json"), None);
+    }
+
+    #[test]
+    fn reminder_actions_keep_only_system_buttons() {
+        let alert = flectar_mail::Alert {
+            id: flectar_mail::AlertId::Reminder {
+                account_id: 1,
+                event_id: 2,
+                occurrence: 3,
+            },
+            count: 1,
+            title: "Event".into(),
+            body: "Starts".into(),
+            preview: None,
+            account: None,
+            received_at: 0,
+            sound: true,
+            expires_at: None,
+            open: flectar_mail::Route {
+                account_id: 1,
+                thread_id: None,
+                message_id: None,
+                event: None,
+            },
+            actions: vec![
+                (flectar_mail::Act::Join, "Join".into()),
+                (flectar_mail::Act::Snooze, "Snooze".into()),
+                (flectar_mail::Act::Dismiss, "Dismiss".into()),
+            ],
+        };
+        let json = scheduled_reminder_json(&alert, 42).expect("a reminder");
+        let actions = json["actions"].as_array().expect("actions");
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0]["type"], "snooze");
+        assert_eq!(actions[1]["type"], "close");
     }
 
     #[test]
