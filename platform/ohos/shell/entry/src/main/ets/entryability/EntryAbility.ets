@@ -62,6 +62,12 @@ export default class EntryAbility extends UIAbility {
     this.context.eventHub.emit('flectarNotificationPayload', payload, openOnly);
   }
 
+  onForeground(): void {
+    // The page reports the active state to Rust and refreshes what the system
+    // allows while the app is in front.
+    this.context.eventHub.emit('flectarForeground');
+  }
+
   onBackground(): void {
     // The page releases any preview resources when this event arrives; using
     // the ability lifecycle covers background paths that onPageHide misses.

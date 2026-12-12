@@ -99,6 +99,7 @@ interface FlectarNativeModule {
   setNotificationAvailability?: (state: number) => void;
   notificationResponse?: (payload: string, openOnly: boolean) => void;
   oauthRedirect?: (uri: string) => void;
+  appSetActive?: (active: boolean) => void;
 }
 
 @Entry
@@ -120,6 +121,13 @@ struct Index {
   private imePassword: boolean | undefined = undefined;
   private pendingImePassword: boolean | undefined = undefined;
   private observedWindow: window.Window | undefined = undefined;
+  // The app is in front of the user. The ability and window lifecycle both
+  // report it; the native side uses it for permission prompts and checks.
+  private pageActive: boolean = false;
+  private setAppActive(active: boolean): void {
+    this.pageActive = active;
+    this.nativeModule?.appSetActive?.(active);
+  }
   // Moving the window moves the surface on the screen without a layout pass.
   private windowRectHandler = (_options: window.RectChangeOptions): void => {
     this.applyImeCursor();
@@ -128,10 +136,19 @@ struct Index {
     if (type === window.WindowEventType.WINDOW_ACTIVE) {
       this.imeReattachTried = false;
       this.reattachIme();
+      this.setAppActive(true);
       this.refreshNotificationAvailability();
+    } else if (type === window.WindowEventType.WINDOW_INACTIVE
+      || type === window.WindowEventType.WINDOW_HIDDEN) {
+      this.setAppActive(false);
     }
   };
+  private appForegroundHandler: () => void = (): void => {
+    this.setAppActive(true);
+    this.refreshNotificationAvailability();
+  };
   private appBackgroundHandler: () => void = (): void => {
+    this.setAppActive(false);
     this.nativeModule?.suspendPreview?.();
   };
   private oauthRedirectHandler = (uri: string): void => {
@@ -184,6 +201,7 @@ struct Index {
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       AppStorage.setOrCreate('flectarColorMode', context.config.colorMode ?? -1);
+      context.eventHub.on('flectarForeground', this.appForegroundHandler);
       context.eventHub.on('flectarBackground', this.appBackgroundHandler);
       context.eventHub.on('flectarMemoryLevel', this.memoryLevelHandler);
       context.eventHub.on('flectarNotificationPayload', this.notificationResponseHandler);
@@ -211,10 +229,12 @@ struct Index {
     this.applySystemColorScheme(this.colorMode);
     this.applyReduceMotion();
     this.observeWindow();
+    this.setAppActive(true);
     this.refreshNotificationAvailability();
   }
 
   onPageHide(): void {
+    this.setAppActive(false);
     this.nativeModule?.suspendPreview?.();
   }
 
@@ -238,6 +258,7 @@ struct Index {
     }
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      context.eventHub.off('flectarForeground', this.appForegroundHandler);
       context.eventHub.off('flectarBackground', this.appBackgroundHandler);
       context.eventHub.off('flectarMemoryLevel', this.memoryLevelHandler);
       context.eventHub.off('flectarNotificationPayload', this.notificationResponseHandler);
@@ -763,6 +784,7 @@ struct Index {
     this.refreshNotificationAvailability();
     this.deliverPendingNotification();
     this.deliverPendingOAuthRedirect();
+    this.nativeModule?.appSetActive?.(this.pageActive);
   }
 
   // A notification that launched the app arrives before the XComponent has

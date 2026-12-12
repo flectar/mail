@@ -1306,6 +1306,36 @@ pub(super) unsafe extern "C" fn oauth_redirect_napi(
     }
 }
 
+/// `appSetActive(active)` from the ArkTS page's window and ability
+/// lifecycle: whether the app is in front of the user.
+pub(super) unsafe extern "C" fn app_set_active(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live NAPI env/info; argv holds one boolean.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        if ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        ) == ffi::NAPI_OK
+            && argc >= 1
+        {
+            let mut active = false;
+            if ffi::napi_get_value_bool(env, argv[0], &mut active) == ffi::NAPI_OK {
+                slint_ohos_backend::ohos_info!("mail: app active = {active}");
+                flectar_mail::platform::set_app_active(active);
+            }
+        }
+        undefined(env)
+    }
+}
+
 /// JS-thread half of [`hide_ime`] (zero arguments).
 unsafe extern "C" fn call_zero_arg(
     env: napi_env,

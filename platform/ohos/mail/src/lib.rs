@@ -234,6 +234,10 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
                 &b"oauthRedirect\0"[..],
                 bridge::oauth_redirect_napi as ffi::napi_callback,
             ),
+            (
+                &b"appSetActive\0"[..],
+                bridge::app_set_active as ffi::napi_callback,
+            ),
         ] {
             let mut function: napi_value = core::ptr::null_mut();
             let rc = ffi::napi_create_function(
