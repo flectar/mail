@@ -51,7 +51,7 @@ pub(crate) async fn bytes(
     Ok(body)
 }
 
-fn append_bounded(
+pub(crate) fn append_bounded(
     body: &mut Vec<u8>,
     chunk: &[u8],
     max_bytes: usize,

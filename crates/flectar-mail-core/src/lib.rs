@@ -19,6 +19,7 @@ pub mod error;
 mod event_edit;
 mod event_reminders;
 pub mod events;
+pub mod exchange;
 mod file_io;
 pub mod files;
 pub mod googlecal;
