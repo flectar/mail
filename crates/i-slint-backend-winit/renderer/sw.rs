@@ -26,6 +26,9 @@ pub struct WinitSoftwareRenderer {
     /// Presents instead of softbuffer, whose GDI blits can tear.
     #[cfg(target_os = "windows")]
     swap_chain: RefCell<Option<dxgi::SwapChainPresenter>>,
+    /// Presents instead of softbuffer, which draws and uploads the whole window every frame.
+    #[cfg(target_os = "macos")]
+    layer: RefCell<Option<iosurface::LayerPresenter>>,
 }
 
 #[repr(transparent)]
@@ -86,6 +89,8 @@ impl WinitSoftwareRenderer {
             surface: RefCell::new(None),
             #[cfg(target_os = "windows")]
             swap_chain: RefCell::new(None),
+            #[cfg(target_os = "macos")]
+            layer: RefCell::new(None),
         }))
     }
 
@@ -145,6 +150,30 @@ impl WinitSoftwareRenderer {
         self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
         Ok(false)
     }
+
+    /// Renders and presents through IOSurfaces, if they are in use. After an error softbuffer
+    /// takes over.
+    #[cfg(target_os = "macos")]
+    fn render_to_layer(
+        &self,
+        width: NonZeroU32,
+        height: NonZeroU32,
+    ) -> Result<bool, PlatformError> {
+        let mut layer = self.layer.borrow_mut();
+        let Some(presenter) = layer.as_mut() else { return Ok(false) };
+        let Err(error) = presenter.render(&self.renderer, width, height) else {
+            return Ok(true);
+        };
+        i_slint_core::debug_log!(
+            "Slint: Presenting through IOSurface failed, using softbuffer: {error}"
+        );
+        let winit_window = presenter.window().clone();
+        *layer = None;
+        drop(layer);
+        self.create_surface(winit_window)?;
+        self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+        Ok(false)
+    }
 }
 
 impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
@@ -159,6 +188,11 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
 
         #[cfg(target_os = "windows")]
         if self.render_to_swap_chain(width, height)? {
+            return Ok(DrawOutcome::Success);
+        }
+
+        #[cfg(target_os = "macos")]
+        if self.render_to_layer(width, height)? {
             return Ok(DrawOutcome::Success);
         }
 
@@ -280,6 +314,22 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
             }
         }
 
+        // SLINT_SOFTWARE_CGIMAGE presents through softbuffer, as before.
+        #[cfg(target_os = "macos")]
+        if std::env::var_os("SLINT_SOFTWARE_CGIMAGE").is_none() {
+            match iosurface::LayerPresenter::new(winit_window.clone()) {
+                Ok(presenter) => {
+                    *self.layer.borrow_mut() = Some(presenter);
+                    return Ok(winit_window);
+                }
+                Err(error) => {
+                    i_slint_core::debug_log!(
+                        "Slint: Presenting through IOSurface is unavailable: {error}"
+                    )
+                }
+            }
+        }
+
         self.create_surface(winit_window.clone())?;
 
         Ok(winit_window)
@@ -288,9 +338,269 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
     fn suspend(&self) -> Result<(), PlatformError> {
         #[cfg(target_os = "windows")]
         drop(self.swap_chain.borrow_mut().take());
+        #[cfg(target_os = "macos")]
+        drop(self.layer.borrow_mut().take());
         drop(self.surface.borrow_mut().take());
         drop(self._context.borrow_mut().take());
         Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod iosurface {
+    //! Presents software rendered frames through IOSurfaces on a Core Animation layer.
+    //!
+    //! Softbuffer copies each frame into a new CGImage, which the window server uploads whole,
+    //! and reports no buffer age, so Slint draws the whole window for every frame. Here Slint
+    //! draws into a buffer kept between frames, so only the damage is drawn, and the damage is
+    //! copied into an IOSurface that the window server reads without a copy, as Chromium's
+    //! software output on macOS does.
+
+    use core::num::NonZeroU32;
+    use i_slint_core::api::{PhysicalPosition, PhysicalSize};
+    use i_slint_renderer_software::{RepaintBufferType, SoftwareRenderer};
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint};
+    use objc2_io_surface::{
+        IOSurfaceLockOptions, IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceHeight,
+        kIOSurfacePixelFormat, kIOSurfaceWidth,
+    };
+    use objc2_quartz_core::{CALayer, CATransaction, kCAGravityTopLeft};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::sync::Arc;
+
+    use super::SoftBufferPixel;
+
+    /// Surfaces the window server may still hold, beyond which the oldest one is drawn into.
+    const MAX_SURFACES: usize = 3;
+    /// Stale rectangles a surface keeps before they are merged into one.
+    const MAX_STALE: usize = 8;
+
+    /// A rectangle in pixels: x, y, width, height.
+    type Rect = [usize; 4];
+
+    pub struct LayerPresenter {
+        window: Arc<winit::window::Window>,
+        root_layer: Retained<CALayer>,
+        layer: Retained<CALayer>,
+        size: (usize, usize),
+        /// Holds the last frame, so that only the damage is drawn and copied.
+        frame: Vec<SoftBufferPixel>,
+        /// The least recently presented first.
+        surfaces: Vec<Surface>,
+    }
+
+    struct Surface {
+        surface: CFRetained<IOSurfaceRef>,
+        /// What changed in the frame since this surface was last copied to.
+        stale: Vec<Rect>,
+    }
+
+    impl LayerPresenter {
+        pub fn new(window: Arc<winit::window::Window>) -> Result<Self, String> {
+            let handle = window.window_handle().map_err(|e| e.to_string())?;
+            let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+                return Err("not an AppKit window".into());
+            };
+            // SAFETY: the handle holds a valid `NSView`, which is used on the main thread.
+            let view: &AnyObject = unsafe { handle.ns_view.cast().as_ref() };
+            let _: () = unsafe { msg_send![view, setWantsLayer: Bool::YES] };
+            let root_layer: Option<Retained<CALayer>> = unsafe { msg_send![view, layer] };
+            let root_layer = root_layer.ok_or("the view has no layer")?;
+
+            // A sublayer set up as softbuffer's, so that frames are placed the same way.
+            let layer = CALayer::new();
+            layer.setAnchorPoint(CGPoint::new(0.0, 0.0));
+            layer.setGeometryFlipped(true);
+            layer.setContentsGravity(unsafe { kCAGravityTopLeft });
+            root_layer.addSublayer(&layer);
+            Ok(Self {
+                window,
+                root_layer,
+                layer,
+                size: (0, 0),
+                frame: Vec::new(),
+                surfaces: Vec::new(),
+            })
+        }
+
+        pub fn window(&self) -> &Arc<winit::window::Window> {
+            &self.window
+        }
+
+        pub fn render(
+            &mut self,
+            renderer: &SoftwareRenderer,
+            width: NonZeroU32,
+            height: NonZeroU32,
+        ) -> Result<(), String> {
+            let size = (width.get() as usize, height.get() as usize);
+            if size != self.size {
+                self.size = size;
+                self.frame = vec![SoftBufferPixel(0); size.0 * size.1];
+                self.surfaces.clear();
+                renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+            } else {
+                renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
+            }
+            let region = renderer.render(&mut self.frame, size.0);
+            let damage = damage(region.iter(), size);
+            if damage.is_empty() {
+                return Ok(());
+            }
+            for surface in &mut self.surfaces {
+                add_stale(&mut surface.stale, &damage);
+            }
+
+            let index = match self.surfaces.iter().position(|s| !s.surface.is_in_use()) {
+                Some(index) => index,
+                None if self.surfaces.len() < MAX_SURFACES => {
+                    self.surfaces.push(Surface::new(size)?);
+                    self.surfaces.len() - 1
+                }
+                // shortcut: drawing into a surface on screen can show part of the new frame,
+                // only when the window server holds every surface; add one if that shows.
+                None => 0,
+            };
+            let mut surface = self.surfaces.remove(index);
+            surface.copy_from(&self.frame, size)?;
+
+            self.window.pre_present_notify();
+            // A change of the layer's contents or geometry fades in a quarter second by default.
+            CATransaction::begin();
+            CATransaction::setDisableActions(true);
+            self.layer.setFrame(self.root_layer.bounds());
+            self.layer.setContentsScale(self.root_layer.contentsScale());
+            let contents: &AnyObject = AsRef::<CFType>::as_ref(&*surface.surface).as_ref();
+            // SAFETY: an IOSurface is valid layer contents.
+            unsafe { self.layer.setContents(Some(contents)) };
+            CATransaction::commit();
+            self.surfaces.push(surface);
+            Ok(())
+        }
+    }
+
+    impl Drop for LayerPresenter {
+        fn drop(&mut self) {
+            self.layer.removeFromSuperlayer();
+        }
+    }
+
+    impl Surface {
+        fn new((width, height): (usize, usize)) -> Result<Self, String> {
+            let number = |value: usize| CFNumber::new_isize(value as isize);
+            // SAFETY: the keys are constants of IOSurface.framework.
+            let keys: [&CFString; 4] = unsafe {
+                [
+                    kIOSurfaceWidth,
+                    kIOSurfaceHeight,
+                    kIOSurfaceBytesPerElement,
+                    kIOSurfacePixelFormat,
+                ]
+            };
+            // 'BGRA': the bytes of softbuffer's 0xAARRGGBB pixels in memory.
+            let values = [number(width), number(height), number(4), number(0x4247_5241)];
+            let values: Vec<&CFNumber> = values.iter().map(|v| &**v).collect();
+            let properties = CFDictionary::from_slices(&keys, &values);
+            // SAFETY: the properties are those of a single plane surface.
+            let surface = unsafe { IOSurfaceRef::new(properties.as_opaque()) }
+                .ok_or("Error creating an IOSurface")?;
+            Ok(Self { surface, stale: vec![[0, 0, width, height]] })
+        }
+
+        /// Copies what is stale from the frame, with the alpha that softbuffer also ignores set.
+        fn copy_from(
+            &mut self,
+            frame: &[SoftBufferPixel],
+            (width, height): (usize, usize),
+        ) -> Result<(), String> {
+            let surface = &self.surface;
+            let stride = surface.bytes_per_row() / core::mem::size_of::<SoftBufferPixel>();
+            if surface.width() != width
+                || surface.height() != height
+                || stride < width
+                || surface.alloc_size() < stride * height * core::mem::size_of::<SoftBufferPixel>()
+            {
+                return Err("The IOSurface doesn't fit the frame".into());
+            }
+            if unsafe { surface.lock(IOSurfaceLockOptions::empty(), core::ptr::null_mut()) } != 0 {
+                return Err("Error locking an IOSurface".into());
+            }
+            // SAFETY: the locked surface holds `stride * height` pixels at its base address.
+            let pixels = unsafe {
+                core::slice::from_raw_parts_mut(
+                    surface.base_address().as_ptr().cast::<u32>(),
+                    stride * height,
+                )
+            };
+            for &[x, y, w, h] in &self.stale {
+                for row in y..y + h {
+                    let source = &frame[row * width + x..][..w];
+                    for (target, pixel) in pixels[row * stride + x..][..w].iter_mut().zip(source) {
+                        *target = pixel.0 | 0xff00_0000;
+                    }
+                }
+            }
+            unsafe { surface.unlock(IOSurfaceLockOptions::empty(), core::ptr::null_mut()) };
+            self.stale.clear();
+            Ok(())
+        }
+    }
+
+    /// Adds the damage to what a surface lacks, merged into one rectangle when it grows long.
+    fn add_stale(stale: &mut Vec<Rect>, damage: &[Rect]) {
+        stale.extend_from_slice(damage);
+        if stale.len() > MAX_STALE {
+            let left = stale.iter().map(|r| r[0]).min().unwrap_or(0);
+            let top = stale.iter().map(|r| r[1]).min().unwrap_or(0);
+            let right = stale.iter().map(|r| r[0] + r[2]).max().unwrap_or(0);
+            let bottom = stale.iter().map(|r| r[1] + r[3]).max().unwrap_or(0);
+            *stale = vec![[left, top, right - left, bottom - top]];
+        }
+    }
+
+    /// The rendered region as rectangles cut to the frame, which the copy must not pass.
+    fn damage(
+        region: impl Iterator<Item = (PhysicalPosition, PhysicalSize)>,
+        (width, height): (usize, usize),
+    ) -> Vec<Rect> {
+        region
+            .filter_map(|(origin, size)| {
+                let left = (origin.x.max(0) as usize).min(width);
+                let top = (origin.y.max(0) as usize).min(height);
+                let right = ((origin.x + size.width as i32).max(0) as usize).min(width);
+                let bottom = ((origin.y + size.height as i32).max(0) as usize).min(height);
+                (left < right && top < bottom).then(|| [left, top, right - left, bottom - top])
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn damage_is_cut_to_the_frame() {
+            let region = [
+                (PhysicalPosition::new(-5, 2), PhysicalSize::new(10, 3)),
+                (PhysicalPosition::new(95, 48), PhysicalSize::new(10, 10)),
+                (PhysicalPosition::new(200, 0), PhysicalSize::new(5, 5)),
+            ];
+            assert_eq!(damage(region.into_iter(), (100, 50)), vec![[0, 2, 5, 3], [95, 48, 5, 2]]);
+        }
+
+        #[test]
+        fn long_stale_lists_merge_into_their_bounds() {
+            let mut stale = vec![[10, 10, 5, 5]];
+            add_stale(&mut stale, &[[0, 40, 2, 2]]);
+            assert_eq!(stale.len(), 2);
+            for i in 0..MAX_STALE - 1 {
+                add_stale(&mut stale, &[[20 + i, 0, 1, 1]]);
+            }
+            assert_eq!(stale, vec![[0, 0, 27, 42]]);
+        }
     }
 }
 
