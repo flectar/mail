@@ -2107,6 +2107,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         window_places::restore(window_places::Kind::Main, &app);
     }
     motion::watch(&app, &runtime);
+    // A chosen text size follows the system's, which Linux's desktop portal
+    // reports only once the event loop runs.
+    let _system_text_size = text_size::follow_system(&app);
     app_icon::apply(&app, startup_presentation.app_icon);
     app.set_app_version(env!("CARGO_PKG_VERSION").into());
     let privacy_consent = platform.privacy_consent.clone();

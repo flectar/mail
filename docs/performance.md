@@ -107,17 +107,32 @@ Manager's **Details** tab showed, before these changes:
 | Window open, idle | 37.8 | 64.5 | 53.7 |
 | Closed to the tray | 4.2 | 8.3 | 49.4 |
 
-Windows builds now also use the segment heap
-([#195](https://github.com/flectar/mail/pull/195)) and decommit free heap
-memory when they trim ([#191](https://github.com/flectar/mail/pull/191));
-neither has been measured on Windows yet.
+On 12 December 2026, a GitHub x64 Windows runner measured the welcome screen,
+with no account, the same way as the Linux figures. Each run was a fresh launch
+with the window at 1320 × 800 and scale 1, sampled 60 seconds after launch. The
+window was then minimized and sampled again 15 seconds later, once Flectar Mail
+had trimmed its working set. This build uses the segment heap
+([#195](https://github.com/flectar/mail/pull/195)) and decommits free heap
+memory when it trims ([#191](https://github.com/flectar/mail/pull/191)). Each
+range covers two runs.
 
-The README's Performance table quotes these figures as measured, with how much
-more memory each app uses than Flectar Mail, comparing the means of each pair of
-runs. Its headline and summary round them to about 20 MB of private memory and
-about 110 MB with code and libraries (1 MiB = 1.049 MB): both runs above measured
-19.1 MB and 107.9 MB, and a desktop with a full font set measures 20.3 MB of
-private memory.
+| Flectar Mail (MiB) | Private working set | Working set | Commit size |
+| --- | ---: | ---: | ---: |
+| Welcome screen, x64 | 13.9 – 13.9 | 68.5 – 68.5 | 13.6 – 13.7 |
+| The same, minimized | 0.5 – 0.5 | 1.0 – 1.0 | 15.6 – 15.7 |
+
+The first minimize adds about 2 MiB to the commit size, and three more
+minimize and restore cycles added nothing. The runners have no GPU, so Windows
+presents the window through WARP, its software renderer, which runs inside the
+app's process. On a machine with a graphics card its driver does that instead,
+and the figures may differ.
+
+The README's Performance table quotes the Linux figures as measured, with how
+much more memory each app uses than Flectar Mail, comparing the means of each
+pair of runs. Its headline and summary round them to about 20 MB of private
+memory and about 110 MB with code and libraries (1 MiB = 1.049 MB): both runs
+above measured 19.1 MB and 107.9 MB, and a desktop with a full font set measures
+20.3 MB of private memory.
 
 ## What the numbers mean
 
@@ -202,3 +217,10 @@ screens. `footprint <pid>` or `vmmap --summary <pid>` gives the breakdown.
 - **Windows:** Windows 11 with 7 real accounts and about 69,000 unread
   messages, read from Task Manager's Details tab with the window open and again
   after closing it to the tray.
+- **Windows runner:** GitHub's `windows-2025` runner (Windows Server 2025 on a
+  Xeon Platinum 8573C, 2 cores, 4 threads and 16 GiB), with the screen at
+  1920 × 1080 and scale 1 and no GPU.
+  The build is the CI package of the last commit of
+  [#772](https://github.com/flectar/mail/pull/772), whose files match `main` at
+  d7b52de, with the default CPU renderer. The script read the same counters as
+  Task Manager's Details tab.

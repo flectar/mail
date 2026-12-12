@@ -40,6 +40,9 @@ const CLIPBOARD_FAILED = 2;
 const CLIPBOARD_HTML_LIMIT = 4 * 1024 * 1024;
 // The native side drops a larger staged PNG; don't write one it won't use.
 const CLIPBOARD_IMAGE_LIMIT = 32 * 1024 * 1024;
+// The composer refuses a picture with either side longer than this
+// (rich_compose.rs); checking before packing avoids encoding one it drops.
+const CLIPBOARD_IMAGE_MAX_SIDE = 16_384;
 const READ_PASTEBOARD: Permissions = 'ohos.permission.READ_PASTEBOARD';
 // A read refused this soon after a Paste from the input method came from it.
 const IME_PASTE_WINDOW = 2000;
@@ -165,6 +168,7 @@ struct Index {
           (error as BusinessError).message);
       }
     }
+    this.cleanClipboardImages();
   }
 
   onColorModeChanged(): void {
@@ -808,6 +812,23 @@ struct Index {
     }
   }
 
+  // Remove staging files left by a paste that ended before the native side
+  // read it, such as when the app stopped between packing and the result.
+  private async cleanClipboardImages(): Promise<void> {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const names = await fileIo.listFile(context.cacheDir, { recursion: false });
+      for (const name of names) {
+        if (name.startsWith('clipboard-image-') && name.endsWith('.png')) {
+          await fileIo.unlink(`${context.cacheDir}/${name}`);
+        }
+      }
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'clipboard image cleanup failed: %{public}s',
+        (error as BusinessError).message);
+    }
+  }
+
   // A picture on the clipboard, packed into the cache as PNG. The native
   // side reads it when the paste uses it and removes the staging file.
   private async packClipboardImage(
@@ -818,6 +839,11 @@ struct Index {
     try {
       const value = await record.getData(pasteboard.MIMETYPE_PIXELMAP);
       pixelMap = value as image.PixelMap;
+      const info = await pixelMap.getImageInfo();
+      if (info.size.width > CLIPBOARD_IMAGE_MAX_SIDE || info.size.height > CLIPBOARD_IMAGE_MAX_SIDE) {
+        hilog.error(0x0000, LOG_TAG, 'clipboard image too large');
+        return undefined;
+      }
       packer = image.createImagePacker();
       const png = await packer.packToData(pixelMap, { format: 'image/png', quality: 100 });
       if (png.byteLength > CLIPBOARD_IMAGE_LIMIT) {

@@ -198,6 +198,82 @@ component MessageDetailRow inherits HorizontalLayout {
     }
 }
 
+// One of the buttons on a source bar.
+struct SourceBarButton {
+    // What `activated` reports.
+    id: string,
+    title: string,
+    disabled: bool,
+}
+
+// The bar over a message's source: a note with its buttons beside it where
+// the whole note and every button fit on one line, and under it otherwise,
+// as the translation bar does. Each button is as wide as its label. Under
+// the note, buttons that don't fit on one line wrap onto the next, as a long
+// translation can make them on a phone, so no label is cut short.
+component SourceBar {
+    in property <string> text;
+    in property <color> text-color;
+    in property <[SourceBarButton]> buttons;
+    callback activated(id: string);
+
+    // The buttons on one line, which a wrapping layout doesn't report.
+    private property <length> row-width: row-probe.preferred-width;
+    private property <bool> inline: note-probe.preferred-width + 8px + root.row-width <= root.width;
+
+    height: root.inline ? 36px : note.preferred-height + 8px + row.preferred-height;
+
+    note-probe := Text {
+        visible: false;
+        text: root.text;
+        font-size: TypeScale.secondary;
+    }
+
+    row-probe := HorizontalLayout {
+        visible: false;
+        spacing: 8px;
+        for button in root.buttons : Button {
+            height: LayoutMetrics.small-control-height;
+            preferred-width: self.content-width;
+            text: button.title;
+        }
+    }
+
+    note := Text {
+        x: 0px;
+        y: 0px;
+        width: root.inline ? root.width - root.row-width - 8px : root.width;
+        height: root.inline ? root.height : self.preferred-height;
+        text: root.text;
+        color: root.text-color;
+        font-size: TypeScale.secondary;
+        vertical-alignment: center;
+        wrap: root.inline ? no-wrap : word-wrap;
+        overflow: elide;
+    }
+
+    row := FlexboxLayout {
+        x: root.inline ? root.width - self.width : 0px;
+        y: root.inline ? (root.height - self.height) / 2 : note.height + 8px;
+        width: root.inline ? root.row-width : root.width;
+        height: self.preferred-height;
+        spacing: 8px;
+        // On one line the row is exactly as wide as its buttons, and a
+        // rounding error mustn't drop the last one onto a line of its own.
+        flex-wrap: root.inline ? no-wrap : wrap;
+        for button in root.buttons : Button {
+            height: LayoutMetrics.small-control-height;
+            preferred-width: self.content-width;
+            // Only a label wider than the whole bar, which no translation
+            // comes near, would need it.
+            label-overflow: elide;
+            text: button.title;
+            enabled: !button.disabled;
+            clicked => { root.activated(button.id); }
+        }
+    }
+}
+
 // A message's details, which its header opens: who it's from and to, and
 // when. They open under the line they describe, or over the header when they
 // don't fit there and it has more room over it, as the menus do. Taller than
@@ -2161,98 +2237,72 @@ export component MailReadingPane inherits FocusScope {
                                                 source-editor := TextEdit {
                                                     visible: root.source_mode;
                                                     x: 16px;
-                                                    y: 64px;
+                                                    y: html-source-bar.y + html-source-bar.height + 14px;
                                                     width: parent.width - 32px;
-                                                    height: parent.height - 80px;
+                                                    height: parent.height - self.y - 16px;
                                                     text: root.source_mode ? root.selected_source : "";
                                                     read-only: true;
                                                     flat: true;
                                                     font-size: TypeScale.secondary;
                                                 }
 
-                                                if root.source_mode : HorizontalBox {
+                                                // Shown and hidden rather than built when needed, so
+                                                // the source editor can start below it.
+                                                html-source-bar := SourceBar {
+                                                    visible: root.source_mode;
                                                     x: 16px;
                                                     y: 14px;
                                                     width: parent.width - 32px;
-                                                    height: 36px;
-                                                    spacing: 8px;
-                                                    padding-left: 0px;
-                                                    padding-right: 0px;
-                                                    cross-axis-alignment: center;
-                                                    Text {
-                                                        text: @tr("Copy this HTML into your GitHub rendering issue.");
-                                                        color: root.secondary-text;
-                                                        font-size: TypeScale.secondary;
-                                                        horizontal-stretch: 1;
-                                                        overflow: elide;
-                                                    }
-                                                    Button {
-                                                        height: LayoutMetrics.small-control-height;
-                                                        text: @tr("Copy source");
-                                                        clicked => {
+                                                    text: @tr("Copy this HTML into your GitHub rendering issue.");
+                                                    text-color: root.secondary-text;
+                                                    buttons: [
+                                                        { id: "copy", title: @tr("Copy") },
+                                                        { id: "show-email", title: @tr("Show email") },
+                                                    ];
+                                                    activated(id) => {
+                                                        if id == "copy" {
                                                             source-editor.select-all();
                                                             source-editor.copy();
                                                             root.copy_email_status("Copied HTML source");
+                                                        } else if id == "show-email" {
+                                                            root.source_mode = false;
                                                         }
-                                                    }
-                                                    Button {
-                                                        height: LayoutMetrics.small-control-height;
-                                                        text: @tr("Show email");
-                                                        clicked => { root.source_mode = false; }
                                                     }
                                                 }
 
                                                 // The message source, as the message arrived (#253).
                                                 if MessageSource.shown : Rectangle {
-                                                    HorizontalBox {
+                                                    message-source-bar := SourceBar {
                                                         x: 16px;
                                                         y: 14px;
                                                         width: parent.width - 32px;
-                                                        height: 36px;
-                                                        spacing: 8px;
-                                                        padding-left: 0px;
-                                                        padding-right: 0px;
-                                                        cross-axis-alignment: center;
-                                                        Text {
-                                                            text: MessageSource.loading ? @tr("Reading the message source…")
-                                                                : MessageSource.error != "" ? MessageSource.error
-                                                                : MessageSource.partial ? @tr("Only the start. Save it to see all of it.")
-                                                                : @tr("The message as it arrived");
-                                                            color: MessageSource.error != "" ? AppTheme.destructive : root.secondary-text;
-                                                            font-size: TypeScale.secondary;
-                                                            horizontal-stretch: 1;
-                                                            overflow: elide;
-                                                        }
-                                                        Button {
-                                                            height: LayoutMetrics.small-control-height;
-                                                            min-width: max(64px, self.content-width);
-                                                            text: @tr("Copy");
-                                                            enabled: !MessageSource.loading && MessageSource.text != "";
-                                                            clicked => {
+                                                        text: MessageSource.loading ? @tr("Reading the message source…")
+                                                            : MessageSource.error != "" ? MessageSource.error
+                                                            : MessageSource.partial ? @tr("Only the start. Save it to see all of it.")
+                                                            : @tr("The message as it arrived");
+                                                        text-color: MessageSource.error != "" ? AppTheme.destructive : root.secondary-text;
+                                                        buttons: [
+                                                            { id: "copy", title: @tr("Copy"), disabled: MessageSource.loading || MessageSource.text == "" },
+                                                            { id: "save", title: @tr("Save…"), disabled: MessageSource.loading || MessageSource.error != "" },
+                                                            { id: "show-email", title: @tr("Show email") },
+                                                        ];
+                                                        activated(id) => {
+                                                            if id == "copy" {
                                                                 message-source-editor.select-all();
                                                                 message-source-editor.copy();
                                                                 root.copy_email_status("Copied the message source");
+                                                            } else if id == "save" {
+                                                                MessageSource.save();
+                                                            } else if id == "show-email" {
+                                                                MessageSource.shown = false;
                                                             }
-                                                        }
-                                                        Button {
-                                                            height: LayoutMetrics.small-control-height;
-                                                            min-width: max(64px, self.content-width);
-                                                            text: @tr("Save…");
-                                                            enabled: !MessageSource.loading && MessageSource.error == "";
-                                                            clicked => { MessageSource.save(); }
-                                                        }
-                                                        Button {
-                                                            height: LayoutMetrics.small-control-height;
-                                                            min-width: max(64px, self.content-width);
-                                                            text: @tr("Show email");
-                                                            clicked => { MessageSource.shown = false; }
                                                         }
                                                     }
                                                     message-source-editor := TextEdit {
                                                         x: 16px;
-                                                        y: 64px;
+                                                        y: message-source-bar.y + message-source-bar.height + 14px;
                                                         width: parent.width - 32px;
-                                                        height: parent.height - 80px;
+                                                        height: parent.height - self.y - 16px;
                                                         text: MessageSource.text;
                                                         read-only: true;
                                                         flat: true;
