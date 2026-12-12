@@ -235,9 +235,9 @@ msgid ""
 "on this computer, so what you send stays here."
 msgstr ""
 
-#: ui/ai.slint:136 ui/dialogs/settings-dialog.slint:4976
-#: ui/ai.slint:136 ui/dialogs/settings-dialog.slint:4976 ui/link-services.slint:182
-#: ui/ai.slint:136 ui/dialogs/settings-dialog.slint:4976 ui/link-services.slint:182
+#: ui/ai.slint:136 ui/dialogs/settings-dialog.slint:4971
+#: ui/ai.slint:136 ui/dialogs/settings-dialog.slint:4971 ui/link-services.slint:182
+#: ui/ai.slint:136 ui/dialogs/settings-dialog.slint:4971 ui/link-services.slint:182
 msgid "Server address"
 msgstr ""
 
@@ -317,9 +317,9 @@ msgstr ""
 
 #: ui/ai.slint:276 ui/components/account-mail-preferences.slint:426
 #: ui/ai.slint:276 ui/components/account-mail-preferences.slint:426 ui/device-sync.slint:210
-#: ui/ai.slint:276 ui/components/account-mail-preferences.slint:426 ui/device-sync.slint:210 ui/dialogs/settings-dialog.slint:5892
-#: ui/ai.slint:276 ui/components/account-mail-preferences.slint:426 ui/device-sync.slint:210 ui/dialogs/settings-dialog.slint:5892 ui/translation.slint:264
-#: ui/ai.slint:276 ui/components/account-mail-preferences.slint:426 ui/device-sync.slint:210 ui/dialogs/settings-dialog.slint:5892 ui/translation.slint:264
+#: ui/ai.slint:276 ui/components/account-mail-preferences.slint:426 ui/device-sync.slint:210 ui/dialogs/settings-dialog.slint:5887
+#: ui/ai.slint:276 ui/components/account-mail-preferences.slint:426 ui/device-sync.slint:210 ui/dialogs/settings-dialog.slint:5887 ui/translation.slint:264
+#: ui/ai.slint:276 ui/components/account-mail-preferences.slint:426 ui/device-sync.slint:210 ui/dialogs/settings-dialog.slint:5887 ui/translation.slint:264
 msgid "Remove"
 msgstr ""
 
@@ -828,9 +828,9 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: ui/app.slint:319 ui/components/rule-editor.slint:71
-#: ui/app.slint:319 ui/components/rule-editor.slint:71 ui/dialogs/settings-dialog.slint:4340
-#: ui/app.slint:319 ui/components/rule-editor.slint:71 ui/dialogs/settings-dialog.slint:4340 ui/views/mail-list-pane.slint:1885
-#: ui/app.slint:319 ui/components/rule-editor.slint:71 ui/dialogs/settings-dialog.slint:4340 ui/views/mail-list-pane.slint:1885 ui/views/mail-reading-pane.slint:689
+#: ui/app.slint:319 ui/components/rule-editor.slint:71 ui/dialogs/settings-dialog.slint:4335
+#: ui/app.slint:319 ui/components/rule-editor.slint:71 ui/dialogs/settings-dialog.slint:4335 ui/views/mail-list-pane.slint:1885
+#: ui/app.slint:319 ui/components/rule-editor.slint:71 ui/dialogs/settings-dialog.slint:4335 ui/views/mail-list-pane.slint:1885 ui/views/mail-reading-pane.slint:689
 msgid "Archive"
 msgstr ""
 
@@ -3947,7 +3947,7 @@ msgstr ""
 
 #: ui/components/account-calendars.slint:279
 #: ui/components/account-calendars.slint:279
-#: ui/components/account-calendars.slint:279 ui/dialogs/settings-dialog.slint:4950
+#: ui/components/account-calendars.slint:279 ui/dialogs/settings-dialog.slint:4945
 msgid "Add CalDAV calendar"
 msgstr ""
 
@@ -4119,10 +4119,10 @@ msgid ""
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint:453
-#: ui/components/account-mail-preferences.slint:453 ui/dialogs/settings-dialog.slint:5278
-#: ui/components/account-mail-preferences.slint:453 ui/dialogs/settings-dialog.slint:5278 ui/shared-mailboxes.slint:119
-#: ui/components/account-mail-preferences.slint:453 ui/dialogs/settings-dialog.slint:5278 ui/shared-mailboxes.slint:119 ui/views/onboarding-view.slint:349
-#: ui/components/account-mail-preferences.slint:453 ui/dialogs/settings-dialog.slint:5278 ui/shared-mailboxes.slint:119 ui/views/onboarding-view.slint:349
+#: ui/components/account-mail-preferences.slint:453 ui/dialogs/settings-dialog.slint:5273
+#: ui/components/account-mail-preferences.slint:453 ui/dialogs/settings-dialog.slint:5273 ui/shared-mailboxes.slint:119
+#: ui/components/account-mail-preferences.slint:453 ui/dialogs/settings-dialog.slint:5273 ui/shared-mailboxes.slint:119 ui/views/onboarding-view.slint:349
+#: ui/components/account-mail-preferences.slint:453 ui/dialogs/settings-dialog.slint:5273 ui/shared-mailboxes.slint:119 ui/views/onboarding-view.slint:349
 msgid "Email address"
 msgstr ""
 
@@ -4176,14 +4176,14 @@ msgstr ""
 #: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317
 #: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317
 #: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317
-#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5026
-#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5026 ui/dialogs/settings-dialog.slint:5367
-#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5026 ui/dialogs/settings-dialog.slint:5367 ui/dialogs/settings-dialog.slint:5700
-#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5026 ui/dialogs/settings-dialog.slint:5367 ui/dialogs/settings-dialog.slint:5700 ui/link-services.slint:132
-#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5026 ui/dialogs/settings-dialog.slint:5367 ui/dialogs/settings-dialog.slint:5700 ui/link-services.slint:132 ui/network.slint:434
-#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5026 ui/dialogs/settings-dialog.slint:5367 ui/dialogs/settings-dialog.slint:5700 ui/link-services.slint:132 ui/network.slint:434 ui/shared-mailboxes.slint:163
-#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5026 ui/dialogs/settings-dialog.slint:5367 ui/dialogs/settings-dialog.slint:5700 ui/link-services.slint:132 ui/network.slint:434 ui/shared-mailboxes.slint:163 ui/views/files-view.slint:697
-#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5026 ui/dialogs/settings-dialog.slint:5367 ui/dialogs/settings-dialog.slint:5700 ui/link-services.slint:132 ui/network.slint:434 ui/shared-mailboxes.slint:163 ui/views/files-view.slint:697 ui/views/mail-reading-pane.slint:2913
+#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5021
+#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5021 ui/dialogs/settings-dialog.slint:5362
+#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5021 ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695
+#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5021 ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695 ui/link-services.slint:132
+#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5021 ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695 ui/link-services.slint:132 ui/network.slint:434
+#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5021 ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695 ui/link-services.slint:132 ui/network.slint:434 ui/shared-mailboxes.slint:163
+#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5021 ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695 ui/link-services.slint:132 ui/network.slint:434 ui/shared-mailboxes.slint:163 ui/views/files-view.slint:697
+#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5021 ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695 ui/link-services.slint:132 ui/network.slint:434 ui/shared-mailboxes.slint:163 ui/views/files-view.slint:697 ui/views/mail-reading-pane.slint:2913
 msgid "Cancel"
 msgstr ""
 
@@ -4494,14 +4494,14 @@ msgstr ""
 #: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419
 #: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317
 #: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5107
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5107 ui/dialogs/settings-dialog.slint:5453
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5107 ui/dialogs/settings-dialog.slint:5453 ui/dialogs/when-dialog.slint:328
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5107 ui/dialogs/settings-dialog.slint:5453 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5107 ui/dialogs/settings-dialog.slint:5453 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:730
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5107 ui/dialogs/settings-dialog.slint:5453 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:730 ui/views/files-view.slint:929
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5107 ui/dialogs/settings-dialog.slint:5453 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:730 ui/views/files-view.slint:929 ui/window-chrome.slint:201
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5107 ui/dialogs/settings-dialog.slint:5453 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:730 ui/views/files-view.slint:929 ui/window-chrome.slint:201
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5102
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5102 ui/dialogs/settings-dialog.slint:5448
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5102 ui/dialogs/settings-dialog.slint:5448 ui/dialogs/when-dialog.slint:328
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5102 ui/dialogs/settings-dialog.slint:5448 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5102 ui/dialogs/settings-dialog.slint:5448 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:730
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5102 ui/dialogs/settings-dialog.slint:5448 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:730 ui/views/files-view.slint:929
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5102 ui/dialogs/settings-dialog.slint:5448 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:730 ui/views/files-view.slint:929 ui/window-chrome.slint:201
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5102 ui/dialogs/settings-dialog.slint:5448 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:730 ui/views/files-view.slint:929 ui/window-chrome.slint:201
 msgid "Close"
 msgstr ""
 
@@ -6755,7 +6755,7 @@ msgstr ""
 msgid "New rule"
 msgstr ""
 
-#: ui/components/rule-editor.slint:335 ui/dialogs/settings-dialog.slint:5540
+#: ui/components/rule-editor.slint:335 ui/dialogs/settings-dialog.slint:5535
 msgid "Edit rule"
 msgstr ""
 
@@ -7091,7 +7091,7 @@ msgstr ""
 msgid "New version available"
 msgstr ""
 
-#: ui/components/sidebar.slint:79 ui/dialogs/settings-dialog.slint:4598
+#: ui/components/sidebar.slint:79 ui/dialogs/settings-dialog.slint:4593
 msgid "Version {}"
 msgstr ""
 
@@ -7219,8 +7219,8 @@ msgstr ""
 #: ui/components/tab-overview.slint:70
 #: ui/components/tab-overview.slint:70 ui/dialogs/settings-dialog.slint:2529
 #: ui/components/tab-overview.slint:70 ui/dialogs/settings-dialog.slint:2529 ui/dialogs/settings-dialog.slint:3890
-#: ui/components/tab-overview.slint:70 ui/dialogs/settings-dialog.slint:2529 ui/dialogs/settings-dialog.slint:3890 ui/dialogs/settings-dialog.slint:4878
-#: ui/components/tab-overview.slint:70 ui/dialogs/settings-dialog.slint:2529 ui/dialogs/settings-dialog.slint:3890 ui/dialogs/settings-dialog.slint:4878
+#: ui/components/tab-overview.slint:70 ui/dialogs/settings-dialog.slint:2529 ui/dialogs/settings-dialog.slint:3890 ui/dialogs/settings-dialog.slint:4873
+#: ui/components/tab-overview.slint:70 ui/dialogs/settings-dialog.slint:2529 ui/dialogs/settings-dialog.slint:3890 ui/dialogs/settings-dialog.slint:4873
 msgid "Contacts"
 msgstr ""
 
@@ -7228,7 +7228,7 @@ msgstr ""
 #: ui/components/tab-overview.slint:72
 #: ui/components/tab-overview.slint:72
 #: ui/components/tab-overview.slint:72
-#: ui/components/tab-overview.slint:72 ui/dialogs/settings-dialog.slint:4332
+#: ui/components/tab-overview.slint:72 ui/dialogs/settings-dialog.slint:4327
 msgid "Mail"
 msgstr ""
 
@@ -7241,7 +7241,7 @@ msgstr ""
 
 #: ui/components/tab-overview.slint:200 ui/components/tab-overview.slint:224
 #: ui/components/tab-overview.slint:200 ui/components/tab-overview.slint:224
-#: ui/components/tab-overview.slint:200 ui/components/tab-overview.slint:224 ui/dialogs/settings-dialog.slint:4360
+#: ui/components/tab-overview.slint:200 ui/components/tab-overview.slint:224 ui/dialogs/settings-dialog.slint:4355
 msgid "Tabs"
 msgstr ""
 
@@ -7444,7 +7444,7 @@ msgstr ""
 msgid "Close tabs to the right"
 msgstr ""
 
-#: ui/components/zoom-controls.slint:22 ui/dialogs/settings-dialog.slint:4356
+#: ui/components/zoom-controls.slint:22 ui/dialogs/settings-dialog.slint:4351
 msgid "Zoom out"
 msgstr ""
 
@@ -7456,7 +7456,7 @@ msgstr ""
 msgid "Zoom percentage"
 msgstr ""
 
-#: ui/components/zoom-controls.slint:41 ui/dialogs/settings-dialog.slint:4355
+#: ui/components/zoom-controls.slint:41 ui/dialogs/settings-dialog.slint:4350
 msgid "Zoom in"
 msgstr ""
 
@@ -7473,7 +7473,7 @@ msgstr ""
 msgid "Scan the QR code your other device shows."
 msgstr ""
 
-#: ui/device-sync.slint:186 ui/dialogs/settings-dialog.slint:5888
+#: ui/device-sync.slint:186 ui/dialogs/settings-dialog.slint:5883
 msgid "Unnamed device"
 msgstr ""
 
@@ -7489,7 +7489,7 @@ msgstr ""
 msgid "Yearly"
 msgstr ""
 
-#: ui/device-sync.slint:379 ui/dialogs/settings-dialog.slint:4487
+#: ui/device-sync.slint:379 ui/dialogs/settings-dialog.slint:4482
 msgid "Flectar Mail Sync"
 msgstr ""
 
@@ -7497,7 +7497,7 @@ msgstr ""
 msgid "All your devices, one subscription"
 msgstr ""
 
-#: ui/device-sync.slint:416 ui/dialogs/settings-dialog.slint:4491
+#: ui/device-sync.slint:416 ui/dialogs/settings-dialog.slint:4486
 msgid "Scheduled emails go out from any of your devices"
 msgstr ""
 
@@ -7509,7 +7509,7 @@ msgstr ""
 msgid "Accounts, sign-ins, signatures, profiles and preferences"
 msgstr ""
 
-#: ui/device-sync.slint:419 ui/dialogs/settings-dialog.slint:4494
+#: ui/device-sync.slint:419 ui/dialogs/settings-dialog.slint:4489
 msgid "End-to-end encrypted: not even Flectar Mail can read it"
 msgstr ""
 
@@ -7570,8 +7570,8 @@ msgid "{} a year"
 msgstr ""
 
 #: ui/device-sync.slint:617 ui/dialogs/settings-dialog.slint:101
-#: ui/device-sync.slint:617 ui/dialogs/settings-dialog.slint:101 ui/dialogs/settings-dialog.slint:4800
-#: ui/device-sync.slint:617 ui/dialogs/settings-dialog.slint:101 ui/dialogs/settings-dialog.slint:4800 ui/folder-visibility.slint:186
+#: ui/device-sync.slint:617 ui/dialogs/settings-dialog.slint:101 ui/dialogs/settings-dialog.slint:4795
+#: ui/device-sync.slint:617 ui/dialogs/settings-dialog.slint:101 ui/dialogs/settings-dialog.slint:4795 ui/folder-visibility.slint:186
 msgid "Sync"
 msgstr ""
 
@@ -7834,7 +7834,7 @@ msgstr ""
 msgid "Devices"
 msgstr ""
 
-#: ui/device-sync.slint:820 ui/dialogs/settings-dialog.slint:5889
+#: ui/device-sync.slint:820 ui/dialogs/settings-dialog.slint:5884
 msgid "Removing a device stops it from reading anything new."
 msgstr ""
 
@@ -8022,8 +8022,8 @@ msgstr ""
 
 #. Connecting once this device has scanned the other one's code.
 #: ui/device-sync.slint:1295 ui/device-sync.slint:1497
-#: ui/device-sync.slint:1295 ui/device-sync.slint:1497 ui/dialogs/settings-dialog.slint:5180
-#: ui/device-sync.slint:1295 ui/device-sync.slint:1497 ui/dialogs/settings-dialog.slint:5180 ui/views/onboarding-view.slint:501
+#: ui/device-sync.slint:1295 ui/device-sync.slint:1497 ui/dialogs/settings-dialog.slint:5175
+#: ui/device-sync.slint:1295 ui/device-sync.slint:1497 ui/dialogs/settings-dialog.slint:5175 ui/views/onboarding-view.slint:501
 msgid "Connecting…"
 msgstr ""
 
@@ -8159,16 +8159,16 @@ msgstr ""
 
 #: ui/device-sync.slint:1546 ui/device-sync.slint:1554
 #: ui/device-sync.slint:1546 ui/device-sync.slint:1554 ui/dialogs/settings-dialog.slint:3946
-#: ui/device-sync.slint:1546 ui/device-sync.slint:1554 ui/dialogs/settings-dialog.slint:3946 ui/dialogs/settings-dialog.slint:5180
-#: ui/device-sync.slint:1546 ui/device-sync.slint:1554 ui/dialogs/settings-dialog.slint:3946 ui/dialogs/settings-dialog.slint:5180 ui/link-services.slint:225
-#: ui/device-sync.slint:1546 ui/device-sync.slint:1554 ui/dialogs/settings-dialog.slint:3946 ui/dialogs/settings-dialog.slint:5180 ui/link-services.slint:225
+#: ui/device-sync.slint:1546 ui/device-sync.slint:1554 ui/dialogs/settings-dialog.slint:3946 ui/dialogs/settings-dialog.slint:5175
+#: ui/device-sync.slint:1546 ui/device-sync.slint:1554 ui/dialogs/settings-dialog.slint:3946 ui/dialogs/settings-dialog.slint:5175 ui/link-services.slint:225
+#: ui/device-sync.slint:1546 ui/device-sync.slint:1554 ui/dialogs/settings-dialog.slint:3946 ui/dialogs/settings-dialog.slint:5175 ui/link-services.slint:225
 msgid "Connect"
 msgstr ""
 
 #: ui/dialogs/attachment-preview-dialog.slint:39
-#: ui/dialogs/attachment-preview-dialog.slint:39 ui/dialogs/settings-dialog.slint:4660
-#: ui/dialogs/attachment-preview-dialog.slint:39 ui/dialogs/settings-dialog.slint:4660 ui/views/files-view.slint:727
-#: ui/dialogs/attachment-preview-dialog.slint:39 ui/dialogs/settings-dialog.slint:4660 ui/views/files-view.slint:727
+#: ui/dialogs/attachment-preview-dialog.slint:39 ui/dialogs/settings-dialog.slint:4655
+#: ui/dialogs/attachment-preview-dialog.slint:39 ui/dialogs/settings-dialog.slint:4655 ui/views/files-view.slint:727
+#: ui/dialogs/attachment-preview-dialog.slint:39 ui/dialogs/settings-dialog.slint:4655 ui/views/files-view.slint:727
 msgid "Download"
 msgstr ""
 
@@ -9850,12 +9850,12 @@ msgstr ""
 msgid "about version credits contributors license flectar"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:1058 ui/dialogs/settings-dialog.slint:4753
-#: ui/dialogs/settings-dialog.slint:1058 ui/dialogs/settings-dialog.slint:4753
+#: ui/dialogs/settings-dialog.slint:1058 ui/dialogs/settings-dialog.slint:4748
+#: ui/dialogs/settings-dialog.slint:1058 ui/dialogs/settings-dialog.slint:4748
 msgid "Privacy policy"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:1059 ui/dialogs/settings-dialog.slint:4767
+#: ui/dialogs/settings-dialog.slint:1059 ui/dialogs/settings-dialog.slint:4762
 msgid "Withdraw consent…"
 msgstr ""
 
@@ -9863,82 +9863,82 @@ msgstr ""
 msgid "updates new version release download check"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:1551 ui/dialogs/settings-dialog.slint:4872
+#: ui/dialogs/settings-dialog.slint:1551 ui/dialogs/settings-dialog.slint:4867
 msgid "Search settings"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:1551 ui/dialogs/settings-dialog.slint:4872
+#: ui/dialogs/settings-dialog.slint:1551 ui/dialogs/settings-dialog.slint:4867
 msgid "Clear settings search"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:1555 ui/dialogs/settings-dialog.slint:4873
+#: ui/dialogs/settings-dialog.slint:1555 ui/dialogs/settings-dialog.slint:4868
 msgid "SETTINGS"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:1557 ui/dialogs/settings-dialog.slint:4874
+#: ui/dialogs/settings-dialog.slint:1557 ui/dialogs/settings-dialog.slint:4869
 msgid "No settings found"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:1558 ui/dialogs/settings-dialog.slint:1595
-#: ui/dialogs/settings-dialog.slint:1558 ui/dialogs/settings-dialog.slint:1595 ui/dialogs/settings-dialog.slint:4369
-#: ui/dialogs/settings-dialog.slint:1558 ui/dialogs/settings-dialog.slint:1595 ui/dialogs/settings-dialog.slint:4369 ui/dialogs/settings-dialog.slint:4875
+#: ui/dialogs/settings-dialog.slint:1558 ui/dialogs/settings-dialog.slint:1595 ui/dialogs/settings-dialog.slint:4364
+#: ui/dialogs/settings-dialog.slint:1558 ui/dialogs/settings-dialog.slint:1595 ui/dialogs/settings-dialog.slint:4364 ui/dialogs/settings-dialog.slint:4870
 msgid "General"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:1559 ui/dialogs/settings-dialog.slint:3031
-#: ui/dialogs/settings-dialog.slint:1559 ui/dialogs/settings-dialog.slint:3031 ui/dialogs/settings-dialog.slint:4876
-#: ui/dialogs/settings-dialog.slint:1559 ui/dialogs/settings-dialog.slint:3031 ui/dialogs/settings-dialog.slint:4876 ui/dialogs/settings-dialog.slint:5498
-#: ui/dialogs/settings-dialog.slint:1559 ui/dialogs/settings-dialog.slint:3031 ui/dialogs/settings-dialog.slint:4876 ui/dialogs/settings-dialog.slint:5498
+#: ui/dialogs/settings-dialog.slint:1559 ui/dialogs/settings-dialog.slint:3031 ui/dialogs/settings-dialog.slint:4871
+#: ui/dialogs/settings-dialog.slint:1559 ui/dialogs/settings-dialog.slint:3031 ui/dialogs/settings-dialog.slint:4871 ui/dialogs/settings-dialog.slint:5493
+#: ui/dialogs/settings-dialog.slint:1559 ui/dialogs/settings-dialog.slint:3031 ui/dialogs/settings-dialog.slint:4871 ui/dialogs/settings-dialog.slint:5493
 msgid "Accounts"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:1562 ui/dialogs/settings-dialog.slint:2786
-#: ui/dialogs/settings-dialog.slint:1562 ui/dialogs/settings-dialog.slint:2786 ui/dialogs/settings-dialog.slint:4879
+#: ui/dialogs/settings-dialog.slint:1562 ui/dialogs/settings-dialog.slint:2786 ui/dialogs/settings-dialog.slint:4874
 msgid "Rules"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:1563 ui/dialogs/settings-dialog.slint:2727
-#: ui/dialogs/settings-dialog.slint:1563 ui/dialogs/settings-dialog.slint:2727 ui/dialogs/settings-dialog.slint:4880
+#: ui/dialogs/settings-dialog.slint:1563 ui/dialogs/settings-dialog.slint:2727 ui/dialogs/settings-dialog.slint:4875
 msgid "Translation"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:1564 ui/dialogs/settings-dialog.slint:2758
-#: ui/dialogs/settings-dialog.slint:1564 ui/dialogs/settings-dialog.slint:2758 ui/dialogs/settings-dialog.slint:4881
+#: ui/dialogs/settings-dialog.slint:1564 ui/dialogs/settings-dialog.slint:2758 ui/dialogs/settings-dialog.slint:4876
 msgid "AI"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:1565 ui/dialogs/settings-dialog.slint:4166
-#: ui/dialogs/settings-dialog.slint:1565 ui/dialogs/settings-dialog.slint:4166 ui/dialogs/settings-dialog.slint:4882
+#: ui/dialogs/settings-dialog.slint:1565 ui/dialogs/settings-dialog.slint:4166 ui/dialogs/settings-dialog.slint:4877
 msgid "Notifications"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:1566 ui/dialogs/settings-dialog.slint:4806
-#: ui/dialogs/settings-dialog.slint:1566 ui/dialogs/settings-dialog.slint:4806
+#: ui/dialogs/settings-dialog.slint:1566 ui/dialogs/settings-dialog.slint:4801
+#: ui/dialogs/settings-dialog.slint:1566 ui/dialogs/settings-dialog.slint:4801
 msgid "Shortcuts"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:1567 ui/dialogs/settings-dialog.slint:4075
-#: ui/dialogs/settings-dialog.slint:1567 ui/dialogs/settings-dialog.slint:4075 ui/dialogs/settings-dialog.slint:4884
+#: ui/dialogs/settings-dialog.slint:1567 ui/dialogs/settings-dialog.slint:4075 ui/dialogs/settings-dialog.slint:4879
 msgid "Storage"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:1568 ui/dialogs/settings-dialog.slint:4049
-#: ui/dialogs/settings-dialog.slint:1568 ui/dialogs/settings-dialog.slint:4049 ui/dialogs/settings-dialog.slint:4885
+#: ui/dialogs/settings-dialog.slint:1568 ui/dialogs/settings-dialog.slint:4049 ui/dialogs/settings-dialog.slint:4880
 msgid "Network"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:1569 ui/dialogs/settings-dialog.slint:4418
-#: ui/dialogs/settings-dialog.slint:1569 ui/dialogs/settings-dialog.slint:4418 ui/dialogs/settings-dialog.slint:4886
+#: ui/dialogs/settings-dialog.slint:1569 ui/dialogs/settings-dialog.slint:4413
+#: ui/dialogs/settings-dialog.slint:1569 ui/dialogs/settings-dialog.slint:4413 ui/dialogs/settings-dialog.slint:4881
 msgid "AI agents"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:1570 ui/dialogs/settings-dialog.slint:4446
-#: ui/dialogs/settings-dialog.slint:1570 ui/dialogs/settings-dialog.slint:4446 ui/dialogs/settings-dialog.slint:4887
+#: ui/dialogs/settings-dialog.slint:1570 ui/dialogs/settings-dialog.slint:4441
+#: ui/dialogs/settings-dialog.slint:1570 ui/dialogs/settings-dialog.slint:4441 ui/dialogs/settings-dialog.slint:4882
 msgid "Services"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:1571 ui/dialogs/settings-dialog.slint:4549
-#: ui/dialogs/settings-dialog.slint:1571 ui/dialogs/settings-dialog.slint:4549 ui/dialogs/settings-dialog.slint:4888
+#: ui/dialogs/settings-dialog.slint:1571 ui/dialogs/settings-dialog.slint:4544
+#: ui/dialogs/settings-dialog.slint:1571 ui/dialogs/settings-dialog.slint:4544 ui/dialogs/settings-dialog.slint:4883
 msgid "About"
 msgstr ""
 
@@ -10766,12 +10766,12 @@ msgid ""
 "you create one."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:3157 ui/dialogs/settings-dialog.slint:5394
-#: ui/dialogs/settings-dialog.slint:3157 ui/dialogs/settings-dialog.slint:5394
+#: ui/dialogs/settings-dialog.slint:3157 ui/dialogs/settings-dialog.slint:5389
+#: ui/dialogs/settings-dialog.slint:3157 ui/dialogs/settings-dialog.slint:5389
 msgid "Edit profile"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:3167 ui/dialogs/settings-dialog.slint:5768
+#: ui/dialogs/settings-dialog.slint:3167 ui/dialogs/settings-dialog.slint:5763
 msgid "Delete profile"
 msgstr ""
 
@@ -10856,7 +10856,7 @@ msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:3452 ui/dialogs/settings-dialog.slint:3507
 #: ui/dialogs/settings-dialog.slint:3452 ui/dialogs/settings-dialog.slint:3507 ui/dialogs/settings-dialog.slint:3934
-#: ui/dialogs/settings-dialog.slint:3452 ui/dialogs/settings-dialog.slint:3507 ui/dialogs/settings-dialog.slint:3934 ui/dialogs/settings-dialog.slint:5180
+#: ui/dialogs/settings-dialog.slint:3452 ui/dialogs/settings-dialog.slint:3507 ui/dialogs/settings-dialog.slint:3934 ui/dialogs/settings-dialog.slint:5175
 msgid "Reconnect"
 msgstr ""
 
@@ -11050,8 +11050,8 @@ msgstr ""
 msgid "Add…"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:3825 ui/dialogs/settings-dialog.slint:5653
-#: ui/dialogs/settings-dialog.slint:3825 ui/dialogs/settings-dialog.slint:5653
+#: ui/dialogs/settings-dialog.slint:3825 ui/dialogs/settings-dialog.slint:5648
+#: ui/dialogs/settings-dialog.slint:3825 ui/dialogs/settings-dialog.slint:5648
 msgid "Add a shared mailbox"
 msgstr ""
 
@@ -11059,7 +11059,7 @@ msgstr ""
 msgid "Sync contacts with your Google account."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:3868 ui/dialogs/settings-dialog.slint:5104
+#: ui/dialogs/settings-dialog.slint:3868 ui/dialogs/settings-dialog.slint:5099
 msgid "Sync contacts with a standards-compliant CardDAV server."
 msgstr ""
 
@@ -11077,7 +11077,7 @@ msgid "Disconnect"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:3909 ui/dialogs/settings-dialog.slint:3945
-#: ui/dialogs/settings-dialog.slint:3909 ui/dialogs/settings-dialog.slint:3945 ui/dialogs/settings-dialog.slint:5103
+#: ui/dialogs/settings-dialog.slint:3909 ui/dialogs/settings-dialog.slint:3945 ui/dialogs/settings-dialog.slint:5098
 msgid "Connect CardDAV"
 msgstr ""
 
@@ -11168,14 +11168,14 @@ msgid ""
 "it to keep a copy elsewhere."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4106 ui/dialogs/settings-dialog.slint:5715
+#: ui/dialogs/settings-dialog.slint:4106 ui/dialogs/settings-dialog.slint:5710
 msgid "One message"
 msgid_plural "{} messages"
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/dialogs/settings-dialog.slint:4114 ui/dialogs/settings-dialog.slint:5677
-#: ui/dialogs/settings-dialog.slint:4114 ui/dialogs/settings-dialog.slint:5677 ui/dialogs/settings-dialog.slint:5745
+#: ui/dialogs/settings-dialog.slint:4114 ui/dialogs/settings-dialog.slint:5672
+#: ui/dialogs/settings-dialog.slint:4114 ui/dialogs/settings-dialog.slint:5672 ui/dialogs/settings-dialog.slint:5740
 msgid "Export mail…"
 msgstr ""
 
@@ -11249,7 +11249,7 @@ msgstr ""
 msgid "This does not delete anything from Gmail, Outlook, or your IMAP server."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4154 ui/dialogs/settings-dialog.slint:5681
+#: ui/dialogs/settings-dialog.slint:4154 ui/dialogs/settings-dialog.slint:5676
 msgid "Delete everything"
 msgstr ""
 
@@ -11262,620 +11262,620 @@ msgstr ""
 msgid "Open system settings"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4276
+#: ui/dialogs/settings-dialog.slint:4271
 msgid "Notification sounds"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4279
+#: ui/dialogs/settings-dialog.slint:4274
 msgid "Play a sound with new mail notifications."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4292
+#: ui/dialogs/settings-dialog.slint:4287
 msgid "Unread count on the app icon"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4297
+#: ui/dialogs/settings-dialog.slint:4292
 msgid ""
 "Show how many unread messages are in your Inbox, on docks that show counts."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4298
+#: ui/dialogs/settings-dialog.slint:4293
 msgid ""
 "Show how many unread Important messages are in your Inbox, on docks that "
 "show counts."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4300
+#: ui/dialogs/settings-dialog.slint:4295
 msgid "Show how many unread messages are in your Inbox."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4301
+#: ui/dialogs/settings-dialog.slint:4296
 msgid "Show how many unread Important messages are in your Inbox."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4330
+#: ui/dialogs/settings-dialog.slint:4325
 msgid "Keyboard shortcuts"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4331
+#: ui/dialogs/settings-dialog.slint:4326
 msgid "Move through mail without leaving the keyboard."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4333
+#: ui/dialogs/settings-dialog.slint:4328
 msgid "Compose a new message"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4334
+#: ui/dialogs/settings-dialog.slint:4329
 msgid "Edit a message as new"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4335
+#: ui/dialogs/settings-dialog.slint:4330
 msgid "Show a message's source"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4336
+#: ui/dialogs/settings-dialog.slint:4331
 msgid "Take back a message just sent"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4338
+#: ui/dialogs/settings-dialog.slint:4333
 msgid "Check every account for new mail"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4339 ui/views/mail-list-pane.slint:940
+#: ui/dialogs/settings-dialog.slint:4334 ui/views/mail-list-pane.slint:940
 msgid "Search mail"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4341
+#: ui/dialogs/settings-dialog.slint:4336
 msgid "Move to a folder"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4342
+#: ui/dialogs/settings-dialog.slint:4337
 msgid "Copy to a folder"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4346
+#: ui/dialogs/settings-dialog.slint:4341
 msgid "Navigation"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4347
+#: ui/dialogs/settings-dialog.slint:4342
 msgid "Move between messages"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4348
+#: ui/dialogs/settings-dialog.slint:4343
 msgid "Open message"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4349
+#: ui/dialogs/settings-dialog.slint:4344
 msgid "Open message in a new window"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4350
+#: ui/dialogs/settings-dialog.slint:4345
 msgid "Select message"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4351
+#: ui/dialogs/settings-dialog.slint:4346
 msgid "Switch between list and message"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4353
+#: ui/dialogs/settings-dialog.slint:4348
 msgid "Reading"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4354 ui/views/mail-reading-pane.slint:1917
-#: ui/dialogs/settings-dialog.slint:4354 ui/views/mail-reading-pane.slint:1917
+#: ui/dialogs/settings-dialog.slint:4349 ui/views/mail-reading-pane.slint:1917
+#: ui/dialogs/settings-dialog.slint:4349 ui/views/mail-reading-pane.slint:1917
 msgid "Find in message"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4357
+#: ui/dialogs/settings-dialog.slint:4352
 msgid "Reset zoom"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4358 ui/views/mail-reading-pane.slint:2327
+#: ui/dialogs/settings-dialog.slint:4353 ui/views/mail-reading-pane.slint:2327
 msgid "Caret browsing"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4364
+#: ui/dialogs/settings-dialog.slint:4359
 msgid "Next tab"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4365
+#: ui/dialogs/settings-dialog.slint:4360
 msgid "Previous tab"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4366
+#: ui/dialogs/settings-dialog.slint:4361
 msgid "Go to tab 1–8"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4367
+#: ui/dialogs/settings-dialog.slint:4362
 msgid "Go to last tab"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4370
+#: ui/dialogs/settings-dialog.slint:4365
 msgid "Quit Flectar Mail"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4447
+#: ui/dialogs/settings-dialog.slint:4442
 msgid ""
 "Optional paid services from Flectar. Flectar Mail stays free and works "
 "without them."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4452
+#: ui/dialogs/settings-dialog.slint:4447
 msgid "Flectar account"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4452
+#: ui/dialogs/settings-dialog.slint:4447
 msgid "Not signed in"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4454
+#: ui/dialogs/settings-dialog.slint:4449
 msgid ""
 "A Flectar account is only needed for business email. Flectar Mail Sync works "
 "without one. Learn more at flectar.com/mail."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4462
+#: ui/dialogs/settings-dialog.slint:4457
 msgid "Sign in with Flectar"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4462 ui/dialogs/settings-dialog.slint:4474
+#: ui/dialogs/settings-dialog.slint:4457 ui/dialogs/settings-dialog.slint:4469
 msgid "Sign-in coming soon"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4488
+#: ui/dialogs/settings-dialog.slint:4483
 msgid "Your setup on every device"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4489
+#: ui/dialogs/settings-dialog.slint:4484
 msgid ""
 "Connect your phone and computers once. Your accounts, preferences, "
 "templates, snoozes and reply reminders stay the same on all of them, and any "
 "of them sends your scheduled emails."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4492
+#: ui/dialogs/settings-dialog.slint:4487
 msgid "Snoozes, reply reminders and templates everywhere"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4493
+#: ui/dialogs/settings-dialog.slint:4488
 msgid "Mail accounts, profiles, signatures and preferences"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4495
+#: ui/dialogs/settings-dialog.slint:4490
 msgid "No account needed: a recovery code restores it"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4497
+#: ui/dialogs/settings-dialog.slint:4492
 msgid ""
 "Your mail stays with your mail provider. Flectar Mail Sync carries your "
 "setup and sign-ins, and a scheduled message until it goes out."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4512
+#: ui/dialogs/settings-dialog.slint:4507
 msgid "Business email"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4513
+#: ui/dialogs/settings-dialog.slint:4508
 msgid "Mailboxes on your own domain"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4514
+#: ui/dialogs/settings-dialog.slint:4509
 msgid "Professional addresses such as you@yourcompany.com, hosted by Flectar."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4516
+#: ui/dialogs/settings-dialog.slint:4511
 msgid "Connect a domain you already own"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4517
+#: ui/dialogs/settings-dialog.slint:4512
 msgid "Create and manage mailboxes for your team"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4518
+#: ui/dialogs/settings-dialog.slint:4513
 msgid "New mailboxes appear in Flectar Mail automatically"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4520
+#: ui/dialogs/settings-dialog.slint:4515
 msgid "Billed per mailbox."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4532
+#: ui/dialogs/settings-dialog.slint:4527
 msgid "Plans and prices will be announced on flectar.com/mail."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4550
+#: ui/dialogs/settings-dialog.slint:4545
 msgid "Flectar Mail, its makers, and its community."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4566 ui/views/onboarding-view.slint:151
+#: ui/dialogs/settings-dialog.slint:4561 ui/views/onboarding-view.slint:151
 msgid "Flectar Mail logo"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4586
+#: ui/dialogs/settings-dialog.slint:4581
 msgid "A native mail client for a calm, private inbox."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4609
+#: ui/dialogs/settings-dialog.slint:4604
 msgid "Updates"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4609
+#: ui/dialogs/settings-dialog.slint:4604
 msgid "Flectar Mail looks for new versions once a day."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4619
+#: ui/dialogs/settings-dialog.slint:4614
 msgid "Check for new versions"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4620
+#: ui/dialogs/settings-dialog.slint:4615
 msgid "It asks GitHub, without any account or mail details."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4667 ui/dialogs/settings-dialog.slint:4698
+#: ui/dialogs/settings-dialog.slint:4662 ui/dialogs/settings-dialog.slint:4693
 msgid "Check now"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4709
+#: ui/dialogs/settings-dialog.slint:4704
 msgid "Credits"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4709
+#: ui/dialogs/settings-dialog.slint:4704
 msgid "Built by Flectar with help from the open-source community."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4718
+#: ui/dialogs/settings-dialog.slint:4713
 msgid "Flectar"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4719
+#: ui/dialogs/settings-dialog.slint:4714
 msgid "Company website"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4729
+#: ui/dialogs/settings-dialog.slint:4724
 msgid "Open-source contributors"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4730
+#: ui/dialogs/settings-dialog.slint:4725
 msgid "Meet the people who have contributed on GitHub"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4744
+#: ui/dialogs/settings-dialog.slint:4739
 msgid "Privacy"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4744
+#: ui/dialogs/settings-dialog.slint:4739
 msgid "How Flectar Mail handles your data."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4754
+#: ui/dialogs/settings-dialog.slint:4749
 msgid "Read it on flectar.com"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4766
+#: ui/dialogs/settings-dialog.slint:4761
 msgid ""
 "You agreed to this policy when you started Flectar Mail. Withdrawing consent "
 "closes the app until you agree again."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4774
+#: ui/dialogs/settings-dialog.slint:4769
 msgid "License"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4774
+#: ui/dialogs/settings-dialog.slint:4769
 msgid "AGPL-3.0-only."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4774
+#: ui/dialogs/settings-dialog.slint:4769
 msgid ""
 "Flectar Mail is released under the GNU Affero General Public License v3.0 "
 "only."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4780
+#: ui/dialogs/settings-dialog.slint:4775
 msgid "Third-party components retain their own licenses and notices."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4813
+#: ui/dialogs/settings-dialog.slint:4808
 msgid "Settings sections"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4825
+#: ui/dialogs/settings-dialog.slint:4820
 msgid "Close settings"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4847
+#: ui/dialogs/settings-dialog.slint:4842
 msgid "Close settings sections"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4901 ui/dialogs/settings-dialog.slint:4950
+#: ui/dialogs/settings-dialog.slint:4896 ui/dialogs/settings-dialog.slint:4945
 msgid "CalDAV settings"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4951
+#: ui/dialogs/settings-dialog.slint:4946
 msgid "Discover new calendars."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4951
+#: ui/dialogs/settings-dialog.slint:4946
 msgid ""
 "Works with iCloud, Fastmail, Nextcloud, and standards-compliant CalDAV "
 "servers."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4978
+#: ui/dialogs/settings-dialog.slint:4973
 msgid "https://calendar.example.com/"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4987
+#: ui/dialogs/settings-dialog.slint:4982
 msgid ""
 "To sync one calendar, such as a shared mailbox's, enter that calendar's own "
 "address."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4995 ui/dialogs/settings-dialog.slint:5142
-#: ui/dialogs/settings-dialog.slint:4995 ui/dialogs/settings-dialog.slint:5142 ui/dialogs/settings-dialog.slint:5279
+#: ui/dialogs/settings-dialog.slint:4990 ui/dialogs/settings-dialog.slint:5137
+#: ui/dialogs/settings-dialog.slint:4990 ui/dialogs/settings-dialog.slint:5137 ui/dialogs/settings-dialog.slint:5274
 msgid "Username"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4997 ui/dialogs/settings-dialog.slint:5144
-#: ui/dialogs/settings-dialog.slint:4997 ui/dialogs/settings-dialog.slint:5144 ui/dialogs/settings-dialog.slint:5279
+#: ui/dialogs/settings-dialog.slint:4992 ui/dialogs/settings-dialog.slint:5139
+#: ui/dialogs/settings-dialog.slint:4992 ui/dialogs/settings-dialog.slint:5139 ui/dialogs/settings-dialog.slint:5274
 msgid "Usually your email address"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5003
+#: ui/dialogs/settings-dialog.slint:4998
 msgid "New app password · Optional"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5003 ui/dialogs/settings-dialog.slint:5150
-#: ui/dialogs/settings-dialog.slint:5003 ui/dialogs/settings-dialog.slint:5150 ui/link-services.slint:198
+#: ui/dialogs/settings-dialog.slint:4998 ui/dialogs/settings-dialog.slint:5145
+#: ui/dialogs/settings-dialog.slint:4998 ui/dialogs/settings-dialog.slint:5145 ui/link-services.slint:198
 msgid "App password"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5005
+#: ui/dialogs/settings-dialog.slint:5000
 msgid "Leave blank to keep the current password"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5005 ui/dialogs/settings-dialog.slint:5152
-#: ui/dialogs/settings-dialog.slint:5005 ui/dialogs/settings-dialog.slint:5152
+#: ui/dialogs/settings-dialog.slint:5000 ui/dialogs/settings-dialog.slint:5147
+#: ui/dialogs/settings-dialog.slint:5000 ui/dialogs/settings-dialog.slint:5147
 msgid "Stored securely in your system keyring"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5049 ui/dialogs/settings-dialog.slint:5103
+#: ui/dialogs/settings-dialog.slint:5044 ui/dialogs/settings-dialog.slint:5098
 msgid "CardDAV settings"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5132
+#: ui/dialogs/settings-dialog.slint:5127
 msgid "https://contacts.example.com/"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5199
+#: ui/dialogs/settings-dialog.slint:5194
 msgid "Edit mail account"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5199 ui/dialogs/settings-dialog.slint:5247
-#: ui/dialogs/settings-dialog.slint:5199 ui/dialogs/settings-dialog.slint:5247
+#: ui/dialogs/settings-dialog.slint:5194 ui/dialogs/settings-dialog.slint:5242
+#: ui/dialogs/settings-dialog.slint:5194 ui/dialogs/settings-dialog.slint:5242
 msgid "Connect a mail account"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5248
+#: ui/dialogs/settings-dialog.slint:5243
 msgid "Uses JMAP for mail sync and sending, with automatic discovery."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5248
+#: ui/dialogs/settings-dialog.slint:5243
 msgid "Downloads mail from a POP3 server to this device and sends through SMTP."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5248
+#: ui/dialogs/settings-dialog.slint:5243
 msgid "Uses separate IMAP and SMTP servers for mail sync and sending."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5271 ui/dialogs/settings-dialog.slint:5278
-#: ui/dialogs/settings-dialog.slint:5271 ui/dialogs/settings-dialog.slint:5278
+#: ui/dialogs/settings-dialog.slint:5266 ui/dialogs/settings-dialog.slint:5273
+#: ui/dialogs/settings-dialog.slint:5266 ui/dialogs/settings-dialog.slint:5273
 msgid "name@example.com"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5282 ui/views/onboarding-view.slint:367
-#: ui/dialogs/settings-dialog.slint:5282 ui/views/onboarding-view.slint:367
+#: ui/dialogs/settings-dialog.slint:5277 ui/views/onboarding-view.slint:367
+#: ui/dialogs/settings-dialog.slint:5277 ui/views/onboarding-view.slint:367
 msgid "Password, app password, or API token"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5282 ui/views/onboarding-view.slint:367
-#: ui/dialogs/settings-dialog.slint:5282 ui/views/onboarding-view.slint:367
+#: ui/dialogs/settings-dialog.slint:5277 ui/views/onboarding-view.slint:367
+#: ui/dialogs/settings-dialog.slint:5277 ui/views/onboarding-view.slint:367
 msgid "Password or app password"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5289 ui/views/onboarding-view.slint:380
+#: ui/dialogs/settings-dialog.slint:5284 ui/views/onboarding-view.slint:380
 msgid "IMAP"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5290 ui/views/onboarding-view.slint:388
+#: ui/dialogs/settings-dialog.slint:5285 ui/views/onboarding-view.slint:388
 msgid "POP3"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5291 ui/views/onboarding-view.slint:396
+#: ui/dialogs/settings-dialog.slint:5286 ui/views/onboarding-view.slint:396
 msgid "JMAP"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5295
+#: ui/dialogs/settings-dialog.slint:5290
 msgid "Server address · Optional"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5297
+#: ui/dialogs/settings-dialog.slint:5292
 msgid "Discovered from your email domain"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5304 ui/views/onboarding-view.slint:420
-#: ui/dialogs/settings-dialog.slint:5304 ui/views/onboarding-view.slint:420
+#: ui/dialogs/settings-dialog.slint:5299 ui/views/onboarding-view.slint:420
+#: ui/dialogs/settings-dialog.slint:5299 ui/views/onboarding-view.slint:420
 msgid "POP3 server"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5304 ui/views/onboarding-view.slint:420
-#: ui/dialogs/settings-dialog.slint:5304 ui/views/onboarding-view.slint:420
+#: ui/dialogs/settings-dialog.slint:5299 ui/views/onboarding-view.slint:420
+#: ui/dialogs/settings-dialog.slint:5299 ui/views/onboarding-view.slint:420
 msgid "IMAP server"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5304
+#: ui/dialogs/settings-dialog.slint:5299
 msgid "pop.example.com"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5304
+#: ui/dialogs/settings-dialog.slint:5299
 msgid "imap.example.com"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5305 ui/dialogs/settings-dialog.slint:5312
-#: ui/dialogs/settings-dialog.slint:5305 ui/dialogs/settings-dialog.slint:5312 ui/network.slint:164 ui/views/onboarding-view.slint:428
-#: ui/dialogs/settings-dialog.slint:5305 ui/dialogs/settings-dialog.slint:5312 ui/network.slint:164 ui/views/onboarding-view.slint:428
+#: ui/dialogs/settings-dialog.slint:5300 ui/dialogs/settings-dialog.slint:5307
+#: ui/dialogs/settings-dialog.slint:5300 ui/dialogs/settings-dialog.slint:5307 ui/network.slint:164 ui/views/onboarding-view.slint:428
+#: ui/dialogs/settings-dialog.slint:5300 ui/dialogs/settings-dialog.slint:5307 ui/network.slint:164 ui/views/onboarding-view.slint:428
 msgid "Port"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5311 ui/views/onboarding-view.slint:442
-#: ui/dialogs/settings-dialog.slint:5311 ui/views/onboarding-view.slint:442
+#: ui/dialogs/settings-dialog.slint:5306 ui/views/onboarding-view.slint:442
+#: ui/dialogs/settings-dialog.slint:5306 ui/views/onboarding-view.slint:442
 msgid "SMTP server"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5311
+#: ui/dialogs/settings-dialog.slint:5306
 msgid "smtp.example.com"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5315 ui/views/onboarding-view.slint:458
+#: ui/dialogs/settings-dialog.slint:5310 ui/views/onboarding-view.slint:458
 msgid ""
 "Proton Bridge: use the local servers, ports and password shown in Bridge, "
 "and match its encryption settings."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5373
+#: ui/dialogs/settings-dialog.slint:5368
 msgid "Save account"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5373 ui/views/onboarding-view.slint:501
+#: ui/dialogs/settings-dialog.slint:5368 ui/views/onboarding-view.slint:501
 msgid "Connect account"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5394 ui/dialogs/settings-dialog.slint:5450
-#: ui/dialogs/settings-dialog.slint:5394 ui/dialogs/settings-dialog.slint:5450
+#: ui/dialogs/settings-dialog.slint:5389 ui/dialogs/settings-dialog.slint:5445
+#: ui/dialogs/settings-dialog.slint:5389 ui/dialogs/settings-dialog.slint:5445
 msgid "Create profile"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5451
+#: ui/dialogs/settings-dialog.slint:5446
 msgid ""
 "Its color marks its accounts' mail, and choosing it shows only their mail."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5456
+#: ui/dialogs/settings-dialog.slint:5451
 msgid "Profile name"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5458
+#: ui/dialogs/settings-dialog.slint:5453
 msgid "Personal or Work"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5464 ui/views/mail-reading-pane.slint:2882
+#: ui/dialogs/settings-dialog.slint:5459 ui/views/mail-reading-pane.slint:2882
 msgid "Color"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5473
+#: ui/dialogs/settings-dialog.slint:5468
 msgid "Profile color {}"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5515
+#: ui/dialogs/settings-dialog.slint:5510
 msgid "Save profile"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5523
+#: ui/dialogs/settings-dialog.slint:5518
 msgid "Could not save this profile. Check the name and try again."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5561
+#: ui/dialogs/settings-dialog.slint:5556
 msgid "Choose a profile for {}"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5612
+#: ui/dialogs/settings-dialog.slint:5607
 msgid "Folders of {}"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5633
+#: ui/dialogs/settings-dialog.slint:5628
 msgid "Special folders of {}"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5670
+#: ui/dialogs/settings-dialog.slint:5665
 msgid "Delete all local data?"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5671
+#: ui/dialogs/settings-dialog.slint:5666
 msgid ""
 "This removes every account, downloaded message, calendar, contact, "
 "preference, and credential stored by Flectar Mail on this device."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5673
+#: ui/dialogs/settings-dialog.slint:5668
 msgid ""
 "Mail on this device and the mail of any POP3 account are stored only here "
 "and will be deleted. Mail and events on Gmail, Outlook, and IMAP servers "
 "will not be deleted."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5675
+#: ui/dialogs/settings-dialog.slint:5670
 msgid ""
 "POP3 mail is stored only on this device and will be deleted. Mail and events "
 "on Gmail, Outlook, and IMAP servers will not be deleted."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5676
+#: ui/dialogs/settings-dialog.slint:5671
 msgid "Mail and events on Gmail, Outlook, and IMAP servers will not be deleted."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5677
+#: ui/dialogs/settings-dialog.slint:5672
 msgid "Export POP3 mail…"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5682
+#: ui/dialogs/settings-dialog.slint:5677
 msgid "Keep my data"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5696
+#: ui/dialogs/settings-dialog.slint:5691
 msgid "Withdraw privacy consent?"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5697
+#: ui/dialogs/settings-dialog.slint:5692
 msgid ""
 "Flectar Mail will stop and show the privacy consent screen the next time you "
 "open it."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5698
+#: ui/dialogs/settings-dialog.slint:5693
 msgid ""
 "Your local mail and settings stay on this device. You can delete them on the "
 "Storage page in Settings."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5699
+#: ui/dialogs/settings-dialog.slint:5694
 msgid "Withdraw consent"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5714
+#: ui/dialogs/settings-dialog.slint:5709
 msgid "Delete mail on this device?"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5716
+#: ui/dialogs/settings-dialog.slint:5711
 msgid "Delete this mail and its folders from this device."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5717
+#: ui/dialogs/settings-dialog.slint:5712
 msgid "It exists only here. Export it first to keep a copy."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5722
+#: ui/dialogs/settings-dialog.slint:5717
 msgid "Delete mail"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5723
+#: ui/dialogs/settings-dialog.slint:5718
 msgid "Keep mail"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5737
+#: ui/dialogs/settings-dialog.slint:5732
 msgid "Remove account?"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5740
+#: ui/dialogs/settings-dialog.slint:5735
 msgid ""
 "Remove this account and its downloaded mail from this device, with the "
 "shared mailbox it opens."
@@ -11885,108 +11885,108 @@ msgid_plural ""
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/dialogs/settings-dialog.slint:5741
+#: ui/dialogs/settings-dialog.slint:5736
 msgid "Remove this account and its downloaded mail from this device."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5743
+#: ui/dialogs/settings-dialog.slint:5738
 msgid ""
 "This account's mail is stored only on this device. Export it first to keep a "
 "copy."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5744
+#: ui/dialogs/settings-dialog.slint:5739
 msgid "Messages on the mail server will not be deleted."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5749
+#: ui/dialogs/settings-dialog.slint:5744
 msgid "Remove account"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5750
+#: ui/dialogs/settings-dialog.slint:5745
 msgid "Keep account"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5764
+#: ui/dialogs/settings-dialog.slint:5759
 msgid "Delete profile?"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5766
+#: ui/dialogs/settings-dialog.slint:5761
 msgid ""
 "Accounts assigned to this profile will return to their individual or "
 "generated account colors."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5767
+#: ui/dialogs/settings-dialog.slint:5762
 msgid "Accounts and provider data are not changed."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5769
+#: ui/dialogs/settings-dialog.slint:5764
 msgid "Keep profile"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5783
+#: ui/dialogs/settings-dialog.slint:5778
 msgid "Remove calendar?"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5785
+#: ui/dialogs/settings-dialog.slint:5780
 msgid "Stop syncing it and remove its events from this device."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5786
+#: ui/dialogs/settings-dialog.slint:5781
 msgid "Events on the server will not be deleted."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5788
+#: ui/dialogs/settings-dialog.slint:5783
 msgid "Keep calendar"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5868
+#: ui/dialogs/settings-dialog.slint:5863
 msgid "Delete sync for every device?"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5869
+#: ui/dialogs/settings-dialog.slint:5864
 msgid ""
 "Removes your encrypted setup from the sync server and turns sync off on all "
 "your devices."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5870
+#: ui/dialogs/settings-dialog.slint:5865
 msgid ""
 "Each device keeps its own accounts and settings. Mail on your mail servers "
 "is not touched."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5871
+#: ui/dialogs/settings-dialog.slint:5866
 msgid "Delete sync"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5872
+#: ui/dialogs/settings-dialog.slint:5867
 msgid "Keep syncing"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5887
+#: ui/dialogs/settings-dialog.slint:5882
 msgid "Remove device?"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5891
+#: ui/dialogs/settings-dialog.slint:5886
 msgid ""
 "It may still be signed in to {}. If it's lost or not yours, change those "
 "passwords, and remove Flectar Mail's access in each account's security "
 "settings."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5908
+#: ui/dialogs/settings-dialog.slint:5903
 msgid ""
 "Outlook needs your app key to sign in on this device. Save it to sign in."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5909
+#: ui/dialogs/settings-dialog.slint:5904
 msgid ""
 "Gmail needs your app keys to sign in on this device. Save them to sign in."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5910
+#: ui/dialogs/settings-dialog.slint:5905
 msgid ""
 "Gmail can’t sign in with Google in this copy of the app. To use this "
 "account here, remove it and add it again with a Google app password."
