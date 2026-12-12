@@ -192,13 +192,23 @@ pub(crate) type Post<'a> = Box<
 /// The EWS endpoint for `address`, from the first Autodiscover answer that
 /// names one. `post` sends the request to a URL and returns what came back.
 pub(crate) async fn discover_ews(address: &str, post: &Post<'_>) -> Result<EwsEndpoint> {
-    let body = request_xml(address);
-    let mut urls = candidate_urls(address);
     let Some(domain) = domain_of(address) else {
         return Err(CoreError::Auth(
             "enter a valid email address to find the Exchange server".into(),
         ));
     };
+    discover_urls(candidate_urls(address), &domain, address, post).await
+}
+
+/// The endpoint from the first answer to one of `urls` that names one,
+/// staying on `domain` when the server redirects.
+async fn discover_urls(
+    mut urls: Vec<String>,
+    domain: &str,
+    address: &str,
+    post: &Post<'_>,
+) -> Result<EwsEndpoint> {
+    let body = request_xml(address);
     let mut refused = false;
     let mut last_error: Option<String> = None;
     for _ in 0..MAX_ATTEMPTS {
@@ -209,7 +219,7 @@ pub(crate) async fn discover_ews(address: &str, post: &Post<'_>) -> Result<EwsEn
         match post(url, body.clone()).await {
             Reply::Body(xml) => match parse(&xml) {
                 Some(Answer::Ews(endpoint)) => return Ok(endpoint),
-                Some(Answer::Redirect(next)) => match redirect_url(&next, &domain) {
+                Some(Answer::Redirect(next)) => match redirect_url(&next, domain) {
                     Some(url) => urls.insert(0, url),
                     None => {
                         last_error = Some(format!(
@@ -230,7 +240,7 @@ pub(crate) async fn discover_ews(address: &str, post: &Post<'_>) -> Result<EwsEn
                         Some("the server answered with something that isn't Autodiscover".into());
                 }
             },
-            Reply::Redirect(next) => match redirect_url(&next, &domain) {
+            Reply::Redirect(next) => match redirect_url(&next, domain) {
                 Some(url) => urls.insert(0, url),
                 None => {
                     last_error = Some(format!(
@@ -261,6 +271,12 @@ fn redirect_url(url: &str, domain: &str) -> Option<String> {
 
 /// Finds `address`'s Exchange server over HTTPS, signing in as `username`.
 pub(crate) async fn discover(address: &str, username: &str, password: &str) -> Result<EwsEndpoint> {
+    let post = autodiscover_post(username, password)?;
+    discover_ews(address, &post).await
+}
+
+/// The transport that posts Autodiscover requests with `username`'s sign-in.
+fn autodiscover_post(username: &str, password: &str) -> Result<Post<'static>> {
     let client = proxy::http_builder(Owner::App)
         // Redirects are followed by hand, so credentials go only to the
         // endpoint that answers.
@@ -271,13 +287,12 @@ pub(crate) async fn discover(address: &str, username: &str, password: &str) -> R
         .map_err(|error| CoreError::Network(format!("Autodiscover client: {error}")))?;
     let username = username.to_owned();
     let password = password.to_owned();
-    let post: Post<'_> = Box::new(move |url, body| {
+    Ok(Box::new(move |url, body| {
         let client = client.clone();
         let username = username.clone();
         let password = password.clone();
         Box::pin(async move { post_autodiscover(&client, &url, &body, &username, &password).await })
-    });
-    discover_ews(address, &post).await
+    }))
 }
 
 /// Sends one Autodiscover request with the account's sign-in.
@@ -520,5 +535,87 @@ mod tests {
         assert!(
             matches!(error, CoreError::Auth(message) if message.contains("enter the server by hand"))
         );
+    }
+
+    /// The whole path over a real socket: the HTTP client, the request body,
+    /// the sign-in header and the answer's XML.
+    #[tokio::test]
+    async fn a_live_request_reaches_the_server_and_is_read() {
+        use base64::Engine as _;
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(String::new()));
+        let seen_in_server = Arc::clone(&seen);
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 4096];
+            loop {
+                let read = socket.read(&mut buffer).await.unwrap();
+                request.extend_from_slice(&buffer[..read]);
+                let text = String::from_utf8_lossy(&request).to_string();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let length = text[..end]
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if request.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+                if read == 0 {
+                    break;
+                }
+            }
+            *seen_in_server.lock().unwrap() = String::from_utf8_lossy(&request).to_string();
+            let body = r#"<Autodiscover><Response><Account><Protocol><Type>EXCH</Type>
+                <EwsUrl>https://owa.example.com/EWS/Exchange.asmx</EwsUrl>
+                </Protocol></Account></Response></Autodiscover>"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/xml; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.shutdown().await.ok();
+        });
+
+        let post = autodiscover_post("user@example.com", "secret").unwrap();
+        let endpoint = discover_urls(
+            vec![format!(
+                "http://127.0.0.1:{port}/autodiscover/autodiscover.xml"
+            )],
+            "example.com",
+            "user@example.com",
+            &post,
+        )
+        .await
+        .expect("the local server answers");
+        server.await.unwrap();
+        assert_eq!(endpoint.host, "owa.example.com");
+
+        let request = seen.lock().unwrap().clone();
+        assert!(request.starts_with("POST /autodiscover/autodiscover.xml "));
+        let authorization = request
+            .lines()
+            .find(|line| line.to_ascii_lowercase().starts_with("authorization:"))
+            .expect("the sign-in header goes with the request");
+        assert_eq!(
+            authorization.split_once(':').unwrap().1.trim(),
+            format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD.encode("user@example.com:secret")
+            )
+        );
+        assert!(request.contains("<EMailAddress>user@example.com</EMailAddress>"));
     }
 }
