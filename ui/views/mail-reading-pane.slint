@@ -652,7 +652,11 @@ export component MailReadingPane inherits FocusScope {
     in-out property <float> email-content-aspect: 900 / 520;
     in-out property <length> email-scroll-y: 0px;
     private property <length> accordion-scroll-y: 0px;
-    private property <bool> syncing-accordion-scroll: false;
+    // The message scroll that the pane's own scroll stands for. The pane's
+    // own moves set both, so a scroll that differs from it is the app's. A
+    // flag set around those moves can't tell, since change handlers run after
+    // the event, when it is off again.
+    private property <length> applied-email-scroll-y: 0px;
     // The reader's page margin. The message scroll spans the pane, so its
     // scrollbar stays off the card, and the card lines up with the subject.
     private property <length> page-padding: root.compact ? 12px : 24px;
@@ -899,17 +903,21 @@ export component MailReadingPane inherits FocusScope {
         root.restart-content-reveal();
         heading-scroll.show();
     }
+    // Where the scroll stops to show a message from its header. It stops one
+    // edge fade short, so the fade lies over the message above and the
+    // sender shows clear.
+    pure function header-scroll-y(header-y: length) -> length {
+        return min(0px, message-fade.fade-height - header-y);
+    }
     changed selected-thread-index => {
         root.restart-content-reveal();
-        root.syncing-accordion-scroll = true;
-        root.email-scroll-y = 0px;
+        root.apply-email-scroll(0px);
         // Keep the newly expanded message in view even when it is late in a
         // very large conversation. Renderer-local scrolling remains at the
         // top of that message's body. The target, not the animated
         // selected-header-y, counts the messages kept open above it.
-        root.accordion-scroll-y = -root.accordion-selected-index * root.thread-item-stride
-            - root.kept-open-above(root.thread-messages[root.accordion-selected-index]);
-        root.syncing-accordion-scroll = false;
+        root.accordion-scroll-y = root.header-scroll-y(root.accordion-selected-index * root.thread-item-stride
+            + root.kept-open-above(root.thread-messages[root.accordion-selected-index]));
         heading-scroll.show();
     }
     changed body-drawn => {
@@ -917,18 +925,17 @@ export component MailReadingPane inherits FocusScope {
         MailAttachments.view-changed();
     }
     changed alternate-body-active => {
-        root.syncing-accordion-scroll = true;
-        root.email-scroll-y = 0px;
-        root.accordion-scroll-y = -root.selected-header-y;
+        root.apply-email-scroll(0px);
+        root.accordion-scroll-y = root.header-scroll-y(root.selected-header-y);
         email-scroll.content-x = 0px;
-        root.syncing-accordion-scroll = false;
         root.report-email-scroll();
         heading-scroll.show();
     }
     changed email-scroll-y => {
-        if (!root.syncing-accordion-scroll) {
+        if root.email-scroll-y != root.applied-email-scroll-y {
+            root.applied-email-scroll-y = root.email-scroll-y;
             root.accordion-scroll-y = root.email-scroll-y == 0px
-                ? (root.alternate-body-active ? -root.selected-header-y : 0px)
+                ? (root.alternate-body-active ? root.header-scroll-y(root.selected-header-y) : 0px)
                 : root.email-scroll-y - root.message-body-y;
             // The app moved it, for a key or a link, and asked to paint the
             // part below the heading. A slid-away heading shows more.
@@ -937,13 +944,22 @@ export component MailReadingPane inherits FocusScope {
     }
     // Wide messages scroll sideways too.
     private property <bool> wide-message: !root.alternate-body-active && EmailReader.width-ratio > 1.01;
+    // The style's sideways scrollbar runs along the bottom of the pane while a
+    // wide message shows. The scroll ends this far lower, so that the bar
+    // doesn't cover the last card.
+    private property <length> sideways-scrollbar-height: root.wide-message
+        && email-scroll.content-width > email-scroll.visible-width ? 14px : 0px;
     // After the user scrolls the message.
     function sync-email-scroll() {
-        root.syncing-accordion-scroll = true;
-        root.email-scroll-y = min(0px, email-scroll.content-y + root.message-body-y);
-        root.syncing-accordion-scroll = false;
+        root.apply-email-scroll(min(0px, email-scroll.content-y + root.message-body-y));
         root.report-email-scroll();
         heading-scroll.user-scrolled();
+    }
+    // Sets the message scroll for a move of the pane's own, which already
+    // shows it.
+    function apply-email-scroll(y: length) {
+        root.applied-email-scroll-y = y;
+        root.email-scroll-y = y;
     }
     // Tells the app which part of the message is in view, for it to paint.
     // That includes the heading's room, which shows once the heading hides.
@@ -1002,9 +1018,7 @@ export component MailReadingPane inherits FocusScope {
                     let old = root.accordion-scroll-y;
                     root.accordion-scroll-y = max(-max(0px,email-scroll.content-height - email-scroll.visible-height), min(0px,old + step));
                     root.drag-y += (old - root.accordion-scroll-y) / 1px;
-                    root.syncing-accordion-scroll = true;
-                    root.email-scroll-y = min(0px, root.accordion-scroll-y + root.message-body-y);
-                    root.syncing-accordion-scroll = false;
+                    root.apply-email-scroll(min(0px, root.accordion-scroll-y + root.message-body-y));
                     root.email-pointer-event(root.drag-x,root.drag-y,root.drag-kind,false,false,false,false);
                     root.report-email-scroll();
                 }
@@ -1611,6 +1625,7 @@ export component MailReadingPane inherits FocusScope {
                                                 + root.expanded-message-height
                                                 + root.kept-open-total
                                                 + root.scroll-end-gap
+                                                + root.sideways-scrollbar-height
                                         );
                                         content-y <=> root.accordion-scroll-y;
                                         horizontal-scrollbar-policy: root.wide-message ? as-needed : always-off;
@@ -1950,34 +1965,44 @@ export component MailReadingPane inherits FocusScope {
                                                     }
                                                 }
 
-                                                for tile in root.email_tiles : Image {
-                                                    source: tile.image;
-                                                    x: 0px;
-                                                    y: tile.y * root.email-viewport-width * EmailReader.width-ratio + (root.remote-images-blocked ? 60px : 0px);
-                                                    width: parent.width;
-                                                    height: tile.height * root.email-viewport-width * EmailReader.width-ratio;
-                                                    visible: !root.alternate-body-active;
-                                                    vertical-alignment: top;
-                                                    image-fit: fill;
-                                                    // One message is rasterized into many
-                                                    // tiles. Expose its text once on the
-                                                    // focus surface instead of announcing
-                                                    // every implementation tile as an image.
-                                                    accessible-role: none;
-                                                }
+                                                // A wide message scrolls sideways inside the card,
+                                                // which keeps its place, so it shows only between
+                                                // the card's edges.
+                                                Rectangle {
+                                                    x: -email-scroll.content-x;
+                                                    width: root.email-viewport-width;
+                                                    height: parent.height;
+                                                    clip: true;
 
-                                                for missing in EmailReader.images : Rectangle {
-                                                    visible: !root.alternate-body-active;
-                                                    x: missing.x * 1px; y: missing.y * 1px + (root.remote-images-blocked ? 60px : 0px);
-                                                    width: missing.width * 1px; height: missing.height * 1px;
-                                                    clip: true; accessible-role: image; accessible-label: missing.alt;
-                                                    Rectangle {
-                                                        background: root.control-bg; border-width: 1px; border-color: root.border;
+                                                    for tile in root.email_tiles : Image {
+                                                        source: tile.image;
+                                                        x: email-scroll.content-x;
+                                                        y: tile.y * root.email-viewport-width * EmailReader.width-ratio + (root.remote-images-blocked ? 60px : 0px);
+                                                        width: root.email-viewport-width * EmailReader.width-ratio;
+                                                        height: tile.height * root.email-viewport-width * EmailReader.width-ratio;
+                                                        visible: !root.alternate-body-active;
+                                                        vertical-alignment: top;
+                                                        image-fit: fill;
+                                                        // One message is rasterized into many
+                                                        // tiles. Expose its text once on the
+                                                        // focus surface instead of announcing
+                                                        // every implementation tile as an image.
+                                                        accessible-role: none;
                                                     }
-                                                    Text {
-                                                        x: 4px; y: 2px; width: max(0px,parent.width - 8px); height: max(0px,parent.height - 4px);
-                                                        text: missing.alt != "" ? missing.alt : missing.state == "loading" ? @tr("Loading image…") : missing.state == "blocked" ? @tr("Blocked image") : missing.state == "limited" ? @tr("Image exceeds limits") : @tr("Image unavailable");
-                                                        wrap: word-wrap; color: root.secondary-text; font-size: TypeScale.caption;
+
+                                                    for missing in EmailReader.images : Rectangle {
+                                                        visible: !root.alternate-body-active;
+                                                        x: email-scroll.content-x + missing.x * 1px; y: missing.y * 1px + (root.remote-images-blocked ? 60px : 0px);
+                                                        width: missing.width * 1px; height: missing.height * 1px;
+                                                        clip: true; accessible-role: image; accessible-label: missing.alt;
+                                                        Rectangle {
+                                                            background: root.control-bg; border-width: 1px; border-color: root.border;
+                                                        }
+                                                        Text {
+                                                            x: 4px; y: 2px; width: max(0px,parent.width - 8px); height: max(0px,parent.height - 4px);
+                                                            text: missing.alt != "" ? missing.alt : missing.state == "loading" ? @tr("Loading image…") : missing.state == "blocked" ? @tr("Blocked image") : missing.state == "limited" ? @tr("Image exceeds limits") : @tr("Image unavailable");
+                                                            wrap: word-wrap; color: root.secondary-text; font-size: TypeScale.caption;
+                                                        }
                                                     }
                                                 }
 
@@ -2686,8 +2711,7 @@ export component MailReadingPane inherits FocusScope {
                                     y: root.heading-cover;
                                     // The width of the style's scrollbar.
                                     width: 14px;
-                                    height: max(0px, parent.height - root.heading-cover
-                                        - (root.wide-message && email-scroll.content-width > email-scroll.visible-width ? 14px : 0px));
+                                    height: max(0px, parent.height - root.heading-cover - root.sideways-scrollbar-height);
                                     content-width: self.width;
                                     content-height: email-scroll.content-height - email-scroll.visible-height + self.visible-height;
                                     content-y <=> root.accordion-scroll-y;
@@ -2697,7 +2721,7 @@ export component MailReadingPane inherits FocusScope {
 
                                 // The same edge fade as the folder and message lists, from
                                 // under the heading while it shows.
-                                ScrollFade {
+                                message-fade := ScrollFade {
                                     y: root.heading-cover;
                                     width: email-scroll.visible-width;
                                     height: email-scroll.visible-height - root.heading-cover;

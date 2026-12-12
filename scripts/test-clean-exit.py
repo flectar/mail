@@ -21,6 +21,10 @@ own d3dcompiler_47.dll, which holds the window back for seconds (#608). The
 runners have no GPU, so SLINT_WGPU_CPU lets the renderer take Windows' software
 adapter. The result line includes the app's memory once it is ready, so the
 modes can be compared.
+
+Without --gdi it also maximizes the window and changes the display scale up a
+step and back, as Settings does. The app must keep running and the window must
+stay maximized (#777).
 """
 import ctypes
 import json
@@ -48,6 +52,10 @@ WM_CLOSE = 0x0010
 GW_OWNER = 4
 GWL_EXSTYLE = -20
 WS_EX_TOOLWINDOW = 0x00000080
+SW_MAXIMIZE = 3
+SCALE_SECONDS = 5
+# The display scales Settings offers, in percent.
+SCALE_STEPS = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500]
 
 
 def read_lines(stream, lines):
@@ -218,6 +226,155 @@ def windows_outside_work_area(pid):
     return outside
 
 
+class DisplayScale:
+    """The scale of the first active display, read and set as Settings does.
+
+    Windows doesn't document these DisplayConfigGetDeviceInfo and
+    DisplayConfigSetDeviceInfo request types (-3 and -4). They count scales
+    as steps of SCALE_STEPS from the recommended one, and a change sends the
+    app's windows WM_DPICHANGED as a change in Settings does.
+    """
+
+    def __init__(self):
+        from ctypes import wintypes
+
+        class Luid(ctypes.Structure):
+            _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+        class Header(ctypes.Structure):
+            _fields_ = [
+                ("type", ctypes.c_int32),
+                ("size", ctypes.c_uint32),
+                ("adapterId", Luid),
+                ("id", ctypes.c_uint32),
+            ]
+
+        class Get(ctypes.Structure):
+            _fields_ = [
+                ("header", Header),
+                ("minimum", ctypes.c_int32),
+                ("current", ctypes.c_int32),
+                ("maximum", ctypes.c_int32),
+            ]
+
+        class Set(ctypes.Structure):
+            _fields_ = [("header", Header), ("relative", ctypes.c_int32)]
+
+        self.luid, self.get_request, self.set_request = Luid, Get, Set
+        count = ctypes.POINTER(wintypes.UINT)
+        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
+        self.user32.GetDisplayConfigBufferSizes.argtypes = [wintypes.UINT, count, count]
+        self.user32.GetDisplayConfigBufferSizes.restype = wintypes.LONG
+        self.user32.QueryDisplayConfig.argtypes = [
+            wintypes.UINT, count, ctypes.c_void_p, count, ctypes.c_void_p, ctypes.c_void_p]
+        self.user32.QueryDisplayConfig.restype = wintypes.LONG
+        self.user32.DisplayConfigGetDeviceInfo.argtypes = [ctypes.c_void_p]
+        self.user32.DisplayConfigGetDeviceInfo.restype = wintypes.LONG
+        self.user32.DisplayConfigSetDeviceInfo.argtypes = [ctypes.c_void_p]
+        self.user32.DisplayConfigSetDeviceInfo.restype = wintypes.LONG
+
+    def request(self, kind, structure):
+        from ctypes import wintypes
+
+        paths, modes = wintypes.UINT(), wintypes.UINT()
+        # QDC_ONLY_ACTIVE_PATHS
+        code = self.user32.GetDisplayConfigBufferSizes(2, ctypes.byref(paths), ctypes.byref(modes))
+        if code:
+            raise OSError(f"GetDisplayConfigBufferSizes failed with {code}")
+        # DISPLAYCONFIG_PATH_INFO takes 72 bytes and DISPLAYCONFIG_MODE_INFO 64.
+        path_info = (ctypes.c_ubyte * (72 * paths.value))()
+        mode_info = (ctypes.c_ubyte * (64 * modes.value))()
+        code = self.user32.QueryDisplayConfig(
+            2, ctypes.byref(paths), path_info, ctypes.byref(modes), mode_info, None)
+        if code or not paths.value:
+            raise OSError(f"QueryDisplayConfig failed with {code}")
+        request = structure()
+        request.header.type = kind
+        request.header.size = ctypes.sizeof(structure)
+        # The first path starts with the adapter and id of its source.
+        request.header.adapterId = self.luid.from_buffer_copy(bytes(path_info[:8]))
+        request.header.id = int.from_bytes(bytes(path_info[8:12]), "little")
+        return request
+
+    def steps(self):
+        """The recommended, current and largest scale, as indices into SCALE_STEPS."""
+        query = self.request(-3, self.get_request)
+        code = self.user32.DisplayConfigGetDeviceInfo(ctypes.byref(query))
+        if code:
+            raise OSError(f"DisplayConfigGetDeviceInfo failed with {code}")
+        recommended = -query.minimum
+        return recommended, recommended + query.current, recommended + query.maximum
+
+    def set(self, step):
+        recommended = self.steps()[0]
+        change = self.request(-4, self.set_request)
+        change.relative = step - recommended
+        code = self.user32.DisplayConfigSetDeviceInfo(ctypes.byref(change))
+        if code:
+            raise OSError(f"DisplayConfigSetDeviceInfo failed with {code}")
+
+
+def maximized_scale_change(process, lines, output):
+    """Maximize the window, then change the display scale up a step and back.
+
+    Slint kept a maximized window's logical size from the old scale, so at
+    the larger scale the software renderer panicked, and at the smaller one
+    the window was un-maximized (#777). The scale goes back to what it was
+    even when the check fails. Returns a note for the result line, which says
+    when the display offers no larger scale to check with.
+    """
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindowAsync.restype = wintypes.BOOL
+    user32.IsZoomed.argtypes = [wintypes.HWND]
+    user32.IsZoomed.restype = wintypes.BOOL
+    windows = app_windows(process.pid)
+    if not windows:
+        fail("the app showed no window to maximize", output)
+    window = windows[0]
+
+    def require_running(after):
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            return
+        drain(lines, output, 1)
+        fail(f"the app exited with {exit_code(process.returncode)} {after}", output)
+
+    user32.ShowWindowAsync(window, SW_MAXIMIZE)
+    drain(lines, output, SETTLE_SECONDS)
+    require_running("when its window was maximized")
+    if not user32.IsZoomed(window):
+        fail("the window did not maximize", output)
+    try:
+        display = DisplayScale()
+        _, start, largest = display.steps()
+    except OSError as error:
+        return f"display scale check skipped ({error}), "
+    if largest <= start:
+        return f"display scale check skipped (nothing above {SCALE_STEPS[start]}%), "
+    try:
+        for step in (start + 1, start):
+            scale = f"{SCALE_STEPS[step]}%"
+            try:
+                display.set(step)
+            except OSError as error:
+                return f"display scale check skipped at {scale} ({error}), "
+            drain(lines, output, SCALE_SECONDS)
+            require_running(f"when the display scale changed to {scale} under its maximized window")
+            if not user32.IsZoomed(window):
+                fail(f"the window was no longer maximized at {scale}", output)
+    finally:
+        try:
+            if display.steps()[1] != start:
+                display.set(start)
+        except OSError as error:
+            print(f"warning: could not put the display scale back: {error}", file=sys.stderr)
+    return f"stayed maximized at {SCALE_STEPS[start + 1]}% and back at {SCALE_STEPS[start]}%, "
+
+
 def profile_dirs():
     """The desktop profile: data under %APPDATA%, caches under %LOCALAPPDATA%."""
     return [Path(os.environ[name]) / "flectar-mail" for name in ("APPDATA", "LOCALAPPDATA")]
@@ -324,6 +481,7 @@ def main(binary, mode):
         private, working_set = memory(process.pid)
         for window, work in windows_outside_work_area(process.pid):
             fail(f"a window at {window} reaches beyond its monitor's work area {work}", output)
+        scale = "" if mode == "GDI" else maximized_scale_change(process, lines, output)
         if close_windows(process.pid) == 0:
             fail("the app showed no window to close", output)
         closed = time.monotonic()
@@ -345,7 +503,8 @@ def main(binary, mode):
             fail("CPU mode did not present its frames through DXGI", output)
         print(
             f"PASS ({mode}): ready after {ready:.1f} s with {private:.1f} MiB private, "
-            f"{working_set:.1f} MiB working set, exited cleanly {exited:.1f} s after WM_CLOSE"
+            f"{working_set:.1f} MiB working set, {scale}exited cleanly {exited:.1f} s after "
+            "WM_CLOSE"
         )
     finally:
         if process.poll() is None:

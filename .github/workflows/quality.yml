@@ -317,6 +317,9 @@ jobs:
       - name: Lint without warnings
         shell: bash
         run: ${{ matrix.command }}
+      - name: Test macOS PDF worker isolation
+        if: matrix.name == 'macOS'
+        run: cargo test -p flectar-mail --lib --locked macos_pdf_sandbox_denies_files_and_network
       # rustc links without compiler-rt, so an Objective-C `@available` check
       # above the deployment target would only fail when the release build
       # links the app.
