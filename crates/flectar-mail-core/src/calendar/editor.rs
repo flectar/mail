@@ -13,6 +13,7 @@ pub(crate) use super::windows_zones::graph_time_zone;
 
 pub const LOCAL_TIME_ZONE_ERROR: &str = "the local time zone is unavailable; configure an IANA time zone before creating a timed repeating event";
 pub const EXCEPTION_MODE_ERROR: &str = "this series has exceptions with their own clock times or durations; keep its current timed or all-day mode";
+pub const START_DAY_ERROR: &str = "the repeating pattern must include the event's start date";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -541,6 +542,30 @@ pub(crate) fn category_names(raw: &str, uid: &str) -> Vec<String> {
     index(&parts, uid, None)
         .map(|index| values(&parts.components[index]).categories)
         .unwrap_or_default()
+}
+
+/// A real instance supersedes the local override. A rejected edit likewise
+/// leaves no override, including the single EXDATE written for a deletion.
+pub(crate) fn without_graph_override(raw: &str, uid: &str, original: i64) -> String {
+    let mut parts = CalendarParts::parse(raw);
+    if let Some(i) = index(&parts, uid, Some(original)) {
+        parts.components.remove(i);
+    }
+    if let Some(i) = index(&parts, uid, None) {
+        let zones = parts.zones();
+        parts.components[i].lines.retain(|line| {
+            if !property_is(line, &["EXDATE"]) {
+                return true;
+            }
+            let Some((_, params, value)) = split_prop(line) else {
+                return true;
+            };
+            value.contains(',')
+                || super::resolve_dt(value, super::param(&params, "TZID"), &zones)
+                    .is_none_or(|(at, _)| at != original)
+        });
+    }
+    parts.render()
 }
 
 /// Use a materialized Graph instance as the baseline of an editor operation.

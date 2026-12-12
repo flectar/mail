@@ -514,7 +514,7 @@ fn keep_graph_exception(
     else {
         return Ok(());
     };
-    let mut copy = without_graph_override(raw, &master.ical_uid, original);
+    let mut copy = crate::calendar::editor::without_graph_override(raw, &master.ical_uid, original);
     if remote.event_type.as_deref() == Some("exception") {
         let mut exception = instance.clone();
         exception.uid = master.ical_uid.clone();
@@ -529,35 +529,6 @@ fn keep_graph_exception(
         repo::calendar::set_occurrence_copy(conn, master.event.id, None, &copy)?;
     }
     Ok(())
-}
-
-fn without_graph_override(raw: &str, uid: &str, original: i64) -> String {
-    let mut copy = String::new();
-    let mut component = String::new();
-    let mut in_event = false;
-    for line in raw.split_inclusive('\n') {
-        if line.trim_end() == "BEGIN:VEVENT" {
-            in_event = true;
-        }
-        if in_event {
-            component.push_str(line);
-            if line.trim_end() == "END:VEVENT" {
-                let wrapper = format!("BEGIN:VCALENDAR\r\n{component}END:VCALENDAR\r\n");
-                if !crate::calendar::parse_ics(&wrapper)
-                    .iter()
-                    .any(|event| event.uid == uid && event.recurrence_id_ms == Some(original))
-                {
-                    copy.push_str(&component);
-                }
-                component.clear();
-                in_event = false;
-            }
-        } else {
-            copy.push_str(line);
-        }
-    }
-    copy.push_str(&component);
-    copy
 }
 
 /// Apply one queued occurrence action to the real Graph instance, including
@@ -669,7 +640,8 @@ pub(crate) async fn change_occurrence(
         event.uid = master.ical_uid.clone();
         event.recurrence_id_ms = Some(original);
         let incoming = graph_event_copy(&event, &details)?;
-        baseline = without_graph_override(&baseline, &master.ical_uid, original);
+        baseline =
+            crate::calendar::editor::without_graph_override(&baseline, &master.ical_uid, original);
         baseline =
             crate::calendar::merge_occurrences(&baseline, &incoming, &master.ical_uid, false)
                 .unwrap_or(baseline);

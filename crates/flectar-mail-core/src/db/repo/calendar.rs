@@ -1100,15 +1100,23 @@ pub fn clear_dirty_set_etag(
         return Ok(());
     };
     let current = row.sequence == sequence && pushed_copy_matches(&row, ical_raw);
+    let local =
+        (!current && row.caldav_href.is_none() && ical_raw.contains("BEGIN:VALARM")).then(|| {
+            crate::calendar::edit::with_first_alarms(
+                &crate::caldav::push::build_put_body(&row, None),
+                ical_raw,
+                &row.ical_uid,
+            )
+        });
     conn.execute(
         "UPDATE calendar_events SET
             dirty = CASE WHEN ?6 THEN 0 ELSE dirty END,
             edited_fields = CASE WHEN ?6 THEN 0 ELSE edited_fields END,
             calendar_id = ?2, caldav_href = ?3, etag = COALESCE(?4, etag),
-            ical_raw = CASE WHEN ?6 THEN ?5 ELSE ical_raw END,
+            ical_raw = CASE WHEN ?6 THEN ?5 ELSE COALESCE(?7, ical_raw) END,
             server_raw = CASE WHEN ?6 THEN NULL ELSE ?5 END
          WHERE id = ?1",
-        params![event_id, calendar_id, href, etag, ical_raw, current],
+        params![event_id, calendar_id, href, etag, ical_raw, current, local],
     )?;
     Ok(())
 }

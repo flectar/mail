@@ -117,13 +117,21 @@ pub(crate) fn apply_in(
             calendar::editor::EXCEPTION_MODE_ERROR.into(),
         ));
     }
+    let rule_changed = patch.rrule.is_some();
+    let timing_changed = mode_changed
+        || before
+            .as_ref()
+            .is_none_or(|b| b.starts_at_ms != row.event.starts_at);
+    let old_start = before.as_ref().filter(|_| timing_changed).and_then(|b| {
+        calendar::repetition(row.ical_raw.as_deref()?)
+            .0
+            .wall(b.starts_at_ms)
+    });
     let mut checked = patch.clone();
     if mode_changed && checked.rrule.is_none() {
         let old = calendar::repetition(row.ical_raw.as_deref().unwrap_or(&raw)).0;
         let new = calendar::repetition(&raw).0;
-        let date_shift = before
-            .as_ref()
-            .and_then(|before| old.wall(before.starts_at_ms))
+        let date_shift = old_start
             .zip(new.wall(row.event.starts_at))
             .map(|(old, new)| new.date() - old.date())
             .unwrap_or_default();
@@ -159,21 +167,19 @@ pub(crate) fn apply_in(
     }
     let patch = &checked;
     let copy = calendar::editor::apply(&raw, &row.ical_uid, occurrence, &checked)?;
-    if (patch.rrule.is_some()
-        || before
-            .as_ref()
-            .is_some_and(|before| before.starts_at_ms != row.event.starts_at))
+    // Imported rules need not include DTSTART. Retiming on the same
+    // civil day (including an automatic UNTIL conversion) keeps them valid.
+    if (rule_changed || old_start.is_some())
         && let Some(rule) = patch
             .rrule
             .as_deref()
             .or(row.event.rrule.as_deref())
             .filter(|rule| !rule.is_empty())
         && let Some(wall) = calendar::repetition(&copy).0.wall(row.event.starts_at)
+        && (rule_changed || old_start.is_some_and(|old| old.date() != wall.date()))
         && !calendar::editor::rule_includes_date(rule, &wall.date().format("%Y-%m-%d").to_string())
     {
-        return Err(CoreError::Other(
-            "the repeating pattern must include the event's start date".into(),
-        ));
+        return Err(CoreError::Other(calendar::editor::START_DAY_ERROR.into()));
     }
     let calendar = row
         .event
@@ -186,9 +192,6 @@ pub(crate) fn apply_in(
         calendar.as_ref().map(|c| c.kind),
         row.event.starts_at,
     )?;
-    let timing_changed = before.as_ref().is_none_or(|before| {
-        before.starts_at_ms != row.event.starts_at || before.all_day != row.event.all_day
-    });
     if (patch.rrule.is_some() || timing_changed)
         && calendar
             .as_ref()
@@ -273,12 +276,18 @@ mod tests {
 
     #[test]
     fn mode_only_saves_convert_until_preserve_overrides_and_roll_back_invalid_dates() {
-        for floating in [false, true] {
+        // The imported Friday pattern starts on Thursday and its exception
+        // locks the rule controls. Neither retiming nor mode changes edit it.
+        for (floating, pattern) in [
+            (false, "DAILY"),
+            (true, "DAILY"),
+            (false, "WEEKLY;BYDAY=FR"),
+        ] {
             let suffix = if floating { "" } else { "Z" };
             let raw = format!(
                 "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:mode\r\n\
                 DTSTART:20261210T090000{suffix}\r\nDTEND:20261210T100000{suffix}\r\n\
-                RRULE:FREQ=DAILY;UNTIL=20261220T090000{suffix}\r\nSUMMARY:Master\r\nEND:VEVENT\r\n\
+                RRULE:FREQ={pattern};UNTIL=20261220T090000{suffix}\r\nSUMMARY:Master\r\nEND:VEVENT\r\n\
                 BEGIN:VEVENT\r\nUID:mode\r\nRECURRENCE-ID:20261211T090000{suffix}\r\n\
                 DTSTART:20261212T090000{suffix}\r\nDTEND:20261212T100000{suffix}\r\n\
                 SUMMARY:Own title\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -327,7 +336,7 @@ mod tests {
             let row = repo::calendar::sync_row_for(&conn, id).unwrap().unwrap();
             assert_eq!(
                 row.event.rrule.as_deref(),
-                Some("FREQ=DAILY;UNTIL=20261220")
+                Some(format!("FREQ={pattern};UNTIL=20261220").as_str())
             );
             let saved = row.ical_raw.unwrap();
             let own = calendar::parse_ics(&saved)
@@ -386,6 +395,22 @@ mod tests {
             assert_eq!(after.event.summary, before.event.summary);
             assert_eq!(after.ical_raw, before.ical_raw);
             assert_eq!(after.sequence, before.sequence);
+            if pattern.contains("BYDAY") {
+                edit.summary = "Master".into();
+                edit.starts_at += 3_600_000;
+                edit.ends_at = edit.ends_at.map(|at| at + 3_600_000);
+                repo::calendar::update_local_fields(&conn, &edit, &[]).unwrap();
+                apply_in(&conn, id, None, &EventEditorPatch::default()).unwrap();
+                edit.starts_at += 2 * 86_400_000;
+                edit.ends_at = edit.ends_at.map(|at| at + 2 * 86_400_000);
+                repo::calendar::update_local_fields(&conn, &edit, &[]).unwrap();
+                assert_eq!(
+                    apply_in(&conn, id, None, &EventEditorPatch::default())
+                        .unwrap_err()
+                        .to_string(),
+                    calendar::editor::START_DAY_ERROR,
+                );
+            }
         }
     }
 }

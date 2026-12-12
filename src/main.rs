@@ -4087,6 +4087,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 flectar_mail_core::calendar::editor::EXCEPTION_MODE_ERROR => {
                     form.invoke_validation_error("exception-mode".into())
                 }
+                flectar_mail_core::calendar::editor::START_DAY_ERROR => {
+                    form.invoke_validation_error("start-day".into())
+                }
                 _ => ui_message::translated(
                     &app,
                     &UiMessage::detail("Could not save event: {}", error),

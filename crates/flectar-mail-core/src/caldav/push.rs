@@ -3026,6 +3026,72 @@ mod tests {
         assert_eq!(waiting, 0);
     }
 
+    #[tokio::test]
+    async fn a_second_save_during_create_keeps_the_uploaded_alarms_on_the_next_put() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let push = db
+            .write(|c| {
+                let id = repo::calendar::insert_local(
+                    c,
+                    1,
+                    Some(10),
+                    "slow@test",
+                    "Fresh",
+                    None,
+                    None,
+                    None,
+                    "me@test.dev",
+                    &[],
+                    5_000,
+                    6_000,
+                    false,
+                )?;
+                repo::calendar::mark_dirty(c, id)?;
+                repo::event_reminders::choose(c, id, &[5, 60])?;
+                let push = crate::caldav::route::pending(c, 1, &[15], &Default::default())?
+                    .pushes
+                    .into_values()
+                    .flatten()
+                    .next()
+                    .unwrap();
+                repo::calendar::update_local_fields(c, &edit(id), &[])?;
+                Ok(push)
+            })
+            .await
+            .unwrap();
+        let t = MockTransport::new(
+            (0..2)
+                .map(|_| DavResponse {
+                    status: 201,
+                    etag: Some("\"ok\"".into()),
+                    ..Default::default()
+                })
+                .collect(),
+        );
+        push_row(&db, &bus, &t, 1, "me@test.dev", &push)
+            .await
+            .unwrap();
+        let row = row_of(&db, push.row.event.id).await;
+        assert!(row.chosen_reminders.is_none());
+        let local = row.ical_raw.unwrap();
+        assert!(local.contains("SUMMARY:Edited"));
+        assert!(local.contains("TRIGGER:-PT5M") && local.contains("TRIGGER:-PT1H"));
+        assert!(push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
+        let seen = t.seen.lock().unwrap();
+        let first = seen[0].2.as_deref().unwrap();
+        let next = seen[1].2.as_deref().unwrap();
+        assert!(first.contains("SUMMARY:Fresh") && next.contains("SUMMARY:Edited"));
+        assert_eq!(
+            preserved_chunks(first, false),
+            preserved_chunks(&local, false)
+        );
+        assert_eq!(
+            preserved_chunks(next, false),
+            preserved_chunks(&local, false)
+        );
+    }
+
     async fn row_of(db: &Db, id: i64) -> SyncRow {
         db.read(move |c| repo::calendar::sync_row_for(c, id))
             .await

@@ -358,7 +358,6 @@ pub(crate) struct CalendarForm {
     opened_repeat: Option<RepeatForm>,
     opened_all_day: bool,
     floating: bool,
-    opened_start: String,
     opened_reminders: Vec<i64>,
     reminders: Vec<i64>,
     choices: Vec<i64>,
@@ -434,10 +433,6 @@ impl CalendarForm {
         ui.set_other_reminders(other_reminders);
         self.opened_repeat = Some(RepeatForm::read(app));
         self.opened_all_day = app.global::<crate::CalendarEditorTimes>().get_all_day();
-        self.opened_start = app
-            .global::<crate::CalendarEditorTimes>()
-            .get_start_date()
-            .to_string();
         self.apply_reminders(app);
         self.apply(app);
     }
@@ -542,7 +537,10 @@ impl CalendarForm {
         };
         let start = app.global::<crate::CalendarEditorTimes>().get_start_date();
         let effective = rrule.as_deref().unwrap_or(&repeat.custom);
-        if (rule_changed || mode_changed || start != self.opened_start)
+        // A moved occurrence need not match its series. For existing series
+        // only the core knows DTSTART on the series' own clock.
+        if self.creating
+            && rrule.is_some()
             && !effective.is_empty()
             && !flectar_mail_core::calendar::editor::rule_includes_date(effective, &start)
         {
@@ -551,7 +549,7 @@ impl CalendarForm {
             return Err(error.to_string());
         }
         if ui.get_microsoft()
-            && (rrule.is_some() || start != self.opened_start)
+            && (rrule.is_some() || mode_changed)
             && let Ok(date) = NaiveDate::parse_from_str(&start, "%Y-%m-%d")
             && flectar_mail_core::calendar::editor::graph_recurrence(
                 Some(effective),
@@ -1151,6 +1149,33 @@ mod tests {
             "Newer plain-only description"
         ));
         assert_eq!(document.text(), "Newer plain-only description");
+    }
+
+    #[test]
+    fn formatted_link_runs_and_dial_in_numbers_reopen_together() {
+        let mut document = RichComposeDocument::default();
+        let html = "<p><a href=\"https://x.example/a\">Open </a>\
+            <a href=\"https://x.example/a\"><b>agenda</b> </a>next \
+            <a href=\"tel:+451234\">Call 1234</a></p>";
+        let plain = "Open agenda <https://x.example/a> next Call 1234";
+        assert_eq!(
+            flectar_mail_core::calendar::editor::html_plain_text(html).trim(),
+            plain
+        );
+        assert!(load_description(&mut document, Some(html), plain));
+        let saved = document.body_html().unwrap();
+        assert!(
+            load_description(&mut document, Some(&saved), plain),
+            "{saved}"
+        );
+        document.update_selection(5, 11);
+        assert!(document.active_marks().bold);
+        assert!(
+            document
+                .body_html()
+                .unwrap()
+                .contains("https://x.example/a")
+        );
     }
 
     thread_local! {
@@ -1947,6 +1972,33 @@ mod tests {
         assert_eq!(saves.get(), count);
         assert!(!fields.get_categories_error().is_empty());
         assert_eq!(description.get_text(), "Imported description");
+
+        // Moving one occurrence doesn't propose a new DTSTART for its rule.
+        let times = app.global::<crate::CalendarEditorTimes>();
+        let start = times.get_start_date();
+        fields.set_microsoft(true);
+        for rule in [
+            "FREQ=WEEKLY;BYDAY=TH",
+            "FREQ=MONTHLY;BYDAY=2TH",
+            "FREQ=MONTHLY",
+        ] {
+            times.set_start_date("2026-12-10".into());
+            form.borrow_mut().open(
+                &app,
+                EventEditorDetails {
+                    rrule: Some(rule.into()),
+                    ..Default::default()
+                },
+                "",
+                vec![],
+                false,
+                false,
+            );
+            times.set_start_date("2026-12-29".into());
+            assert!(form.borrow().patch(&app).unwrap().rrule.is_none(), "{rule}");
+        }
+        fields.set_microsoft(false);
+        times.set_start_date(start);
 
         // Restore the rich production fixture for every device/theme render.
         form.borrow_mut().open(

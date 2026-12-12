@@ -633,13 +633,12 @@ impl Cycle<'_> {
         for action in &occurrences {
             let outcome = self.change_occurrence(&work, action).await;
             if let Err(error) = &outcome {
-                all_synced = false;
                 tracing::warn!("change {} to an occurrence failed: {error}", action.id);
             }
             changed |= outcome.as_ref().is_ok_and(|&changed| changed);
             changed_occurrences.push((action.id, action.attempts, Outcome::of(&outcome)));
         }
-        settle(self.db, changed_occurrences).await?;
+        changed |= settle(self.db, changed_occurrences).await?;
 
         // Reminders go after the pushes, which put new events on the server
         // with the reminders they have, so most find nothing left to do.
@@ -1266,11 +1265,14 @@ impl Outcome {
 /// Keep what became of actions the cycle carried out on their own: done,
 /// tried again later, each time later than the last, until
 /// [`MAX_ATTEMPTS`], or waiting for their calendar.
-async fn settle(db: &Db, outcomes: Vec<(i64, i64, Outcome)>) -> Result<()> {
+async fn settle(db: &Db, outcomes: Vec<(i64, i64, Outcome)>) -> Result<bool> {
     if outcomes.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     db.write(move |conn| {
+        let tx = conn.transaction()?;
+        let conn = &tx;
+        let mut changed = false;
         for (id, attempts, outcome) in &outcomes {
             match outcome {
                 Outcome::Done => repo::actions::set_state(conn, *id, "done", None)?,
@@ -1278,7 +1280,28 @@ async fn settle(db: &Db, outcomes: Vec<(i64, i64, Outcome)>) -> Result<()> {
                     repo::actions::defer_offline(conn, *id, now_ms() + WAITING_RETRY_MS, message)?
                 }
                 Outcome::Failed(message) if *attempts + 1 >= MAX_ATTEMPTS => {
-                    repo::actions::set_state(conn, *id, "failed", Some(message))?
+                    repo::actions::set_state(conn, *id, "failed", Some(message))?;
+                    if let Some(action) = repo::actions::get(conn, *id)?
+                        && action.kind == OCCURRENCE_KIND
+                        && let Ok(queued) =
+                            serde_json::from_value::<QueuedOccurrence>(action.payload)
+                        && let Some(row) = repo::calendar::sync_row_for(conn, queued.event_id)?
+                        && let Some(calendar) = row.event.calendar_id
+                        && repo::caldav::get_calendar(conn, calendar)?
+                            .is_some_and(|c| c.kind == CalendarConnectionKind::Microsoft)
+                        && let Some(raw) = row.ical_raw.as_deref()
+                    {
+                        // Keep the failed payload for review, not as an active
+                        // exception. A newer edit may have arrived in flight.
+                        let copy = crate::calendar::editor::without_graph_override(
+                            raw,
+                            &row.ical_uid,
+                            queued.occurrence,
+                        );
+                        repo::calendar::set_occurrence_copy(conn, queued.event_id, None, &copy)?;
+                        keep_waiting_occurrences(conn, action.account_id)?;
+                        changed = true;
+                    }
                 }
                 Outcome::Failed(message) => {
                     let backoff = 60_000 * (1 << (*attempts).min(6));
@@ -1286,7 +1309,8 @@ async fn settle(db: &Db, outcomes: Vec<(i64, i64, Outcome)>) -> Result<()> {
                 }
             }
         }
-        Ok(())
+        tx.commit()?;
+        Ok(changed)
     })
     .await
 }
@@ -1950,6 +1974,9 @@ mod tests {
                 .await
                 .unwrap();
             }
+            // A subsequent successful sync clears transient connection
+            // errors. Settings must still show the exhausted action.
+            assert!(cycle.record(connection_id, None).await.unwrap());
             db.read(move |conn| {
                 assert!(
                     repo::actions::due_calendar(conn, 1, i64::MAX, 50)?
@@ -1958,7 +1985,21 @@ mod tests {
                     "an exhausted missing-instance action must stop retrying"
                 );
                 let after = repo::calendar::sync_row_for(conn, master_id)?.unwrap();
-                assert_eq!(after.ical_raw, before_master.ical_raw);
+                let raw = after.ical_raw.as_deref().unwrap();
+                assert!(
+                    before_master
+                        .ical_raw
+                        .unwrap()
+                        .contains("Pending local edit")
+                );
+                assert!(!raw.contains("Pending local edit"));
+                assert!(!crate::calendar::editor::read(raw, &after.ical_uid, None).has_overrides);
+                assert_eq!(after.event.rrule, before_master.event.rrule);
+                assert!(repo::caldav::list_connections(conn)?.iter().any(|c| c.id
+                    == connection_id
+                    && c.last_error.as_deref().is_some_and(|e| {
+                        e.contains("Outlook no longer contains this occurrence")
+                    })));
                 let count: i64 =
                     conn.query_row("SELECT COUNT(*) FROM calendar_events", [], |row| row.get(0))?;
                 assert_eq!(count, 1, "never invent or patch a different occurrence");

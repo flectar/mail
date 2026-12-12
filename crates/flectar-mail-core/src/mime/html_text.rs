@@ -185,6 +185,7 @@ struct Text {
     lists: Vec<Option<u32>>,
     marker: Option<String>,
     link: Option<(usize, String)>,
+    link_closed: bool,
 }
 
 impl Text {
@@ -319,17 +320,27 @@ impl Text {
                     });
                 }
                 local_name!("a") => {
-                    self.end_link();
-                    self.link = tag
+                    let href = tag
                         .attrs
                         .iter()
                         .find(|a| a.name.local == local_name!("href"))
-                        .map(|a| {
+                        .map(|a| a.value.trim())
+                        .filter(|url| {
+                            // Match the link schemes the rich editor can keep.
+                            ["http://", "https://", "mailto:"].iter().any(|scheme| {
+                                url.get(..scheme.len())
+                                    .is_some_and(|s| s.eq_ignore_ascii_case(scheme))
+                            })
+                        });
+                    if self.link.as_ref().map(|(_, url)| url.as_str()) != href {
+                        self.end_link();
+                        self.link = href.map(|url| {
                             (
                                 self.out.len() + self.marker.as_ref().map_or(0, String::len),
-                                a.value.to_string(),
+                                url.to_owned(),
                             )
                         });
+                    }
                 }
                 _ => {}
             }
@@ -370,7 +381,7 @@ impl Text {
         }
         if self.description {
             match *name {
-                local_name!("a") => self.end_link(),
+                local_name!("a") => self.link_closed = true,
                 local_name!("ul") | local_name!("ol") => {
                     self.lists.pop();
                 }
@@ -392,12 +403,10 @@ impl Text {
     fn end_link(&mut self) {
         if let Some((start, url)) = self.link.take() {
             let label = self.out.get(start..).unwrap_or_default().trim();
-            if !url.is_empty()
-                && label != url
-                && label != url.strip_prefix("mailto:").unwrap_or(&url)
-            {
-                self.space = true;
+            if label != url && label != url.strip_prefix("mailto:").unwrap_or(&url) {
+                let trailing = std::mem::replace(&mut self.space, true);
                 self.word(&format!("<{url}>"));
+                self.space = trailing;
             }
         }
     }
@@ -410,6 +419,13 @@ impl TokenSink for Sink {
 
     fn process_token(&self, token: Token, _: u64) -> TokenSinkResult<()> {
         let mut text = self.0.borrow_mut();
+        // The composer emits adjacent anchors for differently styled runs
+        // of a single link. Wait one token before writing its address.
+        if std::mem::take(&mut text.link_closed)
+            && !matches!(&token, Token::TagToken(tag) if tag.kind == TagKind::StartTag && tag.name == local_name!("a"))
+        {
+            text.end_link();
+        }
         let after_pre = std::mem::take(&mut text.after_pre);
         match token {
             Token::CharacterTokens(characters) => text.text(&characters, after_pre),

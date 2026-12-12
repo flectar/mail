@@ -1076,6 +1076,39 @@ pub(crate) fn with_reminders(raw: &str, uid: &str, minutes: &[i64]) -> Option<St
     (found && changed).then(|| parts.render())
 }
 
+/// The first PUT adds alarms only to the outgoing copy. If another edit
+/// overtook it, carry those exact alarms (including their UIDs) forward.
+pub(crate) fn with_first_alarms(local: &str, uploaded: &str, uid: &str) -> String {
+    let mut parts = CalendarParts::parse(local);
+    let zones = parts.zones();
+    let sent = CalendarParts::parse(uploaded);
+    let sent_zones = sent.zones();
+    for event in sent.components {
+        let Some(key) = CalendarParts::event_key(&event, &sent_zones).filter(|k| k.uid == uid)
+        else {
+            continue;
+        };
+        let index = match key.recurrence_id_ms {
+            Some(id) => occurrence_index(&parts, &zones, uid, id),
+            None => series_index(&parts, uid),
+        };
+        let Some(index) = index else { continue };
+        let lines = &mut parts.components[index].lines;
+        if lines
+            .iter()
+            .any(|line| line.eq_ignore_ascii_case("BEGIN:VALARM"))
+        {
+            continue;
+        }
+        for piece in split_alarms(event.lines) {
+            if let Piece::Alarm(block) = piece {
+                lines.splice(lines.len() - 1..lines.len() - 1, block);
+            }
+        }
+    }
+    parts.render()
+}
+
 /// One VEVENT's alarms made to remind `minutes` before it starts (see
 /// [`with_reminders`]). Whether that changed them.
 fn remind_by(component: &mut Component, minutes: &[i64]) -> bool {
