@@ -1,0 +1,418 @@
+--- sw.pr.rs	2026-12-12 21:12:46.725342237 +0100
++++ src/crates/i-slint-backend-winit/renderer/sw.rs	2026-12-12 21:22:31.060194477 +0100
+@@ -158,11 +158,14 @@
+         &self,
+         width: NonZeroU32,
+         height: NonZeroU32,
+-    ) -> Result<bool, PlatformError> {
++    ) -> Result<Option<DrawOutcome>, PlatformError> {
+         let mut layer = self.layer.borrow_mut();
+-        let Some(presenter) = layer.as_mut() else { return Ok(false) };
+-        let Err(error) = presenter.render(&self.renderer, width, height) else {
+-            return Ok(true);
++        let Some(presenter) = layer.as_mut() else { return Ok(None) };
++        let error = match presenter.render(&self.renderer, width, height) {
++            Ok(true) => return Ok(Some(DrawOutcome::Success)),
++            // PROBE: every surface is held, so the frame waits for the next redraw.
++            Ok(false) => return Ok(Some(DrawOutcome::Skipped)),
++            Err(error) => error,
+         };
+         i_slint_core::debug_log!(
+             "Slint: Presenting through IOSurface failed, using softbuffer: {error}"
+@@ -172,7 +175,7 @@
+         drop(layer);
+         self.create_surface(winit_window)?;
+         self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+-        Ok(false)
++        Ok(None)
+     }
+ }
+ 
+@@ -192,8 +195,8 @@
+         }
+ 
+         #[cfg(target_os = "macos")]
+-        if self.render_to_layer(width, height)? {
+-            return Ok(DrawOutcome::Success);
++        if let Some(outcome) = self.render_to_layer(width, height)? {
++            return Ok(outcome);
+         }
+ 
+         let mut borrowed_surface = self.surface.borrow_mut();
+@@ -208,6 +211,8 @@
+             .resize(width, height)
+             .map_err(|e| format!("Error resizing softbuffer surface: {e}"))?;
+ 
++        #[cfg(target_os = "macos")]
++        let probe_started = std::time::Instant::now();
+         let mut target_buffer = surface
+             .buffer_mut()
+             .map_err(|e| format!("Error retrieving softbuffer rendering buffer: {e}"))?;
+@@ -253,6 +258,8 @@
+             })
+         };
+ 
++        #[cfg(target_os = "macos")]
++        let probe_rendered = probe_started.elapsed();
+         let damage = region
+             .iter()
+             .filter_map(|(pos, size)| {
+@@ -270,6 +277,13 @@
+                 .present_with_damage(&damage)
+                 .map_err(|e| format!("Error presenting softbuffer buffer: {e}"))?;
+         }
++        #[cfg(target_os = "macos")]
++        cg_report(
++            probe_rendered,
++            probe_started.elapsed().saturating_sub(probe_rendered),
++            damage.iter().map(|r| r.width.get() as u64 * r.height.get() as u64).sum(),
++            (width.get() as usize, height.get() as usize),
++        );
+         Ok(DrawOutcome::Success)
+     }
+ 
+@@ -277,10 +291,23 @@
+         &self.renderer
+     }
+ 
+-    fn occluded(&self, _: bool) {
++    fn occluded(&self, occluded: bool) {
+         // On X11 and Windows, the buffer is completely cleared when the window is hidden
+         // and the buffer age doesn't respect that, so clean the partial rendering cache
+         self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
++        #[cfg(target_os = "macos")]
++        {
++            if iosurface::probe().stats {
++                eprintln!("PROBE814 occluded={occluded}");
++            }
++            if occluded && iosurface::probe().release {
++                if let Some(presenter) = self.layer.borrow_mut().as_mut() {
++                    presenter.release_buffers();
++                }
++            }
++        }
++        #[cfg(not(target_os = "macos"))]
++        let _ = occluded;
+     }
+ 
+     fn resume(
+@@ -346,6 +373,26 @@
+     }
+ }
+ 
++/// PROBE: one line per softbuffer frame.
++#[cfg(target_os = "macos")]
++fn cg_report(
++    rendered: std::time::Duration,
++    presented: std::time::Duration,
++    damage_px: u64,
++    size: (usize, usize),
++) {
++    iosurface::FrameLine {
++        kind: "cg",
++        render_us: rendered.as_micros() as u64,
++        commit_us: presented.as_micros() as u64,
++        damage_px,
++        copied_px: (size.0 * size.1) as u64,
++        size,
++        ..Default::default()
++    }
++    .log();
++}
++
+ #[cfg(target_os = "macos")]
+ mod iosurface {
+     //! Presents software rendered frames through IOSurfaces on a Core Animation layer.
+@@ -361,15 +408,16 @@
+     use i_slint_renderer_software::{RepaintBufferType, SoftwareRenderer};
+     use objc2::msg_send;
+     use objc2::rc::Retained;
+-    use objc2::runtime::{AnyObject, Bool};
++    use objc2::runtime::{AnyClass, AnyObject, Bool};
+     use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint};
+     use objc2_io_surface::{
+-        IOSurfaceLockOptions, IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceHeight,
+-        kIOSurfacePixelFormat, kIOSurfaceWidth,
++        IOSurfaceLockOptions, IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceColorSpace,
++        kIOSurfaceHeight, kIOSurfaceICCProfile, kIOSurfacePixelFormat, kIOSurfaceWidth,
+     };
+     use objc2_quartz_core::{CALayer, CATransaction, kCAGravityTopLeft};
+     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+     use std::sync::Arc;
++    use std::time::Instant;
+ 
+     use super::SoftBufferPixel;
+ 
+@@ -381,6 +429,42 @@
+     /// A rectangle in pixels: x, y, width, height.
+     type Rect = [usize; 4];
+ 
++    /// PROBE: variants chosen by environment variables, for measurements only.
++    pub struct Probe {
++        pub colorspace: Option<String>,
++        pub opaque: bool,
++        pub release: bool,
++        pub notear: bool,
++        pub stats: bool,
++        pub max_surfaces: usize,
++    }
++
++    pub fn probe() -> &'static Probe {
++        static PROBE: std::sync::OnceLock<Probe> = std::sync::OnceLock::new();
++        PROBE.get_or_init(|| {
++            let probe = Probe {
++                colorspace: std::env::var("PROBE814_COLORSPACE")
++                    .ok()
++                    .filter(|v| !v.is_empty() && v != "none"),
++                opaque: std::env::var_os("PROBE814_OPAQUE").is_some(),
++                release: std::env::var_os("PROBE814_RELEASE").is_some(),
++                notear: std::env::var_os("PROBE814_NOTEAR").is_some(),
++                stats: std::env::var_os("PROBE814_STATS").is_some(),
++                max_surfaces: std::env::var("PROBE814_MAX_SURFACES")
++                    .ok()
++                    .and_then(|v| v.parse().ok())
++                    .unwrap_or(MAX_SURFACES),
++            };
++            if probe.stats {
++                eprintln!(
++                    "PROBE814 config colorspace={:?} opaque={} release={} notear={} max_surfaces={}",
++                    probe.colorspace, probe.opaque, probe.release, probe.notear, probe.max_surfaces
++                );
++            }
++            probe
++        })
++    }
++
+     pub struct LayerPresenter {
+         window: Arc<winit::window::Window>,
+         root_layer: Retained<CALayer>,
+@@ -390,6 +474,8 @@
+         frame: Vec<SoftBufferPixel>,
+         /// The least recently presented first.
+         surfaces: Vec<Surface>,
++        /// PROBE: a frame was drawn but every surface was held, so it waits for a redraw.
++        pending: bool,
+     }
+ 
+     struct Surface {
+@@ -415,6 +501,9 @@
+             layer.setAnchorPoint(CGPoint::new(0.0, 0.0));
+             layer.setGeometryFlipped(true);
+             layer.setContentsGravity(unsafe { kCAGravityTopLeft });
++            if probe().opaque {
++                layer.setOpaque(true);
++            }
+             root_layer.addSublayer(&layer);
+             Ok(Self {
+                 window,
+@@ -423,6 +512,7 @@
+                 size: (0, 0),
+                 frame: Vec::new(),
+                 surfaces: Vec::new(),
++                pending: false,
+             })
+         }
+ 
+@@ -430,43 +520,91 @@
+             &self.window
+         }
+ 
++        /// PROBE: frees the kept frame and the surfaces. The layer keeps the one on screen.
++        pub fn release_buffers(&mut self) {
++            if probe().stats {
++                eprintln!(
++                    "PROBE814 release surfaces={} frame_px={}",
++                    self.surfaces.len(),
++                    self.frame.len()
++                );
++            }
++            self.surfaces = Vec::new();
++            self.frame = Vec::new();
++            self.size = (0, 0);
++            self.pending = false;
++        }
++
++        /// Returns false when the frame waits for a redraw because every surface is held.
+         pub fn render(
+             &mut self,
+             renderer: &SoftwareRenderer,
+             width: NonZeroU32,
+             height: NonZeroU32,
+-        ) -> Result<(), String> {
++        ) -> Result<bool, String> {
++            let probe = probe();
++            let started = Instant::now();
+             let size = (width.get() as usize, height.get() as usize);
+-            if size != self.size {
++            let resized = size != self.size;
++            if resized {
+                 self.size = size;
+                 self.frame = vec![SoftBufferPixel(0); size.0 * size.1];
+                 self.surfaces.clear();
++                self.pending = false;
+                 renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+             } else {
+                 renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
+             }
+             let region = renderer.render(&mut self.frame, size.0);
++            let mut line = FrameLine {
++                kind: "ok",
++                render_us: started.elapsed().as_micros() as u64,
++                size,
++                resized,
++                ..Default::default()
++            };
+             let damage = damage(region.iter(), size);
+-            if damage.is_empty() {
+-                return Ok(());
++            line.damage_px = damage.iter().map(|r| (r[2] * r[3]) as u64).sum();
++            if damage.is_empty() && !self.pending {
++                line.kind = "empty";
++                line.surfaces = self.surfaces.len();
++                line.log();
++                return Ok(true);
+             }
+             for surface in &mut self.surfaces {
+                 add_stale(&mut surface.stale, &damage);
+             }
++            line.held = self.surfaces.iter().filter(|s| s.surface.is_in_use()).count();
+ 
+             let index = match self.surfaces.iter().position(|s| !s.surface.is_in_use()) {
+                 Some(index) => index,
+-                None if self.surfaces.len() < MAX_SURFACES => {
++                None if self.surfaces.len() < probe.max_surfaces => {
+                     self.surfaces.push(Surface::new(size)?);
++                    line.kind = "created";
+                     self.surfaces.len() - 1
+                 }
++                None if probe.notear => {
++                    self.pending = true;
++                    line.kind = "deferred";
++                    line.surfaces = self.surfaces.len();
++                    line.log();
++                    return Ok(false);
++                }
+                 // shortcut: drawing into a surface on screen can show part of the new frame,
+                 // only when the window server holds every surface; add one if that shows.
+-                None => 0,
++                None => {
++                    line.kind = "held0";
++                    0
++                }
+             };
++            self.pending = false;
+             let mut surface = self.surfaces.remove(index);
++            line.copied_px = surface.stale.iter().map(|r| (r[2] * r[3]) as u64).sum();
++            let copy_started = Instant::now();
+             surface.copy_from(&self.frame, size)?;
++            line.copy_us = copy_started.elapsed().as_micros() as u64;
+ 
++            let commit_started = Instant::now();
+             self.window.pre_present_notify();
+             // A change of the layer's contents or geometry fades in a quarter second by default.
+             CATransaction::begin();
+@@ -477,11 +615,93 @@
+             // SAFETY: an IOSurface is valid layer contents.
+             unsafe { self.layer.setContents(Some(contents)) };
+             CATransaction::commit();
++            line.commit_us = commit_started.elapsed().as_micros() as u64;
+             self.surfaces.push(surface);
+-            Ok(())
++            line.surfaces = self.surfaces.len();
++            line.log();
++            Ok(true)
+         }
+     }
+ 
++    /// PROBE: one stderr line per frame, stamped with the Unix time.
++    #[derive(Default)]
++    pub struct FrameLine {
++        pub kind: &'static str,
++        pub render_us: u64,
++        pub copy_us: u64,
++        pub commit_us: u64,
++        pub damage_px: u64,
++        pub copied_px: u64,
++        pub held: usize,
++        pub surfaces: usize,
++        pub size: (usize, usize),
++        pub resized: bool,
++    }
++
++    impl FrameLine {
++        pub fn log(&self) {
++            if !probe().stats {
++                return;
++            }
++            let ts = std::time::SystemTime::now()
++                .duration_since(std::time::UNIX_EPOCH)
++                .unwrap_or_default();
++            eprintln!(
++                "PROBE814 f ts={}.{:06} kind={} render_us={} copy_us={} commit_us={} damage_px={} copied_px={} held={} surfaces={} size={}x{} resized={}",
++                ts.as_secs(),
++                ts.subsec_micros(),
++                self.kind,
++                self.render_us,
++                self.copy_us,
++                self.commit_us,
++                self.damage_px,
++                self.copied_px,
++                self.held,
++                self.surfaces,
++                self.size.0,
++                self.size.1,
++                self.resized as u8
++            );
++        }
++    }
++
++    /// PROBE: tags a surface with a colour space.
++    fn tag(surface: &IOSurfaceRef, space: &str) {
++        match space {
++            "srgb" | "p3" => {
++                let name = CFString::from_static_str(if space == "srgb" {
++                    "kCGColorSpaceSRGB"
++                } else {
++                    "kCGColorSpaceDisplayP3"
++                });
++                let value: &CFType = AsRef::<CFType>::as_ref(&*name);
++                // SAFETY: the value is a colour space name, as the key expects.
++                unsafe { surface.set_value(kIOSurfaceColorSpace, value) };
++            }
++            "screen" => {
++                if let Some(icc) = screen_icc() {
++                    // SAFETY: NSData is toll-free bridged with CFData.
++                    let value: &CFType = unsafe { &*(Retained::as_ptr(&icc) as *const CFType) };
++                    // SAFETY: the value is ICC profile data, as the key expects.
++                    unsafe { surface.set_value(kIOSurfaceICCProfile, value) };
++                } else {
++                    eprintln!("PROBE814 no screen ICC profile");
++                }
++            }
++            other => eprintln!("PROBE814 unknown colorspace {other}"),
++        }
++    }
++
++    /// PROBE: the ICC profile of the main screen's colour space.
++    fn screen_icc() -> Option<Retained<AnyObject>> {
++        let class = AnyClass::get(c"NSScreen")?;
++        let screen: Option<Retained<AnyObject>> = unsafe { msg_send![class, mainScreen] };
++        let screen = screen?;
++        let space: Option<Retained<AnyObject>> = unsafe { msg_send![&*screen, colorSpace] };
++        let space = space?;
++        unsafe { msg_send![&*space, ICCProfileData] }
++    }
++
+     impl Drop for LayerPresenter {
+         fn drop(&mut self) {
+             self.layer.removeFromSuperlayer();
+@@ -507,6 +727,9 @@
+             // SAFETY: the properties are those of a single plane surface.
+             let surface = unsafe { IOSurfaceRef::new(properties.as_opaque()) }
+                 .ok_or("Error creating an IOSurface")?;
++            if let Some(space) = &probe().colorspace {
++                tag(&surface, space);
++            }
+             Ok(Self { surface, stale: vec![[0, 0, width, height]] })
+         }
+ 

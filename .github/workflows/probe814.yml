@@ -1,0 +1,124 @@
+name: probe814
+on:
+  push:
+    branches: [tmp/probe814]
+permissions:
+  contents: read
+concurrency:
+  group: probe814
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  MACOSX_DEPLOYMENT_TARGET: "14.0"
+
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: probe
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: flectar/mail
+          ref: refs/pull/814/head
+          path: mail
+          persist-credentials: false
+      - name: Apply the probe
+        working-directory: mail
+        run: |
+          git log -1 --format='%H %s'
+          patch -p0 --forward crates/i-slint-backend-winit/renderer/sw.rs < ../probe/instrument.diff
+          cp -R ../probe/probe-app probe-app
+          cp Cargo.lock probe-app/Cargo.lock
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+      - name: Build the probe app
+        working-directory: mail/probe-app
+        run: cargo build --release
+      - name: Python
+        run: |
+          python3 -m venv venv
+          venv/bin/pip install --quiet pillow numpy
+      - name: Display
+        run: |
+          mkdir -p out
+          venv/bin/python probe/tools/display.py list | tee out/display-before.json
+          system_profiler SPDisplaysDataType | tee out/displays.txt
+      - name: Probe at the default display mode
+        run: venv/bin/python probe/tools/drive.py mail/probe-app/target/release/probe-app out/1x
+      - name: Probe at 2x
+        continue-on-error: true
+        run: |
+          if venv/bin/python probe/tools/display.py hidpi 960 | tee out/hidpi.json | grep -q '"ok": true'; then
+            sleep 3
+            venv/bin/python probe/tools/drive.py mail/probe-app/target/release/probe-app out/2x --size 900x480 --modes A_cgimage,B_pr,B2_two_notear,E_release_notear
+            venv/bin/python probe/tools/display.py lodpi | tee -a out/hidpi.json
+            sleep 3
+          fi
+      - name: Colour under a Display P3 profile
+        continue-on-error: true
+        run: |
+          venv/bin/python probe/tools/display.py profile "/System/Library/ColorSync/Profiles/Display P3.icc" | tee out/p3.json
+          sleep 3
+          venv/bin/python probe/tools/drive.py mail/probe-app/target/release/probe-app out/p3 --colour-only --modes A_cgimage,B_pr,C_srgb,D_screen
+          venv/bin/python probe/tools/display.py profile-reset | tee -a out/p3.json
+          venv/bin/python probe/tools/display.py list > out/display-after.json
+      - name: Analyze
+        if: always()
+        run: venv/bin/python probe/tools/analyze.py out | tee out/analyze.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: probe814-probe
+          path: out
+          retention-days: 7
+
+  app:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: probe
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: flectar/mail
+          ref: refs/pull/814/head
+          path: mail
+          persist-credentials: false
+      - name: Apply the probe
+        working-directory: mail
+        run: |
+          git log -1 --format='%H %s'
+          patch -p0 --forward crates/i-slint-backend-winit/renderer/sw.rs < ../probe/instrument.diff
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+      - name: Build the app
+        working-directory: mail
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        run: cargo build --locked --release --no-default-features --features remote-content,gpu-renderer --bin flectar-mail
+      - name: Run the app in each mode
+        run: python3 probe/tools/drive_app.py mail/target/release/flectar-mail out/app 2>&1 | tee out-app.log
+      - name: Collect
+        if: always()
+        run: |
+          mkdir -p out
+          cp out-app.log out/ || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: probe814-app
+          path: out
+          retention-days: 7
