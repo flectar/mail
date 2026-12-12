@@ -537,57 +537,66 @@ mod tests {
         );
     }
 
+    /// Reads one HTTP request, head and body, from a socket.
+    async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 4096];
+        loop {
+            let read = socket.read(&mut buffer).await.unwrap();
+            request.extend_from_slice(&buffer[..read]);
+            let text = String::from_utf8_lossy(&request).to_string();
+            if let Some(end) = text.find("\r\n\r\n") {
+                let length = text[..end]
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                if request.len() >= end + 4 + length {
+                    break;
+                }
+            }
+            if read == 0 {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&request).to_string()
+    }
+
+    /// Serves one raw HTTP response on a local socket, and returns its port
+    /// and what was asked of it.
+    async fn serve_once(response: String) -> (u16, Arc<Mutex<String>>) {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(String::new()));
+        let seen_in_server = Arc::clone(&seen);
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            *seen_in_server.lock().unwrap() = read_request(&mut socket).await;
+            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.shutdown().await.ok();
+        });
+        (port, seen)
+    }
+
     /// The whole path over a real socket: the HTTP client, the request body,
     /// the sign-in header and the answer's XML.
     #[tokio::test]
     async fn a_live_request_reaches_the_server_and_is_read() {
         use base64::Engine as _;
-        use tokio::{
-            io::{AsyncReadExt, AsyncWriteExt},
-            net::TcpListener,
-        };
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let seen = Arc::new(Mutex::new(String::new()));
-        let seen_in_server = Arc::clone(&seen);
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            let mut buffer = [0u8; 4096];
-            loop {
-                let read = socket.read(&mut buffer).await.unwrap();
-                request.extend_from_slice(&buffer[..read]);
-                let text = String::from_utf8_lossy(&request).to_string();
-                if let Some(end) = text.find("\r\n\r\n") {
-                    let length = text[..end]
-                        .lines()
-                        .find_map(|line| {
-                            let (name, value) = line.split_once(':')?;
-                            name.eq_ignore_ascii_case("content-length")
-                                .then(|| value.trim().parse::<usize>().ok())
-                                .flatten()
-                        })
-                        .unwrap_or(0);
-                    if request.len() >= end + 4 + length {
-                        break;
-                    }
-                }
-                if read == 0 {
-                    break;
-                }
-            }
-            *seen_in_server.lock().unwrap() = String::from_utf8_lossy(&request).to_string();
-            let body = r#"<Autodiscover><Response><Account><Protocol><Type>EXCH</Type>
-                <EwsUrl>https://owa.example.com/EWS/Exchange.asmx</EwsUrl>
-                </Protocol></Account></Response></Autodiscover>"#;
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/xml; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            socket.write_all(response.as_bytes()).await.unwrap();
-            socket.shutdown().await.ok();
-        });
+        let body = r#"<Autodiscover><Response><Account><Protocol><Type>EXCH</Type>
+            <EwsUrl>https://owa.example.com/EWS/Exchange.asmx</EwsUrl>
+            </Protocol></Account></Response></Autodiscover>"#;
+        let (port, seen) = serve_once(format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/xml; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ))
+        .await;
 
         let post = autodiscover_post("user@example.com", "secret").unwrap();
         let endpoint = discover_urls(
@@ -600,7 +609,6 @@ mod tests {
         )
         .await
         .expect("the local server answers");
-        server.await.unwrap();
         assert_eq!(endpoint.host, "owa.example.com");
 
         let request = seen.lock().unwrap().clone();
@@ -617,5 +625,39 @@ mod tests {
             )
         );
         assert!(request.contains("<EMailAddress>user@example.com</EMailAddress>"));
+    }
+
+    /// A redirect's location is made absolute, and a refused sign-in is told
+    /// apart, over a real socket.
+    #[tokio::test]
+    async fn a_live_redirect_and_refusal_come_back_as_replies() {
+        let post = autodiscover_post("user@example.com", "secret").unwrap();
+
+        let (port, _) = serve_once(
+            "HTTP/1.1 302 Found\r\nLocation: /next.xml\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .into(),
+        )
+        .await;
+        let reply = post(
+            format!("http://127.0.0.1:{port}/autodiscover/autodiscover.xml"),
+            request_xml("user@example.com"),
+        )
+        .await;
+        assert_eq!(
+            reply,
+            Reply::Redirect(format!("http://127.0.0.1:{port}/next.xml"))
+        );
+
+        let (port, _) = serve_once(
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"exchange\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .into(),
+        )
+        .await;
+        let reply = post(
+            format!("http://127.0.0.1:{port}/autodiscover/autodiscover.xml"),
+            request_xml("user@example.com"),
+        )
+        .await;
+        assert_eq!(reply, Reply::Denied);
     }
 }
