@@ -14,6 +14,11 @@
 //! subclassed through comctl32. A thread-local CBT hook subclasses the window
 //! during creation, before the first `WM_NCCALCSIZE`, so the initial frame is
 //! already correct when the window is first shown.
+//!
+//! When the window changes DPI, winit sizes it as if it had a standard
+//! caption, which makes it one caption taller each time. The window ends on
+//! the rect Windows suggests instead, as Windows expects, and winit's own
+//! moves are held to that rect while it handles the change.
 
 use super::{TitleBarAction, WindowFrame};
 use crate::{AppWindow, WindowChrome};
@@ -36,14 +41,15 @@ use windows_sys::Win32::UI::Shell::{
     APPBARDATA, DefSubclassProc, RemoveWindowSubclass, SHAppBarMessage, SetWindowSubclass,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GWL_STYLE, GetClassNameW, GetClientRect, GetWindowLongW, HCBT_CREATEWND, HHOOK,
-    HTCLIENT, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed,
-    NCCALCSIZE_PARAMS, PostMessageW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE,
-    SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SPI_SETCLIENTAREAANIMATION, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
-    SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT, WM_CREATE, WM_DESTROY, WM_DPICHANGED,
-    WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
-    WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_SETTINGCHANGE, WM_SYSCOMMAND, WS_CAPTION,
+    CallNextHookEx, GWL_STYLE, GetClassNameW, GetClientRect, GetWindowLongW, GetWindowRect,
+    HCBT_CREATEWND, HHOOK, HTCLIENT, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP, HTTOPLEFT,
+    HTTOPRIGHT, IsIconic, IsZoomed, NCCALCSIZE_PARAMS, PostMessageW, SC_CLOSE, SC_MAXIMIZE,
+    SC_MINIMIZE, SC_RESTORE, SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SPI_SETCLIENTAREAANIMATION,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SetWindowPos, SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT, WINDOWPOS, WM_CREATE, WM_DESTROY,
+    WM_DPICHANGED, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
+    WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_SETTINGCHANGE,
+    WM_SYSCOMMAND, WM_WINDOWPOSCHANGING, WS_CAPTION,
 };
 
 /// Window class that identifies the main window during creation.
@@ -98,6 +104,9 @@ struct State {
     /// The hook was re-armed for a window Slint recreates after hiding it,
     /// which carries winit's default class instead of [`CLASS_NAME`].
     recreating: Cell<bool>,
+    /// The window rect Windows suggested for the DPI change winit is
+    /// handling, which every move winit makes meanwhile is held to.
+    dpi_change: Cell<Option<RECT>>,
     app: RefCell<Option<slint::Weak<AppWindow>>>,
 }
 
@@ -113,6 +122,7 @@ thread_local! {
         tracking: Cell::new(false),
         sync_scheduled: Cell::new(false),
         recreating: Cell::new(false),
+        dpi_change: Cell::new(None),
         app: RefCell::new(None),
     } };
 }
@@ -339,6 +349,33 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Op
             }
             Some(0)
         }
+        // A minimized window keeps winit's handling.
+        // SAFETY: querying a live window.
+        WM_DPICHANGED if unsafe { IsIconic(hwnd) } == 0 => {
+            // SAFETY: for WM_DPICHANGED, lparam points to the window rect
+            // Windows suggests for the new DPI, owned by the caller.
+            let suggested = unsafe { *(lparam as *const RECT) };
+            let outer = STATE.with(|state| state.dpi_change.replace(Some(suggested)));
+            // Winit passes the new scale factor to Slint, then moves the window.
+            let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+            STATE.with(|state| state.dpi_change.set(outer));
+            // A move winit skipped still ends on the suggested rect, unless a
+            // DPI change that came in meanwhile has placed the window itself.
+            // SAFETY: querying a live window.
+            if unsafe { GetDpiForWindow(hwnd) } == (wparam & 0xffff) as u32 {
+                move_to(hwnd, &suggested);
+            }
+            Some(result)
+        }
+        WM_WINDOWPOSCHANGING => {
+            let suggested = STATE.with(|state| state.dpi_change.get())?;
+            let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+            // SAFETY: for WM_WINDOWPOSCHANGING, lparam points to the position
+            // the window is about to take, owned by the caller.
+            let position = unsafe { &mut *(lparam as *mut WINDOWPOS) };
+            hold_to(position, &suggested);
+            Some(result)
+        }
         WM_NCHITTEST => {
             let hit = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
             if hit != HTCLIENT as LRESULT {
@@ -381,6 +418,46 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Op
             Some(0)
         }
         _ => None,
+    }
+}
+
+/// Moves and sizes a pending window position onto `rect`, where its flags let
+/// it move or resize at all.
+fn hold_to(position: &mut WINDOWPOS, rect: &RECT) {
+    if position.flags & SWP_NOMOVE == 0 {
+        position.x = rect.left;
+        position.y = rect.top;
+    }
+    if position.flags & SWP_NOSIZE == 0 {
+        position.cx = rect.right - rect.left;
+        position.cy = rect.bottom - rect.top;
+    }
+}
+
+/// Moves and sizes the window onto `rect` unless it is there already.
+fn move_to(hwnd: HWND, rect: &RECT) {
+    let mut current = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: the pointer references a local for the duration of the call.
+    unsafe { GetWindowRect(hwnd, &mut current) };
+    let corners = |r: &RECT| (r.left, r.top, r.right, r.bottom);
+    if corners(&current) != corners(rect) {
+        // SAFETY: moving this thread's own live window.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        };
     }
 }
 

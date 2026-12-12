@@ -8,14 +8,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/ab_glyph/ab_glyph-0.2.32.crate",
-        "sha256": "01c0457472c38ea5bd1c3b5ada5e368271cb550be7a4ca4a0b4634e9913f6cc2",
-        "dest": "cargo/vendor/ab_glyph-0.2.32"
+        "url": "https://static.crates.io/crates/ab_glyph/ab_glyph-0.2.33.crate",
+        "sha256": "b197ad61b81eb8cd7e6feaab2e6c3bbca6c3a6f0ab37555c193658a7ff2bffe9",
+        "dest": "cargo/vendor/ab_glyph-0.2.33"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"01c0457472c38ea5bd1c3b5ada5e368271cb550be7a4ca4a0b4634e9913f6cc2\", \"files\": {}}",
-        "dest": "cargo/vendor/ab_glyph-0.2.32",
+        "contents": "{\"package\": \"b197ad61b81eb8cd7e6feaab2e6c3bbca6c3a6f0ab37555c193658a7ff2bffe9\", \"files\": {}}",
+        "dest": "cargo/vendor/ab_glyph-0.2.33",
         "dest-filename": ".cargo-checksum.json"
     },
     {
@@ -6549,14 +6549,14 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
-        "url": "https://static.crates.io/crates/owned_ttf_parser/owned_ttf_parser-0.25.1.crate",
-        "sha256": "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b",
-        "dest": "cargo/vendor/owned_ttf_parser-0.25.1"
+        "url": "https://static.crates.io/crates/owned_ttf_parser/owned_ttf_parser-0.25.3.crate",
+        "sha256": "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f",
+        "dest": "cargo/vendor/owned_ttf_parser-0.25.3"
     },
     {
         "type": "inline",
-        "contents": "{\"package\": \"36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b\", \"files\": {}}",
-        "dest": "cargo/vendor/owned_ttf_parser-0.25.1",
+        "contents": "{\"package\": \"9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f\", \"files\": {}}",
+        "dest": "cargo/vendor/owned_ttf_parser-0.25.3",
         "dest-filename": ".cargo-checksum.json"
     },
     {

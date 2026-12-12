@@ -88,13 +88,27 @@ logical pixels for winit, and X11 window switchers show the icon at up to 256
 pixels. Drawn from its SVG at 256 pixels, the icon has the same pixels as the
 PNG, which the same resvg drew from the same SVG.
 
+## Maximized windows across scale changes
+
+When the display scale changed while Flectar Mail was maximized on Windows, the
+app crashed in CPU mode, and a change to a lower scale un-maximized the window
+(Mail #777). Slint keeps a window's logical size until winit reports a resize,
+as a TODO in its handler notes. On Windows, winit keeps the size in pixels of a
+maximized or full screen window, so no resize followed, and the window item
+kept its logical size from the old scale factor. At a higher scale it needed
+more pixels than the surface has, which the software renderer's size check
+rejects. At a lower scale it was smaller than the window, so Slint resized the
+window to it, which un-maximized it.
+[Slint #15092](https://github.com/slint-ui/slint/issues/15092) describes the
+same gap after a size set before showing, and its fix left this case open.
+
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.0 archive, revision
-`e436f546f71481d786cbc2a74316b1be1ef678c1`, plus eight patches.
+`e436f546f71481d786cbc2a74316b1be1ef678c1`, plus ten patches.
 `0001-dependency-scanner.patch` lists five dependencies that the release
 declares but does not import, so `cargo machete` can scan the crate. The other
-seven are ours.
+nine are ours.
 
 `0002-wayland-file-drops.patch` gives the clipboard a drop handler that sends
 each drag to the event loop, which finds the window by its Wayland surface and
@@ -163,6 +177,11 @@ property unread on macOS, iOS, Android, the web and Wayland, where winit's
 256 pixels, or at 64 logical pixels where that is larger. The drawn pixels are
 freed once winit has the icon. A raster icon keeps its own size.
 
+`0010-windows-maximized-windows-across-scale-changes.patch` announces the size
+of a maximized or full screen window again after a scale change on Windows, so
+the window item gets that size at the new scale factor. Other windows keep
+waiting for the resize winit makes after the change.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -196,4 +215,6 @@ frames the same way, and the window patches until it places windows in the work
 area, keeps their size and place across hiding and gives a size set before
 showing to the client area. The icon patches stay until a Slint release leaves
 the icon alone where it is not shown and draws an SVG icon at the size window
-switchers show. Remove the vendored crate when none is left.
+switchers show. The scale change patch stays until a Slint release announces
+the size of a window that keeps its size in pixels through a scale change.
+Remove the vendored crate when none is left.

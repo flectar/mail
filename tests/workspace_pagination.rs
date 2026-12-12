@@ -63,6 +63,7 @@ fn shared_workspace_pagination_handles_geometry_retries_and_inactive_views() {
     assert_eq!(requests.get(), 0, "do not load while far from the tail");
     ui.set_position(-7400.);
     ui.invoke_scroll();
+    settle();
     assert_eq!(requests.get(), 1, "prefetch before reaching the bottom");
     ui.set_loading(true);
     ui.invoke_scroll();
@@ -79,6 +80,7 @@ fn shared_workspace_pagination_handles_geometry_retries_and_inactive_views() {
     assert_eq!(requests.get(), 1);
     ui.set_position(-15600.);
     ui.invoke_scroll();
+    settle();
     assert_eq!(requests.get(), 2);
     // An error does not increment revision. Time alone must not retry.
     ui.set_loading(true);
@@ -87,6 +89,7 @@ fn shared_workspace_pagination_handles_geometry_retries_and_inactive_views() {
     settle();
     assert_eq!(requests.get(), 2);
     ui.invoke_scroll();
+    settle();
     assert_eq!(requests.get(), 3, "a new gesture retries an error");
     ui.set_active(false);
     ui.set_content(100.);

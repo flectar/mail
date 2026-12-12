@@ -796,6 +796,13 @@ leave the ones you have as they are, add what's new to them, or import them
 again as copies. With an account's contacts open, new contacts go to its
 address book. **Export contacts…** saves every contact to one vCard file.
 
+To check for changes now on a phone, pull the calendar, your contacts or your
+files down from the top of the list. The calendar checks your calendars with
+their servers, the contacts check your address books, and the Files view lists
+its folder again. On the desktop, the refresh button beside the search field
+does this for contacts and files. On a phone it gives way to **Reload
+contacts** or **Refresh** at the end of the search field's menu.
+
 ## Signatures and OpenPGP
 
 The **Signatures** tab of an account's card in Settings → Accounts provides
