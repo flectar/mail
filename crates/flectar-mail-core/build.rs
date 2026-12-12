@@ -75,8 +75,10 @@ fn main() {
         // The platform layer checks server certificates with the system
         // (net::tls::use_platform_trust). On Android, rustls-platform-verifier
         // asks for an online revocation check that refuses certificates
-        // without an OCSP responder.
-        platform_trust: { target_os = "android" },
+        // without an OCSP responder. OpenHarmony has its own NetStack
+        // certificate chain verifier, which follows the system and
+        // user-installed CA stores.
+        platform_trust: { any(target_os = "android", target_env = "ohos") },
         // Which system resolver net::dns asks: Android's own (API 29+),
         // Apple's DNS-SD, Windows' DNS client, or the C library's res_query.
         android_resolver: { target_os = "android" },

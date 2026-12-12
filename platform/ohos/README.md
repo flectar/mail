@@ -293,6 +293,12 @@ handled (and asserted) in the script, do not "simplify" them away:
   Sign-in settings. A copy that signed in to Gmail with the old Android client
   ID signs in again after this change, since the refresh token belongs to the
   client that issued it.
+- **Server certificates**: from API 26 the host verifies every TLS chain with
+  NetStack's `OH_NetStack_CreateAndVerifySortedCertChain`, which follows the
+  system and user-installed CA stores. Older releases keep the WebPKI checks
+  the desktop builds use, with the system bundle when readable and Mozilla's
+  bundled roots otherwise. Per-account imported certificates still work as
+  before.
 - **Data**: the application keeps its data under the standard bundle data
   path. Import/export goes through the system document picker via the host
   `DocumentProvider`, and credentials live in the system Asset Store, never

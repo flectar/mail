@@ -28,6 +28,7 @@ mod documents;
 mod metered;
 mod oauth;
 mod proxy;
+mod trust;
 
 /// NAPI module name; must match the XComponent `libraryname` in the ArkTS page
 /// (the loader resolves it to `libflectar_mail_ohos.so`).
@@ -318,6 +319,9 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     }));
 
     configure_native_libraries()?;
+    // Install the system certificate checks before the first connection.
+    trust::install();
+
     let internal = PathBuf::from(APP_DATA_ROOT);
     let cache = PathBuf::from(APP_CACHE_ROOT);
     fs::create_dir_all(&internal)?;
