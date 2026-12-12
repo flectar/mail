@@ -2,6 +2,7 @@
 //! stay with gpg-agent; account settings contain only public fingerprints.
 use crate::{
     Core,
+    caldav::err,
     db::{Db, repo},
     error::{CoreError, Result},
     models::Address,
@@ -158,13 +159,32 @@ pub trait OpenPGPKey {
         }
 
         if sender.version() == KeyVersion::V6 {
-            for recipient in &recipients_v4 {
-                if !Self::check_seipdv2(&recipient.key).is_ok() {
+            match Self::check_seipdv2(&sender) {
+                Ok(b) => {
+                    if b {
+                        for recipient in &recipients_v4 {
+                            match Self::check_seipdv2(&recipient.key) {
+                                Ok(b) => {
+                                    if !b {
+                                        return Err(err(
+                                            "Sender key is V6 but a recipient key does not advertise SEIPDv2",
+                                        ));
+                                    }
+                                }
+                                Err(e) => {
+                                    return Err(error(
+                                        &format!("Error checking recipient key SEIPD: {}", e)
+                                            .to_string(),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
                     return Err(error(
-                        "Sender key is V6, but a recipient keys does not support SEIPDv2",
+                        &format!("Error checking sender key SEIPD: {}", e).to_string(),
                     ));
-                } else if Self::check_seipdv2(&recipient.key).is_err() {
-                    return Err(error("Error checking SEIPD"));
                 }
             }
         }
@@ -178,6 +198,7 @@ pub trait OpenPGPKey {
 
         // Encrypt message to sender
         // TODO: Check if (sub)key is revoked
+
         builder_v4
             .encrypt_to_key_anonymous(&mut rng, &sender)
             .map_err(|e| error(&format!("Error encrypting to V4 key: {}", e).to_string()))
