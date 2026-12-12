@@ -16,15 +16,23 @@ export component ZoomControls inherits HorizontalBox {
     in property <int> revision: 0;
     // Pictures fit whole, while emails and document pages fit their width.
     in property <bool> fit-whole: false;
+    // Phones leave Reset zoom out, as a narrow toolbar may. Its shortcut and
+    // the percentage field do the same.
+    in property <bool> show-reset: !root.compact;
+    // How wide the controls are without Reset zoom, for a toolbar that works
+    // out what else fits beside them.
+    out property <length> kept-width: 3 * root.button-size + root.field-width + 3 * root.spacing;
+    private property <length> button-size: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.desktop-icon-button-size;
+    private property <length> field-width: max(62px, widest-zoom.preferred-width + 24px);
     callback command(string);
     padding: 0px; spacing: 4px; horizontal-stretch: 0; cross-axis-alignment: center;
     height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
     ToolbarIconButton { compact: root.compact; icon-color: AppTheme.body; icon: @image-url("../icons/lucide/outline/zoom-out.svg"); tooltip-text: @tr("Zoom out"); tooltip-above: true; tooltip-align-left: true; interactive: root.available && root.zoom > root.minimum; clicked => { root.command("zoom-out"); } }
-    if !root.compact : ToolbarIconButton { icon-color: AppTheme.body; icon: @image-url("../icons/lucide/outline/history.svg"); tooltip-text: @tr("Reset zoom ({}%)", round(root.zoom * 100)); tooltip-above: true; interactive: root.available; clicked => { root.command("zoom-reset"); } }
+    if root.show-reset : ToolbarIconButton { compact: root.compact; icon-color: AppTheme.body; icon: @image-url("../icons/lucide/outline/history.svg"); tooltip-text: @tr("Reset zoom ({}%)", round(root.zoom * 100)); tooltip-above: true; interactive: root.available; clicked => { root.command("zoom-reset"); } }
     // The field shows the widest percentage, inside the editor's 12px insets,
     // at the platform font.
     Rectangle {
-        width: max(62px, widest-zoom.preferred-width + 24px);
+        width: root.field-width;
         height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
         widest-zoom := Text { visible: false; text: "300%"; font-size: TypeScale.body; }
         editor := LineEdit {
