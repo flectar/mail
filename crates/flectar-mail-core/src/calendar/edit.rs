@@ -6,14 +6,15 @@
 
 use std::collections::HashMap;
 
-use chrono::{Duration, Local, TimeZone, Utc};
+#[cfg(test)]
+use chrono::Utc;
+use chrono::{Duration, Local, TimeZone};
 
 use super::alarms::{AlarmKind, kind_of};
 use super::{
     CalendarParts, Component, IcsEvent, SeriesClock, TzObservance, cal_address, escape, fmt_utc,
-    fmt_utc_date, line_tzid, occurrence_component, offset_for, param, param_value, parse_dt,
-    parse_duration, parse_ics, property_is, raw_parts, resolve_dt, split_prop, split_value,
-    without_params,
+    fmt_utc_date, line_tzid, occurrence_component, param, param_value, parse_dt, parse_duration,
+    parse_ics, property_is, raw_parts, resolve_dt, split_prop, split_value, without_params,
 };
 use crate::mime::rand_token;
 use crate::models::now_ms;
@@ -75,9 +76,10 @@ pub(crate) fn edited(raw: &str, edit: &EventEdit<'_>) -> Option<String> {
     let index = series_index(&parts, edit.uid)?;
     // How the event reads before the edit, to tell what it changed.
     let before = read_alone(&parts, index)?;
+    let before_component = parts.components[index].clone();
     parts.components[index].lines =
         edited_lines(&parts.components[index].lines, &before, edit, &zones);
-    follow_series(&mut parts, index, &before, edit, &zones);
+    follow_series(&mut parts, index, &before_component, &before, edit, &zones);
     if edit.client_schedules {
         // Occurrences answered apart from the series too.
         for component in parts
@@ -98,6 +100,76 @@ pub(crate) fn edited(raw: &str, edit: &EventEdit<'_>) -> Option<String> {
 pub(crate) fn has_series(raw: &str, uid: &str) -> bool {
     let parts = CalendarParts::parse(raw);
     series_index(&parts, uid).is_some_and(|index| read_alone(&parts, index).is_some())
+}
+
+/// Whether changing the series' value type can retain its exceptions without
+/// discarding their explicit clock times or durations. Check before
+/// saving: a failed lossless edit must not fall back to a generated resource.
+pub(crate) fn mode_change_preserves_exceptions(raw: &str, uid: &str, all_day: bool) -> bool {
+    let parts = CalendarParts::parse(raw);
+    let Some(master) = series_index(&parts, uid) else {
+        return false;
+    };
+    let Some(before) = read_alone(&parts, master) else {
+        return false;
+    };
+    if before.all_day == all_day {
+        return true;
+    }
+    let zones = parts.zones();
+    let clock = SeriesClock::of(&parts.components[master], &zones);
+    let length = before.ends_at_ms.map(|end| end - before.starts_at_ms);
+    for line in parts.components[master]
+        .own_lines()
+        .filter(|line| property_is(line, &["EXDATE", "RDATE"]))
+    {
+        let Some((_, values)) = split_value(line) else {
+            return false;
+        };
+        let tzid = line_tzid(line);
+        for value in values.split(',') {
+            let Some((at, date)) = resolve_dt(value, tzid.as_deref(), &zones) else {
+                return false;
+            };
+            if date != before.all_day
+                || (all_day
+                    && clock.wall(at).map(|wall| wall.time())
+                        != clock.wall(before.starts_at_ms).map(|wall| wall.time()))
+            {
+                return false;
+            }
+        }
+    }
+    for (index, component) in parts.components.iter().enumerate() {
+        let Some(own) = read_alone(&parts, index)
+            .filter(|event| event.uid == uid && event.recurrence_id_ms.is_some())
+        else {
+            continue;
+        };
+        if own.all_day != before.all_day
+            || component.own_lines().any(|line| {
+                property_is(line, &["RECURRENCE-ID"])
+                    && (line_param(line, "RANGE").is_some()
+                        || split_value(line)
+                            .is_some_and(|(_, value)| value.contains('T') == before.all_day))
+            })
+        {
+            return false;
+        }
+        if all_day {
+            let original = own.recurrence_id_ms.unwrap();
+            if clock.wall(own.starts_at_ms).map(|wall| wall.time())
+                != clock.wall(original).map(|wall| wall.time())
+                || own.ends_at_ms.is_some_and(|end| {
+                    let own_length = end - own.starts_at_ms;
+                    own_length <= 0 || Some(own_length) != length
+                })
+            {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// The copy of the event `uid` to keep when an edit of it made here over
@@ -194,10 +266,12 @@ pub(crate) fn answered_meanwhile(mine: &str, was: &str, now: &str, uid: &str) ->
         parse_ics(raw)
             .into_iter()
             .find(|event| event.uid == uid && event.recurrence_id_ms.is_none())
-            .map(|series| series.starts_at_ms)
+            .map(|series| (series.starts_at_ms, series.all_day))
     };
     let moved = match (start(was), start(mine)) {
-        (Some(from), Some(to)) => Some(moved_with_series(was, uid, from, to)),
+        (Some((from, _)), Some((to, all_day))) => {
+            Some(moved_with_series(was, uid, from, to, all_day))
+        }
         _ => None,
     };
     let theirs = CalendarParts::parse(now);
@@ -309,9 +383,9 @@ pub(crate) fn occurrence_edited(
             .ends_at_ms
             .map(|end| starts_at + end - before.starts_at_ms),
     };
-    let change = EventEdit {
+    let mut change = EventEdit {
         uid,
-        sequence: before.sequence + 1,
+        sequence: before.sequence,
         stamp_ms: edit.stamp_ms,
         starts_at,
         ends_at,
@@ -329,6 +403,9 @@ pub(crate) fn occurrence_edited(
     };
     if !Changes::between(&before, &change).any() && before.ends_at_ms == ends_at {
         return Some(raw.to_string());
+    }
+    if Changes::between(&before, &change).reschedules() || before.ends_at_ms != ends_at {
+        change.sequence += 1;
     }
     parts.components[index].lines =
         edited_lines(&parts.components[index].lines, &before, &change, &zones);
@@ -425,11 +502,24 @@ pub(crate) fn without_occurrence(
 /// when its start moves from `from` to `to`: as far on the clock it repeats
 /// on, as its RECURRENCE-IDs go (see [`follow_series`]). Each stays where it
 /// is when the copy has no such series.
-pub(crate) fn moved_with_series(raw: &str, uid: &str, from: i64, to: i64) -> impl Fn(i64) -> i64 {
+pub(crate) fn moved_with_series(
+    raw: &str,
+    uid: &str,
+    from: i64,
+    to: i64,
+    all_day: bool,
+) -> impl Fn(i64) -> i64 {
     let parts = CalendarParts::parse(raw);
     let zones = parts.zones();
-    let shift = series_index(&parts, uid)
-        .and_then(|index| Shift::between(&parts.components[index], from, to, &zones));
+    let shift = series_index(&parts, uid).and_then(|index| {
+        let changed_mode =
+            read_alone(&parts, index).is_some_and(|before| all_day != before.all_day);
+        if changed_mode {
+            Shift::converting(&parts.components[index], from, to, &zones)
+        } else {
+            Shift::between(&parts.components[index], from, to, &zones)
+        }
+    });
     move |ms| shift.as_ref().map_or(ms, |shift| shift.apply(ms))
 }
 
@@ -474,6 +564,7 @@ fn repeats_at(raw: &str, series: &IcsEvent, original: i64) -> bool {
 fn follow_series(
     parts: &mut CalendarParts,
     master: usize,
+    before_component: &Component,
     before: &IcsEvent,
     edit: &EventEdit<'_>,
     zones: &Zones,
@@ -481,6 +572,13 @@ fn follow_series(
     if !repeats(&parts.components[master]) {
         return;
     }
+    let mode_changed = edit.all_day != before.all_day;
+    // DATE values are civil dates, not midnight in the old time zone.
+    // Retain a moved exception's day; its inherited clock follows the master.
+    let conversion = mode_changed
+        .then(|| Shift::converting(before_component, before.starts_at_ms, edit.starts_at, zones))
+        .flatten();
+    let converted = |ms| conversion.as_ref().map_or(ms, |shift| shift.apply(ms));
     let shift = (edit.all_day == before.all_day && edit.starts_at != before.starts_at_ms)
         .then(|| {
             Shift::between(
@@ -491,7 +589,7 @@ fn follow_series(
             )
         })
         .flatten();
-    if let Some(shift) = &shift {
+    if mode_changed || shift.is_some() {
         let lines = &mut parts.components[master].lines;
         let mut depth = 0usize;
         for line in lines.iter_mut() {
@@ -501,8 +599,15 @@ fn follow_series(
             } else if upper.starts_with("END:") {
                 depth = depth.saturating_sub(1);
             } else if depth == 1 && property_is(line, &["EXDATE", "RDATE"]) {
-                *line = shifted_dates(line, shift, zones);
-            } else if depth == 1 && property_is(line, &["RRULE"]) {
+                if mode_changed {
+                    *line = converted_dates(line, &converted, edit.all_day, zones);
+                } else if let Some(shift) = &shift {
+                    *line = shifted_dates(line, shift, zones);
+                }
+            } else if depth == 1
+                && property_is(line, &["RRULE"])
+                && let Some(shift) = &shift
+            {
                 *line = shifted_until(line, shift);
             }
         }
@@ -519,14 +624,22 @@ fn follow_series(
         let Some(original) = own.recurrence_id_ms.filter(|_| own.uid == edit.uid) else {
             continue;
         };
-        let renamed = shift
-            .as_ref()
-            .map_or(original, |shift| shift.apply(original));
+        let renamed = if mode_changed {
+            converted(original)
+        } else {
+            shift
+                .as_ref()
+                .map_or(original, |shift| shift.apply(original))
+        };
         // One moved on its own keeps its time; the others stay on the
         // series' time.
         let moved_alone = (own.starts_at_ms - original).abs() >= 60_000;
         let starts_at = if moved_alone {
-            own.starts_at_ms
+            if mode_changed {
+                converted(own.starts_at_ms)
+            } else {
+                own.starts_at_ms
+            }
         } else {
             renamed
         };
@@ -543,11 +656,15 @@ fn follow_series(
         let follows_people = same_people(&own, before);
         let mut change = EventEdit {
             uid: edit.uid,
-            sequence: own.sequence.max(edit.sequence - 1) + 1,
+            sequence: own.sequence,
             stamp_ms: edit.stamp_ms,
             starts_at,
             ends_at,
-            all_day: own.all_day,
+            all_day: if mode_changed {
+                edit.all_day
+            } else {
+                own.all_day
+            },
             summary: own.summary.as_deref(),
             location: own.location.as_deref(),
             description: own.description.as_deref(),
@@ -612,17 +729,22 @@ fn follow_series(
                 })
                 .collect();
         }
-        let changed = Changes::between(&own, &change).any()
+        let fields = Changes::between(&own, &change);
+        let reschedules = fields.reschedules()
             || change.ends_at != own.ends_at_ms
             || (follows_people && !same_attendees(&own, &change.attendees));
+        let changed = fields.any() || reschedules;
+        if reschedules {
+            change.sequence = own.sequence.max(edit.sequence - 1) + 1;
+        }
         let component = &mut parts.components[index];
         if changed {
             component.lines = edited_lines(&component.lines, &own, &change, zones);
         }
-        if renamed != original {
+        if mode_changed || renamed != original {
             for line in component.lines.iter_mut() {
                 if property_is(line, &["RECURRENCE-ID"]) {
-                    *line = time_line(line, renamed, own.all_day, zones);
+                    *line = time_line(line, renamed, change.all_day, zones);
                     break;
                 }
             }
@@ -630,10 +752,39 @@ fn follow_series(
     }
 }
 
+/// EXDATE/RDATE lists follow the same clock/date conversion as RECURRENCE-ID.
+fn converted_dates(
+    line: &str,
+    convert: &impl Fn(i64) -> i64,
+    all_day: bool,
+    zones: &Zones,
+) -> String {
+    let Some((head, values)) = split_value(line) else {
+        return line.to_owned();
+    };
+    let tzid = line_tzid(line);
+    let mut converted = Vec::new();
+    let mut new_head = head.to_owned();
+    for value in values.split(',') {
+        let Some((ms, _)) = resolve_dt(value, tzid.as_deref(), zones) else {
+            return line.to_owned();
+        };
+        let line = time_line(&format!("{head}:{value}"), convert(ms), all_day, zones);
+        let Some((head, value)) = split_value(&line) else {
+            return line.to_owned();
+        };
+        new_head = head.to_owned();
+        converted.push(value.to_owned());
+    }
+    format!("{new_head}:{}", converted.join(","))
+}
+
 /// How far a series' start moved, on the clock it repeats on.
 struct Shift {
     clock: SeriesClock,
     by: Duration,
+    /// A mode conversion maps civil dates onto the new master's clock time.
+    time: Option<chrono::NaiveTime>,
 }
 
 impl Shift {
@@ -641,14 +792,33 @@ impl Shift {
     fn between(series: &Component, from: i64, to: i64, zones: &Zones) -> Option<Self> {
         let clock = SeriesClock::of(series, zones);
         let by = clock.wall(to)? - clock.wall(from)?;
-        Some(Self { clock, by })
+        Some(Self {
+            clock,
+            by,
+            time: None,
+        })
+    }
+
+    fn converting(series: &Component, from: i64, to: i64, zones: &Zones) -> Option<Self> {
+        let clock = SeriesClock::of(series, zones);
+        // time_line writes a new DATE or converts a DATE start to UTC.
+        let target = SeriesClock::utc().wall(to)?;
+        let by = target.date() - clock.wall(from)?.date();
+        Some(Self {
+            clock,
+            by,
+            time: Some(target.time()),
+        })
     }
 
     /// `ms` moved as far.
     fn apply(&self, ms: i64) -> i64 {
         self.clock
             .wall(ms)
-            .and_then(|wall| self.clock.instant(wall + self.by))
+            .and_then(|wall| match self.time {
+                Some(time) => SeriesClock::utc().instant((wall.date() + self.by).and_time(time)),
+                None => self.clock.instant(wall + self.by),
+            })
             .unwrap_or(ms)
     }
 }
@@ -704,6 +874,10 @@ fn moved_value(value: &str, tzid: Option<&str>, shift: &Shift, zones: &Zones) ->
     }
     match tzid.and_then(|tzid| zones.get(tzid)) {
         Some(observances) => zone_time(observances, moved),
+        None if tzid.is_some() => tzid
+            .and_then(|id| jiff::tz::db().get(id).ok())
+            .and_then(|zone| super::iana_wall(&zone, moved))
+            .map(|wall| wall.format(WALL_TIME).to_string()),
         None => Local
             .timestamp_millis_opt(moved)
             .single()
@@ -900,6 +1074,39 @@ pub(crate) fn with_reminders(raw: &str, uid: &str, minutes: &[i64]) -> Option<St
         changed |= remind_by(component, minutes);
     }
     (found && changed).then(|| parts.render())
+}
+
+/// The first PUT adds alarms only to the outgoing copy. If another edit
+/// overtook it, carry those exact alarms (including their UIDs) forward.
+pub(crate) fn with_first_alarms(local: &str, uploaded: &str, uid: &str) -> String {
+    let mut parts = CalendarParts::parse(local);
+    let zones = parts.zones();
+    let sent = CalendarParts::parse(uploaded);
+    let sent_zones = sent.zones();
+    for event in sent.components {
+        let Some(key) = CalendarParts::event_key(&event, &sent_zones).filter(|k| k.uid == uid)
+        else {
+            continue;
+        };
+        let index = match key.recurrence_id_ms {
+            Some(id) => occurrence_index(&parts, &zones, uid, id),
+            None => series_index(&parts, uid),
+        };
+        let Some(index) = index else { continue };
+        let lines = &mut parts.components[index].lines;
+        if lines
+            .iter()
+            .any(|line| line.eq_ignore_ascii_case("BEGIN:VALARM"))
+        {
+            continue;
+        }
+        for piece in split_alarms(event.lines) {
+            if let Piece::Alarm(block) = piece {
+                lines.splice(lines.len() - 1..lines.len() - 1, block);
+            }
+        }
+    }
+    parts.render()
 }
 
 /// One VEVENT's alarms made to remind `minutes` before it starts (see
@@ -1480,11 +1687,14 @@ impl Changes {
 
 impl Changes {
     fn any(&self) -> bool {
+        self.description || self.reschedules()
+    }
+
+    fn reschedules(&self) -> bool {
         self.start
             || self.all_day
             || self.summary
             || self.location
-            || self.description
             || self.url
             || self.links
             || self.status
@@ -1607,6 +1817,7 @@ fn edited_lines(
             "URL" => put(changed.url, &|| value_line("URL", edit.url)),
             "STATUS" => put(changed.status, &|| value_line("STATUS", edit.status)),
             "RRULE" => put(changed.rrule, &|| value_line("RRULE", edit.rrule)),
+            "EXDATE" | "RDATE" if changed.rrule && edit.rrule.is_none_or(str::is_empty) => {}
             "ORGANIZER" => put(changed.organizer, &|| organizer_line(edit.organizer)),
             "ATTENDEE" => {
                 let address = cal_address(value);
@@ -1769,7 +1980,8 @@ fn schedule_by_client(component: &mut Component) {
 
 /// `line`, a DTSTART or DTEND, set to `ms`. An all-day event's is a date;
 /// else it stays in the time it was in: UTC, a time zone the calendar
-/// defines, or the local time of a floating one. Anything else becomes UTC.
+/// defines, a known IANA clock, or the local time of a floating one.
+/// Anything else becomes UTC.
 fn time_line(line: &str, ms: i64, all_day: bool, zones: &Zones) -> String {
     let Some((name, _, value)) = raw_parts(line) else {
         return line.to_string();
@@ -1793,7 +2005,14 @@ fn time_line(line: &str, ms: i64, all_day: bool, zones: &Zones) -> String {
         return format!("{head}:{}", fmt_utc(ms));
     }
     let wall = match line_tzid(line) {
-        Some(tzid) => zones.get(&tzid).and_then(|zone| zone_time(zone, ms)),
+        Some(tzid) => match zones.get(&tzid) {
+            Some(zone) => zone_time(zone, ms),
+            None => jiff::tz::db()
+                .get(&tzid)
+                .ok()
+                .and_then(|zone| super::iana_wall(&zone, ms))
+                .map(|wall| wall.format(WALL_TIME).to_string()),
+        },
         None => Local
             .timestamp_millis_opt(ms)
             .single()
@@ -1805,13 +2024,7 @@ fn time_line(line: &str, ms: i64, all_day: bool, zones: &Zones) -> String {
 /// The wall-clock time `ms` is in the zone `observances` describe: the one
 /// that zone reads back as `ms`.
 fn zone_time(observances: &[TzObservance], ms: i64) -> Option<String> {
-    let utc = Utc.timestamp_millis_opt(ms).single()?.naive_utc();
-    observances.iter().find_map(|observance| {
-        let offset = observance.offset_to;
-        let local = utc + Duration::seconds(offset.into());
-        (offset_for(observances, local) == Some(offset))
-            .then(|| local.format(WALL_TIME).to_string())
-    })
+    super::zone_wall(observances, ms).map(|local| local.format(WALL_TIME).to_string())
 }
 
 /// A length of time as a DURATION (RFC 5545 §3.3.6): whole days for an

@@ -161,6 +161,7 @@ CREATE INDEX idx_calendar_actions_due
     Migration::Plain(include_str!("migrations/calendar_011_handed_reminders.sql")),
     Migration::Plain(include_str!("migrations/calendar_012_shared_calendars.sql")),
     Migration::Plain(include_str!("migrations/calendar_013_server_copies.sql")),
+    Migration::Plain(include_str!("migrations/calendar_014_editor_metadata.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -235,6 +236,45 @@ mod tests {
             .next()
             .unwrap()
             .is_some()
+    }
+
+    #[test]
+    fn editor_refresh_preserves_events_and_pending_changes() {
+        let mut conn = staged(LATEST_VERSION - 1);
+        conn.execute_batch(
+            "INSERT INTO calendar_connections (id,account_id,kind,base_url)
+             VALUES (1,7,'microsoft','https://graph.test/'), (2,7,'generic','https://dav.test/');
+             INSERT INTO calendars (id,account_id,connection_id,url,sync_token)
+             VALUES (1,7,1,'graph','old-delta'), (2,7,2,'dav','keep-token');
+             INSERT INTO calendar_events
+               (id,account_id,calendar_id,ical_uid,starts_at,ical_raw,dirty,edited_fields)
+             VALUES (1,7,1,'pending',1000,'local-rich-copy',1,63);
+             INSERT INTO pending_actions (account_id,kind,payload,created_at)
+             VALUES (7,'cal_put','{\"eventId\":1}',1000);",
+        )
+        .unwrap();
+        run(&mut conn).unwrap();
+        let tokens: Vec<Option<String>> = conn
+            .prepare("SELECT sync_token FROM calendars ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(tokens, vec![None, Some("keep-token".into())]);
+        let event: (String, i64, i64) = conn
+            .query_row(
+                "SELECT ical_raw, dirty, edited_fields FROM calendar_events WHERE id=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(event, ("local-rich-copy".into(), 1, 63));
+        let state: String = conn
+            .query_row("SELECT state FROM pending_actions", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(state, "pending");
+        assert!(!foreign_key_violations(&conn));
     }
 
     #[test]
@@ -520,8 +560,9 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<_>>()
             .unwrap();
-        let all = crate::db::repo::calendar::EditedFields::ALL.bits();
-        assert_eq!(edited, [all, 0, 0]);
+        // This historical migration marks the six fields its editor knew.
+        // Newly supported metadata must not be sent as an explicit empty edit.
+        assert_eq!(edited, [(1 << 6) - 1, 0, 0]);
     }
 
     #[test]
