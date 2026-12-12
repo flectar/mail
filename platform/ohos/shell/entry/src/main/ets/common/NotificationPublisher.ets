@@ -14,7 +14,7 @@ export const ACTION_TOKEN_STORE = 'flectar_notifications';
 export const ACTION_TOKEN_KEY = 'action_token';
 // NotificationFlagStatus.TYPE_CLOSE; the SDK does not export the enum here.
 const NOTIFICATION_FLAG_CLOSE = 2;
-let actionTokenValue: string | undefined = undefined;
+let actionTokenLoad: Promise<string> | undefined = undefined;
 
 interface NotifyAction {
   title: string;
@@ -47,11 +47,25 @@ function requestCode(payload: string, index: number): number {
 
 // The secret a button's Want carries. Other apps can start the exported
 // ability, but they cannot guess this token, so the ability lets a Want act
-// only when the token matches the one stored for this install.
-export async function actionToken(context: common.Context): Promise<string> {
-  if (actionTokenValue !== undefined) {
-    return actionTokenValue;
+// only when the token matches the one stored for this install. Notifications
+// published together share one read, so each carries the token that is
+// stored.
+export function actionToken(context: common.Context): Promise<string> {
+  if (actionTokenLoad !== undefined) {
+    return actionTokenLoad;
   }
+  const load = loadActionToken(context);
+  actionTokenLoad = load;
+  // A failed read is tried again by the next notification.
+  load.catch((): void => {
+    if (actionTokenLoad === load) {
+      actionTokenLoad = undefined;
+    }
+  });
+  return load;
+}
+
+async function loadActionToken(context: common.Context): Promise<string> {
   const store = await preferences.getPreferences(context, ACTION_TOKEN_STORE);
   let token = (await store.get(ACTION_TOKEN_KEY, '')) as string;
   if (token.length === 0) {
@@ -59,7 +73,6 @@ export async function actionToken(context: common.Context): Promise<string> {
     await store.put(ACTION_TOKEN_KEY, token);
     await store.flush();
   }
-  actionTokenValue = token;
   return token;
 }
 
