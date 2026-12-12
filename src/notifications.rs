@@ -691,7 +691,7 @@ fn core_opened(runtime: &tokio::runtime::Handle, core: &Arc<Core>) {
 /// now forgets it, and so does the window's as it opens. A store a check
 /// opens later doesn't: the user hasn't seen what came since.
 #[cfg(background_checks)]
-pub(crate) fn app_became_active() {
+pub fn app_became_active() {
     FORGET_WHEN_THE_WINDOW_OPENS.store(true, Ordering::Relaxed);
     let ready = ERRANDS
         .lock()
@@ -701,6 +701,7 @@ pub(crate) fn app_became_active() {
     if let Some((_, core)) = ready {
         core.forget_missed();
     }
+    ui::came_to_front();
 }
 
 /// The app came to the front before the window's store opened.

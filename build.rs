@@ -16,10 +16,10 @@ fn main() {
         user_notifications: { any(target_os = "macos", target_os = "ios") },
         // The system suspends the app in the background and wakes it to
         // check for new mail.
-        background_checks: { any(target_os = "ios", target_os = "android") },
+        background_checks: { any(target_os = "ios", target_os = "android", target_env = "ohos") },
         // The system may start the app without its window, for a check for
         // new mail or a button on a notification.
-        background_engine: { target_os = "android" },
+        background_engine: { any(target_os = "android", target_env = "ohos") },
     }
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
