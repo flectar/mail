@@ -4946,8 +4946,9 @@ pub fn normalize_subject(subject: &str) -> String {
 /// case, and whether finding it removed a reply or forward marker.
 ///
 /// Markers are Re:, Fwd: and Fw: prefixes, a "(fwd)" ending and a
-/// "[Fwd: ...]" wrapper. Aw: and Sv:, the German and Nordic Re:, count too.
-/// A prefix may have a counter or tag before its colon, as in Re[2]:.
+/// "[Fwd: ...]" wrapper. The prefixes mail apps write in other languages,
+/// such as AW: and WG: in German, count too. A prefix may have a counter or
+/// tag before its colon, as in Re[2]:, and a full-width colon, as in 回复：.
 /// Leading tags in brackets go as well, before the prefixes or after them,
 /// unless nothing would be left. They mark nothing, since new mail starts
 /// with them too. Runs of whitespace become single spaces.
@@ -4999,17 +5000,81 @@ pub(crate) fn base_subject(subject: &str) -> (String, bool) {
     (base.to_lowercase(), marked)
 }
 
-/// The words a reply or forward prefix starts with. Fwd comes before Fw, as
-/// the first that fits is taken.
-const REPLY_PREFIXES: [&str; 5] = ["re", "fwd", "fw", "aw", "sv"];
+/// The words reply and forward prefixes are made of, in lower case. Re, Fwd
+/// and Fw come first, then the ones mail apps write in other languages.
+const PREFIX_WORDS: [&str; 29] = [
+    "re",
+    "fwd",
+    "fw",
+    "aw",         // German reply
+    "antwort",    // German reply
+    "wg",         // German forward
+    "antw",       // Dutch reply
+    "sv",         // Danish, Norwegian and Swedish reply
+    "vs",         // Danish and Norwegian forward, Finnish reply
+    "vb",         // Swedish forward
+    "videresend", // Norwegian forward
+    "vl",         // Finnish forward
+    "rv",         // Spanish forward
+    "tr",         // French forward
+    "rif",        // Italian reply, besides R and I below
+    "res",        // Portuguese reply
+    "enc",        // Portuguese forward
+    "odp",        // Polish reply
+    "odp.",       // Polish and Czech reply
+    "pd",         // Polish forward
+    "redir.",     // Romanian forward
+    "ynt",        // Turkish reply
+    "ilt",        // Turkish forward, written İLT, which `fold_case` reads as ilt
+    "απ",         // Greek reply
+    "回复",       // Chinese reply
+    "答复",       // Chinese reply
+    "转发",       // Chinese forward
+    "回覆",       // Chinese reply, in traditional characters
+    "轉寄",       // Chinese forward, in traditional characters
+];
+
+/// The Italian reply and forward prefixes. Being a single letter, each
+/// counts only as mail apps write it, in upper case with the colon right
+/// after, as it could start a real subject otherwise.
+const LETTER_PREFIXES: [&str; 2] = ["R", "I"];
+
+/// The colons a prefix may end with, the ASCII one and the full-width ones
+/// Chinese mail apps write.
+const PREFIX_COLONS: [char; 3] = [':', '：', '︰'];
 
 /// What follows a reply or forward prefix at the start, such as "Re[2]: ".
 fn strip_reply_prefix(subject: &str) -> Option<&str> {
-    let rest = REPLY_PREFIXES
+    let lettered = LETTER_PREFIXES
         .into_iter()
-        .find_map(|word| strip_prefix_ignore_case(subject, word))?
-        .trim_start();
-    strip_tag(rest).unwrap_or(rest).strip_prefix(':')
+        .find_map(|letter| subject.strip_prefix(letter)?.strip_prefix(PREFIX_COLONS));
+    lettered.or_else(|| {
+        PREFIX_WORDS.into_iter().find_map(|word| {
+            let rest = strip_word(subject, word)?.trim_start();
+            strip_tag(rest).unwrap_or(rest).strip_prefix(PREFIX_COLONS)
+        })
+    })
+}
+
+/// What follows `word` at the start of `text`, with letters matched in
+/// either case. `word` is in lower case.
+fn strip_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+    let mut rest = text.chars();
+    for expected in word.chars() {
+        if fold_case(rest.next()?) != expected {
+            return None;
+        }
+    }
+    Some(rest.as_str())
+}
+
+/// A letter in lower case, with the Turkish İ and ı read as a plain i, so
+/// that İLT, ILT and ılt all match ilt.
+fn fold_case(letter: char) -> char {
+    match letter {
+        'İ' | 'ı' => 'i',
+        _ => letter.to_lowercase().next().unwrap_or(letter),
+    }
 }
 
 /// What follows a tag in brackets at the start, such as a mailing list puts
@@ -5295,6 +5360,34 @@ mod tests {
             ("re :x", "x", true),
             ("AW: Hallo", "hallo", true),
             ("Sv:Hej", "hej", true),
+            ("Re：x", "x", true),
+            // Prefixes in other languages, as mail apps write them.
+            ("WG: AW: Angebot", "angebot", true),
+            ("Antwort: Re: x", "x", true),
+            ("Antw: x", "x", true),
+            ("VS: SV: x", "x", true),
+            ("VB: Sv: x", "x", true),
+            ("Videresend: x", "x", true),
+            ("VL: VS: x", "x", true),
+            ("RV: x", "x", true),
+            ("TR : RE : x", "x", true),
+            ("Re\u{a0}: x", "x", true),
+            ("R: I: x", "x", true),
+            ("RIF: Rif: x", "x", true),
+            ("ENC: RES: x", "x", true),
+            ("Res: Enc: x", "x", true),
+            ("PD: ODP: Odp.: x", "x", true),
+            ("Redir.: x", "x", true),
+            ("İLT: YNT: x", "x", true),
+            ("İlt: Ynt: x", "x", true),
+            ("ILT: x", "x", true),
+            ("ΑΠ: Απ: x", "x", true),
+            ("答复: x", "x", true),
+            ("回复：回复：[DISCUSS] x", "x", true),
+            ("Re:回复：[ANN] x", "x", true),
+            ("转发: x", "x", true),
+            ("回覆︰ 轉寄︰ x", "x", true),
+            ("回覆： x", "x", true),
             // Tags before a prefix, as some lists write them.
             ("[team] Re: Standup", "standup", true),
             ("[lists] [team] Fwd: Standup", "standup", true),
@@ -5316,6 +5409,18 @@ mod tests {
             ("Re[2 x", "re[2 x", false),
             ("Ré: x", "ré: x", false),
             ("(fwd)é", "(fwd)é", false),
+            ("Antworten: x", "antworten: x", false),
+            ("Trip: x", "trip: x", false),
+            ("Pdf: x", "pdf: x", false),
+            ("Odp.x: y", "odp.x: y", false),
+            ("Video: x", "video: x", false),
+            ("Info: x", "info: x", false),
+            ("回复 x", "回复 x", false),
+            // The one-letter prefixes count only as written.
+            ("r: x", "r: x", false),
+            ("i: x", "i: x", false),
+            ("R : x", "r : x", false),
+            ("I[2]: x", "i[2]: x", false),
         ] {
             assert_eq!(
                 base_subject(subject),
@@ -5342,6 +5447,10 @@ mod tests {
                 "[Fwd: ".repeat(100_000),
                 "]".repeat(100_000)
             )),
+            ("x".to_owned(), true)
+        );
+        assert_eq!(
+            base_subject(&format!("{}x", "Antwort: 回复：R: ".repeat(100_000))),
             ("x".to_owned(), true)
         );
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
