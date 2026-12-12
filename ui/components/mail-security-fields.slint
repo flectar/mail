@@ -11,6 +11,10 @@ import { TypeScale } from "../typography.slint";
 // while it still holds a standard port, so a custom port is never overwritten.
 export global MailPorts {
     public pure function incoming(protocol: string, security: string) -> string {
+        // Exchange Web Services is HTTPS, whatever security was chosen.
+        if protocol == "ews" {
+            return "443";
+        }
         if protocol == "pop3" {
             return security == "tls" ? "995" : "110";
         }
@@ -22,7 +26,7 @@ export global MailPorts {
     }
 
     public pure function is-standard-incoming(port: string) -> bool {
-        return port == "993" || port == "143" || port == "995" || port == "110";
+        return port == "993" || port == "143" || port == "995" || port == "110" || port == "443";
     }
 }
 
@@ -89,7 +93,7 @@ export component MailSecurityFields inherits VerticalBox {
             horizontal-stretch: 1;
             padding: 0px;
             spacing: 4px;
-            Text { text: root.incoming-protocol == "pop3" ? @tr("POP3 encryption") : @tr("IMAP encryption"); color: AppTheme.secondary; font-size: TypeScale.caption; }
+            Text { text: root.incoming-protocol == "pop3" ? @tr("POP3 encryption") : root.incoming-protocol == "ews" ? @tr("Exchange encryption") : @tr("IMAP encryption"); color: AppTheme.secondary; font-size: TypeScale.caption; }
             incoming-encryption := Select {
                 height: LayoutMetrics.medium-control-height;
                 min-width: 0px;

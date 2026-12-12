@@ -88,7 +88,7 @@ pub(crate) fn email_fonts() -> Option<&'static EmailFonts> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppSigning {
     /// Signed with Flectar's release key, as copies from GitHub and Google
-    /// Play are. Its Google registration belongs to Flectar Mail's project.
+    /// Play are. Its Google registration belongs to Better Mail's project.
     pub flectar_key: bool,
     /// The certificate's SHA-1, colon-separated, as a Google Cloud Android
     /// client asks for it. Empty when Android didn't say.
@@ -118,7 +118,7 @@ pub fn google_sign_in_available() -> bool {
     use flectar_mail_core::{models::Provider, oauth::providers};
     match app_signing() {
         // A client ID from Settings changes nothing here. Flectar's key
-        // belongs to Flectar Mail's own project, which a build opens to
+        // belongs to Better Mail's own project, which a build opens to
         // sign-in by bundling its client ID. Another key is the signer's own
         // to register.
         Some(signing) => {
@@ -128,7 +128,7 @@ pub fn google_sign_in_available() -> bool {
     }
 }
 
-/// Whether this build may send people to the web checkout for Flectar Mail Sync.
+/// Whether this build may send people to the web checkout for Better Mail Sync.
 /// Direct downloads, Flathub and the Microsoft Store allow it; a store that
 /// requires its own in-app purchases doesn't.
 #[cfg(desktop)]
@@ -136,7 +136,7 @@ pub(crate) fn sells_sync() -> bool {
     true
 }
 
-/// How this device appears in Flectar Mail Sync's device list: its host name and
+/// How this device appears in Better Mail Sync's device list: its host name and
 /// operating system.
 #[cfg(desktop)]
 pub(crate) fn device_description() -> flectar_mail_core::device_sync::DeviceDescription {

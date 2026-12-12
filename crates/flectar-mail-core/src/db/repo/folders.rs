@@ -174,9 +174,13 @@ pub fn list_info(conn: &Connection, account_id: Option<i64>) -> Result<Vec<Folde
                 Some(MailProtocol::Gmail | MailProtocol::Imap) => {
                     crate::imap::decode_mailbox_name(&f.path)
                 }
-                Some(MailProtocol::Jmap | MailProtocol::Pop3 | MailProtocol::Local) | None => {
-                    f.path.clone()
-                }
+                Some(
+                    MailProtocol::Jmap
+                    | MailProtocol::Pop3
+                    | MailProtocol::Ews
+                    | MailProtocol::Local,
+                )
+                | None => f.path.clone(),
             },
             is_jmap: f.jmap_id.is_some(),
             path: f.path,
@@ -295,7 +299,7 @@ fn update_folder_choices(
 }
 
 /// Whether a folder of an IMAP or JMAP account always syncs: the Inbox, and
-/// Sent, Drafts and Scheduled, which Flectar Mail files its own mail in
+/// Sent, Drafts and Scheduled, which Better Mail files its own mail in
 /// (#253). Scheduled has no folder row to open and check, either.
 pub fn always_synced(path: &str, role: Option<&str>) -> bool {
     path.eq_ignore_ascii_case("INBOX")

@@ -1,4 +1,4 @@
-//! Flectar Mail shell for OpenHarmony.
+//! Better Mail shell for OpenHarmony.
 //!
 //! Mirrors `platform/android/src/lib.rs`: a thin cdylib that builds the
 //! `PlatformContext` (app-private paths, the Asset Store credential store, the
@@ -359,7 +359,7 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     });
     bridge::install_app_language(app_language.clone());
     platform.app_language = app_language;
-    // Flectar Mail Sync lists this device by its market name.
+    // Better Mail Sync lists this device by its market name.
     if let Some(name) = device::name() {
         flectar_mail::platform::configure_device_name(&name);
     }

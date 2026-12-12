@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="../../resources/app-icon/flectar-mail-masked.png" width="88" alt="Logotipo do Flectar Mail">
+  <img src="../../resources/app-icon/flectar-mail-masked.png" width="88" alt="Logotipo do Better Mail">
   <h1 align="center">
-    Flectar Mail
+    Better Mail
   </h1>
   <p>
     <a href="../../README.md">English</a> · <a href="README.es.md">Español</a> · <a href="README.de.md">Deutsch</a> ·
@@ -10,7 +10,7 @@
   </p>
   <div align="center">
     <h3>E-mail rápido de novo</h3>
-    <p>Criado do zero para ser rápido. O Flectar Mail oferece desempenho nativo, início instantâneo e cerca de 20 MB de memória privada em repouso.</p>
+    <p>Criado do zero para ser rápido. O Better Mail oferece desempenho nativo, início instantâneo e cerca de 20 MB de memória privada em repouso.</p>
   </div>
   <p>
     <a href="https://flectar.com">Site</a> ·
@@ -33,12 +33,12 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-light.png">
-  <img src="../../resources/screenshots/desktop-light.png" alt="Flectar Mail no macOS com a caixa de entrada unificada e a visualização da mensagem">
+  <img src="../../resources/screenshots/desktop-light.png" alt="Better Mail no macOS com a caixa de entrada unificada e a visualização da mensagem">
 </picture>
 
-O Flectar Mail é um aplicativo nativo e leve para seus e-mails, calendários e contatos. Foi projetado para abrir instantaneamente, responder com agilidade e usar uma fração da memória de um cliente de e-mail típico baseado em tecnologias web.
+O Better Mail é um aplicativo nativo e leve para seus e-mails, calendários e contatos. Foi projetado para abrir instantaneamente, responder com agilidade e usar uma fração da memória de um cliente de e-mail típico baseado em tecnologias web.
 
-## ❓ Por que usar o Flectar Mail?
+## ❓ Por que usar o Better Mail?
 
 | Benefício | Detalhes |
 | --- | --- |
@@ -57,7 +57,7 @@ O Flectar Mail é um aplicativo nativo e leve para seus e-mails, calendários e 
 
 | Em repouso, mesma caixa de e-mail | Memória privada | Incluindo código e bibliotecas (PSS) | Renderiza e-mails com |
 | --- | ---: | ---: | --- |
-| **Flectar Mail** | **19,6 – 19,8 MiB** | **101,6 – 101,8 MiB** | Blitz |
+| **Better Mail** | **19,6 – 19,8 MiB** | **101,6 – 101,8 MiB** | Blitz |
 | Geary 46 | 126,1 – 126,2 MiB (+540%) | 309,6 – 311,4 MiB (+205%) | WebKitGTK |
 | Evolution 3.56 | 191,0 – 192,2 MiB (+873%) | 395,0 – 395,9 MiB (+289%) | WebKitGTK |
 | Thunderbird 159 | 244,1 – 248,1 MiB (+1.149%) | 424,4 – 427,1 MiB (+318%) | Gecko |
@@ -65,13 +65,13 @@ O Flectar Mail é um aplicativo nativo e leve para seus e-mails, calendários e 
 | Mailspring 1.26 | 311,4 – 314,9 MiB (+1.490%) | 551,1 – 551,7 MiB (+442%) | Chromium |
 | Aerion 0.3.6 | 421,9 – 437,3 MiB (+2.081%) | 660,4 – 678,0 MiB (+558%) | WebKitGTK |
 
-Medições feitas no Linux com uma conta IMAP (860 mensagens), a caixa de entrada aberta e uma newsletter em HTML na tela, 60 segundos após abrir o aplicativo e com o renderizador por CPU, que é o padrão. Cada faixa abrange duas medições, e cada porcentagem mostra quanta memória a mais um aplicativo usa em relação ao Flectar Mail, com base na média dessas medições. São contados todos os processos que cada aplicativo inicia. A memória privada é o que o Gerenciador de Tarefas do Windows mostra como **Memória**. No Windows, com 7 contas reais e cerca de 69.000 mensagens não lidas, o Gerenciador de Tarefas mostrou 37,8 MiB com a janela aberta e 4,2 MiB depois de fechá-la para a bandeja do sistema. Consulte [como medimos e como verificar por conta própria](../performance.md).
+Medições feitas no Linux com uma conta IMAP (860 mensagens), a caixa de entrada aberta e uma newsletter em HTML na tela, 60 segundos após abrir o aplicativo e com o renderizador por CPU, que é o padrão. Cada faixa abrange duas medições, e cada porcentagem mostra quanta memória a mais um aplicativo usa em relação ao Better Mail, com base na média dessas medições. São contados todos os processos que cada aplicativo inicia. A memória privada é o que o Gerenciador de Tarefas do Windows mostra como **Memória**. No Windows, com 7 contas reais e cerca de 69.000 mensagens não lidas, o Gerenciador de Tarefas mostrou 37,8 MiB com a janela aberta e 4,2 MiB depois de fechá-la para a bandeja do sistema. Consulte [como medimos e como verificar por conta própria](../performance.md).
 
 ### Comparação com outros clientes
 
 | Cliente de e-mail | Interface | Renderiza e-mails com | Plataformas |
 | --- | --- | --- | --- |
-| **Flectar Mail** | Aplicativo nativo em Rust | Blitz, um renderizador HTML/CSS em Rust; sem WebView | Windows, macOS, Linux, Android, iOS (via sideloading) |
+| **Better Mail** | Aplicativo nativo em Rust | Blitz, um renderizador HTML/CSS em Rust; sem WebView | Windows, macOS, Linux, Android, iOS (via sideloading) |
 | Thunderbird | Aplicativo de desktop baseado no Gecko | Gecko | Windows, macOS, Linux, Android |
 | Outlook para Windows | Aplicativo do Windows com interface web | Microsoft Edge WebView2 | Windows |
 | Spark | Aplicativo Electron | Chromium | macOS, Windows, iOS, Android |
@@ -108,14 +108,14 @@ Medições feitas no Linux com uma conta IMAP (860 mensagens), a caixa de entrad
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-light.png">
-          <img src="../../resources/screenshots/desktop-light.png" alt="Espaço de trabalho completo do Flectar Mail no desktop" width="100%">
+          <img src="../../resources/screenshots/desktop-light.png" alt="Espaço de trabalho completo do Better Mail no desktop" width="100%">
         </picture>
       </td>
       <td width="50%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-minimal-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-minimal-light.png">
-          <img src="../../resources/screenshots/desktop-minimal-light.png" alt="Espaço de trabalho minimalista do Flectar Mail no desktop" width="100%">
+          <img src="../../resources/screenshots/desktop-minimal-light.png" alt="Espaço de trabalho minimalista do Better Mail no desktop" width="100%">
         </picture>
       </td>
     </tr>
@@ -138,21 +138,21 @@ Medições feitas no Linux com uma conta IMAP (860 mensagens), a caixa de entrad
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-tabs-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-tabs-light.png">
-          <img src="../../resources/screenshots/desktop-tabs-light.png" alt="Flectar Mail com abas de várias conversas, calendário, contatos e arquivos" width="100%">
+          <img src="../../resources/screenshots/desktop-tabs-light.png" alt="Better Mail com abas de várias conversas, calendário, contatos e arquivos" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-thread-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-thread-light.png">
-          <img src="../../resources/screenshots/desktop-thread-light.png" alt="Conversa do Flectar Mail com mensagens recebidas e respostas" width="100%">
+          <img src="../../resources/screenshots/desktop-thread-light.png" alt="Conversa do Better Mail com mensagens recebidas e respostas" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-profiles-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-profiles-light.png">
-          <img src="../../resources/screenshots/desktop-profiles-light.png" alt="Caixa de entrada unificada do Flectar Mail com marcadores de perfil roxos e laranjas" width="100%">
+          <img src="../../resources/screenshots/desktop-profiles-light.png" alt="Caixa de entrada unificada do Better Mail com marcadores de perfil roxos e laranjas" width="100%">
         </picture>
       </td>
     </tr>
@@ -176,28 +176,28 @@ Medições feitas no Linux com uma conta IMAP (860 mensagens), a caixa de entrad
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-teal-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-teal-light.png">
-          <img src="../../resources/screenshots/desktop-teal-light.png" alt="Paleta verde-azulada do Flectar Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-teal-light.png" alt="Paleta verde-azulada do Better Mail" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-green-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-green-light.png">
-          <img src="../../resources/screenshots/desktop-green-light.png" alt="Paleta verde do Flectar Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-green-light.png" alt="Paleta verde do Better Mail" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-purple-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-purple-light.png">
-          <img src="../../resources/screenshots/desktop-purple-light.png" alt="Paleta roxa do Flectar Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-purple-light.png" alt="Paleta roxa do Better Mail" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-light.png">
-          <img src="../../resources/screenshots/desktop-light.png" alt="Paleta personalizada do Flectar Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-light.png" alt="Paleta personalizada do Better Mail" width="100%">
         </picture>
       </td>
     </tr>
@@ -217,14 +217,14 @@ Medições feitas no Linux com uma conta IMAP (860 mensagens), a caixa de entrad
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/frameless/macos-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/frameless/macos-light.png">
-          <img src="../../resources/screenshots/frameless/macos-light.png" alt="Janela sem moldura do Flectar Mail no macOS" width="100%">
+          <img src="../../resources/screenshots/frameless/macos-light.png" alt="Janela sem moldura do Better Mail no macOS" width="100%">
         </picture>
       </td>
       <td width="50%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/frameless/windows-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/frameless/windows-light.png">
-          <img src="../../resources/screenshots/frameless/windows-light.png" alt="Janela sem moldura do Flectar Mail no Windows" width="100%">
+          <img src="../../resources/screenshots/frameless/windows-light.png" alt="Janela sem moldura do Better Mail no Windows" width="100%">
         </picture>
       </td>
     </tr>
@@ -237,14 +237,14 @@ Medições feitas no Linux com uma conta IMAP (860 mensagens), a caixa de entrad
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/frameless/linux-gnome-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/frameless/linux-gnome-light.png">
-          <img src="../../resources/screenshots/frameless/linux-gnome-light.png" alt="Janela sem moldura do Flectar Mail no GNOME" width="100%">
+          <img src="../../resources/screenshots/frameless/linux-gnome-light.png" alt="Janela sem moldura do Better Mail no GNOME" width="100%">
         </picture>
       </td>
       <td width="50%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/frameless/linux-kde-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/frameless/linux-kde-light.png">
-          <img src="../../resources/screenshots/frameless/linux-kde-light.png" alt="Janela sem moldura do Flectar Mail no KDE Plasma" width="100%">
+          <img src="../../resources/screenshots/frameless/linux-kde-light.png" alt="Janela sem moldura do Better Mail no KDE Plasma" width="100%">
         </picture>
       </td>
     </tr>
@@ -267,21 +267,21 @@ Medições feitas no Linux com uma conta IMAP (860 mensagens), a caixa de entrad
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-calendar-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-calendar-light.png">
-          <img src="../../resources/screenshots/desktop-calendar-light.png" alt="Calendário do Flectar Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-calendar-light.png" alt="Calendário do Better Mail" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-contacts-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-contacts-light.png">
-          <img src="../../resources/screenshots/desktop-contacts-light.png" alt="Contatos do Flectar Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-contacts-light.png" alt="Contatos do Better Mail" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-files-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-files-light.png">
-          <img src="../../resources/screenshots/desktop-files-light.png" alt="Arquivos do Flectar Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-files-light.png" alt="Arquivos do Better Mail" width="100%">
         </picture>
       </td>
     </tr>
@@ -292,18 +292,18 @@ Medições feitas no Linux com uma conta IMAP (860 mensagens), a caixa de entrad
 
 | Claro | Escuro |
 | --- | --- |
-| ![Caixa de entrada móvel do Flectar Mail no modo claro](../../resources/screenshots/mobile-light.png) | ![Caixa de entrada móvel do Flectar Mail no modo escuro](../../resources/screenshots/mobile-dark.png) |
+| ![Caixa de entrada móvel do Better Mail no modo claro](../../resources/screenshots/mobile-light.png) | ![Caixa de entrada móvel do Better Mail no modo escuro](../../resources/screenshots/mobile-dark.png) |
 
 ## 🧪 Renderização HTML experimental
 
 > [!WARNING]
-> A renderização de e-mails HTML é atualmente a parte mais experimental do Flectar Mail. Algumas mensagens, especialmente aquelas com marcação e CSS complexos ou incomuns, podem não ser exibidas corretamente ainda.
+> A renderização de e-mails HTML é atualmente a parte mais experimental do Better Mail. Algumas mensagens, especialmente aquelas com marcação e CSS complexos ou incomuns, podem não ser exibidas corretamente ainda.
 
-O Flectar Mail renderiza os e-mails com o [Blitz](https://github.com/DioxusLabs/blitz), um renderizador HTML/CSS em Rust da equipe Dioxus, em vez de incorporar um navegador ou WebView. Se uma mensagem for exibida incorretamente, [relate o problema](https://github.com/flectar/mail/issues). Saiba mais sobre [o renderizador e as opções de CPU e GPU](../features.md#html-rendering).
+O Better Mail renderiza os e-mails com o [Blitz](https://github.com/DioxusLabs/blitz), um renderizador HTML/CSS em Rust da equipe Dioxus, em vez de incorporar um navegador ou WebView. Se uma mensagem for exibida incorretamente, [relate o problema](https://github.com/flectar/mail/issues). Saiba mais sobre [o renderizador e as opções de CPU e GPU](../features.md#html-rendering).
 
-## 📥 Baixe o Flectar Mail
+## 📥 Baixe o Better Mail
 
-O Flectar Mail está em desenvolvimento e ainda não é estável. As versões de teste são publicadas em [GitHub Releases](https://github.com/flectar/mail/releases/latest).
+O Better Mail está em desenvolvimento e ainda não é estável. As versões de teste são publicadas em [GitHub Releases](https://github.com/flectar/mail/releases/latest).
 
 > [!WARNING]
 > **A verificação OAuth do Google exige uma avaliação anual de segurança CASA.** O Flectar é um projeto comunitário de código aberto, então essa avaliação depende do apoio de patrocinadores. Até que a verificação necessária seja financiada e concluída, não será possível oferecer uma versão estável com OAuth do Gmail configurado por padrão. Para ajudar a disponibilizar o login integrado do Gmail, [patrocine o Flectar](https://github.com/sponsors/flectar).
@@ -334,9 +334,9 @@ O [guia de instalação](../install.md) aborda os comandos de instalação, o ch
 
 ## 🫡 Agradecimentos
 
-O Flectar Mail é possível graças ao trabalho destes projetos e de seus colaboradores:
+O Better Mail é possível graças ao trabalho destes projetos e de seus colaboradores:
 
-- [Slint](https://slint.dev/), o conjunto de ferramentas de interface nativa que dá vida à interface do Flectar Mail.
+- [Slint](https://slint.dev/), o conjunto de ferramentas de interface nativa que dá vida à interface do Better Mail.
 - [Blitz](https://github.com/DioxusLabs/blitz), o renderizador HTML/CSS em Rust da equipe Dioxus que permite a leitura dos e-mails.
 
 ---

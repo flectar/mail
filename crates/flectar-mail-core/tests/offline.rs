@@ -267,7 +267,7 @@ async fn offline_actions_queue_locally_and_survive_restart() {
 }
 
 /// An Outlook account this device has no sign-in for, as one that arrives
-/// through Flectar Mail Sync from another kind of device.
+/// through Better Mail Sync from another kind of device.
 async fn seed_unsigned_outlook(db: &Db, port: u16) -> i64 {
     db.write(move |conn| {
         let account_id = repo::accounts::insert(

@@ -504,7 +504,7 @@ mod imp {
                 (false, _) => hints.insert("suppress-sound", true.into()),
             };
             let arguments = (
-                "Flectar Mail",
+                "Better Mail",
                 replaces,
                 APP_ID,
                 alert.title.as_str(),

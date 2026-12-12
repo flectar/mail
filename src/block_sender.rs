@@ -63,7 +63,7 @@ pub(super) fn unblocked(address: &str) {
     with_controller(|controller| controller.changed(address, false));
 }
 
-/// Another device changed the list through Flectar Mail Sync: Settings, the
+/// Another device changed the list through Better Mail Sync: Settings, the
 /// open message's menu and the loaded rows follow.
 pub(super) fn reload() {
     with_controller(|controller| controller.reload());

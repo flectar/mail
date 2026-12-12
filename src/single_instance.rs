@@ -4,7 +4,7 @@
 //! the profile and listens on a private local endpoint: a Unix socket, or on
 //! Windows a named pipe only this user can open. A later launch asks that
 //! process to show its window, passing on any mail links it was opened with,
-//! and exits. So opening Flectar Mail from a launcher or a `mailto:` link while
+//! and exits. So opening Better Mail from a launcher or a `mailto:` link while
 //! it runs in the tray uses the existing window instead of starting a second
 //! sync engine on the same database. A sign-in launch that finds the
 //! application already running exits without disturbing it.

@@ -218,7 +218,7 @@ impl AndroidOAuthBroker {
             .map_err(|_| CoreError::Other("OAuth Activity lock is unavailable".into()))?;
         let activity = activity
             .as_ref()
-            .ok_or_else(|| CoreError::Auth("signing in needs Flectar Mail open".into()))?;
+            .ok_or_else(|| CoreError::Auth("signing in needs Better Mail open".into()))?;
         let value = env
             .call_method(
                 activity.as_obj(),

@@ -1,6 +1,6 @@
 # Microsoft Store package
 
-Release builds package Flectar Mail for the Microsoft Store as MSIX, next to
+Release builds package Better Mail for the Microsoft Store as MSIX, next to
 the GitHub installer and ZIP. The Store signs the package and
 delivers updates, so no code-signing certificate is needed for it.
 
@@ -21,7 +21,7 @@ outside the Store, Windows only installs signed packages.
 ## Before the first submission
 
 1. In Partner Center, choose **Apps and games > New product > MSIX or PWA
-   app** and reserve the name **Flectar Mail**.
+   app** and reserve the name **Better Mail**.
 2. Open **Product management > Product identity** and copy `Package/Identity/Name`,
    `Package/Identity/Publisher` and `Package/Properties/PublisherDisplayName`
    into the `Identity` and `PublisherDisplayName` elements of
@@ -36,7 +36,7 @@ outside the Store, Windows only installs signed packages.
    run and unzip it. Workflow artifacts expire after 90 days.
 2. Upload the `.msixbundle` on the submission's **Packages** page.
 3. The package declares the `runFullTrust` restricted capability, which every
-   packaged desktop app needs. Explain it as: "Flectar Mail is a desktop email
+   packaged desktop app needs. Explain it as: "Better Mail is a desktop email
    client packaged with MSIX. It runs as a full-trust desktop app, like its
    installer and ZIP builds."
 4. Complete the pages below. Later releases only need a new package and the
@@ -70,7 +70,7 @@ Email lets users exchange messages and content, so answer yes there.
 
 **Description:**
 
-> Flectar Mail is a lightweight, native home for your email, calendars, and
+> Better Mail is a lightweight, native home for your email, calendars, and
 > contacts. It is engineered to open instantly, stay responsive, and use a
 > fraction of the memory of a typical web-based mail client.
 >
@@ -85,7 +85,7 @@ Email lets users exchange messages and content, so answer yes there.
 > engine is new territory, so complex messages may not render correctly yet
 > while compatibility improves.
 >
-> Flectar Mail is free and open source under the AGPLv3.
+> Better Mail is free and open source under the AGPLv3.
 
 **Product features:**
 

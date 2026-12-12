@@ -63,7 +63,7 @@ export component EventReminderSettings inherits Rectangle {
             description: EventReminders.while-closed
                 && (AppIcon.platform != "android" || SystemNotifications.background-checks != "off")
                 ? @tr("Remind me before events start.")
-                : @tr("Remind me before events start, while Flectar Mail is running.");
+                : @tr("Remind me before events start, while Better Mail is running.");
             checked <=> EventReminders.enabled;
             title-color: root.heading;
             description-color: root.faint-text;

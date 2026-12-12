@@ -1,6 +1,6 @@
 # Flectar trademark policy
 
-The Flectar name, Flectar Mail name, Flectar logos, Flectar Mail icon, and
+The Flectar name, Better Mail name, Flectar logos, Better Mail icon, and
 distinctive Flectar product branding are trademarks of Flectar (the “Flectar
 Marks”). Third-party names and logos shown in screenshots remain the property
 of their respective owners.
@@ -13,11 +13,11 @@ released and supported by Flectar.
 
 You may:
 
-- truthfully refer to Flectar or Flectar Mail in articles, reviews, issue
+- truthfully refer to Flectar or Better Mail in articles, reviews, issue
   reports, compatibility statements, and technical documentation;
 - link to the official project and reproduce unmodified screenshots for
   commentary or documentation;
-- say that a product is “based on Flectar Mail” when the statement is accurate
+- say that a product is “based on Better Mail” when the statement is accurate
   and no endorsement is implied;
 - redistribute an unmodified official Flectar binary or an unmodified source
   build under its original name, provided you identify the source,
@@ -30,12 +30,12 @@ You may:
 
 If you distribute a modified build, you must:
 
-- choose a name that is not confusingly similar to Flectar or Flectar Mail;
+- choose a name that is not confusingly similar to Flectar or Better Mail;
 - replace the Flectar name, logos, icons, and other brand assets in the user
   interface and packaging;
 - replace application identifiers such as `com.flectar.mail`, desktop IDs,
   bundle identifiers, package names, update channels, and signing identities;
-- state that the build is derived from Flectar Mail and is not produced,
+- state that the build is derived from Better Mail and is not produced,
   sponsored, or supported by Flectar; and
 - avoid presenting Flectar's websites, accounts, security contacts, or support
   channels as belonging to the fork.

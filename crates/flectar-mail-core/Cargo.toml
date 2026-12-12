@@ -67,11 +67,16 @@ url = "2"
 percent-encoding = "2"
 
 # CalDAV (HTTP + multistatus XML); rustls keeps the no-native-TLS property
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "form", "json", "socks", "stream", "gzip"] }
-quick-xml = { version = "0.42", features = ["encoding"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "form", "json", "socks", "stream", "gzip", "cookies"] }
+quick-xml = { version = "0.42", features = ["encoding", "serde", "serialize"] }
 async-trait = "0.1"
 
-# Flectar Mail Sync (issue #39): end-to-end encrypted sync of the app's setup
+# Exchange Web Services (EWS) accounts: Thunderbird's typed EWS operations
+# and an NTLM client for domain sign-in.
+ews = "0.1"
+ntlmclient = "0.2"
+
+# Better Mail Sync (issue #39): end-to-end encrypted sync of the app's setup
 # between the user's devices. See flectar/mail-sync-client.
 flectar-mail-sync-client = { git = "https://github.com/flectar/mail-sync-client", rev = "f09489df8b9c7c870e95a0421ec1818d0ff1eaf6" }
 flectar-mail-sync-crypto = { git = "https://github.com/flectar/mail-sync-client", rev = "f09489df8b9c7c870e95a0421ec1818d0ff1eaf6" }

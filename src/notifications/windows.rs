@@ -98,7 +98,7 @@ const SHOWING_PAUSE: Duration = Duration::from_secs(2);
 /// its time.
 const SHOWN_WITHIN: i64 = 60_000;
 
-/// How this copy of Flectar Mail is installed, which decides who registers
+/// How this copy of Better Mail is installed, which decides who registers
 /// its app id and activator.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Install {
@@ -145,7 +145,7 @@ impl Install {
     }
 }
 
-/// A copy of Flectar Mail without package identity, whose taskbar button,
+/// A copy of Better Mail without package identity, whose taskbar button,
 /// shortcuts and toasts share its app id.
 pub(crate) struct Unpackaged {
     pub(crate) app_id: &'static str,
@@ -462,7 +462,7 @@ impl Toasts {
         let notifier = self.notifier()?;
         let document = XmlDocument::new()?;
         document.LoadXml(&HSTRING::from(
-            r#"<toast><visual><binding template="ToastGeneric"><text>Flectar Mail</text></binding></visual><audio silent="true"/></toast>"#,
+            r#"<toast><visual><binding template="ToastGeneric"><text>Better Mail</text></binding></visual><audio silent="true"/></toast>"#,
         ))?;
         let toast = ToastNotification::CreateToastNotification(&document)?;
         toast.SetTag(&HSTRING::from(INTRODUCTION_TAG))?;
@@ -993,7 +993,7 @@ fn register_portable() -> Result<(), String> {
     let app = windows_registry::CURRENT_USER
         .create(format!(r"Software\Classes\AppUserModelId\{PORTABLE_AUMID}"))
         .map_err(|error| error.to_string())?;
-    app.set_expand_string("DisplayName", "Flectar Mail")
+    app.set_expand_string("DisplayName", "Better Mail")
         .and_then(|()| app.set_string("CustomActivator", &activator))
         .map_err(|error| error.to_string())?;
     if let Some(icon) = portable_icon() {

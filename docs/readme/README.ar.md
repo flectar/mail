@@ -1,7 +1,7 @@
 <div align="center" dir="rtl">
-  <img src="../../resources/app-icon/flectar-mail-masked.png" width="88" alt="شعار Flectar Mail">
+  <img src="../../resources/app-icon/flectar-mail-masked.png" width="88" alt="شعار Better Mail">
   <h1 align="center">
-    Flectar Mail
+    Better Mail
   </h1>
   <p dir="ltr">
     <a href="../../README.md">English</a> · <a href="README.es.md">Español</a> · <a href="README.de.md">Deutsch</a> ·
@@ -10,7 +10,7 @@
   </p>
   <div align="center">
     <h3>البريد يستعيد سرعته</h3>
-    <p>بُني من الصفر للسرعة. يقدم Flectar Mail أداءً أصيلًا وتشغيلًا فوريًا واستهلاكًا للذاكرة الخاصة يقارب 20 MB في وضع الخمول.</p>
+    <p>بُني من الصفر للسرعة. يقدم Better Mail أداءً أصيلًا وتشغيلًا فوريًا واستهلاكًا للذاكرة الخاصة يقارب 20 MB في وضع الخمول.</p>
   </div>
   <p>
     <a href="https://flectar.com">الموقع</a> ·
@@ -33,12 +33,12 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-light.png">
-  <img src="../../resources/screenshots/desktop-light.png" alt="Flectar Mail على macOS يعرض صندوق الوارد الموحد وواجهة الرسالة">
+  <img src="../../resources/screenshots/desktop-light.png" alt="Better Mail على macOS يعرض صندوق الوارد الموحد وواجهة الرسالة">
 </picture>
 
-يُعد Flectar Mail تطبيقًا أصيلًا وخفيفًا لبريدك الإلكتروني وتقويماتك وجهات اتصالك. صُمم ليفتح فورًا ويحافظ على سرعة الاستجابة، مع استهلاك جزء صغير من الذاكرة التي يحتاج إليها عميل بريد تقليدي مبني على تقنيات الويب.
+يُعد Better Mail تطبيقًا أصيلًا وخفيفًا لبريدك الإلكتروني وتقويماتك وجهات اتصالك. صُمم ليفتح فورًا ويحافظ على سرعة الاستجابة، مع استهلاك جزء صغير من الذاكرة التي يحتاج إليها عميل بريد تقليدي مبني على تقنيات الويب.
 
-## ❓ لماذا Flectar Mail؟
+## ❓ لماذا Better Mail؟
 
 <div dir="rtl">
 
@@ -50,7 +50,7 @@
 | **مصمم للعمل دون اتصال** | يُخزّن صندوق البريد والتقويم محليًا، فتبقى بياناتك المتزامنة مفيدة دون اتصال بالإنترنت. |
 | **يعمل مع حساباتك** | اربط Gmail وOutlook وMicrosoft 365، أو خدمات تعتمد معايير IMAP وPOP3 وSMTP وJMAP وCalDAV وCardDAV. |
 | **إعدادات افتراضية تراعي الخصوصية** | تُحجب الصور البعيدة حتى تسمح بها، فلا تستطيع بكسلات التتبع الإبلاغ عن وقت قراءتك للرسالة. |
-| **الأمان في البنية نفسها** | لا يُفتح محتوى البريد أبدًا داخل WebView. يعرض Flectar Mail شيفرة HTML وCSS عبر نظامه الأصيل المكتوب بلغة Rust دون تنفيذ نصوص الرسائل البرمجية، فيتجنب بذلك مساحة الهجوم الخاصة بالمتصفح المضمّن. |
+| **الأمان في البنية نفسها** | لا يُفتح محتوى البريد أبدًا داخل WebView. يعرض Better Mail شيفرة HTML وCSS عبر نظامه الأصيل المكتوب بلغة Rust دون تنفيذ نصوص الرسائل البرمجية، فيتجنب بذلك مساحة الهجوم الخاصة بالمتصفح المضمّن. |
 | **محرّك عرض تجريبي بلغة Rust** | يُعد عرض البريد دون محرّك متصفح مجالًا جديدًا. قد لا تُعرض الرسائل المعقدة بصورة صحيحة بعد، والعمل جارٍ على تحسين التوافق. |
 | **لكل الشاشات** | تقدم تخطيطات سطح المكتب الواسعة والمبسطة التجربة نفسها التي تقدمها الواجهة المدمجة الملائمة للمس. |
 | **أصيل ومفتوح المصدر** | بُني من الصفر بلغة Rust. ليس متصفحًا داخل نافذة، ويُوزّع بترخيص AGPLv3. |
@@ -63,7 +63,7 @@
 
 | في وضع الخمول، بصندوق البريد نفسه | الذاكرة الخاصة | مع احتساب الشيفرة والمكتبات (PSS) | يعرض البريد عبر |
 | --- | ---: | ---: | --- |
-| **Flectar Mail** | **19.6 – 19.8 MiB** | **101.6 – 101.8 MiB** | Blitz |
+| **Better Mail** | **19.6 – 19.8 MiB** | **101.6 – 101.8 MiB** | Blitz |
 | Geary 46 | 126.1 – 126.2 MiB (+540%) | 309.6 – 311.4 MiB (+205%) | WebKitGTK |
 | Evolution 3.56 | 191.0 – 192.2 MiB (+873%) | 395.0 – 395.9 MiB (+289%) | WebKitGTK |
 | Thunderbird 159 | 244.1 – 248.1 MiB (+1,149%) | 424.4 – 427.1 MiB (+318%) | Gecko |
@@ -73,7 +73,7 @@
 
 </div>
 
-قيست هذه الأرقام على Linux بحساب IMAP واحد (860 رسالة)، مع فتح صندوق الوارد وعرض نشرة بريدية بتنسيق HTML، بعد 60 ثانية من التشغيل، وباستخدام محرّك العرض الافتراضي القائم على CPU. ويغطي كل نطاق قياسين، وتُبيّن كل نسبة مئوية مقدار الذاكرة الإضافية التي يستخدمها التطبيق مقارنةً بـ Flectar Mail، محسوبةً من متوسط هذين القياسين. وتُحتسب كل العمليات التي يشغّلها التطبيق. والذاكرة الخاصة هي القيمة التي تعرضها إدارة المهام في Windows ضمن عمود **الذاكرة**. وعلى Windows، مع 7 حسابات حقيقية ونحو 69,000 رسالة غير مقروءة، عرضت إدارة المهام 37.8 MiB والنافذة مفتوحة، و4.2 MiB بعد إغلاقها إلى علبة النظام. راجع [طريقة قياسنا وكيف تتحقق من النتائج بنفسك](../performance.md).
+قيست هذه الأرقام على Linux بحساب IMAP واحد (860 رسالة)، مع فتح صندوق الوارد وعرض نشرة بريدية بتنسيق HTML، بعد 60 ثانية من التشغيل، وباستخدام محرّك العرض الافتراضي القائم على CPU. ويغطي كل نطاق قياسين، وتُبيّن كل نسبة مئوية مقدار الذاكرة الإضافية التي يستخدمها التطبيق مقارنةً بـ Better Mail، محسوبةً من متوسط هذين القياسين. وتُحتسب كل العمليات التي يشغّلها التطبيق. والذاكرة الخاصة هي القيمة التي تعرضها إدارة المهام في Windows ضمن عمود **الذاكرة**. وعلى Windows، مع 7 حسابات حقيقية ونحو 69,000 رسالة غير مقروءة، عرضت إدارة المهام 37.8 MiB والنافذة مفتوحة، و4.2 MiB بعد إغلاقها إلى علبة النظام. راجع [طريقة قياسنا وكيف تتحقق من النتائج بنفسك](../performance.md).
 
 ### مقارنة بعملاء البريد الآخرين
 
@@ -81,7 +81,7 @@
 
 | عميل البريد | الواجهة | يعرض البريد عبر | المنصات |
 | --- | --- | --- | --- |
-| **Flectar Mail** | تطبيق Rust أصيل | Blitz، محرّك HTML/CSS بلغة Rust؛ دون WebView | Windows وmacOS وLinux وAndroid وiOS (بالتثبيت الجانبي) |
+| **Better Mail** | تطبيق Rust أصيل | Blitz، محرّك HTML/CSS بلغة Rust؛ دون WebView | Windows وmacOS وLinux وAndroid وiOS (بالتثبيت الجانبي) |
 | Thunderbird | تطبيق سطح مكتب مبني على Gecko | Gecko | Windows وmacOS وLinux وAndroid |
 | Outlook for Windows | تطبيق Windows بواجهة ويب | Microsoft Edge WebView2 | Windows |
 | Spark | تطبيق Electron | Chromium | macOS وWindows وiOS وAndroid |
@@ -125,14 +125,14 @@
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-light.png">
-          <img src="../../resources/screenshots/desktop-light.png" alt="مساحة عمل Flectar Mail الكاملة على سطح المكتب" width="100%">
+          <img src="../../resources/screenshots/desktop-light.png" alt="مساحة عمل Better Mail الكاملة على سطح المكتب" width="100%">
         </picture>
       </td>
       <td width="50%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-minimal-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-minimal-light.png">
-          <img src="../../resources/screenshots/desktop-minimal-light.png" alt="مساحة عمل Flectar Mail المبسطة على سطح المكتب" width="100%">
+          <img src="../../resources/screenshots/desktop-minimal-light.png" alt="مساحة عمل Better Mail المبسطة على سطح المكتب" width="100%">
         </picture>
       </td>
     </tr>
@@ -157,21 +157,21 @@
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-tabs-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-tabs-light.png">
-          <img src="../../resources/screenshots/desktop-tabs-light.png" alt="Flectar Mail بعلامات تبويب لعدة محادثات والتقويم وجهات الاتصال والملفات" width="100%">
+          <img src="../../resources/screenshots/desktop-tabs-light.png" alt="Better Mail بعلامات تبويب لعدة محادثات والتقويم وجهات الاتصال والملفات" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-thread-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-thread-light.png">
-          <img src="../../resources/screenshots/desktop-thread-light.png" alt="محادثة Flectar Mail تتضمن الرسائل الواردة والردود" width="100%">
+          <img src="../../resources/screenshots/desktop-thread-light.png" alt="محادثة Better Mail تتضمن الرسائل الواردة والردود" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-profiles-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-profiles-light.png">
-          <img src="../../resources/screenshots/desktop-profiles-light.png" alt="صندوق الوارد الموحد في Flectar Mail بعلامات ملفات شخصية بنفسجية وبرتقالية" width="100%">
+          <img src="../../resources/screenshots/desktop-profiles-light.png" alt="صندوق الوارد الموحد في Better Mail بعلامات ملفات شخصية بنفسجية وبرتقالية" width="100%">
         </picture>
       </td>
     </tr>
@@ -197,28 +197,28 @@
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-teal-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-teal-light.png">
-          <img src="../../resources/screenshots/desktop-teal-light.png" alt="لوحة Flectar Mail الزرقاء المخضرة" width="100%">
+          <img src="../../resources/screenshots/desktop-teal-light.png" alt="لوحة Better Mail الزرقاء المخضرة" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-green-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-green-light.png">
-          <img src="../../resources/screenshots/desktop-green-light.png" alt="لوحة Flectar Mail الخضراء" width="100%">
+          <img src="../../resources/screenshots/desktop-green-light.png" alt="لوحة Better Mail الخضراء" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-purple-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-purple-light.png">
-          <img src="../../resources/screenshots/desktop-purple-light.png" alt="لوحة Flectar Mail البنفسجية" width="100%">
+          <img src="../../resources/screenshots/desktop-purple-light.png" alt="لوحة Better Mail البنفسجية" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-light.png">
-          <img src="../../resources/screenshots/desktop-light.png" alt="لوحة ألوان Flectar Mail المخصصة" width="100%">
+          <img src="../../resources/screenshots/desktop-light.png" alt="لوحة ألوان Better Mail المخصصة" width="100%">
         </picture>
       </td>
     </tr>
@@ -240,14 +240,14 @@
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/frameless/macos-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/frameless/macos-light.png">
-          <img src="../../resources/screenshots/frameless/macos-light.png" alt="نافذة Flectar Mail بلا إطار على macOS" width="100%">
+          <img src="../../resources/screenshots/frameless/macos-light.png" alt="نافذة Better Mail بلا إطار على macOS" width="100%">
         </picture>
       </td>
       <td width="50%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/frameless/windows-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/frameless/windows-light.png">
-          <img src="../../resources/screenshots/frameless/windows-light.png" alt="نافذة Flectar Mail بلا إطار على Windows" width="100%">
+          <img src="../../resources/screenshots/frameless/windows-light.png" alt="نافذة Better Mail بلا إطار على Windows" width="100%">
         </picture>
       </td>
     </tr>
@@ -260,14 +260,14 @@
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/frameless/linux-gnome-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/frameless/linux-gnome-light.png">
-          <img src="../../resources/screenshots/frameless/linux-gnome-light.png" alt="نافذة Flectar Mail بلا إطار على GNOME" width="100%">
+          <img src="../../resources/screenshots/frameless/linux-gnome-light.png" alt="نافذة Better Mail بلا إطار على GNOME" width="100%">
         </picture>
       </td>
       <td width="50%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/frameless/linux-kde-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/frameless/linux-kde-light.png">
-          <img src="../../resources/screenshots/frameless/linux-kde-light.png" alt="نافذة Flectar Mail بلا إطار على KDE Plasma" width="100%">
+          <img src="../../resources/screenshots/frameless/linux-kde-light.png" alt="نافذة Better Mail بلا إطار على KDE Plasma" width="100%">
         </picture>
       </td>
     </tr>
@@ -292,21 +292,21 @@
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-calendar-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-calendar-light.png">
-          <img src="../../resources/screenshots/desktop-calendar-light.png" alt="تقويم Flectar Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-calendar-light.png" alt="تقويم Better Mail" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-contacts-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-contacts-light.png">
-          <img src="../../resources/screenshots/desktop-contacts-light.png" alt="جهات اتصال Flectar Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-contacts-light.png" alt="جهات اتصال Better Mail" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-files-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-files-light.png">
-          <img src="../../resources/screenshots/desktop-files-light.png" alt="ملفات Flectar Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-files-light.png" alt="ملفات Better Mail" width="100%">
         </picture>
       </td>
     </tr>
@@ -320,20 +320,20 @@
 
 | فاتح | داكن |
 | --- | --- |
-| ![صندوق الوارد المحمول في Flectar Mail بالوضع الفاتح](../../resources/screenshots/mobile-light.png) | ![صندوق الوارد المحمول في Flectar Mail بالوضع الداكن](../../resources/screenshots/mobile-dark.png) |
+| ![صندوق الوارد المحمول في Better Mail بالوضع الفاتح](../../resources/screenshots/mobile-light.png) | ![صندوق الوارد المحمول في Better Mail بالوضع الداكن](../../resources/screenshots/mobile-dark.png) |
 
 </div>
 
 ## 🧪 عرض HTML تجريبي
 
 > [!WARNING]
-> عرض رسائل HTML هو حاليًا الجزء الأكثر تجريبية في Flectar Mail. قد لا تُعرض بعض الرسائل بصورة صحيحة بعد، خاصة التي تتضمن ترميزًا وتنسيقات CSS معقدة أو غير معتادة.
+> عرض رسائل HTML هو حاليًا الجزء الأكثر تجريبية في Better Mail. قد لا تُعرض بعض الرسائل بصورة صحيحة بعد، خاصة التي تتضمن ترميزًا وتنسيقات CSS معقدة أو غير معتادة.
 
-يعرض Flectar Mail البريد باستخدام [Blitz](https://github.com/DioxusLabs/blitz)، وهو محرّك HTML/CSS بلغة Rust من فريق Dioxus، بدلًا من تضمين متصفح أو WebView. إذا وجدت رسالة لا تُعرض بصورة صحيحة، يرجى [الإبلاغ عنها](https://github.com/flectar/mail/issues). اقرأ المزيد عن [محرّك العرض وخيارَي CPU وGPU](../features.md#html-rendering).
+يعرض Better Mail البريد باستخدام [Blitz](https://github.com/DioxusLabs/blitz)، وهو محرّك HTML/CSS بلغة Rust من فريق Dioxus، بدلًا من تضمين متصفح أو WebView. إذا وجدت رسالة لا تُعرض بصورة صحيحة، يرجى [الإبلاغ عنها](https://github.com/flectar/mail/issues). اقرأ المزيد عن [محرّك العرض وخيارَي CPU وGPU](../features.md#html-rendering).
 
-## 📥 احصل على Flectar Mail
+## 📥 احصل على Better Mail
 
-لا يزال Flectar Mail قيد التطوير ولم يصل إلى الاستقرار بعد. تتوفر نسخ المعاينة على [GitHub Releases](https://github.com/flectar/mail/releases/latest).
+لا يزال Better Mail قيد التطوير ولم يصل إلى الاستقرار بعد. تتوفر نسخ المعاينة على [GitHub Releases](https://github.com/flectar/mail/releases/latest).
 
 > [!WARNING]
 > **يتطلب تحقق Google OAuth تقييمًا أمنيًا سنويًا من CASA.** Flectar مشروع مجتمعي مفتوح المصدر، لذا يعتمد إجراء هذا التقييم على دعم الرعاة. لن يكون إصدار مستقر مع Gmail OAuth مهيأ افتراضيًا ممكنًا قبل تمويل التحقق المطلوب وإتمامه. إذا أردت المساعدة في توفير تسجيل الدخول المدمج إلى Gmail، يرجى [رعاية Flectar](https://github.com/sponsors/flectar).
@@ -362,9 +362,9 @@
 | المجال | التفاصيل |
 | --- | --- |
 | 🌍 **الترجمة** | ترجم التطبيق، أو حسّن ترجمة موجودة، أو راجع النصوص المترجمة عبر [Weblate](https://translate.flectar.com/)؛ لا تحتاج إلى خبرة بالبرمجة أو GitHub. تصل الترجمات إلى هذا المستودع كطلبات سحب، وتُنسب المساهمات إلى أصحابها على GitHub. تُصان ترجمات README في هذا المستودع؛ راجع [المساهمة في الترجمات](../../CONTRIBUTING.md#translations). |
-| ♿ **إمكانية الوصول** | يوفر Flectar Mail التنقل بلوحة المفاتيح والسمات الفاتحة والداكنة والتخطيطات المرنة، ويستمر العمل على إمكانية الوصول. راجع [ACCESSIBILITY.md](../../ACCESSIBILITY.md) للاطلاع على الميزات الحالية وحدود الاختبار وكيفية الإبلاغ عن عائق. |
+| ♿ **إمكانية الوصول** | يوفر Better Mail التنقل بلوحة المفاتيح والسمات الفاتحة والداكنة والتخطيطات المرنة، ويستمر العمل على إمكانية الوصول. راجع [ACCESSIBILITY.md](../../ACCESSIBILITY.md) للاطلاع على الميزات الحالية وحدود الاختبار وكيفية الإبلاغ عن عائق. |
 | 🔒 **الأمان** | للإبلاغ عن ثغرة بصورة خاصة، اتبع [SECURITY.md](../../SECURITY.md). يرجى عدم نشر تفاصيل الثغرات في البلاغات العامة. |
-| 🌐 **مفتوح المصدر** | Flectar Mail تطبيق واحد مفتوح المصدر، ولا توجد نسخة مجتمعية منفصلة. وهو مرخّص بموجب [GNU Affero General Public License v3](../../LICENSE). اقرأ [نظرة عامة على الترخيص](../../LICENSING.md) للتفاصيل العملية. |
+| 🌐 **مفتوح المصدر** | Better Mail تطبيق واحد مفتوح المصدر، ولا توجد نسخة مجتمعية منفصلة. وهو مرخّص بموجب [GNU Affero General Public License v3](../../LICENSE). اقرأ [نظرة عامة على الترخيص](../../LICENSING.md) للتفاصيل العملية. |
 | 🛠️ **المساهمة** | راجع [CONTRIBUTING.md](../../CONTRIBUTING.md) للمساعدة في تطوير المشروع. |
 | 💬 **الدردشة** | اطرح أسئلتك، وشارك أفكارك، وتحدّث مع فريق التطوير والمجتمع عبر [Discord](https://discord.gg/Jk5TUhwdUx). |
 
@@ -372,9 +372,9 @@
 
 ## 🫡 شكر وتقدير
 
-أصبح Flectar Mail ممكنًا بفضل عمل هذه المشاريع ومساهميها:
+أصبح Better Mail ممكنًا بفضل عمل هذه المشاريع ومساهميها:
 
-- ‏[Slint](https://slint.dev/)، أدوات الواجهة الأصيلة التي تشغّل واجهة Flectar Mail.
+- ‏[Slint](https://slint.dev/)، أدوات الواجهة الأصيلة التي تشغّل واجهة Better Mail.
 - ‏[Blitz](https://github.com/DioxusLabs/blitz)، محرّك HTML/CSS بلغة Rust من فريق Dioxus الذي يتيح عرض رسائل البريد.
 
 ---

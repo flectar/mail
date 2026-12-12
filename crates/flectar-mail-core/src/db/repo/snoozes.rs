@@ -1,5 +1,5 @@
 //! Snoozed conversations. `snoozes` hides them on this device;
-//! `synced_snoozes` is what Flectar Mail Sync carries to the user's other
+//! `synced_snoozes` is what Better Mail Sync carries to the user's other
 //! devices, naming each conversation by an anchor they can find.
 
 use crate::error::Result;

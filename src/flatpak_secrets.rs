@@ -1,6 +1,6 @@
 //! Where the Flatpak keeps credentials.
 //!
-//! Inside the sandbox, Flectar Mail asks the Secret portal for the secret the
+//! Inside the sandbox, Better Mail asks the Secret portal for the secret the
 //! desktop's keyring keeps for it, and seals the profile's credentials in a
 //! file with a key derived from that secret. The app then needs no access to
 //! the user's whole keyring, which Flathub requires. Credentials from versions
@@ -77,7 +77,7 @@ impl FlatpakCredentials {
                 // without the portal, and the keyring doesn't have them.
                 if self.sealed.exists() {
                     return Err(CoreError::CredentialStoreUnavailable(format!(
-                        "Flectar Mail's credentials are sealed with your desktop keyring through the Secret portal, which this session doesn't offer ({reason})"
+                        "Better Mail's credentials are sealed with your desktop keyring through the Secret portal, which this session doesn't offer ({reason})"
                     )));
                 }
                 tracing::warn!(%reason, "credential: no Secret portal; using the keyring over D-Bus");
@@ -94,7 +94,7 @@ impl FlatpakCredentials {
             Chosen::Keyring => call(self.keyring.as_ref()).map_err(|error| match error {
                 CoreError::CredentialStoreUnavailable(message) => {
                     CoreError::CredentialStoreUnavailable(format!(
-                        "{message}. Your desktop has no Secret portal, so Flectar Mail needs access to the keyring: run `{GRANT_KEYRING}` and start it again"
+                        "{message}. Your desktop has no Secret portal, so Better Mail needs access to the keyring: run `{GRANT_KEYRING}` and start it again"
                     ))
                 }
                 other => other,
@@ -136,7 +136,7 @@ fn retrieve_secret() -> Result<Retrieved> {
         Ok(Ok(secret)) => Ok(Retrieved::Secret(secret)),
         Ok(Err(error)) if no_portal(&error) => Ok(Retrieved::NoPortal(error.to_string())),
         Ok(Err(error)) => Err(CoreError::CredentialStoreUnavailable(format!(
-            "the Secret portal didn't return Flectar Mail's secret: {error}"
+            "the Secret portal didn't return Better Mail's secret: {error}"
         ))),
         Err(_) => Err(CoreError::CredentialStoreUnavailable(
             "the Secret portal didn't answer; unlock your keyring and try again".into(),

@@ -166,7 +166,7 @@ pub(crate) fn clipboard_image_png() -> Option<Vec<u8>> {
     CLIPBOARD_IMAGE.get().and_then(|reader| reader())
 }
 
-/// Whether this build may send people to the web checkout for Flectar Mail Sync.
+/// Whether this build may send people to the web checkout for Better Mail Sync.
 /// HarmonyOS apps ship only through AppGallery, which requires Huawei's
 /// in-app purchases, so this build only shows what the group pays.
 pub(crate) fn sells_sync() -> bool {
@@ -185,7 +185,7 @@ pub fn configure_device_name(name: &str) {
     }
 }
 
-/// How this device appears in Flectar Mail Sync's device list: by its market
+/// How this device appears in Better Mail Sync's device list: by its market
 /// name, as Android uses its model name, or else by the shared default.
 pub(crate) fn device_description() -> flectar_mail_core::device_sync::DeviceDescription {
     let name = match DEVICE_NAME.get() {

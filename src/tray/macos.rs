@@ -31,7 +31,7 @@ fn name() -> bool {
     let Some(main_thread) = MainThreadMarker::new() else {
         return false;
     };
-    let name = NSString::from_str("Flectar Mail");
+    let name = NSString::from_str("Better Mail");
     NSApplication::sharedApplication(main_thread)
         .windows()
         .iter()

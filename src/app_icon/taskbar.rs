@@ -310,7 +310,7 @@ mod system {
             ),
             (
                 &PKEY_AppUserModel_RelaunchDisplayNameResource,
-                Some("Flectar Mail".to_owned()),
+                Some("Better Mail".to_owned()),
             ),
             (
                 &PKEY_AppUserModel_RelaunchIconResource,
@@ -422,7 +422,7 @@ mod tests {
     fn shortcuts_name_the_default_icon_by_position_and_the_others_by_id() {
         let indices = ICONS.map(icon_index);
         assert_eq!(indices, [0, -2, -3, -4, -5, -6]);
-        let executable = r"C:\Users\Ada\AppData\Local\Programs\Flectar Mail\flectar-mail.exe";
+        let executable = r"C:\Users\Ada\AppData\Local\Programs\Better Mail\flectar-mail.exe";
         assert_eq!(
             relaunch_icon(executable, AppIcon::Green),
             format!("{executable},-5")
@@ -435,7 +435,7 @@ mod tests {
 
     #[test]
     fn a_shortcut_already_showing_the_icon_is_left_alone() {
-        let executable = r"C:\Programs\Flectar Mail\flectar-mail.exe";
+        let executable = r"C:\Programs\Better Mail\flectar-mail.exe";
         // As the setup program writes it: no icon of its own.
         assert!(shows_icon("", 0, executable, 0));
         assert!(!shows_icon("", 0, executable, -5));

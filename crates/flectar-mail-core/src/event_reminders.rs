@@ -999,6 +999,9 @@ fn most_reminders(kind: Option<CalendarConnectionKind>) -> Option<usize> {
     match kind? {
         CalendarConnectionKind::Microsoft => Some(1),
         CalendarConnectionKind::Google => Some(MAX_DEFAULT_REMINDERS),
+        // Exchange keeps its own reminder on each item; the app does not
+        // limit them.
+        CalendarConnectionKind::Ews => None,
         CalendarConnectionKind::Generic => None,
     }
 }

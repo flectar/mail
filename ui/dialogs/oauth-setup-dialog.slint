@@ -78,7 +78,7 @@ export component OAuthSetupDialog inherits Rectangle {
     // On Android, Google picks the Cloud project from the key that signed the
     // app, so there is no Google client ID to enter.
     private property <bool> signed-google: root.platform == "android";
-    // Flectar's release key is registered to Flectar Mail's own project.
+    // Flectar's release key is registered to Better Mail's own project.
     private property <bool> flectar-key: root.signed-google && AndroidSigning.flectar-key;
     private property <string> draft-google-id;
     private property <string> draft-google-secret;
@@ -214,7 +214,7 @@ export component OAuthSetupDialog inherits Rectangle {
                             color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
                         }
                         if !root.google || !root.signed-google : Text {
-                            text: @tr("With Flectar Mail Sync, the keys you save here go to your other devices of this kind too.");
+                            text: @tr("With Better Mail Sync, the keys you save here go to your other devices of this kind too.");
                             color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
                         }
                         if root.save-error != "" : Text {

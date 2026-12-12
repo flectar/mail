@@ -8,7 +8,7 @@
 //! against one, under a negation.
 
 use super::{Expr, Filter, Text};
-use chrono::{NaiveTime, TimeDelta, TimeZone};
+use chrono::{Datelike, NaiveTime, TimeDelta, TimeZone};
 use std::collections::HashMap;
 
 /// A server's take on part of a query: it matches everything, nothing, or
@@ -78,8 +78,8 @@ pub(crate) enum ImapSearch {
     Nothing,
 }
 
-/// Which folders of an IMAP account a search looks in. One `UID SEARCH`
-/// covers a single folder.
+/// Which folders of an IMAP or Exchange account a search looks in. One
+/// server query covers a single folder.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Folders {
     /// The folders of these roles, which every match is in.
@@ -90,9 +90,9 @@ pub(crate) enum Folders {
     Usual,
 }
 
-/// The folders an IMAP search of `tree` looks in: those the query keeps every
-/// match to, every one for `in:anywhere`, or the usual ones.
-pub(crate) fn imap_folders(tree: &Expr) -> Folders {
+/// The folders a server search of `tree` looks in: those the query keeps
+/// every match to, every one for `in:anywhere`, or the usual ones.
+pub(crate) fn server_folders(tree: &Expr) -> Folders {
     if names(tree, &|filter| *filter == Filter::Anywhere) {
         return Folders::All;
     }
@@ -125,7 +125,7 @@ fn names(tree: &Expr, wanted: &dyn Fn(&Filter) -> bool) -> bool {
 }
 
 /// The `UID SEARCH` criteria for `tree`, with dates as days in `zone`. Folders
-/// the query names are left to [`imap_folders`]; attachments, their names,
+/// the query names are left to [`server_folders`]; attachments, their names,
 /// and folders named under `OR` or a negation widen the search.
 pub(crate) fn imap<Tz: TimeZone>(tree: &Expr, zone: &Tz) -> ImapSearch {
     let mut utf8 = false;
@@ -400,6 +400,105 @@ fn gmail_part(expr: &Expr, nested: bool) -> String {
     }
 }
 
+/// `tree` in Advanced Query Syntax, as an Exchange `QueryString` reads it.
+/// See <https://learn.microsoft.com/en-us/exchange/client-developer/exchange-web-services/how-to-perform-an-aqs-search-by-using-ews-in-exchange>.
+pub(crate) fn ews<Tz: TimeZone>(tree: &Expr, zone: &Tz) -> String {
+    match ews_part(tree, zone, false) {
+        Part::All => String::new(),
+        // No single AQS term matches nothing; these two can never both hold.
+        Part::Nothing => "isread:false AND isread:true".to_owned(),
+        Part::Some(query) => query,
+    }
+}
+
+/// A value as AQS reads one, quoted when it has spaces or parentheses.
+fn ews_word(value: &str) -> String {
+    let value = value.replace('"', "");
+    if value.contains(|c: char| c.is_whitespace() || c == '(' || c == ')') {
+        format!("\"{value}\"")
+    } else {
+        value
+    }
+}
+
+/// A day AQS understands, written the documented `M/D/YYYY`, in `zone`.
+fn ews_date<Tz: TimeZone>(at: i64, zone: &Tz) -> String {
+    match zone.timestamp_millis_opt(at).single() {
+        Some(date) => {
+            let date = date.date_naive();
+            format!("{}/{}/{}", date.month(), date.day(), date.year())
+        }
+        None => String::new(),
+    }
+}
+
+fn ews_part<Tz: TimeZone>(expr: &Expr, zone: &Tz, nested: bool) -> Part<String> {
+    match expr {
+        Expr::Text(Text {
+            words,
+            column,
+            phrase,
+            ..
+        }) if !words.is_empty() => {
+            let words = if *phrase {
+                format!("\"{}\"", words.replace('"', ""))
+            } else {
+                ews_word(words)
+            };
+            Part::Some(match column {
+                Some("subject") => format!("subject:({words})"),
+                Some("body") => format!("body:({words})"),
+                _ => words,
+            })
+        }
+        Expr::Text(_) => Part::All,
+        Expr::Filter(filter) => match filter {
+            // The folders searched carry these.
+            Filter::In(_) | Filter::Anywhere => Part::All,
+            Filter::From(from) => Part::Some(format!("from:({})", ews_word(from))),
+            Filter::To(to) => Part::Some(format!("to:({})", ews_word(to))),
+            Filter::Unread => Part::Some("isread:false".to_owned()),
+            Filter::Starred => Part::Some("isflagged:true".to_owned()),
+            Filter::HasAttachment => Part::Some("hasattachment:true".to_owned()),
+            // AQS dates are whole days, so both bounds widen to the day:
+            // a match too many is better than a missed one.
+            Filter::Before(at) => Part::Some(format!("received:<={}", ews_date(*at, zone))),
+            Filter::After(at) => Part::Some(format!("received:>={}", ews_date(*at, zone))),
+            Filter::Larger(size) => Part::Some(format!("size:>={size}")),
+            Filter::Smaller(size) => Part::Some(format!("size:<{size}")),
+            Filter::Filename(name) => Part::Some(format!("attachment:({})", ews_word(name))),
+        },
+        Expr::Not(inner) => ews_part(inner, zone, true).not(|inner| format!("NOT {inner}")),
+        Expr::And(parts) => {
+            let joined = Part::all_of(
+                parts
+                    .iter()
+                    .map(|part| ews_part(part, zone, true))
+                    .collect(),
+                |parts| parts.join(" AND "),
+            );
+            match joined {
+                Part::Some(query) if nested => Part::Some(format!("({query})")),
+                other => other,
+            }
+        }
+        Expr::Or(parts) => {
+            let many = parts.len() > 1;
+            let joined = Part::any_of(
+                parts
+                    .iter()
+                    .map(|part| ews_part(part, zone, true))
+                    .collect(),
+                |parts| parts.join(" OR "),
+            );
+            match joined {
+                Part::Some(query) if many => Part::Some(format!("({query})")),
+                other => other,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,14 +589,14 @@ mod tests {
 
     #[test]
     fn imap_searches_the_folders_a_query_keeps_to() {
-        assert_eq!(imap_folders(&tree("invoice")), Folders::Usual);
+        assert_eq!(server_folders(&tree("invoice")), Folders::Usual);
         assert_eq!(
-            imap_folders(&tree("in:sent invoice")),
+            server_folders(&tree("in:sent invoice")),
             Folders::Roles(vec!["sent"])
         );
-        assert_eq!(imap_folders(&tree("in:anywhere invoice")), Folders::All);
+        assert_eq!(server_folders(&tree("in:anywhere invoice")), Folders::All);
         // Under OR the folder doesn't keep every match: the usual folders.
-        assert_eq!(imap_folders(&tree("in:sent OR from:ana")), Folders::Usual);
+        assert_eq!(server_folders(&tree("in:sent OR from:ana")), Folders::Usual);
         assert_eq!(criteria("in:sent invoice"), "TEXT \"invoice\"");
     }
 
@@ -583,6 +682,33 @@ mod tests {
             gmail(&tree("in:anywhere is:starred")),
             "in:anywhere is:starred"
         );
+    }
+
+    #[test]
+    fn exchange_searches_with_aqs() {
+        let zone = FixedOffset::east_opt(3600).unwrap();
+        let query = |query: &str| ews(&tree(query), &zone);
+        assert_eq!(
+            query("invoice from:ana has:attachment"),
+            "invoice AND from:(ana) AND hasattachment:true"
+        );
+        assert_eq!(
+            query("subject:\"next week\" body:plan"),
+            "subject:(\"next week\") AND body:(plan)"
+        );
+        assert_eq!(
+            query("dinner OR movie friday"),
+            "(dinner OR movie) AND friday"
+        );
+        assert_eq!(
+            query("report -(draft OR old) -from:billing"),
+            "report AND NOT (draft OR old) AND NOT from:(billing)"
+        );
+        assert_eq!(
+            query("after:2026/01/05 larger:10M filename:pdf in:archive"),
+            "received:>=1/5/2026 AND size:>=10000000 AND attachment:(pdf)"
+        );
+        assert_eq!(query("in:anywhere is:starred"), "isflagged:true");
     }
 }
 

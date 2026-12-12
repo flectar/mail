@@ -1,6 +1,6 @@
 # Design system
 
-Flectar Mail's controls are one system. A button, a text field, a select and a
+Better Mail's controls are one system. A button, a text field, a select and a
 row of tabs share their sizes, corners, edges, type and focus ring, so they look
 like they belong together wherever they meet. The values follow
 [shadcn/ui](https://ui.shadcn.com) (its `new-york-v4` components), drawn with

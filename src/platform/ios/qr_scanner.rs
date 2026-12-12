@@ -1,4 +1,4 @@
-//! Scanning a QR code with the camera, to pair devices in Flectar Mail Sync
+//! Scanning a QR code with the camera, to pair devices in Better Mail Sync
 //! (platform/ios/QrScanner.m). iOS asks for camera access the first time.
 use crate::{QrScannerHost, ScanError, ScanFuture, ScanResult, ScanTexts};
 use std::ffi::{CStr, CString, c_char, c_int};

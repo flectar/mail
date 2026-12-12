@@ -1,6 +1,6 @@
 # Platform architecture
 
-Flectar Mail is one shared application with thin, per-platform hosts.
+Better Mail is one shared application with thin, per-platform hosts.
 
 | Layer | Location | Contains |
 | --- | --- | --- |

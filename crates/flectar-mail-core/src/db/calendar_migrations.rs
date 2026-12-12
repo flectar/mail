@@ -161,6 +161,9 @@ CREATE INDEX idx_calendar_actions_due
     Migration::Plain(include_str!("migrations/calendar_011_handed_reminders.sql")),
     Migration::Plain(include_str!("migrations/calendar_012_shared_calendars.sql")),
     Migration::Plain(include_str!("migrations/calendar_013_server_copies.sql")),
+    Migration::TableRebuild(include_str!(
+        "migrations/calendar_014_ews_connections.sql"
+    )),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 

@@ -390,7 +390,7 @@ export global I18n {
         if (key == "Rule applied to {} messages.") { return @tr("Rule applied to one message." | "Rule applied to {0} messages." % round(argument.to-float()), argument); }
         if (key == "Cleanup preference saved.") { return @tr("Cleanup preference saved."); }
         if (key == "Could not save the cleanup preference: {}") { return @tr("Could not save the cleanup preference: {}", argument); }
-        if (key == "Allow Flectar Mail to change Outlook settings in your browser.") { return @tr("Allow Flectar Mail to change Outlook settings in your browser."); }
+        if (key == "Allow Better Mail to change Outlook settings in your browser.") { return @tr("Allow Better Mail to change Outlook settings in your browser."); }
         if (key == "Could not run the rules on the server: {}") { return @tr("Could not run the rules on the server: {}", argument); }
         if (key == "Notification preferences are active for this session.") { return @tr("Notification preferences are active for this session."); }
         if (key == "Notification preferences saved.") { return @tr("Notification preferences saved."); }
@@ -567,26 +567,26 @@ export global I18n {
         if (key == "Saving close behavior…") { return @tr("Saving close behavior…"); }
         if (key == "Tray icon updated for this session.") { return @tr("Tray icon updated for this session."); }
         if (key == "Startup changes require local mail data.") { return @tr("Startup changes require local mail data."); }
-        if (key == "Flectar Mail will show its icon in the system tray.") { return @tr("Flectar Mail will show its icon in the system tray."); }
-        if (key == "Flectar Mail will no longer show its icon in the system tray.") { return @tr("Flectar Mail will no longer show its icon in the system tray."); }
+        if (key == "Better Mail will show its icon in the system tray.") { return @tr("Better Mail will show its icon in the system tray."); }
+        if (key == "Better Mail will no longer show its icon in the system tray.") { return @tr("Better Mail will no longer show its icon in the system tray."); }
         if (key == "Could not save tray icon preference: {}") { return @tr("Could not save tray icon preference: {}", argument); }
-        if (key == "Flectar Mail will start in the system tray when you sign in.") { return @tr("Flectar Mail will start in the system tray when you sign in."); }
-        if (key == "Flectar Mail will start in the background when you sign in.") { return @tr("Flectar Mail will start in the background when you sign in."); }
-        if (key == "Flectar Mail will open its window when you sign in.") { return @tr("Flectar Mail will open its window when you sign in."); }
-        if (key == "Closing the window will now keep Flectar Mail in the tray.") { return @tr("Closing the window will now keep Flectar Mail in the tray."); }
-        if (key == "Closing the window will now quit Flectar Mail.") { return @tr("Closing the window will now quit Flectar Mail."); }
-        if (key == "Closing the window will now keep Flectar Mail running in the background.") { return @tr("Closing the window will now keep Flectar Mail running in the background."); }
-        if (key == "Your desktop did not allow Flectar Mail to run in the background.") { return @tr("Your desktop did not allow Flectar Mail to run in the background."); }
+        if (key == "Better Mail will start in the system tray when you sign in.") { return @tr("Better Mail will start in the system tray when you sign in."); }
+        if (key == "Better Mail will start in the background when you sign in.") { return @tr("Better Mail will start in the background when you sign in."); }
+        if (key == "Better Mail will open its window when you sign in.") { return @tr("Better Mail will open its window when you sign in."); }
+        if (key == "Closing the window will now keep Better Mail in the tray.") { return @tr("Closing the window will now keep Better Mail in the tray."); }
+        if (key == "Closing the window will now quit Better Mail.") { return @tr("Closing the window will now quit Better Mail."); }
+        if (key == "Closing the window will now keep Better Mail running in the background.") { return @tr("Closing the window will now keep Better Mail running in the background."); }
+        if (key == "Your desktop did not allow Better Mail to run in the background.") { return @tr("Your desktop did not allow Better Mail to run in the background."); }
         if (key == "Could not save close behavior: {}") { return @tr("Could not save close behavior: {}", argument); }
-        if (key == "Flectar Mail will start when you sign in.") { return @tr("Flectar Mail will start when you sign in."); }
-        if (key == "Flectar Mail is now your default email app.") { return @tr("Flectar Mail is now your default email app."); }
-        if (key == "Choose Flectar Mail for MAILTO in Windows Settings to finish.") { return @tr("Choose Flectar Mail for MAILTO in Windows Settings to finish."); }
+        if (key == "Better Mail will start when you sign in.") { return @tr("Better Mail will start when you sign in."); }
+        if (key == "Better Mail is now your default email app.") { return @tr("Better Mail is now your default email app."); }
+        if (key == "Choose Better Mail for MAILTO in Windows Settings to finish.") { return @tr("Choose Better Mail for MAILTO in Windows Settings to finish."); }
         if (key == "Windows no longer offers this copy for email links.") { return @tr("Windows no longer offers this copy for email links."); }
         if (key == "Could not change the default email app: {}") { return @tr("Could not change the default email app: {}", argument); }
-        if (key == "Flectar Mail will no longer start when you sign in.") { return @tr("Flectar Mail will no longer start when you sign in."); }
+        if (key == "Better Mail will no longer start when you sign in.") { return @tr("Better Mail will no longer start when you sign in."); }
         if (key == "Could not change startup behavior: {}") { return @tr("Could not change startup behavior: {}", argument); }
-        if (key == "Allow Flectar Mail under Login Items in System Settings to finish.") { return @tr("Allow Flectar Mail under Login Items in System Settings to finish."); }
-        if (key == "Turn on Flectar Mail under Startup apps in Windows Settings to finish.") { return @tr("Turn on Flectar Mail under Startup apps in Windows Settings to finish."); }
+        if (key == "Allow Better Mail under Login Items in System Settings to finish.") { return @tr("Allow Better Mail under Login Items in System Settings to finish."); }
+        if (key == "Turn on Better Mail under Startup apps in Windows Settings to finish.") { return @tr("Turn on Better Mail under Startup apps in Windows Settings to finish."); }
         return "";
     }
 
@@ -668,8 +668,8 @@ export global I18n {
 
     ui-message-data(key, argument, second-argument, third-argument) => {
         if (key == "Connect an account before creating a backup.") { return @tr("Connect an account before creating a backup."); }
-        if (key == "Export Flectar Mail account backup") { return @tr("Export Flectar Mail account backup"); }
-        if (key == "Flectar Mail backup") { return @tr("Flectar Mail backup"); }
+        if (key == "Export Better Mail account backup") { return @tr("Export Better Mail account backup"); }
+        if (key == "Better Mail backup") { return @tr("Better Mail backup"); }
         if (key == "Import accounts and mail") { return @tr("Import accounts and mail"); }
         if (key == "Choose a Thunderbird profile or a folder of mail") { return @tr("Choose a Thunderbird profile or a folder of mail"); }
         if (key == "Imported messages") { return @tr("Imported messages"); }
@@ -678,7 +678,7 @@ export global I18n {
         if (key == "Could not export backup: {}") { return @tr("Could not export backup: {}", argument); }
         if (key == "Local data storage is unavailable. Retry startup.") { return @tr("Local data storage is unavailable. Retry startup."); }
         if (key == "Creating verified database snapshot…") { return @tr("Creating verified database snapshot…"); }
-        if (key == "All local Flectar Mail data was deleted.") { return @tr("All local Flectar Mail data was deleted."); }
+        if (key == "All local Better Mail data was deleted.") { return @tr("All local Better Mail data was deleted."); }
         if (key == "Could not delete all local data: {}") { return @tr("Could not delete all local data: {}", argument); }
         if (key == "Deleting local accounts and cached data…") { return @tr("Deleting local accounts and cached data…"); }
         return "";
@@ -719,7 +719,7 @@ export global I18n {
         if (key == "Calendar shown and syncing.") { return @tr("Calendar shown and syncing."); }
         if (key == "Calendar hidden and sync paused.") { return @tr("Calendar hidden and sync paused."); }
         if (key == "Calendar update failed: {}") { return @tr("Calendar update failed: {}", argument); }
-        if (key == "Only events created in Flectar Mail can be deleted.") { return @tr("Only events created in Flectar Mail can be deleted."); }
+        if (key == "Only events created in Better Mail can be deleted.") { return @tr("Only events created in Better Mail can be deleted."); }
         if (key == "Calendar storage is unavailable.") { return @tr("Calendar storage is unavailable."); }
         if (key == "Could not delete event: {}") { return @tr("Could not delete event: {}", argument); }
         if (key == "Event deleted, but refresh failed: {}") { return @tr("Event deleted, but refresh failed: {}", argument); }
@@ -1035,14 +1035,14 @@ export global I18n {
         if (key == "{} accounts") { return @tr("{n} account" | "{n} accounts" % round(argument.to-float())); }
         if (key == "{} · from {}") { return @tr("{} · from {}", argument, second-argument); }
         if (key == "{} · until {}") { return @tr("{} · until {}", argument, second-argument); }
-        if (key == "POP3 accounts can't have automatic replies from Flectar Mail. Your provider's webmail may offer them.") { return @tr("POP3 accounts can't have automatic replies from Flectar Mail. Your provider's webmail may offer them."); }
-        if (key == "Flectar Mail can't set a shared mailbox's automatic replies. In Outlook on the web, open the mailbox with Open another mailbox, then set them in its settings.") { return @tr("Flectar Mail can't set a shared mailbox's automatic replies. In Outlook on the web, open the mailbox with Open another mailbox, then set them in its settings."); }
-        if (key == "Flectar Mail can't set this account's automatic replies yet. Your provider's webmail can.") { return @tr("Flectar Mail can't set this account's automatic replies yet. Your provider's webmail can."); }
+        if (key == "POP3 accounts can't have automatic replies from Better Mail. Your provider's webmail may offer them.") { return @tr("POP3 accounts can't have automatic replies from Better Mail. Your provider's webmail may offer them."); }
+        if (key == "Better Mail can't set a shared mailbox's automatic replies. In Outlook on the web, open the mailbox with Open another mailbox, then set them in its settings.") { return @tr("Better Mail can't set a shared mailbox's automatic replies. In Outlook on the web, open the mailbox with Open another mailbox, then set them in its settings."); }
+        if (key == "Better Mail can't set this account's automatic replies yet. Your provider's webmail can.") { return @tr("Better Mail can't set this account's automatic replies yet. Your provider's webmail can."); }
         if (key == "Gmail answers each sender once, and again after four days. Mailing lists and spam get no reply.") { return @tr("Gmail answers each sender once, and again after four days. Mailing lists and spam get no reply."); }
         if (key == "Outlook answers each sender once while replies are on.") { return @tr("Outlook answers each sender once while replies are on."); }
         if (key == "Your server answers each sender once every few days, and never mailing lists.") { return @tr("Your server answers each sender once every few days, and never mailing lists."); }
         if (key == "Your server answers each sender once, and again after four days. Mailing lists and spam get no reply.") { return @tr("Your server answers each sender once, and again after four days. Mailing lists and spam get no reply."); }
-        if (key == "Flectar Mail found no way to set automatic replies on this account's server. Your provider's webmail may offer them.") { return @tr("Flectar Mail found no way to set automatic replies on this account's server. Your provider's webmail may offer them."); }
+        if (key == "Better Mail found no way to set automatic replies on this account's server. Your provider's webmail may offer them.") { return @tr("Better Mail found no way to set automatic replies on this account's server. Your provider's webmail may offer them."); }
         if (key == "Checking whether this account's server can send automatic replies…") { return @tr("Checking whether this account's server can send automatic replies…"); }
         if (key == "Couldn't check this account's server: {}") { return @tr("Couldn't check this account's server: {}", argument); }
         if (key == "Outlook needs a last day with a first day.") { return @tr("Outlook needs a last day with a first day."); }
@@ -1052,7 +1052,7 @@ export global I18n {
         if (key == "Write the last day as YYYY-MM-DD.") { return @tr("Write the last day as YYYY-MM-DD."); }
         if (key == "The last day comes before the first.") { return @tr("The last day comes before the first."); }
         if (key == "Write the message to send.") { return @tr("Write the message to send."); }
-        if (key == "Allow Flectar Mail to change Gmail settings in your browser.") { return @tr("Allow Flectar Mail to change Gmail settings in your browser."); }
+        if (key == "Allow Better Mail to change Gmail settings in your browser.") { return @tr("Allow Better Mail to change Gmail settings in your browser."); }
         if (key == "Saved.") { return @tr("Saved."); }
         if (key == "Could not save automatic replies: {}") { return @tr("Could not save automatic replies: {}", argument); }
         if (key == "Add app keys in Sign-in settings to enable this provider.") { return @tr("Add app keys in Sign-in settings to enable this provider."); }
@@ -1166,7 +1166,7 @@ export component ComposerWindow inherits Window {
 }
 
 export component AppWindow inherits Window {
-    title: @tr("Flectar Mail");
+    title: @tr("Better Mail");
     icon: AppIcon.window-image(AppIcon.variant);
     // Windows keeps its native frame and macOS its traffic lights in the
     // integrated frame; only Linux removes the window manager's decorations.
@@ -2214,7 +2214,7 @@ export component AppWindow inherits Window {
             y: (parent.height - self.height) / 2;
             spacing: 12px;
             Text {
-                text: "Flectar Mail";
+                text: "Better Mail";
                 color: root.title-color;
                 font-size: TypeScale.heading;
                 font-weight: 600;
@@ -3194,8 +3194,8 @@ export component AppWindow inherits Window {
             : @tr("Run replies before your filters?");
         subject: AutoReplies.question == "replace" ? "" : AutoReplies.question-script;
         description: AutoReplies.question == "replace"
-            ? @tr("The automatic replies script Flectar Mail keeps on your server was changed outside Flectar Mail.")
-            : @tr("Your server runs this filter script of yours. Flectar Mail would run the automatic replies first, then your script, unchanged.");
+            ? @tr("The automatic replies script Better Mail keeps on your server was changed outside Better Mail.")
+            : @tr("Your server runs this filter script of yours. Better Mail would run the automatic replies first, then your script, unchanged.");
         detail: AutoReplies.question == "replace"
             ? @tr("Saving replaces those changes with what you set here.")
             : @tr("Your filters keep running, also once replies are off.");
@@ -3443,7 +3443,7 @@ export component AppWindow inherits Window {
                 padding: parent.cramped ? 12px : 24px;
                 spacing: parent.cramped ? 8px : 12px;
                 Text {
-                    text: @tr("Flectar Mail could not open local storage");
+                    text: @tr("Better Mail could not open local storage");
                     color: root.title-color;
                     font-size: TypeScale.heading;
                     font-weight: 700;

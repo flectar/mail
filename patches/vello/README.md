@@ -5,7 +5,7 @@ path, and takes the strike for every glyph it covers, at any size, even when
 the glyph has an outline. Calibri and Cambria pair their outlines with
 monochrome `EBLC`/`EBDT` strikes. Their byte-aligned masks are skipped as
 unsupported, so the glyph is never drawn, and bit-aligned masks are drawn
-white. In Flectar Mail's GPU mode, mail set in Calibri lost most of its letters
+white. In Better Mail's GPU mode, mail set in Calibri lost most of its letters
 (Mail #342, [Vello #2019](https://github.com/linebender/vello/issues/2019)).
 The CPU mode was fine because Vello CPU falls back to the outline.
 

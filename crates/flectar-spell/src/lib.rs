@@ -271,7 +271,7 @@ mod tests {
         speller.cache().build(&en_us).unwrap();
         let check = || {
             speller
-                .check("Flectar Mail", std::slice::from_ref(&en_us), &[], |_| false)
+                .check("Better Mail", std::slice::from_ref(&en_us), &[], |_| false)
                 .unwrap()
         };
         assert_eq!(check().len(), 1);

@@ -75,7 +75,7 @@ export component OnboardingView inherits Rectangle {
     callback start-oauth(string);
     callback cancel-oauth();
     callback import-accounts();
-    // Join Flectar Mail Sync with a code from another device or the recovery
+    // Join Better Mail Sync with a code from another device or the recovery
     // code: "code" or "recovery".
     callback join-sync(string);
     in property <string> privacy-policy-url;
@@ -148,13 +148,13 @@ export component OnboardingView inherits Rectangle {
                     height: root.account-form-open ? 40px : 62px;
                     source: AppIcon.logo(AppIcon.variant);
                     image-fit: contain;
-                    accessible-label: @tr("Flectar Mail logo");
+                    accessible-label: @tr("Better Mail logo");
                 }
                 Rectangle { horizontal-stretch: 1; }
             }
             Rectangle { height: root.account-form-open ? 12px : 22px; }
             Text {
-                text: @tr("Flectar Mail");
+                text: @tr("Better Mail");
                 color: root.title-color;
                 font-size: TypeScale.display-large;
                 font-weight: 600;
@@ -247,7 +247,7 @@ export component OnboardingView inherits Rectangle {
                     enabled: !root.account-setup-in-progress && !root.oauth-in-progress && !root.oauth-settings-saving;
                     clicked => { root.oauth-setup-open = true; }
                 }
-                // A new device can get its accounts from Flectar Mail Sync
+                // A new device can get its accounts from Better Mail Sync
                 // instead of setting them up again.
                 Rectangle { height: 8px; }
                 Text {
@@ -398,6 +398,14 @@ export component OnboardingView inherits Rectangle {
                         primary: root.account-protocol == "jmap";
                         clicked => { root.choose-protocol("jmap"); }
                     }
+                    Button {
+                        horizontal-stretch: 1;
+                        height: root.button-height;
+                        text: @tr("Exchange");
+                        enabled: !root.account-setup-in-progress;
+                        primary: root.account-protocol == "ews";
+                        clicked => { root.choose-protocol("ews"); }
+                    }
                 }
                 if root.account-protocol == "jmap" : LineEdit {
                     height: root.button-height;
@@ -417,10 +425,10 @@ export component OnboardingView inherits Rectangle {
                     FormField {
                         enabled: !root.account-setup-in-progress;
                         horizontal-stretch: 1;
-                        label: root.account-protocol == "pop3" ? @tr("POP3 server") : @tr("IMAP server");
+                        label: root.account-protocol == "pop3" ? @tr("POP3 server") : root.account-protocol == "ews" ? @tr("Exchange server") : @tr("IMAP server");
                         label-color: root.muted-text;
                         value <=> root.incoming-host;
-                        placeholder: root.account-protocol == "pop3" ? @tr("POP3 server") : @tr("IMAP server");
+                        placeholder: root.account-protocol == "pop3" ? @tr("POP3 server") : root.account-protocol == "ews" ? @tr("owa.example.com") : @tr("IMAP server");
                     }
                     FormField {
                         enabled: !root.account-setup-in-progress;
@@ -432,7 +440,7 @@ export component OnboardingView inherits Rectangle {
                         placeholder: MailPorts.incoming(root.account-protocol, root.incoming-security);
                     }
                 }
-                if root.account-protocol != "jmap" && root.account-sends-mail : HorizontalBox {
+                if root.account-protocol != "jmap" && root.account-protocol != "ews" && root.account-sends-mail : HorizontalBox {
                     height: 60px;
                     padding: 0px;
                     spacing: 8px;
@@ -458,7 +466,11 @@ export component OnboardingView inherits Rectangle {
                     text: @tr("Proton Bridge: use the local servers, ports and password shown in Bridge, and match its encryption settings.");
                     color: root.muted-text; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
                 }
-                if root.account-protocol != "jmap" : MailSecurityFields {
+                if root.account-protocol == "ews" : Text {
+                    text: @tr("Exchange Web Services over HTTPS. Sign in with your domain account.");
+                    color: root.muted-text; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
+                }
+                if root.account-protocol != "jmap" && root.account-protocol != "ews" : MailSecurityFields {
                     incoming-protocol: root.account-protocol;
                     incoming-security <=> root.incoming-security;
                     smtp-security <=> root.smtp-security;
@@ -469,7 +481,7 @@ export component OnboardingView inherits Rectangle {
                     certificate-pem <=> root.trusted-certificate-pem;
                     import-certificate => { root.import-mail-certificate(); }
                 }
-                if root.account-protocol != "jmap" : MailAdvancedFields {
+                if root.account-protocol != "jmap" && root.account-protocol != "ews" : MailAdvancedFields {
                     incoming-protocol: root.account-protocol;
                     expanded <=> root.advanced-open;
                     sends-mail <=> root.account-sends-mail;

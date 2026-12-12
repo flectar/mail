@@ -3,7 +3,7 @@
 ## Wayland file drops
 
 Slint 1.19 still runs on winit 0.30, which doesn't report files dragged onto a
-window on Wayland. Files dragged from a file manager onto Flectar Mail did
+window on Wayland. Files dragged from a file manager onto Better Mail did
 nothing there, in the Flatpak too. The clipboard's own data device takes those
 drags instead (see `patches/smithay-clipboard/README.md`), and this patch hands
 them to the window as the `HoveredFile`, `HoveredFileCancelled` and
@@ -40,7 +40,7 @@ larger screen opened partly below the screen edge or behind the taskbar
 taller than a 1366 by 768 screen, and at 125% scale on a 1920 by 1080 screen it
 leaves no room for the offset Windows places it at. Its client area also came
 out taller than asked by the caption, because winit adds a standard frame to
-the size and Flectar Mail's window draws its own title bar. The bottom of the
+the size and Better Mail's window draws its own title bar. The bottom of the
 window, with the last rows of the mail list, stayed out of reach until the
 window was moved. In alpha.7 that part also stayed white once the window was
 moved onto the screen, which Slint 1.19 and the DXGI presenter fixed.
@@ -51,7 +51,7 @@ work area in the same way.
 
 ## Windows that come back from the tray
 
-Flectar Mail destroys its window when it goes to the tray (`src/desktop.rs`),
+Better Mail destroys its window when it goes to the tray (`src/desktop.rs`),
 and Slint creates it again on show at its preferred size. The size the user
 gave the window was lost, and so was the size a maximized window goes back to
 when restored. On Windows Server 2025, a window closed from the taskbar while
@@ -64,9 +64,9 @@ no longer allows that.
 
 ## Windows that open at the size they had
 
-Flectar Mail gives its main window the size it had when it was last closed
+Better Mail gives its main window the size it had when it was last closed
 (Mail #254), as Slint's `set_size` before the window is shown. That size is the
-client area's, and winit makes a frame for it with a caption. Flectar Mail's
+client area's, and winit makes a frame for it with a caption. Better Mail's
 window draws its own title bar, so on Windows its client area came out taller
 than the saved size by the caption and the top border, the same as for the
 preferred size before patch 0005, and it grew by that much at every start.
@@ -118,7 +118,7 @@ Windows before its first frame, after Slint gave it its preferred size. When
 the window doesn't fit in the work area of the monitor that Windows put it on,
 it moves inside and shrinks as far as needed. The patch sets the outer frame
 itself, from the borders the window actually has, so the client area gets the
-size Slint asked for. Flectar Mail's window keeps only the side and bottom
+size Slint asked for. Better Mail's window keeps only the side and bottom
 borders of the standard frame. A minimized window is left alone. Slint shows a
 hidden window again where the user left it, unless it is on no monitor at all,
 for example after the monitor it was on was disconnected. The Windows packaging
@@ -135,7 +135,7 @@ work area changed while it was hidden, as after a resolution change, or when it
 is on no monitor at all. Elsewhere the window is created at the size it had,
 which `suspend()` saved, unless it was maximized or full screen, since that
 size isn't the one it is restored to. A size or position the application sets
-while the window is hidden wins. Flectar Mail maximizes the window again itself
+while the window is hidden wins. Better Mail maximizes the window again itself
 (`src/window_controller.rs`).
 
 `0007-windows-frame-a-size-set-before-showing.patch` keeps a size the
@@ -143,7 +143,7 @@ application sets while a window has no native window, and on Windows passes it
 to patch 0005's check when the window is shown, as the preferred size is. The
 frame is then set from the borders the window actually has, so the client area
 gets that size. A window created maximized would be shown at once and remember
-the frame winit made, so Flectar Mail maximizes its window only after showing
+the frame winit made, so Better Mail maximizes its window only after showing
 it (`src/window_places.rs`).
 
 `0008-read-the-window-icon-only-where-it-is-shown.patch` leaves the `icon`
@@ -176,7 +176,7 @@ checks that the root, Android and OpenHarmony workspaces patch the crate, that
 their lockfiles resolve it locally for Slint 1.19.0, and the smithay-clipboard
 pin.
 
-When Flectar Mail moves to a Slint release on winit 0.31, the file drop patch
+When Better Mail moves to a Slint release on winit 0.31, the file drop patch
 goes together with smithay-clipboard, as `patches/smithay-clipboard/README.md`
 lists. The frame patches stay until a Slint release paces and presents software
 frames the same way, and the window patches until it places windows in the work

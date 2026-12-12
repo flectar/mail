@@ -5,7 +5,7 @@ it didn't before. Two places of that code convert a rect to the renderer's `i16`
 coordinates before cutting it to what is in view. A rounded clip scrolled more
 than 32767 physical pixels away, such as an avatar in a long conversation, or a
 rectangle inside a rounded clip that is taller than that, then panics in
-euclid's `cast`. Flectar Mail's CPU mode, the default, crashed on long messages
+euclid's `cast`. Better Mail's CPU mode, the default, crashed on long messages
 and threads. The reader tests in `src/reader_validation.rs` caught it.
 
 ## Sources and adaptation

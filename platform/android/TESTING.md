@@ -96,7 +96,7 @@ Google sign-in never sends a client ID. Play services finds the Google Cloud
 project from the package and the signing certificate, and Google lets only one
 project register each such pair. A copy signed with the pinned release key
 offers Gmail sign-in only when the build bundles
-`FLECTAR_GOOGLE_ANDROID_CLIENT_ID`, which says that Flectar Mail's project is
+`FLECTAR_GOOGLE_ANDROID_CLIENT_ID`, which says that Better Mail's project is
 ready for it, so production builds may leave it out. A copy signed with any
 other key offers it always, and Sign-in settings show the package name and
 the key's SHA-1 to register in the signer's own project. Tokens already granted

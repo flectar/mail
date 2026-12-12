@@ -1715,7 +1715,7 @@ pub struct PlatformContext {
     /// The system's spell checker, where the app has none of its own for the
     /// platform: Android's. `None` elsewhere.
     pub spelling: Option<Arc<dyn SpellingHost>>,
-    /// The phone's QR code scanner, for pairing devices in Flectar Mail
+    /// The phone's QR code scanner, for pairing devices in Better Mail
     /// Sync. `None` on computers, which show codes but don't scan them.
     pub qr_scanner: Option<Arc<dyn QrScannerHost>>,
     pub paths: Paths,
@@ -1848,7 +1848,7 @@ fn startup_diagnostic_id(error: &str) -> String {
 
 fn startup_diagnostics(paths: &Paths, diagnostic_id: &str, error: &str) -> String {
     format!(
-        "Flectar Mail {}\nplatform={}\nabi={}\ndiagnostic_id={}\nmail_db={}\ncalendar_db={}\nmail_db_exists={}\ncalendar_db_exists={}\nstartup_error={}\n",
+        "Better Mail {}\nplatform={}\nabi={}\ndiagnostic_id={}\nmail_db={}\ncalendar_db={}\nmail_db_exists={}\ncalendar_db_exists={}\nstartup_error={}\n",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,
@@ -1946,7 +1946,7 @@ fn spawn_startup_load(
 }
 
 /// Keep the launcher's activation token and clear it from the environment,
-/// so programs Flectar Mail starts do not inherit it.
+/// so programs Better Mail starts do not inherit it.
 ///
 /// # Safety
 ///
@@ -2011,11 +2011,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             Ok(Acquired::Forwarded) => return Ok(()),
             Ok(Acquired::Unresponsive(error)) => {
                 return Err(
-                    format!("Flectar Mail is already running but did not respond: {error}").into(),
+                    format!("Better Mail is already running but did not respond: {error}").into(),
                 );
             }
             Err(error) => {
-                eprintln!("could not coordinate with other Flectar Mail processes: {error}");
+                eprintln!("could not coordinate with other Better Mail processes: {error}");
                 None
             }
         }
@@ -3698,7 +3698,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         else {
             undo::warn(
                 &app,
-                UiMessage::plain("Only events created in Flectar Mail can be deleted."),
+                UiMessage::plain("Only events created in Better Mail can be deleted."),
             );
             return;
         };
@@ -7279,7 +7279,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 return;
             };
             // An account without an SMTP server only receives mail (#252).
-            let sends_mail = mail_protocol == MailProtocol::Jmap || app.get_account_sends_mail();
+            // Exchange sends through EWS itself, so its form has no SMTP
+            // server either.
+            let sends_mail = match mail_protocol {
+                MailProtocol::Jmap => true,
+                MailProtocol::Ews => false,
+                _ => app.get_account_sends_mail(),
+            };
             let port = |value: &str| value.trim().parse::<u16>().ok().filter(|port| *port > 0);
             let (incoming_port, smtp_port, progress) = match mail_protocol {
                 // JMAP discovers its endpoints; the server ports are unused.
@@ -7324,6 +7330,20 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         },
                     )
                 }
+                MailProtocol::Ews => {
+                    let Some(incoming_port) = port(&incoming_port) else {
+                        app.set_sync_status(UiMessage::plain(
+                            "Exchange port must be between 1 and 65535.",
+                        ));
+                        return;
+                    };
+                    // EWS is HTTPS; there is no SMTP server to test.
+                    (
+                        incoming_port,
+                        0,
+                        UiMessage::plain("Testing the Exchange connection…"),
+                    )
+                }
                 MailProtocol::Gmail | MailProtocol::Local => {
                     unsupported();
                     return;
@@ -7360,7 +7380,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     smtp_login,
                     smtp_username: Some(app.get_smtp_username().trim().to_owned())
                         .filter(|username| !username.is_empty()),
-                    ..MailConnectionSettings::new(incoming_security, smtp_security)
+                    ..MailConnectionSettings::new(
+                        // EWS is HTTPS, whatever the form showed.
+                        if mail_protocol == MailProtocol::Ews {
+                            ConnectionSecurity::Tls
+                        } else {
+                            incoming_security
+                        },
+                        smtp_security,
+                    )
                 },
             };
             app.set_account_setup_in_progress(true);

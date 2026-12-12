@@ -6,7 +6,7 @@
 //! goes there when it has one condition on a whole address, or several any
 //! of which will do, each then an inbox rule of its own.
 //!
-//! The app's inbox rules are named "Flectar Mail: " and the rule's name, run
+//! The app's inbox rules are named "Better Mail: " and the rule's name, run
 //! after the user's own in the app's order, and stop the rules when they file
 //! mail away, as the app's rules do.
 
@@ -31,7 +31,7 @@ use std::time::Duration;
 const GRAPH: &str = "https://graph.microsoft.com/v1.0";
 /// Begins the names of the app's inbox rules, which tells them from the
 /// user's own.
-const PREFIX: &str = "Flectar Mail: ";
+const PREFIX: &str = "Better Mail: ";
 /// What an id must not hold as it is in a URL's path.
 const SEGMENT: &AsciiSet = &CONTROLS
     .add(b' ')

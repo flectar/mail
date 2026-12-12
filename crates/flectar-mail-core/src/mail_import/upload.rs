@@ -92,6 +92,9 @@ enum Remote {
         /// import it like mail that arrives.
         insert: bool,
     },
+    Ews {
+        client: Option<crate::exchange::client::EwsClient>,
+    },
 }
 
 impl crate::Core {
@@ -125,6 +128,7 @@ impl crate::Core {
                     "mail kept on this device is not uploaded".into(),
                 ));
             }
+            MailProtocol::Ews => Remote::Ews { client: None },
         };
         // Folders made elsewhere since the account last synced are used,
         // not made again.
@@ -152,6 +156,9 @@ impl crate::Core {
                 jmap::sync::sync_mailboxes(&self.sync_ctx(), account_id, client).await?;
             }
             Remote::Gmail { uploader, .. } => uploader.refresh_labels().await?,
+            // Folders are created as they are needed, over connections of
+            // their own, and the account syncs its folder tree afterwards.
+            Remote::Ews { .. } => {}
         }
         let targets = self
             .upload_targets(account_id, &source.folders, &chosen, &parent_folder)
@@ -295,6 +302,7 @@ impl crate::Core {
                             "mail kept on this device is not uploaded".into(),
                         ));
                     }
+                    MailProtocol::Ews => Remote::Ews { client: None },
                 };
                 entry.insert((config, remote))
             }
@@ -533,6 +541,10 @@ impl crate::Core {
                     )
                     .await
                 }
+                Remote::Ews { client } => {
+                    self.ews_upload(config, client, message, target, seen, flagged)
+                        .await
+                }
             };
             match result {
                 Err(error) if attempt < RETRIES && retryable(&error) => {
@@ -556,6 +568,7 @@ impl crate::Core {
                         }
                         Remote::Jmap { client } => *client = None,
                         Remote::Gmail { .. } => {}
+                        Remote::Ews { client } => *client = None,
                     }
                     tokio::time::sleep(
                         Duration::from_secs(2u64.pow(attempt).min(60))
@@ -769,6 +782,35 @@ impl crate::Core {
         client
             .as_deref_mut()
             .ok_or_else(|| CoreError::Jmap("no JMAP session".into()))
+    }
+
+    async fn ews_upload(
+        &self,
+        config: &AccountConfig,
+        client: &mut Option<crate::exchange::client::EwsClient>,
+        message: &Incoming,
+        target: &Target,
+        seen: bool,
+        flagged: bool,
+    ) -> Result<Outcome> {
+        let folder_id = target.folder_id;
+        let account_id = config.id;
+        let ews_folder = self
+            .db
+            .read(move |conn| repo::ews::folder_id(conn, account_id, folder_id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("the folder on the server".into()))?;
+        let client = match client {
+            Some(client) => client,
+            None => {
+                let connected =
+                    crate::exchange::folders::connect(self.credentials.clone(), config).await?;
+                client.insert(connected)
+            }
+        };
+        crate::exchange::messages::save_message(client, &ews_folder, &message.raw, seen, flagged)
+            .await?;
+        Ok(Outcome::Uploaded)
     }
 
     /// End the upload's connection, let IMAP sync fetch what was uploaded to

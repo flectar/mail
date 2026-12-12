@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="resources/app-icon/flectar-mail-masked.png" width="88" alt="Flectar Mail logo">
+  <img src="resources/app-icon/flectar-mail-masked.png" width="88" alt="Better Mail logo">
   <h1 align="center">
-    Flectar Mail
+    Better Mail
   </h1>
   <p>
     <strong>English</strong> · <a href="docs/readme/README.es.md">Español</a> · <a href="docs/readme/README.de.md">Deutsch</a> ·
@@ -10,7 +10,7 @@
   </p>
   <div align="center">
     <h3>Email, made fast again</h3>
-    <p>Built from the ground up for speed. Flectar Mail delivers native performance, instant startup, and about 20 MB of private memory at idle.</p>
+    <p>Built from the ground up for speed. Better Mail delivers native performance, instant startup, and about 20 MB of private memory at idle.</p>
   </div>
   <p>
     <a href="https://flectar.com">Website</a> ·
@@ -33,14 +33,14 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/desktop-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/desktop-light.png">
-  <img src="resources/screenshots/desktop-light.png" alt="Flectar Mail on macOS showing the unified inbox and message view">
+  <img src="resources/screenshots/desktop-light.png" alt="Better Mail on macOS showing the unified inbox and message view">
 </picture>
 
-Flectar Mail is a lightweight, native home for your email, calendars, and
+Better Mail is a lightweight, native home for your email, calendars, and
 contacts. It is engineered to open instantly, stay responsive, and use a
 fraction of the memory of a typical web-based mail client.
 
-## ❓ Why Flectar Mail?
+## ❓ Why Better Mail?
 
 | Benefit | Details |
 | --- | --- |
@@ -59,7 +59,7 @@ fraction of the memory of a typical web-based mail client.
 
 | Idle, same mailbox | Private memory | Including code and libraries (PSS) | Renders email with |
 | --- | ---: | ---: | --- |
-| **Flectar Mail** | **19.6 – 19.8 MiB** | **101.6 – 101.8 MiB** | Blitz |
+| **Better Mail** | **19.6 – 19.8 MiB** | **101.6 – 101.8 MiB** | Blitz |
 | Geary 46 | 126.1 – 126.2 MiB (+540%) | 309.6 – 311.4 MiB (+205%) | WebKitGTK |
 | Evolution 3.56 | 191.0 – 192.2 MiB (+873%) | 395.0 – 395.9 MiB (+289%) | WebKitGTK |
 | Thunderbird 159 | 244.1 – 248.1 MiB (+1,149%) | 424.4 – 427.1 MiB (+318%) | Gecko |
@@ -70,7 +70,7 @@ fraction of the memory of a typical web-based mail client.
 Measured on Linux with one IMAP account (860 messages), the inbox open and an
 HTML newsletter displayed, 60 seconds after launch, with the default CPU
 renderer. Each range covers two runs, and each percentage shows how much more
-memory an app uses than Flectar Mail, comparing the means of those runs. Every
+memory an app uses than Better Mail, comparing the means of those runs. Every
 process an app starts is counted. Private memory is what Windows Task Manager
 lists as **Memory**. On Windows, with 7 real accounts and about 69,000 unread
 messages, Task Manager showed 37.8 MiB with the window open and 4.2 MiB once
@@ -81,7 +81,7 @@ it was closed to the tray. See
 
 | Email client | Interface | Renders email with | Platforms |
 | --- | --- | --- | --- |
-| **Flectar Mail** | Native Rust app | Blitz, a Rust HTML/CSS renderer; no WebView | Windows, macOS, Linux, Android, iOS (sideloaded) |
+| **Better Mail** | Native Rust app | Blitz, a Rust HTML/CSS renderer; no WebView | Windows, macOS, Linux, Android, iOS (sideloaded) |
 | Thunderbird | Gecko-based desktop app | Gecko | Windows, macOS, Linux, Android |
 | Outlook for Windows | Windows shell with a web UI | Microsoft Edge WebView2 | Windows |
 | Spark | Electron app | Chromium | macOS, Windows, iOS, Android |
@@ -118,14 +118,14 @@ it was closed to the tray. See
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/desktop-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/desktop-light.png">
-          <img src="resources/screenshots/desktop-light.png" alt="Flectar Mail full desktop workspace" width="100%">
+          <img src="resources/screenshots/desktop-light.png" alt="Better Mail full desktop workspace" width="100%">
         </picture>
       </td>
       <td width="50%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/desktop-minimal-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/desktop-minimal-light.png">
-          <img src="resources/screenshots/desktop-minimal-light.png" alt="Flectar Mail minimal desktop workspace" width="100%">
+          <img src="resources/screenshots/desktop-minimal-light.png" alt="Better Mail minimal desktop workspace" width="100%">
         </picture>
       </td>
     </tr>
@@ -148,21 +148,21 @@ it was closed to the tray. See
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/desktop-tabs-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/desktop-tabs-light.png">
-          <img src="resources/screenshots/desktop-tabs-light.png" alt="Flectar Mail with tabs for several conversations, the calendar, contacts, and files" width="100%">
+          <img src="resources/screenshots/desktop-tabs-light.png" alt="Better Mail with tabs for several conversations, the calendar, contacts, and files" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/desktop-thread-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/desktop-thread-light.png">
-          <img src="resources/screenshots/desktop-thread-light.png" alt="Flectar Mail conversation with incoming and replied messages" width="100%">
+          <img src="resources/screenshots/desktop-thread-light.png" alt="Better Mail conversation with incoming and replied messages" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/desktop-profiles-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/desktop-profiles-light.png">
-          <img src="resources/screenshots/desktop-profiles-light.png" alt="Flectar Mail unified inbox with purple and orange profile color markers" width="100%">
+          <img src="resources/screenshots/desktop-profiles-light.png" alt="Better Mail unified inbox with purple and orange profile color markers" width="100%">
         </picture>
       </td>
     </tr>
@@ -186,28 +186,28 @@ it was closed to the tray. See
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/desktop-teal-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/desktop-teal-light.png">
-          <img src="resources/screenshots/desktop-teal-light.png" alt="Flectar Mail teal palette" width="100%">
+          <img src="resources/screenshots/desktop-teal-light.png" alt="Better Mail teal palette" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/desktop-green-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/desktop-green-light.png">
-          <img src="resources/screenshots/desktop-green-light.png" alt="Flectar Mail green palette" width="100%">
+          <img src="resources/screenshots/desktop-green-light.png" alt="Better Mail green palette" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/desktop-purple-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/desktop-purple-light.png">
-          <img src="resources/screenshots/desktop-purple-light.png" alt="Flectar Mail purple palette" width="100%">
+          <img src="resources/screenshots/desktop-purple-light.png" alt="Better Mail purple palette" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/desktop-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/desktop-light.png">
-          <img src="resources/screenshots/desktop-light.png" alt="Flectar Mail custom palette" width="100%">
+          <img src="resources/screenshots/desktop-light.png" alt="Better Mail custom palette" width="100%">
         </picture>
       </td>
     </tr>
@@ -227,14 +227,14 @@ it was closed to the tray. See
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/frameless/macos-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/frameless/macos-light.png">
-          <img src="resources/screenshots/frameless/macos-light.png" alt="Flectar Mail frameless window on macOS" width="100%">
+          <img src="resources/screenshots/frameless/macos-light.png" alt="Better Mail frameless window on macOS" width="100%">
         </picture>
       </td>
       <td width="50%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/frameless/windows-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/frameless/windows-light.png">
-          <img src="resources/screenshots/frameless/windows-light.png" alt="Flectar Mail frameless window on Windows" width="100%">
+          <img src="resources/screenshots/frameless/windows-light.png" alt="Better Mail frameless window on Windows" width="100%">
         </picture>
       </td>
     </tr>
@@ -247,14 +247,14 @@ it was closed to the tray. See
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/frameless/linux-gnome-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/frameless/linux-gnome-light.png">
-          <img src="resources/screenshots/frameless/linux-gnome-light.png" alt="Flectar Mail frameless window on GNOME" width="100%">
+          <img src="resources/screenshots/frameless/linux-gnome-light.png" alt="Better Mail frameless window on GNOME" width="100%">
         </picture>
       </td>
       <td width="50%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/frameless/linux-kde-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/frameless/linux-kde-light.png">
-          <img src="resources/screenshots/frameless/linux-kde-light.png" alt="Flectar Mail frameless window on KDE Plasma" width="100%">
+          <img src="resources/screenshots/frameless/linux-kde-light.png" alt="Better Mail frameless window on KDE Plasma" width="100%">
         </picture>
       </td>
     </tr>
@@ -277,21 +277,21 @@ it was closed to the tray. See
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/desktop-calendar-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/desktop-calendar-light.png">
-          <img src="resources/screenshots/desktop-calendar-light.png" alt="Flectar Mail calendar" width="100%">
+          <img src="resources/screenshots/desktop-calendar-light.png" alt="Better Mail calendar" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/desktop-contacts-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/desktop-contacts-light.png">
-          <img src="resources/screenshots/desktop-contacts-light.png" alt="Flectar Mail contacts" width="100%">
+          <img src="resources/screenshots/desktop-contacts-light.png" alt="Better Mail contacts" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/desktop-files-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="resources/screenshots/desktop-files-light.png">
-          <img src="resources/screenshots/desktop-files-light.png" alt="Flectar Mail files" width="100%">
+          <img src="resources/screenshots/desktop-files-light.png" alt="Better Mail files" width="100%">
         </picture>
       </td>
     </tr>
@@ -302,24 +302,24 @@ it was closed to the tray. See
 
 | Light | Dark |
 | --- | --- |
-| ![Flectar Mail mobile inbox in light mode](resources/screenshots/mobile-light.png) | ![Flectar Mail mobile inbox in dark mode](resources/screenshots/mobile-dark.png) |
+| ![Better Mail mobile inbox in light mode](resources/screenshots/mobile-light.png) | ![Better Mail mobile inbox in dark mode](resources/screenshots/mobile-dark.png) |
 
 ## 🧪 Experimental HTML rendering
 
 > [!WARNING]
-> HTML email rendering is currently the most experimental part of Flectar Mail.
+> HTML email rendering is currently the most experimental part of Better Mail.
 > Some messages, especially those with complex or unusual markup and CSS, may
 > not render correctly yet.
 
-Flectar Mail renders email with [Blitz](https://github.com/DioxusLabs/blitz), a
+Better Mail renders email with [Blitz](https://github.com/DioxusLabs/blitz), a
 Rust HTML/CSS renderer from the Dioxus team, instead of embedding a browser or
 WebView. If a message renders incorrectly, please
 [report it](https://github.com/flectar/mail/issues). Read more about
 [the renderer and the CPU and GPU options](docs/features.md#html-rendering).
 
-## 📥 Get Flectar Mail
+## 📥 Get Better Mail
 
-Flectar Mail is in development and not yet stable. Preview builds are on
+Better Mail is in development and not yet stable. Preview builds are on
 [GitHub Releases](https://github.com/flectar/mail/releases/latest).
 
 > [!WARNING]
@@ -364,7 +364,7 @@ signing, iOS sideloading, and building from source with
 
 ## 🫡 Acknowledgements
 
-Flectar Mail is made possible by the work of these projects and their
+Better Mail is made possible by the work of these projects and their
 contributors:
 
 - [Slint](https://slint.dev/), the native UI toolkit that powers the Flectar

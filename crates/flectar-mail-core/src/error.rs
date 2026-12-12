@@ -30,6 +30,8 @@ pub enum CoreError {
     Jmap(String),
     #[error("pop3 error: {0}")]
     Pop3(String),
+    #[error("ews error: {0}")]
+    Ews(String),
     #[error("send status uncertain: {0}")]
     SendUncertain(String),
     #[error("smtp error: {0}")]
@@ -87,6 +89,7 @@ impl CoreError {
             CoreError::Imap(_) | CoreError::ImapRefused(_) | CoreError::ImapParse(_) => "imap",
             CoreError::Jmap(_) => "jmap",
             CoreError::Pop3(_) => "pop3",
+            CoreError::Ews(_) => "ews",
             CoreError::SendUncertain(_) => "send_uncertain",
             CoreError::Smtp(_) => "smtp",
             CoreError::Tls(_) => "tls",

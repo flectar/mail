@@ -1,6 +1,6 @@
 # Lucide icons
 
-Flectar Mail uses Lucide outlines and custom filled variants. SVGs are generated
+Better Mail uses Lucide outlines and custom filled variants. SVGs are generated
 using the unmodified `lucide-static` 1.46.0 assets in `sources/` and custom recipes.
 Source hashes and outline mappings are recorded in `sources.json`; filled
 mappings are defined in `solid_recipes.py`. Licensing is included in [LICENSE](LICENSE).

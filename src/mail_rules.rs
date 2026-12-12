@@ -628,11 +628,11 @@ impl Controller {
                     app.set_oauth_browser_error(false);
                     app.set_sync_status(if gmail {
                         UiMessage::plain(
-                            "Allow Flectar Mail to change Gmail settings in your browser.",
+                            "Allow Better Mail to change Gmail settings in your browser.",
                         )
                     } else {
                         UiMessage::plain(
-                            "Allow Flectar Mail to change Outlook settings in your browser.",
+                            "Allow Better Mail to change Outlook settings in your browser.",
                         )
                     });
                 });

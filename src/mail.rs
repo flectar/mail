@@ -487,7 +487,7 @@ pub struct CoreMailSource {
 }
 
 /// Accounts changed outside the window, such as on another device through
-/// Flectar Mail Sync.
+/// Better Mail Sync.
 #[derive(Clone)]
 pub(crate) struct AccountChangeNotice(Arc<std::sync::atomic::AtomicU64>);
 
@@ -652,7 +652,7 @@ impl CoreMailSource {
         Arc::clone(&self.core)
     }
 
-    /// Flectar Mail Sync's settings call the core directly.
+    /// Better Mail Sync's settings call the core directly.
     pub(crate) fn device_sync_core(&self) -> Arc<Core> {
         Arc::clone(&self.core)
     }
@@ -3068,7 +3068,7 @@ impl CoreMailSource {
 
     /// Remind the user at `remind_at` (ms since the epoch) unless someone
     /// replies to what they sent in a row's conversation, on every device
-    /// with Flectar Mail Sync.
+    /// with Better Mail Sync.
     pub async fn set_reply_reminder(
         &self,
         row: &MailMessage,
@@ -3097,7 +3097,7 @@ impl CoreMailSource {
     }
 
     /// Snooze the conversation until `wake_at` (ms since the epoch), on
-    /// every device with Flectar Mail Sync; `None` ends its snooze.
+    /// every device with Better Mail Sync; `None` ends its snooze.
     pub async fn snooze(&self, target: MailTarget, wake_at: Option<i64>) -> Result<(), String> {
         self.core
             .perform_action(PerformActionArgs {
@@ -5049,7 +5049,7 @@ pub fn fixtures() -> Vec<EmailFixture> {
         // Renderer tests need an HTML document; screenshots render the shared
         // demo-email.html instead. Build test HTML from the same rows.
         email.html = markdown_to_html(&format!(
-            "# {}\n\n{}\n\n[Open message](https://{}) · [Flectar Mail](https://flectar.com)",
+            "# {}\n\n{}\n\n[Open message](https://{}) · [Better Mail](https://flectar.com)",
             email.subject,
             email.preview,
             domain_from_address(&email.address).unwrap_or_default()

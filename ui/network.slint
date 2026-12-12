@@ -208,7 +208,7 @@ export global NetworkWords {
             : "";
     }
 
-    // Why a save or a check failed. `detail` adds what Flectar Mail or the
+    // Why a save or a check failed. `detail` adds what Better Mail or the
     // proxy said, where a sentence names it.
     public pure function failure(failure: string, detail: string) -> string {
         return failure == "port" ? @tr("Enter a port from 1 to 65535.")
@@ -216,8 +216,8 @@ export global NetworkWords {
             : failure == "timeout" ? @tr("The proxy didn't answer in time.")
             : failure == "credentials-needed" ? @tr("The proxy asks for a user name and password.")
             : failure == "credentials-rejected" ? @tr("The proxy didn't accept the user name and password.")
-            : failure == "sign-in" && detail != "" ? @tr("The proxy asks for {} sign-in, which Flectar Mail doesn't support.", detail)
-            : failure == "sign-in" ? @tr("The proxy asks for a way of signing in that Flectar Mail doesn't support.")
+            : failure == "sign-in" && detail != "" ? @tr("The proxy asks for {} sign-in, which Better Mail doesn't support.", detail)
+            : failure == "sign-in" ? @tr("The proxy asks for a way of signing in that Better Mail doesn't support.")
             : failure == "refused" ? @tr("The proxy didn't connect to your mail server. Many proxies only let web connections through.")
             : failure == "protocol" ? @tr("The proxy's answer can't be read. Check that it's the kind of proxy chosen above.")
             : failure == "server" && detail != "" ? @tr("Your mail server can't be reached through the proxy. {}", detail)
@@ -253,7 +253,7 @@ export component NetworkPage inherits VerticalLayout {
     spacing: 14px;
 
     Text {
-        text: @tr("How Flectar Mail reaches mail servers and everything else it loads, such as pictures in messages.");
+        text: @tr("How Better Mail reaches mail servers and everything else it loads, such as pictures in messages.");
         color: root.secondary-text;
         font-size: TypeScale.secondary;
         wrap: word-wrap;
@@ -280,7 +280,7 @@ export component NetworkPage inherits VerticalLayout {
                     ? @tr("The proxy your system is set up with. Mail servers go through its SOCKS proxy only, as web proxies often refuse them.")
                     : Network.mode-index == 1
                     ? @tr("Every connection goes straight to its server.")
-                    : @tr("Every connection Flectar Mail makes goes through this proxy. If it can't be reached, Flectar Mail doesn't connect without it. Your system may still check certificates with their issuers directly.");
+                    : @tr("Every connection Better Mail makes goes through this proxy. If it can't be reached, Better Mail doesn't connect without it. Your system may still check certificates with their issuers directly.");
                 choices: [@tr("System settings"), @tr("No proxy"), @tr("This proxy")];
                 selected-index <=> Network.mode-index;
                 title-color: root.body-text;

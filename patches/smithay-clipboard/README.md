@@ -1,7 +1,7 @@
 # Wayland file drops
 
 winit 0.30 has no drag and drop on Wayland, so files dragged from a file
-manager onto Flectar Mail did nothing there, in the Flatpak too. A second
+manager onto Better Mail did nothing there, in the Flatpak too. A second
 `wl_data_device` just for drops isn't enough, since GNOME (Mutter), Hyprland
 and KWin before 6.7.5 send a client's drags to one of its data devices only,
 and Mutter can take the clipboard's device out of service when another
@@ -42,7 +42,7 @@ applies the patch, and compares every file with the vendored crate. It also
 checks that the root, Android and OHOS workspaces patch the crate and that
 their lockfiles resolve it locally.
 
-When Flectar Mail moves to a Slint release on winit 0.31, which reports drops
+When Better Mail moves to a Slint release on winit 0.31, which reports drops
 on Wayland itself, remove this vendored crate and `crates/i-slint-backend-winit`,
 their directories in `patches`, their manifest patches in the three
 workspaces, their `.gitignore` and `.gitattributes` entries, their notices in

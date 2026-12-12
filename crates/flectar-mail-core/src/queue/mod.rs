@@ -1553,11 +1553,90 @@ async fn send_action(
         "smtp send: message built",
     );
 
-    let auth = smtp::account_auth(ctx, config).await?;
-
     if recipients.is_empty() {
         return Err(CoreError::Smtp("no recipients".into()));
     }
+
+    // Exchange accounts submit through their EWS endpoint instead of SMTP.
+    if config.mail_protocol == MailProtocol::Ews {
+        let password =
+            crate::exchange::send::password(ctx.credentials.clone(), config.id).await?;
+        crate::exchange::send::send(config, &password, &raw).await?;
+        tracing::info!(account_id = config.id, "exchange send: accepted by server");
+        let sender_email = from.clone();
+        // Best effort: after an accepted submission, failing here must not
+        // make the durable action retry and deliver the message twice.
+        if let Err(record_error) = ctx
+            .db
+            .write(move |conn| {
+                repo::sender_identities::record_delivery(
+                    conn,
+                    account_id,
+                    &sender_email,
+                    SenderDeliveryStatus::Confirmed,
+                    None,
+                )
+            })
+            .await
+        {
+            tracing::warn!(account_id, error = %record_error, "could not record sender delivery outcome");
+        }
+        let sent_folder_id = ctx
+            .db
+            .read({
+                let account_id = config.id;
+                move |conn| Ok(repo::folders::by_role(conn, account_id, roles::SENT)?.map(|f| f.id))
+            })
+            .await?;
+        let sent_at = now_ms();
+        let send_action_id = action.id;
+        let (thread_id, staged_paths) = ctx
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                tx.execute(
+                    "UPDATE messages SET is_draft = 0, is_outgoing = 1, is_read = 1,
+                            message_id = ?2, raw_path = ?3,
+                            folder_id = COALESCE(?4, folder_id),
+                            uid = CASE WHEN folder_id = ?4 THEN uid ELSE NULL END, date = ?5
+                     WHERE id = ?1",
+                    rusqlite::params![
+                        draft_id,
+                        msg_id_bare,
+                        raw_path_string,
+                        sent_folder_id,
+                        sent_at
+                    ],
+                )?;
+                tx.execute(
+                    "DELETE FROM drafts_meta WHERE message_id = ?1",
+                    rusqlite::params![draft_id],
+                )?;
+                let staged_paths = repo::messages::take_draft_attachment_paths(&tx, draft_id)?;
+                let tid: Option<i64> =
+                    repo::messages::get_row(&tx, draft_id)?.and_then(|r| r.thread_id);
+                if let Some(tid) = tid {
+                    repo::threads::recompute(&tx, tid)?;
+                }
+                repo::search::index_message(&tx, draft_id)?;
+                repo::contacts::record_sent_recipients(&tx, account_id, draft_id, sent_at)?;
+                repo::actions::set_state(&tx, send_action_id, "done", None)?;
+                tx.commit()?;
+                Ok((tid, staged_paths))
+            })
+            .await?;
+        for path in staged_paths {
+            crate::remove_staged_attachment(&ctx.paths.draft_attachments_dir(), &path).await;
+        }
+        if let Some(tid) = thread_id {
+            ctx.bus.emit(CoreEvent::MailUpdated {
+                thread_ids: vec![tid],
+            });
+        }
+        return Ok(());
+    }
+
+    let auth = smtp::account_auth(ctx, config).await?;
 
     // Another of the user's devices may have handed this message over
     // already: it goes out only if the mail server shows it didn't.
@@ -1719,6 +1798,8 @@ async fn send_action(
                 MailProtocol::Local => false,
                 // These submit through their own APIs, which file sent mail.
                 MailProtocol::Gmail | MailProtocol::Jmap => false,
+                // EWS submits through its endpoint, which files sent mail.
+                MailProtocol::Ews => false,
             };
 
             tx.execute(

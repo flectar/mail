@@ -20,10 +20,10 @@ export component FlectarTray inherits SystemTrayIcon {
     // with app.slint.
     in property <image> image: @image-url("../resources/app-icon/flectar-mail-tray.png");
     icon: root.image;
-    title: root.named ? @tr("Flectar Mail") : "";
-    tooltip: root.unread == 0 ? @tr("Flectar Mail")
-        : root.conversations ? @tr("Flectar Mail") + "\n" + @tr("{n} unread conversation" | "{n} unread conversations" % root.unread)
-        : @tr("Flectar Mail") + "\n" + @tr("{n} unread message" | "{n} unread messages" % root.unread);
+    title: root.named ? @tr("Better Mail") : "";
+    tooltip: root.unread == 0 ? @tr("Better Mail")
+        : root.conversations ? @tr("Better Mail") + "\n" + @tr("{n} unread conversation" | "{n} unread conversations" % root.unread)
+        : @tr("Better Mail") + "\n" + @tr("{n} unread message" | "{n} unread messages" % root.unread);
 
     callback show_window();
     // A click on the icon: hides the window the user is looking at, or
@@ -44,7 +44,7 @@ export component FlectarTray inherits SystemTrayIcon {
 
     Menu {
         MenuItem {
-            title: @tr("Show Flectar Mail");
+            title: @tr("Show Better Mail");
             activated => { root.show_window(); }
         }
         MenuItem {

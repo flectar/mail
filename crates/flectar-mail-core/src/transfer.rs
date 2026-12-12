@@ -39,6 +39,8 @@ struct Run {
     imap: HashMap<i64, ImapSource>,
     jmap: HashMap<i64, jmap::client::ConnectedClient>,
     gmail: HashMap<i64, sync::gmail::Uploader>,
+    /// Signed-in EWS sessions for source and target Exchange accounts.
+    ews: HashMap<i64, crate::exchange::client::EwsClient>,
     report: TransferReport,
 }
 
@@ -379,6 +381,7 @@ impl crate::Core {
                 MailProtocol::Imap => self.fetch_from_imap(run, source).await?,
                 MailProtocol::Jmap => self.fetch_from_jmap(run, source).await?,
                 MailProtocol::Gmail => self.fetch_from_gmail(run, source).await?,
+                MailProtocol::Ews => self.fetch_from_ews(run, source, message_id).await?,
                 MailProtocol::Pop3 | MailProtocol::Local => {
                     return Err(CoreError::NotFound("the message's original".into()));
                 }
@@ -504,6 +507,69 @@ impl crate::Core {
         uploader.raw_message(&provider_id, size).await
     }
 
+    /// The whole message from Exchange, by the item id the sync stored for it.
+    async fn fetch_from_ews(
+        &self,
+        run: &mut Run,
+        source: &Source,
+        message_id: i64,
+    ) -> Result<Vec<u8>> {
+        let config = self.folder_account_config(source.account_id).await?;
+        let client = match run.ews.entry(source.account_id) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                crate::exchange::folders::connect(self.credentials.clone(), &config).await?,
+            ),
+        };
+        let item_id = self
+            .db
+            .read(move |conn| repo::ews::item_for_message(conn, message_id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("the message on the server".into()))?;
+        crate::exchange::messages::mime_content(client, &item_id)
+            .await?
+            .ok_or_else(|| CoreError::NotFound("the message on the server".into()))
+    }
+
+    /// Puts the transfer's file in the target Exchange folder. Returns whether
+    /// the target's account had the message already, which Exchange cannot
+    /// tell cheaply, so it is always `false`.
+    async fn upload_to_ews(
+        &self,
+        run: &mut Run,
+        transfer: &Transfer,
+        raw: Vec<u8>,
+    ) -> Result<bool> {
+        let folder_id = transfer.target_folder_id;
+        let (account_id, ews_folder) = self
+            .db
+            .read(move |conn| {
+                let folder = repo::folders::get(conn, folder_id)?
+                    .ok_or_else(|| CoreError::NotFound("the folder".into()))?;
+                let ews_folder = repo::ews::folder_id(conn, folder.account_id, folder_id)?;
+                Ok((folder.account_id, ews_folder))
+            })
+            .await?;
+        let ews_folder =
+            ews_folder.ok_or_else(|| CoreError::NotFound("the folder on the server".into()))?;
+        let config = self.folder_account_config(account_id).await?;
+        let client = match run.ews.entry(account_id) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                crate::exchange::folders::connect(self.credentials.clone(), &config).await?,
+            ),
+        };
+        crate::exchange::messages::save_message(
+            client,
+            &ews_folder,
+            &raw,
+            transfer.seen,
+            transfer.flagged,
+        )
+        .await?;
+        Ok(false)
+    }
+
     /// Puts the transfer's file in the target folder. Returns whether the
     /// target's account had the message already.
     async fn upload_copy(&self, run: &mut Run, transfer: &Transfer) -> Result<bool> {
@@ -537,6 +603,7 @@ impl crate::Core {
                     transfer.received_at,
                 )
                 .await?),
+            MailProtocol::Ews => self.upload_to_ews(run, transfer, raw).await,
             MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Gmail => {
                 match self
                     .upload_to_folder(
@@ -560,10 +627,10 @@ impl crate::Core {
     }
 
     /// Removes the source of a move, now that the copy is in place, the way
-    /// its platform removes the original of a move between accounts: IMAP
-    /// and JMAP delete it (see `remove_transferred` in the queue), Gmail
-    /// moves it to Trash as deleting it there does, and mail kept only on
-    /// this device goes from it.
+    /// its platform removes the original of a move between accounts: IMAP,
+    /// JMAP and Exchange delete it (see `remove_transferred` in the queue for
+    /// IMAP and JMAP, and in the Exchange actions), Gmail moves it to Trash as
+    /// deleting it there does, and mail kept only on this device goes from it.
     async fn remove_original(&self, transfer: &Transfer) -> Result<()> {
         let Some(message_id) = transfer.source_message_id else {
             // Gone already.
@@ -577,7 +644,7 @@ impl crate::Core {
             return Ok(());
         };
         match source.protocol {
-            MailProtocol::Imap | MailProtocol::Jmap => {
+            MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Ews => {
                 let account_id = source.account_id;
                 let queued = self
                     .db

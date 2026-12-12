@@ -6,7 +6,7 @@ release-candidate, and stable versions, starting with beta 1. Keep the original
 private key **and certificate** for the lifetime of this update path. Alpha 6
 and alpha 7 used different identities and cannot update to this one.
 
-The certificate's historical subject (`Flectar Mail Test`) and alias
+The certificate's historical subject (`Better Mail Test`) and alias
 (`androiddebugkey`) are names, not a measure of key security. The pin identifies
 the actual certificate. Re-encrypting the existing keystore with a strong
 password keeps the certificate and private key unchanged.
@@ -108,7 +108,7 @@ is signed with the upload key and exists only to be checked. In both,
 versions only, and it never changes the signing key. Stable versions require
 the Microsoft registration. The Google one stays optional: Google finds the
 Cloud project for a sign-in from the app's signing certificate, so a bundled
-Google client ID only opens Gmail sign-in through Flectar Mail's own project.
+Google client ID only opens Gmail sign-in through Better Mail's own project.
 
 Version codes are derived by `scripts/android-version-code.py`:
 
@@ -195,7 +195,7 @@ Google Cloud project `flectar-mail`.
 | `FLECTAR_PLAY_SERVICE_ACCOUNT` | `play-publisher@flectar-mail.iam.gserviceaccount.com` |
 
 In Play Console, under **Manage account › Users and permissions**, the
-service account has no account permissions. For Flectar Mail it may view app
+service account has no account permissions. For Better Mail it may view app
 information, manage the store presence, release to testing tracks and manage
 testing tracks, but not release to production. Until the app's first
 production release it also needs **Edit and delete draft apps**, because
@@ -213,7 +213,7 @@ prints.
 PROJECT_ID=flectar-mail
 gcloud config set project "$PROJECT_ID"
 gcloud services enable androidpublisher.googleapis.com iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com
-gcloud iam service-accounts create play-publisher --display-name="Flectar Mail Play publisher"
+gcloud iam service-accounts create play-publisher --display-name="Better Mail Play publisher"
 gcloud iam workload-identity-pools create github --location=global --display-name="GitHub Actions"
 gcloud iam workload-identity-pools providers create-oidc flectar-mail \
   --location=global \

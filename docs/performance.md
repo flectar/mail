@@ -6,7 +6,7 @@ them yourself.
 
 ## Results
 
-Flectar Mail was measured on 24 November 2026 and the other apps on 5 November
+Better Mail was measured on 24 November 2026 and the other apps on 5 November
 2026, on the setup below: the same mailbox and window size, a fresh launch, the
 same HTML newsletter displayed and a sample 60 seconds after launch. Each range
 covers two runs. Every process an app starts is counted, and RSS is summed over
@@ -14,7 +14,7 @@ them.
 
 | Memory (MiB) | Private | PSS | RSS | Processes | Renders email with |
 | --- | ---: | ---: | ---: | ---: | --- |
-| Flectar Mail | 19.6 – 19.8 | 101.6 – 101.8 | 108.7 – 108.8 | 1 | Blitz, CPU renderer |
+| Better Mail | 19.6 – 19.8 | 101.6 – 101.8 | 108.7 – 108.8 | 1 | Blitz, CPU renderer |
 | Geary 46.0 | 126.1 – 126.2 | 309.6 – 311.4 | 446.4 – 447.3 | 8 | WebKitGTK 2.54 |
 | Evolution 3.56.2¹ | 191.0 – 192.2 | 395.0 – 395.9 | 697.5 – 698.4 | 12 | WebKitGTK 2.54 |
 | Thunderbird 159.0 | 244.1 – 248.1 | 424.4 – 427.1 | 563.2 – 567.8 | 3 | Gecko |
@@ -35,20 +35,20 @@ them.
 - **No GPU.** The test machine has no graphics card, so every app rendered in
   software; Aerion's WebKit processes, for example, loaded Mesa's llvmpipe.
   Results on a desktop with a GPU may differ.
-- **Connections.** Flectar Mail, Geary and Evolution used IMAP over TLS.
+- **Connections.** Better Mail, Geary and Evolution used IMAP over TLS.
   Thunderbird, Betterbird, Aerion and Mailspring used plain IMAP: Aerion and
   Mailspring rejected the test server's self-signed certificate.
 - **Folders.** All six folders were subscribed, so every client listed the same
   folders.
 - **Fonts.** The test machine has 8 font faces; a desktop usually has hundreds.
-  With a 358-face font set, Flectar Mail measured 20.6 – 20.7 MiB private. The
+  With a 358-face font set, Better Mail measured 20.6 – 20.7 MiB private. The
   other apps weren't re-measured with it.
 
 Geary and Evolution are the Debian 13 packages; Thunderbird, Betterbird,
 Mailspring (`.deb`) and Aerion (release tarball) are the vendors' Linux builds,
 each with a new profile and default settings.
 
-### Flectar Mail in other states
+### Better Mail in other states
 
 The same machine and mailbox, before and after the changes in
 [#191](https://github.com/flectar/mail/pull/191),
@@ -56,7 +56,7 @@ The same machine and mailbox, before and after the changes in
 [#194](https://github.com/flectar/mail/pull/194) on 5 November 2026, and on 24
 November 2026. Each figure is private memory from one run, or a range over two.
 
-| Flectar Mail (MiB) | Before | After | 24 November |
+| Better Mail (MiB) | Before | After | 24 November |
 | --- | ---: | ---: | ---: |
 | Welcome screen, no account | 8.2 | 7.9 | 9.8 |
 | Inbox and newsletter, as in the results above | 18.5 – 18.6 | 17.2 – 17.4 | 19.6 – 19.8 |
@@ -68,7 +68,7 @@ November 2026. Each figure is private memory from one run, or a range over two.
   larger. The 24 November column shows the result, which includes the 0.6 MiB
   that [#487](https://github.com/flectar/mail/pull/487) freed.
 - **After a sync**, SQLite's page caches stay full and the allocator keeps the
-  pages they freed. Flectar Mail now releases both once its mail core has been
+  pages they freed. Better Mail now releases both once its mail core has been
   quiet for 10 seconds, and again after you leave Mail, Calendar, Files or
   Contacts for another product.
 - **Display scale** changes the message tiles: the email body is drawn at the
@@ -80,7 +80,7 @@ November 2026. Each figure is private memory from one run, or a range over two.
 - **Threads.** The D-Bus connection for the tray no longer starts a Tokio
   runtime with one idle thread per CPU core: the idle app ran 11 threads instead
   of 22 on the 12-core test machine, and 13 on 24 November.
-- **Low memory.** When the system reports memory pressure, Flectar Mail drops
+- **Low memory.** When the system reports memory pressure, Better Mail drops
   what it can rebuild, such as message tiles outside the viewport, image caches
   and SQLite's page caches, and returns the freed memory
   ([#201](https://github.com/flectar/mail/pull/201)). Measured on that pull
@@ -90,7 +90,7 @@ November 2026. Each figure is private memory from one run, or a range over two.
 On Windows 11, with 7 real accounts and about 69,000 unread messages, Task
 Manager's **Details** tab showed, before these changes:
 
-| Flectar Mail (MiB) | Private working set | Working set | Commit size |
+| Better Mail (MiB) | Private working set | Working set | Commit size |
 | --- | ---: | ---: | ---: |
 | Window open, idle | 37.8 | 64.5 | 53.7 |
 | Closed to the tray | 4.2 | 8.3 | 49.4 |
@@ -101,7 +101,7 @@ memory when they trim ([#191](https://github.com/flectar/mail/pull/191));
 neither has been measured on Windows yet.
 
 The README's Performance table quotes these figures as measured, with how much
-more memory each app uses than Flectar Mail, comparing the means of each pair of
+more memory each app uses than Better Mail, comparing the means of each pair of
 runs. Its headline and summary round them to about 20 MB of private memory and
 about 105 MB with code and libraries (1 MiB = 1.049 MB): the runs above measured
 20.6 – 20.7 MB and 106.6 – 106.8 MB, and a desktop with a full font set measures
@@ -115,7 +115,7 @@ about 105 MB with code and libraries (1 MiB = 1.049 MB): the runs above measured
 | PSS | Private memory plus the app's code and libraries mapped from disk, with shared pages split between the processes that use them | Plasma System Monitor's **Memory** column, `smem`, `/proc/<pid>/smaps_rollup` |
 | RSS | Every resident page, shared libraries in full. Summed over several processes, it counts shared pages more than once. | `top`, `htop` (RES) |
 
-Most of Flectar Mail's RSS is its own executable: about 82 MiB of code and
+Most of Better Mail's RSS is its own executable: about 82 MiB of code and
 read-only data mapped from disk. Those pages are clean, so the system can drop
 them under memory pressure and read them back later.
 
@@ -130,7 +130,7 @@ them under memory pressure and read them back later.
   run. That's one reason the Windows working set (64.5 MiB) is lower than the
   Linux RSS (109 MiB) despite the much larger mailbox.
 - **The tray trim.** When the window closes to the tray, or stays minimized for
-  10 seconds, Flectar Mail releases its rendering buffers and, on Windows,
+  10 seconds, Better Mail releases its rendering buffers and, on Windows,
   empties its working set. Windows moves those pages to its standby list, so the
   working set drops to a few MiB while commit size, the memory still allocated,
   barely moves. When the window reopens, the pages usually come straight back
@@ -159,7 +159,7 @@ In Task Manager, open **Details**, right-click a column header and choose
 (memory)** and **Commit size**. For an app with several processes, add up all of
 them; the **Processes** tab groups them for you.
 
-Keep the window open while you read the numbers. After Flectar Mail has been
+Keep the window open while you read the numbers. After Better Mail has been
 minimized for 10 seconds, or closed to the tray, it releases its rendering
 buffers and trims its working set, so Task Manager then shows the background
 figure. Commit size counts all the private memory the app has committed,
@@ -173,7 +173,7 @@ screens. `footprint <pid>` or `vmmap --summary <pid>` gives the breakdown.
 
 ## Test setup
 
-- **Flectar Mail:** CI AppImages with the default CPU renderer. "After" is
+- **Better Mail:** CI AppImages with the default CPU renderer. "After" is
   `main` at 51c6aed with #191, #192, #194 and #195 merged; "before" is 81d125b,
   the same code as `main` before them. The 24 November figures are `main` at
   791cf6b. The optional GPU renderer uses more memory and isn't covered here.
