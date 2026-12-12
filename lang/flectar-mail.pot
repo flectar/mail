@@ -5989,16 +5989,16 @@ msgstr ""
 msgid "How long a snoozed reminder waits before it shows again."
 msgstr ""
 
-#: ui/components/event-reminder-settings.slint:136
+#: ui/components/event-reminder-settings.slint:135
 msgid "Reminder sound"
 msgstr ""
 
-#: ui/components/event-reminder-settings.slint:138
-#: ui/components/event-reminder-settings.slint:138
+#: ui/components/event-reminder-settings.slint:137
+#: ui/components/event-reminder-settings.slint:137
 msgid "Your desktop decides whether notifications play a sound."
 msgstr ""
 
-#: ui/components/event-reminder-settings.slint:139
+#: ui/components/event-reminder-settings.slint:138
 msgid "Play a sound with reminders."
 msgstr ""
 

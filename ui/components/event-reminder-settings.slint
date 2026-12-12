@@ -131,7 +131,6 @@ export component EventReminderSettings inherits Rectangle {
         }
         if EventReminders.enabled : Rectangle { height: 1px; background: root.border-subtle; }
         if EventReminders.enabled : SettingsSwitchRow {
-            visible: !(AppIcon.platform == "ohos" && SystemNotifications.sound-fixed);
             compact: root.compact;
             title: @tr("Reminder sound");
             description: SystemNotifications.sound-fixed
