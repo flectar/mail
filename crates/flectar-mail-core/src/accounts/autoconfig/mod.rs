@@ -374,7 +374,7 @@ async fn fetch_file(client: &reqwest::Client, lookup: &Lookup) -> Option<String>
     }
     if response
         .content_length()
-        .is_some_and(|length| length > parse::MAX_BYTES as u64)
+        .is_some_and(|length| length > crate::xml_tree::MAX_BYTES as u64)
     {
         return None;
     }
@@ -382,7 +382,7 @@ async fn fetch_file(client: &reqwest::Client, lookup: &Lookup) -> Option<String>
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
         body.extend_from_slice(&chunk.ok()?);
-        if body.len() > parse::MAX_BYTES {
+        if body.len() > crate::xml_tree::MAX_BYTES {
             return None;
         }
     }

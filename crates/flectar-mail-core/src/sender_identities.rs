@@ -96,6 +96,8 @@ impl Core {
             }
             // SMTP servers publish no identity list.
             MailProtocol::Imap | MailProtocol::Pop3 => vec![primary_identity(&account)],
+            // EWS exposes the account's own address only.
+            MailProtocol::Ews => vec![primary_identity(&account)],
             // It has no address to send from.
             MailProtocol::Local => Vec::new(),
         };
@@ -450,7 +452,7 @@ pub(crate) fn manual_identity_policy_for(protocol: MailProtocol) -> ManualIdenti
     match protocol {
         MailProtocol::Gmail | MailProtocol::Local => ManualIdentityPolicy::Never,
         MailProtocol::Jmap => ManualIdentityPolicy::WithinWildcard,
-        MailProtocol::Imap | MailProtocol::Pop3 => ManualIdentityPolicy::Any,
+        MailProtocol::Imap | MailProtocol::Pop3 | MailProtocol::Ews => ManualIdentityPolicy::Any,
     }
 }
 

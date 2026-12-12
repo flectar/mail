@@ -3,44 +3,9 @@
 //! extends (version 1.2). Elements and server types this app doesn't use are
 //! skipped, as the draft requires.
 
-use quick_xml::{Reader, events::Event};
-
 use super::{Config, DavServer, MailServer};
 use crate::models::ConnectionSecurity;
-
-/// Autoconfig files are a few kilobytes. Anything much larger isn't one.
-pub(super) const MAX_BYTES: usize = 256 * 1024;
-const MAX_DEPTH: usize = 16;
-const MAX_ELEMENTS: usize = 4_096;
-
-#[derive(Debug, Default)]
-struct Element {
-    name: String,
-    attributes: Vec<(String, String)>,
-    text: String,
-    children: Vec<Element>,
-}
-
-impl Element {
-    fn attribute(&self, name: &str) -> Option<&str> {
-        self.attributes
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
-    }
-
-    fn children<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Element> + 'a {
-        self.children
-            .iter()
-            .filter(move |child| child.name.eq_ignore_ascii_case(name))
-    }
-
-    fn child_text<'a>(&'a self, name: &'a str) -> Option<&'a str> {
-        self.children(name)
-            .map(|child| child.text.trim())
-            .find(|text| !text.is_empty())
-    }
-}
+use crate::xml_tree::{Element, tree};
 
 /// The email address a file is read for, which fills its placeholders.
 pub(super) struct Placeholders<'a> {
@@ -62,7 +27,7 @@ impl Placeholders<'_> {
 /// preference. `None` when the text isn't a `clientConfig` file.
 pub(super) fn parse(xml: &str, placeholders: &Placeholders<'_>) -> Option<Config> {
     let root = tree(xml)?;
-    if !root.name.eq_ignore_ascii_case("clientConfig") {
+    if !root.name().eq_ignore_ascii_case("clientConfig") {
         return None;
     }
     let mut config = Config::default();
@@ -177,7 +142,7 @@ fn url_server(server: &Element, placeholders: &Placeholders<'_>, dav: bool) -> O
 fn password_sign_in(server: &Element) -> bool {
     let mut methods = server
         .children("authentication")
-        .map(|method| method.text.trim())
+        .map(|method| method.text().trim())
         .peekable();
     methods.peek().is_none()
         || methods.any(|method| {
@@ -212,73 +177,4 @@ fn is_host_name(host: &str) -> bool {
             .rsplit('.')
             .next()
             .is_some_and(|tld| !tld.chars().all(|c| c.is_ascii_digit()))
-}
-
-fn local_name(name: &str) -> String {
-    name.rsplit(':').next().unwrap_or_default().to_owned()
-}
-
-/// The document as a tree, within the size limits above.
-fn tree(xml: &str) -> Option<Element> {
-    if xml.len() > MAX_BYTES {
-        return None;
-    }
-    let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(false);
-    let mut stack: Vec<Element> = vec![Element::default()];
-    let mut elements = 0;
-    let mut buf = Vec::new();
-    loop {
-        let event = reader.read_event_into(&mut buf).ok()?;
-        let empty = matches!(event, Event::Empty(_));
-        match event {
-            Event::Start(start) | Event::Empty(start) => {
-                elements += 1;
-                if elements > MAX_ELEMENTS || stack.len() > MAX_DEPTH {
-                    return None;
-                }
-                let mut element = Element {
-                    name: local_name(start.name().as_ref()),
-                    ..Element::default()
-                };
-                for attribute in start.attributes().flatten() {
-                    let value = attribute
-                        .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                        .ok()?
-                        .into_owned();
-                    element
-                        .attributes
-                        .push((local_name(attribute.key.as_ref()), value));
-                }
-                if empty {
-                    stack.last_mut()?.children.push(element);
-                } else {
-                    stack.push(element);
-                }
-            }
-            Event::End(_) => {
-                let element = stack.pop()?;
-                stack.last_mut()?.children.push(element);
-            }
-            Event::Text(text) => stack.last_mut()?.text.push_str(&text.xml10_content()),
-            Event::CData(text) => stack.last_mut()?.text.push_str(&text.into_inner()),
-            Event::GeneralRef(reference) => {
-                let text = &mut stack.last_mut()?.text;
-                if let Some(ch) = reference.resolve_char_ref().ok()? {
-                    text.push(ch);
-                } else {
-                    text.push_str(quick_xml::escape::resolve_predefined_entity(
-                        reference.as_ref(),
-                    )?);
-                }
-            }
-            Event::Eof => break,
-            _ => {}
-        }
-        buf.clear();
-    }
-    if stack.len() != 1 {
-        return None;
-    }
-    stack.pop()?.children.into_iter().next()
 }

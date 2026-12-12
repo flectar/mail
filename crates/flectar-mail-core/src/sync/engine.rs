@@ -571,6 +571,29 @@ pub fn spawn_account(ctx: SyncCtx, config: AccountConfig) -> AccountHandle {
                 ];
                 (joins, Some(send_tx), Some(restore_tx))
             }
+            MailProtocol::Ews => {
+                let (send_tx, send_rx) = mpsc::channel(1);
+                let (restore_tx, restore_rx) = mpsc::channel(PRIORITY_FETCH_QUEUE_CAPACITY);
+                let joins = vec![
+                    crate::net::timeouts::spawn(run_send_dispatcher(
+                        ctx.clone(),
+                        config.clone(),
+                        send_rx,
+                        tx.clone(),
+                    )),
+                    crate::net::timeouts::spawn(crate::sync::exchange::run(
+                        ctx,
+                        config,
+                        crate::sync::exchange::Inputs {
+                            commands: rx,
+                            reads: body_rx,
+                            restores: restore_rx,
+                            settings: settings_rx,
+                        },
+                    )),
+                ];
+                (joins, Some(send_tx), Some(restore_tx))
+            }
             MailProtocol::Local => (
                 vec![tokio::spawn(crate::sync::local::run(
                     ctx, account_id, rx, body_rx,
@@ -1915,9 +1938,10 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
                 rusqlite::params![account_id, account.mail_protocol == MailProtocol::Jmap],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?,
-            // POP3 downloads whole messages in its foreground sync, and
-            // imported mail has nothing to download.
-            MailProtocol::Pop3 | MailProtocol::Local => (0, 0),
+            // POP3 downloads whole messages in its foreground sync, EWS
+            // syncs folder by folder the same way, and imported mail has
+            // nothing to download.
+            MailProtocol::Pop3 | MailProtocol::Ews | MailProtocol::Local => (0, 0),
         };
         let header_failed: i64 = conn.query_row(
             "SELECT COUNT(*)
@@ -3896,7 +3920,7 @@ async fn search_server(
         ImapSearch::Criteria { criteria, utf8 } if utf8 => format!("CHARSET UTF-8 {criteria}"),
         ImapSearch::Criteria { criteria, .. } => criteria,
     };
-    let scope = server::imap_folders(tree);
+    let scope = server::server_folders(tree);
     let account_id = config.id;
     let folders = ctx
         .db

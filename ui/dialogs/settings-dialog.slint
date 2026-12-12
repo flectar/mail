@@ -1222,10 +1222,14 @@ export component SettingsDialog inherits Rectangle {
     private property <bool> account_form_valid: root.account_email != ""
         && (root.account_password != "" || root.keeps_account_password)
         && AccountDiscovery.ready
-        && (root.account_protocol == "jmap" || (
-            root.incoming_host != ""
-            && root.incoming_port != ""
-            && (!root.account_sends_mail || (root.smtp_host != "" && root.smtp_port != ""))));
+        && (root.account_protocol == "jmap"
+            || (root.account_protocol == "ews"
+                // Exchange finds its server from the address when none is given.
+                ? root.incoming_host == "" || root.incoming_port != ""
+                : root.incoming_host != ""
+                    && root.incoming_port != ""
+                    && (!root.account_sends_mail
+                        || (root.smtp_host != "" && root.smtp_port != ""))));
 
     function edit-account(account: AccountRow) {
         if account.provider == "generic" {
@@ -5284,6 +5288,7 @@ export component SettingsDialog inherits Rectangle {
                                     Button { horizontal-stretch: 1; height: parent.height; text: @tr("IMAP"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "imap"; clicked => { root.choose-protocol("imap"); } }
                                     if !root.account_editing : Button { horizontal-stretch: 1; height: parent.height; text: @tr("POP3"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "pop3"; clicked => { root.choose-protocol("pop3"); } }
                                     Button { horizontal-stretch: 1; height: parent.height; text: @tr("JMAP"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "jmap"; clicked => { root.choose-protocol("jmap"); } }
+                                    Button { horizontal-stretch: 1; height: parent.height; text: @tr("Exchange"); enabled: !root.account_setup_in_progress; primary: root.account_protocol == "ews"; clicked => { root.choose-protocol("ews"); } }
                                 }
                                 if root.account_protocol == "jmap" : FormField { enabled: !root.account_setup_in_progress;
                                     height: 57px;
@@ -5296,10 +5301,10 @@ export component SettingsDialog inherits Rectangle {
                                     padding: 0px;
                                     height: 57px;
                                     spacing: 10px;
-                                    FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: root.account_protocol == "pop3" ? @tr("POP3 server") : @tr("IMAP server"); value <=> root.incoming_host; placeholder: root.account_protocol == "pop3" ? @tr("pop.example.com") : @tr("imap.example.com"); label-color: root.secondary-text; }
+                                    FormField { enabled: !root.account_setup_in_progress; horizontal-stretch: 1; label: root.account_protocol == "pop3" ? @tr("POP3 server") : root.account_protocol == "ews" ? @tr("Exchange server") : @tr("IMAP server"); value <=> root.incoming_host; placeholder: root.account_protocol == "pop3" ? @tr("pop.example.com") : root.account_protocol == "ews" ? @tr("owa.example.com") : @tr("imap.example.com"); label-color: root.secondary-text; }
                                     FormField { enabled: !root.account_setup_in_progress; width: 88px; label: @tr("Port"); value <=> root.incoming_port; placeholder: MailPorts.incoming(root.account_protocol, root.incoming_security); label-color: root.secondary-text; }
                                 }
-                                if root.account_protocol != "jmap" && root.account_sends_mail : HorizontalBox {
+                                if root.account_protocol != "jmap" && root.account_protocol != "ews" && root.account_sends_mail : HorizontalBox {
                                     padding: 0px;
                                     height: 57px;
                                     spacing: 10px;
@@ -5310,7 +5315,11 @@ export component SettingsDialog inherits Rectangle {
                                     text: @tr("Proton Bridge: use the local servers, ports and password shown in Bridge, and match its encryption settings.");
                                     color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
                                 }
-                                if root.account_protocol != "jmap" : MailSecurityFields {
+                                if root.account_protocol == "ews" : Text {
+                                    text: @tr("Exchange Web Services over HTTPS. Sign in with your domain account.");
+                                    color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; height: self.preferred-height;
+                                }
+                                if root.account_protocol != "jmap" && root.account_protocol != "ews" : MailSecurityFields {
                                     incoming-protocol: root.account_protocol;
                                     incoming-security <=> root.incoming_security;
                                     smtp-security <=> root.smtp_security;
@@ -5321,7 +5330,7 @@ export component SettingsDialog inherits Rectangle {
                                     certificate-pem <=> root.trusted_certificate_pem;
                                     import-certificate => { root.import_mail_certificate(); }
                                 }
-                                if root.account_protocol != "jmap" : MailAdvancedFields {
+                                if root.account_protocol != "jmap" && root.account_protocol != "ews" : MailAdvancedFields {
                                     incoming-protocol: root.account_protocol;
                                     expanded <=> root.account_advanced_open;
                                     sends-mail <=> root.account_sends_mail;

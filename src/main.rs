@@ -7304,7 +7304,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 return;
             };
             // An account without an SMTP server only receives mail (#252).
-            let sends_mail = mail_protocol == MailProtocol::Jmap || app.get_account_sends_mail();
+            // Exchange sends through EWS itself, so its form has no SMTP
+            // server either.
+            let sends_mail = match mail_protocol {
+                MailProtocol::Jmap => true,
+                MailProtocol::Ews => false,
+                _ => app.get_account_sends_mail(),
+            };
             let port = |value: &str| value.trim().parse::<u16>().ok().filter(|port| *port > 0);
             let (incoming_port, smtp_port, progress) = match mail_protocol {
                 // JMAP discovers its endpoints; the server ports are unused.
@@ -7349,6 +7355,26 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         },
                     )
                 }
+                MailProtocol::Ews => {
+                    // A server left out is discovered, and its port comes
+                    // from the discovered endpoint.
+                    let incoming_port = match port(&incoming_port) {
+                        Some(port) => port,
+                        None if incoming_host.trim().is_empty() => 0,
+                        None => {
+                            app.set_sync_status(UiMessage::plain(
+                                "Exchange port must be between 1 and 65535.",
+                            ));
+                            return;
+                        }
+                    };
+                    // EWS is HTTPS; there is no SMTP server to test.
+                    (
+                        incoming_port,
+                        0,
+                        UiMessage::plain("Testing the Exchange connection…"),
+                    )
+                }
                 MailProtocol::Gmail | MailProtocol::Local => {
                     unsupported();
                     return;
@@ -7385,7 +7411,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     smtp_login,
                     smtp_username: Some(app.get_smtp_username().trim().to_owned())
                         .filter(|username| !username.is_empty()),
-                    ..MailConnectionSettings::new(incoming_security, smtp_security)
+                    ..MailConnectionSettings::new(
+                        // EWS is HTTPS, whatever the form showed.
+                        if mail_protocol == MailProtocol::Ews {
+                            ConnectionSecurity::Tls
+                        } else {
+                            incoming_security
+                        },
+                        smtp_security,
+                    )
                 },
             };
             app.set_account_setup_in_progress(true);

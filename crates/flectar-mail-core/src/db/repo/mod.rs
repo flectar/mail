@@ -15,6 +15,7 @@ pub mod counts;
 pub mod email_stats;
 pub mod embeddings;
 pub mod event_reminders;
+pub mod ews;
 pub mod folders;
 pub mod gmail;
 pub mod labels;

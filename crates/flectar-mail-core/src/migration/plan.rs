@@ -357,7 +357,11 @@ fn map_servers(
     match incoming.protocol {
         ServerProtocol::Imap | ServerProtocol::Pop3 => {}
         ServerProtocol::Ews if is_microsoft_host(&host) => {}
-        ServerProtocol::Ews | ServerProtocol::Smtp | ServerProtocol::Other => {
+        // On-prem Exchange (EWS) often exposes IMAP/SMTP on the same host.
+        // Import it as IMAP/SMTP so the account can connect; the user may
+        // adjust ports if their server differs.
+        ServerProtocol::Ews => {}
+        ServerProtocol::Smtp | ServerProtocol::Other => {
             findings.push(Finding::new(
                 FindingCode::IncomingProtocolUnsupported,
                 &incoming.host,
@@ -524,6 +528,27 @@ fn password_mapping(
         ),
         _ => (MailProtocol::Imap, KeepOnServer::Always),
     };
+    // On-prem EWS imports fall back to IMAP/SMTP on the same host. The parsed
+    // EWS port (443) is not an IMAP port, so use standard secure defaults.
+    let (incoming_port, incoming_security) = if incoming.protocol == ServerProtocol::Ews {
+        (993, ConnectionSecurity::Tls)
+    } else {
+        (incoming.effective_port(), incoming_security?)
+    };
+    let (smtp_host, smtp_port, smtp_security, smtp_login, smtp_username) = match &smtp {
+        Some(smtp) => (
+            smtp.host.clone()?,
+            if outgoing_is_ews(candidate) { 587 } else { smtp.port },
+            if outgoing_is_ews(candidate) {
+                ConnectionSecurity::Starttls
+            } else {
+                smtp.security?
+            },
+            smtp.login,
+            smtp.username.clone(),
+        ),
+        None => (String::new(), 0, ConnectionSecurity::Tls, LoginMethod::Automatic, None),
+    };
     Some(ServerMapping {
         provider: Provider::Generic,
         mail_protocol,
@@ -532,20 +557,14 @@ fn password_mapping(
         // from surrounding whitespace.
         username: incoming.username.trim().to_owned(),
         incoming_host: incoming_host?,
-        incoming_port: incoming.effective_port(),
-        connection: match &smtp {
-            Some(smtp) => MailConnectionSettings {
-                smtp_login: smtp.login,
-                smtp_username: smtp.username.clone(),
-                ..MailConnectionSettings::new(incoming_security?, smtp.security?)
-            },
-            None => MailConnectionSettings::new(incoming_security?, ConnectionSecurity::Tls),
+        incoming_port,
+        connection: MailConnectionSettings {
+            smtp_login,
+            smtp_username,
+            ..MailConnectionSettings::new(incoming_security, smtp_security)
         },
-        smtp_port: smtp.as_ref().map_or(0, |smtp| smtp.port),
-        smtp_host: match smtp {
-            Some(smtp) => smtp.host?,
-            None => String::new(),
-        },
+        smtp_port,
+        smtp_host,
         keep_on_server,
     })
 }
@@ -560,12 +579,20 @@ struct OutgoingMapping {
     login: LoginMethod,
 }
 
+fn outgoing_is_ews(candidate: &AccountCandidate) -> bool {
+    candidate
+        .outgoing
+        .as_ref()
+        .is_some_and(|o| o.protocol == ServerProtocol::Ews)
+}
+
 fn outgoing_mapping(
     incoming: &ServerCandidate,
     outgoing: &ServerCandidate,
     findings: &mut Vec<Finding>,
 ) -> Option<OutgoingMapping> {
-    if outgoing.protocol != ServerProtocol::Smtp {
+    // On-prem EWS outgoing is mapped to SMTP on the same host.
+    if outgoing.protocol != ServerProtocol::Smtp && outgoing.protocol != ServerProtocol::Ews {
         findings.push(Finding::new(
             FindingCode::OutgoingProtocolUnsupported,
             &outgoing.host,

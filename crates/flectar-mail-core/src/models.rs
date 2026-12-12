@@ -56,6 +56,8 @@ pub enum MailProtocol {
     /// POP3 download into folders that exist only on this device, with SMTP
     /// submission.
     Pop3,
+    /// Exchange Web Services over HTTPS.
+    Ews,
     /// No server at all: mail the user imported, kept in folders that exist
     /// only on this device. There is at most one such account, and it has no
     /// address, sign-in, or settings, so it never sends.
@@ -69,6 +71,7 @@ impl MailProtocol {
             Self::Imap => "imap",
             Self::Jmap => "jmap",
             Self::Pop3 => "pop3",
+            Self::Ews => "ews",
             Self::Local => "local",
         }
     }
@@ -79,6 +82,7 @@ impl MailProtocol {
             "imap" => Some(Self::Imap),
             "jmap" => Some(Self::Jmap),
             "pop3" => Some(Self::Pop3),
+            "ews" => Some(Self::Ews),
             "local" => Some(Self::Local),
             _ => None,
         }
@@ -90,7 +94,7 @@ impl MailProtocol {
     pub const fn has_multi_mailbox_messages(self) -> bool {
         match self {
             Self::Gmail | Self::Jmap => true,
-            Self::Imap | Self::Pop3 | Self::Local => false,
+            Self::Imap | Self::Pop3 | Self::Ews | Self::Local => false,
         }
     }
 }
@@ -1270,6 +1274,9 @@ impl AccountConfig {
         match self.mail_protocol {
             MailProtocol::Imap | MailProtocol::Pop3 => !self.smtp_host.is_empty(),
             MailProtocol::Gmail | MailProtocol::Jmap => true,
+            // EWS submits through the same HTTPS endpoint, so there is no
+            // SMTP server to configure.
+            MailProtocol::Ews => true,
             MailProtocol::Local => false,
         }
     }
@@ -4595,6 +4602,8 @@ pub enum CalendarConnectionKind {
     Generic,
     /// Outlook and Microsoft 365 over Microsoft Graph.
     Microsoft,
+    /// Exchange calendars over Exchange Web Services.
+    Ews,
 }
 
 impl CalendarConnectionKind {
@@ -4603,6 +4612,7 @@ impl CalendarConnectionKind {
             Self::Google => "google",
             Self::Generic => "generic",
             Self::Microsoft => "microsoft",
+            Self::Ews => "ews",
         }
     }
 
@@ -4611,6 +4621,7 @@ impl CalendarConnectionKind {
             "google" => Some(Self::Google),
             "generic" => Some(Self::Generic),
             "microsoft" => Some(Self::Microsoft),
+            "ews" => Some(Self::Ews),
             _ => None,
         }
     }
@@ -4929,6 +4940,7 @@ mod tests {
             MailProtocol::Imap,
             MailProtocol::Jmap,
             MailProtocol::Pop3,
+            MailProtocol::Ews,
             MailProtocol::Local,
         ] {
             assert_eq!(MailProtocol::parse(protocol.as_str()), Some(protocol));

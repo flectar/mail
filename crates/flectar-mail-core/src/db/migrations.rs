@@ -109,6 +109,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/084_gmail_html_only_text.sql")),
     Migration::Plain(include_str!("migrations/085_scheduled_mail_as_drafts.sql")),
     Migration::Plain(include_str!("migrations/086_html_bodies_read_again.sql")),
+    Migration::TableRebuild(include_str!("migrations/087_ews_accounts.sql")),
+    Migration::Plain(include_str!("migrations/088_ews_sync_state.sql")),
+    Migration::Plain(include_str!("migrations/089_ews_change_keys.sql")),
+    Migration::Plain(include_str!("migrations/090_ews_hierarchy_resync.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -538,6 +542,9 @@ mod tests {
             "device_sync_outbox",
             "draft_attachments",
             "drafts_meta",
+            "ews_folders",
+            "ews_items",
+            "ews_sync_state",
             "folders",
             "gmail_labels",
             "gmail_sync_state",

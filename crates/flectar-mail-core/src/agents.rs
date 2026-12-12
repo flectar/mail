@@ -268,13 +268,15 @@ impl Core {
 pub fn own_folder_ids(protocol: MailProtocol, folders: &[&FolderInfo]) -> HashSet<i64> {
     match protocol {
         MailProtocol::Imap => own_imap_folder_ids(folders),
-        MailProtocol::Gmail | MailProtocol::Jmap | MailProtocol::Pop3 | MailProtocol::Local => {
-            folders
-                .iter()
-                .filter(|folder| folder.selectable)
-                .map(|folder| folder.id)
-                .collect()
-        }
+        MailProtocol::Gmail
+        | MailProtocol::Jmap
+        | MailProtocol::Pop3
+        | MailProtocol::Ews
+        | MailProtocol::Local => folders
+            .iter()
+            .filter(|folder| folder.selectable)
+            .map(|folder| folder.id)
+            .collect(),
     }
 }
 
@@ -453,6 +455,7 @@ mod tests {
             MailProtocol::Gmail,
             MailProtocol::Jmap,
             MailProtocol::Pop3,
+            MailProtocol::Ews,
             MailProtocol::Local,
         ] {
             assert_eq!(own(protocol, &in_inbox), [1, 2, 3, 4, 6]);

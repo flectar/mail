@@ -390,6 +390,16 @@ fn incoming_server(config: &AccountConfig) -> Option<(&'static str, String, u16)
             ))
         }
         MailProtocol::Gmail => Some(("https", "gmail.googleapis.com".into(), 443)),
+        // EWS is SOAP over HTTPS at the incoming host.
+        MailProtocol::Ews => Some((
+            "https",
+            config.incoming_host.clone(),
+            if config.incoming_port == 0 {
+                443
+            } else {
+                config.incoming_port
+            },
+        )),
         MailProtocol::Local => None,
     }
 }
