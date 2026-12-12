@@ -64,10 +64,9 @@ pub(crate) async fn preview(data: Vec<u8>, media: &str, name: &str) -> Result<Pr
                 8192,
                 "Could not decode this image safely. Download it to view locally.",
             )?;
-            let image = if image.width() > 1800 || image.height() > 1400 {
-                image.thumbnail(1800, 1400)
-            } else {
-                image
+            let image = match scaled_down_size(image.width(), image.height()) {
+                Some((width, height)) => image.thumbnail_exact(width, height),
+                None => image,
             }
             .into_rgba8();
             let (w, h) = image.dimensions();
@@ -81,6 +80,27 @@ pub(crate) async fn preview(data: Vec<u8>, media: &str, name: &str) -> Result<Pr
         return Ok(Preview::Text(String::from_utf8_lossy(&data).into_owned()));
     }
     Ok(Preview::Text("Preview is available for PDF, images and text files. Download this file to view it in a local application.".into()))
+}
+
+/// A picture preview holds at most as many pixels as one of 1800 by 1400, about
+/// 10 MB as RGBA, so a long screenshot keeps its width as a photo does.
+const PREVIEW_PIXELS: f64 = 1800.0 * 1400.0;
+
+/// The size a picture's preview shrinks to, keeping its shape, when it has more
+/// pixels than `PREVIEW_PIXELS` or a side longer than a PDF page's. `None` keeps
+/// the picture at its own size.
+fn scaled_down_size(width: u32, height: u32) -> Option<(u32, u32)> {
+    let (w, h) = (f64::from(width), f64::from(height));
+    let edge = crate::pdf_preview::MAX_EDGE;
+    let scale = (PREVIEW_PIXELS / (w * h))
+        .sqrt()
+        .min(f64::from(edge) / w.max(h));
+    if scale >= 1.0 {
+        return None;
+    }
+    let side = |length: f64| ((length * scale).round() as u32).clamp(1, edge);
+    let size = (side(w), side(h));
+    (size != (width, height)).then_some(size)
 }
 
 /// The picture in `data`, when neither side is longer than `max_side` pixels. Any picture
@@ -222,8 +242,9 @@ mod tests {
         for ((width, height), expected) in [
             ((10, 10), (10, 10)),
             ((1800, 100), (1800, 100)),
-            ((3600, 1200), (1800, 600)),
-            ((100, 2800), (50, 1400)),
+            ((100, 2800), (100, 2800)),
+            ((3600, 1200), (2750, 917)),
+            ((300, 6000), (144, 2880)),
         ] {
             let source =
                 image::RgbaImage::from_pixel(width, height, image::Rgba([24, 120, 176, 255]));
@@ -240,6 +261,29 @@ mod tests {
             assert_eq!((w, h), expected);
             assert_eq!(pixels.len(), (w * h * 4) as usize);
             assert_eq!(&pixels[..4], &[24, 120, 176, 255]);
+        }
+    }
+
+    #[test]
+    fn previews_keep_a_pixel_budget_rather_than_a_box() {
+        for ((width, height), expected) in [
+            ((1800, 1400), None),
+            ((2520, 1000), None),
+            ((1801, 1400), Some((1800, 1400))),
+            // Phone screenshots keep nearly their full width.
+            ((1080, 2400), Some((1065, 2366))),
+            ((1290, 2796), Some((1078, 2337))),
+            ((4032, 3024), Some((1833, 1375))),
+            // Very long pictures stop at the longest side PDF pages get.
+            ((1080, 8000), Some((389, 2880))),
+            ((8000, 1000), Some((2880, 360))),
+            ((1, 8192), Some((1, 2880))),
+        ] {
+            assert_eq!(
+                scaled_down_size(width, height),
+                expected,
+                "{width}x{height}"
+            );
         }
     }
 
