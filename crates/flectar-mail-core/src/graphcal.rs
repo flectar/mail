@@ -155,7 +155,9 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
     };
     let sequence = row.sequence;
     let raw = crate::caldav::push::build_put_body(row, None);
-    let carried = push.carried_choice().map(<[i64]>::to_vec);
+    // The local master is not returned by calendarView. Keep the default
+    // sent on creation too, for occurrences not materialized yet.
+    let carried = row.caldav_href.is_none().then(|| push.reminders.clone());
     db.write(move |conn| {
         repo::calendar::clear_dirty_set_etag(
             conn,
@@ -708,7 +710,15 @@ pub(crate) async fn change_occurrence(
             let raw = graph_event_copy(&stored, &details)?;
             let series = series.to_owned();
             let uid = master.ical_uid.clone();
+            let reminder_source = instance.as_ref().map_or(master_id, |row| row.event.id);
             db.write(move |conn| {
+                // This PATCH did not touch reminders. The synthesized ICS
+                // doesn't carry Graph's separate reminder field.
+                stored.reminder_minutes = conn.query_row(
+                    "SELECT reminder_minutes FROM calendar_events WHERE id = ?1",
+                    [reminder_source],
+                    |row| row.get(0),
+                )?;
                 repo::calendar::upsert_remote(
                     conn, account_id, calendar, &target, "", &raw, &stored,
                 )?;

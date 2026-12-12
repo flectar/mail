@@ -985,8 +985,10 @@ fn alarms_of(
     }
     if source.microsoft && source.on_server {
         return Some(
-            source
-                .reminder_minutes
+            event
+                .recurrence_id
+                .and_then(|original| source.instance_minutes.get(&original).copied())
+                .unwrap_or(source.reminder_minutes)
                 .map(Alarm::before_start)
                 .into_iter()
                 .collect(),

@@ -108,6 +108,92 @@ async fn local_series(db: &Db) -> i64 {
     .unwrap()
 }
 
+#[tokio::test]
+async fn graph_series_keeps_default_reminder_and_patches_only_the_edited_category() {
+    let (_temp, core) = core().await;
+    let master = local_series(&core.calendar_db).await;
+    let pushes = core
+        .calendar_db
+        .read(|conn| {
+            let mut routes = crate::caldav::route::pending(conn, 1, &[15], &Default::default())?;
+            Ok(routes.pushes.remove(&1).unwrap())
+        })
+        .await
+        .unwrap();
+    let mut regular = event("occurrence-one", "2026-12-07T09:00:00");
+    regular["type"] = "occurrence".into();
+    regular["seriesMasterId"] = "created-master".into();
+    regular["originalStart"] = "2026-12-07T09:00:00Z".into();
+    regular["end"]["dateTime"] = "2026-12-07T10:00:00".into();
+    regular["isReminderOn"] = true.into();
+    regular["reminderMinutesBeforeStart"] = 15.into();
+    regular["subject"] = "New title on Outlook".into();
+    regular["body"] = json!({"contentType":"text","content":"New agenda on Outlook"});
+    let mut mock = MockGraph::start(vec![
+        Response::json(json!({"id":"created-master"})),
+        Response::json(json!({"value":[regular],
+            "@odata.deltaLink":"https://graph.microsoft.com/v1.0/delta/series"})),
+        Response::json(json!({"id":"created-master"})),
+    ])
+    .await;
+    push_row(
+        &core.calendar_db,
+        Owner::Account(1),
+        &mock.token,
+        &pushes[0],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        core.event_reminder_choice(master, None)
+            .await
+            .unwrap()
+            .minutes,
+        vec![15]
+    );
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+        .await
+        .unwrap();
+    let opened = core
+        .list_events(ms("2026-12-01T00:00:00Z"), ms("2026-12-09T00:00:00Z"))
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(opened.id, master);
+    let minutes = core
+        .event_reminder_choice(master, opened.recurrence_id)
+        .await
+        .unwrap()
+        .minutes;
+    core.update_event_with_details(
+        UpdateEventArgs {
+            event_id: master,
+            summary: opened.summary.unwrap(),
+            description: opened.description,
+            location: opened.location,
+            join_url: opened.join_url,
+            starts_at: opened.starts_at,
+            ends_at: opened.ends_at,
+            all_day: false,
+            attendees: vec![],
+            notify: false,
+            occurrence: opened.recurrence_id,
+            series: true,
+        },
+        EventEditorPatch {
+            categories: Some(vec!["Green".into()]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    push(&core.calendar_db, &mock.token).await;
+    let requests = mock.finish().await;
+    assert_eq!(requests[0].body["reminderMinutesBeforeStart"], 15);
+    assert_eq!(minutes, vec![15]);
+    assert_eq!(requests[2].body, json!({"categories":["Green"]}));
+}
+
 async fn push(db: &Db, token: &str) {
     let pushes = db
         .read(|conn| {
@@ -329,6 +415,8 @@ async fn locally_authored_graph_series_stays_editable_after_pull_and_patches_the
     exception["originalStart"] = "2026-12-14T09:00:00Z".into();
     exception["iCalUId"] = "same-uid-from-exchange".into();
     exception["subject"] = "Moved on Outlook".into();
+    exception["isReminderOn"] = true.into();
+    exception["reminderMinutesBeforeStart"] = 20.into();
     exception["end"]["dateTime"] = "2026-12-15T13:00:00".into();
     let mut remote = regular.clone();
     remote["id"] = "unrelated-instance".into();
@@ -438,6 +526,14 @@ async fn locally_authored_graph_series_stays_editable_after_pull_and_patches_the
         change_occurrence(&core.calendar_db, &mock.token, 1, &row, &queued)
             .await
             .unwrap()
+    );
+    assert_eq!(
+        core.event_reminder_choice(master, Some(original))
+            .await
+            .unwrap()
+            .minutes,
+        vec![20],
+        "a subject-only PATCH keeps the moved instance's reminder"
     );
     core.update_event(UpdateEventArgs {
         event_id: master,

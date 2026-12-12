@@ -2328,6 +2328,159 @@ fn unchanged_edit(event: &CalendarEvent) -> UpdateEventArgs {
     }
 }
 
+#[tokio::test]
+async fn pending_graph_move_appears_once_in_its_new_window() {
+    let (_temp, core, id) = graph_series().await;
+    let before = listed(&core, id).await;
+    let mut args = unchanged_edit(&before);
+    args.occurrence = before.recurrence_id;
+    args.starts_at -= 86_400_000;
+    args.ends_at = args.ends_at.map(|e| e - 86_400_000);
+    let new = args.starts_at;
+    core.update_event(args).await.unwrap();
+    let old_range = core
+        .list_events(before.starts_at - 1, before.starts_at + 1)
+        .await
+        .unwrap();
+    let new_range = core.list_events(new - 1, new + 1).await.unwrap();
+    let wide = core
+        .list_events(new - 1, before.starts_at + 1)
+        .await
+        .unwrap();
+    assert_eq!((old_range.len(), new_range.len(), wide.len()), (0, 1, 1));
+    assert_eq!(new_range[0].starts_at, new);
+    assert_eq!(new_range[0].recurrence_id, before.recurrence_id);
+}
+
+#[tokio::test]
+async fn save_all_updates_the_selected_exception_and_its_pending_metadata() {
+    let raw = EVENT.replace(
+        "SUMMARY:Appointment",
+        "SUMMARY:Appointment\r\nRRULE:FREQ=DAILY;COUNT=3",
+    );
+    let (_temp, core, id) = core(&raw).await;
+    let before = listed(&core, id).await;
+    let mut args = unchanged_edit(&before);
+    args.occurrence = before.recurrence_id;
+    for (name, series) in [("First", false), ("Final", true)] {
+        args.series = series;
+        core.update_event_with_details(
+            args.clone(),
+            calendar::editor::EventEditorPatch {
+                categories: Some(vec![name.into()]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let opened = core
+            .event_editor_details(id, args.occurrence)
+            .await
+            .unwrap();
+        assert_eq!(opened.categories, vec![name]);
+    }
+    assert_eq!(
+        core.event_editor_details(id, None)
+            .await
+            .unwrap()
+            .categories,
+        ["Final"]
+    );
+    let pending = core
+        .calendar_db
+        .read(|conn| repo::actions::waiting_occurrences(conn, 1))
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        pending[0]["change"]["editor"]["categories"],
+        serde_json::json!(["Final"])
+    );
+}
+
+#[tokio::test]
+async fn series_move_retargets_other_pending_edits_and_deletions() {
+    let raw = EVENT.replace(
+        "SUMMARY:Appointment",
+        "SUMMARY:Appointment\r\nRRULE:FREQ=DAILY;COUNT=3",
+    );
+    let (_temp, core, id) = core(&raw).await;
+    let events = core.list_events(0, 2_000_000_000_000).await.unwrap();
+    let mut args = unchanged_edit(&events[1]);
+    args.occurrence = events[1].recurrence_id;
+    args.summary = "Only this one".into();
+    args.starts_at += 7_200_000;
+    args.ends_at = args.ends_at.map(|end| end + 7_200_000);
+    let independent_start = args.starts_at;
+    core.update_event(args).await.unwrap();
+    core.delete_occurrence(id, events[2].recurrence_id.unwrap())
+        .await
+        .unwrap();
+    let mut args = unchanged_edit(&events[0]);
+    args.occurrence = events[0].recurrence_id;
+    args.series = true;
+    args.starts_at += 3_600_000;
+    args.ends_at = args.ends_at.map(|end| end + 3_600_000);
+    core.update_event(args).await.unwrap();
+    let now = core.list_events(0, 2_000_000_000_000).await.unwrap();
+    let payload = core
+        .calendar_db
+        .read(|conn| repo::actions::waiting_occurrences(conn, 1))
+        .await
+        .unwrap();
+    assert_eq!(now.len(), 2);
+    assert_eq!(now[1].starts_at, independent_start);
+    assert_eq!(payload.len(), 2);
+    assert_eq!(payload[0]["occurrence"].as_i64(), now[1].recurrence_id);
+    assert_eq!(payload[0]["change"]["startsAt"], independent_start);
+    assert_eq!(payload[1]["occurrence"], events[2].starts_at + 3_600_000);
+    assert!(payload[1].get("change").is_none());
+}
+
+#[tokio::test]
+async fn failed_save_all_rolls_back_the_series_and_pending_occurrence() {
+    let raw = EVENT.replace(
+        "SUMMARY:Appointment",
+        "SUMMARY:Appointment\r\nRRULE:FREQ=DAILY;COUNT=3",
+    );
+    let (_temp, core, id) = core(&raw).await;
+    let before = listed(&core, id).await;
+    let mut args = unchanged_edit(&before);
+    args.occurrence = before.recurrence_id;
+    args.summary = "Only this one".into();
+    core.update_event(args.clone()).await.unwrap();
+    let snapshot = move |conn: &mut rusqlite::Connection| {
+        let row = repo::calendar::sync_row_for(conn, id)?.unwrap();
+        Ok((
+            row.event.summary,
+            row.ical_raw,
+            row.sequence,
+            row.edited,
+            repo::actions::waiting_occurrences(conn, 1)?,
+        ))
+    };
+    let original = core.calendar_db.read(snapshot).await.unwrap();
+    assert_eq!(original.4.len(), 1);
+    args.series = true;
+    args.summary = "Must roll back".into();
+    for kind in ["cal_occurrence", "cal_put"] {
+        core.calendar_db
+            .write(move |conn| {
+                conn.execute_batch(&format!(
+                    "DROP TRIGGER IF EXISTS reject_queue;
+                 CREATE TRIGGER reject_queue BEFORE INSERT ON pending_actions
+                 WHEN NEW.kind = '{kind}' BEGIN SELECT RAISE(FAIL, 'queue unavailable'); END;"
+                ))?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let error = core.update_event(args.clone()).await.unwrap_err();
+        assert!(error.to_string().contains("queue unavailable"), "{error}");
+        assert_eq!(core.calendar_db.read(snapshot).await.unwrap(), original);
+    }
+}
+
 struct ExistingResourcePut;
 
 #[async_trait::async_trait]

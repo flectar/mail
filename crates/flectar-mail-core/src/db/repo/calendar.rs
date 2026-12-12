@@ -1416,12 +1416,15 @@ pub(crate) fn graph_occurrence_row(
 pub(crate) fn graph_occurrence_proxies(
     conn: &Connection,
     events: &mut Vec<CalendarEvent>,
+    start_ms: i64,
+    end_ms: i64,
 ) -> Result<()> {
     let mut proxies = std::collections::HashMap::new();
     let mut hidden = std::collections::HashSet::new();
+    let mut accounts = std::collections::HashSet::new();
     let mut statement = conn.prepare(
         "SELECT occurrence.id, occurrence.ical_raw, master.id, master.rrule,
-                master.dirty = 1 OR master.deleted = 1
+                master.dirty = 1 OR master.deleted = 1, master.account_id
          FROM calendar_events occurrence
          JOIN calendar_events master ON master.calendar_id = occurrence.calendar_id
               AND master.caldav_href = occurrence.series_master_id
@@ -1429,7 +1432,7 @@ pub(crate) fn graph_occurrence_proxies(
          JOIN calendars c ON c.id = master.calendar_id
          JOIN calendar_connections connection ON connection.id = c.connection_id
           WHERE master.is_local = 1 AND occurrence.deleted = 0
-            AND connection.kind = 'microsoft'",
+            AND connection.kind = 'microsoft' AND c.enabled = 1",
     )?;
     let rows = statement
         .query_map([], |row| {
@@ -1439,10 +1442,11 @@ pub(crate) fn graph_occurrence_proxies(
                 row.get::<_, i64>(2)?,
                 row.get::<_, Option<String>>(3)?,
                 row.get::<_, bool>(4)?,
+                row.get::<_, i64>(5)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (id, raw, master, rrule, pending) in rows {
+    for (id, raw, master, rrule, pending, account) in rows {
         if pending {
             hidden.insert(id);
             continue;
@@ -1456,12 +1460,9 @@ pub(crate) fn graph_occurrence_proxies(
                 .find_map(|event| event.recurrence_id_ms)
         }) {
             proxies.insert(id, (master, rrule, original));
+            accounts.insert(account);
         }
     }
-    let accounts = events
-        .iter()
-        .map(|event| event.account_id)
-        .collect::<std::collections::HashSet<_>>();
     let mut waiting = Vec::new();
     for account in accounts {
         waiting.extend(
@@ -1471,6 +1472,22 @@ pub(crate) fn graph_occurrence_proxies(
                     serde_json::from_value::<crate::caldav::task::QueuedOccurrence>(payload).ok()
                 }),
         );
+    }
+    // list_range sees the server time. Include candidates moved into an
+    // otherwise empty window, then test the effective span after replay.
+    for change in &waiting {
+        if change
+            .change
+            .as_ref()
+            .is_some_and(|c| c.starts_at.is_some() || c.length.is_some())
+            && let Some((&id, _)) = proxies.iter().find(|(_, (master, _, original))| {
+                *master == change.event_id && *original == change.occurrence
+            })
+            && !events.iter().any(|event| event.id == id)
+            && let Some(event) = get(conn, id)?
+        {
+            events.push(event);
+        }
     }
     events.retain_mut(|event| {
         if hidden.contains(&event.id) {
@@ -1509,7 +1526,7 @@ pub(crate) fn graph_occurrence_proxies(
             event.starts_at = change.starts_at.unwrap_or(event.starts_at);
             event.ends_at = length.map(|length| event.starts_at + length);
         }
-        true
+        event.starts_at < end_ms && event.ends_at.unwrap_or(event.starts_at) >= start_ms
     });
     Ok(())
 }
