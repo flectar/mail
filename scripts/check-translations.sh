@@ -17,6 +17,14 @@ if ! diff -u lang/flectar-mail.pot "$work_dir/flectar-mail.pot"; then
   exit 1
 fi
 
+# Weblate can't read a template that msgfmt rejects. The extractor wraps a
+# translator note (the // line right above an @tr) wider than 76 columns
+# without its "#." prefix, which breaks the template (#759).
+if ! msgfmt -o /dev/null lang/flectar-mail.pot; then
+  echo "lang/flectar-mail.pot doesn't parse. Is a translator note over 76 columns?" >&2
+  exit 1
+fi
+
 # Weblate writes the catalogs and merges new template strings into them, so
 # they may lag the template and keep Weblate's line wrapping. Check only that
 # each one compiles.

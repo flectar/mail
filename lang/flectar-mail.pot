@@ -4251,8 +4251,7 @@ msgstr ""
 msgid "Separator line above signature"
 msgstr ""
 
-“-- ” is two hyphens and a space, the line mail apps look for, so it 
-stays as it is.
+#. Keep “-- ” as it is. Mail apps look for two hyphens and a space.
 #: ui/components/account-mail-preferences.slint:549
 msgid ""
 "Adds the standard “-- ” line, which lets mail apps leave your signature "
