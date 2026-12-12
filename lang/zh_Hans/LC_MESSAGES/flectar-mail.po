@@ -280,7 +280,7 @@ msgstr "API 密钥（如服务器要求提供）"
 
 #: ui/ai.slint:209 ui/components/account-mail-preferences.slint:665
 #: ui/dialogs/saved-search-dialog.slint:121 ui/network.slint:423
-#: ui/translation.slint:390 ui/views/mail-reading-pane.slint:2868
+#: ui/translation.slint:390 ui/views/mail-reading-pane.slint:2958
 msgid "Save"
 msgstr "保存"
 
@@ -810,7 +810,7 @@ msgstr "打开"
 
 #: ui/app.slint:312 ui/components/rule-editor.slint:69
 #: ui/views/mail-list-pane.slint:1103 ui/views/mail-list-pane.slint:2083
-#: ui/views/mail-reading-pane.slint:1246
+#: ui/views/mail-reading-pane.slint:1362
 msgid "Mark as read"
 msgstr "标记为已读"
 
@@ -826,7 +826,7 @@ msgstr[0] "{n} 个未读会话"
 
 #: ui/app.slint:319 ui/components/rule-editor.slint:71
 #: ui/dialogs/settings-dialog.slint:4335 ui/views/mail-list-pane.slint:1885
-#: ui/views/mail-reading-pane.slint:613
+#: ui/views/mail-reading-pane.slint:691
 msgid "Archive"
 msgstr "归档"
 
@@ -3652,8 +3652,8 @@ msgstr "邮件分页失败：{}"
 msgid "Could not mark message as read: {}"
 msgstr "无法将邮件标记为已读：{}"
 
-#: ui/app.slint:1078 ui/views/mail-reading-pane.slint:349
-#: ui/views/mail-reading-pane.slint:1893
+#: ui/app.slint:1078 ui/views/mail-reading-pane.slint:425
+#: ui/views/mail-reading-pane.slint:2009
 msgid "Loading message…"
 msgstr "正在加载邮件…"
 
@@ -3934,7 +3934,7 @@ msgid "Add CalDAV calendar"
 msgstr "添加 CalDAV 日历"
 
 #: ui/components/account-mail-preferences.slint:276
-#: ui/views/mail-reading-pane.slint:276
+#: ui/views/mail-reading-pane.slint:352
 msgid "Cc"
 msgstr "抄送"
 
@@ -4135,7 +4135,7 @@ msgstr "添加发件人地址"
 #: ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695
 #: ui/link-services.slint:132 ui/network.slint:434
 #: ui/shared-mailboxes.slint:163 ui/views/files-view.slint:697
-#: ui/views/mail-reading-pane.slint:2863
+#: ui/views/mail-reading-pane.slint:2953
 msgid "Cancel"
 msgstr "取消"
 
@@ -4618,7 +4618,7 @@ msgid "Setup for the chosen app"
 msgstr "所选应用的设置步骤"
 
 #: ui/components/agent-access-page.slint:277 ui/device-sync.slint:1225
-#: ui/views/mail-reading-pane.slint:2229
+#: ui/views/mail-reading-pane.slint:2299
 msgid "Copy"
 msgstr "复制"
 
@@ -5378,18 +5378,18 @@ msgstr "邮件及其附件将从编辑器中移除。"
 msgid "Keep"
 msgstr "保留"
 
-#: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:595
-#: ui/views/mail-reading-pane.slint:2592
+#: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:671
+#: ui/views/mail-reading-pane.slint:2682
 msgid "Reply"
 msgstr "回复"
 
-#: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:596
-#: ui/views/mail-reading-pane.slint:2600
+#: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:672
+#: ui/views/mail-reading-pane.slint:2690
 msgid "Reply all"
 msgstr "全部回复"
 
-#: ui/components/composer-fields.slint:16 ui/views/mail-reading-pane.slint:597
-#: ui/views/mail-reading-pane.slint:2608
+#: ui/components/composer-fields.slint:16 ui/views/mail-reading-pane.slint:673
+#: ui/views/mail-reading-pane.slint:2698
 msgid "Forward"
 msgstr "转发"
 
@@ -5397,7 +5397,7 @@ msgstr "转发"
 msgid "Edit draft"
 msgstr "编辑草稿"
 
-#: ui/components/composer-fields.slint:18 ui/views/mail-reading-pane.slint:599
+#: ui/components/composer-fields.slint:18 ui/views/mail-reading-pane.slint:675
 msgid "Edit as new"
 msgstr "作为新邮件编辑"
 
@@ -5421,7 +5421,7 @@ msgstr "在新窗口中打开"
 msgid "No signature"
 msgstr "无签名"
 
-#: ui/components/composer-fields.slint:201 ui/views/mail-reading-pane.slint:264
+#: ui/components/composer-fields.slint:201 ui/views/mail-reading-pane.slint:340
 msgid "From"
 msgstr "发件人"
 
@@ -5441,7 +5441,7 @@ msgstr "OpenPGP：已数字签名，未加密"
 msgid "Choose another address…"
 msgstr "选择其他地址…"
 
-#: ui/components/composer-fields.slint:743 ui/views/mail-reading-pane.slint:270
+#: ui/components/composer-fields.slint:743 ui/views/mail-reading-pane.slint:346
 msgid "To"
 msgstr "收件人"
 
@@ -6466,18 +6466,18 @@ msgid "Add label"
 msgstr "添加标签"
 
 #: ui/components/rule-editor.slint:70 ui/components/rule-editor.slint:80
-#: ui/views/mail-list-pane.slint:1863 ui/views/mail-reading-pane.slint:600
+#: ui/views/mail-list-pane.slint:1863 ui/views/mail-reading-pane.slint:676
 msgid "Star message"
 msgstr "加星标"
 
 #: ui/components/rule-editor.slint:72 ui/components/rule-editor.slint:82
 #: ui/views/mail-list-pane.slint:1077 ui/views/mail-list-pane.slint:2093
-#: ui/views/mail-reading-pane.slint:1265
+#: ui/views/mail-reading-pane.slint:1381
 msgid "Move to trash"
 msgstr "移到废纸篓"
 
 #: ui/components/rule-editor.slint:73 ui/components/rule-editor.slint:83
-#: ui/views/mail-list-pane.slint:1068 ui/views/mail-reading-pane.slint:619
+#: ui/views/mail-list-pane.slint:1068 ui/views/mail-reading-pane.slint:697
 msgid "Move to spam"
 msgstr "移到垃圾邮件"
 
@@ -7231,23 +7231,29 @@ msgstr "关闭其他标签页"
 msgid "Close tabs to the right"
 msgstr "关闭右侧标签页"
 
-#: ui/components/zoom-controls.slint:20 ui/dialogs/settings-dialog.slint:4351
+#: ui/components/zoom-controls.slint:30 ui/dialogs/settings-dialog.slint:4351
 msgid "Zoom out"
 msgstr "缩小"
 
-#: ui/components/zoom-controls.slint:21
+#: ui/components/zoom-controls.slint:31
 msgid "Reset zoom ({}%)"
 msgstr "重置缩放（{}%）"
 
-#: ui/components/zoom-controls.slint:34
+#: ui/components/zoom-controls.slint:44
 msgid "Zoom percentage"
 msgstr "缩放比例"
 
-#: ui/components/zoom-controls.slint:39 ui/dialogs/settings-dialog.slint:4350
+#: ui/components/zoom-controls.slint:49 ui/dialogs/settings-dialog.slint:4350
 msgid "Zoom in"
 msgstr "放大"
 
-#: ui/components/zoom-controls.slint:40
+#: ui/components/zoom-controls.slint:50
+#, fuzzy
+#| msgid "Zoom out"
+msgid "Zoom to fit"
+msgstr "缩小"
+
+#: ui/components/zoom-controls.slint:50
 msgid "Fit to width"
 msgstr "适应宽度"
 
@@ -8373,7 +8379,7 @@ msgstr "在顶层创建"
 msgid "Inside “{}”"
 msgstr "在“{}”内"
 
-#: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2810
+#: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2900
 msgid "Create label"
 msgstr "创建标签"
 
@@ -9141,7 +9147,7 @@ msgid "Save settings"
 msgstr "保存设置"
 
 #: ui/dialogs/rendering-info-dialog.slint:30
-#: ui/views/mail-reading-pane.slint:2696
+#: ui/views/mail-reading-pane.slint:2786
 msgid "About email rendering"
 msgstr "关于邮件渲染"
 
@@ -9225,8 +9231,8 @@ msgstr "无法计算存储用量，请重试。"
 msgid "Open Storage to calculate local usage."
 msgstr "请打开“存储”以计算本地用量。"
 
-#: ui/dialogs/settings-dialog.slint:267 ui/views/mail-reading-pane.slint:1828
-#: ui/views/mail-reading-pane.slint:2363
+#: ui/dialogs/settings-dialog.slint:267 ui/views/mail-reading-pane.slint:1944
+#: ui/views/mail-reading-pane.slint:2453
 msgid "Attachments"
 msgstr "附件"
 
@@ -9353,7 +9359,7 @@ msgctxt "message view"
 msgid "Original"
 msgstr "原始"
 
-#: ui/dialogs/settings-dialog.slint:851 ui/views/mail-reading-pane.slint:1843
+#: ui/dialogs/settings-dialog.slint:851 ui/views/mail-reading-pane.slint:687
 msgid "Reader mode"
 msgstr "阅读模式"
 
@@ -11327,7 +11333,8 @@ msgstr "在列表和邮件之间切换"
 msgid "Reading"
 msgstr "阅读"
 
-#: ui/dialogs/settings-dialog.slint:4349 ui/views/mail-reading-pane.slint:1841
+#: ui/dialogs/settings-dialog.slint:4349 ui/views/mail-reading-pane.slint:685
+#: ui/views/mail-reading-pane.slint:1964
 msgid "Find in message"
 msgstr "在邮件中查找"
 
@@ -11335,7 +11342,7 @@ msgstr "在邮件中查找"
 msgid "Reset zoom"
 msgstr "重置缩放"
 
-#: ui/dialogs/settings-dialog.slint:4353 ui/views/mail-reading-pane.slint:2277
+#: ui/dialogs/settings-dialog.slint:4353 ui/views/mail-reading-pane.slint:2367
 msgid "Caret browsing"
 msgstr "光标浏览"
 
@@ -11735,7 +11742,7 @@ msgstr "分组名称"
 msgid "Personal or Work"
 msgstr "个人或工作"
 
-#: ui/dialogs/settings-dialog.slint:5459 ui/views/mail-reading-pane.slint:2832
+#: ui/dialogs/settings-dialog.slint:5459 ui/views/mail-reading-pane.slint:2922
 msgid "Color"
 msgstr "颜色"
 
@@ -12085,7 +12092,7 @@ msgstr "一周后"
 msgid "Don't remind me"
 msgstr "不提醒我"
 
-#: ui/dialogs/when-dialog.slint:166 ui/views/mail-reading-pane.slint:282
+#: ui/dialogs/when-dialog.slint:166 ui/views/mail-reading-pane.slint:358
 msgid "Date"
 msgstr "日期"
 
@@ -12706,7 +12713,7 @@ msgstr "已从 {} 翻译。"
 msgid "Translated into {}."
 msgstr "已翻译为 {}。"
 
-#: ui/translation.slint:155 ui/views/mail-reading-pane.slint:610
+#: ui/translation.slint:155 ui/views/mail-reading-pane.slint:688
 msgid "Show original"
 msgstr "显示原文"
 
@@ -13612,7 +13619,7 @@ msgid "Delete selected permanently"
 msgstr "永久删除选定项"
 
 #: ui/views/mail-list-pane.slint:1090 ui/views/mail-list-pane.slint:1096
-#: ui/views/mail-reading-pane.slint:1485
+#: ui/views/mail-reading-pane.slint:1601
 msgid "More message actions"
 msgstr "更多邮件操作"
 
@@ -13632,7 +13639,7 @@ msgstr "移动到…"
 msgid "Copy to…"
 msgstr "复制到…"
 
-#: ui/views/mail-list-pane.slint:1101 ui/views/mail-reading-pane.slint:598
+#: ui/views/mail-list-pane.slint:1101 ui/views/mail-reading-pane.slint:674
 msgid "Forward as attachment"
 msgstr "作为附件转发"
 
@@ -13645,12 +13652,12 @@ msgid "Snooze…"
 msgstr "延后…"
 
 #: ui/views/mail-list-pane.slint:1104 ui/views/mail-list-pane.slint:1874
-#: ui/views/mail-reading-pane.slint:612
+#: ui/views/mail-reading-pane.slint:690
 msgid "Mark as unread"
 msgstr "标记为未读"
 
 #: ui/views/mail-list-pane.slint:1106 ui/views/mail-list-pane.slint:1863
-#: ui/views/mail-reading-pane.slint:600
+#: ui/views/mail-reading-pane.slint:676
 msgid "Remove star"
 msgstr "取消星标"
 
@@ -13678,7 +13685,7 @@ msgstr "验证码 {}"
 msgid "Replied"
 msgstr "已回复"
 
-#: ui/views/mail-list-pane.slint:1312 ui/views/mail-reading-pane.slint:571
+#: ui/views/mail-list-pane.slint:1312 ui/views/mail-reading-pane.slint:647
 msgid "No reply yet"
 msgstr "尚无回复"
 
@@ -13726,364 +13733,364 @@ msgstr "在新窗口中打开"
 msgid "Rendering message…"
 msgstr "正在渲染邮件…"
 
-#: ui/views/mail-reading-pane.slint:348
+#: ui/views/mail-reading-pane.slint:424
 msgid "Message from {}"
 msgstr "来自 {} 的邮件"
 
-#: ui/views/mail-reading-pane.slint:348 ui/views/mail-reading-pane.slint:384
+#: ui/views/mail-reading-pane.slint:424 ui/views/mail-reading-pane.slint:460
 msgid "You"
 msgstr "您"
 
-#: ui/views/mail-reading-pane.slint:350
+#: ui/views/mail-reading-pane.slint:426
 msgid "Show who it was sent to"
 msgstr "显示发送给了谁"
 
-#: ui/views/mail-reading-pane.slint:400
+#: ui/views/mail-reading-pane.slint:476
 msgid "Verified brand with BIMI authority evidence"
 msgstr "品牌已通过 BIMI 权威证据验证"
 
-#: ui/views/mail-reading-pane.slint:402
+#: ui/views/mail-reading-pane.slint:478
 msgid "BIMI-authenticated sender"
 msgstr "BIMI 认证发件人"
 
-#: ui/views/mail-reading-pane.slint:404
+#: ui/views/mail-reading-pane.slint:480
 msgid "Sender authenticated by Microsoft"
 msgstr "发件人已通过 Microsoft 认证"
 
-#: ui/views/mail-reading-pane.slint:405
+#: ui/views/mail-reading-pane.slint:481
 msgid "Sender domain authenticated with DMARC and DKIM"
 msgstr "发件人域名已通过 DMARC 和 DKIM 认证"
 
-#: ui/views/mail-reading-pane.slint:428
+#: ui/views/mail-reading-pane.slint:504
 msgid "to {}"
 msgstr "发送至 {}"
 
-#: ui/views/mail-reading-pane.slint:473
+#: ui/views/mail-reading-pane.slint:549
 msgid "Copy email address"
 msgstr "复制电子邮件地址"
 
-#: ui/views/mail-reading-pane.slint:474
+#: ui/views/mail-reading-pane.slint:550
 msgid "Copy name and email address"
 msgstr "复制姓名和电子邮件地址"
 
-#: ui/views/mail-reading-pane.slint:488
+#: ui/views/mail-reading-pane.slint:564
 msgid "Close message"
 msgstr "关闭邮件"
 
-#: ui/views/mail-reading-pane.slint:562
+#: ui/views/mail-reading-pane.slint:638
 msgid "May have gone out. Check Sent first."
 msgstr "可能已发出。请先检查“已发送”。"
 
 #. The send is tried again later. {} says why it hasn't gone out yet.
-#: ui/views/mail-reading-pane.slint:565
+#: ui/views/mail-reading-pane.slint:641
 #, fuzzy
 #| msgid "Not sent: {}"
 msgid "Not sent yet: {}"
 msgstr "未发送：{}"
 
-#: ui/views/mail-reading-pane.slint:567
+#: ui/views/mail-reading-pane.slint:643
 msgid "Not sent: {}"
 msgstr "未发送：{}"
 
-#: ui/views/mail-reading-pane.slint:568
+#: ui/views/mail-reading-pane.slint:644
 msgid "Sends {}"
 msgstr "将于 {} 发送"
 
-#: ui/views/mail-reading-pane.slint:576
+#: ui/views/mail-reading-pane.slint:652
 msgid "Reminds you {}"
 msgstr "将于 {} 提醒您"
 
-#: ui/views/mail-reading-pane.slint:594 ui/views/mail-reading-pane.slint:2616
+#: ui/views/mail-reading-pane.slint:670 ui/views/mail-reading-pane.slint:2706
 msgid "Continue editing"
 msgstr "继续编辑"
 
-#: ui/views/mail-reading-pane.slint:601 ui/views/mail-reading-pane.slint:1285
+#: ui/views/mail-reading-pane.slint:677 ui/views/mail-reading-pane.slint:1401
 msgid "Manage labels"
 msgstr "管理标签"
 
-#: ui/views/mail-reading-pane.slint:602
+#: ui/views/mail-reading-pane.slint:678
 msgid "Decrypt / verify OpenPGP"
 msgstr "解密 / 验证 OpenPGP"
 
-#: ui/views/mail-reading-pane.slint:603
+#: ui/views/mail-reading-pane.slint:679
 msgid "Print message"
 msgstr "打印邮件"
 
-#: ui/views/mail-reading-pane.slint:604 ui/views/mail-reading-pane.slint:2689
+#: ui/views/mail-reading-pane.slint:680 ui/views/mail-reading-pane.slint:2779
 msgid "Open in browser"
 msgstr "在浏览器中打开"
 
-#: ui/views/mail-reading-pane.slint:606
+#: ui/views/mail-reading-pane.slint:682
 msgid "Show rendered message"
 msgstr "显示渲染后的邮件"
 
-#: ui/views/mail-reading-pane.slint:606
+#: ui/views/mail-reading-pane.slint:682
 msgid "Show HTML source"
 msgstr "显示 HTML 源码"
 
-#: ui/views/mail-reading-pane.slint:607
+#: ui/views/mail-reading-pane.slint:683
 msgid "Show message source"
 msgstr "显示邮件源码"
 
-#: ui/views/mail-reading-pane.slint:608
+#: ui/views/mail-reading-pane.slint:684
 msgid "Show formatted message"
 msgstr "显示格式化邮件"
 
-#: ui/views/mail-reading-pane.slint:608
+#: ui/views/mail-reading-pane.slint:684
 msgid "View plain text"
 msgstr "查看纯文本"
 
-#: ui/views/mail-reading-pane.slint:609 ui/views/mail-reading-pane.slint:1842
+#: ui/views/mail-reading-pane.slint:686 ui/views/mail-reading-pane.slint:1958
 msgid "Use message appearance"
 msgstr "使用消息外观"
 
-#: ui/views/mail-reading-pane.slint:609 ui/views/mail-reading-pane.slint:1842
+#: ui/views/mail-reading-pane.slint:686 ui/views/mail-reading-pane.slint:1958
 msgid "Show original colors"
 msgstr "显示原始颜色"
 
-#: ui/views/mail-reading-pane.slint:610
-msgid "Translate message"
-msgstr "翻译邮件"
-
-#: ui/views/mail-reading-pane.slint:611
-msgid "Summarize conversation"
-msgstr "总结会话"
-
-#: ui/views/mail-reading-pane.slint:615
-msgid "Change reminder…"
-msgstr "更改提醒…"
-
-#: ui/views/mail-reading-pane.slint:615
-msgid "Remind me if no reply…"
-msgstr "无人回复时提醒我…"
-
-#: ui/views/mail-reading-pane.slint:618
-msgid "Unsubscribe…"
-msgstr "取消订阅…"
-
-#: ui/views/mail-reading-pane.slint:620
-msgid "Unblock sender"
-msgstr "取消屏蔽发件人"
-
-#: ui/views/mail-reading-pane.slint:620
-msgid "Block sender…"
-msgstr "屏蔽发件人…"
-
-#: ui/views/mail-reading-pane.slint:621
-msgid "Create rule…"
-msgstr "创建规则…"
-
-#: ui/views/mail-reading-pane.slint:1164
-msgid "Close conversation"
-msgstr "关闭会话"
-
-#: ui/views/mail-reading-pane.slint:1174
-msgid "Previous conversation"
-msgstr "上一个会话"
-
-#: ui/views/mail-reading-pane.slint:1184
-msgid "Next conversation"
-msgstr "下一个会话"
-
-#: ui/views/mail-reading-pane.slint:1225
-msgid "Archive message"
-msgstr "归档邮件"
-
-#: ui/views/mail-reading-pane.slint:1328
-msgid "Search labels"
-msgstr "搜索标签"
-
-#: ui/views/mail-reading-pane.slint:1345
-msgid "Available labels"
-msgstr "可用标签"
-
-#: ui/views/mail-reading-pane.slint:1384
-msgid "Smart category"
-msgstr "智能分类"
-
-#: ui/views/mail-reading-pane.slint:1425 ui/views/mail-reading-pane.slint:2810
-msgid "Edit label"
-msgstr "编辑标签"
-
-#: ui/views/mail-reading-pane.slint:1444
-msgid "No matching labels"
-msgstr "没有匹配的标签"
-
-#: ui/views/mail-reading-pane.slint:1456
-msgid "Create label…"
-msgstr "创建标签…"
-
-#: ui/views/mail-reading-pane.slint:1843
+#: ui/views/mail-reading-pane.slint:687 ui/views/mail-reading-pane.slint:1959
 msgid "Show original layout"
 msgstr "显示原始版式"
 
-#: ui/views/mail-reading-pane.slint:1850
+#: ui/views/mail-reading-pane.slint:688
+msgid "Translate message"
+msgstr "翻译邮件"
+
+#: ui/views/mail-reading-pane.slint:689
+msgid "Summarize conversation"
+msgstr "总结会话"
+
+#: ui/views/mail-reading-pane.slint:693
+msgid "Change reminder…"
+msgstr "更改提醒…"
+
+#: ui/views/mail-reading-pane.slint:693
+msgid "Remind me if no reply…"
+msgstr "无人回复时提醒我…"
+
+#: ui/views/mail-reading-pane.slint:696
+msgid "Unsubscribe…"
+msgstr "取消订阅…"
+
+#: ui/views/mail-reading-pane.slint:698
+msgid "Unblock sender"
+msgstr "取消屏蔽发件人"
+
+#: ui/views/mail-reading-pane.slint:698
+msgid "Block sender…"
+msgstr "屏蔽发件人…"
+
+#: ui/views/mail-reading-pane.slint:699
+msgid "Create rule…"
+msgstr "创建规则…"
+
+#: ui/views/mail-reading-pane.slint:1280
+msgid "Close conversation"
+msgstr "关闭会话"
+
+#: ui/views/mail-reading-pane.slint:1290
+msgid "Previous conversation"
+msgstr "上一个会话"
+
+#: ui/views/mail-reading-pane.slint:1300
+msgid "Next conversation"
+msgstr "下一个会话"
+
+#: ui/views/mail-reading-pane.slint:1341
+msgid "Archive message"
+msgstr "归档邮件"
+
+#: ui/views/mail-reading-pane.slint:1444
+msgid "Search labels"
+msgstr "搜索标签"
+
+#: ui/views/mail-reading-pane.slint:1461
+msgid "Available labels"
+msgstr "可用标签"
+
+#: ui/views/mail-reading-pane.slint:1500
+msgid "Smart category"
+msgstr "智能分类"
+
+#: ui/views/mail-reading-pane.slint:1541 ui/views/mail-reading-pane.slint:2900
+msgid "Edit label"
+msgstr "编辑标签"
+
+#: ui/views/mail-reading-pane.slint:1560
+msgid "No matching labels"
+msgstr "没有匹配的标签"
+
+#: ui/views/mail-reading-pane.slint:1572
+msgid "Create label…"
+msgstr "创建标签…"
+
+#: ui/views/mail-reading-pane.slint:1966
 msgid "Previous match"
 msgstr "上一个匹配项"
 
-#: ui/views/mail-reading-pane.slint:1851
+#: ui/views/mail-reading-pane.slint:1967
 msgid "Next match"
 msgstr "下一个匹配项"
 
-#: ui/views/mail-reading-pane.slint:1852
+#: ui/views/mail-reading-pane.slint:1968
 msgid "Close find"
 msgstr "关闭查找"
 
-#: ui/views/mail-reading-pane.slint:1888
+#: ui/views/mail-reading-pane.slint:2004
 msgid "Some images could not be loaded."
 msgstr "部分图片无法加载。"
 
-#: ui/views/mail-reading-pane.slint:1889 ui/views/mail-reading-pane.slint:2279
+#: ui/views/mail-reading-pane.slint:2005 ui/views/mail-reading-pane.slint:2369
 msgid "Retry images"
 msgstr "重试加载图片"
 
-#: ui/views/mail-reading-pane.slint:1894
+#: ui/views/mail-reading-pane.slint:2010
 msgid "Reload message"
 msgstr "重新加载邮件"
 
-#: ui/views/mail-reading-pane.slint:1953
+#: ui/views/mail-reading-pane.slint:2069
 msgid "Remote images were blocked to protect your privacy."
 msgstr "为保护您的隐私，远程图片已被阻止。"
 
-#: ui/views/mail-reading-pane.slint:1962
+#: ui/views/mail-reading-pane.slint:2078
 msgid "Load images"
 msgstr "加载图片"
 
-#: ui/views/mail-reading-pane.slint:2003
+#: ui/views/mail-reading-pane.slint:2119
 msgid "Loading image…"
 msgstr "正在加载图片…"
 
-#: ui/views/mail-reading-pane.slint:2003
+#: ui/views/mail-reading-pane.slint:2119
 msgid "Blocked image"
 msgstr "已阻止的图片"
 
-#: ui/views/mail-reading-pane.slint:2003
+#: ui/views/mail-reading-pane.slint:2119
 msgid "Image exceeds limits"
 msgstr "图片超出限制"
 
-#: ui/views/mail-reading-pane.slint:2003
+#: ui/views/mail-reading-pane.slint:2119
 msgid "Image unavailable"
 msgstr "图片不可用"
 
-#: ui/views/mail-reading-pane.slint:2157
+#: ui/views/mail-reading-pane.slint:2273
 msgid "Show rendered email"
 msgstr "显示渲染后的邮件"
 
-#: ui/views/mail-reading-pane.slint:2183
+#: ui/views/mail-reading-pane.slint:2296
 msgid "Copy this HTML into your GitHub rendering issue."
 msgstr "请将此 HTML 复制到您的 GitHub 渲染问题反馈中。"
 
-#: ui/views/mail-reading-pane.slint:2200 ui/views/mail-reading-pane.slint:2247
+#: ui/views/mail-reading-pane.slint:2300 ui/views/mail-reading-pane.slint:2327
 msgid "Show email"
 msgstr "显示邮件"
 
-#: ui/views/mail-reading-pane.slint:2217
+#: ui/views/mail-reading-pane.slint:2319
 msgid "Reading the message source…"
 msgstr "正在读取邮件源码…"
 
-#: ui/views/mail-reading-pane.slint:2219
+#: ui/views/mail-reading-pane.slint:2321
 msgid "Only the start. Save it to see all of it."
 msgstr "仅显示开头部分。保存后可查看全部内容。"
 
-#: ui/views/mail-reading-pane.slint:2220
+#: ui/views/mail-reading-pane.slint:2322
 msgid "The message as it arrived"
 msgstr "邮件到达时的原始形态"
 
-#: ui/views/mail-reading-pane.slint:2240
+#: ui/views/mail-reading-pane.slint:2326
 msgid "Save…"
 msgstr "保存…"
 
 #. A picture in the message, opened or saved like an attachment.
-#: ui/views/mail-reading-pane.slint:2268
+#: ui/views/mail-reading-pane.slint:2358
 #, fuzzy
 #| msgid "Open message"
 msgid "Open image"
 msgstr "打开邮件"
 
-#: ui/views/mail-reading-pane.slint:2269
+#: ui/views/mail-reading-pane.slint:2359
 #, fuzzy
 #| msgid "Remove image"
 msgid "Save image"
 msgstr "移除图片"
 
-#: ui/views/mail-reading-pane.slint:2270
+#: ui/views/mail-reading-pane.slint:2360
 msgid "Copy selected text"
 msgstr "复制选中文本"
 
-#: ui/views/mail-reading-pane.slint:2271
+#: ui/views/mail-reading-pane.slint:2361
 msgid "Copy formatted selection"
 msgstr "复制保留格式的选区"
 
-#: ui/views/mail-reading-pane.slint:2272
+#: ui/views/mail-reading-pane.slint:2362
 msgid "Copy all email text"
 msgstr "复制全部邮件正文"
 
-#: ui/views/mail-reading-pane.slint:2273
+#: ui/views/mail-reading-pane.slint:2363
 msgid "Select all email text"
 msgstr "全选邮件正文"
 
 #. The user's prompts on the selected text (#241).
-#: ui/views/mail-reading-pane.slint:2275
+#: ui/views/mail-reading-pane.slint:2365
 msgid "Ask AI"
 msgstr "询问 AI"
 
-#: ui/views/mail-reading-pane.slint:2276
+#: ui/views/mail-reading-pane.slint:2366
 msgid "Explain"
 msgstr "解释"
 
-#: ui/views/mail-reading-pane.slint:2328
+#: ui/views/mail-reading-pane.slint:2418
 msgid "Link: {}"
 msgstr "链接：{}"
 
-#: ui/views/mail-reading-pane.slint:2541
+#: ui/views/mail-reading-pane.slint:2631
 msgid "Heading: {}"
 msgstr "标题：{}"
 
-#: ui/views/mail-reading-pane.slint:2625
+#: ui/views/mail-reading-pane.slint:2715
 msgid "Send now"
 msgstr "立即发送"
 
-#: ui/views/mail-reading-pane.slint:2632
+#: ui/views/mail-reading-pane.slint:2722
 msgid "Change time"
 msgstr "更改时间"
 
-#: ui/views/mail-reading-pane.slint:2640
+#: ui/views/mail-reading-pane.slint:2730
 msgid "Cancel send"
 msgstr "取消发送"
 
-#: ui/views/mail-reading-pane.slint:2657
+#: ui/views/mail-reading-pane.slint:2747
 msgid "Cancel reminder"
 msgstr "取消提醒"
 
-#: ui/views/mail-reading-pane.slint:2681
+#: ui/views/mail-reading-pane.slint:2771
 msgid "This message is from a mailing list."
 msgstr "这封邮件来自邮件列表。"
 
-#: ui/views/mail-reading-pane.slint:2774
+#: ui/views/mail-reading-pane.slint:2864
 msgid "No message selected"
 msgstr "未选择邮件"
 
-#: ui/views/mail-reading-pane.slint:2775
+#: ui/views/mail-reading-pane.slint:2865
 msgid "Choose an email to read it here."
 msgstr "选择一封邮件即可在此阅读。"
 
-#: ui/views/mail-reading-pane.slint:2819 ui/views/mail-reading-pane.slint:2824
+#: ui/views/mail-reading-pane.slint:2909 ui/views/mail-reading-pane.slint:2914
 msgid "Label name"
 msgstr "标签名称"
 
-#: ui/views/mail-reading-pane.slint:2844
+#: ui/views/mail-reading-pane.slint:2934
 msgid "Pink"
 msgstr "粉色"
 
-#: ui/views/mail-reading-pane.slint:2846
+#: ui/views/mail-reading-pane.slint:2936
 msgid "Amber"
 msgstr "琥珀色"
 
-#: ui/views/mail-reading-pane.slint:2849
+#: ui/views/mail-reading-pane.slint:2939
 msgid "Slate"
 msgstr "石板色"
 
-#: ui/views/mail-reading-pane.slint:2854
+#: ui/views/mail-reading-pane.slint:2944
 msgid "Use across all accounts (local only)"
 msgstr "在所有账户中使用（仅本地）"
 
