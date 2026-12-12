@@ -5,9 +5,6 @@ blitz-dom = { path = "../../crates/blitz-dom" }
 blitz-paint = { path = "../../crates/blitz-paint" }
 i-slint-backend-winit = { path = "../../crates/i-slint-backend-winit" }
 smithay-clipboard = { path = "../../crates/smithay-clipboard" }
-# Slint 1.19's software renderer panics on a rounded clip far out of view; see
-# patches/slint-renderer-software/README.md.
-i-slint-renderer-software = { path = "../../crates/i-slint-renderer-software" }
 # Slint 1.19 stops a fling when the system asks for less motion, so lists
 # stop dead where the finger lifts; see patches/slint-core/README.md.
 i-slint-core = { path = "../../crates/i-slint-core" }
@@ -15,8 +12,8 @@ i-slint-core = { path = "../../crates/i-slint-core" }
 # variable fonts without an italic face, such as the bundled Google Sans Flex,
 # stay upright; see patches/fontique/README.md.
 fontique = { path = "../../crates/fontique" }
-# Remove when Slint releases its Android pointer scroll fix; see
-# patches/slint-android-activity/README.md.
+# Slint finishes the activity on a Back that no element takes, while the app
+# steps back through its screens; see patches/slint-android-activity/README.md.
 i-slint-backend-android-activity = { path = "../../crates/i-slint-backend-android-activity" }
 # jmap-client makes its own HTTP clients, which can't take the app's proxy and
 # TLS settings; see patches/jmap-client/README.md.
@@ -48,7 +45,7 @@ async-trait = "0.1"
 base64 = "0.23"
 jni = "0.21"
 serde_json = "1"
-slint = { version = "1.19.0", default-features = false, features = [
+slint = { version = "1.19.1", default-features = false, features = [
     "std",
     "backend-android-activity-06",
     "renderer-skia",

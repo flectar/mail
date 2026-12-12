@@ -100,12 +100,13 @@ more pixels than the surface has, which the software renderer's size check
 rejects. At a lower scale it was smaller than the window, so Slint resized the
 window to it, which un-maximized it.
 [Slint #15092](https://github.com/slint-ui/slint/issues/15092) describes the
-same gap after a size set before showing, and its fix left this case open.
+same gap after a size set before showing. Its fix, in Slint 1.19.1, left this
+case open.
 
 ## Sources and adaptation
 
-`crates/i-slint-backend-winit` is the published 1.19.0 archive, revision
-`e436f546f71481d786cbc2a74316b1be1ef678c1`, plus ten patches.
+`crates/i-slint-backend-winit` is the published 1.19.1 archive, revision
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus ten patches.
 `0001-dependency-scanner.patch` lists five dependencies that the release
 declares but does not import, so `cargo machete` can scan the crate. The other
 nine are ours.
@@ -205,7 +206,7 @@ python3 scripts/verify-slint-winit.py
 The verifier downloads the checksum-pinned archive, checks its revision,
 applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate, that
-their lockfiles resolve it locally for Slint 1.19.0, and the smithay-clipboard
+their lockfiles resolve it locally for Slint 1.19.1, and the smithay-clipboard
 pin.
 
 When Flectar Mail moves to a Slint release on winit 0.31, the file drop patch

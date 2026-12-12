@@ -10,22 +10,16 @@ Slint 1.19 is copyright © SixtyFPS GmbH and Slint contributors. Flectar Mail
 uses Slint under the `GPL-3.0-only` option offered by the Slint crates. The
 license text is in [`LICENSES/GPL-3.0-only.txt`](LICENSES/GPL-3.0-only.txt), and
 the upstream source is <https://github.com/slint-ui/slint>. The locally patched
-`i-slint-backend-winit` 1.19.0 crate retains its upstream license texts in
+`i-slint-backend-winit` 1.19.1 crate retains its upstream license texts in
 [`crates/i-slint-backend-winit/LICENSES`](crates/i-slint-backend-winit/LICENSES).
 Its Wayland file drop patch, source checksum, and removal condition are
 documented in [`patches/slint-winit/README.md`](patches/slint-winit/README.md).
-The locally patched `i-slint-backend-android-activity` 1.19.0 crate likewise
+The locally patched `i-slint-backend-android-activity` 1.19.1 crate likewise
 retains its upstream license texts in
 [`crates/i-slint-backend-android-activity/LICENSES`](crates/i-slint-backend-android-activity/LICENSES),
-and its patches, the pointer scroll backport and Back as a close request, are
-documented in
+and its patch, Back as a close request, is documented in
 [`patches/slint-android-activity/README.md`](patches/slint-android-activity/README.md).
-The locally patched `i-slint-renderer-software` 1.19.0 crate retains its
-upstream license texts in
-[`crates/i-slint-renderer-software/LICENSES`](crates/i-slint-renderer-software/LICENSES),
-and its clip fix is documented in
-[`patches/slint-renderer-software/README.md`](patches/slint-renderer-software/README.md).
-The locally patched `i-slint-core` 1.19.0 crate retains its upstream license
+The locally patched `i-slint-core` 1.19.1 crate retains its upstream license
 texts in [`crates/i-slint-core/LICENSES`](crates/i-slint-core/LICENSES), and its
 local patches are documented in
 [`patches/slint-core/README.md`](patches/slint-core/README.md).

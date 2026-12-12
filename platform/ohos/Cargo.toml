@@ -8,7 +8,7 @@ members = ["backend", "demo", "mail"]
 resolver = "3"
 
 [workspace.dependencies]
-slint = { version = "=1.19.0", default-features = false, features = [
+slint = { version = "=1.19.1", default-features = false, features = [
     "std",
     "renderer-software",
     # Slint requires a matching forward-compatibility feature at compile time.
@@ -38,9 +38,6 @@ blitz-paint = { path = "../../crates/blitz-paint" }
 # patches/smithay-clipboard/README.md explain.
 i-slint-backend-winit = { path = "../../crates/i-slint-backend-winit" }
 smithay-clipboard = { path = "../../crates/smithay-clipboard" }
-# Slint 1.19's software renderer panics on a rounded clip far out of view; see
-# patches/slint-renderer-software/README.md.
-i-slint-renderer-software = { path = "../../crates/i-slint-renderer-software" }
 # Slint 1.19 stops a fling when the system asks for less motion, so lists
 # stop dead where the finger lifts; see patches/slint-core/README.md.
 i-slint-core = { path = "../../crates/i-slint-core" }

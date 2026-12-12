@@ -24,8 +24,8 @@ of view, unless the user let go and scrolled first.
 
 ## Sources and adaptation
 
-`crates/i-slint-core` is the published 1.19.0 archive, revision
-`e436f546f71481d786cbc2a74316b1be1ef678c1`, plus five patches, which are
+`crates/i-slint-core` is the published 1.19.1 archive, revision
+`5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`, plus five patches, which are
 ours. `0001-keep-flings-with-reduced-motion.patch` lets a release fling as
 usual while motion is reduced. What stays reduced is the decoration around it.
 An axis dragged past its edge goes back at once instead of springing, while the
@@ -69,7 +69,7 @@ python3 scripts/verify-slint-core.py
 The verifier downloads the checksum-pinned archive, checks its revision,
 applies the patches, and compares every file with the vendored crate. It also
 checks that the root, Android and OpenHarmony workspaces patch the crate and
-that their lockfiles resolve it locally for Slint 1.19.0.
+that their lockfiles resolve it locally for Slint 1.19.1.
 
 When a Slint release keeps flings with reduced motion, scrolls a `Flickable` for
 a drag near its edge and reports a reliable layer texture limit, remove the
