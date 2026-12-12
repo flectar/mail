@@ -89,6 +89,8 @@ jobs:
           python-version: "3.11"
       - name: Install preflight tools
         run: |
+          # The image's Microsoft repo sometimes answers 403 and nothing here comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update
           sudo apt-get install -y appstream desktop-file-utils dpkg-dev gettext
       - name: Check release metadata and packaging
@@ -131,6 +133,8 @@ jobs:
 
       - name: Install native build dependencies
         run: |
+          # The image's Microsoft repo sometimes answers 403 and nothing here comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update
           sudo apt-get install -y \
             appstream \
@@ -499,6 +503,8 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Install Flatpak build tools
         run: |
+          # The image's Microsoft repo sometimes answers 403 and nothing here comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update
           sudo apt-get install -y appstream dbus-x11 desktop-file-utils flatpak flatpak-builder xvfb
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
@@ -578,6 +584,8 @@ jobs:
           fi
       - name: Install Flathub's builder
         run: |
+          # The image's Microsoft repo sometimes answers 403 and nothing here comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update
           sudo apt-get install -y flatpak ostree
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
