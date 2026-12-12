@@ -34,8 +34,7 @@ interface NotifyRequest {
 }
 
 // A stable request code for one button, so two buttons on the same
-// notification get separate PendingIntents without leaving the 31-bit id
-// range.
+// notification get separate WantAgents without leaving the 31-bit id range.
 function requestCode(payload: string, index: number): number {
   let hash = 2166136261;
   for (let i = 0; i < payload.length; i++) {
