@@ -1049,12 +1049,39 @@ pub(crate) fn apply_tray(app: &AppWindow, settings: &Settings) {
     app.set_integrations_available(!cfg!(mobile));
 }
 
-pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
+/// The settings the window shows mail with: its look, language and date
+/// formats, the mail list's rows, tabs and layout. Startup applies the saved
+/// ones before the window is first shown, so its first frame doesn't change
+/// once the database opens, and again with the rest of the settings.
+pub(crate) fn apply_presentation(app: &AppWindow, settings: &Settings) {
     app.global::<MessageColors>()
         .set_preference(settings.message_appearance.as_str().into());
     app.global::<crate::MotionSettings>()
         .set_preference(settings.reduce_motion.as_str().into());
     crate::text_size::apply(app, settings.interface_text_size);
+    app.set_time_format(settings.time_format.as_str().into());
+    app.set_first_weekday(settings.first_weekday.as_str().into());
+    crate::apply_language(app, &settings.language);
+    app.set_monochrome_sidebar_icons(settings.monochrome_sidebar_icons);
+    crate::corners::apply(app, settings.corners);
+    app.set_show_avatars(settings.show_avatars);
+    crate::apply_list_rows(app, settings);
+    app.set_group_mail_by_date(settings.group_mail_by_date);
+    app.set_show_tabs(settings.show_tabs);
+    app.set_conversation_view(settings.conversation_view);
+    app.set_show_account_markers(settings.show_account_badges);
+    app.set_workspace_layout(
+        match settings.workspace_layout.as_str() {
+            "minimal" => "minimal",
+            _ => "default",
+        }
+        .into(),
+    );
+    apply_theme(app, settings);
+}
+
+pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
+    apply_presentation(app, settings);
     apply_reading(app, settings);
     app.global::<SyncUi>()
         .set_sync_sign_ins(settings.sync_sign_ins);
@@ -1067,9 +1094,6 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
         .set_add(settings.add_invitations.as_str().into());
     crate::settings_controller::apply_event_reminders(app, settings);
     refresh_oauth_availability(app);
-    app.set_time_format(settings.time_format.as_str().into());
-    app.set_first_weekday(settings.first_weekday.as_str().into());
-    crate::apply_language(app, &settings.language);
     app.set_custom_oauth_configured(custom_oauth_configured(
         &settings.google_client_id,
         &settings.ms_client_id,
@@ -1114,27 +1138,11 @@ pub(crate) fn apply_settings(app: &AppWindow, settings: &Settings) {
         app,
         crate::window_chrome::WindowFrame::parse(&settings.window_frame),
     );
-    app.set_monochrome_sidebar_icons(settings.monochrome_sidebar_icons);
-    crate::corners::apply(app, settings.corners);
     crate::app_icon::apply(app, settings.app_icon);
-    app.set_show_avatars(settings.show_avatars);
-    crate::apply_list_rows(app, settings);
-    app.set_group_mail_by_date(settings.group_mail_by_date);
-    app.set_show_tabs(settings.show_tabs);
-    app.set_conversation_view(settings.conversation_view);
     app.set_keep_messages_open(settings.keep_messages_open);
-    app.set_show_account_markers(settings.show_account_badges);
-    app.set_workspace_layout(
-        match settings.workspace_layout.as_str() {
-            "minimal" => "minimal",
-            _ => "default",
-        }
-        .into(),
-    );
     app.set_workspace_list_pane_width(normalized_workspace_list_pane_width(
         settings.workspace_list_pane_width,
     ) as f32);
-    apply_theme(app, settings);
 }
 
 /// The light or dark mode, palette and custom colors.
@@ -1769,5 +1777,93 @@ mod warm_start_tests {
         apply_settings(&app, &settings);
 
         assert_eq!(app.global::<crate::ReadReceipts>().get_policy(), "ask");
+    }
+
+    #[test]
+    fn the_first_frame_shows_the_saved_presentation() {
+        use flectar_mail_core::models::{
+            Corners, FirstWeekday, InterfaceTextSize, ListDensity, MessageAppearance, ReduceMotion,
+            TimeFormat,
+        };
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let clock = Rc::new(Cell::new(Duration::ZERO));
+        slint::platform::set_platform(Box::new(Headless(window.clone(), clock.clone()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        let (width, height) = (1320, 800);
+        app.window()
+            .set_size(slint::PhysicalSize::new(width, height));
+        let system_text_size = app.get_base_text_size();
+        let settings = Settings {
+            theme: "dark".into(),
+            theme_preset: "teal".into(),
+            message_appearance: MessageAppearance::Light,
+            reduce_motion: ReduceMotion::On,
+            interface_text_size: InterfaceTextSize::Large,
+            corners: Corners::Square,
+            time_format: TimeFormat::TwelveHour,
+            first_weekday: FirstWeekday::Sunday,
+            monochrome_sidebar_icons: true,
+            show_avatars: false,
+            list_density: ListDensity::Compact,
+            preview_lines: 2,
+            group_mail_by_date: false,
+            show_tabs: false,
+            conversation_view: false,
+            show_account_badges: true,
+            workspace_layout: "minimal".into(),
+            ..Settings::default()
+        };
+
+        // As startup does, before the window is first shown.
+        apply_presentation(&app, &settings);
+        app.show().unwrap();
+
+        assert_eq!(app.get_theme_mode(), "dark");
+        assert_eq!(app.global::<AppTheme>().get_preset(), "teal");
+        assert_eq!(app.global::<MessageColors>().get_preference(), "light");
+        assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
+        assert_eq!(app.global::<crate::InterfaceText>().get_size(), "large");
+        assert_eq!(
+            app.get_interface_text_size(),
+            system_text_size * InterfaceTextSize::Large.factor()
+        );
+        assert_eq!(app.global::<crate::LayoutMetrics>().get_corners(), "square");
+        assert_eq!(app.get_time_format(), "12h");
+        assert_eq!(app.get_first_weekday(), "sunday");
+        assert!(app.get_monochrome_sidebar_icons());
+        assert!(!app.get_show_avatars());
+        assert!(app.get_mail_compact_rows());
+        assert_eq!(app.get_mail_preview_lines(), 2);
+        assert!(!app.get_group_mail_by_date());
+        assert!(!app.get_show_tabs());
+        assert!(!app.get_conversation_view());
+        assert!(app.get_show_account_markers());
+        assert_eq!(app.get_workspace_layout(), "minimal");
+
+        // The color scheme follows the theme in a changed handler. The event
+        // loop runs those before it draws, as here before the first frame.
+        let brightness = || {
+            slint::platform::update_timers_and_animations();
+            app.window().request_redraw();
+            let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
+            window.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, width as usize);
+            });
+            pixels
+                .iter()
+                .map(|pixel| u64::from(pixel.r) + u64::from(pixel.g) + u64::from(pixel.b))
+                .sum::<u64>()
+        };
+        let first_frame = brightness();
+        assert!(app.global::<AppTheme>().get_dark());
+        app.set_theme_mode("light".into());
+        brightness();
+        // Some controls fade to their new colors.
+        clock.set(clock.get() + Duration::from_secs(1));
+        let light_frame = brightness();
+        assert!(
+            first_frame * 2 < light_frame,
+            "the first frame is not dark: {first_frame} against {light_frame}"
+        );
     }
 }
