@@ -1134,6 +1134,12 @@ export component SettingsDialog inherits Rectangle {
             : SystemNotifications.background-checks == "low-power"
             ? @tr("Battery Saver pauses checking for new mail while Flectar Mail is in the background.")
             : @tr("Flectar Mail checks for new mail about every 15 minutes in the background, and less often while your phone is idle."))
+        : AppIcon.platform == "ohos"
+        ? (SystemNotifications.background-checks == "off"
+            ? @tr("Background checks are off for Flectar Mail, so new mail shows up only while the app is open.")
+            : SystemNotifications.background-checks == "low-power"
+            ? @tr("Battery Saver pauses checking for new mail while Flectar Mail is in the background.")
+            : @tr("Flectar Mail checks for new mail about every 20 minutes in the background."))
         : SystemNotifications.background-checks == "off"
         ? @tr("Background App Refresh is off for Flectar Mail, so new mail shows up only while the app is open.")
         : SystemNotifications.background-checks == "low-power"

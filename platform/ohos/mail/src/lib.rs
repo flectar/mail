@@ -125,14 +125,12 @@ unsafe extern "C" fn module_init(env: napi_env, exports: napi_value) -> napi_val
     // duration of this call.
     unsafe { register_module_functions(env, exports) };
 
-    if let Err(err) = slint_ohos_backend::start(run_mail) {
-        slint_ohos_backend::ohos_error!("mail: failed to start Slint thread: {err}");
-        return exports;
-    }
-
+    // The XComponent page passes its surface to the module at load time. A
+    // headless import (the WorkScheduler extension) has none: it only uses
+    // the exported errand functions, so don't start the Slint thread for it.
     // SAFETY: `env`/`exports` are the NAPI module-init arguments; the property
     // lookup + `napi_unwrap` follow the OHOS XComponent module contract.
-    unsafe {
+    let component = unsafe {
         let mut component_obj: napi_value = core::ptr::null_mut();
         let rc = ffi::napi_get_named_property(
             env,
@@ -140,10 +138,8 @@ unsafe extern "C" fn module_init(env: napi_env, exports: napi_value) -> napi_val
             ffi::OH_NATIVE_XCOMPONENT_OBJ.as_ptr().cast(),
             &mut component_obj,
         );
-        if rc != ffi::NAPI_OK {
-            slint_ohos_backend::ohos_error!(
-                "mail: XComponent object missing on module init ({rc})"
-            );
+        if rc != ffi::NAPI_OK || component_obj.is_null() {
+            slint_ohos_backend::ohos_info!("mail: loaded without an XComponent (headless)");
             return exports;
         }
         let mut component: *mut c_void = core::ptr::null_mut();
@@ -152,13 +148,20 @@ unsafe extern "C" fn module_init(env: napi_env, exports: napi_value) -> napi_val
             slint_ohos_backend::ohos_error!("mail: XComponent pointer unavailable ({rc})");
             return exports;
         }
-        // SAFETY: `component` came from unwrapping the XComponent instance
-        // handed to this module at load time; the loader keeps it valid for
-        // the process lifetime.
-        let rc = slint_ohos_backend::register_xcomponent(component);
-        if rc != 0 {
-            slint_ohos_backend::ohos_error!("mail: RegisterCallback failed: {rc}");
-        }
+        component
+    };
+
+    if let Err(err) = slint_ohos_backend::start(run_mail) {
+        slint_ohos_backend::ohos_error!("mail: failed to start Slint thread: {err}");
+        return exports;
+    }
+
+    // SAFETY: `component` came from unwrapping the XComponent instance handed
+    // to this module at load time; the loader keeps it valid for the process
+    // lifetime.
+    let rc = unsafe { slint_ohos_backend::register_xcomponent(component) };
+    if rc != 0 {
+        slint_ohos_backend::ohos_error!("mail: RegisterCallback failed: {rc}");
     }
     exports
 }
@@ -263,6 +266,40 @@ unsafe fn register_module_functions(env: napi_env, exports: napi_value) {
                 );
             }
         }
+
+        #[cfg(background_engine)]
+        for (name, callback) in [
+            (&b"checkForMail\0"[..], check_for_mail as ffi::napi_callback),
+            (&b"stopCheck\0"[..], stop_check as ffi::napi_callback),
+            (
+                &b"appBecameActive\0"[..],
+                app_became_active as ffi::napi_callback,
+            ),
+        ] {
+            let mut function: napi_value = core::ptr::null_mut();
+            let rc = ffi::napi_create_function(
+                env,
+                name.as_ptr().cast(),
+                name.len() - 1,
+                callback,
+                core::ptr::null_mut(),
+                &mut function,
+            );
+            if rc != ffi::NAPI_OK {
+                slint_ohos_backend::ohos_error!(
+                    "mail: napi_create_function({}) failed: {rc}",
+                    String::from_utf8_lossy(&name[..name.len() - 1])
+                );
+                continue;
+            }
+            let rc = ffi::napi_set_named_property(env, exports, name.as_ptr().cast(), function);
+            if rc != ffi::NAPI_OK {
+                slint_ohos_backend::ohos_error!(
+                    "mail: napi_set_named_property({}) failed: {rc}",
+                    String::from_utf8_lossy(&name[..name.len() - 1])
+                );
+            }
+        }
     }
 }
 
@@ -321,6 +358,10 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
             .unwrap_or_else(|| "unknown location".into());
         slint_ohos_backend::ohos_error!("mail: panic at {location}: {info}");
     }));
+
+    // A store opened for a background check closes before the window opens
+    // its own: two would sync the same accounts.
+    flectar_mail::window_starting();
 
     configure_native_libraries()?;
     // Install the system certificate checks before the first connection.
@@ -392,7 +433,9 @@ fn run_mail() -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync
     // Whether the network is metered, for Pause downloads in Settings.
     metered::install();
     slint_ohos_backend::ohos_info!("mail: entering flectar_mail::run");
-    flectar_mail::run(platform).map_err(|err| err.to_string())?;
+    let result = flectar_mail::run(platform).map_err(|err| err.to_string());
+    flectar_mail::window_ended();
+    result?;
     Ok(())
 }
 
@@ -453,6 +496,116 @@ impl flectar_mail::NotificationHost for PageNotifications {
         }
         Box::pin(std::future::ready(()))
     }
+
+    fn checks_wanted(&self, wanted: bool) {
+        if let Err(error) = bridge::checks_wanted(wanted) {
+            tracing::warn!(%error, "notifications: could not schedule background checks");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Errands without the window (WorkScheduler extension)
+// ---------------------------------------------------------------------------
+
+/// What opens the mail store for the WorkScheduler extension: the same
+/// app-private paths, Asset Store and notification host as the window, but
+/// no Slint surface.
+#[cfg(background_engine)]
+pub(crate) fn engine_services() -> Result<flectar_mail::EngineServices, String> {
+    Ok(flectar_mail::EngineServices {
+        paths: flectar_mail::PlatformContext::app_private_paths(
+            PathBuf::from(APP_DATA_ROOT),
+            PathBuf::from(APP_CACHE_ROOT),
+        ),
+        credentials: Arc::new(OhosAssetCredentialStore),
+        oauth_redirects: Arc::new(
+            flectar_mail::flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default(),
+        ),
+        host: Arc::new(PageNotifications),
+    })
+}
+
+#[cfg(background_engine)]
+unsafe fn napi_boolean(env: napi_env, value: bool) -> napi_value {
+    let mut result: napi_value = core::ptr::null_mut();
+    // SAFETY: plain NAPI call on the JS thread.
+    unsafe { ffi::napi_get_boolean(env, value, &mut result) };
+    result
+}
+
+/// `checkForMail(workId)` from the WorkScheduler extension. Runs the shared
+/// background check and returns whether every account answered.
+#[cfg(background_engine)]
+pub(crate) unsafe extern "C" fn check_for_mail(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info`; `argv` holds one integer.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        let rc = ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        let work_id = if rc == ffi::NAPI_OK && argc >= 1 {
+            let mut value: i64 = 0;
+            let _ = ffi::napi_get_value_int64(env, argv[0], &mut value);
+            value as i32
+        } else {
+            0
+        };
+        crate::observability::install();
+        proxy::install();
+        napi_boolean(env, flectar_mail::check_for_mail(engine_services, work_id))
+    }
+}
+
+/// `stopCheck(workId)` from the WorkScheduler extension.
+#[cfg(background_engine)]
+pub(crate) unsafe extern "C" fn stop_check(
+    env: napi_env,
+    info: ffi::napi_callback_info,
+) -> napi_value {
+    // SAFETY: live `env`/`info`; `argv` holds one integer.
+    unsafe {
+        let mut argc: usize = 1;
+        let mut argv: [napi_value; 1] = [core::ptr::null_mut()];
+        let rc = ffi::napi_get_cb_info(
+            env,
+            info,
+            &mut argc,
+            argv.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+        );
+        if rc == ffi::NAPI_OK && argc >= 1 {
+            let mut value: i64 = 0;
+            let _ = ffi::napi_get_value_int64(env, argv[0], &mut value);
+            flectar_mail::stop_check(value as i32);
+        }
+        let mut undefined: napi_value = core::ptr::null_mut();
+        let _ = ffi::napi_get_undefined(env, &mut undefined);
+        undefined
+    }
+}
+
+/// `appBecameActive()` from the page's window-active event.
+#[cfg(background_engine)]
+pub(crate) unsafe extern "C" fn app_became_active(
+    env: napi_env,
+    _info: ffi::napi_callback_info,
+) -> napi_value {
+    flectar_mail::app_became_active();
+    let mut undefined: napi_value = core::ptr::null_mut();
+    // SAFETY: plain NAPI call on the JS thread.
+    unsafe { ffi::napi_get_undefined(env, &mut undefined) };
+    undefined
 }
 
 // ---------------------------------------------------------------------------

@@ -36,6 +36,16 @@
         ],
       },
     ],
+    // The periodic new-mail check the host schedules while the app is not
+    // running. Only the system starts it.
+    extensionAbilities: [
+      {
+        name: 'WorkSchedulerAbility',
+        srcEntry: './ets/workscheduler/WorkSchedulerAbility.ets',
+        type: 'workScheduler',
+        exported: false,
+      },
+    ],
     // Socket access for IMAP/SMTP/OAuth, whether the network is metered,
     // plus the ACL permission that lets the app read the clipboard for paste.
     // The packaging step in scripts/build-hap.sh re-asserts this list
