@@ -1222,10 +1222,14 @@ export component SettingsDialog inherits Rectangle {
     private property <bool> account_form_valid: root.account_email != ""
         && (root.account_password != "" || root.keeps_account_password)
         && AccountDiscovery.ready
-        && (root.account_protocol == "jmap" || (
-            root.incoming_host != ""
-            && root.incoming_port != ""
-            && (!root.account_sends_mail || (root.smtp_host != "" && root.smtp_port != ""))));
+        && (root.account_protocol == "jmap"
+            || (root.account_protocol == "ews"
+                // Exchange finds its server from the address when none is given.
+                ? root.incoming_host == "" || root.incoming_port != ""
+                : root.incoming_host != ""
+                    && root.incoming_port != ""
+                    && (!root.account_sends_mail
+                        || (root.smtp_host != "" && root.smtp_port != ""))));
 
     function edit-account(account: AccountRow) {
         if account.provider == "generic" {

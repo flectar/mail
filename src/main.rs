@@ -7356,11 +7356,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     )
                 }
                 MailProtocol::Ews => {
-                    let Some(incoming_port) = port(&incoming_port) else {
-                        app.set_sync_status(UiMessage::plain(
-                            "Exchange port must be between 1 and 65535.",
-                        ));
-                        return;
+                    // A server left out is discovered, and its port comes
+                    // from the discovered endpoint.
+                    let incoming_port = match port(&incoming_port) {
+                        Some(port) => port,
+                        None if incoming_host.trim().is_empty() => 0,
+                        None => {
+                            app.set_sync_status(UiMessage::plain(
+                                "Exchange port must be between 1 and 65535.",
+                            ));
+                            return;
+                        }
                     };
                     // EWS is HTTPS; there is no SMTP server to test.
                     (

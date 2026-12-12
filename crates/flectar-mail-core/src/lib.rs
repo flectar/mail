@@ -61,6 +61,7 @@ mod transfer;
 pub mod translate;
 pub mod unsubscribe;
 pub mod verification_code;
+mod xml_tree;
 
 use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::config::Paths;
@@ -2823,6 +2824,14 @@ impl Core {
     /// the Inbox.
     async fn check_ews(&self, args: &mut AddPasswordAccountArgs, id: i64) -> Result<()> {
         let _ = id;
+        // With no server given, Autodiscover finds it from the address.
+        if args.incoming_host.trim().is_empty() {
+            let endpoint =
+                crate::exchange::autodiscover::discover(&args.email, &args.username, &args.password)
+                    .await?;
+            args.incoming_host = endpoint.url;
+            args.incoming_port = endpoint.port;
+        }
         let url = crate::exchange::client::ews_url(&args.incoming_host);
         let client =
             crate::exchange::client::EwsClient::connect(&url, &args.username, &args.password)
@@ -2943,10 +2952,17 @@ impl Core {
                     crate::jmap::client::normalize_base_url(&args.jmap_url, &args.email)?;
             }
             MailProtocol::Ews => {
+                // With no server given, Autodiscover finds it from the
+                // address, and the endpoint carries its own port.
                 if args.incoming_host.is_empty() {
-                    return Err(CoreError::Auth(
-                        "the Exchange server's host is required".into(),
-                    ));
+                    let endpoint = crate::exchange::autodiscover::discover(
+                        &args.email,
+                        &args.username,
+                        &args.password,
+                    )
+                    .await?;
+                    args.incoming_host = endpoint.url;
+                    args.incoming_port = endpoint.port;
                 }
                 // The EWS endpoint is HTTPS.
                 if args.incoming_port == 0 {

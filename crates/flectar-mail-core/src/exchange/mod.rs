@@ -6,6 +6,7 @@
 //! plumbing. The sync layer calls typed operations through [`client::EwsClient`].
 
 pub(crate) mod actions;
+pub(crate) mod autodiscover;
 pub(crate) mod calendar;
 pub mod client;
 pub(crate) mod folders;

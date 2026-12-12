@@ -160,7 +160,7 @@ fn files_that_are_not_configurations_or_name_odd_hosts_give_nothing() {
     }
     let huge = format!(
         "<clientConfig>{}</clientConfig>",
-        " ".repeat(parse::MAX_BYTES)
+        " ".repeat(crate::xml_tree::MAX_BYTES)
     );
     assert_eq!(parse::parse(&huge, &placeholders), None);
 }

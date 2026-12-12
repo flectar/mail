@@ -84,10 +84,14 @@ export component OnboardingView inherits Rectangle {
     private property <bool> account-form-valid: root.account-email != ""
         && root.account-password != ""
         && AccountDiscovery.ready
-        && (root.account-protocol == "jmap" || (
-            root.incoming-host != ""
-            && root.incoming-port != ""
-            && (!root.account-sends-mail || (root.smtp-host != "" && root.smtp-port != ""))));
+        && (root.account-protocol == "jmap"
+            || (root.account-protocol == "ews"
+                // Exchange finds its server from the address when none is given.
+                ? root.incoming-host == "" || root.incoming-port != ""
+                : root.incoming-host != ""
+                    && root.incoming-port != ""
+                    && (!root.account-sends-mail
+                        || (root.smtp-host != "" && root.smtp-port != ""))));
 
     function open-new-mail-account() {
         root.account-email = "";

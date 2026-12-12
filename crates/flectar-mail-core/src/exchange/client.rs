@@ -247,7 +247,12 @@ impl EwsClient {
 pub fn ews_url(host: &str) -> String {
     let host = host.trim().trim_end_matches('/');
     if host.starts_with("http://") || host.starts_with("https://") {
-        if host.ends_with("/EWS/Exchange.asmx") {
+        // A URL that already names an .asmx service is the endpoint, wherever
+        // it lives: Autodiscover may name a non-standard virtual directory.
+        let is_endpoint = url::Url::parse(host)
+            .ok()
+            .is_some_and(|url| url.path().to_ascii_lowercase().ends_with(".asmx"));
+        if is_endpoint {
             return host.to_owned();
         }
         return format!("{host}/EWS/Exchange.asmx");
@@ -297,6 +302,10 @@ mod tests {
         assert_eq!(
             ews_url("https://exchange.example.com/"),
             "https://exchange.example.com/EWS/Exchange.asmx"
+        );
+        assert_eq!(
+            ews_url("https://exchange.example.com/custom/exchange.asmx"),
+            "https://exchange.example.com/custom/exchange.asmx"
         );
     }
 }
