@@ -93,7 +93,6 @@ export async function publishNotification(
         abilityName,
         parameters: {
           flectar_payload: request.open,
-          flectar_notification_id: id,
         },
       }],
       actionType: wantAgent.OperationType.START_ABILITY,
@@ -110,7 +109,6 @@ export async function publishNotification(
             abilityName,
             parameters: {
               flectar_payload: action.payload,
-              flectar_notification_id: id,
               flectar_action_token: token,
             },
           }],
