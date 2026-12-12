@@ -3503,9 +3503,36 @@ enum NewHeaders {
     Skip,
 }
 
+/// Store a header's MIME plan on a message already in the database, and
+/// light its paperclip when the plan shows a file, as for a message sent from
+/// here whose copy was stored without one. Returns the thread to refresh
+/// when the paperclip changed.
+fn store_known_plan(
+    conn: &rusqlite::Connection,
+    message_id: i64,
+    thread_id: Option<i64>,
+    plan: &crate::mime::MimePlan,
+) -> Result<Option<i64>> {
+    repo::messages::set_mime_plan(conn, message_id, Some(plan))?;
+    repo::messages::upsert_planned_attachments(conn, message_id, &plan.attachments)?;
+    if !plan.has_file_attachments() {
+        return Ok(None);
+    }
+    let updated = conn.execute(
+        "UPDATE messages SET has_attachments = 1 WHERE id = ?1 AND has_attachments = 0",
+        rusqlite::params![message_id],
+    )?;
+    let Some(thread_id) = thread_id.filter(|_| updated > 0) else {
+        return Ok(None);
+    };
+    repo::threads::recompute(conn, thread_id)?;
+    Ok(Some(thread_id))
+}
+
 /// Insert fetched headers. Returns `(all, fresh)` thread ids: `all` for list
-/// refreshes, of the newly inserted messages and of those that moved to the
-/// folder of their server copy, `fresh` only for threads that queued a
+/// refreshes, of the newly inserted messages, of those that moved to the
+/// folder of their server copy and of those whose server copy showed a file
+/// they were stored without, `fresh` only for threads that queued a
 /// notification for an unread, incoming, recent message.
 ///
 /// `notify_min_uid` is set for the Inbox's forward scan, whose new mail is
@@ -3554,25 +3581,12 @@ async fn store_headers(
                     repo::messages::by_folder_uid(&tx, folder_id, fh.uid as i64)?
                 {
                     if let Some(plan) = fh.mime_plan.as_ref() {
-                        repo::messages::set_mime_plan(&tx, existing.id, Some(plan))?;
-                        repo::messages::upsert_planned_attachments(
+                        moved_threads.extend(store_known_plan(
                             &tx,
                             existing.id,
-                            &plan.attachments,
-                        )?;
-                        if plan.has_file_attachments() {
-                            let updated = tx.execute(
-                                "UPDATE messages SET has_attachments = 1
-                                 WHERE id = ?1 AND has_attachments = 0",
-                                rusqlite::params![existing.id],
-                            )?;
-                            if updated > 0
-                                && let Some(tid) = existing.thread_id
-                            {
-                                repo::threads::recompute(&tx, tid)?;
-                                moved_threads.push(tid);
-                            }
-                        }
+                            existing.thread_id,
+                            plan,
+                        )?);
                     }
                     let _ = repo::sync_failures::clear_header(&tx, folder_id, fh.uid as i64);
                     continue;
@@ -3642,25 +3656,12 @@ async fn store_headers(
                         }
                     }
                     if let Some(plan) = fh.mime_plan.as_ref() {
-                        repo::messages::set_mime_plan(&tx, existing.id, Some(plan))?;
-                        repo::messages::upsert_planned_attachments(
+                        moved_threads.extend(store_known_plan(
                             &tx,
                             existing.id,
-                            &plan.attachments,
-                        )?;
-                        if plan.has_file_attachments() {
-                            let updated = tx.execute(
-                                "UPDATE messages SET has_attachments = 1
-                                 WHERE id = ?1 AND has_attachments = 0",
-                                rusqlite::params![existing.id],
-                            )?;
-                            if updated > 0
-                                && let Some(tid) = existing.thread_id
-                            {
-                                repo::threads::recompute(&tx, tid)?;
-                                moved_threads.push(tid);
-                            }
-                        }
+                            existing.thread_id,
+                            plan,
+                        )?);
                     }
                     let _ = repo::sync_failures::clear_header(&tx, folder_id, fh.uid as i64);
                     continue;

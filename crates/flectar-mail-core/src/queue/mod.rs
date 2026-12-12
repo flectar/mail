@@ -1715,7 +1715,11 @@ async fn send_action(
             Vec::new()
         }
     };
-    let has_attachments = sent_attachments.iter().any(|attachment| !attachment.is_inline);
+    // The rule the list paperclip follows everywhere else (store_body, the
+    // BODYSTRUCTURE plan), so the server's copy can't light it differently.
+    let has_attachments = sent_attachments
+        .iter()
+        .any(crate::mime::ParsedAttachment::is_file);
     let (thread_id, staged_paths) = ctx
         .db
         .write(move |conn| {
