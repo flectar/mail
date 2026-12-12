@@ -3355,6 +3355,16 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    /// Change the calendar's event as a message says, although its sender
+    /// wasn't confirmed: the user chose to trust it.
+    pub async fn trust_invitation(&self, message_id: i64) -> Result<(), String> {
+        self.core
+            .trust_invitation(message_id)
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
     /// Answer an invitation, or with `occurrence` (a RECURRENCE-ID) one
     /// occurrence of it; the core tells its organizer.
     pub async fn rsvp_event(

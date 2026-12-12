@@ -6139,64 +6139,84 @@ msgstr ""
 msgid "You declined"
 msgstr ""
 
-#: ui/components/invitation-card.slint:213
+#: ui/components/invitation-card.slint:215
 msgid "Show in calendar"
 msgstr ""
 
-#: ui/components/invitation-card.slint:221
+#: ui/components/invitation-card.slint:223
 msgid ""
 "Invitations in Spam or Trash, and from blocked senders, stay out of your "
 "calendar."
 msgstr ""
 
-#: ui/components/invitation-card.slint:225
+#: ui/components/invitation-card.slint:228
+msgid ""
+"Flectar Mail couldn't confirm that {} sent this cancellation, so the event "
+"stays in your calendar."
+msgstr ""
+
+#: ui/components/invitation-card.slint:229
+msgid ""
+"Flectar Mail couldn't confirm that {} sent this update, so your calendar "
+"keeps its version."
+msgstr ""
+
+#: ui/components/invitation-card.slint:233
 msgid "{} has answered again since."
 msgstr ""
 
-#: ui/components/invitation-card.slint:226
+#: ui/components/invitation-card.slint:234
 msgid "Your calendar has a newer version of this event."
 msgstr ""
 
-#: ui/components/invitation-card.slint:231
+#: ui/components/invitation-card.slint:239
 msgid "This event has since been cancelled."
 msgstr ""
 
-#: ui/components/invitation-card.slint:235
+#: ui/components/invitation-card.slint:243
 msgid ""
 "You aren't on the guest list, so the organizer may not count your answer."
 msgstr ""
 
-#: ui/components/invitation-card.slint:239
+#: ui/components/invitation-card.slint:247
 msgid "Not in your calendar yet. Answering adds it."
 msgstr ""
 
-#: ui/components/invitation-card.slint:244
+#: ui/components/invitation-card.slint:252
 msgid "At the same time as {}"
 msgstr ""
 
-#: ui/components/invitation-card.slint:245
+#: ui/components/invitation-card.slint:253
 msgid "At the same time as {} and one other event"
 msgid_plural "At the same time as {} and {n} other events"
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/components/invitation-card.slint:256
-#: ui/components/invitation-card.slint:256
+#: ui/components/invitation-card.slint:264
+#: ui/components/invitation-card.slint:264
 msgid "Accept"
 msgstr ""
 
-#: ui/components/invitation-card.slint:258 ui/device-sync.slint:1406
-#: ui/components/invitation-card.slint:258 ui/device-sync.slint:1406
+#: ui/components/invitation-card.slint:266 ui/device-sync.slint:1406
+#: ui/components/invitation-card.slint:266 ui/device-sync.slint:1406
 msgid "Decline"
 msgstr ""
 
-#: ui/components/invitation-card.slint:264
-#: ui/components/invitation-card.slint:264
+#: ui/components/invitation-card.slint:272
+#: ui/components/invitation-card.slint:272
 msgid "Remove from calendar"
 msgstr ""
 
-#: ui/components/invitation-card.slint:273
+#: ui/components/invitation-card.slint:281
 msgid "Add to calendar"
+msgstr ""
+
+#: ui/components/invitation-card.slint:291
+msgid "Cancel in calendar"
+msgstr ""
+
+#: ui/components/invitation-card.slint:291
+msgid "Update calendar"
 msgstr ""
 
 #: ui/components/kbd.slint:23

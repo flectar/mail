@@ -19975,6 +19975,81 @@ mod invitation_tests {
     }
 
     #[tokio::test]
+    async fn answering_an_unconfirmed_update_keeps_the_calendar_until_trusted() {
+        let (core, _temp, _) = invited().await;
+        let calendar = invitation_from("bob@example.com", "update@example.com");
+        let id = arriving(&core, "bob@example.com", &calendar, true).await;
+        let event = core
+            .answer_invitation(id, "accepted", None)
+            .await
+            .unwrap()
+            .id;
+        let starts = || async {
+            core.list_events(0, 2_000_000_000_000)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|listed| listed.id == event)
+                .unwrap()
+                .starts_at
+        };
+        let planned = calendar::parse_dt("20261120T090000Z").unwrap().0;
+        let moved = calendar::parse_dt("20261123T090000Z").unwrap().0;
+        assert_eq!(starts().await, planned);
+        assert!(!card(&core, id).await.unconfirmed);
+
+        // An update in the organizer's name that the receiving server didn't
+        // confirm, which anyone who knows the event could send.
+        let forged = calendar
+            .replace("SEQUENCE:0", "SEQUENCE:1")
+            .replace("20261120T090000Z", "20261123T090000Z");
+        let update = arriving(&core, "bob@example.com", &forged, false).await;
+        assert!(card(&core, update).await.unconfirmed);
+        // Answering it, or adding it, doesn't vouch for its sender.
+        core.answer_invitation(update, "accepted", None)
+            .await
+            .unwrap();
+        core.add_invitation(update).await.unwrap();
+        assert_eq!(starts().await, planned);
+        assert!(card(&core, update).await.unconfirmed);
+        assert!(!card(&core, id).await.out_of_date);
+
+        // The user trusts it after the card said it was unconfirmed.
+        assert_eq!(core.trust_invitation(update).await.unwrap(), event);
+        assert_eq!(starts().await, moved);
+        let trusted = card(&core, update).await;
+        assert!(!trusted.unconfirmed);
+        assert!(card(&core, id).await.out_of_date);
+
+        // A cancellation alike, until trusted.
+        let cancel = forged
+            .replace("METHOD:REQUEST", "METHOD:CANCEL")
+            .replace("SEQUENCE:1", "SEQUENCE:2");
+        let cancelling = arriving(&core, "bob@example.com", &cancel, false).await;
+        assert!(card(&core, cancelling).await.unconfirmed);
+        core.add_invitation(cancelling).await.unwrap();
+        assert!(!card(&core, update).await.cancelled);
+        core.trust_invitation(cancelling).await.unwrap();
+        assert!(card(&core, update).await.cancelled);
+        assert!(!card(&core, cancelling).await.unconfirmed);
+
+        // Someone who doesn't organize the event can't change it, trusted or
+        // not, so their card offers nothing to trust.
+        let stranger = invitation_from("bob@example.com", "other@example.com");
+        let first = arriving(&core, "bob@example.com", &stranger, true).await;
+        core.answer_invitation(first, "accepted", None)
+            .await
+            .unwrap();
+        let hijack = stranger
+            .replace("SEQUENCE:0", "SEQUENCE:1")
+            .replace("20261120T090000Z", "20261124T090000Z");
+        let hijacking = arriving(&core, "mallory@example.com", &hijack, false).await;
+        assert!(!card(&core, hijacking).await.unconfirmed);
+        core.trust_invitation(hijacking).await.unwrap();
+        assert!(!card(&core, first).await.out_of_date);
+    }
+
+    #[tokio::test]
     async fn a_shared_event_is_added_without_an_answer() {
         let (core, _temp, _) = invited().await;
         let shared = invitation_from("bob@example.com", "shared@example.com")

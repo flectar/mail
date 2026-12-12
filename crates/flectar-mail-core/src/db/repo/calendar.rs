@@ -350,10 +350,176 @@ pub fn apply_invitation(
 pub struct Originator<'a> {
     /// The mail's From address.
     pub email: &'a str,
-    /// The receiving server confirmed that From, or the user acted on the
-    /// message themselves (RFC 6047 section 3). A From alone is easy to
-    /// forge.
+    /// The receiving server confirmed that From, or the user chose to trust
+    /// it after the card said it couldn't be confirmed (RFC 6047 section 3).
+    /// A From alone is easy to forge, and answering a message doesn't
+    /// confirm who sent it.
     pub trusted: bool,
+}
+
+/// Whether the iTIP message `calendar`, from `from`, would change the event
+/// the calendar has were its sender confirmed, as it doesn't until then
+/// (RFC 6047 section 3): `from` organizes the event and the user doesn't,
+/// and the message is newer than the calendar's version of the event, or of
+/// the occurrences it is about. It follows what [`apply_invitation`]
+/// changes, so a message applied waits no longer.
+pub fn awaits_trust(
+    conn: &Connection,
+    account_id: i64,
+    calendar: &str,
+    from: &str,
+    own: &OwnAddresses,
+) -> Result<bool> {
+    let events = crate::calendar::parse_ics(calendar);
+    let Some(uid) = events.first().map(|event| event.uid.as_str()) else {
+        return Ok(false);
+    };
+    let versions: Vec<&IcsEvent> = events.iter().filter(|event| event.uid == uid).collect();
+    let cancel = match versions[0].method.as_deref() {
+        Some("CANCEL") => true,
+        Some("REPLY" | "COUNTER" | "REFRESH" | "DECLINECOUNTER") => return Ok(false),
+        _ => false,
+    };
+    let organized_here = versions.iter().any(|event| {
+        event
+            .organizer
+            .as_deref()
+            .is_some_and(|organizer| own.contains(organizer))
+    });
+    let Some(id) = preferred_mail_row(conn, account_id, uid)? else {
+        return Ok(false);
+    };
+    let organizer = Originator {
+        email: from,
+        trusted: true,
+    };
+    if (organized_here && !cancel) || !may_change(conn, id, organizer, own)? {
+        return Ok(false);
+    }
+    let stored = conn.query_row(
+        "SELECT sequence, dtstamp, COALESCE(status, '') = 'CANCELLED', dirty,
+                calendar_id IS NOT NULL, deleted, rrule, starts_at, ical_raw
+         FROM calendar_events WHERE id = ?1",
+        params![id],
+        |row| {
+            Ok(StoredVersion {
+                sequence: row.get(0)?,
+                dtstamp: row.get(1)?,
+                cancelled: row.get(2)?,
+                dirty: row.get::<_, i64>(3)? != 0,
+                provider: row.get(4)?,
+                deleted: row.get::<_, i64>(5)? != 0,
+                rrule: row.get(6)?,
+                starts_at: row.get(7)?,
+                ical_raw: row.get(8)?,
+            })
+        },
+    )?;
+    if stored.deleted {
+        return Ok(false);
+    }
+    let kept = stored
+        .ical_raw
+        .as_deref()
+        .map(crate::calendar::parse_ics)
+        .unwrap_or_default();
+    // An occurrence changes when the calendar hasn't got a version of it,
+    // or has an older one, or one still on when the message cancels it.
+    let changes_occurrence = |version: &IcsEvent| {
+        let Some(original) = version.recurrence_id_ms else {
+            return false;
+        };
+        match kept
+            .iter()
+            .find(|event| event.uid == uid && event.is_occurrence(original))
+        {
+            None => true,
+            Some(had) if cancel => {
+                had.status.as_deref() != Some("CANCELLED")
+                    && replaces(version, had.sequence, had.dtstamp_ms)
+            }
+            Some(had) => is_newer(version, had.sequence, had.dtstamp_ms),
+        }
+    };
+    if let Some(whole) = versions
+        .iter()
+        .find(|event| event.recurrence_id_ms.is_none())
+    {
+        if cancel {
+            return Ok(!stored.cancelled && replaces(whole, stored.sequence, stored.dtstamp));
+        }
+        if stored.dirty {
+            return Ok(false);
+        }
+        let reapplied = whole.sequence == stored.sequence;
+        if is_newer(whole, stored.sequence, stored.dtstamp) {
+            // Only a higher SEQUENCE brings a cancelled event back.
+            return Ok(!(stored.cancelled && reapplied));
+        }
+        // The same version again brings its occurrences to a mail
+        // invitation's copy.
+        return Ok(reapplied
+            && !stored.cancelled
+            && !stored.provider
+            && replaces(whole, stored.sequence, stored.dtstamp)
+            && versions.iter().any(|version| changes_occurrence(version)));
+    }
+    if stored.provider || stored.dirty {
+        return Ok(false);
+    }
+    if stored.rrule.is_none() {
+        // An event that doesn't repeat is its own only occurrence, or stands
+        // in for the one occurrence it was invited to.
+        let stand_in = kept.iter().find_map(|event| event.recurrence_id_ms);
+        let Some(version) = versions.iter().find(|event| {
+            event.recurrence_id_ms.is_some_and(|original| {
+                [Some(stored.starts_at), stand_in]
+                    .into_iter()
+                    .flatten()
+                    .any(|start| (original - start).abs() < 60_000)
+            })
+        }) else {
+            return Ok(false);
+        };
+        return Ok(if cancel {
+            !stored.cancelled
+        } else {
+            stand_in.is_some() && changes_occurrence(version)
+        });
+    }
+    Ok(versions.iter().any(|version| changes_occurrence(version)))
+}
+
+/// What [`awaits_trust`] compares a message with.
+struct StoredVersion {
+    sequence: i64,
+    dtstamp: Option<i64>,
+    cancelled: bool,
+    dirty: bool,
+    provider: bool,
+    deleted: bool,
+    rrule: Option<String>,
+    starts_at: i64,
+    ical_raw: Option<String>,
+}
+
+/// `event` takes the place of a version with `sequence` and `dtstamp` when
+/// applied: a higher SEQUENCE, or the same one written no earlier.
+fn replaces(event: &IcsEvent, sequence: i64, dtstamp: Option<i64>) -> bool {
+    event.sequence > sequence
+        || (event.sequence == sequence
+            && match (event.dtstamp_ms, dtstamp) {
+                (Some(new), Some(old)) => new >= old,
+                _ => true,
+            })
+}
+
+/// `event` is a later version than one with `sequence` and `dtstamp`: a
+/// higher SEQUENCE, or the same one written later (RFC 5546 section 2.1.5).
+fn is_newer(event: &IcsEvent, sequence: i64, dtstamp: Option<i64>) -> bool {
+    event.sequence > sequence
+        || (event.sequence == sequence
+            && matches!((event.dtstamp_ms, dtstamp), (Some(new), Some(old)) if new > old))
 }
 
 /// Whether mail from `originator` may change the stored event `id`: its
@@ -2396,6 +2562,128 @@ mod tests {
         apply(&c, 81, moved);
         apply(&c, 84, &moved.replace("SEQUENCE:1", "SEQUENCE:0"));
         assert_eq!(ical_raw(&c, id).unwrap(), raw);
+    }
+
+    /// The calendar as its events show: their details, their status and the
+    /// occurrences their copies keep.
+    fn shown_calendar(c: &Connection) -> Vec<String> {
+        c.prepare(
+            "SELECT starts_at, ends_at, summary, location, url, status, ical_raw
+             FROM calendar_events ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            Ok(format!(
+                "{:?}",
+                (
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                )
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    }
+
+    /// Whether `calendar`, from `from` but unconfirmed, waited for the user
+    /// to trust it, and whether trusting it then changed the calendar. Once
+    /// applied, it waits no longer.
+    fn trusting(c: &Connection, message_id: i64, calendar: &str, from: &str) -> (bool, bool) {
+        let waits = awaits_trust(c, 1, calendar, from, &own()).unwrap();
+        let before = shown_calendar(c);
+        apply_from(c, message_id, calendar, from, false);
+        assert_eq!(shown_calendar(c), before, "unconfirmed, it changes nothing");
+        apply_from(c, message_id, calendar, from, true);
+        let changed = shown_calendar(c) != before;
+        assert!(!awaits_trust(c, 1, calendar, from, &own()).unwrap());
+        (waits, changed)
+    }
+
+    #[test]
+    fn an_unconfirmed_change_waits_for_trust_exactly_when_trust_would_apply_it() {
+        let c = testutil::calendar_conn();
+        apply_from(&c, 80, MEETING, "boss@example.com", true);
+        let boss = "boss@example.com";
+        let moved = MEETING
+            .replace("SEQUENCE:0", "SEQUENCE:1")
+            .replace("DTSTART:20261110T090000Z", "DTSTART:20261111T090000Z");
+        assert_eq!(trusting(&c, 81, &moved, boss), (true, true));
+        // The same version again, an older one, or one from a guest.
+        assert_eq!(trusting(&c, 82, &moved, boss), (false, false));
+        assert_eq!(trusting(&c, 83, MEETING, boss), (false, false));
+        let hijack = moved
+            .replace("SEQUENCE:1", "SEQUENCE:2")
+            .replace("DTSTART:20261111T090000Z", "DTSTART:20261112T090000Z");
+        assert_eq!(
+            trusting(&c, 84, &hijack, "guest@example.org"),
+            (false, false)
+        );
+        // An event edited here and not yet saved to its server keeps the edit.
+        c.execute("UPDATE calendar_events SET dirty = 1", [])
+            .unwrap();
+        assert_eq!(trusting(&c, 85, &hijack, boss), (false, false));
+        c.execute("UPDATE calendar_events SET dirty = 0", [])
+            .unwrap();
+        // A cancellation older than the calendar's version, a newer one, and
+        // one for an event already cancelled.
+        let cancel = |sequence: i64| {
+            MEETING
+                .replace("METHOD:REQUEST", "METHOD:CANCEL")
+                .replace("SEQUENCE:0", &format!("SEQUENCE:{sequence}"))
+        };
+        assert_eq!(trusting(&c, 86, &cancel(0), boss), (false, false));
+        assert_eq!(trusting(&c, 87, &cancel(2), boss), (true, true));
+        assert_eq!(trusting(&c, 88, &cancel(3), boss), (false, false));
+
+        // Occurrences of a series, by their own versions rather than the
+        // series': the second week moves, the third is cancelled.
+        apply(&c, 90, SERIES);
+        let alice = "alice@test.dev";
+        let occurrence = |method: &str, week: &str, sequence: i64, start: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nMETHOD:{method}\r\nBEGIN:VEVENT\r\nUID:weekly@test\r\nRECURRENCE-ID:{week}\r\nSEQUENCE:{sequence}\r\nDTSTAMP:20261103T080000Z\r\nDTSTART:{start}\r\nSUMMARY:Weekly (moved)\r\nORGANIZER:mailto:alice@test.dev\r\nATTENDEE:mailto:me@test.dev\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let second = occurrence("REQUEST", "20261109T090000Z", 1, "20261109T150000Z");
+        assert_eq!(trusting(&c, 91, &second, alice), (true, true));
+        assert_eq!(trusting(&c, 92, &second, alice), (false, false));
+        let third = occurrence("CANCEL", "20261116T090000Z", 1, "20261116T090000Z");
+        assert_eq!(trusting(&c, 93, &third, alice), (true, true));
+        assert_eq!(trusting(&c, 94, &third, alice), (false, false));
+        // The series moves on, and an occurrence changed with a lower
+        // SEQUENCE than the series' still changes.
+        let series = SERIES
+            .replace("SEQUENCE:0", "SEQUENCE:5")
+            .replace("SUMMARY:Weekly", "SUMMARY:Weekly sync");
+        assert_eq!(trusting(&c, 95, &series, alice), (true, true));
+        let fourth = occurrence("REQUEST", "20261123T090000Z", 1, "20261123T150000Z");
+        assert_eq!(trusting(&c, 96, &fourth, alice), (true, true));
+        // The same series again, with an occurrence changed in it.
+        let first = occurrence("REQUEST", "20261102T090000Z", 1, "20261102T150000Z");
+        let vevent =
+            &first[first.find("BEGIN:VEVENT").unwrap()..first.find("END:VCALENDAR").unwrap()];
+        let with_first = series.replace("END:VCALENDAR", &format!("{vevent}END:VCALENDAR"));
+        assert_eq!(trusting(&c, 97, &with_first, alice), (true, true));
+
+        // An invitation to one occurrence alone stands in for the series
+        // until the calendar has it.
+        let alone = occurrence("REQUEST", "20261109T090000Z", 1, "20261109T150000Z")
+            .replace("weekly@test", "once@test");
+        apply(&c, 100, &alone);
+        let later = alone
+            .replace("SEQUENCE:1", "SEQUENCE:2")
+            .replace("DTSTART:20261109T150000Z", "DTSTART:20261109T170000Z");
+        assert_eq!(trusting(&c, 101, &later, alice), (true, true));
+        assert_eq!(trusting(&c, 102, &later, alice), (false, false));
+        let gone = later.replace("METHOD:REQUEST", "METHOD:CANCEL");
+        assert_eq!(trusting(&c, 103, &gone, alice), (true, true));
+        assert_eq!(trusting(&c, 104, &gone, alice), (false, false));
     }
 
     /// Exchange's occurrences of the SERIES meeting, as Graph sync stores
