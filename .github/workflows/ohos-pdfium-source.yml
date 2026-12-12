@@ -33,6 +33,8 @@ jobs:
 
       - name: Install build prerequisites
         run: |
+          # The image's Microsoft repo sometimes answers 403 and nothing here comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential clang lld ninja-build pkg-config \

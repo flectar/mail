@@ -1,4 +1,4 @@
-# A proxy, TLS settings, uncompressed responses and null removals for jmap-client
+# A proxy, TLS settings, uncompressed responses, null removals and one crypto library for jmap-client
 
 Better Mail sends its JMAP requests through its own HTTP client, which goes
 through the proxy chosen in Settings (Mail #250). jmap-client 0.4.2 builds a
@@ -27,10 +27,16 @@ Sent would all fail there. The fix was proposed upstream in
 stalwartlabs/jmap-client#18, which was closed unmerged, and 0.4.5 still sends
 false.
 
+The crate always turns on reqwest's `rustls` feature, which builds aws-lc as
+reqwest's crypto library, also when the crate's `ring` feature chose ring for
+rustls. Every HTTP client of Flectar Mail gets the app's rustls
+configuration, which uses ring, so aws-lc would be compiled and linked into
+the app without ever running.
+
 ## Sources and adaptation
 
 `crates/jmap-client` is the published 0.4.2 archive, revision
-`aaed913153c4eb1b9a47a0a65311d4203b147109`, plus four patches, which are ours.
+`aaed913153c4eb1b9a47a0a65311d4203b147109`, plus five patches, which are ours.
 `0001-proxy.patch` adds `ClientBuilder::proxy`, keeps the proxy in the
 `Client`, and gives it to every HTTP client the crate builds: the session
 request, `send`, `refresh_session`, blob upload and download, and the event
@@ -40,8 +46,11 @@ rustls. Without them, the requests are built as before. `0003-no-gzip.patch`
 makes every HTTP client the crate builds take responses as the server sends
 them, with reqwest's `no_gzip`, which works whether the gzip feature is on or
 not. `0004-null-removals.patch` sends null for a keyword or mailbox the
-patch removes, and true, as before, for one it adds. The latest release,
-0.4.5, still needs all four.
+patch removes, and true, as before, for one it adds.
+`0005-crypto-provider.patch` builds reqwest with `rustls-no-provider`, and
+moves reqwest's `rustls` feature to the crate's `aws_lc_rs` feature, so the
+default features build what they did and a build with `ring` has one crypto
+library. The latest release, 0.4.5, still needs all five.
 
 The standalone lockfile is omitted, and the application lockfiles resolve the
 patched crate.
@@ -58,8 +67,9 @@ crate. It also checks that the root, Android and OpenHarmony workspaces patch
 the crate and that their lockfiles resolve it locally.
 
 When a jmap-client release lets callers choose the proxy, the TLS
-configuration and whether responses come compressed, and removes keywords and
-mailboxes with null, remove the vendored crate, this directory, the three manifest
+configuration and whether responses come compressed, removes keywords and
+mailboxes with null, and builds without aws-lc when ring is chosen, remove
+the vendored crate, this directory, the three manifest
 patches, the root workspace exclusion, the `.gitignore` and `.gitattributes`
 entries, the verifier, its CI step, and its paragraph in
 `THIRD_PARTY_NOTICES.md`. Then update the three lockfiles and

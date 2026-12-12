@@ -55,6 +55,8 @@ export component SummaryCard inherits Rectangle {
     in property <color> body-text;
     in property <color> secondary-text;
     in property <color> error-color;
+    // Invoked when the keyboard moves to one of its buttons.
+    callback keyboard-entered();
 
     height: content.preferred-height;
     background: root.surface;
@@ -103,6 +105,11 @@ export component SummaryCard inherits Rectangle {
                 icon-color: root.secondary-text;
                 tooltip-text: @tr("Close the summary");
                 clicked => { AiSummary.close(); }
+                changed focus-visible => {
+                    if self.focus-visible {
+                        root.keyboard-entered();
+                    }
+                }
             }
         }
 
@@ -130,6 +137,11 @@ export component SummaryCard inherits Rectangle {
                         AiSummary.open-settings();
                     } else {
                         AiSummary.retry();
+                    }
+                }
+                changed focus-visible => {
+                    if self.focus-visible {
+                        root.keyboard-entered();
                     }
                 }
             }
@@ -235,6 +247,11 @@ export component SummaryCard inherits Rectangle {
                     text: reply;
                     label-overflow: elide;
                     clicked => { AiSummary.reply-with(reply); }
+                    changed focus-visible => {
+                        if self.focus-visible {
+                            root.keyboard-entered();
+                        }
+                    }
                 }
             }
         }
@@ -254,11 +271,21 @@ export component SummaryCard inherits Rectangle {
                 text: @tr("Reply with this");
                 accessible-description: AiSummary.proposed-reply;
                 clicked => { AiSummary.reply-with(AiSummary.proposed-reply); }
+                changed focus-visible => {
+                    if self.focus-visible {
+                        root.keyboard-entered();
+                    }
+                }
             }
             if AiSummary.replies-state == "" || AiSummary.replies-state == "failed" : Button {
                 width: max(110px, self.content-width);
                 text: @tr("Suggest replies");
                 clicked => { AiSummary.suggest-replies(); }
+                changed focus-visible => {
+                    if self.focus-visible {
+                        root.keyboard-entered();
+                    }
+                }
             }
             if AiSummary.replies-state == "loading" : Text {
                 text: @tr("Suggesting replies…");

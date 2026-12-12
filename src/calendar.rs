@@ -13,7 +13,7 @@ use crate::{
 };
 use chrono::{
     Datelike, Duration as ChronoDuration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone,
-    Timelike, Utc,
+    Timelike, Utc, Weekday,
 };
 use flectar_mail_core::models::{
     Account, Address, Calendar, CalendarConnection, CalendarConnectionKind, CalendarEvent,
@@ -518,7 +518,9 @@ pub(crate) fn refresh_calendar_events(
 
 pub(crate) fn calendar_range_millis(visible_month: NaiveDate) -> Result<(i64, i64), String> {
     let month_start = first_of_month(visible_month);
-    let range_start = start_of_week(month_start) - ChronoDuration::days(8);
+    // Eight days before the month grid's first week, whatever day weeks
+    // start on: that week starts at most six days before the month.
+    let range_start = month_start - ChronoDuration::days(14);
     let range_end = shift_month(month_start, 2) + ChronoDuration::days(8);
     let start_ms = Local
         .from_local_datetime(&range_start.and_time(NaiveTime::MIN))
@@ -537,8 +539,19 @@ pub(crate) fn first_of_month(date: NaiveDate) -> NaiveDate {
     date.with_day(1).unwrap_or(date)
 }
 
-pub(crate) fn start_of_week(date: NaiveDate) -> NaiveDate {
-    date - ChronoDuration::days(date.weekday().num_days_from_monday() as i64)
+/// The first day of the week `date` is in, for weeks that start on
+/// `first_weekday`.
+pub(crate) fn start_of_week(date: NaiveDate, first_weekday: Weekday) -> NaiveDate {
+    date - ChronoDuration::days(date.weekday().days_since(first_weekday) as i64)
+}
+
+/// The ISO 8601 number of the week that starts on `week_start`: that of its
+/// Monday, so that a week starting on Sunday or Saturday takes the number of
+/// most of its days.
+pub(crate) fn week_number(week_start: NaiveDate) -> u32 {
+    let monday =
+        week_start + ChronoDuration::days(Weekday::Mon.days_since(week_start.weekday()) as i64);
+    monday.iso_week().week()
 }
 
 pub(crate) fn shift_month(date: NaiveDate, delta: i32) -> NaiveDate {
@@ -552,7 +565,7 @@ fn calendar_period_title(formats: &DateFormats, state: &LocalCalendarState) -> S
     if matches!(state.view_mode.as_str(), "month" | "agenda") {
         return formats.date(DateStyle::MonthYear, state.visible_month);
     }
-    let start = start_of_week(state.selected_date);
+    let start = start_of_week(state.selected_date, formats.first_weekday());
     formats.date_range(start, start + ChronoDuration::days(6))
 }
 
@@ -1040,7 +1053,7 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
     };
 
     let month_start = first_of_month(state.visible_month);
-    let grid_start = start_of_week(month_start);
+    let grid_start = start_of_week(month_start, formats.first_weekday());
     let weeks = calendar_layout::lay_out_weeks(&spans, grid_start, 6);
     let mut month_days = Vec::with_capacity(42);
     let mut month_bars = Vec::new();
@@ -1063,7 +1076,7 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
     }
     let month_row_lanes: Vec<_> = weeks.iter().map(|week| week.lanes).collect();
 
-    let week_start = start_of_week(state.selected_date);
+    let week_start = start_of_week(state.selected_date, formats.first_weekday());
     let strip_spans: Vec<_> = spans
         .iter()
         .copied()
@@ -1184,7 +1197,7 @@ pub(crate) fn apply_calendar(app: &AppWindow, state: &LocalCalendarState, today:
             .into(),
     );
     app.set_calendar_period_title(calendar_period_title(&formats, state).into());
-    app.set_calendar_week_label(format!("W{:02}", state.selected_date.iso_week().week()).into());
+    app.set_calendar_week_label(format!("W{:02}", week_number(week_start)).into());
     app.set_calendar_selected_date(state.selected_date.format("%Y-%m-%d").to_string().into());
     app.set_calendar_selected_date_label(
         formats

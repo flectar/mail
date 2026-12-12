@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="../../resources/app-icon/flectar-mail-masked.png" width="88" alt="Логотип Better Mail">
+  <img src="../../resources/app-icon/flectar-mail-masked.png" width="88" alt="Логотип Flectar Mail">
   <h1 align="center">
-    Better Mail
+    Flectar Mail
   </h1>
   <p>
     <a href="../../README.md">English</a> · <a href="README.es.md">Español</a> · <a href="README.de.md">Deutsch</a> ·
@@ -10,10 +10,11 @@
   </p>
   <div align="center">
     <h3>Почта снова стала быстрой</h3>
-    <p>Создано с нуля ради скорости. Better Mail предлагает нативную производительность, мгновенный запуск и потребление приватной памяти около 20 МБ в простое.</p>
+    <p>Создано с нуля ради скорости. Flectar Mail предлагает нативную производительность, мгновенный запуск и потребление приватной памяти около 20 МБ в простое.</p>
   </div>
   <p>
     <a href="https://flectar.com">Сайт</a> ·
+    <a href="#-скачать-flectar-mail">Скачать</a> ·
     <a href="https://github.com/flectar/mail/issues">Сообщить о проблеме</a> ·
     <a href="../../CONTRIBUTING.md">Участвовать</a>
   </p>
@@ -33,17 +34,17 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-light.png">
-  <img src="../../resources/screenshots/desktop-light.png" alt="Better Mail в macOS с общей папкой входящих и просмотром письма">
+  <img src="../../resources/screenshots/desktop-light.png" alt="Flectar Mail в macOS с общей папкой входящих и просмотром письма">
 </picture>
 
-Better Mail — лёгкое нативное приложение для почты, календарей и контактов. Оно мгновенно запускается, быстро реагирует на действия и использует лишь небольшую часть памяти, необходимой обычному почтовому клиенту на веб-технологиях.
+Flectar Mail — лёгкое нативное приложение для почты, календарей и контактов. Оно мгновенно запускается, быстро реагирует на действия и использует лишь небольшую часть памяти, необходимой обычному почтовому клиенту на веб-технологиях.
 
-## ❓ Почему Better Mail?
+## ❓ Почему Flectar Mail?
 
 | Преимущество | Подробности |
 | --- | --- |
 | **Быстро с первого клика** | Нативный интерфейс и работа прежде всего с локальными данными позволяют открыть почту, не дожидаясь запуска браузерной среды. |
-| **Около 20 МБ приватной памяти в простое** | Около 105 МБ с учётом кода и библиотек и в двенадцать раз меньше приватной памяти, чем у Thunderbird с тем же почтовым ящиком. Подробнее — в разделе [«Производительность»](#-производительность). |
+| **Около 20 МБ приватной памяти в простое** | Около 110 МБ с учётом кода и библиотек и в двенадцать раз меньше приватной памяти, чем у Thunderbird с тем же почтовым ящиком. Подробнее — в разделе [«Производительность»](#-производительность). |
 | **Всё в одном месте** | Переключайтесь между почтой, календарями и контактами без необходимости объединять отдельные приложения. |
 | **Работа без интернета заложена в основу** | Почта и календарь хранятся локально, поэтому синхронизированные данные остаются доступны без подключения. |
 | **Поддержка ваших аккаунтов** | Gmail, Outlook и Microsoft 365 или службы на основе стандартов IMAP, POP3, SMTP, JMAP, CalDAV и CardDAV. |
@@ -57,21 +58,21 @@ Better Mail — лёгкое нативное приложение для поч
 
 | В простое, один и тот же почтовый ящик | Приватная память | С учётом кода и библиотек (PSS) | Отображение писем |
 | --- | ---: | ---: | --- |
-| **Better Mail** | **19,6 – 19,8 МиБ** | **101,6 – 101,8 МиБ** | Blitz |
-| Geary 46 | 126,1 – 126,2 МиБ (+540%) | 309,6 – 311,4 МиБ (+205%) | WebKitGTK |
-| Evolution 3.56 | 191,0 – 192,2 МиБ (+873%) | 395,0 – 395,9 МиБ (+289%) | WebKitGTK |
-| Thunderbird 159 | 244,1 – 248,1 МиБ (+1149%) | 424,4 – 427,1 МиБ (+318%) | Gecko |
-| Betterbird 153 | 243,9 – 247,8 МиБ (+1148%) | 411,9 – 419,7 МиБ (+309%) | Gecko |
-| Mailspring 1.26 | 311,4 – 314,9 МиБ (+1490%) | 551,1 – 551,7 МиБ (+442%) | Chromium |
-| Aerion 0.3.6 | 421,9 – 437,3 МиБ (+2081%) | 660,4 – 678,0 МиБ (+558%) | WebKitGTK |
+| **Flectar Mail** | **18,2 – 18,3 МиБ** | **102,9 – 102,9 МиБ** | Blitz |
+| Geary 46 | 126,1 – 126,2 МиБ (+592%) | 309,6 – 311,4 МиБ (+202%) | WebKitGTK |
+| Evolution 3.56 | 191,0 – 192,2 МиБ (+952%) | 395,0 – 395,9 МиБ (+284%) | WebKitGTK |
+| Thunderbird 159 | 244,1 – 248,1 МиБ (+1251%) | 424,4 – 427,1 МиБ (+314%) | Gecko |
+| Betterbird 153 | 243,9 – 247,8 МиБ (+1249%) | 411,9 – 419,7 МиБ (+304%) | Gecko |
+| Mailspring 1.26 | 311,4 – 314,9 МиБ (+1619%) | 551,1 – 551,7 МиБ (+436%) | Chromium |
+| Aerion 0.3.6 | 421,9 – 437,3 МиБ (+2258%) | 660,4 – 678,0 МиБ (+550%) | WebKitGTK |
 
-Измерения проведены в Linux через 60 секунд после запуска: один аккаунт IMAP (860 писем), открыты папка входящих и HTML-рассылка, используется рендерер CPU по умолчанию. Каждый диапазон охватывает два замера, а процент показывает, на сколько больше памяти приложение использует по сравнению с Better Mail, по средним значениям этих замеров. Учтены все процессы, которые запускает каждое приложение. Приватная память — это значение, которое диспетчер задач Windows показывает в столбце **Память**. В Windows с 7 реальными аккаунтами и примерно 69 000 непрочитанных писем диспетчер задач показал 37,8 МиБ при открытом окне и 4,2 МиБ после закрытия в системный трей. Подробнее о том, [как мы измеряем память и как проверить результаты самостоятельно](../performance.md).
+Измерения проведены в Linux через 60 секунд после запуска: один аккаунт IMAP (860 писем), открыты папка входящих и HTML-рассылка, используется рендерер CPU по умолчанию. Каждый диапазон охватывает два замера, а процент показывает, на сколько больше памяти приложение использует по сравнению с Flectar Mail, по средним значениям этих замеров. Учтены все процессы, которые запускает каждое приложение. Приватная память — это значение, которое диспетчер задач Windows показывает в столбце **Память**. В Windows с 7 реальными аккаунтами и примерно 69 000 непрочитанных писем диспетчер задач показал 37,8 МиБ при открытом окне и 4,2 МиБ после закрытия в системный трей. Подробнее о том, [как мы измеряем память и как проверить результаты самостоятельно](../performance.md).
 
 ### Сравнение с другими клиентами
 
 | Почтовый клиент | Интерфейс | Отображение писем | Платформы |
 | --- | --- | --- | --- |
-| **Better Mail** | Нативное приложение на Rust | Blitz, движок HTML/CSS на Rust; без WebView | Windows, macOS, Linux, Android, iOS (сторонняя установка) |
+| **Flectar Mail** | Нативное приложение на Rust | Blitz, движок HTML/CSS на Rust; без WebView | Windows, macOS, Linux, Android, iOS (сторонняя установка) |
 | Thunderbird | Настольное приложение на основе Gecko | Gecko | Windows, macOS, Linux, Android |
 | Outlook для Windows | Приложение Windows с веб-интерфейсом | Microsoft Edge WebView2 | Windows |
 | Spark | Приложение на Electron | Chromium | macOS, Windows, iOS, Android |
@@ -108,14 +109,14 @@ Better Mail — лёгкое нативное приложение для поч
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-light.png">
-          <img src="../../resources/screenshots/desktop-light.png" alt="Полный настольный интерфейс Better Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-light.png" alt="Полный настольный интерфейс Flectar Mail" width="100%">
         </picture>
       </td>
       <td width="50%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-minimal-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-minimal-light.png">
-          <img src="../../resources/screenshots/desktop-minimal-light.png" alt="Минималистичный настольный интерфейс Better Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-minimal-light.png" alt="Минималистичный настольный интерфейс Flectar Mail" width="100%">
         </picture>
       </td>
     </tr>
@@ -138,21 +139,21 @@ Better Mail — лёгкое нативное приложение для поч
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-tabs-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-tabs-light.png">
-          <img src="../../resources/screenshots/desktop-tabs-light.png" alt="Better Mail с вкладками переписок, календаря, контактов и файлов" width="100%">
+          <img src="../../resources/screenshots/desktop-tabs-light.png" alt="Flectar Mail с вкладками переписок, календаря, контактов и файлов" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-thread-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-thread-light.png">
-          <img src="../../resources/screenshots/desktop-thread-light.png" alt="Переписка Better Mail с входящими письмами и ответами" width="100%">
+          <img src="../../resources/screenshots/desktop-thread-light.png" alt="Переписка Flectar Mail с входящими письмами и ответами" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-profiles-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-profiles-light.png">
-          <img src="../../resources/screenshots/desktop-profiles-light.png" alt="Общая папка входящих Better Mail с фиолетовыми и оранжевыми метками профилей" width="100%">
+          <img src="../../resources/screenshots/desktop-profiles-light.png" alt="Общая папка входящих Flectar Mail с фиолетовыми и оранжевыми метками профилей" width="100%">
         </picture>
       </td>
     </tr>
@@ -176,28 +177,28 @@ Better Mail — лёгкое нативное приложение для поч
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-teal-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-teal-light.png">
-          <img src="../../resources/screenshots/desktop-teal-light.png" alt="Бирюзовая палитра Better Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-teal-light.png" alt="Бирюзовая палитра Flectar Mail" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-green-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-green-light.png">
-          <img src="../../resources/screenshots/desktop-green-light.png" alt="Зелёная палитра Better Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-green-light.png" alt="Зелёная палитра Flectar Mail" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-purple-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-purple-light.png">
-          <img src="../../resources/screenshots/desktop-purple-light.png" alt="Фиолетовая палитра Better Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-purple-light.png" alt="Фиолетовая палитра Flectar Mail" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-light.png">
-          <img src="../../resources/screenshots/desktop-light.png" alt="Пользовательская палитра Better Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-light.png" alt="Пользовательская палитра Flectar Mail" width="100%">
         </picture>
       </td>
     </tr>
@@ -217,14 +218,14 @@ Better Mail — лёгкое нативное приложение для поч
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/frameless/macos-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/frameless/macos-light.png">
-          <img src="../../resources/screenshots/frameless/macos-light.png" alt="Окно Better Mail без рамки в macOS" width="100%">
+          <img src="../../resources/screenshots/frameless/macos-light.png" alt="Окно Flectar Mail без рамки в macOS" width="100%">
         </picture>
       </td>
       <td width="50%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/frameless/windows-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/frameless/windows-light.png">
-          <img src="../../resources/screenshots/frameless/windows-light.png" alt="Окно Better Mail без рамки в Windows" width="100%">
+          <img src="../../resources/screenshots/frameless/windows-light.png" alt="Окно Flectar Mail без рамки в Windows" width="100%">
         </picture>
       </td>
     </tr>
@@ -237,14 +238,14 @@ Better Mail — лёгкое нативное приложение для поч
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/frameless/linux-gnome-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/frameless/linux-gnome-light.png">
-          <img src="../../resources/screenshots/frameless/linux-gnome-light.png" alt="Окно Better Mail без рамки в GNOME" width="100%">
+          <img src="../../resources/screenshots/frameless/linux-gnome-light.png" alt="Окно Flectar Mail без рамки в GNOME" width="100%">
         </picture>
       </td>
       <td width="50%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/frameless/linux-kde-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/frameless/linux-kde-light.png">
-          <img src="../../resources/screenshots/frameless/linux-kde-light.png" alt="Окно Better Mail без рамки в KDE Plasma" width="100%">
+          <img src="../../resources/screenshots/frameless/linux-kde-light.png" alt="Окно Flectar Mail без рамки в KDE Plasma" width="100%">
         </picture>
       </td>
     </tr>
@@ -267,21 +268,21 @@ Better Mail — лёгкое нативное приложение для поч
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-calendar-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-calendar-light.png">
-          <img src="../../resources/screenshots/desktop-calendar-light.png" alt="Календарь Better Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-calendar-light.png" alt="Календарь Flectar Mail" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-contacts-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-contacts-light.png">
-          <img src="../../resources/screenshots/desktop-contacts-light.png" alt="Контакты Better Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-contacts-light.png" alt="Контакты Flectar Mail" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-files-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-files-light.png">
-          <img src="../../resources/screenshots/desktop-files-light.png" alt="Файлы Better Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-files-light.png" alt="Файлы Flectar Mail" width="100%">
         </picture>
       </td>
     </tr>
@@ -292,18 +293,22 @@ Better Mail — лёгкое нативное приложение для поч
 
 | Светлая тема | Тёмная тема |
 | --- | --- |
-| ![Мобильная папка входящих Better Mail в светлой теме](../../resources/screenshots/mobile-light.png) | ![Мобильная папка входящих Better Mail в тёмной теме](../../resources/screenshots/mobile-dark.png) |
+| ![Мобильная папка входящих Flectar Mail в светлой теме](../../resources/screenshots/mobile-light.png) | ![Мобильная папка входящих Flectar Mail в тёмной теме](../../resources/screenshots/mobile-dark.png) |
 
 ## 🧪 Экспериментальное отображение HTML
 
 > [!WARNING]
-> Отображение HTML-писем — пока самая экспериментальная часть Better Mail. Некоторые письма, особенно со сложной или необычной разметкой и CSS, могут отображаться некорректно.
+> Отображение HTML-писем — пока самая экспериментальная часть Flectar Mail. Некоторые письма, особенно со сложной или необычной разметкой и CSS, могут отображаться некорректно.
 
-Better Mail отображает письма с помощью [Blitz](https://github.com/DioxusLabs/blitz) — движка HTML/CSS на Rust от команды Dioxus — вместо встроенного браузера или WebView. Если письмо отображается неправильно, [сообщите об этом](https://github.com/flectar/mail/issues). Подробнее о [движке и режимах CPU и GPU](../features.md#html-rendering).
+Flectar Mail отображает письма с помощью [Blitz](https://github.com/DioxusLabs/blitz) — движка HTML/CSS на Rust от команды Dioxus — вместо встроенного браузера или WebView. Если письмо отображается неправильно, [сообщите об этом](https://github.com/flectar/mail/issues). Подробнее о [движке и режимах CPU и GPU](../features.md#html-rendering).
 
-## 📥 Скачать Better Mail
+## 📥 Скачать Flectar Mail
 
-Better Mail находится в разработке и пока не является стабильным. Предварительные сборки публикуются в [GitHub Releases](https://github.com/flectar/mail/releases/latest).
+Flectar Mail находится в разработке и пока не является стабильным. Предварительные сборки публикуются в [GitHub Releases](https://github.com/flectar/mail/releases/latest) и [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail).
+
+<p>
+  <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-ru.svg" height="56" alt="Скачать из Google Play"></a>
+</p>
 
 > [!WARNING]
 > **Верификация Google OAuth требует ежегодной оценки безопасности CASA.** Flectar — открытый общественный проект, поэтому прохождение оценки зависит от спонсорской поддержки. Пока необходимая верификация не профинансирована и не завершена, стабильный выпуск с Gmail OAuth, настроенным по умолчанию, невозможен. Если хотите помочь сделать встроенный вход в Gmail доступным, [поддержите Flectar](https://github.com/sponsors/flectar).
@@ -313,7 +318,7 @@ Better Mail находится в разработке и пока не явля
 | Linux x64 и arm64 | AppImage, `.deb` для Debian/Ubuntu, `.rpm` для Fedora/openSUSE/RHEL 10 или пакет Flatpak | Нужно хранилище ключей с поддержкой Secret Service. Пакет Flatpak — предварительная версия для ручной установки; во Flathub его пока нет. |
 | Windows x64 и arm64 | Установщик `.exe` или ZIP | Предварительные сборки без подписи |
 | macOS 14+ (Apple silicon или Intel) | DMG или ZIP приложения | Подпись ad hoc, без нотарификации |
-| Android 8.0+ (arm64) | Подписанный APK | Предварительные и стабильные выпуски используют одну идентичность приложения. |
+| Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) или подписанный APK | Предварительные и стабильные выпуски, а также Google Play используют одну идентичность приложения. |
 | iOS 17+ (iPhone и iPad) | Неподписанный `.ipa` | Устанавливается через AltStore, SideStore или Sideloadly с вашим Apple ID. |
 | HarmonyOS и OpenHarmony | [Порт сообщества](../../platform/ohos/README.md) от [springmin](https://github.com/springmin) | Не входит в выпуски на GitHub; соберите его из исходного кода. |
 
@@ -328,15 +333,15 @@ Better Mail находится в разработке и пока не явля
 | 🌍 **Перевод** | Переводите приложение, улучшайте существующие переводы или проверяйте строки в [Weblate](https://translate.flectar.com/); знания программирования или опыт работы с GitHub не нужны. Переводы поступают в этот репозиторий в виде запросов на слияние, а их авторы получают указание авторства в GitHub. Переводы README хранятся здесь же; см. [руководство для переводчиков](../../CONTRIBUTING.md#translations). |
 | ♿ **Доступность** | Управление с клавиатуры, светлая и тёмная темы и гибкие варианты интерфейса; работа над доступностью продолжается. Текущие возможности, ограничения тестирования и порядок сообщения о препятствиях описаны в [ACCESSIBILITY.md](../../ACCESSIBILITY.md). |
 | 🔒 **Безопасность** | Сообщайте об уязвимостях конфиденциально, как описано в [SECURITY.md](../../SECURITY.md), и не публикуйте сведения о них в открытых обсуждениях проблем. |
-| 🌐 **Открытый код** | Better Mail — единое приложение с открытым кодом, без отдельной общественной редакции, распространяемое по лицензии [GNU Affero General Public License v3](../../LICENSE). Практические подробности приведены в [обзоре лицензирования](../../LICENSING.md). |
+| 🌐 **Открытый код** | Flectar Mail — единое приложение с открытым кодом, без отдельной общественной редакции, распространяемое по лицензии [GNU Affero General Public License v3](../../LICENSE). Практические подробности приведены в [обзоре лицензирования](../../LICENSING.md). |
 | 🛠️ **Участие** | Как участвовать в развитии проекта, описано в [CONTRIBUTING.md](../../CONTRIBUTING.md). |
 | 💬 **Чат** | Задавайте вопросы, делитесь идеями и общайтесь с командой разработчиков и сообществом в [Discord](https://discord.gg/Jk5TUhwdUx). |
 
 ## 🫡 Благодарности
 
-Better Mail существует благодаря работе этих проектов и их участников:
+Flectar Mail существует благодаря работе этих проектов и их участников:
 
-- [Slint](https://slint.dev/) — инструментарий нативного интерфейса, на котором построен Better Mail.
+- [Slint](https://slint.dev/) — инструментарий нативного интерфейса, на котором построен Flectar Mail.
 - [Blitz](https://github.com/DioxusLabs/blitz) — движок HTML/CSS на Rust от команды Dioxus, обеспечивающий отображение писем.
 
 ---

@@ -1,14 +1,16 @@
-# Installing Better Mail
+# Installing Flectar Mail
 
-Better Mail is in development and isn't stable yet. Preview builds are
-published on [GitHub Releases](https://github.com/flectar/mail/releases/latest). The
+Flectar Mail is in development and isn't stable yet. Preview builds are
+published on [GitHub Releases](https://github.com/flectar/mail/releases/latest)
+and [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail). The
 [README](../README.md#-get-flectar-mail) lists the files for each platform.
 
 The builds from GitHub Releases tell you when a newer version is out. Once a
-day, Better Mail asks GitHub for the list of releases, without any account or
+day, Flectar Mail asks GitHub for the list of releases, without any account or
 mail details, and a newer one shows up in the sidebar and in Settings → About,
 where you can also turn the check off. Copies that update another way, such as
-the Microsoft Store package, Flathub or a distribution's package, don't ask.
+Google Play, the Microsoft Store package, Flathub or a distribution's package,
+don't ask.
 
 ## Signing in to Gmail and Outlook
 
@@ -34,7 +36,7 @@ API, and sending large files from Google Drive the Google Drive API.
 On Android, Google finds the Cloud project from the app's package name and
 signing certificate rather than from a client ID, and only one project can
 register each pair of them. The APKs on GitHub and Google Play are signed with
-Flectar's key, which belongs to Better Mail's own project, so there's no
+Flectar's key, which belongs to Flectar Mail's own project, so there's no
 Google client ID to enter on a phone. To use your own project there, sign the
 app with your own key, as described in
 [Using your own Google Cloud project](#using-your-own-google-cloud-project), or
@@ -44,7 +46,7 @@ add Gmail with a Google app password.
 
 Windows previews are unsigned; macOS previews are ad-hoc signed and not
 notarized, so operating-system security prompts are expected. Install updates
-manually. On macOS, move Better Mail to the Applications folder and open it
+manually. On macOS, move Flectar Mail to the Applications folder and open it
 from there: macOS may not show notifications from a copy anywhere else, such as
 one in a temporary folder.
 
@@ -88,7 +90,7 @@ instead.
 
 ### RPM
 
-The RPM repository keeps Better Mail up to date with the rest of the
+The RPM repository keeps Flectar Mail up to date with the rest of the
 system. On Fedora and Enterprise Linux:
 
 ```bash
@@ -132,7 +134,7 @@ Flathub package and therefore does not receive automatic Flathub updates. It has
 no tray icon, because the tray backend can't use a sandbox-safe D-Bus name yet.
 Instead, **Keep running in the background** in Settings → General → System
 integration keeps it checking for new mail after you close the window, once the
-desktop's Background portal allows it. Open Better Mail again to bring the
+desktop's Background portal allows it. Open Flectar Mail again to bring the
 window back, and press Ctrl+Q in it to quit. GNOME also lists it under
 Background Apps in the system menu, where you can quit it too.
 Starting automatically at sign-in goes through the same portal, and starts
@@ -142,16 +144,16 @@ because the sandbox cannot change the launcher icon on the host.
 ### Keyring
 
 On Linux, passwords, OAuth tokens, and API keys are kept in the system keyring
-through the freedesktop Secret Service, never in Better Mail's database. Any
+through the freedesktop Secret Service, never in Flectar Mail's database. Any
 Secret Service provider works, on any desktop or window manager, sway included:
 GNOME Keyring, KWallet, or KeePassXC with its Secret Service integration turned
 on. If the session has no default keyring yet, adding the first account asks
 the provider to create one, and the provider asks you to choose its password.
 Without a provider, adding an account stops with an error that says what is
-missing, because Better Mail never stores secrets anywhere less safe.
+missing, because Flectar Mail never stores secrets anywhere less safe.
 
 The Flatpak doesn't reach into your keyring. It asks the desktop's Secret
-portal for a key that the keyring keeps for Better Mail alone, and keeps its
+portal for a key that the keyring keeps for Flectar Mail alone, and keeps its
 secrets in a file sealed with that key, in
 `~/.var/app/com.flectar.mail/data`. GNOME Keyring and KWallet (KDE Frameworks
 6.2 and later) provide the portal. Desktops without it, such as sway, keep
@@ -181,6 +183,9 @@ attestations. With GitHub CLI installed, verify a download with
 
 ## Android
 
+Install Flectar Mail from [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail),
+or download the signed APK from GitHub Releases.
+
 Starting with beta 1, Android alpha, beta, release-candidate, and stable builds
 use one package (`com.flectar.mail`) and one persistent signing identity. Later
 versions can update the app in place and retain local data. Alpha 6 and alpha 7
@@ -204,7 +209,7 @@ installations signed with that same local key.
 ### Using your own Google Cloud project
 
 Gmail sign-in through your own Google Cloud project needs a copy of the app
-signed with your own key, since Flectar's key is registered to Better Mail's
+signed with your own key, since Flectar's key is registered to Flectar Mail's
 project. A build from source is such a copy, and so is the published APK
 signed again:
 
@@ -245,14 +250,14 @@ the same key before installing it.
 ## iOS
 
 The iOS app runs on iPhone and iPad with iOS 17 or later. Apple only installs
-signed apps and Better Mail isn't on the App Store yet, so each release
+signed apps and Flectar Mail isn't on the App Store yet, so each release
 includes an unsigned `.ipa` that a sideloading tool signs with your own Apple
 ID:
 
 - [AltStore](https://altstore.io) or [SideStore](https://sidestore.io): add
   the source
   `https://github.com/flectar/mail/releases/latest/download/flectar-mail-altstore-source.json`
-  in the app's **Sources** and install Better Mail from it. Both offer each
+  in the app's **Sources** and install Flectar Mail from it. Both offer each
   new release as an update and check the download's SHA-256 before installing
   it.
 - [Sideloadly](https://sideloadly.io) on Windows or macOS: install
@@ -265,7 +270,7 @@ AltStore or SideStore refreshes them or you install them again, and only three
 can be installed at once, counting AltStore or SideStore. A paid Apple
 Developer Program membership extends this to a year.
 
-Better Mail checks for new mail in the background when iOS lets it, and shows
+Flectar Mail checks for new mail in the background when iOS lets it, and shows
 notifications for it, as
 [New-mail notifications](features.md#new-mail-notifications) describes.
 

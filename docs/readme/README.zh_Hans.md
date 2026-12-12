@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="../../resources/app-icon/flectar-mail-masked.png" width="88" alt="Better Mail 徽标">
+  <img src="../../resources/app-icon/flectar-mail-masked.png" width="88" alt="Flectar Mail 徽标">
   <h1 align="center">
-    Better Mail
+    Flectar Mail
   </h1>
   <p>
     <a href="../../README.md">English</a> · <a href="README.es.md">Español</a> · <a href="README.de.md">Deutsch</a> ·
@@ -10,10 +10,11 @@
   </p>
   <div align="center">
     <h3>邮件，重归迅捷</h3>
-    <p>从底层开始，为速度而构建。Better Mail 提供原生性能、瞬时启动，空闲时私有内存占用约 20 MB。</p>
+    <p>从底层开始，为速度而构建。Flectar Mail 提供原生性能、瞬时启动，空闲时私有内存占用约 20 MB。</p>
   </div>
   <p>
     <a href="https://flectar.com">官网</a> ·
+    <a href="#-获取-flectar-mail">下载</a> ·
     <a href="https://github.com/flectar/mail/issues">报告问题</a> ·
     <a href="../../CONTRIBUTING.md">参与贡献</a>
   </p>
@@ -33,17 +34,17 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-light.png">
-  <img src="../../resources/screenshots/desktop-light.png" alt="macOS 上的 Better Mail 统一收件箱与邮件视图">
+  <img src="../../resources/screenshots/desktop-light.png" alt="macOS 上的 Flectar Mail 统一收件箱与邮件视图">
 </picture>
 
-Better Mail 是一个轻量、原生的客户端，用来承载你的邮件、日历和联系人。它经过专门设计，能够瞬时打开、始终保持流畅，内存占用仅为常见网页版邮件客户端的一小部分。
+Flectar Mail 是一个轻量、原生的客户端，用来承载你的邮件、日历和联系人。它经过专门设计，能够瞬时打开、始终保持流畅，内存占用仅为常见网页版邮件客户端的一小部分。
 
-## ❓ 为什么选择 Better Mail？
+## ❓ 为什么选择 Flectar Mail？
 
 | 优势 | 说明 |
 | --- | --- |
 | **从第一次点击起就快** | 原生界面与本地优先的数据通路，让你无需等待浏览器运行时即可进入收件箱。 |
-| **空闲时私有内存约 20 MB** | 计入代码和库约为 105 MB；处理同一邮箱时，私有内存约为 Thunderbird 的十二分之一。详见[性能](#-性能)。 |
+| **空闲时私有内存约 20 MB** | 计入代码和库约为 110 MB；处理同一邮箱时，私有内存约为 Thunderbird 的十二分之一。详见[性能](#-性能)。 |
 | **所有内容集中一处** | 在邮件、日历和联系人之间切换，无需拼凑多个相互独立的应用。 |
 | **生来支持离线** | 邮箱和日历都存储在本地，因此已同步的数据在没有网络连接时依然可用。 |
 | **兼容你的各类账户** | 可连接 Gmail、Outlook 和 Microsoft 365，也可连接基于标准的 IMAP、POP3、SMTP、JMAP、CalDAV 与 CardDAV 服务。 |
@@ -57,21 +58,21 @@ Better Mail 是一个轻量、原生的客户端，用来承载你的邮件、�
 
 | 空闲时（同一邮箱） | 私有内存 | 含代码与库（PSS） | 邮件渲染方式 |
 | --- | ---: | ---: | --- |
-| **Better Mail** | **19.6 – 19.8 MiB** | **101.6 – 101.8 MiB** | Blitz |
-| Geary 46 | 126.1 – 126.2 MiB (+540%) | 309.6 – 311.4 MiB (+205%) | WebKitGTK |
-| Evolution 3.56 | 191.0 – 192.2 MiB (+873%) | 395.0 – 395.9 MiB (+289%) | WebKitGTK |
-| Thunderbird 159 | 244.1 – 248.1 MiB (+1,149%) | 424.4 – 427.1 MiB (+318%) | Gecko |
-| Betterbird 153 | 243.9 – 247.8 MiB (+1,148%) | 411.9 – 419.7 MiB (+309%) | Gecko |
-| Mailspring 1.26 | 311.4 – 314.9 MiB (+1,490%) | 551.1 – 551.7 MiB (+442%) | Chromium |
-| Aerion 0.3.6 | 421.9 – 437.3 MiB (+2,081%) | 660.4 – 678.0 MiB (+558%) | WebKitGTK |
+| **Flectar Mail** | **18.2 – 18.3 MiB** | **102.9 – 102.9 MiB** | Blitz |
+| Geary 46 | 126.1 – 126.2 MiB (+592%) | 309.6 – 311.4 MiB (+202%) | WebKitGTK |
+| Evolution 3.56 | 191.0 – 192.2 MiB (+952%) | 395.0 – 395.9 MiB (+284%) | WebKitGTK |
+| Thunderbird 159 | 244.1 – 248.1 MiB (+1,251%) | 424.4 – 427.1 MiB (+314%) | Gecko |
+| Betterbird 153 | 243.9 – 247.8 MiB (+1,249%) | 411.9 – 419.7 MiB (+304%) | Gecko |
+| Mailspring 1.26 | 311.4 – 314.9 MiB (+1,619%) | 551.1 – 551.7 MiB (+436%) | Chromium |
+| Aerion 0.3.6 | 421.9 – 437.3 MiB (+2,258%) | 660.4 – 678.0 MiB (+550%) | WebKitGTK |
 
-以上数据在 Linux 上测得：一个 IMAP 账户（860 封邮件），打开收件箱并显示一封 HTML 新闻简报，采用默认的 CPU 渲染器，在启动 60 秒后采样。每个范围涵盖两次测量，百分比表示该应用比 Better Mail 多用多少内存，按两次测量的平均值计算。每个应用启动的全部进程均计算在内。私有内存即 Windows 任务管理器中 **内存** 一栏显示的数值。在 Windows 上，使用 7 个真实账户、约 69,000 封未读邮件时，任务管理器在窗口打开时显示 37.8 MiB，关闭到系统托盘后为 4.2 MiB。详见[我们的测量方法及自行验证方式](../performance.md)。
+以上数据在 Linux 上测得：一个 IMAP 账户（860 封邮件），打开收件箱并显示一封 HTML 新闻简报，采用默认的 CPU 渲染器，在启动 60 秒后采样。每个范围涵盖两次测量，百分比表示该应用比 Flectar Mail 多用多少内存，按两次测量的平均值计算。每个应用启动的全部进程均计算在内。私有内存即 Windows 任务管理器中 **内存** 一栏显示的数值。在 Windows 上，使用 7 个真实账户、约 69,000 封未读邮件时，任务管理器在窗口打开时显示 37.8 MiB，关闭到系统托盘后为 4.2 MiB。详见[我们的测量方法及自行验证方式](../performance.md)。
 
 ### 与其他客户端对比
 
 | 邮件客户端 | 界面 | 邮件渲染方式 | 平台 |
 | --- | --- | --- | --- |
-| **Better Mail** | 原生 Rust 应用 | Blitz（Rust HTML/CSS 渲染器），不使用 WebView | Windows、macOS、Linux、Android、iOS（侧载） |
+| **Flectar Mail** | 原生 Rust 应用 | Blitz（Rust HTML/CSS 渲染器），不使用 WebView | Windows、macOS、Linux、Android、iOS（侧载） |
 | Thunderbird | 基于 Gecko 的桌面应用 | Gecko | Windows、macOS、Linux、Android |
 | Outlook for Windows | 带网页界面的 Windows 应用 | Microsoft Edge WebView2 | Windows |
 | Spark | Electron 应用 | Chromium | macOS、Windows、iOS、Android |
@@ -108,14 +109,14 @@ Better Mail 是一个轻量、原生的客户端，用来承载你的邮件、�
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-light.png">
-          <img src="../../resources/screenshots/desktop-light.png" alt="Better Mail 完整桌面工作区" width="100%">
+          <img src="../../resources/screenshots/desktop-light.png" alt="Flectar Mail 完整桌面工作区" width="100%">
         </picture>
       </td>
       <td width="50%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-minimal-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-minimal-light.png">
-          <img src="../../resources/screenshots/desktop-minimal-light.png" alt="Better Mail 极简桌面工作区" width="100%">
+          <img src="../../resources/screenshots/desktop-minimal-light.png" alt="Flectar Mail 极简桌面工作区" width="100%">
         </picture>
       </td>
     </tr>
@@ -138,21 +139,21 @@ Better Mail 是一个轻量、原生的客户端，用来承载你的邮件、�
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-tabs-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-tabs-light.png">
-          <img src="../../resources/screenshots/desktop-tabs-light.png" alt="Better Mail 打开了多个会话、日历、联系人与文件标签页" width="100%">
+          <img src="../../resources/screenshots/desktop-tabs-light.png" alt="Flectar Mail 打开了多个会话、日历、联系人与文件标签页" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-thread-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-thread-light.png">
-          <img src="../../resources/screenshots/desktop-thread-light.png" alt="Better Mail 会话，包含收到的邮件与回复" width="100%">
+          <img src="../../resources/screenshots/desktop-thread-light.png" alt="Flectar Mail 会话，包含收到的邮件与回复" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-profiles-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-profiles-light.png">
-          <img src="../../resources/screenshots/desktop-profiles-light.png" alt="Better Mail 统一收件箱，带有紫色与橙色分组色标" width="100%">
+          <img src="../../resources/screenshots/desktop-profiles-light.png" alt="Flectar Mail 统一收件箱，带有紫色与橙色分组色标" width="100%">
         </picture>
       </td>
     </tr>
@@ -176,28 +177,28 @@ Better Mail 是一个轻量、原生的客户端，用来承载你的邮件、�
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-teal-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-teal-light.png">
-          <img src="../../resources/screenshots/desktop-teal-light.png" alt="Better Mail 青绿配色" width="100%">
+          <img src="../../resources/screenshots/desktop-teal-light.png" alt="Flectar Mail 青绿配色" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-green-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-green-light.png">
-          <img src="../../resources/screenshots/desktop-green-light.png" alt="Better Mail 绿色配色" width="100%">
+          <img src="../../resources/screenshots/desktop-green-light.png" alt="Flectar Mail 绿色配色" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-purple-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-purple-light.png">
-          <img src="../../resources/screenshots/desktop-purple-light.png" alt="Better Mail 紫色配色" width="100%">
+          <img src="../../resources/screenshots/desktop-purple-light.png" alt="Flectar Mail 紫色配色" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-light.png">
-          <img src="../../resources/screenshots/desktop-light.png" alt="Better Mail 自定义配色" width="100%">
+          <img src="../../resources/screenshots/desktop-light.png" alt="Flectar Mail 自定义配色" width="100%">
         </picture>
       </td>
     </tr>
@@ -217,14 +218,14 @@ Better Mail 是一个轻量、原生的客户端，用来承载你的邮件、�
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/frameless/macos-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/frameless/macos-light.png">
-          <img src="../../resources/screenshots/frameless/macos-light.png" alt="macOS 上的 Better Mail 无边框窗口" width="100%">
+          <img src="../../resources/screenshots/frameless/macos-light.png" alt="macOS 上的 Flectar Mail 无边框窗口" width="100%">
         </picture>
       </td>
       <td width="50%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/frameless/windows-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/frameless/windows-light.png">
-          <img src="../../resources/screenshots/frameless/windows-light.png" alt="Windows 上的 Better Mail 无边框窗口" width="100%">
+          <img src="../../resources/screenshots/frameless/windows-light.png" alt="Windows 上的 Flectar Mail 无边框窗口" width="100%">
         </picture>
       </td>
     </tr>
@@ -237,14 +238,14 @@ Better Mail 是一个轻量、原生的客户端，用来承载你的邮件、�
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/frameless/linux-gnome-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/frameless/linux-gnome-light.png">
-          <img src="../../resources/screenshots/frameless/linux-gnome-light.png" alt="GNOME 上的 Better Mail 无边框窗口" width="100%">
+          <img src="../../resources/screenshots/frameless/linux-gnome-light.png" alt="GNOME 上的 Flectar Mail 无边框窗口" width="100%">
         </picture>
       </td>
       <td width="50%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/frameless/linux-kde-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/frameless/linux-kde-light.png">
-          <img src="../../resources/screenshots/frameless/linux-kde-light.png" alt="KDE Plasma 上的 Better Mail 无边框窗口" width="100%">
+          <img src="../../resources/screenshots/frameless/linux-kde-light.png" alt="KDE Plasma 上的 Flectar Mail 无边框窗口" width="100%">
         </picture>
       </td>
     </tr>
@@ -267,21 +268,21 @@ Better Mail 是一个轻量、原生的客户端，用来承载你的邮件、�
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-calendar-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-calendar-light.png">
-          <img src="../../resources/screenshots/desktop-calendar-light.png" alt="Better Mail 日历" width="100%">
+          <img src="../../resources/screenshots/desktop-calendar-light.png" alt="Flectar Mail 日历" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-contacts-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-contacts-light.png">
-          <img src="../../resources/screenshots/desktop-contacts-light.png" alt="Better Mail 联系人" width="100%">
+          <img src="../../resources/screenshots/desktop-contacts-light.png" alt="Flectar Mail 联系人" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-files-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-files-light.png">
-          <img src="../../resources/screenshots/desktop-files-light.png" alt="Better Mail 文件" width="100%">
+          <img src="../../resources/screenshots/desktop-files-light.png" alt="Flectar Mail 文件" width="100%">
         </picture>
       </td>
     </tr>
@@ -292,18 +293,22 @@ Better Mail 是一个轻量、原生的客户端，用来承载你的邮件、�
 
 | 浅色 | 深色 |
 | --- | --- |
-| ![Better Mail 浅色模式下的移动端收件箱](../../resources/screenshots/mobile-light.png) | ![Better Mail 深色模式下的移动端收件箱](../../resources/screenshots/mobile-dark.png) |
+| ![Flectar Mail 浅色模式下的移动端收件箱](../../resources/screenshots/mobile-light.png) | ![Flectar Mail 深色模式下的移动端收件箱](../../resources/screenshots/mobile-dark.png) |
 
 ## 🧪 实验性的 HTML 渲染
 
 > [!WARNING]
-> HTML 邮件渲染目前是 Better Mail 中最具实验性的部分。部分邮件，尤其是标记与 CSS 复杂或特殊的邮件，可能仍无法正确渲染。
+> HTML 邮件渲染目前是 Flectar Mail 中最具实验性的部分。部分邮件，尤其是标记与 CSS 复杂或特殊的邮件，可能仍无法正确渲染。
 
-Better Mail 使用 [Blitz](https://github.com/DioxusLabs/blitz)——Dioxus 团队开发的 Rust HTML/CSS 渲染器——来渲染邮件，而不是内嵌浏览器或 WebView。如果某封邮件渲染有误，请[提交问题](https://github.com/flectar/mail/issues)。详细了解[渲染器以及 CPU 与 GPU 选项](../features.md#html-rendering)。
+Flectar Mail 使用 [Blitz](https://github.com/DioxusLabs/blitz)——Dioxus 团队开发的 Rust HTML/CSS 渲染器——来渲染邮件，而不是内嵌浏览器或 WebView。如果某封邮件渲染有误，请[提交问题](https://github.com/flectar/mail/issues)。详细了解[渲染器以及 CPU 与 GPU 选项](../features.md#html-rendering)。
 
-## 📥 获取 Better Mail
+## 📥 获取 Flectar Mail
 
-Better Mail 目前仍在开发中，尚未稳定。预览构建发布在 [GitHub Releases](https://github.com/flectar/mail/releases/latest) 上。
+Flectar Mail 目前仍在开发中，尚未稳定。预览构建发布在 [GitHub Releases](https://github.com/flectar/mail/releases/latest) 和 [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) 上。
+
+<p>
+  <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-zh-cn.svg" height="56" alt="去商店下载 Google Play"></a>
+</p>
 
 > [!WARNING]
 > **Google OAuth 验证需要每年进行一次 CASA 安全评估。** Flectar 是社区开源项目，因此能否完成该项评估取决于赞助支持。在所需的验证获得资金并完成之前，无法推出默认配置 Gmail OAuth 的稳定版本。如果你希望帮助实现内置的 Gmail 登录，请[赞助 Flectar](https://github.com/sponsors/flectar)。
@@ -313,7 +318,7 @@ Better Mail 目前仍在开发中，尚未稳定。预览构建发布在 [GitHub
 | Linux x64 和 arm64 | AppImage、Debian/Ubuntu `.deb`、Fedora/openSUSE/RHEL 10 `.rpm` 或 Flatpak 包 | 需要支持 Secret Service 的密钥环。Flatpak 为侧载预览版，尚未上架 Flathub。 |
 | Windows x64 和 arm64 | 安装程序 `.exe` 或 ZIP | 预览版未签名 |
 | macOS 14+（Apple 芯片或 Intel） | DMG 或应用程序 ZIP | 临时签名（ad-hoc），未经公证 |
-| Android 8.0+（arm64） | 已签名的 APK | 预览版与稳定版共用同一个应用身份。 |
+| Android 8.0+（arm64） | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) 或已签名的 APK | 预览版、稳定版与 Google Play 版本共用同一个应用身份。 |
 | iOS 17+（iPhone 与 iPad） | 未签名的 `.ipa` | 使用 AltStore、SideStore 或 Sideloadly 以你的 Apple ID 侧载安装。 |
 | HarmonyOS 与 OpenHarmony | 由 [springmin](https://github.com/springmin) 维护的[社区移植版](../../platform/ohos/README.md) | 不包含在 GitHub 发布版本中，需从源码构建。 |
 
@@ -328,15 +333,15 @@ Better Mail 目前仍在开发中，尚未稳定。预览构建发布在 [GitHub
 | 🌍 **翻译** | 在 [Weblate](https://translate.flectar.com/) 上翻译应用、改进现有译文或参与审校，无需编程或 GitHub 使用经验。译文会以拉取请求的形式提交到本仓库，贡献者可在 GitHub 上获得署名。README 译文在本仓库中维护，详见[翻译贡献指南](../../CONTRIBUTING.md#translations)。 |
 | ♿ **无障碍** | 提供键盘导航、浅色和深色主题以及灵活的布局，无障碍支持仍在持续改进。有关现有功能、测试局限以及如何报告使用障碍，请参阅 [ACCESSIBILITY.md](../../ACCESSIBILITY.md)。 |
 | 🔒 **安全** | 如需私下报告安全漏洞，请遵循 [SECURITY.md](../../SECURITY.md)。请勿在公开的问题报告中披露漏洞细节。 |
-| 🌐 **开源** | Better Mail 只有一个开源版本，没有单独划分的社区版，采用 [GNU Affero 通用公共许可证 v3](../../LICENSE) 授权。实际细节请阅读[许可说明](../../LICENSING.md)。 |
+| 🌐 **开源** | Flectar Mail 只有一个开源版本，没有单独划分的社区版，采用 [GNU Affero 通用公共许可证 v3](../../LICENSE) 授权。实际细节请阅读[许可说明](../../LICENSING.md)。 |
 | 🛠️ **参与贡献** | 如需参与项目建设，请参阅 [CONTRIBUTING.md](../../CONTRIBUTING.md)。 |
 | 💬 **交流** | 在 [Discord](https://discord.gg/Jk5TUhwdUx) 上提问、分享想法，与开发团队和社区成员互动。 |
 
 ## 🫡 致谢
 
-Better Mail 的实现离不开以下项目及其贡献者的工作：
+Flectar Mail 的实现离不开以下项目及其贡献者的工作：
 
-- [Slint](https://slint.dev/)，驱动 Better Mail 界面的原生 UI 工具包。
+- [Slint](https://slint.dev/)，驱动 Flectar Mail 界面的原生 UI 工具包。
 - [Blitz](https://github.com/DioxusLabs/blitz)，Dioxus 团队开发的 Rust HTML/CSS 渲染器，支撑邮件阅读体验。
 
 ---

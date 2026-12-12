@@ -587,6 +587,10 @@ pub struct AccountSettings {
     /// message as text to answer between its lines (#544).
     #[serde(default)]
     pub reply_below_quote: bool,
+    /// A signature goes into a message under the standard `-- ` line, which
+    /// lets mail apps tell it from the message and leave it out of quotes.
+    #[serde(default = "signature_separator_default")]
+    pub signature_separator: bool,
     /// New messages ask for a read receipt (RFC 8098), which each message
     /// can still change.
     #[serde(default)]
@@ -670,6 +674,10 @@ const fn plain_text_replies_default() -> bool {
     true
 }
 
+const fn signature_separator_default() -> bool {
+    true
+}
+
 const fn push_default() -> bool {
     true
 }
@@ -689,6 +697,7 @@ impl AccountSettings {
             message_format: MessageFormat::Formatted,
             plain_text_replies: plain_text_replies_default(),
             reply_below_quote: false,
+            signature_separator: signature_separator_default(),
             request_read_receipts: false,
             subscribed_folders_only: false,
             check_interval: CheckInterval::App,
@@ -766,6 +775,13 @@ mod account_settings_tests {
         let restored: AccountSettings =
             serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         assert!(restored.reply_below_quote);
+        // Signatures go in under a separator line, until the account says otherwise.
+        assert!(settings.signature_separator);
+        assert!(AccountSettings::new(settings.connection.clone()).signature_separator);
+        settings.signature_separator = false;
+        let restored: AccountSettings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert!(!restored.signature_separator);
         let new = AccountSettings::new(settings.connection.clone());
         assert_eq!(
             (new.message_format, new.plain_text_replies),
@@ -3622,6 +3638,39 @@ impl TimeFormat {
     }
 }
 
+/// The day weeks start on in the calendar and date pickers: the one the
+/// user's region starts them on, or a day the user chose.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FirstWeekday {
+    #[default]
+    Automatic,
+    Monday,
+    Sunday,
+    Saturday,
+}
+
+impl FirstWeekday {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Automatic => "automatic",
+            Self::Monday => "monday",
+            Self::Sunday => "sunday",
+            Self::Saturday => "saturday",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "automatic" => Some(Self::Automatic),
+            "monday" => Some(Self::Monday),
+            "sunday" => Some(Self::Sunday),
+            "saturday" => Some(Self::Saturday),
+            _ => None,
+        }
+    }
+}
+
 /// The application icon shown by the window, tray, Dock, and launcher.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -3876,9 +3925,8 @@ pub struct Settings {
     pub language: String,
     #[serde(default)]
     pub time_format: TimeFormat,
-    /// First day shown in calendar week and month views: "sunday" | "monday".
-    #[serde(default = "default_calendar_week_start")]
-    pub calendar_week_start: String,
+    #[serde(default)]
+    pub first_weekday: FirstWeekday,
     pub undo_send_seconds: i64,
     /// The font and size new messages start in: "default", which names none, "serif" or
     /// "monospace", and "small", "normal", "large" or "huge".
@@ -4279,9 +4327,6 @@ fn default_embedding_model() -> String {
 fn default_language() -> String {
     "system".into()
 }
-fn default_calendar_week_start() -> String {
-    "monday".into()
-}
 fn default_notification_scope() -> String {
     "important".into()
 }
@@ -4388,7 +4433,7 @@ impl Default for Settings {
             app_icon: AppIcon::default(),
             language: "system".into(),
             time_format: TimeFormat::default(),
-            calendar_week_start: default_calendar_week_start(),
+            first_weekday: FirstWeekday::default(),
             undo_send_seconds: 10,
             compose_font: default_compose_font(),
             compose_text_size: default_compose_text_size(),

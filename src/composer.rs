@@ -110,6 +110,8 @@ pub(super) struct ComposeSession {
     /// edited it, and the signatures of its sending account.
     signature: RefCell<Option<String>>,
     signatures: RefCell<Vec<Signature>>,
+    /// Whether the sending account puts signatures under a `-- ` line.
+    signature_separator: Cell<bool>,
     /// The signature this composer writes, in place of a message.
     signature_target: RefCell<Option<SignatureTarget>>,
     /// The pictures of the layout block whose HTML is being edited by hand, which the HTML
@@ -389,7 +391,7 @@ pub(super) fn date_fields_changed(today: chrono::NaiveDate, formats: bool) {
             if let Host::Window(window) = &*session.host.borrow() {
                 crate::date_fields_ui::set_today(window, today);
                 if formats {
-                    crate::date_fields_ui::formats_changed(window);
+                    crate::date_fields_ui::formats_changed(window, &*crate::date_format::current());
                 }
             }
         }
@@ -647,11 +649,14 @@ fn new_window(_app: &AppWindow) -> Option<Host> {
     None
 }
 
-/// Where the message's own text is in `text`: above the signature, under its
-/// `-- ` line, which stays as it is when the AI server improves the message.
-fn own_text(text: &str) -> std::ops::Range<usize> {
-    let end = text
-        .rfind("\n-- \n")
+/// Where the message's own text is in `text`: above the `signature` block the composer put
+/// in, or above the `-- ` line of one it didn't, which stays as it is when the AI server
+/// improves the message.
+fn own_text(text: &str, signature: Option<&str>) -> std::ops::Range<usize> {
+    let end = signature
+        .filter(|block| !block.is_empty())
+        .and_then(|block| text.rfind(block))
+        .or_else(|| text.rfind("\n-- \n"))
         .filter(|at| !text[..*at].trim().is_empty())
         .unwrap_or(text.len());
     0..end
@@ -874,6 +879,7 @@ impl Composers {
             dropped: RefCell::default(),
             signature: RefCell::default(),
             signatures: RefCell::default(),
+            signature_separator: Cell::new(true),
             signature_target: RefCell::default(),
             layout_pictures: RefCell::default(),
             preferences_generation: Cell::new(0),
@@ -2655,14 +2661,14 @@ impl ComposeSession {
 
     /// Start a reply below the original it quotes, for an account that answers there: the
     /// original goes into the editor as text to answer between its lines, and the caret
-    /// below it, above the signature (#544).
-    fn start_below_quote(&self) {
+    /// below it, above the signature (#544). False when there's no original to move.
+    fn start_below_quote(&self) -> bool {
         let Some(host) = self.host() else {
-            return;
+            return false;
         };
         let ui = host.ui();
         let Some(quote) = self.quote.borrow().clone().filter(|quote| !quote.forward) else {
-            return;
+            return false;
         };
         let quoted = self.quote_for_editor(&quote);
         self.set_quote(&ui, None);
@@ -2671,10 +2677,9 @@ impl ComposeSession {
             let inserted = format!("{quoted}\n\n");
             let caret = inserted.len();
             document.replace_unformatted(0..0, &inserted, caret);
-            // How the reply starts, as the signature is, not an edit to undo.
-            document.forget_history();
         }
         self.apply_document(&host);
+        true
     }
 
     /// Leave the original out of this message, until the user puts it back.
@@ -3165,7 +3170,7 @@ impl ComposeSession {
             let range = if selected {
                 start..end
             } else {
-                own_text(document.text())
+                own_text(document.text(), self.signature.borrow().as_deref())
             };
             // White space around the text stays as it is.
             let text = &document.text()[range.clone()];
@@ -4075,47 +4080,47 @@ impl ComposeSession {
     /// The plain-text and HTML parts the message saves as, from `body`, the editor's text:
     /// as it goes out when `send`, or else as a draft.
     fn saved_parts(&self, body: &str, send: bool) -> (String, Option<String>) {
-        let (body_html, described) = {
+        let rich = !self.plain_text.get();
+        // Files sent by link go in a block after what's written, above the signature. A draft
+        // keeps the block in its HTML only, with each link's details, to reopen as the files.
+        let links = self.link_blocks(!send);
+        let signature = self.signature.borrow();
+        let (body, body_html) = {
             let mut document = self.document.borrow_mut();
             if document.text() != body {
                 document.synchronize(body, body.len() as i32, body.len() as i32);
             }
+            let block_at = |text: &str| link_block::block_offset(text, signature.as_deref());
+            let html_block = links
+                .as_ref()
+                .filter(|_| rich)
+                .map(|(html, _)| (block_at(document.text()), html.as_str()));
             // Blank lines at the end give way to the one above the quote, in
             // both parts, so a reopened draft finds where the quote starts.
             // Photos go out shrunk when the message's photos do.
-            let html = document.body_html_with(self.quote.borrow().is_some(), |image| {
-                self.photos.shrunk(image)
-            });
+            let html = document
+                .body_html_with(self.quote.borrow().is_some(), html_block, |image| {
+                    self.photos.shrunk(image)
+                })
+                .or_else(|| html_block.map(|(_, html)| html.to_owned()));
             // Mail read as plain text has each link's address and each image's name in
             // its place. So does a draft's, as servers, other mail apps and saved files
             // show it, and its HTML reopens as what was written (load_html). A
             // plain-text draft has no HTML to reopen from, and keeps its text as the
             // editor writes it.
-            let rich = !self.plain_text.get();
-            (html, (send || rich).then(|| document.plain_text()))
-        };
-        let body = described.as_deref().unwrap_or(body);
-        // Files sent by link go in a block after what's written. A draft keeps the block in
-        // its HTML only, with each link's details, to reopen as the files.
-        let (body, body_html) = match self.link_blocks(!send) {
-            Some((html_block, text_block)) => {
-                let rich = !self.plain_text.get();
-                let text = if send || !rich {
-                    match body.trim_end() {
-                        "" => text_block,
-                        written => format!("{written}\n\n{text_block}"),
-                    }
-                } else {
-                    body.to_owned()
-                };
-                let html = if rich {
-                    Some(format!("{}{html_block}", body_html.unwrap_or_default()))
-                } else {
-                    body_html
-                };
-                (text, html)
-            }
-            None => (body.to_owned(), body_html),
+            let text = match &links {
+                Some((_, block)) if send => {
+                    let (above, below) = document.plain_text_around(block_at(document.text()));
+                    link_block::with_block_text(&above, block, &below)
+                }
+                Some((_, block)) if !rich => {
+                    let (above, below) = body.split_at(block_at(body));
+                    link_block::with_block_text(above, block, below)
+                }
+                _ if send || rich => document.plain_text(),
+                _ => body.to_owned(),
+            };
+            (text, html)
         };
         let body = body.as_str();
         // The original goes below what the user wrote, in both parts.
@@ -4764,6 +4769,7 @@ impl ComposeSession {
         names.extend(signatures.iter().map(|s| SharedString::from(&s.name)));
         preferences.set_composer_signature_names(ModelRc::new(VecModel::from(names)));
         *self.signatures.borrow_mut() = signatures.clone();
+        self.signature_separator.set(config.settings.signature_separator);
         preferences.set_composer_security(
             account_mail_preferences::security_state(&config.settings.security).into(),
         );
@@ -4792,11 +4798,15 @@ impl ComposeSession {
             .iter()
             .position(|s| Some(&s.id) == id.as_ref())
             .map_or(0, |i| i as i32 + 1);
-        preferences.invoke_composer_signature(index);
-        if config.settings.reply_below_quote
+        // A reply from an account that answers below the original has it in the text first,
+        // for the signature to go in under the reply, where it ends the message.
+        let below_quote = config.settings.reply_below_quote
             && matches!(ui.get_mode().as_str(), "reply" | "reply_all")
-        {
-            self.start_below_quote();
+            && self.start_below_quote();
+        preferences.invoke_composer_signature(index);
+        if below_quote {
+            // The original and the signature are how the reply starts, not edits to undo.
+            self.document.borrow_mut().forget_history();
         }
     }
 
@@ -5052,6 +5062,14 @@ impl ComposeSession {
         // The new signature takes the old one's place, in its formatting and with its
         // pictures, or goes above the quotation.
         let at = flectar_mail_core::signatures::insertion_point(&body);
+        let place = old
+            .as_deref()
+            .and_then(|old| current.find(old))
+            .unwrap_or(at);
+        // The line goes in where the signature ends the message. Above an original, mail
+        // apps would take the original for part of the signature, and leave it out when
+        // they quote this message.
+        let separator = self.signature_separator.get() && !self.original_follows(&body[place..]);
         let mut inserted = None;
         self.edit(|document| {
             let (selection, block) = document.replace_signature(
@@ -5059,12 +5077,21 @@ impl ComposeSession {
                 at,
                 signature.as_ref().map(|signature| signature.html.as_str()),
                 self.plain_text.get(),
+                separator,
             );
             inserted = block;
             selection
         });
         *self.signature.borrow_mut() = inserted;
         preferences.set_composer_signature_index(index);
+    }
+
+    /// Whether an original comes after a signature that `rest` follows: the one a reply or
+    /// forward carries below the message, even while it is left out, or a quotation in `rest`.
+    fn original_follows(&self, rest: &str) -> bool {
+        self.quote.borrow().is_some()
+            || self.left_out_quote.borrow().is_some()
+            || flectar_mail_core::signatures::insertion_point(rest) < rest.len()
     }
 }
 
@@ -5373,6 +5400,103 @@ mod tests {
         let document = reopened.document.borrow();
         assert_eq!(document.text(), written);
         assert_eq!(document.body_html(), written_html);
+    }
+
+    /// Files shared by link go in a block after what's written and above the signature, in
+    /// both parts of a sent message (#751). A draft keeps the block in its HTML alone and
+    /// reopens with the text as written and the files as links. A plain-text draft keeps the
+    /// block in its text.
+    #[test]
+    fn files_shared_by_link_go_above_the_signature() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("ana@example.test".into());
+        let session = composers.in_app().unwrap();
+        *session.signatures.borrow_mut() = vec![signature("<div>Alex</div>")];
+        session.load_text("Hi");
+        session.choose_signature(1);
+        let written = session.document.borrow().text().to_owned();
+        assert_eq!(written, "Hi\n\n-- \nAlex");
+        let link = flectar_mail_core::links::SharedLink {
+            service_id: 1,
+            url: "https://cloud.example.com/s/plan".into(),
+            name: "plan.pdf".into(),
+            size: 2048,
+            expires_on: None,
+            password: None,
+            share_id: "7".into(),
+            folder: "Mail attachments".into(),
+        };
+        let words = link_block::BlockWords {
+            header: "1 files shared by link".into(),
+            password: "password protected".into(),
+        };
+        let kept = link_block::block_html(&[&link], &words, str::to_owned, true);
+        assert_eq!(session.restore_links(&kept), "");
+        let (block_html, block_text) = session.link_blocks(false).unwrap();
+        let block_text = block_text.trim_end();
+
+        let (sent_text, sent_html) = session.saved_parts(&written, true);
+        assert_eq!(sent_text, format!("Hi\n\n{block_text}\n\n-- \nAlex"));
+        // A reply quoting the message leaves out the signature and keeps the links.
+        assert_eq!(
+            crate::compose_quote::without_signature(&sent_text),
+            format!("Hi\n\n{block_text}")
+        );
+        let sent_html = sent_html.unwrap();
+        let written_html = session.document.borrow().body_html().unwrap();
+        assert_eq!(sent_html.replacen(&block_html, "", 1), written_html);
+        let (files, line) = (
+            sent_html.find(&block_html).unwrap(),
+            sent_html.find("--&nbsp;").unwrap(),
+        );
+        assert!(files < line, "{sent_html}");
+
+        let (draft_text, draft_html) = session.saved_parts(&written, false);
+        assert_eq!(draft_text, written);
+        let draft_html = draft_html.unwrap();
+        let (rest, links) = link_block::take_block(&draft_html);
+        assert_eq!((rest, links.len()), (written_html, 1));
+        session.dispose();
+
+        composers.show_draft(
+            &app,
+            SaveDraftArgs {
+                draft_id: Some(9),
+                account_id: 1,
+                from: None,
+                to: vec![Address {
+                    name: None,
+                    email: "ana@example.test".into(),
+                }],
+                cc: Vec::new(),
+                bcc: Vec::new(),
+                subject: "Plan".into(),
+                body_text: draft_text,
+                body_html: Some(draft_html),
+                mode: "new".into(),
+                in_reply_to_message_id: None,
+                in_reply_to_header: None,
+                attachments: Vec::new(),
+                request_read_receipt: false,
+                importance: Default::default(),
+            },
+        );
+        let reopened = composers.holding_draft(9).unwrap();
+        assert_eq!(reopened.document.borrow().text(), written);
+        let names = reopened
+            .links
+            .borrow()
+            .iter()
+            .map(|file| file.name.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["plan.pdf"]);
+        reopened.plain_text.set(true);
+        assert_eq!(reopened.saved_parts(&written, false), (sent_text, None));
     }
 
     #[test]
@@ -5995,5 +6119,171 @@ mod tests {
             let drawn = size.height as f32 / size.width as f32;
             assert!((shown - drawn).abs() < 0.02, "shown {shown}, drawn {drawn}");
         }
+    }
+
+    fn signature(html: &str) -> Signature {
+        Signature {
+            id: "work".into(),
+            account_id: 1,
+            name: "Work".into(),
+            html: html.into(),
+        }
+    }
+
+    /// The `-- ` line goes in where the signature ends the message, and not above an
+    /// original, which mail apps would then take for part of the signature.
+    #[test]
+    fn a_signature_goes_in_under_the_separator_line_only_at_the_end() {
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("".into());
+        let session = composers.in_app().unwrap();
+        let host = session.host().unwrap();
+        let ui = host.ui();
+        *session.signatures.borrow_mut() = vec![signature("<div>Alex</div>")];
+        let text = || session.document.borrow().text().to_owned();
+        let reply = || ComposeQuote::reply("Maya wrote:", "First line", None);
+        let start = |quote: Option<ComposeQuote>| {
+            session.load_text("");
+            *session.signature.borrow_mut() = None;
+            session.set_quote(&ui, quote);
+        };
+
+        start(None);
+        session.choose_signature(1);
+        assert_eq!(text(), "\n\n-- \nAlex");
+        // Above an original that goes below the message, even one left out for now, the
+        // signature has no line, and choosing it again takes the line away.
+        session.set_quote(&ui, Some(reply()));
+        session.choose_signature(1);
+        assert_eq!(text(), "\n\nAlex");
+        session.remove_quote();
+        session.choose_signature(0);
+        assert_eq!(text(), "");
+        session.choose_signature(1);
+        assert_eq!(text(), "\n\nAlex");
+        let header = ["---------- Forwarded message ----------".to_owned()];
+        start(Some(ComposeQuote::forward(&header, "Body", None)));
+        session.choose_signature(1);
+        assert_eq!(text(), "\n\nAlex");
+
+        // Nor above one moved into the text.
+        start(None);
+        session.choose_signature(1);
+        session.set_quote(&ui, Some(reply()));
+        session.edit_quote();
+        session.choose_signature(1);
+        assert_eq!(text(), "\n\nAlex\n\nMaya wrote:\n│ First line");
+
+        // A reply written below the original, even between its lines, ends with the
+        // signature.
+        start(Some(reply()));
+        assert!(session.start_below_quote());
+        session.choose_signature(1);
+        let below = "Maya wrote:\n│ First line\n\n\n\n-- \nAlex";
+        assert_eq!(text(), below);
+        let answered = below.replacen("\n\n\n\n", "\n\nYes\n│ More\n\nNo\n\n", 1);
+        session.document.borrow_mut().synchronize(&answered, 0, 0);
+        session.choose_signature(1);
+        assert_eq!(text(), answered);
+
+        // An account that leaves the line out has none anywhere.
+        session.signature_separator.set(false);
+        start(None);
+        session.choose_signature(1);
+        assert_eq!(text(), "\n\nAlex");
+    }
+
+    /// A reply from an account that answers below the original starts with it in the text,
+    /// then the caret, then the signature under its line, none of it an edit to undo.
+    #[test]
+    fn a_reply_below_the_original_ends_with_the_signature_line() {
+        use flectar_mail_core::models::{
+            AccountSettings, ConnectionSecurity, MailConnectionSettings, SignatureDefaults,
+        };
+        let Setup {
+            app,
+            composers,
+            _runtime,
+            _dir,
+        } = setup();
+        app.invoke_open_compose("".into());
+        let session = composers.in_app().unwrap();
+        let host = session.host().unwrap();
+        let ui = host.ui();
+        ui.set_mode("reply".into());
+        ui.set_account_id(1);
+        session.set_quote(
+            &ui,
+            Some(ComposeQuote::reply("Maya wrote:", "First line", None)),
+        );
+        let defaults = SignatureDefaults {
+            reply_id: Some("work".into()),
+            ..Default::default()
+        };
+        let settings = Settings {
+            signature_list: vec![signature("<div>Alex</div>")],
+            signature_defaults: [("1".to_owned(), defaults)].into(),
+            ..Default::default()
+        };
+        let mut config = AccountConfig {
+            id: 1,
+            email: "me@example.test".into(),
+            display_name: None,
+            name: None,
+            avatar_url: None,
+            provider: Provider::Generic,
+            auth_kind: flectar_mail_core::models::AuthKind::Password,
+            mail_protocol: MailProtocol::Imap,
+            username: "me@example.test".into(),
+            jmap_url: String::new(),
+            jmap_account_id: None,
+            incoming_host: "imap.example.test".into(),
+            incoming_port: 993,
+            smtp_host: "smtp.example.test".into(),
+            smtp_port: 465,
+            settings: AccountSettings::new(MailConnectionSettings::new(
+                ConnectionSecurity::Tls,
+                ConnectionSecurity::Tls,
+            )),
+        };
+        config.settings.reply_below_quote = true;
+
+        session.apply_preferences(1, Ok((settings, vec![config], Vec::new())));
+        let quoted = "Maya wrote:\n│ First line\n\n";
+        let caret = quoted.len() as i32;
+        let document = || session.document.borrow();
+        assert_eq!(document().text(), format!("{quoted}\n\n-- \nAlex"));
+        assert_eq!(
+            (document().selection().start, document().selection().end),
+            (caret, caret)
+        );
+        assert!(session.quote.borrow().is_none());
+        session.history("undo");
+        assert_eq!(document().text(), format!("{quoted}\n\n-- \nAlex"));
+    }
+
+    #[test]
+    fn improving_leaves_the_signature_out() {
+        // The block the composer put in, with its `-- ` line or without one.
+        for block in ["\n\n-- \nAlex", "\n\nAlex"] {
+            let text = format!("Hi Pat\n\nThe plan works.{block}");
+            assert_eq!(
+                &text[own_text(&text, Some(block))],
+                "Hi Pat\n\nThe plan works."
+            );
+        }
+        // One it didn't put in, by its `-- ` line.
+        let text = "Hi Pat\n-- \nAlex";
+        assert_eq!(&text[own_text(text, None)], "Hi Pat");
+        let edited = "Hi Pat\n\nA. Rivera";
+        assert_eq!(&edited[own_text(edited, Some("\n\nAlex"))], edited);
+        // With nothing written above it, the whole text is improved.
+        let text = "\n\nAlex";
+        assert_eq!(own_text(text, Some(text)), 0..text.len());
     }
 }

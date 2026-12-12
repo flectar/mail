@@ -139,7 +139,12 @@ them the UI language's formats, today and the picker's days through the
 edge at rest, which becomes an outlined field while it has the focus, as the
 search fields of macOS, Android and GNOME do. The list's search is 36 px, as
 tall as the icon buttons beside it, with the filter button inside it; a
-sidebar's is 32 px. A toolbar's 40 px row centers them.
+sidebar's is 32 px. A toolbar's 40 px row centers them. They are `clearable`:
+while there is text, a clear button as tall as the field sits at its end,
+before the filter, and Escape clears too. Clearing puts the caret in the field,
+and the button is not a Tab stop, as in the search fields of Windows, macOS
+and GNOME. An empty field passes Escape on to the page, such as to close
+Settings.
 
 **Menu** (`PopupMenu` in `popup-menu.slint`) is the app's one menu, for a
 button's menu and a right-click menu alike. The app draws it, so it looks the

@@ -89,6 +89,8 @@ jobs:
           python-version: "3.11"
       - name: Install preflight tools
         run: |
+          # The image's Microsoft repo sometimes answers 403 and nothing here comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update
           sudo apt-get install -y appstream desktop-file-utils dpkg-dev gettext
       - name: Check release metadata and packaging
@@ -131,6 +133,8 @@ jobs:
 
       - name: Install native build dependencies
         run: |
+          # The image's Microsoft repo sometimes answers 403 and nothing here comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update
           sudo apt-get install -y \
             appstream \
@@ -313,11 +317,17 @@ jobs:
           FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID: ${{ secrets.FLECTAR_MICROSOFT_DESKTOP_CLIENT_ID }}
           # Release files tell of newer releases; stores update the app themselves.
           FLECTAR_UPDATE_CHECKS: github
-        run: cargo build --locked --release --no-default-features --features remote-content,gpu-renderer --bin flectar-mail
+        # Packed relative relocations shrink the table the dynamic loader
+        # reads at every start from about 7 MB to 0.1 MB. They need glibc
+        # 2.36, older than the 2.39 the executable already needs. Only the
+        # final link takes the flag, so the cached dependencies still fit.
+        # scripts/build-rpm.sh links the same way.
+        run: cargo rustc --locked --release --no-default-features --features remote-content,gpu-renderer --bin flectar-mail -- -C link-arg=-Wl,-z,pack-relative-relocs
       - name: Build and inspect RPM
         env:
           FLECTAR_SKIP_BUILD: "1"
         run: |
+          readelf -d target/release/flectar-mail | grep '(RELR)'
           ./scripts/build-rpm.sh
           rpm -qip target/rpm/flectar-mail.rpm
           rpm -qlp target/rpm/flectar-mail.rpm
@@ -493,6 +503,8 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Install Flatpak build tools
         run: |
+          # The image's Microsoft repo sometimes answers 403 and nothing here comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update
           sudo apt-get install -y appstream dbus-x11 desktop-file-utils flatpak flatpak-builder xvfb
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
@@ -572,6 +584,8 @@ jobs:
           fi
       - name: Install Flathub's builder
         run: |
+          # The image's Microsoft repo sometimes answers 403 and nothing here comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update
           sudo apt-get install -y flatpak ostree
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
@@ -640,7 +654,7 @@ jobs:
         if: matrix.arch == 'arm64'
         shell: pwsh
         run: |
-          # ring and aws-lc compile their Arm64 Windows sources with Clang.
+          # ring compiles its Arm64 Windows sources with Clang.
           if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
             $llvm = Join-Path $env:ProgramFiles 'LLVM\bin'
             if (-not (Test-Path (Join-Path $llvm 'clang.exe'))) { throw 'LLVM is missing from the runner' }
@@ -683,6 +697,8 @@ jobs:
           New-Item -ItemType Directory -Force "target/package/windows/LICENSES/Noto Emoji" | Out-Null
           python scripts/stage-pdfium.py "win-$env:ARCH" target/package/windows
           if ($LASTEXITCODE -ne 0) { throw "PDFium staging failed" }
+          python scripts/stage-dxc.py $env:ARCH target/package/windows
+          if ($LASTEXITCODE -ne 0) { throw "DirectX Shader Compiler staging failed" }
           Copy-Item target/release/flectar-mail.exe target/package/windows/
           Copy-Item README.md target/package/windows/
           Copy-Item LICENSE target/package/windows/
@@ -704,6 +720,9 @@ jobs:
           # The GDI fallback, and how its memory compares.
           python scripts/test-clean-exit.py target/package/windows/flectar-mail.exe --gdi
           if ($LASTEXITCODE -ne 0) { throw "The packaged app did not exit cleanly with GDI" }
+          # GPU mode, on Windows' software adapter, with the shader compiler the package ships.
+          python scripts/test-clean-exit.py target/package/windows/flectar-mail.exe --gpu
+          if ($LASTEXITCODE -ne 0) { throw "The packaged app did not exit cleanly in GPU mode" }
 
       - name: Install pinned Inno Setup compiler
         shell: pwsh

@@ -1,7 +1,7 @@
 <div align="center">
   <img src="../../resources/app-icon/flectar-mail-masked.png" width="88" alt="Flectar-Mail-Logo">
   <h1 align="center">
-    Better Mail
+    Flectar Mail
   </h1>
   <p>
     <a href="../../README.md">English</a> · <a href="README.es.md">Español</a> · <strong>Deutsch</strong> ·
@@ -10,10 +10,11 @@
   </p>
   <div align="center">
     <h3>E-Mail wird wieder schnell</h3>
-    <p>Von Grund auf für Geschwindigkeit entwickelt. Better Mail bietet native Leistung, startet sofort und belegt im Leerlauf nur etwa 20 MB privaten Speicher.</p>
+    <p>Von Grund auf für Geschwindigkeit entwickelt. Flectar Mail bietet native Leistung, startet sofort und belegt im Leerlauf nur etwa 20 MB privaten Speicher.</p>
   </div>
   <p>
     <a href="https://flectar.com">Website</a> ·
+    <a href="#-flectar-mail-herunterladen">Herunterladen</a> ·
     <a href="https://github.com/flectar/mail/issues">Problem melden</a> ·
     <a href="../../CONTRIBUTING.md">Mitwirken</a>
   </p>
@@ -33,17 +34,17 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-light.png">
-  <img src="../../resources/screenshots/desktop-light.png" alt="Better Mail unter macOS mit gemeinsamem Posteingang und Nachrichtenansicht">
+  <img src="../../resources/screenshots/desktop-light.png" alt="Flectar Mail unter macOS mit gemeinsamem Posteingang und Nachrichtenansicht">
 </picture>
 
-Better Mail ist eine schlanke, native Anwendung für E-Mails, Kalender und Kontakte. Sie startet sofort, bleibt reaktionsschnell und benötigt nur einen Bruchteil des Arbeitsspeichers eines üblichen webbasierten E-Mail-Clients.
+Flectar Mail ist eine schlanke, native Anwendung für E-Mails, Kalender und Kontakte. Sie startet sofort, bleibt reaktionsschnell und benötigt nur einen Bruchteil des Arbeitsspeichers eines üblichen webbasierten E-Mail-Clients.
 
-## ❓ Warum Better Mail?
+## ❓ Warum Flectar Mail?
 
 | Vorteil | Details |
 | --- | --- |
 | **Schnell vom ersten Klick an** | Eine native Oberfläche und der bevorzugte Zugriff auf lokale Daten bringen dich zum Posteingang, ohne auf eine Browserlaufzeit warten zu müssen. |
-| **Etwa 20 MB privater Speicher im Leerlauf** | Etwa 105 MB samt Programmcode und Bibliotheken, und ein Zwölftel des privaten Speichers, den Thunderbird mit demselben Postfach belegt. Siehe [Leistung](#-leistung). |
+| **Etwa 20 MB privater Speicher im Leerlauf** | Etwa 110 MB samt Programmcode und Bibliotheken, und ein Zwölftel des privaten Speichers, den Thunderbird mit demselben Postfach belegt. Siehe [Leistung](#-leistung). |
 | **Alles an einem Ort** | Wechsle zwischen E-Mails, Kalendern und Kontakten, ohne verschiedene Anwendungen zusammenstellen zu müssen. |
 | **Für die Offline-Nutzung entwickelt** | Postfach und Kalender werden lokal gespeichert. Synchronisierte Daten bleiben so auch ohne Verbindung nutzbar. |
 | **Für deine Konten** | Gmail, Outlook und Microsoft 365 oder Dienste auf Basis von IMAP, POP3, SMTP, JMAP, CalDAV und CardDAV. |
@@ -57,21 +58,21 @@ Better Mail ist eine schlanke, native Anwendung für E-Mails, Kalender und Konta
 
 | Im Leerlauf, gleiches Postfach | Privater Speicher | Einschließlich Code und Bibliotheken (PSS) | E-Mail-Darstellung |
 | --- | ---: | ---: | --- |
-| **Better Mail** | **19,6 – 19,8 MiB** | **101,6 – 101,8 MiB** | Blitz |
-| Geary 46 | 126,1 – 126,2 MiB (+540 %) | 309,6 – 311,4 MiB (+205 %) | WebKitGTK |
-| Evolution 3.56 | 191,0 – 192,2 MiB (+873 %) | 395,0 – 395,9 MiB (+289 %) | WebKitGTK |
-| Thunderbird 159 | 244,1 – 248,1 MiB (+1.149 %) | 424,4 – 427,1 MiB (+318 %) | Gecko |
-| Betterbird 153 | 243,9 – 247,8 MiB (+1.148 %) | 411,9 – 419,7 MiB (+309 %) | Gecko |
-| Mailspring 1.26 | 311,4 – 314,9 MiB (+1.490 %) | 551,1 – 551,7 MiB (+442 %) | Chromium |
-| Aerion 0.3.6 | 421,9 – 437,3 MiB (+2.081 %) | 660,4 – 678,0 MiB (+558 %) | WebKitGTK |
+| **Flectar Mail** | **18,2 – 18,3 MiB** | **102,9 – 102,9 MiB** | Blitz |
+| Geary 46 | 126,1 – 126,2 MiB (+592 %) | 309,6 – 311,4 MiB (+202 %) | WebKitGTK |
+| Evolution 3.56 | 191,0 – 192,2 MiB (+952 %) | 395,0 – 395,9 MiB (+284 %) | WebKitGTK |
+| Thunderbird 159 | 244,1 – 248,1 MiB (+1.251 %) | 424,4 – 427,1 MiB (+314 %) | Gecko |
+| Betterbird 153 | 243,9 – 247,8 MiB (+1.249 %) | 411,9 – 419,7 MiB (+304 %) | Gecko |
+| Mailspring 1.26 | 311,4 – 314,9 MiB (+1.619 %) | 551,1 – 551,7 MiB (+436 %) | Chromium |
+| Aerion 0.3.6 | 421,9 – 437,3 MiB (+2.258 %) | 660,4 – 678,0 MiB (+550 %) | WebKitGTK |
 
-Gemessen unter Linux mit einem IMAP-Konto (860 Nachrichten), geöffnetem Posteingang und angezeigtem HTML-Newsletter, 60 Sekunden nach dem Start und mit dem voreingestellten CPU-Renderer. Jeder Wertebereich umfasst zwei Messungen, und jeder Prozentwert zeigt, wie viel mehr Speicher eine App als Better Mail belegt, berechnet aus den Mittelwerten dieser Messungen. Mitgezählt sind alle Prozesse, die eine App startet. Privater Speicher entspricht dem Wert, den der Windows-Task-Manager als **Arbeitsspeicher** anzeigt. Unter Windows mit 7 echten Konten und etwa 69.000 ungelesenen Nachrichten zeigte der Task-Manager 37,8 MiB bei geöffnetem Fenster und 4,2 MiB, sobald es in den Infobereich geschlossen war. Erfahre, [wie wir messen und wie du selbst nachmessen kannst](../performance.md).
+Gemessen unter Linux mit einem IMAP-Konto (860 Nachrichten), geöffnetem Posteingang und angezeigtem HTML-Newsletter, 60 Sekunden nach dem Start und mit dem voreingestellten CPU-Renderer. Jeder Wertebereich umfasst zwei Messungen, und jeder Prozentwert zeigt, wie viel mehr Speicher eine App als Flectar Mail belegt, berechnet aus den Mittelwerten dieser Messungen. Mitgezählt sind alle Prozesse, die eine App startet. Privater Speicher entspricht dem Wert, den der Windows-Task-Manager als **Arbeitsspeicher** anzeigt. Unter Windows mit 7 echten Konten und etwa 69.000 ungelesenen Nachrichten zeigte der Task-Manager 37,8 MiB bei geöffnetem Fenster und 4,2 MiB, sobald es in den Infobereich geschlossen war. Erfahre, [wie wir messen und wie du selbst nachmessen kannst](../performance.md).
 
 ### Im Vergleich
 
 | E-Mail-Client | Oberfläche | E-Mail-Darstellung | Plattformen |
 | --- | --- | --- | --- |
-| **Better Mail** | Native Rust-App | Blitz, ein Rust-Renderer für HTML/CSS; keine WebView | Windows, macOS, Linux, Android, iOS (per Sideloading) |
+| **Flectar Mail** | Native Rust-App | Blitz, ein Rust-Renderer für HTML/CSS; keine WebView | Windows, macOS, Linux, Android, iOS (per Sideloading) |
 | Thunderbird | Gecko-basierte Desktop-App | Gecko | Windows, macOS, Linux, Android |
 | Outlook für Windows | Windows-App mit Web-Oberfläche | Microsoft Edge WebView2 | Windows |
 | Spark | Electron-App | Chromium | macOS, Windows, iOS, Android |
@@ -108,14 +109,14 @@ Gemessen unter Linux mit einem IMAP-Konto (860 Nachrichten), geöffnetem Postein
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-light.png">
-          <img src="../../resources/screenshots/desktop-light.png" alt="Vollständige Desktop-Arbeitsumgebung von Better Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-light.png" alt="Vollständige Desktop-Arbeitsumgebung von Flectar Mail" width="100%">
         </picture>
       </td>
       <td width="50%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-minimal-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-minimal-light.png">
-          <img src="../../resources/screenshots/desktop-minimal-light.png" alt="Minimalistische Desktop-Arbeitsumgebung von Better Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-minimal-light.png" alt="Minimalistische Desktop-Arbeitsumgebung von Flectar Mail" width="100%">
         </picture>
       </td>
     </tr>
@@ -138,7 +139,7 @@ Gemessen unter Linux mit einem IMAP-Konto (860 Nachrichten), geöffnetem Postein
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-tabs-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-tabs-light.png">
-          <img src="../../resources/screenshots/desktop-tabs-light.png" alt="Better Mail mit Tabs für mehrere Unterhaltungen, Kalender, Kontakte und Dateien" width="100%">
+          <img src="../../resources/screenshots/desktop-tabs-light.png" alt="Flectar Mail mit Tabs für mehrere Unterhaltungen, Kalender, Kontakte und Dateien" width="100%">
         </picture>
       </td>
       <td width="33.33%">
@@ -152,7 +153,7 @@ Gemessen unter Linux mit einem IMAP-Konto (860 Nachrichten), geöffnetem Postein
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-profiles-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-profiles-light.png">
-          <img src="../../resources/screenshots/desktop-profiles-light.png" alt="Gemeinsamer Posteingang von Better Mail mit violetten und orangefarbenen Profilmarkierungen" width="100%">
+          <img src="../../resources/screenshots/desktop-profiles-light.png" alt="Gemeinsamer Posteingang von Flectar Mail mit violetten und orangefarbenen Profilmarkierungen" width="100%">
         </picture>
       </td>
     </tr>
@@ -176,28 +177,28 @@ Gemessen unter Linux mit einem IMAP-Konto (860 Nachrichten), geöffnetem Postein
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-teal-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-teal-light.png">
-          <img src="../../resources/screenshots/desktop-teal-light.png" alt="Türkise Farbpalette von Better Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-teal-light.png" alt="Türkise Farbpalette von Flectar Mail" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-green-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-green-light.png">
-          <img src="../../resources/screenshots/desktop-green-light.png" alt="Grüne Farbpalette von Better Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-green-light.png" alt="Grüne Farbpalette von Flectar Mail" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-purple-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-purple-light.png">
-          <img src="../../resources/screenshots/desktop-purple-light.png" alt="Violette Farbpalette von Better Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-purple-light.png" alt="Violette Farbpalette von Flectar Mail" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-light.png">
-          <img src="../../resources/screenshots/desktop-light.png" alt="Eigene Farbpalette von Better Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-light.png" alt="Eigene Farbpalette von Flectar Mail" width="100%">
         </picture>
       </td>
     </tr>
@@ -267,21 +268,21 @@ Gemessen unter Linux mit einem IMAP-Konto (860 Nachrichten), geöffnetem Postein
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-calendar-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-calendar-light.png">
-          <img src="../../resources/screenshots/desktop-calendar-light.png" alt="Kalender von Better Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-calendar-light.png" alt="Kalender von Flectar Mail" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-contacts-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-contacts-light.png">
-          <img src="../../resources/screenshots/desktop-contacts-light.png" alt="Kontakte von Better Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-contacts-light.png" alt="Kontakte von Flectar Mail" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-files-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-files-light.png">
-          <img src="../../resources/screenshots/desktop-files-light.png" alt="Dateien von Better Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-files-light.png" alt="Dateien von Flectar Mail" width="100%">
         </picture>
       </td>
     </tr>
@@ -292,18 +293,22 @@ Gemessen unter Linux mit einem IMAP-Konto (860 Nachrichten), geöffnetem Postein
 
 | Hell | Dunkel |
 | --- | --- |
-| ![Mobiler Posteingang von Better Mail im hellen Design](../../resources/screenshots/mobile-light.png) | ![Mobiler Posteingang von Better Mail im dunklen Design](../../resources/screenshots/mobile-dark.png) |
+| ![Mobiler Posteingang von Flectar Mail im hellen Design](../../resources/screenshots/mobile-light.png) | ![Mobiler Posteingang von Flectar Mail im dunklen Design](../../resources/screenshots/mobile-dark.png) |
 
 ## 🧪 Experimentelle HTML-Darstellung
 
 > [!WARNING]
-> Die Darstellung von HTML-E-Mails ist derzeit der experimentellste Teil von Better Mail. Manche Nachrichten, insbesondere mit komplexem oder ungewöhnlichem Markup und CSS, werden möglicherweise noch nicht korrekt angezeigt.
+> Die Darstellung von HTML-E-Mails ist derzeit der experimentellste Teil von Flectar Mail. Manche Nachrichten, insbesondere mit komplexem oder ungewöhnlichem Markup und CSS, werden möglicherweise noch nicht korrekt angezeigt.
 
-Better Mail rendert E-Mails mit [Blitz](https://github.com/DioxusLabs/blitz), einem Rust-Renderer für HTML/CSS des Dioxus-Teams, statt einen Browser oder eine WebView einzubetten. Falls eine Nachricht falsch dargestellt wird, [melde das Problem](https://github.com/flectar/mail/issues). Erfahre mehr über [den Renderer und die Optionen für CPU und GPU](../features.md#html-rendering).
+Flectar Mail rendert E-Mails mit [Blitz](https://github.com/DioxusLabs/blitz), einem Rust-Renderer für HTML/CSS des Dioxus-Teams, statt einen Browser oder eine WebView einzubetten. Falls eine Nachricht falsch dargestellt wird, [melde das Problem](https://github.com/flectar/mail/issues). Erfahre mehr über [den Renderer und die Optionen für CPU und GPU](../features.md#html-rendering).
 
-## 📥 Better Mail herunterladen
+## 📥 Flectar Mail herunterladen
 
-Better Mail wird derzeit entwickelt und ist noch nicht stabil. Vorschauversionen findest du unter [GitHub Releases](https://github.com/flectar/mail/releases/latest).
+Flectar Mail wird derzeit entwickelt und ist noch nicht stabil. Vorschauversionen findest du unter [GitHub Releases](https://github.com/flectar/mail/releases/latest) und bei [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail).
+
+<p>
+  <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-de.svg" height="56" alt="Jetzt bei Google Play"></a>
+</p>
 
 > [!WARNING]
 > **Die OAuth-Verifizierung von Google erfordert eine jährliche CASA-Sicherheitsprüfung.** Flectar ist ein gemeinschaftliches Open-Source-Projekt, daher hängt diese Prüfung von Sponsoren ab. Solange die erforderliche Verifizierung nicht finanziert und abgeschlossen ist, kann es keine stabile Version mit standardmäßig eingerichtetem Gmail OAuth geben. Wenn du die integrierte Gmail-Anmeldung ermöglichen möchtest, [unterstütze Flectar](https://github.com/sponsors/flectar).
@@ -313,7 +318,7 @@ Better Mail wird derzeit entwickelt und ist noch nicht stabil. Vorschauversionen
 | Linux x64 und arm64 | AppImage, Debian/Ubuntu `.deb`, Fedora/openSUSE/RHEL 10 `.rpm` oder ein Flatpak-Paket | Benötigt einen Secret-Service-Schlüsselbund. Das Flatpak ist eine Vorschau zur manuellen Installation und noch nicht auf Flathub verfügbar. |
 | Windows x64 und arm64 | `.exe`-Installationsprogramm oder ZIP | Unsignierte Vorschauversionen |
 | macOS 14+ (Apple silicon oder Intel) | DMG oder Anwendungs-ZIP | Ad hoc signiert, nicht notarisiert |
-| Android 8.0+ (arm64) | Signiertes APK | Vorschauversionen und stabile Veröffentlichungen teilen dieselbe App-Identität. |
+| Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) oder signiertes APK | Vorschauversionen, stabile Veröffentlichungen und Google Play teilen dieselbe App-Identität. |
 | iOS 17+ (iPhone und iPad) | Unsigniertes `.ipa` | Installiere es mit AltStore, SideStore oder Sideloadly und deiner Apple-ID. |
 | HarmonyOS und OpenHarmony | [Community-Portierung](../../platform/ohos/README.md) von [springmin](https://github.com/springmin) | Nicht Teil der GitHub-Veröffentlichungen; du baust sie selbst aus dem Quellcode. |
 
@@ -334,9 +339,9 @@ Die [Installationsanleitung](../install.md) behandelt Installationsbefehle, Schl
 
 ## 🫡 Danksagungen
 
-Better Mail wird durch die Arbeit dieser Projekte und ihrer Mitwirkenden ermöglicht:
+Flectar Mail wird durch die Arbeit dieser Projekte und ihrer Mitwirkenden ermöglicht:
 
-- [Slint](https://slint.dev/), das native UI-Toolkit hinter der Oberfläche von Better Mail.
+- [Slint](https://slint.dev/), das native UI-Toolkit hinter der Oberfläche von Flectar Mail.
 - [Blitz](https://github.com/DioxusLabs/blitz), der Rust-Renderer für HTML/CSS des Dioxus-Teams, der die Darstellung von E-Mails ermöglicht.
 
 ---

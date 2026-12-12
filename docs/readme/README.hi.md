@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="../../resources/app-icon/flectar-mail-masked.png" width="88" alt="Better Mail का लोगो">
+  <img src="../../resources/app-icon/flectar-mail-masked.png" width="88" alt="Flectar Mail का लोगो">
   <h1 align="center">
-    Better Mail
+    Flectar Mail
   </h1>
   <p>
     <a href="../../README.md">English</a> · <a href="README.es.md">Español</a> · <a href="README.de.md">Deutsch</a> ·
@@ -10,10 +10,11 @@
   </p>
   <div align="center">
     <h3>ईमेल फिर से तेज़</h3>
-    <p>शुरू से गति के लिए बना। Better Mail नेटिव प्रदर्शन और तुरंत शुरुआत देता है, और निष्क्रिय अवस्था में लगभग 20 MB निजी मेमोरी ही इस्तेमाल करता है।</p>
+    <p>शुरू से गति के लिए बना। Flectar Mail नेटिव प्रदर्शन और तुरंत शुरुआत देता है, और निष्क्रिय अवस्था में लगभग 20 MB निजी मेमोरी ही इस्तेमाल करता है।</p>
   </div>
   <p>
     <a href="https://flectar.com">वेबसाइट</a> ·
+    <a href="#-flectar-mail-पाएँ">डाउनलोड करें</a> ·
     <a href="https://github.com/flectar/mail/issues">समस्या की रिपोर्ट करें</a> ·
     <a href="../../CONTRIBUTING.md">योगदान दें</a>
   </p>
@@ -33,17 +34,17 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-light.png">
-  <img src="../../resources/screenshots/desktop-light.png" alt="macOS पर संयुक्त इनबॉक्स और संदेश दृश्य दिखाता Better Mail">
+  <img src="../../resources/screenshots/desktop-light.png" alt="macOS पर संयुक्त इनबॉक्स और संदेश दृश्य दिखाता Flectar Mail">
 </picture>
 
-Better Mail आपके ईमेल, कैलेंडर और संपर्कों के लिए एक हल्का, नेटिव ऐप है। इसे तुरंत खुलने, तेज़ी से प्रतिक्रिया देने और आम वेब-आधारित मेल क्लाइंट की तुलना में बहुत कम मेमोरी इस्तेमाल करने के लिए बनाया गया है।
+Flectar Mail आपके ईमेल, कैलेंडर और संपर्कों के लिए एक हल्का, नेटिव ऐप है। इसे तुरंत खुलने, तेज़ी से प्रतिक्रिया देने और आम वेब-आधारित मेल क्लाइंट की तुलना में बहुत कम मेमोरी इस्तेमाल करने के लिए बनाया गया है।
 
-## ❓ Better Mail क्यों?
+## ❓ Flectar Mail क्यों?
 
 | लाभ | विवरण |
 | --- | --- |
 | **पहले क्लिक से ही तेज़** | नेटिव इंटरफ़ेस और स्थानीय डेटा को प्राथमिकता देने वाला तरीका आपको ब्राउज़र रनटाइम का इंतज़ार किए बिना इनबॉक्स तक पहुँचाते हैं। |
-| **निष्क्रिय अवस्था में लगभग 20 MB निजी मेमोरी** | कोड और लाइब्रेरी मिलाकर लगभग 105 MB, और उसी मेलबॉक्स के साथ Thunderbird से बारह गुना कम निजी मेमोरी। विवरण के लिए [प्रदर्शन](#-प्रदर्शन) देखें। |
+| **निष्क्रिय अवस्था में लगभग 20 MB निजी मेमोरी** | कोड और लाइब्रेरी मिलाकर लगभग 110 MB, और उसी मेलबॉक्स के साथ Thunderbird से बारह गुना कम निजी मेमोरी। विवरण के लिए [प्रदर्शन](#-प्रदर्शन) देखें। |
 | **सब कुछ एक जगह** | अलग-अलग ऐप जोड़ने की ज़रूरत के बिना ईमेल, कैलेंडर और संपर्कों के बीच जाएँ। |
 | **ऑफ़लाइन काम करने के लिए बना** | आपका मेलबॉक्स और कैलेंडर स्थानीय रूप से सहेजे जाते हैं, इसलिए सिंक किया गया डेटा बिना कनेक्शन के भी काम आता है। |
 | **आपके खातों के साथ काम करता है** | Gmail, Outlook और Microsoft 365 या IMAP, POP3, SMTP, JMAP, CalDAV और CardDAV मानकों पर आधारित सेवाएँ। |
@@ -57,21 +58,21 @@ Better Mail आपके ईमेल, कैलेंडर और संपर
 
 | निष्क्रिय अवस्था, एक ही मेलबॉक्स | निजी मेमोरी | कोड और लाइब्रेरी सहित (PSS) | ईमेल किससे रेंडर होता है |
 | --- | ---: | ---: | --- |
-| **Better Mail** | **19.6 – 19.8 MiB** | **101.6 – 101.8 MiB** | Blitz |
-| Geary 46 | 126.1 – 126.2 MiB (+540%) | 309.6 – 311.4 MiB (+205%) | WebKitGTK |
-| Evolution 3.56 | 191.0 – 192.2 MiB (+873%) | 395.0 – 395.9 MiB (+289%) | WebKitGTK |
-| Thunderbird 159 | 244.1 – 248.1 MiB (+1,149%) | 424.4 – 427.1 MiB (+318%) | Gecko |
-| Betterbird 153 | 243.9 – 247.8 MiB (+1,148%) | 411.9 – 419.7 MiB (+309%) | Gecko |
-| Mailspring 1.26 | 311.4 – 314.9 MiB (+1,490%) | 551.1 – 551.7 MiB (+442%) | Chromium |
-| Aerion 0.3.6 | 421.9 – 437.3 MiB (+2,081%) | 660.4 – 678.0 MiB (+558%) | WebKitGTK |
+| **Flectar Mail** | **18.2 – 18.3 MiB** | **102.9 – 102.9 MiB** | Blitz |
+| Geary 46 | 126.1 – 126.2 MiB (+592%) | 309.6 – 311.4 MiB (+202%) | WebKitGTK |
+| Evolution 3.56 | 191.0 – 192.2 MiB (+952%) | 395.0 – 395.9 MiB (+284%) | WebKitGTK |
+| Thunderbird 159 | 244.1 – 248.1 MiB (+1,251%) | 424.4 – 427.1 MiB (+314%) | Gecko |
+| Betterbird 153 | 243.9 – 247.8 MiB (+1,249%) | 411.9 – 419.7 MiB (+304%) | Gecko |
+| Mailspring 1.26 | 311.4 – 314.9 MiB (+1,619%) | 551.1 – 551.7 MiB (+436%) | Chromium |
+| Aerion 0.3.6 | 421.9 – 437.3 MiB (+2,258%) | 660.4 – 678.0 MiB (+550%) | WebKitGTK |
 
-माप Linux पर एक IMAP खाते (860 संदेश) के साथ लिया गया: इनबॉक्स खुला था, एक HTML न्यूज़लेटर दिख रहा था, ऐप शुरू हुए 60 सेकंड हो चुके थे और डिफ़ॉल्ट CPU रेंडरर चुना हुआ था। हर सीमा दो मापों पर आधारित है, और प्रतिशत बताता है कि कोई ऐप Better Mail से कितनी ज़्यादा मेमोरी इस्तेमाल करता है, जिसकी गणना इन मापों के औसत से की गई है। हर ऐप की शुरू की गई सभी प्रक्रियाएँ गिनी गई हैं। निजी मेमोरी वही है जिसे Windows टास्क मैनेजर **मेमोरी** के रूप में दिखाता है। Windows पर 7 असली खातों और लगभग 69,000 अपठित संदेशों के साथ टास्क मैनेजर ने विंडो खुली रहने पर 37.8 MiB और सिस्टम ट्रे में बंद करने के बाद 4.2 MiB दिखाया। [हम कैसे मापते हैं और आप ख़ुद कैसे जाँच सकते हैं](../performance.md), इसके बारे में पढ़ें।
+माप Linux पर एक IMAP खाते (860 संदेश) के साथ लिया गया: इनबॉक्स खुला था, एक HTML न्यूज़लेटर दिख रहा था, ऐप शुरू हुए 60 सेकंड हो चुके थे और डिफ़ॉल्ट CPU रेंडरर चुना हुआ था। हर सीमा दो मापों पर आधारित है, और प्रतिशत बताता है कि कोई ऐप Flectar Mail से कितनी ज़्यादा मेमोरी इस्तेमाल करता है, जिसकी गणना इन मापों के औसत से की गई है। हर ऐप की शुरू की गई सभी प्रक्रियाएँ गिनी गई हैं। निजी मेमोरी वही है जिसे Windows टास्क मैनेजर **मेमोरी** के रूप में दिखाता है। Windows पर 7 असली खातों और लगभग 69,000 अपठित संदेशों के साथ टास्क मैनेजर ने विंडो खुली रहने पर 37.8 MiB और सिस्टम ट्रे में बंद करने के बाद 4.2 MiB दिखाया। [हम कैसे मापते हैं और आप ख़ुद कैसे जाँच सकते हैं](../performance.md), इसके बारे में पढ़ें।
 
 ### दूसरे क्लाइंट से तुलना
 
 | ईमेल क्लाइंट | इंटरफ़ेस | ईमेल किससे रेंडर होता है | प्लेटफ़ॉर्म |
 | --- | --- | --- | --- |
-| **Better Mail** | नेटिव Rust ऐप | Blitz, Rust में बना HTML/CSS रेंडरर; कोई WebView नहीं | Windows, macOS, Linux, Android, iOS (साइडलोड करके) |
+| **Flectar Mail** | नेटिव Rust ऐप | Blitz, Rust में बना HTML/CSS रेंडरर; कोई WebView नहीं | Windows, macOS, Linux, Android, iOS (साइडलोड करके) |
 | Thunderbird | Gecko-आधारित डेस्कटॉप ऐप | Gecko | Windows, macOS, Linux, Android |
 | Windows के लिए Outlook | वेब UI वाला Windows ऐप | Microsoft Edge WebView2 | Windows |
 | Spark | Electron ऐप | Chromium | macOS, Windows, iOS, Android |
@@ -108,14 +109,14 @@ Better Mail आपके ईमेल, कैलेंडर और संपर
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-light.png">
-          <img src="../../resources/screenshots/desktop-light.png" alt="Better Mail का पूर्ण डेस्कटॉप कार्यक्षेत्र" width="100%">
+          <img src="../../resources/screenshots/desktop-light.png" alt="Flectar Mail का पूर्ण डेस्कटॉप कार्यक्षेत्र" width="100%">
         </picture>
       </td>
       <td width="50%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-minimal-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-minimal-light.png">
-          <img src="../../resources/screenshots/desktop-minimal-light.png" alt="Better Mail का मिनिमल डेस्कटॉप कार्यक्षेत्र" width="100%">
+          <img src="../../resources/screenshots/desktop-minimal-light.png" alt="Flectar Mail का मिनिमल डेस्कटॉप कार्यक्षेत्र" width="100%">
         </picture>
       </td>
     </tr>
@@ -138,21 +139,21 @@ Better Mail आपके ईमेल, कैलेंडर और संपर
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-tabs-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-tabs-light.png">
-          <img src="../../resources/screenshots/desktop-tabs-light.png" alt="कई बातचीत, कैलेंडर, संपर्क और फ़ाइलों के टैब वाला Better Mail" width="100%">
+          <img src="../../resources/screenshots/desktop-tabs-light.png" alt="कई बातचीत, कैलेंडर, संपर्क और फ़ाइलों के टैब वाला Flectar Mail" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-thread-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-thread-light.png">
-          <img src="../../resources/screenshots/desktop-thread-light.png" alt="प्राप्त संदेशों और जवाबों वाली Better Mail बातचीत" width="100%">
+          <img src="../../resources/screenshots/desktop-thread-light.png" alt="प्राप्त संदेशों और जवाबों वाली Flectar Mail बातचीत" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-profiles-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-profiles-light.png">
-          <img src="../../resources/screenshots/desktop-profiles-light.png" alt="बैंगनी और नारंगी प्रोफ़ाइल संकेतों वाला Better Mail का संयुक्त इनबॉक्स" width="100%">
+          <img src="../../resources/screenshots/desktop-profiles-light.png" alt="बैंगनी और नारंगी प्रोफ़ाइल संकेतों वाला Flectar Mail का संयुक्त इनबॉक्स" width="100%">
         </picture>
       </td>
     </tr>
@@ -176,28 +177,28 @@ Better Mail आपके ईमेल, कैलेंडर और संपर
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-teal-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-teal-light.png">
-          <img src="../../resources/screenshots/desktop-teal-light.png" alt="Better Mail का नीलहरित पैलेट" width="100%">
+          <img src="../../resources/screenshots/desktop-teal-light.png" alt="Flectar Mail का नीलहरित पैलेट" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-green-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-green-light.png">
-          <img src="../../resources/screenshots/desktop-green-light.png" alt="Better Mail का हरा पैलेट" width="100%">
+          <img src="../../resources/screenshots/desktop-green-light.png" alt="Flectar Mail का हरा पैलेट" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-purple-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-purple-light.png">
-          <img src="../../resources/screenshots/desktop-purple-light.png" alt="Better Mail का बैंगनी पैलेट" width="100%">
+          <img src="../../resources/screenshots/desktop-purple-light.png" alt="Flectar Mail का बैंगनी पैलेट" width="100%">
         </picture>
       </td>
       <td width="25%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-light.png">
-          <img src="../../resources/screenshots/desktop-light.png" alt="Better Mail का कस्टम पैलेट" width="100%">
+          <img src="../../resources/screenshots/desktop-light.png" alt="Flectar Mail का कस्टम पैलेट" width="100%">
         </picture>
       </td>
     </tr>
@@ -217,14 +218,14 @@ Better Mail आपके ईमेल, कैलेंडर और संपर
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/frameless/macos-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/frameless/macos-light.png">
-          <img src="../../resources/screenshots/frameless/macos-light.png" alt="macOS पर Better Mail की बिना फ़्रेम की विंडो" width="100%">
+          <img src="../../resources/screenshots/frameless/macos-light.png" alt="macOS पर Flectar Mail की बिना फ़्रेम की विंडो" width="100%">
         </picture>
       </td>
       <td width="50%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/frameless/windows-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/frameless/windows-light.png">
-          <img src="../../resources/screenshots/frameless/windows-light.png" alt="Windows पर Better Mail की बिना फ़्रेम की विंडो" width="100%">
+          <img src="../../resources/screenshots/frameless/windows-light.png" alt="Windows पर Flectar Mail की बिना फ़्रेम की विंडो" width="100%">
         </picture>
       </td>
     </tr>
@@ -237,14 +238,14 @@ Better Mail आपके ईमेल, कैलेंडर और संपर
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/frameless/linux-gnome-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/frameless/linux-gnome-light.png">
-          <img src="../../resources/screenshots/frameless/linux-gnome-light.png" alt="GNOME पर Better Mail की बिना फ़्रेम की विंडो" width="100%">
+          <img src="../../resources/screenshots/frameless/linux-gnome-light.png" alt="GNOME पर Flectar Mail की बिना फ़्रेम की विंडो" width="100%">
         </picture>
       </td>
       <td width="50%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/frameless/linux-kde-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/frameless/linux-kde-light.png">
-          <img src="../../resources/screenshots/frameless/linux-kde-light.png" alt="KDE Plasma पर Better Mail की बिना फ़्रेम की विंडो" width="100%">
+          <img src="../../resources/screenshots/frameless/linux-kde-light.png" alt="KDE Plasma पर Flectar Mail की बिना फ़्रेम की विंडो" width="100%">
         </picture>
       </td>
     </tr>
@@ -267,21 +268,21 @@ Better Mail आपके ईमेल, कैलेंडर और संपर
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-calendar-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-calendar-light.png">
-          <img src="../../resources/screenshots/desktop-calendar-light.png" alt="Better Mail का कैलेंडर" width="100%">
+          <img src="../../resources/screenshots/desktop-calendar-light.png" alt="Flectar Mail का कैलेंडर" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-contacts-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-contacts-light.png">
-          <img src="../../resources/screenshots/desktop-contacts-light.png" alt="Better Mail के संपर्क" width="100%">
+          <img src="../../resources/screenshots/desktop-contacts-light.png" alt="Flectar Mail के संपर्क" width="100%">
         </picture>
       </td>
       <td width="33.33%">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-files-dark.png">
           <source media="(prefers-color-scheme: light)" srcset="../../resources/screenshots/desktop-files-light.png">
-          <img src="../../resources/screenshots/desktop-files-light.png" alt="Better Mail की फ़ाइलें" width="100%">
+          <img src="../../resources/screenshots/desktop-files-light.png" alt="Flectar Mail की फ़ाइलें" width="100%">
         </picture>
       </td>
     </tr>
@@ -292,18 +293,22 @@ Better Mail आपके ईमेल, कैलेंडर और संपर
 
 | हल्का | गहरा |
 | --- | --- |
-| ![हल्के मोड में Better Mail का मोबाइल इनबॉक्स](../../resources/screenshots/mobile-light.png) | ![गहरे मोड में Better Mail का मोबाइल इनबॉक्स](../../resources/screenshots/mobile-dark.png) |
+| ![हल्के मोड में Flectar Mail का मोबाइल इनबॉक्स](../../resources/screenshots/mobile-light.png) | ![गहरे मोड में Flectar Mail का मोबाइल इनबॉक्स](../../resources/screenshots/mobile-dark.png) |
 
 ## 🧪 प्रयोगात्मक HTML रेंडरिंग
 
 > [!WARNING]
-> HTML ईमेल रेंडरिंग इस समय Better Mail का सबसे प्रयोगात्मक हिस्सा है। कुछ संदेश, खासकर जटिल या असामान्य मार्कअप और CSS वाले, अभी सही तरह से नहीं दिख सकते हैं।
+> HTML ईमेल रेंडरिंग इस समय Flectar Mail का सबसे प्रयोगात्मक हिस्सा है। कुछ संदेश, खासकर जटिल या असामान्य मार्कअप और CSS वाले, अभी सही तरह से नहीं दिख सकते हैं।
 
-Better Mail ब्राउज़र या WebView जोड़ने के बजाय [Blitz](https://github.com/DioxusLabs/blitz) से ईमेल रेंडर करता है। Blitz, Dioxus टीम का Rust में बना HTML/CSS रेंडरर है। अगर कोई संदेश गलत दिखता है, तो कृपया [उसकी रिपोर्ट करें](https://github.com/flectar/mail/issues)। [रेंडरर और CPU व GPU विकल्पों](../features.md#html-rendering) के बारे में और पढ़ें।
+Flectar Mail ब्राउज़र या WebView जोड़ने के बजाय [Blitz](https://github.com/DioxusLabs/blitz) से ईमेल रेंडर करता है। Blitz, Dioxus टीम का Rust में बना HTML/CSS रेंडरर है। अगर कोई संदेश गलत दिखता है, तो कृपया [उसकी रिपोर्ट करें](https://github.com/flectar/mail/issues)। [रेंडरर और CPU व GPU विकल्पों](../features.md#html-rendering) के बारे में और पढ़ें।
 
-## 📥 Better Mail पाएँ
+## 📥 Flectar Mail पाएँ
 
-Better Mail अभी विकास में है और स्थिर नहीं है। प्रीव्यू बिल्ड [GitHub Releases](https://github.com/flectar/mail/releases/latest) पर उपलब्ध हैं।
+Flectar Mail अभी विकास में है और स्थिर नहीं है। प्रीव्यू बिल्ड [GitHub Releases](https://github.com/flectar/mail/releases/latest) और [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) पर उपलब्ध हैं।
+
+<p>
+  <a href="https://play.google.com/store/apps/details?id=com.flectar.mail"><img src="../../resources/badges/google-play-hi.svg" height="56" alt="इसे Google Play पर पाएं"></a>
+</p>
 
 > [!WARNING]
 > **Google OAuth सत्यापन के लिए हर साल CASA सुरक्षा मूल्यांकन ज़रूरी है।** Flectar एक सामुदायिक ओपन-सोर्स परियोजना है, इसलिए यह मूल्यांकन प्रायोजकों के सहयोग पर निर्भर करता है। जब तक आवश्यक सत्यापन के लिए धन नहीं मिलता और वह पूरा नहीं होता, डिफ़ॉल्ट रूप से कॉन्फ़िगर किए गए Gmail OAuth वाली स्थिर रिलीज़ संभव नहीं होगी। अंतर्निहित Gmail साइन-इन उपलब्ध कराने में मदद के लिए [Flectar को प्रायोजित करें](https://github.com/sponsors/flectar)।
@@ -313,7 +318,7 @@ Better Mail अभी विकास में है और स्थिर �
 | Linux x64 और arm64 | AppImage, Debian/Ubuntu के लिए `.deb`, Fedora/openSUSE/RHEL 10 के लिए `.rpm` या Flatpak पैकेज | Secret Service कीरिंग ज़रूरी है। Flatpak मैन्युअल रूप से इंस्टॉल होने वाला प्रीव्यू है और अभी Flathub पर नहीं है। |
 | Windows x64 और arm64 | `.exe` इंस्टॉलर या ZIP | प्रीव्यू हस्ताक्षरित नहीं हैं |
 | macOS 14+ (Apple silicon या Intel) | DMG या ऐप का ZIP | ad hoc हस्ताक्षरित, नोटराइज़ नहीं |
-| Android 8.0+ (arm64) | हस्ताक्षरित APK | प्रीव्यू और स्थिर रिलीज़ की ऐप पहचान एक ही है। |
+| Android 8.0+ (arm64) | [Google Play](https://play.google.com/store/apps/details?id=com.flectar.mail) या हस्ताक्षरित APK | प्रीव्यू, स्थिर रिलीज़ और Google Play की ऐप पहचान एक ही है। |
 | iOS 17+ (iPhone और iPad) | बिना हस्ताक्षर वाली `.ipa` | AltStore, SideStore या Sideloadly और अपनी Apple ID से साइडलोड करें। |
 | HarmonyOS और OpenHarmony | [springmin](https://github.com/springmin) का [सामुदायिक पोर्ट](../../platform/ohos/README.md) | GitHub रिलीज़ में शामिल नहीं है; इसे स्रोत कोड से बनाएँ। |
 
@@ -328,15 +333,15 @@ OAuth ऐप कुंजियों के बिना बने बिल्
 | 🌍 **अनुवाद करें** | [Weblate](https://translate.flectar.com/) पर ऐप का अनुवाद करें, मौजूदा अनुवाद सुधारें या अनूदित टेक्स्ट की समीक्षा करें; प्रोग्रामिंग या GitHub के अनुभव की ज़रूरत नहीं है। अनुवाद पुल अनुरोध के रूप में इस रिपॉज़िटरी तक पहुँचते हैं और योगदानकर्ताओं को GitHub पर उनके काम का श्रेय मिलता है। README के अनुवाद यहीं रखे जाते हैं; [अनुवाद में योगदान](../../CONTRIBUTING.md#translations) देखें। |
 | ♿ **सुगम्यता** | कीबोर्ड नेविगेशन, हल्की और गहरी थीम तथा लचीले लेआउट; सुगम्यता पर काम जारी है। वर्तमान सुविधाओं, परीक्षण की सीमाओं और बाधा की रिपोर्ट करने के तरीके के लिए [ACCESSIBILITY.md](../../ACCESSIBILITY.md) देखें। |
 | 🔒 **सुरक्षा** | सुरक्षा कमज़ोरियों की रिपोर्ट [SECURITY.md](../../SECURITY.md) में बताए गए तरीके से निजी रूप से करें, और उनका विवरण सार्वजनिक इश्यू में न दें। |
-| 🌐 **ओपन सोर्स** | Better Mail एक ही ओपन-सोर्स ऐप है, जिसका कोई अलग कम्युनिटी संस्करण नहीं है, और यह [GNU Affero General Public License v3](../../LICENSE) के अंतर्गत है। व्यावहारिक जानकारी के लिए [लाइसेंस का अवलोकन](../../LICENSING.md) पढ़ें। |
+| 🌐 **ओपन सोर्स** | Flectar Mail एक ही ओपन-सोर्स ऐप है, जिसका कोई अलग कम्युनिटी संस्करण नहीं है, और यह [GNU Affero General Public License v3](../../LICENSE) के अंतर्गत है। व्यावहारिक जानकारी के लिए [लाइसेंस का अवलोकन](../../LICENSING.md) पढ़ें। |
 | 🛠️ **योगदान दें** | परियोजना को आकार देने में कैसे मदद करें, यह [CONTRIBUTING.md](../../CONTRIBUTING.md) में बताया गया है। |
 | 💬 **बातचीत करें** | [Discord](https://discord.gg/Jk5TUhwdUx) पर सवाल पूछें, अपने विचार साझा करें और डेवलपर टीम तथा समुदाय से जुड़ें। |
 
 ## 🫡 आभार
 
-Better Mail इन परियोजनाओं और उनके योगदानकर्ताओं के काम से संभव हुआ है:
+Flectar Mail इन परियोजनाओं और उनके योगदानकर्ताओं के काम से संभव हुआ है:
 
-- [Slint](https://slint.dev/), वह नेटिव UI टूलकिट जो Better Mail के इंटरफ़ेस को चलाता है।
+- [Slint](https://slint.dev/), वह नेटिव UI टूलकिट जो Flectar Mail के इंटरफ़ेस को चलाता है।
 - [Blitz](https://github.com/DioxusLabs/blitz), Dioxus टीम का Rust HTML/CSS रेंडरर जो ईमेल पढ़ने का अनुभव उपलब्ध कराता है।
 
 ---

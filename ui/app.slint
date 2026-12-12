@@ -497,6 +497,9 @@ export global I18n {
         if (key == "Time format updated for this session.") { return @tr("Time format updated for this session."); }
         if (key == "Time format preference saved.") { return @tr("Time format preference saved."); }
         if (key == "Could not save time format: {}") { return @tr("Could not save time format: {}", argument); }
+        if (key == "First day of week updated for this session.") { return @tr("First day of week updated for this session."); }
+        if (key == "First day of week saved.") { return @tr("First day of week saved."); }
+        if (key == "Could not save first day of week: {}") { return @tr("Could not save first day of week: {}", argument); }
         if (key == "Sidebar icon style updated for this session.") { return @tr("Sidebar icon style updated for this session."); }
         if (key == "Sidebar icon preference saved.") { return @tr("Sidebar icon preference saved."); }
         if (key == "Could not save sidebar icon preference: {}") { return @tr("Could not save sidebar icon preference: {}", argument); }
@@ -1117,7 +1120,7 @@ export component ComposerWindow inherits Window {
     in-out property <bool> render-suspended: false;
 
     title: ComposerUi.subject != "" ? ComposerUi.subject : ComposerText.mode-title(ComposerUi.mode);
-    icon: AppIcon.window-image(AppIcon.variant);
+    icon: AppIcon.logo(AppIcon.variant);
     default-font-family: "Google Sans Flex";
     default-font-size: root.interface-text-size;
     preferred-width: 760px;
@@ -1166,8 +1169,8 @@ export component ComposerWindow inherits Window {
 }
 
 export component AppWindow inherits Window {
-    title: @tr("Better Mail");
-    icon: AppIcon.window-image(AppIcon.variant);
+    title: @tr("Flectar Mail");
+    icon: AppIcon.logo(AppIcon.variant);
     // Windows keeps its native frame and macOS its traffic lights in the
     // integrated frame; only Linux removes the window manager's decorations.
     no-frame: WindowChrome.integrated && WindowChrome.platform == "linux";
@@ -1273,6 +1276,7 @@ export component AppWindow inherits Window {
     // The effective language selection, forwarded to a native host app language.
     callback app_language_changed(string, string);
     callback save_time_format(string);
+    callback save_first_weekday(string);
     callback save_sidebar_icon_style(bool);
     callback save_notification_settings(bool, bool, string);
     callback save_unread_badge(bool);
@@ -1337,6 +1341,10 @@ export component AppWindow inherits Window {
     callback load-remote-images-for-message();
     callback calendar-navigate(string, int);
     callback calendar-select-date(string);
+    // Check every calendar with its server now, as a pull on a phone asks.
+    // `calendar-refreshing` holds until they're done.
+    callback refresh-calendars();
+    in property <bool> calendar-refreshing: false;
     // Answer an invitation from its details: the event's id, the response,
     // and for one occurrence of a repeating event its RECURRENCE-ID (else
     // empty).
@@ -1373,6 +1381,11 @@ export component AppWindow inherits Window {
     callback delete-contact(int);
     callback load-contacts();
     callback load-more-contacts();
+    // Check the address books with their servers now, as a pull or Reload
+    // asks. What they change loads into the list as it comes.
+    // `contacts-refreshing` holds until the check is done.
+    callback refresh-contacts();
+    in property <bool> contacts-refreshing: false;
     callback system-back-requested() -> bool;
     // A step back, and forward again, from Android's back gesture (a close
     // request on a phone) or a mouse's back and forward buttons. True when
@@ -1677,6 +1690,11 @@ export component AppWindow inherits Window {
     // "automatic" follows the regional clock; "12h" and "24h" fix it.
     in-out property <string> time_format: "automatic";
     in property <string> time_format_sample: "13:30";
+    // "automatic" for the region's first day of the week, or "monday",
+    // "sunday" or "saturday".
+    in-out property <string> first_weekday: "automatic";
+    // The region's first day of the week, named in the UI language.
+    in property <string> regional_first_weekday: "Monday";
     // Every sidebar follows Settings' "Monochrome sidebar icons".
     in-out property <bool> monochrome_sidebar_icons <=> SidebarStyle.monochrome-icons;
     in-out property <bool> notifications_enabled: true;
@@ -1904,8 +1922,34 @@ export component AppWindow inherits Window {
         && !(root.active_view == "mail" && root.mail-compact-page == "message")
         && !(root.active_view == "mail" && root.mail-folders-open)
         && !(root.active_view == "contacts" && root.contacts-detail-visible)
-        && !(root.active_view == "files" && FilesUi.preview-open);
+        && !(root.active_view == "files" && (FilesUi.preview-open || FilesUi.navigation-open));
     private property <length> compact-primary-nav-height: LayoutMetrics.compact-navigation-height;
+    // The navigation slides away with the shown view's bars while the user
+    // scrolls its list down, and comes back with them. This is the view
+    // whose bars are away, if any.
+    private property <string> bars-hidden-view: "";
+    private property <bool> compact-nav-shown: root.compact-primary-nav-visible
+        && root.bars-hidden-view != root.active_view;
+    private property <float> compact-nav-opacity: root.compact-nav-shown ? 1 : 0;
+    animate compact-nav-opacity { duration: 160ms; easing: ease-out; }
+    // How far below its place the navigation is. Reduce motion fades it out
+    // in place for the list instead, and drops it once it's gone.
+    private property <length> compact-nav-drop: root.compact-nav-shown
+        || (root.compact-primary-nav-visible && !MotionSettings.movement && root.compact-nav-opacity > 0)
+        ? 0px : root.compact-primary-nav-height;
+    animate compact-nav-drop { duration: 240ms; easing: spring(0); enabled: MotionSettings.movement; }
+    // How much of the window's bottom the navigation covers now.
+    private property <length> compact-nav-cover: root.compact-layout
+        ? root.compact-primary-nav-height - root.compact-nav-drop : 0px;
+    // How far a view's list keeps clear of the navigation below its last row.
+    private property <length> compact-nav-room: root.compact-layout ? root.compact-primary-nav-height : 0px;
+    function view-bars-hidden(view: string, hidden: bool) {
+        if hidden {
+            root.bars-hidden-view = view;
+        } else if root.bars-hidden-view == view {
+            root.bars-hidden-view = "";
+        }
+    }
     private property <bool> folder-dialog-open: false;
     private property <bool> trash-delete-open: false;
     private property <string> trash-delete-kind: "";
@@ -2262,9 +2306,10 @@ export component AppWindow inherits Window {
             select-view(view) => { root.active_view = view; }
         }
 
+        // The phone's navigation goes over the mail list, which keeps clear
+        // of it, so that it can slide away while the list scrolls.
         if root.active_view == "mail" : WorkspaceFrame {
             compact: root.compact-layout;
-            reserve-compact-navigation: root.compact-primary-nav-visible;
             available-width: parent.width;
             available-height: parent.height;
 
@@ -2276,8 +2321,12 @@ export component AppWindow inherits Window {
                 ReaderUi.email-viewport-height = self.email-viewport-height;
                 ReaderUi.email-scroll-document-height = self.email-scroll-document-height;
                 root.mail-dialog = self.dialog-area;
+                root.view-bars-hidden("mail", self.list-bars-hidden);
             }
             changed dialog-area => { root.mail-dialog = self.dialog-area; }
+            changed list-bars-hidden => { root.view-bars-hidden("mail", self.list-bars-hidden); }
+            navigation-height: root.compact-nav-room;
+            navigation-cover: root.compact-nav-cover;
             changed email-viewport-width => { ReaderUi.email-viewport-width = self.email-viewport-width; }
             changed email-viewport-height => { ReaderUi.email-viewport-height = self.email-viewport-height; }
             changed email-scroll-document-height => { ReaderUi.email-scroll-document-height = self.email-scroll-document-height; }
@@ -2423,15 +2472,22 @@ export component AppWindow inherits Window {
         }
         }
 
+        // The phone's navigation goes over the calendar, contacts and files
+        // too, which keep clear of it and slide it away with their bars.
         if root.active_view == "calendar" : WorkspaceFrame {
             compact: root.compact-layout;
-            reserve-compact-navigation: root.compact-primary-nav-visible;
             available-width: parent.width;
             available-height: parent.height;
 
         FunctionalCalendarView {
-            init => { root.calendar-dialog = self.dialog-area; }
+            init => {
+                root.calendar-dialog = self.dialog-area;
+                root.view-bars-hidden("calendar", self.bars-hidden);
+            }
             changed dialog-area => { root.calendar-dialog = self.dialog-area; }
+            changed bars-hidden => { root.view-bars-hidden("calendar", self.bars-hidden); }
+            navigation-height: root.compact-nav-room;
+            navigation-cover: root.compact-nav-cover;
             active: root.active_view == "calendar";
             x: 0px;
             y: 0px;
@@ -2478,6 +2534,8 @@ export component AppWindow inherits Window {
             accent-color: root.accent;
             accent-background: root.accent-soft;
             navigate(scope, direction) => { root.calendar-navigate(scope, direction); }
+            refreshing: root.calendar-refreshing;
+            refresh => { root.refresh-calendars(); }
             select-date(date) => { root.calendar-select-date(date); }
             set-view(mode) => { root.calendar-set-view(mode); }
             set-source-enabled(calendar-id, enabled) => { root.calendar-set-source-enabled(calendar-id, enabled); }
@@ -2496,11 +2554,14 @@ export component AppWindow inherits Window {
 
         if root.active_view == "contacts" : WorkspaceFrame {
             compact: root.compact-layout;
-            reserve-compact-navigation: root.compact-primary-nav-visible;
             available-width: parent.width;
             available-height: parent.height;
 
         ContactsView {
+            init => { root.view-bars-hidden("contacts", self.bars-hidden); }
+            changed bars-hidden => { root.view-bars-hidden("contacts", self.bars-hidden); }
+            navigation-height: root.compact-nav-room;
+            navigation-cover: root.compact-nav-cover;
             detail-page-visible <=> root.contacts-detail-visible;
             active: root.active_view == "contacts";
             x: 0px;
@@ -2578,7 +2639,8 @@ export component AppWindow inherits Window {
             title-color: root.title-color;
             select-contact(id) => { root.select-contact(id); }
             search(query) => { root.search-contacts(query); }
-            refresh => { root.load-contacts(); }
+            refreshing: root.contacts-refreshing;
+            refresh => { root.refresh-contacts(); }
             load-more => { root.load-more-contacts(); }
             select-filter(filter) => {
                 root.select-contact-scope(filter == "favorites" ? "Favorites"
@@ -2603,12 +2665,17 @@ export component AppWindow inherits Window {
 
         if root.active_view == "files" : WorkspaceFrame {
             compact: root.compact-layout;
-            reserve-compact-navigation: root.compact-primary-nav-visible;
             available-width: parent.width;
             available-height: parent.height;
             files-view := FilesView {
-                init => { root.files-dialog = self.dialog-area; }
+                init => {
+                    root.files-dialog = self.dialog-area;
+                    root.view-bars-hidden("files", self.bars-hidden);
+                }
                 changed dialog-area => { root.files-dialog = self.dialog-area; }
+                changed bars-hidden => { root.view-bars-hidden("files", self.bars-hidden); }
+                navigation-height: root.compact-nav-room;
+                navigation-cover: root.compact-nav-cover;
                 active: root.active_view == "files";
                 width: parent.width;
                 height: parent.height;
@@ -2707,6 +2774,8 @@ export component AppWindow inherits Window {
             language-index: root.language_index;
             time_format <=> root.time_format;
             time_format_sample: root.time_format_sample;
+            first_weekday <=> root.first_weekday;
+            regional_first_weekday: root.regional_first_weekday;
             monochrome_sidebar_icons <=> root.monochrome_sidebar_icons;
             notifications_enabled <=> root.notifications_enabled;
             notification_sound_enabled <=> root.notification_sound_enabled;
@@ -2831,6 +2900,7 @@ export component AppWindow inherits Window {
             save_workspace_layout(mode) => { root.save_workspace_layout(mode); }
             save_language(language) => { root.save_language(language); }
             save_time_format(format) => { root.save_time_format(format); }
+            save_first_weekday(choice) => { root.save_first_weekday(choice); }
             save_sidebar_icon_style(monochrome) => { root.save_sidebar_icon_style(monochrome); }
             save_notification_settings(enabled, sound-enabled, scope) => {
                 root.save_notification_settings(enabled, sound-enabled, scope);
@@ -2910,17 +2980,13 @@ export component AppWindow inherits Window {
             // Keep compact navigation mounted so entering/leaving a detail
             // screen can slide it instead of popping it in and out.
             visible: root.compact-layout
-                && (root.compact-primary-nav-visible || self.opacity > 0);
+                && (root.compact-nav-shown || self.opacity > 0);
             x: 0px;
-            y: root.compact-primary-nav-visible
-                ? parent.height - root.compact-primary-nav-height
-                : parent.height;
+            y: parent.height - root.compact-primary-nav-height + root.compact-nav-drop;
             width: parent.width;
             height: root.compact-primary-nav-height;
-            opacity: root.compact-primary-nav-visible ? 1 : 0;
-            interactive: root.compact-primary-nav-visible;
-            animate y { duration: 240ms; easing: spring(0); enabled: MotionSettings.movement; }
-            animate opacity { duration: 160ms; easing: ease-out; }
+            opacity: root.compact-nav-opacity;
+            interactive: root.compact-nav-shown;
             active-view <=> root.active_view;
             background-color: root.sidebar-bg;
             divider-color: root.border;
@@ -2979,7 +3045,7 @@ export component AppWindow inherits Window {
             // Above the phone's navigation, and above the compose button
             // where it shows.
             y: parent.height - self.height - 20px
-                - (root.compact-primary-nav-visible ? root.compact-primary-nav-height : 0px)
+                - root.compact-nav-cover
                 - (root.active_view == "mail" && (root.compact-layout || root.mail_sidebar_collapsed)
                     ? LayoutMetrics.touch-target + 12px : 0px);
             z: 9000;

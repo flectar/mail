@@ -89,7 +89,7 @@ def pri_config(makepri, directory):
 
 
 def pack(arch, version, layout_source, output):
-    for name in ("flectar-mail.exe", "pdfium.dll"):
+    for name in ("flectar-mail.exe", "pdfium.dll", "dxcompiler.dll"):
         if not (layout_source / name).is_file():
             raise FileNotFoundError(f"{layout_source / name} is missing; stage the Windows package first")
     text = manifest(version, arch)

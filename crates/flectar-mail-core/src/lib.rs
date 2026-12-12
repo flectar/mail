@@ -2655,6 +2655,31 @@ impl Core {
         Ok(())
     }
 
+    /// Whether signatures go into messages from account `account_id` under a
+    /// `-- ` line.
+    pub async fn set_account_signature_separator(
+        &self,
+        account_id: i64,
+        separator: bool,
+    ) -> Result<()> {
+        let settings = self
+            .db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut config = repo::accounts::get_config(&tx, account_id)?
+                    .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
+                config.settings.signature_separator = separator;
+                repo::accounts::set_settings(&tx, account_id, &config.settings)?;
+                tx.commit()?;
+                Ok(config.settings)
+            })
+            .await?;
+        if let Some(handle) = self.handles.read().await.get(&account_id).cloned() {
+            handle.update_settings(settings);
+        }
+        Ok(())
+    }
+
     /// Whether new messages from account `account_id` ask for a read
     /// receipt (RFC 8098), which each message can still change.
     pub async fn set_account_read_receipt_requests(
@@ -10971,6 +10996,19 @@ impl Core {
         futures::future::join_all(handles.iter().map(caldav::task::CalTaskHandle::sync_now)).await;
     }
 
+    /// Check every account's address books with their servers now, and
+    /// return once each has finished a check that started after this call.
+    pub async fn sync_contacts_now(&self) {
+        let handles: Vec<carddav::task::CardDavTaskHandle> =
+            self.card_handles.read().await.values().cloned().collect();
+        futures::future::join_all(
+            handles
+                .iter()
+                .map(carddav::task::CardDavTaskHandle::sync_now),
+        )
+        .await;
+    }
+
     /// Whether a calendar of any account syncs with a server.
     pub async fn syncs_calendars(&self) -> bool {
         self.paths.calendar_db_file().exists()
@@ -13201,6 +13239,16 @@ impl Core {
             .write(move |conn| {
                 let mut settings = repo::settings::get(conn)?;
                 settings.time_format = format;
+                repo::settings::set(conn, &settings)
+            })
+            .await
+    }
+
+    pub async fn set_first_weekday(&self, first_weekday: FirstWeekday) -> Result<()> {
+        self.db
+            .write(move |conn| {
+                let mut settings = repo::settings::get(conn)?;
+                settings.first_weekday = first_weekday;
                 repo::settings::set(conn, &settings)
             })
             .await

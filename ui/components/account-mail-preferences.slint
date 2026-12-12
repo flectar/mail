@@ -77,6 +77,9 @@ export global AccountMailPreferences {
     // Replies start below the original they quote, which goes into the message as text.
     in-out property <bool> reply-below-quote: false;
     callback save-reply-below-quote;
+    // Signatures go into messages under a "-- " line. Each change saves at once.
+    in-out property <bool> signature-separator: true;
+    callback save-signature-separator;
     callback load(int);
     callback edit-signature(int);
     // Opens the chosen signature, or a new one, in the composer to write.
@@ -539,6 +542,15 @@ export component AccountMailSection inherits VerticalLayout {
         }
         Inset {
             ActionButton { compact: root.compact; text: @tr("Save signature defaults"); enabled: !AccountMailPreferences.busy; clicked => { AccountMailPreferences.save-defaults(); } }
+        }
+        SettingsSwitchRow {
+            compact: root.compact; title: @tr("Separator line above signature");
+            // “-- ” is two hyphens and a space, the line mail apps look for, so it stays as it is.
+            description: @tr("Adds the standard “-- ” line, which lets mail apps leave your signature out when they quote your message.");
+            checked <=> AccountMailPreferences.signature-separator;
+            enabled: !AccountMailPreferences.busy;
+            title-color: root.title-color; description-color: root.description-color;
+            toggled(on) => { AccountMailPreferences.save-signature-separator(); }
         }
     }
     if root.loaded && root.section == "composing" : VerticalLayout {

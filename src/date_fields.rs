@@ -21,6 +21,8 @@ pub(crate) trait FieldText {
     fn time(&self, minutes: u32) -> String;
     /// A typed time, in minutes after midnight.
     fn parse_time(&self, text: &str) -> Option<u32>;
+    /// The day the pickers start weeks on.
+    fn first_weekday(&self) -> Weekday;
 }
 
 /// A date as the fields hold it: ISO 8601, such as "2026-10-22".

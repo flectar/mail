@@ -1,0 +1,15 @@
+diff --git a/crates/blitz-dom/src/document.rs b/crates/blitz-dom/src/document.rs
+index 28ef34d1..ec1d6988 100644
+--- a/crates/blitz-dom/src/document.rs
++++ b/crates/blitz-dom/src/document.rs
+@@ -1223,8 +1223,9 @@ impl BaseDocument {
+     }
+ 
+     pub fn process_style_element(&mut self, target_id: NodeId) {
++        // A style element holds raw text, whose character references stay as
++        // written, as in browsers.
+         let css = self.nodes[target_id].text_content();
+-        let css = html_escape::decode_html_entities(&css);
+         let sheet = self.make_stylesheet(&css, Origin::Author);
+         self.add_stylesheet_for_node(sheet, target_id);
+     }

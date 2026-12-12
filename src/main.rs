@@ -179,11 +179,11 @@ mod tray_ui {
 }
 
 use account_controller::*;
-#[cfg(test)]
-use calendar::start_of_week;
 use calendar::{
     LocalCalendarEvent, LocalCalendarState, apply_calendar, first_of_month, refresh_calendar_events,
 };
+#[cfg(test)]
+use calendar::{start_of_week, week_number};
 use chrono::{Duration as ChronoDuration, Local, NaiveDate, TimeZone, Timelike};
 use compose_controller::*;
 use compose_editor::{ComposeEditorStyle, LazyComposeEditor, RenderedComposeEditor};
@@ -3267,6 +3267,31 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         );
     });
 
+    // A pull on the list, or Reload, checks the address books with their
+    // servers. What they change loads into the list as it comes, and a list
+    // that never loaded loads now.
+    let app_weak = app.as_weak();
+    let inbox_for_contact_refresh = Rc::clone(&state);
+    let runtime_for_contact_refresh = runtime.clone();
+    app.on_refresh_contacts(move || {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        app.invoke_load_contacts();
+        if app.get_contacts_refreshing() {
+            return;
+        }
+        let Some(core) = inbox_for_contact_refresh.borrow().core.clone() else {
+            return;
+        };
+        app.set_contacts_refreshing(true);
+        let app = app.as_weak();
+        runtime_for_contact_refresh.spawn(async move {
+            core.sync_contacts_now().await;
+            let _ = app.upgrade_in_event_loop(|app| app.set_contacts_refreshing(false));
+        });
+    });
+
     // The calendar is always backed by the standalone local calendar store.
     // Provider sync enriches the same store but is never required to use it.
     let calendar_today = Local::now().date_naive();
@@ -3316,6 +3341,29 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             composer::date_fields_changed(today, true);
             reader_window::date_fields_changed(today, true);
         }
+    });
+
+    // A pull on the calendar checks the calendars with their servers. What
+    // they change shows as it comes.
+    let app_weak = app.as_weak();
+    let inbox_for_calendar_refresh = Rc::clone(&state);
+    let runtime_for_calendar_refresh = runtime.clone();
+    app.on_refresh_calendars(move || {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        if app.get_calendar_refreshing() {
+            return;
+        }
+        let Some(core) = inbox_for_calendar_refresh.borrow().core.clone() else {
+            return;
+        };
+        app.set_calendar_refreshing(true);
+        let app = app.as_weak();
+        runtime_for_calendar_refresh.spawn(async move {
+            core.sync_calendars_now().await;
+            let _ = app.upgrade_in_event_loop(|app| app.set_calendar_refreshing(false));
+        });
     });
 
     let app_weak = app.as_weak();
@@ -6758,31 +6806,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         if !header_exists {
             return;
         }
-        let motion_enabled = app.global::<MotionSettings>().get_movement();
-        let generation = {
-            let mut state = state_for_mail_group.borrow_mut();
-            let (generation, _) = state.mail_groups.toggle(&key);
-            if !motion_enabled {
-                state.mail_groups.finish_transition(&key, generation);
-            }
-            generation
-        };
+        state_for_mail_group.borrow_mut().mail_groups.toggle(&key);
         refresh_rows_only(&app, &state_for_mail_group, &runtime_for_mail_group);
-        if motion_enabled {
-            let state = Rc::downgrade(&state_for_mail_group);
-            let runtime = runtime_for_mail_group.clone();
-            let app_weak = app.as_weak();
-            Timer::single_shot(Duration::from_millis(330), move || {
-                let Some(state) = state.upgrade() else {
-                    return;
-                };
-                if state.borrow_mut().mail_groups.finish_transition(&key, generation)
-                    && let Some(app) = app_weak.upgrade()
-                {
-                    refresh_rows_only(&app, &state, &runtime);
-                }
-            });
-        }
     });
 
     let app_weak = app.as_weak();
@@ -8780,12 +8805,27 @@ mod calendar_tests {
     use super::*;
 
     #[test]
-    fn week_starts_on_monday() {
-        let sunday = NaiveDate::from_ymd_opt(2026, 8, 23).unwrap();
-        assert_eq!(
-            start_of_week(sunday),
-            NaiveDate::from_ymd_opt(2026, 8, 17).unwrap()
-        );
+    fn weeks_start_on_the_first_weekday() {
+        let day = |day| NaiveDate::from_ymd_opt(2026, 8, day).unwrap();
+        // Sunday, August 23, 2026.
+        assert_eq!(start_of_week(day(23), chrono::Weekday::Mon), day(17));
+        assert_eq!(start_of_week(day(23), chrono::Weekday::Sun), day(23));
+        assert_eq!(start_of_week(day(23), chrono::Weekday::Sat), day(22));
+        assert_eq!(start_of_week(day(22), chrono::Weekday::Sun), day(16));
+        assert_eq!(start_of_week(day(17), chrono::Weekday::Mon), day(17));
+    }
+
+    #[test]
+    fn a_week_takes_the_number_of_its_monday() {
+        let day = |month, day| NaiveDate::from_ymd_opt(2026, month, day).unwrap();
+        // Monday, December 7, 2026 opens ISO week 50.
+        assert_eq!(week_number(day(12, 7)), 50);
+        assert_eq!(week_number(day(12, 6)), 50);
+        assert_eq!(week_number(day(12, 5)), 50);
+        assert_eq!(week_number(day(12, 13)), 51);
+        // Sunday, January 3, 2027 starts the week of Monday, January 4,
+        // ISO week 1 of 2027.
+        assert_eq!(week_number(NaiveDate::from_ymd_opt(2027, 1, 3).unwrap()), 1);
     }
 
     #[test]

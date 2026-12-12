@@ -1218,8 +1218,11 @@ fn show_preferences(
         }
         .into(),
     );
-    if app.get_time_format().as_str() != settings.time_format.as_str() {
+    if app.get_time_format().as_str() != settings.time_format.as_str()
+        || app.get_first_weekday().as_str() != settings.first_weekday.as_str()
+    {
         app.set_time_format(settings.time_format.as_str().into());
+        app.set_first_weekday(settings.first_weekday.as_str().into());
         date_format::reload(app);
     }
     if app.get_language_mode().as_str() != normalized_language_preference(&settings.language) {

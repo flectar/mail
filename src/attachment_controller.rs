@@ -362,6 +362,9 @@ fn file_kind(name: &str, media: &str) -> &'static str {
     }
 }
 
+/// How often an open session is checked against the message and profile shown.
+const WATCH_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
+
 struct Session {
     task: Option<tokio::task::AbortHandle>,
     document: Option<Arc<Vec<u8>>>,
@@ -374,6 +377,11 @@ impl Session {
         }
         self.document = None;
         self.selected = None;
+    }
+
+    /// Nothing is shown or on its way, so there is nothing left to end.
+    fn is_over(&self) -> bool {
+        self.task.is_none() && self.document.is_none() && self.selected.is_none()
     }
 }
 impl Drop for Session {
@@ -425,36 +433,44 @@ pub(crate) fn register(
     // Profile IDs are not globally unique: compare Core identity as well as
     // message identity before allowing an old session to remain actionable.
     let context = Rc::new(RefCell::new(None::<(Arc<flectar_mail_core::Core>, i32)>));
-    let timer = slint::Timer::default();
+    // Ends a session once its message or its profile is no longer the one
+    // shown. A session starts the watch, which stops when none is left, so a
+    // reader with nothing open doesn't wake the window ten times a second.
+    let watch = Rc::new(slint::Timer::default());
     let state = inbox.clone();
     let observed = context.clone();
     let window = host.clone();
-    timer.start(
-        slint::TimerMode::Repeated,
-        std::time::Duration::from_millis(100),
-        move || {
-            let Some(reader) = window.upgrade() else {
-                return;
-            };
-            let current = state.borrow().core.as_ref().map(|core| {
-                (
-                    core.file_core(),
-                    reader.global::<EmailReader>().get_message_id(),
-                )
-            });
-            let changed = match (&*observed.borrow(), &current) {
-                (Some((a, id)), Some((b, next))) => !Arc::ptr_eq(a, b) || id != next,
-                (None, None) => false,
-                _ => true,
-            };
-            if changed {
-                reader
-                    .global::<MailAttachments>()
-                    .invoke_command("close".into(), "".into());
-                *observed.borrow_mut() = current;
-            }
-        },
-    );
+    let watched = session.clone();
+    let running = Rc::downgrade(&watch);
+    let check: Rc<dyn Fn()> = Rc::new(move || {
+        let Some(reader) = window.upgrade() else {
+            return;
+        };
+        let current = state.borrow().core.as_ref().map(|core| {
+            (
+                core.file_core(),
+                reader.global::<EmailReader>().get_message_id(),
+            )
+        });
+        let changed = match (&*observed.borrow(), &current) {
+            (Some((a, id)), Some((b, next))) => !Arc::ptr_eq(a, b) || id != next,
+            (None, None) => false,
+            _ => true,
+        };
+        if changed {
+            reader
+                .global::<MailAttachments>()
+                .invoke_command("close".into(), "".into());
+            *observed.borrow_mut() = current;
+        }
+        if watched.borrow().is_over()
+            && let Some(watch) = running.upgrade()
+        {
+            // Nothing is checked from here on, so the profile isn't held.
+            *observed.borrow_mut() = None;
+            watch.stop();
+        }
+    });
     let (sender, mut receiver) = tokio::sync::mpsc::channel::<(
         u64,
         i32,
@@ -608,7 +624,6 @@ pub(crate) fn register(
     reader
         .global::<MailAttachments>()
         .on_command(move |action, value| {
-            let _keep_timer = &timer;
             let Some(reader) = host.upgrade() else {
                 return;
             };
@@ -621,8 +636,8 @@ pub(crate) fn register(
                 return;
             };
             let message = reader.global::<EmailReader>().get_message_id();
-            // A profile switch may happen before the lifecycle timer's next
-            // tick. Never use a retained attachment ID with a different Core.
+            // A profile switch may happen before the watch's next check.
+            // Never use a retained attachment ID with a different Core.
             if (action == "page" || action == "download-current")
                 && !context
                     .borrow()
@@ -713,6 +728,10 @@ pub(crate) fn register(
             let data = session.borrow().document.clone();
             session.borrow_mut().selected = Some(selected.clone());
             *context.borrow_mut() = Some((core.clone(), message));
+            if !watch.running() {
+                let check = check.clone();
+                watch.start(slint::TimerMode::Repeated, WATCH_EVERY, move || check());
+            }
             if action != "page" {
                 ui.set_name(
                     selected

@@ -18,6 +18,9 @@ import { WindowControlsClearance } from "../window-chrome.slint";
 import { DialogArea } from "window-backdrop.slint";
 import { TabSwitcherButton } from "tab-overview.slint";
 import { TabsUi } from "tabs-ui.slint";
+import { DateTimeFields } from "date-time-fields.slint";
+import { HideOnScroll, SlidingBars } from "hide-on-scroll.slint";
+import { PullToRefresh } from "pull-to-refresh.slint";
 
 // "+N more" under a day's lanes of bars. It lists all the day's events.
 component DayMoreButton inherits Rectangle {
@@ -127,6 +130,16 @@ export component CalendarEvent inherits Rectangle {
 // Data-driven calendar surface. Dates and event placement come from Rust's
 // chrono-backed local state; the UI is intentionally service-agnostic.
 export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar {
+    // From Monday, as DateTimeFields.first-weekday counts.
+    private property <[string]> initials: [
+        @tr("Monday initial" => "M"),
+        @tr("Tuesday initial" => "T"),
+        @tr("Wednesday initial" => "W"),
+        @tr("Thursday initial" => "T"),
+        @tr("Friday initial" => "F"),
+        @tr("Saturday initial" => "S"),
+        @tr("Sunday initial" => "S"),
+    ];
     in property <bool> active: true;
     private property <length> source-scroll-y: 0px;
     in property <[CalendarDay]> days: [];
@@ -214,20 +227,12 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
             clicked => { root.navigate-month(1); }
         }
 
-        for name[index] in [
-            @tr("Monday initial" => "M"),
-            @tr("Tuesday initial" => "T"),
-            @tr("Wednesday initial" => "W"),
-            @tr("Thursday initial" => "T"),
-            @tr("Friday initial" => "F"),
-            @tr("Saturday initial" => "S"),
-            @tr("Sunday initial" => "S")
-        ]: Text {
+        for name[index] in root.initials: Text {
             x: LayoutMetrics.sidebar-inset + index * ((root.width - 2 * LayoutMetrics.sidebar-inset) / 7);
             y: 94px;
             width: (root.width - 2 * LayoutMetrics.sidebar-inset) / 7;
             height: max(18px, self.preferred-height);
-            text: name;
+            text: root.initials[mod(index + DateTimeFields.first-weekday, 7)];
             color: root.muted-color;
             font-size: TypeScale.caption;
             font-weight: 700;
@@ -424,6 +429,17 @@ export component FunctionalCalendarSidebar inherits CollapsibleWorkspaceSidebar 
 
 export component FunctionalCalendarView inherits Rectangle {
     private property <bool> toolbar-roomy: true;
+    // From Monday, as DateTimeFields.first-weekday counts.
+    private property <[string]> weekday-names: [@tr("Mon"), @tr("Tue"), @tr("Wed"), @tr("Thu"), @tr("Fri"), @tr("Sat"), @tr("Sun")];
+    private property <[string]> weekday-initials: [
+        @tr("Monday initial" => "M"),
+        @tr("Tuesday initial" => "T"),
+        @tr("Wednesday initial" => "W"),
+        @tr("Thursday initial" => "T"),
+        @tr("Friday initial" => "F"),
+        @tr("Saturday initial" => "S"),
+        @tr("Sunday initial" => "S"),
+    ];
     in property <bool> active: true;
     in property <bool> compact: false;
     in-out property <bool> sidebar-collapsed: false;
@@ -491,6 +507,35 @@ export component FunctionalCalendarView inherits Rectangle {
     in property <int> reveal-request: 0;
     changed reveal-request => { root.show-event(root.reveal-event); }
 
+    // A phone's navigation along the bottom of the window covers the bottom
+    // of the view, which keeps room for it.
+    in property <length> navigation-height: 0px;
+    // How much of the view's bottom the navigation covers now, as it slides.
+    // The new event button, the agenda's edge fade and an event's details
+    // stay above it.
+    in property <length> navigation-cover: 0px;
+    // Checking the calendars, after a pull.
+    in property <bool> refreshing: false;
+    callback refresh();
+    // The bars above the agenda have slid away, and the window's navigation
+    // follows them.
+    out property <bool> bars-hidden: bars-scroll.hidden;
+    // On phones the bars above the agenda slide away while the user scrolls
+    // it down and come back as soon as they scroll it up. The agenda keeps
+    // room for them above its first row and shows from below them, so the
+    // rows don't move. The month's grid stays put, and its bars with it.
+    private property <bool> bars-overlay: root.compact && root.view-mode == "agenda";
+    private property <length> bars-height: root.view-mode == "agenda" ? 160px : 112px;
+    private property <length> bars-room: root.bars-overlay ? root.bars-height : 0px;
+    // The agenda's scroll, which goes away with it.
+    private property <length> agenda-content-y: 0px;
+    bars-scroll := HideOnScroll {
+        enabled: root.bars-overlay;
+        bars-height: root.bars-height;
+        content-y: root.agenda-content-y;
+        keep-near-top: root.bars-room;
+    }
+
     private property <bool> detail-open: false;
     private property <string> detail-kind: "event";
     private property <string> detail-title: "";
@@ -519,14 +564,14 @@ export component FunctionalCalendarView inherits Rectangle {
     private property <bool> detail-repeats: false;
     private property <string> detail-recurrence-id: "";
     private property <bool> delete-confirmation-open: false;
-    // The event details and the delete confirmation cover the whole view.
-    // The window dims around it while one is open.
+    // The event details and the delete confirmation cover the whole view
+    // above the navigation. The window dims around it while one is open.
     out property <DialogArea> dialog-area: {
         open: root.detail-open || root.delete-confirmation-open,
         x: root.absolute-position.x,
         y: root.absolute-position.y,
         width: root.width,
-        height: root.height,
+        height: root.height - root.navigation-cover,
     };
     // The list a "+N more" opens, over its day.
     private property <string> day-list-title;
@@ -916,12 +961,12 @@ export component FunctionalCalendarView inherits Rectangle {
             background: root.surface-color;
             // Bars that go on into another week run past the grid's sides.
             clip: true;
-            for name[index] in [@tr("Mon"), @tr("Tue"), @tr("Wed"), @tr("Thu"), @tr("Fri"), @tr("Sat"), @tr("Sun")] : Text {
+            for name[index] in root.weekday-names : Text {
                 x: index * parent.width / 7;
                 y: 0px;
                 width: parent.width / 7;
                 height: 34px;
-                text: name;
+                text: root.weekday-names[mod(index + DateTimeFields.first-weekday, 7)];
                 color: root.muted-color;
                 font-size: TypeScale.caption;
                 font-weight: 700;
@@ -1002,6 +1047,16 @@ export component FunctionalCalendarView inherits Rectangle {
         height: parent.height;
         background: root.surface-color;
 
+        // Ahead of the agenda, so that they're read first.
+        SlidingBars {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: root.bars-height;
+            bars-cover: bars-scroll.bars-cover;
+            bars-opacity: bars-scroll.bars-opacity;
+            background: root.surface-color;
+
         CompactPageHeader {
             x: 0px;
             y: 0px;
@@ -1012,9 +1067,9 @@ export component FunctionalCalendarView inherits Rectangle {
             leading-inset: 16px;
             title-font-size: TabsUi.enabled && root.width < 390px ? TypeScale.heading : TypeScale.title-small;
             background-color: root.surface-color;
-            IconButton { width: LayoutMetrics.touch-target; height: LayoutMetrics.touch-target; icon: @image-url("../icons/lucide/outline/chevron-left.svg"); icon-color: root.secondary-color; idle-background: root.control-color; hover-background: root.control-hover-color; tooltip-text: @tr("Previous month"); accessible-id: "calendar-previous-month"; clicked => { root.navigate(root.view-mode == "agenda" ? "period" : "month", -1); } }
-            IconButton { width: LayoutMetrics.touch-target; height: LayoutMetrics.touch-target; icon: @image-url("../icons/lucide/outline/chevron-right.svg"); icon-color: root.secondary-color; idle-background: root.control-color; hover-background: root.control-hover-color; tooltip-text: @tr("Next month"); accessible-id: "calendar-next-month"; clicked => { root.navigate(root.view-mode == "agenda" ? "period" : "month", 1); } }
-            if TabsUi.enabled && TabsUi.compact : TabSwitcherButton {}
+            IconButton { width: LayoutMetrics.touch-target; height: LayoutMetrics.touch-target; icon: @image-url("../icons/lucide/outline/chevron-left.svg"); icon-color: root.secondary-color; idle-background: root.control-color; hover-background: root.control-hover-color; tooltip-text: @tr("Previous month"); accessible-id: "calendar-previous-month"; clicked => { root.navigate(root.view-mode == "agenda" ? "period" : "month", -1); } changed focus-visible => { if self.focus-visible { bars-scroll.show(); } } }
+            IconButton { width: LayoutMetrics.touch-target; height: LayoutMetrics.touch-target; icon: @image-url("../icons/lucide/outline/chevron-right.svg"); icon-color: root.secondary-color; idle-background: root.control-color; hover-background: root.control-hover-color; tooltip-text: @tr("Next month"); accessible-id: "calendar-next-month"; clicked => { root.navigate(root.view-mode == "agenda" ? "period" : "month", 1); } changed focus-visible => { if self.focus-visible { bars-scroll.show(); } } }
+            if TabsUi.enabled && TabsUi.compact : TabSwitcherButton { changed focus-visible => { if self.focus-visible { bars-scroll.show(); } } }
         }
 
         HorizontalBox {
@@ -1033,9 +1088,10 @@ export component FunctionalCalendarView inherits Rectangle {
                 stack-when-narrow: false;
                 row-height: LayoutMetrics.touch-target;
                 chosen(index) => { root.set-view(index == 1 ? "agenda" : "month"); }
+                changed focus-visible => { if self.focus-visible { bars-scroll.show(); } }
             }
             Rectangle { horizontal-stretch: 1; }
-            Button { min-width: max(64px, self.content-width); text: @tr("Today"); height: LayoutMetrics.touch-target; clicked => { root.today(); } }
+            Button { min-width: max(64px, self.content-width); text: @tr("Today"); height: LayoutMetrics.touch-target; clicked => { root.today(); } changed focus-visible => { if self.focus-visible { bars-scroll.show(); } } }
         }
         if root.view-mode == "agenda": HorizontalBox {
             x: 16px;
@@ -1052,23 +1108,30 @@ export component FunctionalCalendarView inherits Rectangle {
                 filter-count: root.agenda-filter-count;
                 toggled(id, checked) => { root.toggle-agenda-filter(id, checked); }
                 cleared => { root.clear-agenda-filters(); }
+                changed focus-visible => { if self.focus-visible { bars-scroll.show(); } }
             }
         }
-        if root.view-mode != "agenda": Rectangle {
+        }
+        // Above the navigation. Pulling the month down from the top of its
+        // agenda checks the calendars.
+        if root.view-mode != "agenda": PullToRefresh {
             y: 116px;
             width: parent.width;
-            height: max(0px, parent.height - 116px);
+            height: max(0px, parent.height - 116px - root.navigation-cover);
+            at-top: agenda-scroll.content-y >= -1px;
+            refreshing: root.refreshing;
+            refresh => { root.refresh(); }
         Rectangle {
             x: 8px;
             y: 0px;
             width: parent.width - 16px;
             height: 264px;
-            for name[index] in [@tr("Monday initial" => "M"), @tr("Tuesday initial" => "T"), @tr("Wednesday initial" => "W"), @tr("Thursday initial" => "T"), @tr("Friday initial" => "F"), @tr("Saturday initial" => "S"), @tr("Sunday initial" => "S")] : Text {
+            for name[index] in root.weekday-initials : Text {
                 x: index * parent.width / 7;
                 y: 0px;
                 width: parent.width / 7;
                 height: 24px;
-                text: name;
+                text: root.weekday-initials[mod(index + DateTimeFields.first-weekday, 7)];
                 color: root.muted-color;
                 font-size: TypeScale.caption;
                 font-weight: 700;
@@ -1148,12 +1211,39 @@ export component FunctionalCalendarView inherits Rectangle {
         }
     }
 
-    if root.view-mode == "agenda": CalendarAgenda {
+    // The agenda shows from below the bars. On phones its scroll keeps its
+    // place and size while they slide over it, so the rows don't move.
+    if root.view-mode == "agenda": Rectangle {
         x: root.main-x;
-        y: root.compact ? 160px : LayoutMetrics.desktop-mail-toolbar-height + 44px;
+        y: root.compact ? bars-scroll.bars-cover : LayoutMetrics.desktop-mail-toolbar-height + 44px;
         width: root.main-width;
         height: max(0px, root.height - self.y);
+        clip: true;
+
+    PullToRefresh {
+        y: root.compact ? -bars-scroll.bars-cover : 0px;
+        width: parent.width;
+        height: root.compact ? root.height : parent.height;
+        // The spinner comes down from under the bars.
+        top-inset: root.bars-room;
+        // On phones, pulling the agenda down from its top checks the
+        // calendars.
+        enabled: root.compact;
+        at-top: agenda.scroll-offset >= -1px;
+        refreshing: root.refreshing;
+        refresh => { root.refresh(); }
+
+    agenda := CalendarAgenda {
+        width: parent.width;
+        height: parent.height;
         compact: root.compact;
+        top-room: root.bars-room;
+        bottom-room: root.compact ? root.navigation-height : 0px;
+        top-cover: root.bars-overlay ? bars-scroll.bars-cover : 0px;
+        bottom-cover: root.navigation-cover;
+        init => { root.agenda-content-y = self.scroll-offset; }
+        changed scroll-offset => { root.agenda-content-y = self.scroll-offset; }
+        scrolled => { bars-scroll.user-scrolled(); }
         rows: root.agenda-rows;
         event-count: root.agenda-event-count;
         filter-count: root.agenda-filter-count;
@@ -1164,6 +1254,8 @@ export component FunctionalCalendarView inherits Rectangle {
         event-clicked(event) => { root.show-event(event); }
         new-event => { root.new-event(); }
         clear-filters => { root.clear-agenda-filters(); }
+    }
+    }
     }
 
     day-list := PopupWindow {
@@ -1234,7 +1326,8 @@ export component FunctionalCalendarView inherits Rectangle {
     FloatingActionButton {
         visible: root.compact || root.sidebar-collapsed;
         x: root.width - self.width - 16px;
-        y: root.height - self.height - 16px;
+        // Above the navigation, riding along as it slides.
+        y: root.height - self.height - 16px - root.navigation-cover;
         icon: @image-url("../icons/lucide/filled/calendar-add.svg");
         tooltip-text: @tr("New event");
         accessible-id: "calendar-new-event";
@@ -1245,7 +1338,7 @@ export component FunctionalCalendarView inherits Rectangle {
         x: 0px;
         y: 0px;
         width: parent.width;
-        height: parent.height;
+        height: parent.height - root.navigation-cover;
         open <=> root.detail-open;
         compact: root.compact;
         kind: root.detail-kind;
@@ -1296,8 +1389,9 @@ export component FunctionalCalendarView inherits Rectangle {
     }
 
     ConfirmationDialog {
+        y: 0px;
         width: parent.width;
-        height: parent.height;
+        height: parent.height - root.navigation-cover;
         open <=> root.delete-confirmation-open;
         // One event of a repeating series goes alone, or with all the others.
         title: root.detail-repeats ? @tr("Delete a repeating event?") : @tr("Delete this event?");

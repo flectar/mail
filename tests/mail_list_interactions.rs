@@ -17,7 +17,7 @@ use std::{
 slint::slint! {
     #[edition = "1.19"]
     import { EmailRow, ListAttachment, MailLabelRow, MailListEntry } from "../ui/models.slint";
-    export { MailAttachments } from "../ui/models.slint";
+    export { MailAttachments, MailListNavigation, MailNavigationTarget } from "../ui/models.slint";
     import { MailListPane } from "../ui/views/mail-list-pane.slint";
     import { MotionSettings } from "../ui/design-system.slint";
 
@@ -92,6 +92,37 @@ slint::slint! {
             load_more => { root.page-requested(); }
         }
     }
+
+    // Leaving the mail view for another screen destroys its list, and the
+    // mail view focuses the list again as it's created.
+    export component ReshownListHarness inherits Window {
+        preferred-width: 397px;
+        preferred-height: 480px;
+        in-out property <[EmailRow]> emails: [];
+        in-out property <[MailListEntry]> entries: [];
+        in-out property <bool> shown: true;
+        callback page-requested();
+        init => { MotionSettings.enabled = false; }
+
+        if root.shown : Rectangle {
+            init => { list.focus-list(false); }
+            list := MailListPane {
+                width: parent.width;
+                height: parent.height;
+                emails: root.emails;
+                list_entries: root.entries;
+                can_load_more: true;
+                surface: #18191a;
+                heading: white;
+                body-text: white;
+                secondary-text: #cccccc;
+                muted-text: #999999;
+                border-subtle: #303030;
+                accent: #5ca3ff;
+                load_more => { root.page-requested(); }
+            }
+        }
+    }
 }
 
 struct Headless(Rc<MinimalSoftwareWindow>);
@@ -121,11 +152,9 @@ fn toggling_a_date_group_keeps_infinite_pagination_active() {
             group_kind: "this-week".into(),
             group_count: 1,
             expanded: true,
-            show_row: true,
             ..Default::default()
         },
         MailListEntry {
-            show_row: true,
             email_index: 0,
             email: EmailRow {
                 id: 1,
@@ -285,7 +314,6 @@ fn desktop_list(email: EmailRow) -> DesktopList {
 fn show_row(ui: &DesktopListHarness, email: EmailRow) {
     ui.set_emails(ModelRc::new(VecModel::from(vec![email.clone()])));
     ui.set_entries(ModelRc::new(VecModel::from(vec![MailListEntry {
-        show_row: true,
         email_index: 0,
         email,
         ..Default::default()
@@ -303,6 +331,64 @@ fn settle(window: &MinimalSoftwareWindow, advance: Duration) {
             renderer.render(&mut pixels, width);
         });
     }
+}
+
+#[test]
+fn a_mail_list_made_again_waits_for_its_rows_before_paging() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    slint::platform::set_platform(Box::new(Desktop(window.clone(), Rc::default()))).unwrap();
+    let ui = ReshownListHarness::new().unwrap();
+    // A new list's cursor starts on its first message.
+    ui.global::<MailListNavigation>()
+        .on_target(|_, _, _, _| MailNavigationTarget {
+            id: 1,
+            ..Default::default()
+        });
+    ui.window().set_size(slint::PhysicalSize::new(397, 480));
+    let emails = (1..=30)
+        .map(|id| EmailRow {
+            id,
+            sender: format!("Sender {id}").into(),
+            subject: format!("Subject {id}").into(),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    ui.set_entries(ModelRc::new(VecModel::from(
+        emails
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(index, email)| MailListEntry {
+                email_index: index as i32,
+                email,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_emails(ModelRc::new(VecModel::from(emails)));
+    let pages = Rc::new(Cell::new(0));
+    let count = pages.clone();
+    ui.on_page_requested(move || count.set(count.get() + 1));
+    ui.show().unwrap();
+    let wait = || {
+        for _ in 0..2 {
+            settle(&window, Duration::from_millis(2));
+        }
+    };
+    wait();
+    assert_eq!(pages.get(), 0, "30 rows fill the list");
+    // Going to Settings and back makes the list again, with the same rows.
+    for _ in 0..3 {
+        ui.set_shown(false);
+        wait();
+        ui.set_shown(true);
+        wait();
+    }
+    assert_eq!(
+        pages.get(),
+        0,
+        "a list made again asks for no page while its rows fill it"
+    );
 }
 
 fn label(id: i32, name: &str) -> MailLabelRow {
@@ -528,7 +614,6 @@ fn a_preview_too_narrow_for_a_word_is_left_out() {
     let email = row(vec![label(1, "Quarterly reports"), label(2, "VIP")]);
     ui.set_emails(ModelRc::new(VecModel::from(vec![email.clone()])));
     ui.set_entries(ModelRc::new(VecModel::from(vec![MailListEntry {
-        show_row: true,
         email_index: 0,
         email,
         ..Default::default()
