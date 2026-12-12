@@ -4755,6 +4755,58 @@
     {
         "type": "archive",
         "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/jiff/jiff-1.1.1.crate",
+        "sha256": "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec",
+        "dest": "cargo/vendor/jiff-1.1.1"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec\", \"files\": {}}",
+        "dest": "cargo/vendor/jiff-1.1.1",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/jiff-core/jiff-core-1.1.1.crate",
+        "sha256": "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c",
+        "dest": "cargo/vendor/jiff-core-1.1.1"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c\", \"files\": {}}",
+        "dest": "cargo/vendor/jiff-core-1.1.1",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/jiff-static/jiff-static-1.1.1.crate",
+        "sha256": "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b",
+        "dest": "cargo/vendor/jiff-static-1.1.1"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b\", \"files\": {}}",
+        "dest": "cargo/vendor/jiff-static-1.1.1",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
+        "url": "https://static.crates.io/crates/jiff-tzdb/jiff-tzdb-1.0.0.crate",
+        "sha256": "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc",
+        "dest": "cargo/vendor/jiff-tzdb-1.0.0"
+    },
+    {
+        "type": "inline",
+        "contents": "{\"package\": \"12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc\", \"files\": {}}",
+        "dest": "cargo/vendor/jiff-tzdb-1.0.0",
+        "dest-filename": ".cargo-checksum.json"
+    },
+    {
+        "type": "archive",
+        "archive-type": "tar-gzip",
         "url": "https://static.crates.io/crates/jni/jni-0.22.4.crate",
         "sha256": "5efd9a482cf3a427f00d6b35f14332adc7902ce91efb778580e180ff90fa3498",
         "dest": "cargo/vendor/jni-0.22.4"

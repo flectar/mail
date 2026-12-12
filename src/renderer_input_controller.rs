@@ -1,13 +1,15 @@
 //! One document input route for links, selection and reader controls.
 use super::*;
 use crate::renderer::InputModifiers;
+/// The room the banner for blocked remote images takes over the body, which
+/// the pane measures since its text wraps with the width.
 fn banner_height(host: &ReaderRef) -> f32 {
     if host.ui().get_remote_images_blocked()
         && !host.ui().get_text_mode()
         && !host.ui().get_source_mode()
         && !host.email().get_reader_mode()
     {
-        60.0
+        host.ui().get_email_banner_height()
     } else {
         0.0
     }
