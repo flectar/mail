@@ -30,6 +30,15 @@ ms. Frames slipped against the display by about 0.67 ms each, so every 25th one
 was shown twice or not at all, and the blits kept passing through DWM's
 compositions.
 
+## Smooth software frames on macOS
+
+In CPU mode on macOS, scrolling a list stuttered, while GPU mode was smooth.
+Softbuffer's Core Graphics backend allocates a new window-sized buffer for each
+frame, wraps it in a `CGImage` that the window server uploads whole, reports a
+buffer age of 0 and ignores the damage. Slint therefore drew every pixel of the
+window for every frame: on a Retina screen about 6 million pixels, 24 MB, in
+the 8.3 ms that a 120 Hz frame has.
+
 ## Windows that fit the screen
 
 winit creates a window at the default position with the default size and only
@@ -105,10 +114,10 @@ same gap after a size set before showing, and its fix left this case open.
 ## Sources and adaptation
 
 `crates/i-slint-backend-winit` is the published 1.19.0 archive, revision
-`e436f546f71481d786cbc2a74316b1be1ef678c1`, plus ten patches.
+`e436f546f71481d786cbc2a74316b1be1ef678c1`, plus eleven patches.
 `0001-dependency-scanner.patch` lists five dependencies that the release
 declares but does not import, so `cargo machete` can scan the crate. The other
-nine are ours.
+ten are ours.
 
 `0002-wayland-file-drops.patch` gives the clipboard a drop handler that sends
 each drag to the event loop, which finds the window by its Wayland surface and
@@ -182,6 +191,19 @@ of a maximized or full screen window again after a scale change on Windows, so
 the window item gets that size at the new scale factor. Other windows keep
 waiting for the resize winit makes after the change.
 
+`0011-macos-software-present-through-iosurface.patch` presents the software
+renderer's frames on macOS through IOSurfaces on a sublayer of the window's
+view, placed as softbuffer places its own, as Chromium's software output does.
+Slint draws into a buffer kept between frames, so only the damage is drawn. The
+damage is copied into an IOSurface that the window server doesn't hold, with
+the alpha that softbuffer also ignores set, and that surface becomes the
+layer's contents. Each surface keeps what changed since it was last copied to.
+Up to three surfaces are made, the third only while the window server holds
+both others. With the kept buffer that is up to four window-sized buffers,
+where softbuffer had one per frame and the window server's copy. When an
+IOSurface can't be made or locked, and when `SLINT_SOFTWARE_CGIMAGE` is set,
+softbuffer presents as before.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
 
@@ -210,8 +232,8 @@ pin.
 
 When Flectar Mail moves to a Slint release on winit 0.31, the file drop patch
 goes together with smithay-clipboard, as `patches/smithay-clipboard/README.md`
-lists. The frame patches stay until a Slint release paces and presents software
-frames the same way, and the window patches until it places windows in the work
+lists. The frame patches, the macOS one included, stay until a Slint release paces
+and presents software frames the same way, and the window patches until it places windows in the work
 area, keeps their size and place across hiding and gives a size set before
 showing to the client area. The icon patches stay until a Slint release leaves
 the icon alone where it is not shown and draws an SVG icon at the size window
