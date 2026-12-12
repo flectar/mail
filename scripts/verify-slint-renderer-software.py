@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reconstruct the pinned Slint software renderer with its far-out-of-view clip fix."""
+"""Reconstruct the pinned Slint software renderer with its local patches."""
 
 import hashlib
 import io
@@ -69,7 +69,7 @@ def main():
             raise RuntimeError(f"{lockfile}: {CRATE} must resolve to the local crate")
         if [p["version"] for p in packages if p["name"] == "slint"] != [version]:
             raise RuntimeError(f"{lockfile}: the patched crate targets Slint {version}")
-    print("Slint software renderer source checksum, clip fix, manifests, and lockfiles verified.")
+    print("Slint software renderer source checksum, patches, manifests, and lockfiles verified.")
 
 
 if __name__ == "__main__":
