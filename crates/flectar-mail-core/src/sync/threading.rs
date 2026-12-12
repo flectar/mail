@@ -1,9 +1,10 @@
-//! Thread resolution: References/In-Reply-To first (JWZ-lite), then a
-//! normalized-subject fallback within a 14-day window, else a new thread.
+//! Thread resolution: References/In-Reply-To first (JWZ-lite) for mail that
+//! keeps to the topic, then a normalized-subject fallback within a 14-day
+//! window, else a new thread.
 
 use crate::db::repo;
 use crate::error::Result;
-use crate::mime::{ParsedHeaders, base_subject};
+use crate::mime::{ParsedHeaders, base_subject, subject_topic};
 use rusqlite::Connection;
 
 const SUBJECT_WINDOW_MS: i64 = 14 * 24 * 3600 * 1000;
@@ -16,14 +17,25 @@ pub fn resolve_thread(
 ) -> Result<i64> {
     let (subject_norm, subject_marks_reply) = base_subject(&headers.subject);
 
-    if !headers.references.is_empty()
-        && let Some(tid) = repo::threads::by_references(conn, account_id, &headers.references)?
-    {
-        return Ok(tid);
+    // A message joins the thread of a message it shares an ID with only when
+    // the two keep to one topic, as RFC 8621 section 3 suggests. So a reply
+    // to an old message that starts something new gets a thread of its own.
+    // A subject with no topic left, such as a bare "Re:", keeps to any.
+    if !headers.references.is_empty() {
+        let topic = subject_topic(&headers.subject);
+        let on_topic = |subject: &str| {
+            let other = subject_topic(subject);
+            topic.is_empty() || other.is_empty() || other == topic
+        };
+        if let Some(tid) =
+            repo::threads::by_references(conn, account_id, &headers.references, on_topic)?
+        {
+            return Ok(tid);
+        }
     }
 
     // Subject fallback only for replies (has a Re:-style prefix) or when
-    // references exist but matched nothing yet.
+    // references exist but matched nothing on topic.
     let looks_like_reply = subject_marks_reply || !headers.references.is_empty();
     if looks_like_reply
         && !subject_norm.is_empty()
@@ -45,11 +57,26 @@ mod tests {
     /// The thread a message without References lands in when it arrives on
     /// `day` of September, in a sync of its own.
     fn arrive(conn: &Connection, day: u32, from: &str, subject: &str) -> i64 {
+        answer(conn, day, from, subject, &[])
+    }
+
+    /// The same for a message that answers the ones of the `days` given,
+    /// oldest first, replying to the last.
+    fn answer(conn: &Connection, day: u32, from: &str, subject: &str, days: &[u32]) -> i64 {
+        let ids = days
+            .iter()
+            .map(|day| format!("<{day}@mail.example>"))
+            .collect::<Vec<_>>();
+        let replies = match ids.last() {
+            Some(parent) => format!("In-Reply-To: {parent}\r\nReferences: {}\r\n", ids.join(" ")),
+            None => String::new(),
+        };
         let raw = format!(
             "From: {from}\r\n\
              To: me@test.dev\r\n\
              Subject: {subject}\r\n\
              Message-ID: <{day}@mail.example>\r\n\
+             {replies}\
              Date: {day:02} Sep 2026 12:00:00 +0000\r\n\
              \r\n\
              body\r\n"
@@ -162,6 +189,83 @@ mod tests {
         assert_ne!(
             arrive(&conn, 14, "bob@example.com", "r: Budget 2027"),
             thread
+        );
+    }
+
+    #[test]
+    fn a_reply_with_a_new_subject_starts_a_thread() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let budget = arrive(&conn, 1, "ana@example.com", "Budget 2027");
+        assert_eq!(
+            answer(&conn, 2, "bob@example.com", "Re: Budget 2027", &[1]),
+            budget
+        );
+        // Bob answers an old message to reach Ana about something else.
+        let lunch = answer(&conn, 3, "bob@example.com", "Lunch on Friday?", &[1, 2]);
+        assert_ne!(lunch, budget);
+        // Each subject then keeps its own replies.
+        assert_eq!(
+            answer(
+                &conn,
+                4,
+                "ana@example.com",
+                "Re: Lunch on Friday?",
+                &[1, 2, 3]
+            ),
+            lunch
+        );
+        assert_eq!(
+            answer(&conn, 5, "ana@example.com", "Re: Budget 2027", &[1, 2]),
+            budget
+        );
+        // A reply that goes back to the old subject goes back to its thread.
+        assert_eq!(
+            answer(
+                &conn,
+                6,
+                "bob@example.com",
+                "Re: Budget 2027",
+                &[1, 2, 3, 4]
+            ),
+            budget
+        );
+    }
+
+    #[test]
+    fn a_reply_keeps_its_thread_through_tags_labels_and_spacing() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let thread = arrive(&conn, 1, "ana@example.com", "[team] Budget 2027");
+        for (day, subject) in [
+            (2, "AW: Budget 2027"),
+            (3, "Re: Budget 2027 [solved]"),
+            // A reply prefix this module doesn't know.
+            (4, "Отв: Budget 2027"),
+            (5, "Undeliverable: Budget 2027"),
+            (6, "Re: Budget2027"),
+            // A bare prefix keeps to any subject.
+            (7, "Re: "),
+        ] {
+            assert_eq!(
+                answer(&conn, day, "bob@example.com", subject, &[1]),
+                thread,
+                "{subject}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_subject_finds_its_thread_through_a_reply_that_came_first() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let budget = arrive(&conn, 1, "ana@example.com", "Budget 2027");
+        // Ana's answer to Bob's new subject syncs before Bob's message does.
+        let lunch = answer(&conn, 3, "ana@example.com", "Re: Lunch on Friday?", &[1, 2]);
+        assert_ne!(lunch, budget);
+        assert_eq!(
+            answer(&conn, 2, "bob@example.com", "Lunch on Friday?", &[1]),
+            lunch
         );
     }
 }
