@@ -79,7 +79,7 @@ flectar-mail-sync-crypto = { git = "https://github.com/flectar/mail-sync-client"
 hostname = "0.4"
 
 # OpenPGP
-pgp = "0.22"
+pgp = "0.22.1"
 rand_pgp = { package = "rand", version = "0.8.8" }
 smallvec = "1.16.6"
 

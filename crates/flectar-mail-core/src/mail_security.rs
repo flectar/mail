@@ -119,6 +119,8 @@ pub trait OpenPGPKey {
     fn add_certification(&mut self, certification: Signature) -> Result<()>;
 
     // Associated functions
+
+    // Check if a key supports SERIDv2
     fn check_seipdv2(key: &SignedPublicKey) -> Result<bool> {
         // Check self-signatures for SEIPDv2
         for user in &key.details.users {
@@ -131,6 +133,7 @@ pub trait OpenPGPKey {
             }
         }
 
+        // Also check direct signatures for SEIPDv2 support
         for sig in &key.details.direct_signatures {
             if let Some(features) = sig.features() {
                 if features.seipd_v2() {
@@ -149,7 +152,7 @@ pub trait OpenPGPKey {
         recipients_v4: Vec<OpenPGPRecipient>,
         symmetric_algo: SymmetricKeyAlgorithm,
     ) -> Result<Option<OpenPGPChiphertext>> {
-        // Basic sanitity checks
+        // Basic sanity checks
         if recipients_v4.len() == 0 {
             return Ok(None);
         }
@@ -158,6 +161,7 @@ pub trait OpenPGPKey {
             return Err(error("Too many recipients"));
         }
 
+        // If sender key is V6, then all recipient keys must support SEIPDv2.
         if sender.version() == KeyVersion::V6 {
             match Self::check_seipdv2(&sender) {
                 Ok(b) => {
