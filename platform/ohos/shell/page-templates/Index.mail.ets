@@ -134,12 +134,14 @@ struct Index {
     this.nativeModule?.suspendPreview?.();
   };
   private notificationResponseHandler = (payload: string, openOnly?: boolean): void => {
-    const only = openOnly === true;
+    // Only the ability's word lets a payload act; anything else only opens,
+    // as on the native side.
+    const only = openOnly !== false;
     if (this.nativeModule?.notificationResponse !== undefined) {
       // The native side owns the payload now; clear the copy that a later
       // XComponent load would otherwise run again.
       AppStorage.setOrCreate('flectarNotificationPayload', '');
-      AppStorage.setOrCreate('flectarNotificationOpenOnly', false);
+      AppStorage.setOrCreate('flectarNotificationOpenOnly', true);
       this.nativeModule.notificationResponse(payload, only);
     } else {
       // The page is still waiting for the XComponent module; keep the click
@@ -758,9 +760,9 @@ struct Index {
     if (pending === undefined || pending.length === 0) {
       return;
     }
-    const openOnly = AppStorage.get<boolean>('flectarNotificationOpenOnly') === true;
+    const openOnly = AppStorage.get<boolean>('flectarNotificationOpenOnly') !== false;
     AppStorage.setOrCreate('flectarNotificationPayload', '');
-    AppStorage.setOrCreate('flectarNotificationOpenOnly', false);
+    AppStorage.setOrCreate('flectarNotificationOpenOnly', true);
     this.nativeModule?.notificationResponse?.(pending, openOnly);
   }
 
