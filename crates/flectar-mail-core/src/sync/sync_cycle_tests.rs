@@ -600,6 +600,120 @@ fn deletion_header(uid: u32, deleted: bool) -> FetchedHeader {
 }
 
 #[tokio::test]
+async fn server_copy_of_a_sent_message_lights_its_paperclip() {
+    let (_dir, ctx, config, _) = deleted_mail_context(1).await;
+    let account_id = config.id;
+    // A message sent from here, stored before the server's copy arrives and
+    // without the paperclip.
+    let (sent, thread_id, message_id) = ctx
+        .db
+        .write(move |conn| {
+            let id = repo::folders::upsert(conn, account_id, "Sent", Some("/"), Some(roles::SENT))?;
+            let thread_id = repo::threads::create(conn, account_id, None, "report")?;
+            let message_id = repo::messages::insert(
+                conn,
+                &NewMessage {
+                    account_id,
+                    folder_id: id,
+                    uid: None,
+                    message_id: Some("sent-report@example.test".into()),
+                    gm_msgid: None,
+                    gm_thrid: None,
+                    subject: "Report".into(),
+                    from: Some(Address {
+                        name: None,
+                        email: "reader@example.test".into(),
+                    }),
+                    to: vec![Address {
+                        name: None,
+                        email: "colleague@example.test".into(),
+                    }],
+                    cc: Vec::new(),
+                    bcc: Vec::new(),
+                    date: 1,
+                    internal_date: None,
+                    is_read: true,
+                    is_starred: false,
+                    is_draft: false,
+                    is_outgoing: true,
+                    is_automated: false,
+                    has_attachments: false,
+                    size: None,
+                    snippet: String::new(),
+                    references: Vec::new(),
+                    list_unsubscribe: None,
+                    list_unsubscribe_post: None,
+                    list_id: None,
+                    sender_addr: None,
+                    sender_verification: SenderVerification::None,
+                    receipt_to: Vec::new(),
+                    receipt_confirm: false,
+                    receipt_handled: false,
+                    importance: Default::default(),
+                },
+                thread_id,
+            )?;
+            repo::threads::recompute(conn, thread_id)?;
+            Ok((
+                repo::folders::get(conn, id)?.unwrap(),
+                thread_id,
+                message_id,
+            ))
+        })
+        .await
+        .unwrap();
+    let plan = crate::mime::MimePlan {
+        attachments: vec![crate::mime::PlannedAttachment {
+            section: "2".into(),
+            filename: Some("report.pdf".into()),
+            mime_type: "application/pdf".into(),
+            size: 1024,
+            content_id: None,
+            is_inline: false,
+            transfer_encoding: "base64".into(),
+            message: None,
+            whole_body: false,
+        }],
+        ..Default::default()
+    };
+    let header = FetchedHeader {
+        uid: 7,
+        flags: imap::FetchedFlags { seen: true, ..Default::default() },
+        internal_date_ms: Some(now_ms()),
+        size: None,
+        header_bytes: b"Message-ID: <sent-report@example.test>\r\nFrom: reader@example.test\r\nTo: colleague@example.test\r\nSubject: Report\r\n\r\n".to_vec(),
+        has_attachments: true,
+        mime_plan: Some(plan),
+    };
+    let (updated, fresh) =
+        store_headers(&ctx, &config, &sent, vec![header], None, NewHeaders::Insert)
+            .await
+            .unwrap();
+    // The list refreshes the thread, and nothing notifies for mail sent here.
+    assert_eq!(updated, vec![thread_id]);
+    assert!(fresh.is_empty());
+    ctx.db
+        .read(move |conn| {
+            let (has_attachments, uid): (bool, Option<i64>) = conn.query_row(
+                "SELECT has_attachments, uid FROM messages WHERE id = ?1",
+                [message_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            assert!(has_attachments);
+            assert_eq!(uid, Some(7));
+            let attachment_count: i64 = conn.query_row(
+                "SELECT attachment_count FROM threads WHERE id = ?1",
+                [thread_id],
+                |row| row.get(0),
+            )?;
+            assert_eq!(attachment_count, 1);
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn deleted_headers_are_skipped_without_stalling_progress_or_notifying() {
     let (_dir, ctx, config, folder) = deleted_mail_context(1).await;
     let folder_id = folder.id;

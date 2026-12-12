@@ -1703,6 +1703,23 @@ async fn send_action(
     // so the Sent-folder sync dedupes against this row instead of duplicating.
     let sent_at = now_ms();
     let send_action_id = action.id;
+    let sent_attachments = match crate::mime::parse_message(&raw) {
+        Ok(parsed) => parsed.attachments,
+        Err(error) => {
+            tracing::warn!(
+                account_id,
+                draft_id,
+                %error,
+                "smtp send: could not parse sent MIME attachments"
+            );
+            Vec::new()
+        }
+    };
+    // The rule the list paperclip follows everywhere else (store_body, the
+    // BODYSTRUCTURE plan), so the server's copy can't light it differently.
+    let has_attachments = sent_attachments
+        .iter()
+        .any(crate::mime::ParsedAttachment::is_file);
     let (thread_id, staged_paths) = ctx
         .db
         .write(move |conn| {
@@ -1725,16 +1742,31 @@ async fn send_action(
                 "UPDATE messages SET is_draft = 0, is_outgoing = 1, is_read = 1,
                         message_id = ?2, raw_path = ?3,
                         folder_id = COALESCE(?4, folder_id),
-                        uid = CASE WHEN folder_id = ?4 THEN uid ELSE NULL END, date = ?5
+                        uid = CASE WHEN folder_id = ?4 THEN uid ELSE NULL END,
+                        date = ?5, has_attachments = ?6
                  WHERE id = ?1",
                 rusqlite::params![
                     draft_id,
                     msg_id_bare,
                     raw_path_string,
                     sent_folder_id,
-                    sent_at
+                    sent_at,
+                    has_attachments as i64
                 ],
             )?;
+            let attachments: Vec<_> = sent_attachments
+                .iter()
+                .map(|attachment| repo::messages::NewAttachment {
+                    message_id: draft_id,
+                    part_id: Some(&attachment.part_id),
+                    filename: attachment.filename.as_deref(),
+                    mime_type: attachment.mime_type.as_deref(),
+                    size: Some(attachment.size),
+                    content_id: attachment.content_id.as_deref(),
+                    is_inline: attachment.is_inline,
+                })
+                .collect();
+            repo::messages::replace_attachments(&tx, draft_id, &attachments)?;
             tx.execute(
                 "DELETE FROM drafts_meta WHERE message_id = ?1",
                 rusqlite::params![draft_id],
