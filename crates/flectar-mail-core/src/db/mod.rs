@@ -253,6 +253,7 @@ pub(crate) fn startup_presentation(path: &Path) -> StartupPresentation {
             .get("sidebarViews")
             .and_then(|views| serde_json::from_value(views.clone()).ok())
             .unwrap_or_default(),
+        settings: serde_json::from_value(value).ok(),
     }
 }
 
@@ -951,8 +952,9 @@ mod startup_preference_tests {
     #[test]
     fn startup_width_is_bounded_and_missing_state_is_non_fatal() {
         let temp = tempfile::tempdir().unwrap();
-        let missing = temp.path().join("missing.db");
-        assert_eq!(startup_presentation(&missing), Default::default());
+        let missing = startup_presentation(&temp.path().join("missing.db"));
+        assert_eq!(missing.workspace_list_pane_width, None);
+        assert!(missing.settings.is_none());
 
         let path = temp.path().join("mail.db");
         let conn = Connection::open(&path).unwrap();
@@ -1045,6 +1047,46 @@ mod startup_preference_tests {
                 "{value}"
             );
         }
+    }
+
+    #[test]
+    fn startup_reads_the_saved_settings_as_a_whole() {
+        use crate::models::{Corners, InterfaceTextSize, ReduceMotion, Settings};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        )
+        .unwrap();
+        let mut saved = Settings {
+            theme: "dark".into(),
+            theme_preset: "teal".into(),
+            reduce_motion: ReduceMotion::On,
+            interface_text_size: InterfaceTextSize::Large,
+            corners: Corners::Square,
+            show_tabs: false,
+            workspace_layout: "minimal".into(),
+            ..Settings::default()
+        };
+        saved.custom_theme.dark_surface = "#202020".into();
+        crate::db::repo::settings::set(&conn, &saved).unwrap();
+
+        let read = startup_presentation(&path).settings.unwrap();
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            serde_json::to_value(&saved).unwrap()
+        );
+
+        // Settings that don't read as a whole, say with a choice from a newer
+        // version, aren't shown early. Normal startup can't load them either.
+        conn.execute(
+            "UPDATE app_settings SET value = '{\"theme\": \"dark\", \"corners\": \"future\"}'",
+            [],
+        )
+        .unwrap();
+        assert!(startup_presentation(&path).settings.is_none());
+        assert!(crate::db::repo::settings::get(&conn).is_err());
     }
 
     #[test]

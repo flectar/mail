@@ -2045,7 +2045,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // Read before the backend is selected: native frame attributes are fixed
     // when the window is created. This is the same zero-wait lookup used for
     // the rest of the first frame's presentation state.
-    let startup_presentation = flectar_mail_core::startup_presentation(&platform.paths);
+    let mut startup_presentation = flectar_mail_core::startup_presentation(&platform.paths);
     let window_frame = startup_presentation.window_frame.as_deref().map_or_else(
         window_chrome::WindowFrame::default,
         window_chrome::WindowFrame::parse,
@@ -2109,6 +2109,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // A chosen text size follows the system's, which Linux's desktop portal
     // reports only once the event loop runs.
     let _system_text_size = text_size::follow_system(&app);
+    // The first frame shows the saved look, language and mail list. Slint
+    // runs the changed handlers this sets off, such as the color scheme's,
+    // before it draws.
+    if let Some(settings) = startup_presentation.settings.take() {
+        startup::apply_presentation(&app, &settings);
+    }
     app_icon::apply(&app, startup_presentation.app_icon);
     app.set_app_version(env!("CARGO_PKG_VERSION").into());
     let privacy_consent = platform.privacy_consent.clone();
