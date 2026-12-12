@@ -5000,6 +5000,60 @@ pub(crate) fn base_subject(subject: &str) -> (String, bool) {
     (base.to_lowercase(), marked)
 }
 
+/// What a subject is about, to tell whether a reply kept to the topic of the
+/// message it answers: its base subject without tags in brackets anywhere,
+/// without labels at its start and without whitespace. A subject that didn't
+/// decode, with a replacement character in it, tells no topic.
+///
+/// A label is a word and a colon, such as the Created: and Updated: of
+/// issue trackers or a reply prefix this module doesn't know. Tags go
+/// wherever they are, as lists and mail filters add them at the end too, and
+/// whitespace goes as clients fold long subjects differently. So the topic
+/// changes only when the words of the subject do.
+pub(crate) fn subject_topic(subject: &str) -> String {
+    if subject.contains(char::REPLACEMENT_CHARACTER) {
+        return String::new();
+    }
+    let untagged = without_tags(&base_subject(subject).0);
+    let mut topic = untagged.trim_start();
+    while let Some(rest) = strip_label(topic) {
+        topic = rest.trim_start();
+    }
+    topic.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// `text` without its tags in brackets, inner ones first. A bracket without
+/// its pair stays.
+fn without_tags(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut opened = Vec::new();
+    for c in text.chars() {
+        match (c, opened.last()) {
+            ('[', _) => {
+                opened.push(kept.len());
+                kept.push(c);
+            }
+            (']', Some(&start)) => {
+                opened.pop();
+                kept.truncate(start);
+            }
+            _ => kept.push(c),
+        }
+    }
+    kept
+}
+
+/// What follows a label at the start: a word of anything but whitespace,
+/// brackets and colons, then a colon, unless two slashes follow the colon as
+/// in a link.
+fn strip_label(text: &str) -> Option<&str> {
+    let end = text.find(|c: char| {
+        c.is_whitespace() || matches!(c, '[' | ']') || PREFIX_COLONS.contains(&c)
+    })?;
+    let rest = text[end..].trim_start().strip_prefix(PREFIX_COLONS)?;
+    (end > 0 && !rest.starts_with("//")).then_some(rest)
+}
+
 /// The words reply and forward prefixes are made of, in lower case. Re, Fwd
 /// and Fw come first, then the ones mail apps write in other languages.
 const PREFIX_WORDS: [&str; 29] = [
@@ -5467,6 +5521,59 @@ mod tests {
             );
             assert_eq!(base_subject(&tag), (tag.to_lowercase(), false));
         }
+    }
+
+    #[test]
+    fn a_subject_topic_leaves_out_tags_labels_and_whitespace() {
+        for (subject, topic) in [
+            ("Re: Budget 2027", "budget2027"),
+            // Issue trackers name what happened in a label.
+            (
+                "[jira] Updated: (DERBY-2077) Fails on ibm142",
+                "(derby-2077)failsonibm142",
+            ),
+            ("[Bug 51400] New: Use of new String", "useofnewstring"),
+            // Reply prefixes this module doesn't know, and the colon spacing
+            // of French.
+            ("Bls: 答复: how to use lucene", "howtouselucene"),
+            ("Отв: Бюджет", "бюджет"),
+            ("Accepté : Réunion", "réunion"),
+            ("Undeliverable: Re: Budget", "budget"),
+            // Tags anywhere, inner ones first. A bracket without its pair
+            // stays.
+            ("Re: Cannot post [solved]", "cannotpost"),
+            ("Re: Error [EXTERNAL] [SUSPICIOUS] in run", "errorinrun"),
+            ("x [a [b] c] y", "xy"),
+            ("x ] y [ z", "x]y[z"),
+            // Clients fold long subjects at different spaces.
+            ("ProxyPass über einen Proxy", "proxypassübereinenproxy"),
+            ("ProxyPassüber einen Proxy", "proxypassübereinenproxy"),
+            // A label is one word, and a link is no label.
+            ("Meeting notes: Budget", "meetingnotes:budget"),
+            ("http://example.com/a", "http://example.com/a"),
+            // Nothing is left of these, and nothing can be told of a subject
+            // that didn't decode.
+            ("Re: ", ""),
+            ("[team]", ""),
+            ("Note:", ""),
+            ("", ""),
+            ("Re: accent characters \u{fffd}", ""),
+        ] {
+            assert_eq!(subject_topic(subject), topic, "{subject:?}");
+        }
+    }
+
+    #[test]
+    fn a_subject_topic_takes_one_pass() {
+        let started = std::time::Instant::now();
+        let subject = format!(
+            "{}x{}",
+            "Updated: [a ".repeat(100_000),
+            "] b".repeat(100_000)
+        );
+        assert_eq!(subject_topic(&subject), "b");
+        assert_eq!(subject_topic(&"Label: ".repeat(100_000)), "");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[test]
