@@ -131,4 +131,37 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_reply_or_forward_in_another_language_joins_its_thread_by_subject() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        let thread = arrive(&conn, 1, "ana@example.com", "Budget 2027");
+        for (day, subject) in [
+            (2, "AW: Budget 2027"),
+            (3, "WG: AW: Budget 2027"),
+            (4, "RV: Budget 2027"),
+            (5, "TR : Budget 2027"),
+            (6, "R: I: Budget 2027"),
+            (7, "RES: ENC: Budget 2027"),
+            (8, "YNT: Budget 2027"),
+            (9, "Antw: Budget 2027"),
+            (10, "SV: VS: Budget 2027"),
+            (11, "答复: Budget 2027"),
+            // 回复：Budget 2027, and İLT: Budget 2027 in a Turkish charset.
+            (12, "=?UTF-8?B?5Zue5aSN77yaQnVkZ2V0IDIwMjc=?="),
+            (13, "=?ISO-8859-9?Q?=DDLT=3A_Budget_2027?="),
+        ] {
+            assert_eq!(
+                arrive(&conn, day, "bob@example.com", subject),
+                thread,
+                "{subject}"
+            );
+        }
+        // A lone lower-case letter is no prefix, so this is new mail.
+        assert_ne!(
+            arrive(&conn, 14, "bob@example.com", "r: Budget 2027"),
+            thread
+        );
+    }
 }
