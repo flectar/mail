@@ -3560,6 +3560,19 @@ async fn store_headers(
                             existing.id,
                             &plan.attachments,
                         )?;
+                        if plan.has_file_attachments() {
+                            let updated = tx.execute(
+                                "UPDATE messages SET has_attachments = 1
+                                 WHERE id = ?1 AND has_attachments = 0",
+                                rusqlite::params![existing.id],
+                            )?;
+                            if updated > 0
+                                && let Some(tid) = existing.thread_id
+                            {
+                                repo::threads::recompute(&tx, tid)?;
+                                moved_threads.push(tid);
+                            }
+                        }
                     }
                     let _ = repo::sync_failures::clear_header(&tx, folder_id, fh.uid as i64);
                     continue;
@@ -3635,6 +3648,19 @@ async fn store_headers(
                             existing.id,
                             &plan.attachments,
                         )?;
+                        if plan.has_file_attachments() {
+                            let updated = tx.execute(
+                                "UPDATE messages SET has_attachments = 1
+                                 WHERE id = ?1 AND has_attachments = 0",
+                                rusqlite::params![existing.id],
+                            )?;
+                            if updated > 0
+                                && let Some(tid) = existing.thread_id
+                            {
+                                repo::threads::recompute(&tx, tid)?;
+                                moved_threads.push(tid);
+                            }
+                        }
                     }
                     let _ = repo::sync_failures::clear_header(&tx, folder_id, fh.uid as i64);
                     continue;

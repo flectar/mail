@@ -417,3 +417,165 @@ async fn a_copy_that_asks_for_a_receipt_is_kept_as_answered_where_the_folder_can
         assert_eq!(flags, expected, "keywords kept: {keywords}");
     }
 }
+
+#[tokio::test]
+async fn sent_message_keeps_its_attachments_and_paperclip_flag() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let smtp_port = listener.local_addr().unwrap().port();
+    let smtp_task = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(tcp);
+        stream.write_all(b"220 test.local ESMTP\r\n").await.unwrap();
+        let mut in_data = false;
+        loop {
+            let mut line = String::new();
+            if stream.read_line(&mut line).await.unwrap() == 0 {
+                break;
+            }
+            if in_data {
+                if line == ".\r\n" {
+                    in_data = false;
+                    stream.write_all(b"250 2.0.0 OK queued\r\n").await.unwrap();
+                }
+                continue;
+            }
+            let upper = line.to_ascii_uppercase();
+            if upper.starts_with("EHLO ") || upper.starts_with("HELO ") {
+                stream
+                    .write_all(b"250-test.local\r\n250 8BITMIME\r\n")
+                    .await
+                    .unwrap();
+            } else if upper.starts_with("MAIL FROM:") || upper.starts_with("RCPT TO:") {
+                stream.write_all(b"250 2.1.0 OK\r\n").await.unwrap();
+            } else if upper.starts_with("DATA") {
+                in_data = true;
+                stream
+                    .write_all(b"354 End data with <CR><LF>.<CR><LF>\r\n")
+                    .await
+                    .unwrap();
+            } else if upper.starts_with("QUIT") {
+                stream.write_all(b"221 Bye\r\n").await.unwrap();
+                break;
+            } else {
+                stream.write_all(b"250 OK\r\n").await.unwrap();
+            }
+        }
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let credentials = Arc::new(DevelopmentFileCredentialStore::new(
+        temp.path().join("credentials.json"),
+    ));
+    let core = Core::start_mail_ui_with_credentials(Paths::for_tests(temp.path()), credentials)
+        .await
+        .unwrap();
+    let staging_dir = core.paths.draft_attachments_dir();
+    tokio::fs::create_dir_all(&staging_dir).await.unwrap();
+    let attachment_bytes = b"%PDF-1.7\nhello sent attachment\n".to_vec();
+    let staged_file = staging_dir.join("report.pdf");
+    tokio::fs::write(&staged_file, &attachment_bytes)
+        .await
+        .unwrap();
+
+    let (config, action, thread_id, draft_id) = core
+        .db
+        .write(move |conn| {
+            testutil::seed_account(conn);
+            conn.execute(
+                "UPDATE accounts SET smtp_host = '127.0.0.1', smtp_port = ?1 WHERE id = 1",
+                [smtp_port],
+            )?;
+            let mut settings = repo::accounts::get_config(conn, 1)?.unwrap().settings;
+            settings.connection.smtp_security = ConnectionSecurity::None;
+            settings.connection.smtp_login = LoginMethod::None;
+            repo::accounts::set_settings(conn, 1, &settings)?;
+            conn.execute("UPDATE folders SET role = 'sent', path = 'Sent'", [])?;
+            let config = repo::accounts::get_config(conn, 1)?.unwrap();
+            repo::sender_identities::ensure_primary(conn, &config)?;
+            let (thread_id, draft_id) =
+                testutil::seed_message(conn, &config.email, "Quarterly report", false);
+            conn.execute(
+                "UPDATE messages SET is_draft = 1, has_attachments = 0,
+                        to_json = '[{\"email\":\"alice@test.dev\"}]'
+                 WHERE id = ?1",
+                [draft_id],
+            )?;
+            conn.execute(
+                "INSERT INTO draft_attachments (draft_id, file_path, filename, mime_type)
+                 VALUES (?1, ?2, 'report.pdf', 'application/pdf')",
+                rusqlite::params![draft_id, staged_file.to_str().unwrap()],
+            )?;
+            repo::actions::enqueue(
+                conn,
+                1,
+                "send",
+                Some(draft_id),
+                Some(thread_id),
+                &serde_json::json!({ "draftId": draft_id }),
+                None,
+            )?;
+            let config = repo::accounts::get_config(conn, 1)?.unwrap();
+            let action = repo::actions::due(conn, 1, now_ms(), 10)?.remove(0);
+            Ok((config, action, thread_id, draft_id))
+        })
+        .await
+        .unwrap();
+
+    send_action(&core.sync_ctx(), &config, &action)
+        .await
+        .unwrap();
+    smtp_task.await.unwrap();
+
+    let (has_attachments, thread_attachment_count, raw_path, attachments) = core
+        .db
+        .read(move |conn| {
+            let has_attachments: i64 = conn.query_row(
+                "SELECT has_attachments FROM messages WHERE id = ?1",
+                [draft_id],
+                |row| row.get(0),
+            )?;
+            let thread_attachment_count: i64 = conn.query_row(
+                "SELECT attachment_count FROM threads WHERE id = ?1",
+                [thread_id],
+                |row| row.get(0),
+            )?;
+            let raw_path: Option<String> = conn.query_row(
+                "SELECT raw_path FROM messages WHERE id = ?1",
+                [draft_id],
+                |row| row.get(0),
+            )?;
+            let mut stmt = conn.prepare(
+                "SELECT filename, mime_type, size, part_id, is_inline
+                 FROM attachments WHERE message_id = ?1",
+            )?;
+            let rows = stmt
+                .query_map([draft_id], |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok((has_attachments, thread_attachment_count, raw_path, rows))
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(has_attachments, 1);
+    assert_eq!(thread_attachment_count, 1);
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0].0.as_deref(), Some("report.pdf"));
+    assert_eq!(attachments[0].1.as_deref(), Some("application/pdf"));
+    assert_eq!(attachments[0].2, Some(attachment_bytes.len() as i64));
+    assert_eq!(attachments[0].4, 0);
+    let part_id = attachments[0].3.as_deref().expect("part_id recorded");
+    let raw = tokio::fs::read(raw_path.expect("raw_path recorded"))
+        .await
+        .unwrap();
+    let (extracted, name) = crate::mime::extract_attachment(&raw, part_id).unwrap();
+    assert_eq!(name.as_deref(), Some("report.pdf"));
+    assert_eq!(extracted, attachment_bytes);
+}
