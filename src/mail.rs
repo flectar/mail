@@ -3319,6 +3319,56 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn event_editor_details(
+        &self,
+        id: i64,
+        occurrence: Option<i64>,
+    ) -> Result<flectar_mail_core::calendar::editor::EventEditorDetails, String> {
+        self.core
+            .event_editor_details(id, occurrence)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn event_category_suggestions(
+        &self,
+        account_id: i64,
+        calendar_id: Option<i64>,
+    ) -> Result<Vec<String>, String> {
+        self.core
+            .event_category_suggestions(account_id, calendar_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn create_event_with_details(
+        &self,
+        args: CreateEventArgs,
+        details: flectar_mail_core::calendar::editor::EventEditorPatch,
+    ) -> Result<CalendarEvent, String> {
+        if details.is_empty() {
+            return self.create_event(args).await;
+        }
+        self.core
+            .create_event_with_details(args, details)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn update_event_with_details(
+        &self,
+        args: flectar_mail_core::models::UpdateEventArgs,
+        details: flectar_mail_core::calendar::editor::EventEditorPatch,
+    ) -> Result<CalendarEvent, String> {
+        if details.is_empty() {
+            return self.update_event(args).await;
+        }
+        self.core
+            .update_event_with_details(args, details)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     /// The card above a message that carries a calendar. One that can't be
     /// read leaves the message without a card.
     pub async fn invitation_card(&self, message_id: i64) -> Option<InvitationCard> {

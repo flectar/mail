@@ -586,10 +586,12 @@ impl Core {
                 .is_some_and(|kind| row.event.is_local || kind == CalendarConnectionKind::Generic);
         self.calendar_db
             .write(move |conn| {
-                repo::event_reminders::choose(conn, event_id, &minutes)?;
+                let tx = conn.transaction()?;
+                repo::event_reminders::choose(&tx, event_id, &minutes)?;
                 if reaches_server {
-                    repo::event_reminders::send_choice(conn, account_id, event_id)?;
+                    repo::event_reminders::send_choice(&tx, account_id, event_id)?;
                 }
+                tx.commit()?;
                 Ok(())
             })
             .await?;
@@ -983,8 +985,10 @@ fn alarms_of(
     }
     if source.microsoft && source.on_server {
         return Some(
-            source
-                .reminder_minutes
+            event
+                .recurrence_id
+                .and_then(|original| source.instance_minutes.get(&original).copied())
+                .unwrap_or(source.reminder_minutes)
                 .map(Alarm::before_start)
                 .into_iter()
                 .collect(),

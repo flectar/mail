@@ -99,6 +99,16 @@ patch, and its removal condition are documented in
 The optional CPU embedding runtime uses the published Candle crates under
 Apache-2.0. Published packages and checksums are pinned in `Cargo.lock`.
 
+## Unicode CLDR calendar time zones
+
+The bundled Windows/IANA timezone mapping is derived from Unicode CLDR 48,
+copyright © Unicode, Inc., under the Unicode License v3. Its pinned source,
+reproduction script and complete license are retained in
+[`crates/flectar-mail-core/src/calendar/data`](crates/flectar-mail-core/src/calendar/data).
+Binary packages include the license in
+[`LICENSES/Unicode-3.0.txt`](LICENSES/Unicode-3.0.txt).
+No network access is needed to use the mapping.
+
 ## Reader integration dependencies
 
 The reader integration uses these Rust packages under their Apache-2.0

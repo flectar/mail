@@ -225,6 +225,23 @@ pub fn accounts_with_enabled_connections(conn: &Connection) -> Result<Vec<i64>> 
 
 /// Every connection for account settings, with its calendars' names.
 pub fn list_connections(conn: &Connection) -> Result<Vec<CalendarConnection>> {
+    // A successful pull clears the connection error, not a rejected change.
+    // Keep showing it until the occurrence is saved successfully or its
+    // series is removed. The queue retains the original payload and error.
+    let mut failures = conn.prepare(
+        "SELECT c.connection_id, a.last_error FROM pending_actions a
+         JOIN calendar_events e ON e.id = json_extract(a.payload, '$.eventId')
+         JOIN calendars c ON c.id = e.calendar_id
+         WHERE a.kind = 'cal_occurrence' AND a.state = 'failed' AND e.deleted = 0
+           AND a.last_error IS NOT NULL AND NOT EXISTS (
+               SELECT 1 FROM pending_actions newer
+               WHERE newer.account_id = a.account_id AND newer.kind = a.kind
+                 AND newer.id > a.id AND newer.state = 'done'
+                 AND json_extract(newer.payload, '$.eventId') = e.id
+                 AND json_extract(newer.payload, '$.occurrence') = json_extract(a.payload, '$.occurrence'))
+         ORDER BY a.id",
+    )?.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
     let mut names: HashMap<i64, Vec<String>> = HashMap::new();
     for calendar in list_calendars(conn, None)? {
         names
@@ -248,7 +265,7 @@ pub fn list_connections(conn: &Connection) -> Result<Vec<CalendarConnection>> {
             base_url: cfg.base_url,
             username: cfg.username,
             enabled: cfg.enabled,
-            last_error: cfg.last_error,
+            last_error: cfg.last_error.or_else(|| failures.remove(&cfg.id)),
         })
         .collect())
 }

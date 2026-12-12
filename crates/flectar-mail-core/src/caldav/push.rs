@@ -724,9 +724,9 @@ async fn resolve_conflict(
             // Preserve the user's edit as a new local-only event first.
             let conflict_uid = format!("{}-conflict-{}", row2.ical_uid, now_ms());
             let atts = row2.event.attendees.clone();
-            repo::calendar::insert_local(
+            let conflict_id = repo::calendar::insert_local(
                 &tx,
-                account_id,
+                0,
                 None,
                 &conflict_uid,
                 &format!(
@@ -744,6 +744,15 @@ async fn resolve_conflict(
                     .unwrap_or(row2.event.starts_at + 1_800_000),
                 row2.event.all_day,
             )?;
+            let copy = crate::calendar::editor::detached_copy(
+                &build_put_body(&row2, None),
+                &row2.ical_uid,
+                &conflict_uid,
+            );
+            repo::calendar::set_series_copy(&tx, conflict_id, &copy, row2.event.rrule.as_deref())?;
+            if let Some(minutes) = &row2.chosen_reminders {
+                repo::event_reminders::choose(&tx, conflict_id, minutes)?;
+            }
             // Then let the server version replace the original row.
             let events = parse_ics(&ics);
             if let Some(master) = events.iter().find(|e| e.recurrence_id_ms.is_none()) {
@@ -1437,9 +1446,24 @@ mod tests {
         let (db, _dir) = seed_db().await;
         let bus = EventBus::new();
         let id = seed_synced_event(&db).await;
-        db.write(move |c| repo::calendar::update_local_fields(c, &edit(id), &[]))
-            .await
-            .unwrap();
+        db.write(move |c| {
+            let mut args = edit(id);
+            args.description = Some("My agenda".into());
+            repo::calendar::update_local_fields(c, &args, &[])?;
+            crate::event_editor::apply_in(
+                c,
+                id,
+                None,
+                &crate::calendar::editor::EventEditorPatch {
+                    categories: Some(vec!["Keep my edit".into()]),
+                    html: Some("<p><b>My agenda</b></p>".into()),
+                    rrule: Some("FREQ=WEEKLY;COUNT=4".into()),
+                    reminders: Some(vec![5, 60]),
+                },
+            )
+        })
+        .await
+        .unwrap();
 
         let precondition = DavResponse {
             dav: None,
@@ -1464,6 +1488,34 @@ mod tests {
         let summaries: Vec<_> = events.iter().filter_map(|e| e.summary.clone()).collect();
         assert!(summaries.iter().any(|s| s == "Server truth"));
         assert!(summaries.iter().any(|s| s.contains("(conflict copy)")));
+        let conflict = events
+            .iter()
+            .find(|e| {
+                e.summary
+                    .as_deref()
+                    .is_some_and(|s| s.contains("(conflict copy)"))
+            })
+            .unwrap();
+        assert_eq!(
+            conflict.account_id, 0,
+            "a conflict copy never returns to the server"
+        );
+        assert_eq!(conflict.rrule.as_deref(), Some("FREQ=WEEKLY;COUNT=4"));
+        let conflict_id = conflict.id;
+        db.read(move |c| {
+            let row = repo::calendar::sync_row_for(c, conflict_id)?.unwrap();
+            let details = crate::calendar::editor::read(
+                row.ical_raw.as_deref().unwrap(),
+                &row.ical_uid,
+                None,
+            );
+            assert_eq!(details.categories, vec!["Keep my edit"]);
+            assert!(details.html.unwrap().contains("<b>My agenda</b>"));
+            assert_eq!(row.chosen_reminders, Some(vec![5, 60]));
+            Ok(())
+        })
+        .await
+        .unwrap();
         assert!(
             db.read(|c| repo::calendar::dirty_rows(c, 1))
                 .await
@@ -2972,6 +3024,72 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(waiting, 0);
+    }
+
+    #[tokio::test]
+    async fn a_second_save_during_create_keeps_the_uploaded_alarms_on_the_next_put() {
+        let (db, _dir) = seed_db().await;
+        let bus = EventBus::new();
+        let push = db
+            .write(|c| {
+                let id = repo::calendar::insert_local(
+                    c,
+                    1,
+                    Some(10),
+                    "slow@test",
+                    "Fresh",
+                    None,
+                    None,
+                    None,
+                    "me@test.dev",
+                    &[],
+                    5_000,
+                    6_000,
+                    false,
+                )?;
+                repo::calendar::mark_dirty(c, id)?;
+                repo::event_reminders::choose(c, id, &[5, 60])?;
+                let push = crate::caldav::route::pending(c, 1, &[15], &Default::default())?
+                    .pushes
+                    .into_values()
+                    .flatten()
+                    .next()
+                    .unwrap();
+                repo::calendar::update_local_fields(c, &edit(id), &[])?;
+                Ok(push)
+            })
+            .await
+            .unwrap();
+        let t = MockTransport::new(
+            (0..2)
+                .map(|_| DavResponse {
+                    status: 201,
+                    etag: Some("\"ok\"".into()),
+                    ..Default::default()
+                })
+                .collect(),
+        );
+        push_row(&db, &bus, &t, 1, "me@test.dev", &push)
+            .await
+            .unwrap();
+        let row = row_of(&db, push.row.event.id).await;
+        assert!(row.chosen_reminders.is_none());
+        let local = row.ical_raw.unwrap();
+        assert!(local.contains("SUMMARY:Edited"));
+        assert!(local.contains("TRIGGER:-PT5M") && local.contains("TRIGGER:-PT1H"));
+        assert!(push_dirty(&db, &bus, &t, 1, "me@test.dev").await.unwrap());
+        let seen = t.seen.lock().unwrap();
+        let first = seen[0].2.as_deref().unwrap();
+        let next = seen[1].2.as_deref().unwrap();
+        assert!(first.contains("SUMMARY:Fresh") && next.contains("SUMMARY:Edited"));
+        assert_eq!(
+            preserved_chunks(first, false),
+            preserved_chunks(&local, false)
+        );
+        assert_eq!(
+            preserved_chunks(next, false),
+            preserved_chunks(&local, false)
+        );
     }
 
     async fn row_of(db: &Db, id: i64) -> SyncRow {

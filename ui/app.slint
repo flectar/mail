@@ -1,4 +1,7 @@
 export { AccountMailPreferences, SignatureChoice } from "components/account-mail-preferences.slint";
+export { CalendarEditorForm } from "components/calendar-editor-extras.slint";
+import { CalendarEditorForm } from "components/calendar-editor-extras.slint";
+export { CalendarDescription } from "components/calendar-description.slint";
 export { CalendarEditorCalendars, CalendarEditorProblem, CalendarEditorTarget, CalendarEditorTimes } from "dialogs/calendar-event-dialog.slint";
 export { DateGridDay, DateStep, DateTimeFields } from "components/date-time-fields.slint";
 import { OpenPgpReader } from "components/account-mail-preferences.slint";
@@ -762,6 +765,7 @@ export global I18n {
         if (key == "Add an event title.") { return @tr("Add an event title."); }
         if (key == "This event changed since you opened it. Open it again to edit it.") { return @tr("This event changed since you opened it. Open it again to edit it."); }
         if (key == "Could not save event: {}") { return @tr("Could not save event: {}", argument); }
+        if (key == "Could not load event details: {}") { return @tr("Could not load event details: {}", argument); }
         if (key == "Event saved, but refresh failed: {}") { return @tr("Event saved, but refresh failed: {}", argument); }
         if (key == "Event saved on this device only. It will not sync to a calendar server.") { return @tr("Event saved on this device only. It will not sync to a calendar server."); }
         if (key == "Event saved. Changes are queued for its calendar server.") { return @tr("Event saved. Changes are queued for its calendar server."); }
@@ -1512,6 +1516,7 @@ export component AppWindow inherits Window {
     in-out property <bool> calendar_sidebar_collapsed: false;
     in-out property <string> calendar_view_mode: "week";
     in-out property <bool> calendar_editor_open: false;
+    changed calendar_editor_open => { if !root.calendar_editor_open { CalendarEditorForm.closed(); } }
     // The event editor belongs to the calendar. Another screen, shown from a
     // tab, keeps the editor open for when the calendar shows again.
     out property <bool> calendar_editor_shown: root.calendar_editor_open && root.active_view == "calendar";
@@ -2131,7 +2136,7 @@ export component AppWindow inherits Window {
         } else if step == "composer" {
             root.compose-back-request += 1;
         } else if step == "calendar-editor" {
-            root.calendar_editor_open = false;
+            CalendarEditorForm.confirm-discard = true;
         } else if step == "settings" {
             root.close-settings();
         } else if step == "mail-folders" {

@@ -87,14 +87,15 @@ where
     });
 
     let weak = component.as_weak();
+    let mode_timing = Rc::clone(&timing);
     times.on_mode_changed(move || {
         let Some(component) = weak.upgrade() else {
             return;
         };
         let times = component.global::<CalendarEditorTimes>();
         let fields = fields(&times);
-        let _ = timing.borrow_mut().mode_changed(&fields);
-        check(&times, &timing.borrow(), &fields);
+        let _ = mode_timing.borrow_mut().mode_changed(&fields);
+        check(&times, &mode_timing.borrow(), &fields);
     });
 }
 

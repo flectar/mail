@@ -28,6 +28,8 @@ thiserror.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 chrono.workspace = true
+jiff = { version = "1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+iana-time-zone = "0.1"
 
 # email protocols
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }

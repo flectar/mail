@@ -4,9 +4,11 @@
 //! then an incremental calendarView delta pull per enabled calendar, sharing
 //! the CalDAV task loop, tables and event bus.
 //!
-//! calendarView expands recurring series into occurrences server-side, so no
-//! RRULE handling happens here: each occurrence is stored as its own row
-//! (rrule stays NULL and the local expander skips them). The delta link is
+//! calendarView expands recurring series into occurrences server-side, so
+//! each occurrence is stored as its own row (rrule stays NULL and the local
+//! expander skips them). Locally authored series retain their master as the
+//! edit target; materialized instances supply their real times and fields.
+//! The delta link is
 //! kept in the calendar's `sync_token` column; a `410 Gone` restarts from a
 //! fresh window.
 
@@ -15,6 +17,7 @@ use std::collections::HashMap;
 use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
 use crate::caldav::task::QueuedAcknowledgement;
+use crate::calendar::editor::event_copy as graph_event_copy;
 use crate::calendar::{IcsAttendee, IcsEvent, meeting_link_in};
 use crate::db::Db;
 use crate::db::repo;
@@ -45,13 +48,14 @@ pub async fn sync_connection(
     pushes: &[PendingPush],
 ) -> Result<Synced> {
     let owner = Owner::Account(account_id);
-    let pushed = push_routed(db, owner, token, pushes).await?;
+    let (pushed, push_error) = push_routed(db, owner, token, pushes).await?;
 
     let calendars = db
         .read(move |conn| repo::caldav::connection_calendars(conn, connection_id))
         .await?;
     let mut synced = Synced {
         changed: pushed,
+        calendar_error: push_error,
         ..Synced::default()
     };
     for cal in calendars.into_iter().filter(|c| c.enabled) {
@@ -76,16 +80,30 @@ pub async fn sync_connection(
 /// the fields edited here, so a field changed in Outlook meanwhile keeps
 /// Outlook's change unless it was edited here too; the next pull reconciles
 /// the row.
-async fn push_routed(db: &Db, owner: Owner, token: &str, pushes: &[PendingPush]) -> Result<bool> {
+async fn push_routed(
+    db: &Db,
+    owner: Owner,
+    token: &str,
+    pushes: &[PendingPush],
+) -> Result<(bool, Option<String>)> {
     let mut any = false;
+    let mut error = None;
     for push in pushes {
         match push_row(db, owner, token, push).await {
             Ok(()) => any = true,
             Err(error @ (CoreError::NeedsReauth | CoreError::Offline)) => return Err(error),
-            Err(e) => tracing::warn!("graph push of event {} failed: {e}", push.row.event.id),
+            Err(e) => {
+                tracing::warn!("graph push of event {} failed: {e}", push.row.event.id);
+                error.get_or_insert_with(|| {
+                    format!(
+                        "{}: {e}",
+                        push.row.event.summary.as_deref().unwrap_or("Outlook event"),
+                    )
+                });
+            }
         }
     }
-    Ok(any)
+    Ok((any, error))
 }
 
 async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Result<()> {
@@ -95,8 +113,15 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
         if let Some(href) = &row.caldav_href {
             graph::delete_calendar_event(owner, token, href).await?;
         }
-        db.write(move |conn| repo::calendar::hard_delete(conn, event_id))
-            .await?;
+        let href = row.caldav_href.clone();
+        let calendar_id = push.calendar.id;
+        db.write(move |conn| {
+            if let Some(href) = href {
+                repo::calendar::delete_by_href(conn, calendar_id, &href)?;
+            }
+            repo::calendar::hard_delete(conn, event_id)
+        })
+        .await?;
         return Ok(());
     }
 
@@ -106,13 +131,15 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
             // Only what was edited here, so Outlook keeps the rest as it has
             // it, such as the body's formatting, the time zone or the room.
             if !row.edited.is_empty() {
-                let ev = graph_event(&row.event, row.edited);
+                let mut ev = graph_event(&row.event, row.edited);
+                editor_fields(&mut ev, row, row.edited)?;
                 graph::update_calendar_event(owner, token, href, &ev).await?;
             }
             href.clone()
         }
         None => {
             let mut ev = graph_event(&row.event, EditedFields::ALL);
+            editor_fields(&mut ev, row, EditedFields::ALL)?;
             // A new event leaves out what it doesn't have.
             ev.location = ev.location.filter(Option::is_some);
             ev.body = ev.body.filter(|body| !body.is_empty());
@@ -127,9 +154,20 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
         }
     };
     let sequence = row.sequence;
-    let carried = push.carried_choice().map(<[i64]>::to_vec);
+    let raw = crate::caldav::push::build_put_body(row, None);
+    // The local master is not returned by calendarView. Keep the default
+    // sent on creation too, for occurrences not materialized yet.
+    let carried = row.caldav_href.is_none().then(|| push.reminders.clone());
     db.write(move |conn| {
-        repo::calendar::clear_dirty_set_etag(conn, event_id, sequence, calendar_id, &id, None, "")?;
+        repo::calendar::clear_dirty_set_etag(
+            conn,
+            event_id,
+            sequence,
+            calendar_id,
+            &id,
+            None,
+            &raw,
+        )?;
         if let Some(chosen) = &carried {
             repo::event_reminders::chosen_reached_server(conn, event_id, chosen, true)?;
         }
@@ -141,7 +179,10 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
 
 /// The `fields` of `ev` as Outlook takes them. A field emptied here empties
 /// Outlook's.
-fn graph_event(ev: &crate::models::CalendarEvent, fields: EditedFields) -> graph::GraphEvent<'_> {
+pub(crate) fn graph_event(
+    ev: &crate::models::CalendarEvent,
+    fields: EditedFields,
+) -> graph::GraphEvent<'_> {
     graph::GraphEvent {
         subject: fields
             .any(EditedFields::SUMMARY)
@@ -170,7 +211,77 @@ fn graph_event(ev: &crate::models::CalendarEvent, fields: EditedFields) -> graph
                 .collect()
         }),
         reminder: None,
+        ..Default::default()
     }
+}
+
+pub(crate) fn editor_fields(
+    ev: &mut graph::GraphEvent<'_>,
+    row: &SyncRow,
+    fields: EditedFields,
+) -> Result<()> {
+    editor_fields_at(ev, row, fields, None)
+}
+
+fn editor_fields_at(
+    ev: &mut graph::GraphEvent<'_>,
+    row: &SyncRow,
+    fields: EditedFields,
+    occurrence: Option<i64>,
+) -> Result<()> {
+    let details = crate::calendar::editor::read(
+        row.ical_raw.as_deref().unwrap_or_default(),
+        &row.ical_uid,
+        occurrence,
+    );
+    if fields.any(EditedFields::DESCRIPTION | EditedFields::JOIN_URL)
+        && let Some(mut html) = details.html
+    {
+        if let Some(link) = row.event.join_url.as_deref().filter(|link| {
+            !html.contains(link)
+                && graph::html_meeting_link(&html).as_deref() != Some(*link)
+                && !crate::mime::html_to_text(&html).contains(*link)
+        }) {
+            html.push_str("<p>");
+            html.push_str(
+                &link
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;"),
+            );
+            html.push_str("</p>");
+        }
+        ev.body = Some(html);
+        ev.html = true;
+    }
+    if fields.any(EditedFields::CATEGORIES) {
+        ev.categories = Some(details.categories);
+    }
+    if fields.any(EditedFields::RECURRENCE) {
+        ev.recurrence = Some(crate::calendar::editor::graph_recurrence_in(
+            details.rrule.as_deref(),
+            row.event.starts_at,
+            crate::calendar::editor::time_zone(
+                row.ical_raw.as_deref().unwrap_or_default(),
+                &row.ical_uid,
+            )
+            .as_deref(),
+        )?);
+    }
+    if details.rrule.is_some() && fields.any(EditedFields::RECURRENCE | EditedFields::TIMES) {
+        ev.time_zone = crate::calendar::editor::time_zone(
+            row.ical_raw.as_deref().unwrap_or_default(),
+            &row.ical_uid,
+        );
+        if occurrence.is_none() {
+            ev.times = Some(graph::GraphTimes {
+                start_ms: row.event.starts_at,
+                end_ms: row.event.ends_at.unwrap_or(row.event.starts_at + 1_800_000),
+                all_day: row.event.all_day,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// How Outlook invites a guest: rooms and equipment as resources, and
@@ -280,14 +391,24 @@ async fn sync_calendar(
                         if ev.start_ms == 0 || ev.event_type.as_deref() == Some("seriesMaster") {
                             continue;
                         }
-                        let ics = ics_event(ev);
+                        let mut ics = ics_event(ev);
+                        let master = ev
+                            .series_master_id
+                            .as_deref()
+                            .map(|id| repo::calendar::local_graph_master(&tx, calendar_id, id))
+                            .transpose()?
+                            .flatten();
+                        if let Some(master) = &master {
+                            ics.recurrence_id_ms = original_start(ev, master);
+                        }
+                        let raw = graph_event_copy(&ics, &ev.editor)?;
                         let inserted = repo::calendar::upsert_remote(
                             &tx,
                             account_id,
                             calendar_id,
                             &ev.id,
                             ev.etag.as_deref().unwrap_or(""),
-                            "",
+                            &raw,
                             &ics,
                         )?;
                         if inserted && fresh.len() < MAX_NEW_EVENT_NOTIFICATIONS {
@@ -309,6 +430,9 @@ async fn sync_calendar(
                                 master,
                                 &series,
                             )?;
+                        }
+                        if let Some(master) = &master {
+                            keep_graph_exception(&tx, master, ev, &ics)?;
                         }
                     }
                     tx.commit()?;
@@ -351,6 +475,259 @@ async fn sync_calendar(
     })
     .await?;
     Ok((changed_any, new_events))
+}
+
+fn original_start(ev: &graph::DeltaEvent, master: &SyncRow) -> Option<i64> {
+    let original = ev
+        .original_start_ms
+        .or_else(|| (ev.event_type.as_deref() == Some("occurrence")).then_some(ev.start_ms))?;
+    if !master.event.all_day {
+        return Some(original);
+    }
+    // Graph's all-day originalStart is an instant in the creation zone;
+    // our DATE recurrence IDs name UTC midnight on that calendar day.
+    crate::caldav::rrule::expand(
+        master.event.rrule.as_deref()?,
+        master.event.starts_at,
+        master
+            .event
+            .ends_at
+            .unwrap_or(master.event.starts_at + 86_400_000)
+            - master.event.starts_at,
+        true,
+        master.ical_raw.as_deref(),
+        original - 86_400_000,
+        original + 86_400_000,
+    )?
+    .into_iter()
+    .min_by_key(|occurrence| (occurrence.original - original).abs())
+    .map(|occurrence| occurrence.original)
+}
+
+/// Keep only real server exceptions in the master, under its own UID. Ordinary
+/// occurrences remain provider rows, not hundreds of artificial overrides.
+fn keep_graph_exception(
+    conn: &rusqlite::Connection,
+    master: &SyncRow,
+    remote: &graph::DeltaEvent,
+    instance: &IcsEvent,
+) -> Result<()> {
+    let (Some(raw), Some(original)) = (master.ical_raw.as_deref(), instance.recurrence_id_ms)
+    else {
+        return Ok(());
+    };
+    let mut copy = crate::calendar::editor::without_graph_override(raw, &master.ical_uid, original);
+    if remote.event_type.as_deref() == Some("exception") {
+        let mut exception = instance.clone();
+        exception.uid = master.ical_uid.clone();
+        let incoming = graph_event_copy(&exception, &remote.editor)?;
+        if let Some(merged) =
+            crate::calendar::merge_occurrences(&copy, &incoming, &master.ical_uid, false)
+        {
+            copy = merged;
+        }
+    }
+    if copy != raw {
+        repo::calendar::set_occurrence_copy(conn, master.event.id, None, &copy)?;
+    }
+    Ok(())
+}
+
+/// Apply one queued occurrence action to the real Graph instance, including
+/// changes queued before create. A missing master/instance waits, never counts
+/// as a successful no-op.
+pub(crate) async fn change_occurrence(
+    db: &Db,
+    token: &str,
+    account_id: i64,
+    master: &SyncRow,
+    queued: &crate::caldav::task::QueuedOccurrence,
+) -> Result<bool> {
+    if !master.event.is_local {
+        return Err(CoreError::Other(
+            "only Outlook series created here can be edited".into(),
+        ));
+    }
+    let Some(series) = master.caldav_href.as_deref() else {
+        return Err(CoreError::Offline);
+    };
+    let master_id = master.event.id;
+    let original = queued.occurrence;
+    let instance = db
+        .read(move |conn| {
+            let master = repo::calendar::sync_row_for(conn, master_id)?;
+            master
+                .as_ref()
+                .map(|master| repo::calendar::graph_occurrence_row(conn, master, original))
+                .transpose()
+                .map(Option::flatten)
+        })
+        .await?;
+    let owner = Owner::Account(account_id);
+    let target = match instance.as_ref().and_then(|row| row.caldav_href.clone()) {
+        Some(id) => id,
+        None => {
+            let moved_to = master
+                .ical_raw
+                .as_deref()
+                .and_then(|raw| crate::calendar::occurrence_start(raw, original))
+                .unwrap_or(original);
+            let id = graph::occurrence_id(
+                owner,
+                token,
+                series,
+                original,
+                moved_to,
+                master.event.all_day,
+            )
+            .await?;
+            match id {
+                Some(id) => id,
+                None => {
+                    let calendar_id = master.event.calendar_id;
+                    let at = [master.ical_raw.as_deref(), master.server_raw.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .flat_map(crate::calendar::parse_ics)
+                        .filter(|event| {
+                            event.uid == master.ical_uid && event.recurrence_id_ms.is_none()
+                        })
+                        .filter_map(|event| event.dtstamp_ms)
+                        .map(|stamp| stamp.saturating_add(1_000))
+                        .fold(queued.at, i64::max);
+                    // A partial/failed delta never advances last_synced_at.
+                    // A pull before create succeeded doesn't count either:
+                    // its acknowledgement persists a fresh master DTSTAMP.
+                    // That stamp has second precision, so wait beyond its
+                    // whole second before spending bounded retries.
+                    let pulled = db
+                        .read(move |conn| {
+                            let Some(id) = calendar_id else {
+                                return Ok(false);
+                            };
+                            Ok(repo::caldav::get_calendar(conn, id)?
+                                .and_then(|calendar| calendar.last_synced_at)
+                                .is_some_and(|synced| synced > at))
+                        })
+                        .await?;
+                    return Err(if pulled {
+                        CoreError::Other("Outlook no longer contains this occurrence; reopen the series to review the change".into())
+                    } else {
+                        CoreError::Offline
+                    });
+                }
+            }
+        }
+    };
+    let Some(change) = &queued.change else {
+        graph::delete_calendar_event(owner, token, &target).await?;
+        if let Some(calendar) = master.event.calendar_id {
+            db.write(move |conn| repo::calendar::delete_by_href(conn, calendar, &target))
+                .await?;
+        }
+        return Ok(true);
+    };
+    let raw = master
+        .ical_raw
+        .as_deref()
+        .ok_or_else(|| CoreError::Other("the repeating event's calendar copy is missing".into()))?;
+    // When only a meeting link/body field changed, retain the actual
+    // instance's other body fields and HTML, not a stale master description.
+    let mut baseline = raw.to_owned();
+    if let Some(instance) = &instance
+        && let Some(raw) = instance.ical_raw.as_deref()
+        && let Some(mut event) = crate::calendar::parse_ics(raw).into_iter().next()
+    {
+        let details = crate::calendar::editor::read(raw, &instance.ical_uid, Some(original));
+        event.uid = master.ical_uid.clone();
+        event.recurrence_id_ms = Some(original);
+        let incoming = graph_event_copy(&event, &details)?;
+        baseline =
+            crate::calendar::editor::without_graph_override(&baseline, &master.ical_uid, original);
+        baseline =
+            crate::calendar::merge_occurrences(&baseline, &incoming, &master.ical_uid, false)
+                .unwrap_or(baseline);
+    }
+    let raw = queued
+        .applied(&baseline, &master.ical_uid)
+        .ok_or_else(|| CoreError::Other("this occurrence cannot be written to Outlook".into()))?;
+    let occurrence = crate::calendar::edit::occurrence_read(&raw, &master.ical_uid, original)
+        .ok_or_else(|| CoreError::Other("this occurrence is no longer in the series".into()))?;
+    let mut row = master.clone();
+    row.ical_raw = Some(raw);
+    row.event.summary = occurrence.summary.clone();
+    row.event.description = occurrence.description.clone();
+    row.event.location = occurrence.location.clone();
+    row.event.join_url = occurrence.join_url.clone();
+    row.event.starts_at = occurrence.starts_at_ms;
+    row.event.ends_at = occurrence.ends_at_ms;
+    let mut fields = EditedFields::default();
+    for (changed, field) in [
+        (change.summary.is_some(), EditedFields::SUMMARY),
+        (change.location.is_some(), EditedFields::LOCATION),
+        (change.description.is_some(), EditedFields::DESCRIPTION),
+        (change.join_url.is_some(), EditedFields::JOIN_URL),
+        (
+            change.starts_at.is_some() || change.length.is_some(),
+            EditedFields::TIMES,
+        ),
+    ] {
+        if changed {
+            fields = fields | field;
+        }
+    }
+    if let Some(editor) = &change.editor {
+        if editor.html.is_some() {
+            fields = fields | EditedFields::DESCRIPTION;
+        }
+        if editor.categories.is_some() {
+            fields = fields | EditedFields::CATEGORIES;
+        }
+        if editor.rrule.is_some() {
+            return Err(CoreError::Other(
+                "change Outlook's repeating pattern for the whole series".into(),
+            ));
+        }
+    }
+    if !fields.is_empty() {
+        let mut event = graph_event(&row.event, fields);
+        editor_fields_at(&mut event, &row, fields, Some(original))?;
+        graph::update_calendar_event(owner, token, &target, &event).await?;
+        // The action will leave the queue now. Keep its confirmed values in
+        // the materialized instance until the next delta arrives, otherwise
+        // dropping the pending overlay would briefly undo the user's edit.
+        if let Some(calendar) = master.event.calendar_id {
+            let details = crate::calendar::editor::read(
+                row.ical_raw.as_deref().unwrap_or_default(),
+                &master.ical_uid,
+                Some(original),
+            );
+            let mut stored = occurrence;
+            stored.uid = instance
+                .as_ref()
+                .map_or_else(|| target.clone(), |row| row.ical_uid.clone());
+            stored.recurrence_id_ms = Some(original);
+            let raw = graph_event_copy(&stored, &details)?;
+            let series = series.to_owned();
+            let uid = master.ical_uid.clone();
+            let reminder_source = instance.as_ref().map_or(master_id, |row| row.event.id);
+            db.write(move |conn| {
+                // This PATCH did not touch reminders. The synthesized ICS
+                // doesn't carry Graph's separate reminder field.
+                stored.reminder_minutes = conn.query_row(
+                    "SELECT reminder_minutes FROM calendar_events WHERE id = ?1",
+                    [reminder_source],
+                    |row| row.get(0),
+                )?;
+                repo::calendar::upsert_remote(
+                    conn, account_id, calendar, &target, "", &raw, &stored,
+                )?;
+                repo::calendar::set_series_master(conn, calendar, &target, &series, &uid)
+            })
+            .await?;
+        }
+    }
+    Ok(true)
 }
 
 /// The class id every Exchange meeting's GlobalObjectId starts with
@@ -439,7 +816,19 @@ fn ics_event(ev: &graph::DeltaEvent) -> IcsEvent {
         organizer: ev.organizer_email.clone(),
         organizer_name: None,
         dtstamp_ms: None,
-        description: body.and_then(|body| description_from_body(body, join_url.as_deref())),
+        // HTML and plain description are one consistent pair. Only our
+        // plain-text round trip strips the separately appended meeting URL;
+        // stripping it from HTML's text would make valid formatting look stale.
+        description: body.and_then(|body| {
+            description_from_body(
+                body,
+                if ev.editor.html.is_some() {
+                    None
+                } else {
+                    join_url.as_deref()
+                },
+            )
+        }),
         attendees: ev
             .attendees
             .iter()
@@ -464,7 +853,7 @@ fn ics_event(ev: &graph::DeltaEvent) -> IcsEvent {
         sequence: 0,
         rrule: None,
         tzid: None,
-        recurrence_id_ms: None,
+        recurrence_id_ms: ev.original_start_ms,
         starts_at_ms: ev.start_ms,
         ends_at_ms: ev.end_ms,
         all_day: ev.all_day,
@@ -700,6 +1089,10 @@ fn followed(signal: ReminderSignal, reminder: &OutlookReminder, now: i64) -> Opt
 }
 
 #[cfg(test)]
+#[path = "graphcal/tests.rs"]
+mod sync_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -883,6 +1276,7 @@ mod tests {
             ical_uid: Some("plan@example.com".into()),
             event_type: Some("singleInstance".into()),
             series_master_id: None,
+            original_start_ms: None,
             etag: None,
             subject: Some("Planning".into()),
             body: None,
@@ -896,7 +1290,26 @@ mod tests {
             all_day: false,
             cancelled: false,
             reminder_minutes: None,
+            editor: Default::default(),
         }
+    }
+
+    #[test]
+    fn outlook_editor_metadata_joins_the_lossless_calendar_copy() {
+        let mut delta = delta_event();
+        delta.editor.categories = vec!["Work".into(), "Planning".into()];
+        delta.editor.html =
+            Some("<p><b>Agenda</b> <span style=\"color:#b91c1c\">red</span></p>".into());
+        delta.body = delta.editor.html.as_deref().map(crate::mime::html_to_text);
+        let event = ics_event(&delta);
+        let raw = crate::calendar::editor::event_copy(&event, &delta.editor).unwrap();
+        let details = crate::calendar::editor::read(&raw, &event.uid, None);
+        assert_eq!(details.categories, vec!["Work", "Planning"]);
+        assert!(details.html.unwrap().contains("color:#b91c1c"));
+        assert_eq!(
+            crate::calendar::parse_ics(&raw).remove(0).starts_at_ms,
+            event.starts_at_ms
+        );
     }
 
     #[test]
@@ -919,6 +1332,28 @@ mod tests {
         let ev = ics_event(&delta);
         assert_eq!(ev.description.as_deref(), Some("Notes. Notes."));
         assert_eq!(ev.join_url, None);
+    }
+
+    #[test]
+    fn formatted_bodies_keep_their_matching_plain_text_even_with_a_trailing_join_url() {
+        let link = "https://meet.google.com/abc-defg-hij";
+        let html = format!("<p>Agenda</p><p>{link}</p>");
+        let body = crate::mime::html_to_text(&html);
+        let mut delta = delta_event();
+        delta.body = Some(body.clone());
+        delta.editor.html = Some(html);
+        let event = ics_event(&delta);
+        assert_eq!(event.join_url.as_deref(), Some(link));
+        assert_eq!(event.description.as_deref(), Some(body.trim()));
+        let raw = graph_event_copy(&event, &delta.editor).unwrap();
+        assert!(
+            crate::calendar::editor::read(&raw, &event.uid, None)
+                .html
+                .is_some(),
+            "valid formatted Graph bodies must pass stale-HTML detection",
+        );
+        delta.editor.html = None;
+        assert_eq!(ics_event(&delta).description.as_deref(), Some("Agenda"));
     }
 
     #[test]

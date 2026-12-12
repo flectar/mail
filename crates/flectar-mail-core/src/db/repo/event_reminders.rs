@@ -213,6 +213,9 @@ pub struct Source {
     pub raw: Option<String>,
     /// The reminder Microsoft Graph gives it.
     pub reminder_minutes: Option<i64>,
+    /// Graph returns reminders on instances, while the calendar addresses
+    /// locally authored occurrences by master id and RECURRENCE-ID.
+    pub instance_minutes: HashMap<i64, Option<i64>>,
     /// It is in an Outlook calendar, which says whether it reminds.
     pub microsoft: bool,
     /// Its calendar's server has it, so its reminders are the ones there.
@@ -236,13 +239,14 @@ pub fn sources(conn: &Connection, event_ids: &[i64]) -> Result<HashMap<i64, Sour
          FROM calendar_events e
          WHERE e.id IN (SELECT value FROM json_each(?1))",
     )?;
-    let rows = statement
+    let mut rows: HashMap<i64, Source> = statement
         .query_map(params![ids], |row| {
             Ok((
                 row.get(0)?,
                 Source {
                     raw: row.get(1)?,
                     reminder_minutes: row.get(2)?,
+                    instance_minutes: HashMap::new(),
                     microsoft: row.get(3)?,
                     on_server: row.get(4)?,
                     chosen: minutes_column(row.get(5)?),
@@ -250,6 +254,27 @@ pub fn sources(conn: &Connection, event_ids: &[i64]) -> Result<HashMap<i64, Sour
             ))
         })?
         .collect::<rusqlite::Result<_>>()?;
+    if rows.values().any(|source| source.microsoft) {
+        let mut instances = conn.prepare(
+            "SELECT m.id, i.ical_raw, i.reminder_minutes FROM calendar_events m
+             JOIN calendar_events i ON i.calendar_id = m.calendar_id
+                  AND i.series_master_id = m.caldav_href AND i.account_id = m.account_id
+             WHERE m.id IN (SELECT value FROM json_each(?1)) AND m.is_local = 1
+               AND m.rrule IS NOT NULL AND i.deleted = 0 AND i.ical_raw IS NOT NULL
+               AND i.reminder_minutes IS NOT m.reminder_minutes",
+        )?;
+        let mut instances = instances.query([ids])?;
+        while let Some(row) = instances.next()? {
+            if let Some(source) = rows.get_mut(&row.get::<_, i64>(0)?)
+                && source.microsoft
+                && let Some(original) = crate::calendar::parse_ics(&row.get::<_, String>(1)?)
+                    .into_iter()
+                    .find_map(|event| event.recurrence_id_ms)
+            {
+                source.instance_minutes.insert(original, row.get(2)?);
+            }
+        }
+    }
     Ok(rows)
 }
 
@@ -265,7 +290,8 @@ pub(crate) fn minutes_column(text: Option<String>) -> Option<Vec<i64>> {
 const WITH_ITS_SERIES: &str = "(id = ?1
     OR (series_master_id IS NOT NULL
         AND (calendar_id, series_master_id) =
-            (SELECT calendar_id, series_master_id FROM calendar_events WHERE id = ?1)))";
+             (SELECT calendar_id, COALESCE(series_master_id, caldav_href)
+                FROM calendar_events WHERE id = ?1)))";
 
 /// Choose the reminders of an event here, in minutes before it starts.
 pub fn choose(conn: &Connection, event_id: i64, minutes: &[i64]) -> Result<()> {

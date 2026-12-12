@@ -115,7 +115,9 @@ impl EditedFields {
     pub const TIMES: Self = Self(1 << 3);
     pub const ATTENDEES: Self = Self(1 << 4);
     pub const JOIN_URL: Self = Self(1 << 5);
-    pub const ALL: Self = Self((1 << 6) - 1);
+    pub const CATEGORIES: Self = Self(1 << 6);
+    pub const RECURRENCE: Self = Self(1 << 7);
+    pub const ALL: Self = Self((1 << 8) - 1);
 
     pub fn from_bits(bits: i64) -> Self {
         Self(bits & Self::ALL.0)
@@ -132,6 +134,19 @@ impl EditedFields {
     /// Whether any of `fields` is among these.
     pub fn any(self, fields: Self) -> bool {
         self.0 & fields.0 != 0
+    }
+
+    /// A description or category change does not ask guests to reconfirm the
+    /// meeting. Only scheduling changes advance its iTIP SEQUENCE.
+    pub fn reschedules(self) -> bool {
+        self.any(
+            Self::SUMMARY
+                | Self::LOCATION
+                | Self::TIMES
+                | Self::ATTENDEES
+                | Self::JOIN_URL
+                | Self::RECURRENCE,
+        )
     }
 
     /// What an edit of `event` to `args` and `attendees` changes. Text left
@@ -1004,9 +1019,9 @@ pub fn insert_local(
     Ok(conn.last_insert_rowid())
 }
 
-/// Apply a local edit: replace the user-editable fields, bump SEQUENCE, note
-/// which fields changed ([`EditedFields`]), and flag the row dirty so the
-/// push picks it up. A web page that was the meeting link follows it.
+/// Apply a local edit: replace the user-editable fields, advance SEQUENCE for
+/// scheduling changes, note which fields changed ([`EditedFields`]), and flag
+/// the row dirty so the push picks it up. A meeting-link web page follows it.
 pub fn update_local_fields(
     conn: &Connection,
     args: &UpdateEventArgs,
@@ -1022,7 +1037,7 @@ pub fn update_local_fields(
             url = CASE WHEN url = join_url THEN ?5 ELSE url END,
             starts_at = ?6, ends_at = ?7, all_day = ?8, attendees_json = ?9,
             edited_fields = edited_fields | ?10,
-            sequence = sequence + 1, dirty = 1
+            sequence = sequence + ?11, dirty = 1
          WHERE id = ?1",
         params![
             args.event_id,
@@ -1035,6 +1050,7 @@ pub fn update_local_fields(
             args.all_day as i64,
             attendees_to_json(attendees)?,
             edited.bits(),
+            edited.reschedules() as i64,
         ],
     )?;
     Ok(())
@@ -1067,8 +1083,10 @@ pub fn hard_delete(conn: &Connection, event_id: i64) -> Result<()> {
 }
 
 /// After a successful PUT: record the server's identity for the row. The
-/// row is no longer pending when the version that went up, `sequence`, is
-/// still its newest. An edit made meanwhile stays pending and goes up next.
+/// row is no longer pending when the version that went up, `sequence`, and
+/// its non-scheduling fields still match. Those fields don't advance SEQUENCE.
+/// An edit made meanwhile keeps its local copy and goes up over this new
+/// server baseline next.
 pub fn clear_dirty_set_etag(
     conn: &Connection,
     event_id: i64,
@@ -1078,16 +1096,60 @@ pub fn clear_dirty_set_etag(
     etag: Option<&str>,
     ical_raw: &str,
 ) -> Result<()> {
+    let Some(row) = sync_row_for(conn, event_id)? else {
+        return Ok(());
+    };
+    let current = row.sequence == sequence && pushed_copy_matches(&row, ical_raw);
+    let local =
+        (!current && row.caldav_href.is_none() && ical_raw.contains("BEGIN:VALARM")).then(|| {
+            crate::calendar::edit::with_first_alarms(
+                &crate::caldav::push::build_put_body(&row, None),
+                ical_raw,
+                &row.ical_uid,
+            )
+        });
     conn.execute(
         "UPDATE calendar_events SET
-            dirty = CASE WHEN sequence = ?6 THEN 0 ELSE dirty END,
-            edited_fields = CASE WHEN sequence = ?6 THEN 0 ELSE edited_fields END,
-            calendar_id = ?2, caldav_href = ?3, etag = COALESCE(?4, etag), ical_raw = ?5,
-            server_raw = NULL
+            dirty = CASE WHEN ?6 THEN 0 ELSE dirty END,
+            edited_fields = CASE WHEN ?6 THEN 0 ELSE edited_fields END,
+            calendar_id = ?2, caldav_href = ?3, etag = COALESCE(?4, etag),
+            ical_raw = CASE WHEN ?6 THEN ?5 ELSE COALESCE(?7, ical_raw) END,
+            server_raw = CASE WHEN ?6 THEN NULL ELSE ?5 END
          WHERE id = ?1",
-        params![event_id, calendar_id, href, etag, ical_raw, sequence],
+        params![event_id, calendar_id, href, etag, ical_raw, current, local],
     )?;
     Ok(())
+}
+
+/// SEQUENCE doesn't cover metadata or independently changed occurrences.
+/// Compare the public copy using the existing answer-only comparison, plus
+/// editor metadata, not its fresh DTSTAMP or carried private alarms.
+fn pushed_copy_matches(row: &SyncRow, pushed: &str) -> bool {
+    let current = crate::caldav::push::build_put_body(row, None);
+    if crate::calendar::edit::answered_meanwhile(&current, &current, pushed, &row.ical_uid)
+        .is_none()
+    {
+        return false;
+    }
+    let metadata = |raw: &str| {
+        let mut values = crate::calendar::parse_ics(raw)
+            .into_iter()
+            .filter(|event| event.uid == row.ical_uid)
+            .map(|event| {
+                let details =
+                    crate::calendar::editor::read(raw, &row.ical_uid, event.recurrence_id_ms);
+                (
+                    event.recurrence_id_ms,
+                    event.description.filter(|text| !text.is_empty()),
+                    details.html,
+                    details.categories,
+                )
+            })
+            .collect::<Vec<_>>();
+        values.sort_by_key(|value| value.0);
+        values
+    };
+    metadata(&current) == metadata(pushed)
 }
 
 /// The server's newer copy of an event whose edit here waits to go up, when
@@ -1289,6 +1351,186 @@ pub fn series_master_of(conn: &Connection, event_id: i64) -> Result<Option<Strin
         .flatten())
 }
 
+/// A Graph master authored on this device. UID or organizer equality is
+/// deliberately insufficient: only the server ID saved after our own create,
+/// in this exact calendar, proves that an occurrence may edit this master.
+pub(crate) fn local_graph_master(
+    conn: &Connection,
+    calendar_id: i64,
+    graph_id: &str,
+) -> Result<Option<SyncRow>> {
+    let id = conn
+        .query_row(
+            "SELECT e.id FROM calendar_events e
+             JOIN calendars c ON c.id = e.calendar_id
+             JOIN calendar_connections connection ON connection.id = c.connection_id
+             WHERE e.calendar_id = ?1 AND e.caldav_href = ?2 AND e.is_local = 1
+               AND e.rrule IS NOT NULL AND e.deleted = 0 AND connection.kind = 'microsoft'
+             LIMIT 1",
+            params![calendar_id, graph_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?;
+    id.map(|id| sync_row_for(conn, id))
+        .transpose()
+        .map(Option::flatten)
+}
+
+/// The real Graph instance backing one occurrence of a locally authored
+/// master. The instance retains its own UID/server ID; only list entries are
+/// proxies, never persisted rows.
+pub(crate) fn graph_occurrence_row(
+    conn: &Connection,
+    master: &SyncRow,
+    original: i64,
+) -> Result<Option<SyncRow>> {
+    let (Some(calendar), Some(href)) = (master.event.calendar_id, master.caldav_href.as_deref())
+    else {
+        return Ok(None);
+    };
+    let mut statement = conn.prepare(
+        "SELECT id, ical_raw FROM calendar_events
+         WHERE calendar_id = ?1 AND series_master_id = ?2 AND deleted = 0",
+    )?;
+    let rows = statement
+        .query_map(params![calendar, href], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, raw) in rows {
+        if raw.as_deref().is_some_and(|raw| {
+            crate::calendar::parse_ics(raw)
+                .iter()
+                .any(|event| event.recurrence_id_ms == Some(original))
+        }) {
+            return sync_row_for(conn, id);
+        }
+    }
+    Ok(None)
+}
+
+/// Expose real server instances with a local master's edit target, without
+/// granting edit rights to unrelated Microsoft events or expanding instances
+/// a second time. Pending whole-series edits/deletions take precedence over
+/// stale server instances; otherwise their times and exception fields prevail.
+pub(crate) fn graph_occurrence_proxies(
+    conn: &Connection,
+    events: &mut Vec<CalendarEvent>,
+    start_ms: i64,
+    end_ms: i64,
+) -> Result<()> {
+    let mut proxies = std::collections::HashMap::new();
+    let mut hidden = std::collections::HashSet::new();
+    let mut accounts = std::collections::HashSet::new();
+    let mut statement = conn.prepare(
+        "SELECT occurrence.id, occurrence.ical_raw, master.id, master.rrule,
+                master.dirty = 1 OR master.deleted = 1, master.account_id
+         FROM calendar_events occurrence
+         JOIN calendar_events master ON master.calendar_id = occurrence.calendar_id
+              AND master.caldav_href = occurrence.series_master_id
+              AND master.account_id = occurrence.account_id
+         JOIN calendars c ON c.id = master.calendar_id
+         JOIN calendar_connections connection ON connection.id = c.connection_id
+          WHERE master.is_local = 1 AND occurrence.deleted = 0
+            AND connection.kind = 'microsoft' AND c.enabled = 1",
+    )?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, bool>(4)?,
+                row.get::<_, i64>(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, raw, master, rrule, pending, account) in rows {
+        if pending {
+            hidden.insert(id);
+            continue;
+        }
+        let Some(rrule) = rrule else {
+            continue;
+        };
+        if let Some(original) = raw.as_deref().and_then(|raw| {
+            crate::calendar::parse_ics(raw)
+                .into_iter()
+                .find_map(|event| event.recurrence_id_ms)
+        }) {
+            proxies.insert(id, (master, rrule, original));
+            accounts.insert(account);
+        }
+    }
+    let mut waiting = Vec::new();
+    for account in accounts {
+        waiting.extend(
+            super::actions::waiting_occurrences(conn, account)?
+                .into_iter()
+                .filter_map(|payload| {
+                    serde_json::from_value::<crate::caldav::task::QueuedOccurrence>(payload).ok()
+                }),
+        );
+    }
+    // list_range sees the server time. Include candidates moved into an
+    // otherwise empty window, then test the effective span after replay.
+    for change in &waiting {
+        if change
+            .change
+            .as_ref()
+            .is_some_and(|c| c.starts_at.is_some() || c.length.is_some())
+            && let Some((&id, _)) = proxies.iter().find(|(_, (master, _, original))| {
+                *master == change.event_id && *original == change.occurrence
+            })
+            && !events.iter().any(|event| event.id == id)
+            && let Some(event) = get(conn, id)?
+        {
+            events.push(event);
+        }
+    }
+    events.retain_mut(|event| {
+        if hidden.contains(&event.id) {
+            return false;
+        }
+        let Some((master, rrule, original)) = proxies.get(&event.id) else {
+            return true;
+        };
+        event.id = *master;
+        event.is_local = true;
+        event.rrule = Some(rrule.clone());
+        event.recurrence_id = Some(*original);
+        // A pending edit stays visible while Graph still has the old copy.
+        for queued in waiting
+            .iter()
+            .filter(|queued| queued.event_id == *master && queued.occurrence == *original)
+        {
+            let Some(change) = &queued.change else {
+                return false;
+            };
+            if let Some(value) = &change.summary {
+                event.summary = Some(value.clone());
+            }
+            if let Some(value) = &change.location {
+                event.location = Some(value.clone());
+            }
+            if let Some(value) = &change.description {
+                event.description = Some(value.clone());
+            }
+            if let Some(value) = &change.join_url {
+                event.join_url = Some(value.clone());
+            }
+            let length = change
+                .length
+                .or(event.ends_at.map(|end| end - event.starts_at));
+            event.starts_at = change.starts_at.unwrap_or(event.starts_at);
+            event.ends_at = length.map(|length| event.starts_at + length);
+        }
+        event.starts_at < end_ms && event.ends_at.unwrap_or(event.starts_at) >= start_ms
+    });
+    Ok(())
+}
+
 /// Rows with unsynced local changes (edits and tombstones) for one account.
 /// Deleted mail-invite rows that no CalDAV collection ever adopted are
 /// terminal tombstones with nothing to delete remotely - the push paths must
@@ -1421,8 +1663,8 @@ pub fn held_series(conn: &Connection, event_id: i64) -> Result<Option<(String, i
 /// The event's copy with one of its occurrences changed or deleted (see
 /// [`crate::caldav::task::QueuedOccurrence`]), before it goes to the server
 /// or as it went (`etag`, its version there). The series' own fields stay as
-/// they are. Its SEQUENCE stays at least the copy's, and above it while an
-/// edit of the series is still to go up over this copy.
+/// they are. Its SEQUENCE stays at least the copy's; changing an occurrence
+/// must not reschedule the series just because a series edit is pending.
 pub fn set_occurrence_copy(
     conn: &Connection,
     event_id: i64,
@@ -1435,7 +1677,7 @@ pub fn set_occurrence_copy(
         .map_or(0, |series| series.sequence);
     conn.execute(
         "UPDATE calendar_events SET etag = COALESCE(?2, etag), ical_raw = ?3,
-            sequence = MAX(sequence, ?4 + dirty),
+            sequence = MAX(sequence, ?4),
             server_raw = CASE WHEN ?2 IS NULL THEN server_raw ELSE NULL END
          WHERE id = ?1",
         params![event_id, etag, ical_raw, sequence],
@@ -2784,7 +3026,8 @@ mod tests {
                 | EditedFields::ATTENDEES
         );
         let row = sync_row_for(&c, id).unwrap().unwrap();
-        clear_dirty_set_etag(&c, id, row.sequence, cal, "graph-id", None, "").unwrap();
+        let body = crate::caldav::push::build_put_body(&row, None);
+        clear_dirty_set_etag(&c, id, row.sequence, cal, "graph-id", None, &body).unwrap();
         assert!(edited(&c).is_empty());
         assert!(dirty_rows(&c, 1).unwrap().is_empty());
     }
@@ -2825,20 +3068,26 @@ mod tests {
         };
         update_local_fields(&c, &edit("Review", None), &[]).unwrap();
         let pushed = dirty_rows(&c, 1).unwrap().remove(0);
+        let pushed_body = crate::caldav::push::build_put_body(&pushed, None);
         assert_eq!(pushed.edited, EditedFields::SUMMARY);
 
         // Edited again while the first edit is on its way.
         update_local_fields(&c, &edit("Review", Some("Room 1")), &[]).unwrap();
-        clear_dirty_set_etag(&c, id, pushed.sequence, cal, "graph-id", None, "").unwrap();
+        let newer_body =
+            crate::caldav::push::build_put_body(&sync_row_for(&c, id).unwrap().unwrap(), None);
+        set_series_copy(&c, id, &newer_body, None).unwrap();
+        clear_dirty_set_etag(&c, id, pushed.sequence, cal, "graph-id", None, &pushed_body).unwrap();
 
         let rows = dirty_rows(&c, 1).unwrap();
         assert_eq!(rows.len(), 1, "the newer edit still waits");
         assert_eq!(rows[0].caldav_href.as_deref(), Some("graph-id"));
+        assert_eq!(rows[0].ical_raw.as_deref(), Some(newer_body.as_str()));
+        assert_eq!(rows[0].server_raw.as_deref(), Some(pushed_body.as_str()));
         assert_eq!(
             rows[0].edited,
             EditedFields::SUMMARY | EditedFields::LOCATION
         );
-        clear_dirty_set_etag(&c, id, rows[0].sequence, cal, "graph-id", None, "").unwrap();
+        clear_dirty_set_etag(&c, id, rows[0].sequence, cal, "graph-id", None, &newer_body).unwrap();
         assert!(dirty_rows(&c, 1).unwrap().is_empty());
     }
 
@@ -2916,7 +3165,8 @@ mod tests {
         );
 
         // Successful push clears dirty and records server identity.
-        clear_dirty_set_etag(&c, id, 1, cal, "/cal/u1.ics", Some("\"e2\""), "ICSDATA").unwrap();
+        let body = crate::caldav::push::build_put_body(&rows[0], None);
+        clear_dirty_set_etag(&c, id, 1, cal, "/cal/u1.ics", Some("\"e2\""), &body).unwrap();
         assert!(dirty_rows(&c, 1).unwrap().is_empty());
         let row = sync_row_for(&c, id).unwrap().unwrap();
         assert_eq!(row.etag.as_deref(), Some("\"e2\""));

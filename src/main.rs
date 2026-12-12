@@ -28,6 +28,7 @@ pub use browser::ExternalUrlOpener;
 mod calendar;
 mod calendar_editor;
 mod calendar_editor_times;
+mod calendar_form;
 mod calendar_layout;
 mod compose_controller;
 mod compose_editor;
@@ -3310,10 +3311,81 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // the user changed since.
     let calendar_editing_opened = Rc::new(RefCell::new(None::<LocalCalendarEvent>));
     let calendar_editor_timing = Rc::new(RefCell::new(calendar_editor::EditorTiming::default()));
+    let calendar_editor_form = calendar_form::install(&app);
     calendar_editor_times::install(&app, Rc::clone(&calendar_editor_timing));
     // Date and time fields write and read the UI language's formats.
     date_fields_ui::install(&app, date_format::current);
     date_fields_ui::set_today(&app, Local::now().date_naive());
+
+    let app_for_categories = app.as_weak();
+    let inbox_for_categories = Rc::clone(&state);
+    let runtime_for_categories = runtime.clone();
+    app.global::<CalendarEditorForm>()
+        .on_request_category_suggestions(move || {
+            let Some(app) = app_for_categories.upgrade() else {
+                return;
+            };
+            let form = app.global::<CalendarEditorForm>();
+            form.invoke_refresh_reminder_defaults();
+            // A destination change must never retain another calendar's hints.
+            form.set_category_suggestions(ModelRc::default());
+            let targets = app.global::<CalendarEditorCalendars>();
+            let Some(target) = usize::try_from(targets.get_current_index())
+                .ok()
+                .and_then(|index| targets.get_targets().row_data(index))
+            else {
+                return;
+            };
+            let Ok(account_id) = target.account_id.parse::<i64>() else {
+                return;
+            };
+            let calendar_id = if target.local {
+                None
+            } else {
+                let Ok(id) = target.calendar_id.parse::<i64>() else {
+                    return;
+                };
+                Some(id)
+            };
+            let Some(core) = inbox_for_categories.borrow().core.clone() else {
+                return;
+            };
+            let weak = app.as_weak();
+            runtime_for_categories.spawn(async move {
+                let result = core
+                    .event_category_suggestions(account_id, calendar_id)
+                    .await;
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    let targets = app.global::<CalendarEditorCalendars>();
+                    let current = usize::try_from(targets.get_current_index())
+                        .ok()
+                        .and_then(|index| targets.get_targets().row_data(index));
+                    if !app.get_calendar_editor_open()
+                        || current.is_none_or(|target| {
+                            target.account_id.parse::<i64>().ok() != Some(account_id)
+                                || (if target.local {
+                                    None
+                                } else {
+                                    target.calendar_id.parse::<i64>().ok()
+                                }) != calendar_id
+                        })
+                    {
+                        return;
+                    }
+                    match result {
+                        Ok(categories) => app
+                            .global::<CalendarEditorForm>()
+                            .set_category_suggestions(ModelRc::new(VecModel::from(
+                                categories.into_iter().map(Into::into).collect::<Vec<_>>(),
+                            ))),
+                        Err(error) => undo::warn(
+                            &app,
+                            UiMessage::detail("Could not load calendar: {}", error),
+                        ),
+                    }
+                });
+            });
+        });
 
     // Counts group their digits the way the UI language does.
     app.global::<Numbers>()
@@ -3573,6 +3645,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let editing_occurrence_for_new = Rc::clone(&calendar_editing_occurrence);
     let editing_opened_for_new = Rc::clone(&calendar_editing_opened);
     let timing_for_new = Rc::clone(&calendar_editor_timing);
+    let form_for_new = Rc::clone(&calendar_editor_form);
     app.on_calendar_open_editor(move || {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -3605,6 +3678,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 all_day: false,
             },
         );
+        form_for_new.borrow_mut().open(
+            &app,
+            Default::default(),
+            "",
+            calendar_form::CalendarForm::defaults(&app),
+            false,
+            true,
+        );
+        app.global::<CalendarEditorForm>()
+            .invoke_request_category_suggestions();
         app.set_calendar_editor_open(true);
     });
 
@@ -3615,6 +3698,9 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let editing_occurrence_for_edit = Rc::clone(&calendar_editing_occurrence);
     let editing_opened_for_edit = Rc::clone(&calendar_editing_opened);
     let timing_for_edit = Rc::clone(&calendar_editor_timing);
+    let form_for_edit = Rc::clone(&calendar_editor_form);
+    let inbox_for_editor_details = Rc::clone(&state);
+    let runtime_for_editor_details = runtime.clone();
     app.on_calendar_edit_event(move |event_id, occurrence| {
         let Some(app) = app_weak.upgrade() else {
             return;
@@ -3640,6 +3726,22 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     "This event changed since you opened it. Open it again to edit it.",
                 ),
             );
+            return;
+        };
+        let Some(core) = inbox_for_editor_details.borrow().core.clone() else {
+            undo::warn(&app, UiMessage::plain("Calendar storage is unavailable."));
+            return;
+        };
+        let details = runtime_for_editor_details.block_on(async {
+            let details = core
+                .event_editor_details(i64::from(event.id), occurrence)
+                .await?;
+            let reminders = core
+                .event_reminder_choice(i64::from(event.id), occurrence)
+                .await?;
+            Ok::<_, String>((details, reminders))
+        });
+        let Some((details, reminders)) = calendar_editor_details_or_warn(&app, details) else {
             return;
         };
         editing_event_for_edit.set(Some(i64::from(event.id)));
@@ -3683,6 +3785,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 all_day: event.all_day,
             },
         );
+        form_for_edit.borrow_mut().open(
+            &app,
+            details,
+            &event.description,
+            reminders.minutes,
+            reminders.others > 0,
+            false,
+        );
+        app.global::<CalendarEditorForm>()
+            .invoke_request_category_suggestions();
         app.set_calendar_editor_open(true);
     });
 
@@ -3802,10 +3914,12 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     let editing_occurrence_for_save = Rc::clone(&calendar_editing_occurrence);
     let editing_opened_for_save = Rc::clone(&calendar_editing_opened);
     let timing_for_save = Rc::clone(&calendar_editor_timing);
+    let form_for_save = Rc::clone(&calendar_editor_form);
     app.on_calendar_save_event(move |series| {
         let Some(app) = app_weak.upgrade() else {
             return;
         };
+        app.global::<CalendarEditorForm>().set_error("".into());
         // For one occurrence of a repeating event, that occurrence: on its
         // own, or with `series` as every event of the series.
         let occurrence = editing_occurrence_for_save.get();
@@ -3862,6 +3976,14 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             undo::warn(&app, UiMessage::plain("Calendar storage is unavailable."));
             return;
         };
+        let details_patch = match form_for_save.borrow().patch(&app) {
+            Ok(patch) => patch,
+            Err(error) => {
+                app.global::<CalendarEditorForm>().set_error(error.into());
+                return;
+            }
+        };
+        let changed_description = form_for_save.borrow().changed_description();
         let result = if let Some((event, opened)) = editing_event.zip(opened) {
             let mode_changed = all_day != opened.all_day;
             let edited_times = if mode_changed {
@@ -3893,20 +4015,26 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             } else {
                 location.trim().to_owned()
             };
-            runtime_for_calendar_save.block_on(core.update_event(UpdateEventArgs {
-                event_id: i64::from(event.id),
-                summary,
-                description: (!event.description.is_empty()).then_some(event.description),
-                location: (!location.is_empty()).then_some(location),
-                join_url: (!event.join_url.is_empty()).then_some(event.join_url),
-                starts_at,
-                ends_at,
-                all_day: if mode_changed { all_day } else { event.all_day },
-                attendees: event.attendee_addresses,
-                notify: true,
-                occurrence,
-                series,
-            }))
+            runtime_for_calendar_save.block_on(
+                core.update_event_with_details(
+                    UpdateEventArgs {
+                        event_id: i64::from(event.id),
+                        summary,
+                        description: Some(changed_description.unwrap_or(event.description))
+                            .filter(|text| !text.is_empty()),
+                        location: (!location.is_empty()).then_some(location),
+                        join_url: (!event.join_url.is_empty()).then_some(event.join_url),
+                        starts_at,
+                        ends_at,
+                        all_day: if mode_changed { all_day } else { event.all_day },
+                        attendees: event.attendee_addresses,
+                        notify: true,
+                        occurrence,
+                        series,
+                    },
+                    details_patch,
+                ),
+            )
         } else {
             let (starts_at, ends_at) = match timing_for_save.borrow().new_event_times(start, end) {
                 Ok(times) => times,
@@ -3933,22 +4061,40 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 return;
             };
             let location = app.get_calendar_event_location().trim().to_owned();
-            runtime_for_calendar_save.block_on(core.create_event(CreateEventArgs {
-                account_id,
-                calendar_id,
-                summary: title.trim().to_owned(),
-                description: None,
-                location: (!location.is_empty()).then_some(location),
-                join_url: None,
-                starts_at,
-                ends_at,
-                all_day,
-                attendees: Vec::new(),
-            }))
+            runtime_for_calendar_save.block_on(core.create_event_with_details(
+                CreateEventArgs {
+                    account_id,
+                    calendar_id,
+                    summary: title.trim().to_owned(),
+                    description: changed_description.filter(|text| !text.is_empty()),
+                    location: (!location.is_empty()).then_some(location),
+                    join_url: None,
+                    starts_at,
+                    ends_at,
+                    all_day,
+                    attendees: Vec::new(),
+                },
+                details_patch,
+            ))
         };
         if let Err(error) = result {
             // The editor stays open with what was typed.
-            undo::warn(&app, UiMessage::detail("Could not save event: {}", error));
+            let form = app.global::<CalendarEditorForm>();
+            form.set_error(match error.as_str() {
+                flectar_mail_core::calendar::editor::LOCAL_TIME_ZONE_ERROR => {
+                    form.invoke_validation_error("time-zone".into())
+                }
+                flectar_mail_core::calendar::editor::EXCEPTION_MODE_ERROR => {
+                    form.invoke_validation_error("exception-mode".into())
+                }
+                flectar_mail_core::calendar::editor::START_DAY_ERROR => {
+                    form.invoke_validation_error("start-day".into())
+                }
+                _ => ui_message::translated(
+                    &app,
+                    &UiMessage::detail("Could not save event: {}", error),
+                ),
+            });
             return;
         }
         // Where the event went, as the editor showed it.
@@ -8775,6 +8921,21 @@ fn configure_emoji_font_fallback() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Failed loads leave the editor closed and use a persistent main-window
+/// notice, not the synchronization status hidden away in Settings.
+fn calendar_editor_details_or_warn<T>(app: &AppWindow, result: Result<T, String>) -> Option<T> {
+    match result {
+        Ok(details) => Some(details),
+        Err(error) => {
+            undo::warn(
+                app,
+                UiMessage::detail("Could not load event details: {}", error),
+            );
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod calendar_tests {
     use super::*;
@@ -8822,6 +8983,77 @@ mod calendar_tests {
         let state = LocalCalendarState::new(today);
         assert!(state.events.is_empty());
         assert_eq!(state.selected_date, today);
+    }
+
+    #[test]
+    fn failed_editor_loads_show_a_persistent_notice_and_never_open_empty_fields() {
+        use slint::platform::{
+            Platform, WindowAdapter,
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+        };
+        struct Headless {
+            window: Rc<MinimalSoftwareWindow>,
+            elapsed: Rc<Cell<Duration>>,
+        }
+        impl Platform for Headless {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(self.window.clone())
+            }
+            fn duration_since_start(&self) -> Duration {
+                self.elapsed.get()
+            }
+        }
+        let elapsed = Rc::new(Cell::new(Duration::ZERO));
+        slint::platform::set_platform(Box::new(Headless {
+            window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+            elapsed: elapsed.clone(),
+        }))
+        .unwrap();
+        let app = AppWindow::new().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (favicons, _) = bounded_ui_channel();
+        let (avatars, _) = bounded_ui_channel();
+        let state = Rc::new(RefCell::new(InboxState::empty(
+            None,
+            UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+            None,
+            UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+            false,
+            false,
+            WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+        )));
+        undo::install(&app, &state, runtime.handle());
+        let core = runtime
+            .block_on(flectar_mail_core::Core::start_mail_ui(
+                flectar_mail_core::config::Paths::for_tests(dir.path()),
+            ))
+            .unwrap();
+        let missing = runtime
+            .block_on(core.event_editor_details(i64::MAX, None))
+            .map_err(|error| error.to_string());
+        assert!(calendar_editor_details_or_warn(&app, missing).is_none());
+        let notice = app.global::<Notice>();
+        assert!(notice.get_shown());
+        assert_eq!(notice.get_message().key, "Could not load event details: {}");
+        assert!(notice.get_message().argument.contains("event"));
+        assert!(!app.get_calendar_editor_open());
+        elapsed.set(Duration::from_secs(60));
+        slint::platform::update_timers_and_animations();
+        assert!(
+            notice.get_shown(),
+            "the load failure is not an expiring sync-status line"
+        );
+        notice.invoke_dismiss();
+        assert!(!notice.get_shown());
+        assert_eq!(calendar_editor_details_or_warn(&app, Ok(42)), Some(42));
+        assert!(
+            !notice.get_shown(),
+            "successful loading creates no error notice"
+        );
     }
 }
 
