@@ -26,7 +26,7 @@ Upstream:
   text the application gives as surrounding text, and reports the replacement
   ranges of `insertText` and `setMarkedText` as `Ime::DeleteSurrounding`.
 - [winit#4903](https://github.com/rust-windowing/winit/pull/4903), stacked on
-  #4748, keeps the menu's keys from the application.
+  #4748 and #4785, keeps the menu's keys from the application.
 
 ## Sources and adaptation
 
