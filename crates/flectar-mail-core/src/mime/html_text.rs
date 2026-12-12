@@ -20,9 +20,19 @@ use std::cell::RefCell;
 
 /// The text of `html`, a line for each block.
 pub(crate) fn html_to_text(html: &str) -> String {
+    render(html, false)
+}
+
+/// Calendar DESCRIPTION keeps the information in lists and named links too.
+pub(crate) fn html_description(html: &str) -> String {
+    render(html, true)
+}
+
+fn render(html: &str, description: bool) -> String {
     let tokenizer = Tokenizer::new(
         Sink(RefCell::new(Text {
             out: String::with_capacity(html.len().min(1 << 16)),
+            description,
             ..Text::default()
         })),
         Default::default(),
@@ -31,7 +41,9 @@ pub(crate) fn html_to_text(html: &str) -> String {
     input.push_back(html.into());
     let _ = tokenizer.feed(&input);
     tokenizer.end();
-    tokenizer.sink.0.into_inner().out
+    let mut text = tokenizer.sink.0.into_inner();
+    text.end_link();
+    text.out
 }
 
 /// Whether a reader never sees what the element holds, and how the
@@ -169,6 +181,10 @@ struct Text {
     in_line: bool,
     /// Whether white space came after the line's last text.
     space: bool,
+    description: bool,
+    lists: Vec<Option<u32>>,
+    marker: Option<String>,
+    link: Option<(usize, String)>,
 }
 
 impl Text {
@@ -226,6 +242,10 @@ impl Text {
     }
 
     fn word(&mut self, word: &str) {
+        if let Some(marker) = self.marker.take() {
+            self.out.push_str(&marker);
+            self.in_line = true;
+        }
         if std::mem::take(&mut self.space) && self.in_line {
             self.out.push(' ');
         }
@@ -278,6 +298,42 @@ impl Text {
             _ if is_block(name) => self.end_line(),
             _ => {}
         }
+        if self.description {
+            match *name {
+                local_name!("ul") => self.lists.push(None),
+                local_name!("ol") => self.lists.push(Some(
+                    tag.attrs
+                        .iter()
+                        .find(|a| a.name.local == local_name!("start"))
+                        .and_then(|a| a.value.parse().ok())
+                        .unwrap_or(1),
+                )),
+                local_name!("li") => {
+                    self.marker = Some(match self.lists.last_mut() {
+                        Some(Some(number)) => {
+                            let marker = format!("{number}. ");
+                            *number = number.saturating_add(1);
+                            marker
+                        }
+                        _ => "• ".into(),
+                    });
+                }
+                local_name!("a") => {
+                    self.end_link();
+                    self.link = tag
+                        .attrs
+                        .iter()
+                        .find(|a| a.name.local == local_name!("href"))
+                        .map(|a| {
+                            (
+                                self.out.len() + self.marker.as_ref().map_or(0, String::len),
+                                a.value.to_string(),
+                            )
+                        });
+                }
+                _ => {}
+            }
+        }
         if empty || !keeps_space(name) {
             return TokenSinkResult::Continue;
         }
@@ -312,6 +368,16 @@ impl Text {
         if !self.hidden.is_empty() {
             return;
         }
+        if self.description {
+            match *name {
+                local_name!("a") => self.end_link(),
+                local_name!("ul") | local_name!("ol") => {
+                    self.lists.pop();
+                }
+                local_name!("li") => self.marker = None,
+                _ => {}
+            }
+        }
         match *name {
             local_name!("br") => self.break_line(),
             local_name!("td") | local_name!("th") => self.space = true,
@@ -320,6 +386,19 @@ impl Text {
         }
         if keeps_space(name) {
             self.preformatted = self.preformatted.saturating_sub(1);
+        }
+    }
+
+    fn end_link(&mut self) {
+        if let Some((start, url)) = self.link.take() {
+            let label = self.out.get(start..).unwrap_or_default().trim();
+            if !url.is_empty()
+                && label != url
+                && label != url.strip_prefix("mailto:").unwrap_or(&url)
+            {
+                self.space = true;
+                self.word(&format!("<{url}>"));
+            }
         }
     }
 }

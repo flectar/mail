@@ -6,6 +6,7 @@ use crate::{
     models::CalendarConnectionKind,
 };
 use calendar::editor::{EventEditorDetails, EventEditorPatch};
+use chrono::{TimeZone, Utc};
 use repo::calendar::EditedFields;
 
 impl Core {
@@ -19,11 +20,15 @@ impl Core {
                 let row = repo::calendar::sync_row_for(conn, event_id)?
                     .filter(|r| !r.deleted)
                     .ok_or_else(|| CoreError::NotFound("event".into()))?;
+                let master = caldav::push::build_put_body(&row, None);
+                let has_overrides =
+                    calendar::editor::read(&master, &row.ical_uid, None).has_overrides;
                 let raw = match occurrence {
                     Some(original) => occurrence_copy(conn, &row, original)?,
                     None => caldav::push::build_put_body(&row, None),
                 };
                 let mut details = calendar::editor::read(&raw, &row.ical_uid, occurrence);
+                details.has_overrides = has_overrides;
                 details.rrule = row.event.rrule;
                 Ok(details)
             })
@@ -52,7 +57,8 @@ pub(crate) fn occurrence_copy(
     if !microsoft {
         return Ok(raw);
     }
-    if let Some(instance) = repo::calendar::graph_occurrence_row(conn, master, original)?
+    if master.edited.is_empty()
+        && let Some(instance) = repo::calendar::graph_occurrence_row(conn, master, original)?
         && let Some(copy) = instance.ical_raw.as_deref().and_then(|instance_raw| {
             calendar::editor::with_occurrence_copy(
                 &raw,
@@ -94,9 +100,81 @@ pub(crate) fn apply_in(
     let row = repo::calendar::sync_row_for(conn, event_id)?
         .ok_or_else(|| CoreError::NotFound("event".into()))?;
     let raw = caldav::push::build_put_body(&row, None);
-    // Validate the effective rule even when only the basic event mode changed.
-    // Rejecting here rolls back the surrounding transaction atomically.
-    let copy = calendar::editor::apply(&raw, &row.ical_uid, occurrence, patch)?;
+    let before = row.ical_raw.as_deref().and_then(|raw| {
+        calendar::parse_ics(raw)
+            .into_iter()
+            .find(|event| event.uid == row.ical_uid && event.recurrence_id_ms.is_none())
+    });
+    let mode_changed = before
+        .as_ref()
+        .is_some_and(|before| before.all_day != row.event.all_day);
+    if mode_changed
+        && row.ical_raw.as_deref().is_some_and(|raw| {
+            !calendar::edit::mode_change_preserves_exceptions(raw, &row.ical_uid, row.event.all_day)
+        })
+    {
+        return Err(CoreError::Other(
+            calendar::editor::EXCEPTION_MODE_ERROR.into(),
+        ));
+    }
+    let mut checked = patch.clone();
+    if mode_changed && checked.rrule.is_none() {
+        let old = calendar::repetition(row.ical_raw.as_deref().unwrap_or(&raw)).0;
+        let new = calendar::repetition(&raw).0;
+        let date_shift = before
+            .as_ref()
+            .and_then(|before| old.wall(before.starts_at_ms))
+            .zip(new.wall(row.event.starts_at))
+            .map(|(old, new)| new.date() - old.date())
+            .unwrap_or_default();
+        checked.rrule = row.event.rrule.as_ref().map(|rule| {
+            rule.split(';')
+                .map(|part| {
+                    let Some((at, date)) = part.strip_prefix("UNTIL=").and_then(calendar::parse_dt)
+                    else {
+                        return part.to_owned();
+                    };
+                    let wall = if date {
+                        Utc.timestamp_millis_opt(at).single().map(|d| d.naive_utc())
+                    } else {
+                        old.wall(at)
+                    };
+                    let Some(wall) = wall else {
+                        return part.to_owned();
+                    };
+                    let wall = wall + date_shift;
+                    if row.event.all_day {
+                        format!("UNTIL={}", wall.format("%Y%m%d"))
+                    } else {
+                        let end = wall.date().and_hms_opt(23, 59, 59).unwrap();
+                        new.instant(end).map_or_else(
+                            || part.to_owned(),
+                            |at| format!("UNTIL={}", calendar::fmt_utc(at)),
+                        )
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(";")
+        });
+    }
+    let patch = &checked;
+    let copy = calendar::editor::apply(&raw, &row.ical_uid, occurrence, &checked)?;
+    if (patch.rrule.is_some()
+        || before
+            .as_ref()
+            .is_some_and(|before| before.starts_at_ms != row.event.starts_at))
+        && let Some(rule) = patch
+            .rrule
+            .as_deref()
+            .or(row.event.rrule.as_deref())
+            .filter(|rule| !rule.is_empty())
+        && let Some(wall) = calendar::repetition(&copy).0.wall(row.event.starts_at)
+        && !calendar::editor::rule_includes_date(rule, &wall.date().format("%Y-%m-%d").to_string())
+    {
+        return Err(CoreError::Other(
+            "the repeating pattern must include the event's start date".into(),
+        ));
+    }
     let calendar = row
         .event
         .calendar_id
@@ -108,9 +186,13 @@ pub(crate) fn apply_in(
         calendar.as_ref().map(|c| c.kind),
         row.event.starts_at,
     )?;
-    if calendar
-        .as_ref()
-        .is_some_and(|c| c.kind == CalendarConnectionKind::Microsoft)
+    let timing_changed = before.as_ref().is_none_or(|before| {
+        before.starts_at_ms != row.event.starts_at || before.all_day != row.event.all_day
+    });
+    if (patch.rrule.is_some() || timing_changed)
+        && calendar
+            .as_ref()
+            .is_some_and(|c| c.kind == CalendarConnectionKind::Microsoft)
     {
         let zone = calendar::editor::time_zone(&copy, &row.ical_uid);
         if let Some(zone) = &zone {
@@ -168,12 +250,9 @@ pub(crate) fn apply_in(
 pub(crate) fn validate_provider(
     patch: &EventEditorPatch,
     kind: Option<CalendarConnectionKind>,
-    start: i64,
+    _start: i64,
 ) -> Result<()> {
     let microsoft = kind == Some(CalendarConnectionKind::Microsoft);
-    if microsoft && let Some(rule) = &patch.rrule {
-        calendar::editor::graph_recurrence(Some(rule), start)?;
-    }
     let most = if microsoft { 1 } else { 5 };
     if patch
         .reminders
@@ -185,4 +264,128 @@ pub(crate) fn validate_provider(
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::UpdateEventArgs;
+
+    #[test]
+    fn mode_only_saves_convert_until_preserve_overrides_and_roll_back_invalid_dates() {
+        for floating in [false, true] {
+            let suffix = if floating { "" } else { "Z" };
+            let raw = format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:mode\r\n\
+                DTSTART:20261210T090000{suffix}\r\nDTEND:20261210T100000{suffix}\r\n\
+                RRULE:FREQ=DAILY;UNTIL=20261220T090000{suffix}\r\nSUMMARY:Master\r\nEND:VEVENT\r\n\
+                BEGIN:VEVENT\r\nUID:mode\r\nRECURRENCE-ID:20261211T090000{suffix}\r\n\
+                DTSTART:20261212T090000{suffix}\r\nDTEND:20261212T100000{suffix}\r\n\
+                SUMMARY:Own title\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
+            let source = calendar::parse_ics(&raw).remove(0);
+            let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+            crate::db::calendar_migrations::run(&mut conn).unwrap();
+            let id = repo::calendar::insert_local(
+                &conn,
+                0,
+                None,
+                "mode",
+                "Master",
+                None,
+                None,
+                None,
+                "",
+                &[],
+                source.starts_at_ms,
+                source.ends_at_ms.unwrap(),
+                false,
+            )
+            .unwrap();
+            repo::calendar::set_series_copy(&conn, id, &raw, source.rrule.as_deref()).unwrap();
+            let day = calendar::parse_dt("20261210").unwrap().0;
+            let mut edit = UpdateEventArgs {
+                event_id: id,
+                summary: "Master".into(),
+                location: None,
+                description: None,
+                join_url: None,
+                starts_at: day,
+                ends_at: Some(day + 86_400_000),
+                all_day: true,
+                attendees: vec![],
+                notify: false,
+                occurrence: None,
+                series: true,
+            };
+            {
+                let tx = conn.transaction().unwrap();
+                repo::calendar::update_local_fields(&tx, &edit, &[]).unwrap();
+                apply_in(&tx, id, None, &EventEditorPatch::default()).unwrap();
+                tx.commit().unwrap();
+            }
+            let row = repo::calendar::sync_row_for(&conn, id).unwrap().unwrap();
+            assert_eq!(
+                row.event.rrule.as_deref(),
+                Some("FREQ=DAILY;UNTIL=20261220")
+            );
+            let saved = row.ical_raw.unwrap();
+            let own = calendar::parse_ics(&saved)
+                .into_iter()
+                .find(|event| event.recurrence_id_ms.is_some())
+                .unwrap();
+            assert_eq!(own.summary.as_deref(), Some("Own title"));
+            assert_eq!(own.recurrence_id_ms, Some(day + 86_400_000));
+            assert!(own.all_day);
+            assert_eq!(own.starts_at_ms, day + 2 * 86_400_000);
+            assert_eq!(own.ends_at_ms, Some(day + 3 * 86_400_000));
+            edit.all_day = false;
+            edit.starts_at = day + 9 * 3_600_000;
+            edit.ends_at = Some(day + 10 * 3_600_000);
+            {
+                let tx = conn.transaction().unwrap();
+                repo::calendar::update_local_fields(&tx, &edit, &[]).unwrap();
+                apply_in(&tx, id, None, &EventEditorPatch::default()).unwrap();
+                tx.commit().unwrap();
+            }
+            let before = repo::calendar::sync_row_for(&conn, id).unwrap().unwrap();
+            assert!(
+                before
+                    .event
+                    .rrule
+                    .as_deref()
+                    .unwrap()
+                    .ends_with("20261220T235959Z")
+            );
+            let own = calendar::parse_ics(before.ical_raw.as_deref().unwrap())
+                .into_iter()
+                .find(|event| event.recurrence_id_ms.is_some())
+                .unwrap();
+            assert!(!own.all_day);
+            assert_eq!(own.recurrence_id_ms, Some(day + 86_400_000 + 9 * 3_600_000));
+            assert_eq!(own.starts_at_ms, day + 2 * 86_400_000 + 9 * 3_600_000);
+            assert_eq!(own.ends_at_ms, Some(own.starts_at_ms + 3_600_000));
+            {
+                let tx = conn.transaction().unwrap();
+                edit.summary = "Must roll back".into();
+                repo::calendar::update_local_fields(&tx, &edit, &[]).unwrap();
+                assert!(
+                    apply_in(
+                        &tx,
+                        id,
+                        None,
+                        &EventEditorPatch {
+                            rrule: Some("FREQ=DAILY;UNTIL=20261201".into()),
+                            ..Default::default()
+                        }
+                    )
+                    .is_err()
+                );
+            }
+            let after = repo::calendar::sync_row_for(&conn, id).unwrap().unwrap();
+            assert_eq!(after.event.summary, before.event.summary);
+            assert_eq!(after.ical_raw, before.ical_raw);
+            assert_eq!(after.sequence, before.sequence);
+        }
+    }
 }

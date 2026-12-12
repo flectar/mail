@@ -233,7 +233,7 @@ struct TzObservance {
     start: Option<NaiveDateTime>,
     rdates: Vec<NaiveDateTime>,
     until: Option<NaiveDateTime>,
-    monthday: Option<u32>,
+    monthdays: Vec<i32>,
 }
 
 /// Parse "+0700" / "-0430" (±HHMM) to an offset in seconds.
@@ -333,7 +333,7 @@ fn parse_vtimezones(lines: &[Cow<'_, str>]) -> HashMap<String, Vec<TzObservance>
                     start: None,
                     rdates: Vec::new(),
                     until: None,
-                    monthday: None,
+                    monthdays: Vec::new(),
                 });
             }
             "END"
@@ -389,12 +389,12 @@ fn parse_vtimezones(lines: &[Cow<'_, str>]) -> HashMap<String, Vec<TzObservance>
                             }
                             Some((k, v)) if k.eq_ignore_ascii_case("BYDAY") => {
                                 if let Some((n, wd)) = parse_byday(v) {
-                                    c.nth = n;
+                                    c.nth = if v.len() == 2 { 0 } else { n };
                                     c.weekday = Some(wd);
                                 }
                             }
                             Some((k, v)) if k.eq_ignore_ascii_case("BYMONTHDAY") => {
-                                c.monthday = v.parse().ok();
+                                c.monthdays = v.split(',').filter_map(|v| v.parse().ok()).collect();
                             }
                             Some((k, v)) if k.eq_ignore_ascii_case("UNTIL") => {
                                 c.until = NaiveDateTime::parse_from_str(
@@ -425,9 +425,31 @@ impl TzObservance {
 
     fn yearly(&self, year: i32) -> Option<NaiveDateTime> {
         let month = self.month?;
-        let date = match self.weekday {
+        let date = match self.weekday.filter(|_| self.nth != 0) {
             Some(day) => nth_weekday(year, month, day, self.nth)?,
-            None => NaiveDate::from_ymd_opt(year, month, self.monthday?)?,
+            None => self
+                .monthdays
+                .iter()
+                .filter_map(|&day| {
+                    let date = if day > 0 {
+                        NaiveDate::from_ymd_opt(year, month, day as u32)?
+                    } else {
+                        let next = if month == 12 {
+                            NaiveDate::from_ymd_opt(year + 1, 1, 1)?
+                        } else {
+                            NaiveDate::from_ymd_opt(year, month + 1, 1)?
+                        };
+                        let date = next.checked_add_signed(Duration::days(day.into()))?;
+                        if date.month() != month {
+                            return None;
+                        }
+                        date
+                    };
+                    self.weekday
+                        .is_none_or(|day| date.weekday() == day)
+                        .then_some(date)
+                })
+                .min()?,
         };
         let at = date.and_hms_opt(0, 0, 0)? + Duration::seconds(self.time_sec.into());
         (self.start.is_none_or(|start| at >= start)).then_some(at)

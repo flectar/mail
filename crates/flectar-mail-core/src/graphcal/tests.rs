@@ -472,6 +472,238 @@ async fn locally_authored_graph_series_stays_editable_after_pull_and_patches_the
 }
 
 #[tokio::test]
+async fn all_day_graph_instances_keep_date_identity_without_inventing_editor_overrides() {
+    let (_temp, core) = core().await;
+    let master = local_series(&core.calendar_db).await;
+    core.calendar_db
+        .write(move |conn| {
+            let raw = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:local-series@test\r\n\
+                DTSTART;VALUE=DATE:20261207\r\nDTEND;VALUE=DATE:20261208\r\n\
+                SUMMARY:Weekly\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+            conn.execute(
+                "UPDATE calendar_events SET starts_at = ?2, ends_at = ?3, all_day = 1,
+                 ical_raw = ?4 WHERE id = ?1",
+                rusqlite::params![
+                    master,
+                    ms("2026-12-07T00:00:00Z"),
+                    ms("2026-12-08T00:00:00Z"),
+                    raw
+                ],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let original = ms("2026-12-14T00:00:00Z");
+    let html = "<p><b>Outlook occurrence notes</b></p>";
+    let link = "https://meet.google.com/abc-defg-hij";
+    let mut regular = event("all-day-regular", "2026-12-14T00:00:00");
+    regular["type"] = "occurrence".into();
+    regular["isAllDay"] = true.into();
+    regular["end"]["dateTime"] = "2026-12-15T00:00:00".into();
+    regular["seriesMasterId"] = "created-master".into();
+    regular["originalStart"] = "2026-12-13T22:00:00Z".into();
+    regular["body"] = json!({"contentType":"html", "content":html});
+    regular["categories"] = json!(["Instance category"]);
+    regular["onlineMeeting"] = json!({"joinUrl":link});
+    let mut exception = regular.clone();
+    exception["id"] = "all-day-exception".into();
+    exception["type"] = "exception".into();
+    exception["originalStart"] = "2026-12-20T22:00:00Z".into();
+    exception["start"]["dateTime"] = "2026-12-22T00:00:00".into();
+    exception["end"]["dateTime"] = "2026-12-23T00:00:00".into();
+    exception["subject"] = "Moved all-day occurrence".into();
+    let mut mock = MockGraph::start(vec![
+        Response::json(json!({"id":"created-master"})),
+        Response::json(json!({
+            "value":[regular], "@odata.deltaLink":"https://graph.microsoft.com/v1.0/delta/all-day-first",
+        })),
+        Response::json(json!({
+            "value":[exception], "@odata.deltaLink":"https://graph.microsoft.com/v1.0/delta/all-day-second",
+        })),
+        Response::json(json!({"id":"all-day-regular"})),
+    ])
+    .await;
+    push(&core.calendar_db, &mock.token).await;
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+        .await
+        .unwrap();
+    let details = core
+        .event_editor_details(master, Some(original))
+        .await
+        .unwrap();
+    assert_eq!(details.categories, ["Instance category"]);
+    assert_eq!(details.html.as_deref(), Some(html));
+    assert!(
+        !details.has_overrides,
+        "temporarily merging a materialized ordinary instance must not invent an override"
+    );
+    assert!(
+        !core
+            .event_editor_details(master, None)
+            .await
+            .unwrap()
+            .has_overrides
+    );
+    core.calendar_db
+        .read(move |conn| {
+            let row = repo::calendar::sync_row_for(conn, master)?.unwrap();
+            let instance = repo::calendar::graph_occurrence_row(conn, &row, original)?.unwrap();
+            let raw = instance.ical_raw.as_deref().unwrap();
+            assert!(raw.contains("RECURRENCE-ID;VALUE=DATE:20261214\r\n"));
+            assert_eq!(raw.matches("RECURRENCE-ID").count(), 1);
+            assert_eq!(raw.matches("X-MICROSOFT-SKYPETEAMSMEETINGURL").count(), 1);
+            let stored = crate::calendar::parse_ics(raw).remove(0);
+            assert_eq!(stored.recurrence_id_ms, Some(original));
+            assert_eq!(stored.join_url.as_deref(), Some(link));
+            assert!(
+                crate::calendar::parse_ics(row.ical_raw.as_deref().unwrap())
+                    .iter()
+                    .all(|event| event.recurrence_id_ms.is_none()),
+                "ordinary occurrences stay provider rows, not master overrides"
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+    sync_calendar(&core.calendar_db, &mock.token, 1, 1, "calendar-1")
+        .await
+        .unwrap();
+    assert!(
+        core.event_editor_details(master, Some(original))
+            .await
+            .unwrap()
+            .has_overrides,
+        "the same ordinary instance must report real overrides elsewhere in its series"
+    );
+    let moved_original = ms("2026-12-21T00:00:00Z");
+    let listed = core
+        .list_events(ms("2026-12-01T00:00:00Z"), ms("2027-01-01T00:00:00Z"))
+        .await
+        .unwrap();
+    let moved = listed
+        .iter()
+        .find(|event| event.id == master && event.recurrence_id == Some(moved_original))
+        .unwrap();
+    assert!(moved.all_day);
+    assert_eq!(moved.starts_at, ms("2026-12-22T00:00:00Z"));
+    core.calendar_db
+        .read(move |conn| {
+            let row = repo::calendar::sync_row_for(conn, master)?.unwrap();
+            let raw = row.ical_raw.as_deref().unwrap();
+            assert!(raw.contains("RECURRENCE-ID;VALUE=DATE:20261221\r\n"));
+            assert_eq!(raw.matches("RECURRENCE-ID").count(), 1);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let regular = listed
+        .iter()
+        .find(|event| event.id == master && event.recurrence_id == Some(original))
+        .unwrap();
+    core.update_event_with_details(
+        UpdateEventArgs {
+            event_id: master,
+            summary: "Changed all-day instance".into(),
+            description: regular.description.clone(),
+            location: regular.location.clone(),
+            join_url: regular.join_url.clone(),
+            starts_at: regular.starts_at,
+            ends_at: regular.ends_at,
+            all_day: true,
+            attendees: vec![],
+            notify: false,
+            occurrence: Some(original),
+            series: false,
+        },
+        EventEditorPatch {
+            categories: Some(vec!["Edited category".into()]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let queued = pending_occurrence_actions(&core.calendar_db)
+        .await
+        .remove(0);
+    let queued: QueuedOccurrence = serde_json::from_value(queued.payload).unwrap();
+    let row = core
+        .calendar_db
+        .read(move |conn| repo::calendar::sync_row_for(conn, master))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        change_occurrence(&core.calendar_db, &mock.token, 1, &row, &queued)
+            .await
+            .unwrap()
+    );
+    core.calendar_db
+        .read(move |conn| {
+            let row = repo::calendar::sync_row_for(conn, master)?.unwrap();
+            let instance = repo::calendar::graph_occurrence_row(conn, &row, original)?.unwrap();
+            let raw = instance.ical_raw.as_deref().unwrap();
+            assert!(raw.contains("RECURRENCE-ID;VALUE=DATE:20261214\r\n"));
+            assert_eq!(raw.matches("RECURRENCE-ID").count(), 1);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let requests = mock.finish().await;
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[0].body["isAllDay"], true);
+    assert_eq!(requests[3].method, "PATCH");
+    assert_eq!(requests[3].path, "/v1.0/me/events/all-day-regular");
+    assert_eq!(
+        requests[3].body,
+        json!({
+            "subject":"Changed all-day instance", "categories":["Edited category"],
+        })
+    );
+}
+
+#[test]
+fn graph_event_copy_does_not_replace_component_endings_inside_folded_property_values() {
+    let original = ms("2026-12-14T09:00:00Z");
+    let summary = format!("{}END:VEVENT", "x".repeat(66));
+    let description = "BEGIN:VALARM\nBEGIN:VEVENT\nEND:VEVENT\nEND:VALARM";
+    let event = IcsEvent {
+        uid: "folded-graph-instance".into(),
+        summary: Some(summary.clone()),
+        description: Some(description.into()),
+        recurrence_id_ms: Some(original),
+        starts_at_ms: original,
+        ends_at_ms: Some(original + 3_600_000),
+        join_url: Some("https://meet.google.com/abc-defg-hij".into()),
+        ..Default::default()
+    };
+    let raw = graph_event_copy(&event, &Default::default()).unwrap();
+    assert!(
+        raw.contains("\r\n END:VEVENT\r\n"),
+        "exercise a folded component-looking value"
+    );
+    assert_eq!(raw.matches("RECURRENCE-ID").count(), 1);
+    assert_eq!(raw.matches("X-MICROSOFT-SKYPETEAMSMEETINGURL").count(), 1);
+    assert_eq!(
+        raw.lines().filter(|line| *line == "BEGIN:VEVENT").count(),
+        1
+    );
+    assert_eq!(raw.lines().filter(|line| *line == "END:VEVENT").count(), 1);
+    assert!(!raw.lines().any(|line| line == "BEGIN:VALARM"));
+    let events = crate::calendar::parse_ics(&raw);
+    assert_eq!(
+        events.len(),
+        1,
+        "component text must remain data, never nested components"
+    );
+    assert_eq!(events[0].summary.as_deref(), Some(summary.as_str()));
+    assert_eq!(events[0].description.as_deref(), Some(description));
+    assert_eq!(events[0].uid, event.uid);
+    assert_eq!(events[0].recurrence_id_ms, Some(original));
+    assert_eq!(events[0].join_url, event.join_url);
+}
+
+#[tokio::test]
 async fn precreate_occurrence_actions_wait_then_resolve_instances_and_send_patch_and_delete() {
     let (_temp, core) = core().await;
     let master = local_series(&core.calendar_db).await;
@@ -856,7 +1088,11 @@ async fn html_anchor_meeting_link_survives_pull_and_editor_round_trip() {
         .read(move |conn| {
             let event = repo::calendar::list_range(conn, 0, i64::MAX / 2)?.remove(0);
             assert_eq!(event.join_url.as_deref(), Some(link));
-            assert!(!event.description.as_deref().unwrap().contains("https://"));
+            assert_eq!(
+                event.description.as_deref(),
+                Some(format!("Agenda\nJoin meeting <{link}>").as_str()),
+                "calendar descriptions preserve the destination of named HTML links"
+            );
             let row = repo::calendar::sync_row_for(conn, event.id)?.unwrap();
             let details = crate::calendar::editor::read(
                 row.ical_raw.as_deref().unwrap(),

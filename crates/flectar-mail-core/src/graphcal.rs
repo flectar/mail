@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use crate::caldav::route::PendingPush;
 use crate::caldav::sync::Synced;
 use crate::caldav::task::QueuedAcknowledgement;
+use crate::calendar::editor::event_copy as graph_event_copy;
 use crate::calendar::{IcsAttendee, IcsEvent, meeting_link_in};
 use crate::db::Db;
 use crate::db::repo;
@@ -112,8 +113,15 @@ async fn push_row(db: &Db, owner: Owner, token: &str, push: &PendingPush) -> Res
         if let Some(href) = &row.caldav_href {
             graph::delete_calendar_event(owner, token, href).await?;
         }
-        db.write(move |conn| repo::calendar::hard_delete(conn, event_id))
-            .await?;
+        let href = row.caldav_href.clone();
+        let calendar_id = push.calendar.id;
+        db.write(move |conn| {
+            if let Some(href) = href {
+                repo::calendar::delete_by_href(conn, calendar_id, &href)?;
+            }
+            repo::calendar::hard_delete(conn, event_id)
+        })
+        .await?;
         return Ok(());
     }
 
@@ -467,31 +475,6 @@ async fn sync_calendar(
     Ok((changed_any, new_events))
 }
 
-/// `event_copy` imports editor metadata without validating user-input limits.
-/// Graph's recurrence identity is kept separately from its unique instance UID.
-fn graph_event_copy(
-    event: &IcsEvent,
-    details: &crate::calendar::editor::EventEditorDetails,
-) -> Result<String> {
-    let raw = crate::calendar::editor::event_copy(event, details)?;
-    let mut properties = String::new();
-    if let Some(original) = event.recurrence_id_ms {
-        crate::calendar::push_prop(
-            &mut properties,
-            "RECURRENCE-ID",
-            &crate::calendar::fmt_utc(original),
-        );
-    }
-    if let Some(link) = &event.join_url {
-        crate::calendar::push_prop(
-            &mut properties,
-            "X-MICROSOFT-SKYPETEAMSMEETINGURL",
-            &crate::calendar::escape(link),
-        );
-    }
-    Ok(raw.replace("END:VEVENT\r\n", &format!("{properties}END:VEVENT\r\n")))
-}
-
 fn original_start(ev: &graph::DeltaEvent, master: &SyncRow) -> Option<i64> {
     let original = ev
         .original_start_ms
@@ -616,7 +599,7 @@ pub(crate) async fn change_occurrence(
                 .as_deref()
                 .and_then(|raw| crate::calendar::occurrence_start(raw, original))
                 .unwrap_or(original);
-            graph::occurrence_id(
+            let id = graph::occurrence_id(
                 owner,
                 token,
                 series,
@@ -624,8 +607,43 @@ pub(crate) async fn change_occurrence(
                 moved_to,
                 master.event.all_day,
             )
-            .await?
-            .ok_or(CoreError::Offline)?
+            .await?;
+            match id {
+                Some(id) => id,
+                None => {
+                    let calendar_id = master.event.calendar_id;
+                    let at = [master.ical_raw.as_deref(), master.server_raw.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .flat_map(crate::calendar::parse_ics)
+                        .filter(|event| {
+                            event.uid == master.ical_uid && event.recurrence_id_ms.is_none()
+                        })
+                        .filter_map(|event| event.dtstamp_ms)
+                        .map(|stamp| stamp.saturating_add(1_000))
+                        .fold(queued.at, i64::max);
+                    // A partial/failed delta never advances last_synced_at.
+                    // A pull before create succeeded doesn't count either:
+                    // its acknowledgement persists a fresh master DTSTAMP.
+                    // That stamp has second precision, so wait beyond its
+                    // whole second before spending bounded retries.
+                    let pulled = db
+                        .read(move |conn| {
+                            let Some(id) = calendar_id else {
+                                return Ok(false);
+                            };
+                            Ok(repo::caldav::get_calendar(conn, id)?
+                                .and_then(|calendar| calendar.last_synced_at)
+                                .is_some_and(|synced| synced > at))
+                        })
+                        .await?;
+                    return Err(if pulled {
+                        CoreError::Other("Outlook no longer contains this occurrence; reopen the series to review the change".into())
+                    } else {
+                        CoreError::Offline
+                    });
+                }
+            }
         }
     };
     let Some(change) = &queued.change else {

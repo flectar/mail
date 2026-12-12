@@ -201,6 +201,7 @@ export component CalendarEventDialog inherits Rectangle {
     changed calendar_editor_open => {
         if !root.calendar_editor_open {
             CalendarDescription.link-editor-open = false;
+            CalendarEditorForm.confirm-discard = false;
             root.asking-series = false;
         }
     }
@@ -225,7 +226,7 @@ export component CalendarEventDialog inherits Rectangle {
             fields-scroll.content-y = clamp(fields-scroll.content-y + fields-scroll.absolute-position.y + 8px - extras.mistake-y(),
                 min(0px, fields-scroll.visible-height - fields-scroll.content-height), 0px);
             extras.focus-mistake();
-        } else if root.calendar_event_repeats && CalendarEditorTimes.start-date == root.calendar_event_opened_date {
+        } else if root.calendar_event_repeats && (CalendarEditorTimes.start-date == root.calendar_event_opened_date || CalendarEditorForm.recurrence-changed()) {
             root.asking-series = true;
         } else {
             root.calendar-save-event(!root.calendar_event_repeats);
@@ -240,7 +241,7 @@ export component CalendarEventDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 500;
-            TouchArea { clicked => { root.calendar_editor_open = false; } }
+            TouchArea { clicked => { CalendarEditorForm.confirm-discard = true; } }
 
             Rectangle {
                 accessible-role: groupbox;
@@ -365,7 +366,7 @@ export component CalendarEventDialog inherits Rectangle {
                             minutes <=> CalendarEditorTimes.end-minutes;
                             edited => { CalendarEditorTimes.end-changed(); }
                         }
-                        extras := CalendarEditorExtras { compact: root.compact; start-date: CalendarEditorTimes.start-date; }
+                        extras := CalendarEditorExtras { compact: root.compact; start-date: CalendarEditorTimes.start-date; all-day: CalendarEditorTimes.all-day; }
                     }
                 }
                 event-divider := Rectangle { x: 0px; y: parent.height - (root.compact ? 72px : 86px); width: parent.width; height: 1px; background: root.border-subtle; }
@@ -403,6 +404,22 @@ export component CalendarEventDialog inherits Rectangle {
             muted-color: root.muted-text;
             confirmed => { root.calendar-save-event(CalendarEditorForm.recurrence-changed()); }
             alternative-confirmed => { root.calendar-save-event(true); }
+        }
+        if CalendarEditorForm.confirm-discard : ConfirmationDialog {
+            width: parent.width; height: parent.height;
+            open <=> CalendarEditorForm.confirm-discard;
+            title: @tr("Discard event changes?");
+            description: @tr("The event has not been saved.");
+            detail: "";
+            confirm-label: @tr("Discard changes");
+            cancel-label: @tr("Keep editing");
+            icon: @image-url("../icons/lucide/outline/calendar.svg");
+            surface: root.surface;
+            dialog-border-color: root.border-subtle;
+            title-color: root.title-color;
+            body-color: root.title-color;
+            muted-color: root.muted-text;
+            confirmed => { root.calendar_editor_open = false; }
         }
         CalendarDescriptionLinkEditor {
             width: parent.width;

@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use super::windows_zones::graph_time_zone;
 
+pub const LOCAL_TIME_ZONE_ERROR: &str = "the local time zone is unavailable; configure an IANA time zone before creating a timed repeating event";
+pub const EXCEPTION_MODE_ERROR: &str = "this series has exceptions with their own clock times or durations; keep its current timed or all-day mode";
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventEditorPatch {
@@ -30,6 +33,7 @@ pub struct EventEditorDetails {
     pub html: Option<String>,
     pub rrule: Option<String>,
     pub has_overrides: bool,
+    pub floating: bool,
 }
 
 impl EventEditorPatch {
@@ -208,7 +212,7 @@ pub fn validate_rule(rule: &str) -> Result<()> {
 }
 
 /// Graph's recurrence shape for the supported editor rules.
-pub(crate) fn graph_recurrence(rule: Option<&str>, start: i64) -> Result<serde_json::Value> {
+pub fn graph_recurrence(rule: Option<&str>, start: i64) -> Result<serde_json::Value> {
     graph_recurrence_in(rule, start, None)
 }
 
@@ -305,11 +309,16 @@ pub(crate) fn graph_recurrence_in(
                     "absoluteMonthly"
                 }
                 .into();
-                pattern["dayOfMonth"] = fields
+                let day = fields
                     .get("BYMONTHDAY")
                     .and_then(|day| day.parse::<u32>().ok())
-                    .unwrap_or_else(|| start.day())
-                    .into();
+                    .unwrap_or_else(|| start.day());
+                if (!yearly && day > 28) || (yearly && start.month() == 2 && day == 29) {
+                    return Err(CoreError::Other(
+                        "Outlook moves this repeat date in shorter months; choose a day up to 28 or a weekday pattern".into(),
+                    ));
+                }
+                pattern["dayOfMonth"] = day.into();
             }
             if yearly {
                 pattern["month"] = start.month().into();
@@ -347,6 +356,25 @@ pub fn rule_end(value: &str) -> Option<(i64, bool)> {
     super::parse_dt(value)
 }
 
+/// Reuse the expander to check the civil DTSTART, without exceptions or UNTIL.
+pub fn rule_includes_date(rule: &str, date: &str) -> bool {
+    let Some((start, _)) = super::parse_dt(&date.replace('-', "")) else {
+        return false;
+    };
+    let rule = rule
+        .split(';')
+        .filter(|part| !part.starts_with("UNTIL="))
+        .collect::<Vec<_>>()
+        .join(";");
+    crate::caldav::rrule::expand(&rule, start, 1, true, None, start, start + 86_400_000).is_none_or(
+        |occurrences| {
+            occurrences
+                .iter()
+                .any(|occurrence| occurrence.original == start)
+        },
+    )
+}
+
 pub(crate) fn time_zone(raw: &str, uid: &str) -> Option<String> {
     let parts = CalendarParts::parse(raw);
     let i = index(&parts, uid, None)?;
@@ -368,6 +396,17 @@ pub(crate) fn event_copy(event: &super::IcsEvent, details: &EventEditorDetails) 
         super::push_prop(&mut raw, name, value);
     }
     super::push_prop(&mut raw, "UID", &event.uid);
+    if let Some(original) = event.recurrence_id_ms {
+        let (name, value) = if event.all_day {
+            ("RECURRENCE-ID;VALUE=DATE", super::fmt_utc_date(original))
+        } else {
+            ("RECURRENCE-ID", super::fmt_utc(original))
+        };
+        super::push_prop(&mut raw, name, &value);
+    }
+    if let Some(link) = &event.join_url {
+        super::push_prop(&mut raw, "X-MICROSOFT-SKYPETEAMSMEETINGURL", &escape(link));
+    }
     super::push_prop(&mut raw, "SEQUENCE", &event.sequence.to_string());
     if event.all_day {
         super::push_prop(
@@ -452,7 +491,7 @@ fn recurrence_rule(component: &Component) -> Option<&str> {
 fn values(component: &Component) -> EventEditorDetails {
     let mut result = EventEditorDetails::default();
     for line in component.own_lines() {
-        let Some((key, _, value)) = split_prop(line) else {
+        let Some((key, params, value)) = split_prop(line) else {
             continue;
         };
         match key.as_str() {
@@ -470,6 +509,11 @@ fn values(component: &Component) -> EventEditorDetails {
             }
             "X-ALT-DESC" | "STYLED-DESCRIPTION" => result.html = Some(unescape(value)),
             "RRULE" => result.rrule = Some(value.to_owned()),
+            "DTSTART" => {
+                result.floating = value.contains('T')
+                    && !value.ends_with('Z')
+                    && super::param(&params, "TZID").is_none()
+            }
             _ => {}
         }
     }
@@ -487,7 +531,7 @@ fn consistent_html(component: &Component, html: &str) -> bool {
 /// writing nonempty HTML must save this as DESCRIPTION in the same edit.
 /// Empty HTML only removes formatting; it does not clear DESCRIPTION.
 pub fn html_plain_text(html: &str) -> String {
-    crate::mime::html_to_text(html)
+    crate::mime::html_description(html)
 }
 
 /// Category hints do not need to render or sanitize an event's (possibly
@@ -620,10 +664,9 @@ fn apply_with_local_zone(
     let master = index(&parts, uid, None)
         .ok_or_else(|| CoreError::NotFound("event's calendar copy".into()))?;
     let existing_rule = recurrence_rule(&parts.components[master]);
-    validate_until(
-        &parts.components[master],
-        patch.rrule.as_deref().or(existing_rule),
-    )?;
+    if patch.rrule.is_some() {
+        validate_until(&parts.components[master], patch.rrule.as_deref())?;
+    }
     if patch.categories.is_none() && patch.html.is_none() && patch.rrule.is_none() {
         return Ok(raw.to_owned());
     }
@@ -632,7 +675,29 @@ fn apply_with_local_zone(
         .rrule
         .as_ref()
         .is_some_and(|rule| existing_rule.unwrap_or("") != rule);
+    let converted_end = patch
+        .rrule
+        .as_deref()
+        .zip(existing_rule)
+        .is_some_and(|(new, old)| {
+            let parts = |rule: &str| {
+                rule.split(';')
+                    .filter(|part| !part.starts_with("UNTIL="))
+                    .collect::<Vec<_>>()
+                    .join(";")
+            };
+            let end = |rule: &str| {
+                rule.split(';')
+                    .find_map(|part| part.strip_prefix("UNTIL="))
+                    .and_then(super::parse_dt)
+            };
+            parts(new) == parts(old)
+                && end(new)
+                    .zip(end(old))
+                    .is_some_and(|((_, new), (_, old))| new != old)
+        });
     if rule_changed
+        && !converted_end
         && parts.components.iter().enumerate().any(|(i, c)| {
             i != master
                 && CalendarParts::event_key(c, &zones)
@@ -662,10 +727,6 @@ fn apply_with_local_zone(
         }
     };
     let before = values(&parts.components[selected]);
-    validate_until(
-        &parts.components[selected],
-        patch.rrule.as_deref().or(before.rrule.as_deref()),
-    )?;
     if let Some(html) = patch.html.as_deref().filter(|html| !html.is_empty())
         && !consistent_html(&parts.components[selected], html)
     {
@@ -736,7 +797,12 @@ fn apply_with_local_zone(
         });
     let zone = if needs_local_zone {
         Some(match local_zone {
-            Some(id) => (id.to_owned(), jiff::tz::db().get(id).map_err(|_| CoreError::Other("the local time zone is unavailable; configure an IANA time zone before creating a timed repeating event".into()))?),
+            Some(id) => (
+                id.to_owned(),
+                jiff::tz::db()
+                    .get(id)
+                    .map_err(|_| CoreError::Other(LOCAL_TIME_ZONE_ERROR.into()))?,
+            ),
             None => super::timezones::local_zone()?,
         })
     } else {
@@ -795,7 +861,11 @@ fn apply_with_local_zone(
         .filter_map(super::line_tzid)
         .collect::<Vec<_>>();
     for id in ids {
-        super::timezones::ensure(&mut parts, &id)?;
+        let start = parse_ics(raw)
+            .into_iter()
+            .find(|event| event.uid == uid && event.recurrence_id_ms == occurrence)
+            .map_or(crate::models::now_ms(), |event| event.starts_at_ms);
+        super::timezones::ensure(&mut parts, &id, start)?;
     }
     let mut result = parts.render();
     for (original, patch) in inherited {
@@ -806,19 +876,23 @@ fn apply_with_local_zone(
     Ok(result)
 }
 
-/// UNTIL has the DTSTART value type; timed editor rules use an explicit UTC
-/// instant. Called on every save, including a timed/all-day mode-only change.
+/// UNTIL has DTSTART's type: DATE, floating date-time, or UTC for zoned times.
 fn validate_until(component: &Component, rule: Option<&str>) -> Result<()> {
     let Some(until) = rule.and_then(|r| r.split(';').find_map(|p| p.strip_prefix("UNTIL="))) else {
         return Ok(());
     };
-    let all_day = component
+    let start = component
         .own_lines()
         .find(|line| property_is(line, &["DTSTART"]))
-        .and_then(split_prop)
+        .and_then(split_prop);
+    let all_day = start
+        .as_ref()
         .is_some_and(|(_, _, value)| !value.contains('T'));
+    let floating = start.as_ref().is_some_and(|(_, params, value)| {
+        value.contains('T') && !value.ends_with('Z') && super::param(params, "TZID").is_none()
+    });
     if super::parse_dt(until).is_none_or(|(_, date)| date != all_day)
-        || (!all_day && !until.ends_with('Z'))
+        || (!all_day && until.ends_with('Z') == floating)
     {
         return Err(CoreError::Other("the repeat end must be a date for an all-day event or a UTC date-time for a timed event; choose the repeat end again".into()));
     }
@@ -898,17 +972,26 @@ mod tests {
     #[test]
     fn monthly_explicit_day_is_validated_mapped_and_preserved() {
         let start = super::super::parse_dt("20260115T090000Z").unwrap().0;
-        for day in [1, 15, 31] {
+        for day in [1, 15, 28, 29, 30, 31] {
             let rule = format!("FREQ=MONTHLY;BYMONTHDAY={day};COUNT=3");
             validate_rule(&rule).unwrap();
-            let graph = graph_recurrence(Some(&rule), start).unwrap();
-            assert_eq!(graph["pattern"]["type"], "absoluteMonthly");
-            assert_eq!(graph["pattern"]["dayOfMonth"], day);
-            assert_eq!(graph["range"]["startDate"], "2026-01-15");
-            assert_eq!(graph["range"]["numberOfOccurrences"], 3);
+            if day <= 28 {
+                let graph = graph_recurrence(Some(&rule), start).unwrap();
+                assert_eq!(graph["pattern"]["type"], "absoluteMonthly");
+                assert_eq!(graph["pattern"]["dayOfMonth"], day);
+                assert_eq!(graph["range"]["numberOfOccurrences"], 3);
+            } else {
+                assert!(graph_recurrence(Some(&rule), start).is_err());
+            }
             let raw = RAW
-                .replace("DTSTART:20261210T090000Z", "DTSTART:20260115T090000Z")
-                .replace("DTEND:20261210T100000Z", "DTEND:20260115T100000Z");
+                .replace(
+                    "DTSTART:20261210T090000Z",
+                    &format!("DTSTART:202601{day:02}T090000Z"),
+                )
+                .replace(
+                    "DTEND:20261210T100000Z",
+                    &format!("DTEND:202601{day:02}T100000Z"),
+                );
             let changed = apply_with_local_zone(
                 &raw,
                 "test",
@@ -924,7 +1007,10 @@ mod tests {
                 read(&changed, "test", None).rrule.as_deref(),
                 Some(rule.as_str())
             );
-            assert_eq!(parse_ics(&changed)[0].starts_at_ms, start);
+            assert_eq!(
+                parse_ics(&changed)[0].starts_at_ms,
+                parse_ics(&raw)[0].starts_at_ms
+            );
         }
         // A server's unsupported pattern remains opaque on a metadata-only
         // edit: it must not be rewritten into an implicit DTSTART day.
@@ -1378,7 +1464,7 @@ mod tests {
     }
 
     #[test]
-    fn until_type_is_validated_even_when_the_rule_patch_is_absent() {
+    fn existing_rules_are_preserved_and_changed_until_matches_start_type() {
         let timed = RAW.replace(
             "SUMMARY:Plan",
             "RRULE:FREQ=DAILY;UNTIL=20261220T090000Z\r\nSUMMARY:Plan",
@@ -1387,7 +1473,22 @@ mod tests {
         let all_day = timed
             .replace("DTSTART:20261210T090000Z", "DTSTART;VALUE=DATE:20261210")
             .replace("DTEND:20261210T100000Z", "DTEND;VALUE=DATE:20261211");
-        assert!(apply(&all_day, "test", None, &EventEditorPatch::default()).is_err());
+        assert_eq!(
+            apply(&all_day, "test", None, &EventEditorPatch::default()).unwrap(),
+            all_day
+        );
+        assert!(
+            apply(
+                &all_day,
+                "test",
+                None,
+                &EventEditorPatch {
+                    rrule: Some("FREQ=DAILY;UNTIL=20261220T090000Z".into()),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
         let all_day = all_day.replace("UNTIL=20261220T090000Z", "UNTIL=20261220");
         assert!(apply(&all_day, "test", None, &EventEditorPatch::default()).is_ok());
         assert!(
@@ -1395,7 +1496,10 @@ mod tests {
                 &timed.replace("UNTIL=20261220T090000Z", "UNTIL=20261220"),
                 "test",
                 None,
-                &EventEditorPatch::default()
+                &EventEditorPatch {
+                    rrule: Some("FREQ=DAILY;UNTIL=20261220".into()),
+                    ..Default::default()
+                }
             )
             .is_err()
         );
@@ -1404,10 +1508,82 @@ mod tests {
                 &timed.replace("UNTIL=20261220T090000Z", "UNTIL=20261220T090000"),
                 "test",
                 None,
-                &EventEditorPatch::default()
+                &EventEditorPatch {
+                    rrule: Some("FREQ=DAILY;UNTIL=20261220T090000".into()),
+                    ..Default::default()
+                }
             )
             .is_err()
         );
+        let floating = timed
+            .replace("T090000Z", "T090000")
+            .replace("T100000Z", "T100000");
+        assert!(read(&floating, "test", None).floating);
+        let updated = apply(
+            &floating,
+            "test",
+            None,
+            &EventEditorPatch {
+                categories: Some(vec!["Work".into()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(updated.contains("UNTIL=20261220T090000"));
+        assert!(!updated.contains("UNTIL=20261220T090000Z"));
+        assert!(
+            apply(
+                &floating,
+                "test",
+                None,
+                &EventEditorPatch {
+                    rrule: Some("FREQ=DAILY;UNTIL=20261222T090000".into()),
+                    ..Default::default()
+                }
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn outlook_month_end_and_leap_day_patterns_are_not_silently_clamped() {
+        for day in [29, 30, 31] {
+            let start = super::super::parse_dt(&format!("202601{day}T090000Z"))
+                .unwrap()
+                .0;
+            assert!(graph_recurrence(Some("FREQ=MONTHLY"), start).is_err());
+        }
+        let leap = super::super::parse_dt("20280229T090000Z").unwrap().0;
+        assert!(graph_recurrence(Some("FREQ=YEARLY"), leap).is_err());
+        let ordinary = super::super::parse_dt("20280131T090000Z").unwrap().0;
+        assert!(graph_recurrence(Some("FREQ=YEARLY"), ordinary).is_ok());
+    }
+
+    #[test]
+    fn changed_explicit_pattern_must_include_dtstart_but_imported_rule_can_stay() {
+        for rule in [
+            "FREQ=WEEKLY;BYDAY=MO",
+            "FREQ=MONTHLY;BYMONTHDAY=15",
+            "FREQ=MONTHLY;BYDAY=1MO",
+        ] {
+            assert!(!rule_includes_date(rule, "2026-12-10"), "{rule}");
+            let imported = RAW.replace("SUMMARY:Plan", &format!("RRULE:{rule}\r\nSUMMARY:Plan"));
+            assert!(
+                apply(
+                    &imported,
+                    "test",
+                    None,
+                    &EventEditorPatch {
+                        categories: Some(vec!["Keep".into()]),
+                        ..Default::default()
+                    }
+                )
+                .is_ok(),
+                "{rule}"
+            );
+        }
+        assert!(rule_includes_date("FREQ=WEEKLY;BYDAY=TH", "2026-12-10"));
+        assert!(rule_includes_date("FREQ=MONTHLY;BYDAY=2TH", "2026-12-10"));
     }
 
     fn move_series(raw: &str, by: i64) -> String {

@@ -1,11 +1,10 @@
 //! Portable VTIMEZONE definitions from the bundled Jiff tzdb, not the host's
-//! zoneinfo. Enumerate the entire RFC 5545 year range, then compress a trailing
-//! run of at least 400 identical Gregorian yearly transitions into an unbounded
-//! RRULE. Irregular transitions remain explicit RDATEs; no finite DST horizon
-//! can silently turn an unbounded series into a fixed-offset series.
+//! zoneinfo. Keep the last transition before DTSTART and future transitions.
+//! A repeating Gregorian suffix becomes an unbounded RRULE, including shifted
+//! weekday rules; irregular future transitions stay explicit RDATEs.
 use std::collections::BTreeMap;
 
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
+use chrono::{Datelike, Duration, NaiveDateTime, TimeZone, Timelike, Utc};
 
 use super::{CalendarParts, Component};
 use crate::error::{CoreError, Result};
@@ -14,21 +13,38 @@ const WALL: &str = "%Y%m%dT%H%M%S";
 const MAX_TRANSITIONS: usize = 32_000;
 
 pub(super) fn local_zone() -> Result<(String, jiff::tz::TimeZone)> {
-    let bad = || {
-        CoreError::Other("the local time zone is unavailable; configure an IANA time zone before creating a timed repeating event".into())
-    };
+    let bad = || CoreError::Other(super::editor::LOCAL_TIME_ZONE_ERROR.into());
     // An explicitly configured but invalid TZ must not be hidden by a guess
     // from /etc/localtime. It may describe a completely different clock.
-    let id = match std::env::var("TZ") {
-        Ok(id) => id.strip_prefix(':').unwrap_or(&id).to_owned(),
-        Err(std::env::VarError::NotPresent) => iana_time_zone::get_timezone().map_err(|_| bad())?,
-        Err(_) => return Err(bad()),
+    let id = match std::env::var_os("TZ") {
+        Some(value) => {
+            let id = value.to_str().ok_or_else(bad)?;
+            let id = id.strip_prefix(':').unwrap_or(id);
+            if jiff::tz::db().get(id).is_ok() {
+                id.to_owned()
+            } else {
+                // This build intentionally uses bundled tzdb without Jiff's
+                // tz-system feature. Resolve a configured zoneinfo file's name,
+                // then use that same bundled database for the portable copy.
+                let path = std::fs::canonicalize(id).map_err(|_| bad())?;
+                path.to_str()
+                    .and_then(|path| path.split_once("/zoneinfo/"))
+                    .map(|(_, id)| id.to_owned())
+                    .or_else(|| {
+                        (id == "/etc/localtime")
+                            .then(iana_time_zone::get_timezone)
+                            .and_then(|id| id.ok())
+                    })
+                    .ok_or_else(bad)?
+            }
+        }
+        None => iana_time_zone::get_timezone().map_err(|_| bad())?,
     };
     let zone = jiff::tz::db().get(&id).map_err(|_| bad())?;
     Ok((id, zone))
 }
 
-pub(super) fn ensure(parts: &mut CalendarParts, id: &str) -> Result<()> {
+pub(super) fn ensure(parts: &mut CalendarParts, id: &str, start: i64) -> Result<()> {
     if parts
         .components
         .iter()
@@ -41,7 +57,7 @@ pub(super) fn ensure(parts: &mut CalendarParts, id: &str) -> Result<()> {
     let Ok(zone) = jiff::tz::db().get(id) else {
         return Ok(());
     };
-    let definition = definition(id, &zone)?;
+    let definition = definition(id, &zone, start)?;
     let at = parts
         .components
         .iter()
@@ -51,26 +67,15 @@ pub(super) fn ensure(parts: &mut CalendarParts, id: &str) -> Result<()> {
     Ok(())
 }
 
-// Offset pair, daylight flag, and a yearly month/ordinal-weekday/time pattern.
-type Pattern = (i32, i32, bool, u32, i32, u32, u32);
+// Offset pair, daylight flag, month and time.
+type Pattern = (i32, i32, bool, u32, u32);
 
 fn pattern(from: i32, to: i32, daylight: bool, wall: NaiveDateTime) -> Pattern {
-    let ordinal = if wall
-        .date()
-        .checked_add_signed(Duration::days(7))
-        .is_none_or(|d| d.month() != wall.month())
-    {
-        -1
-    } else {
-        (wall.day() as i32 - 1) / 7 + 1
-    };
     (
         from,
         to,
         daylight,
         wall.month(),
-        ordinal,
-        wall.weekday().num_days_from_monday(),
         wall.num_seconds_from_midnight(),
     )
 }
@@ -124,14 +129,18 @@ fn observance(
     lines.push(format!("END:{kind}"));
 }
 
-fn definition(id: &str, zone: &jiff::tz::TimeZone) -> Result<Component> {
-    let base = NaiveDate::from_ymd_opt(1, 1, 1)
-        .unwrap()
-        .and_hms_opt(0, 0, 0)
-        .unwrap();
-    let first = jiff::Timestamp::from_millisecond(Utc.from_utc_datetime(&base).timestamp_millis())
-        .map_err(|e| CoreError::Other(e.to_string()))?;
+fn definition(id: &str, zone: &jiff::tz::TimeZone, start: i64) -> Result<Component> {
+    let start =
+        jiff::Timestamp::from_millisecond(start).map_err(|e| CoreError::Other(e.to_string()))?;
+    let first = zone.preceding(start).next().map_or(start, |transition| {
+        transition
+            .timestamp()
+            .checked_sub(jiff::SignedDuration::from_secs(1))
+            .unwrap_or(start)
+    });
     let initial = zone.to_offset(first).seconds();
+    let base = super::iana_wall(zone, first.as_millisecond())
+        .ok_or_else(|| CoreError::Other("the event's time zone is out of range".into()))?;
     let mut groups: BTreeMap<Pattern, Vec<NaiveDateTime>> = BTreeMap::new();
     for (count, transition) in zone.following(first).enumerate() {
         if count >= MAX_TRANSITIONS {
@@ -172,28 +181,60 @@ fn definition(id: &str, zone: &jiff::tz::TimeZone) -> Result<Component> {
     // Combine all non-repeating history with equal offsets into compact
     // RDATE observances; only the proven annual suffix becomes an RRULE.
     let mut explicit: BTreeMap<(i32, i32, bool), Vec<NaiveDateTime>> = BTreeMap::new();
-    for ((from, to, dst, month, nth, weekday, _), dates) in groups {
-        let mut tail = dates.len() - 1;
-        while tail > 0 && dates[tail - 1].year() + 1 == dates[tail].year() {
-            tail -= 1;
-        }
-        // Jiff reserves a small margin at the end of year 9999 for offsets.
-        // A December transition there may therefore end in year 9998.
-        let annual = dates.len() - tail >= 400 && dates.last().unwrap().year() >= 9998;
-        let explicit_end = if annual { tail } else { dates.len() };
+    for ((from, to, dst, month, _), dates) in groups {
+        let sample =
+            dates.partition_point(|d| d.year() < 9599)..dates.partition_point(|d| d.year() < 9999);
+        let mut tail = dates.len();
+        let rule = (dates[0].year() <= 9599)
+            .then(|| annual_rule(month, &dates[sample]))
+            .flatten()
+            .filter(|rule| {
+                let mut probe = vec!["BEGIN:VTIMEZONE".into(), "TZID:probe".into()];
+                observance(&mut probe, from, to, dst, &dates[..1], Some(rule.clone()));
+                probe.push("END:VTIMEZONE".into());
+                let mut obs = CalendarParts {
+                    properties: vec![],
+                    components: vec![Component {
+                        kind: "VTIMEZONE".into(),
+                        lines: probe,
+                    }],
+                }
+                .zones()
+                .remove("probe")
+                .unwrap()
+                .remove(0);
+                obs.start = None;
+                let mut at = 0;
+                let mut last_mismatch = dates[0].year() - 1;
+                for year in dates[0].year()..=9998 {
+                    let actual = dates.get(at).copied().filter(|d| d.year() == year);
+                    if actual.is_some() {
+                        at += 1;
+                    }
+                    if actual != obs.yearly(year) {
+                        last_mismatch = year;
+                    }
+                }
+                tail = dates.partition_point(|d| d.year() <= last_mismatch);
+                // Include a full Gregorian cycle, even for rules which skip
+                // some years (e.g. Cairo's Friday between Oct 26 and Nov 1).
+                last_mismatch < 9599
+                    && tail < dates.len()
+                    && dates.get(at).is_none_or(|d| d.year() > 9998)
+            });
+        let explicit_end = if rule.is_some() { tail } else { dates.len() };
         explicit
             .entry((from, to, dst))
             .or_default()
             .extend_from_slice(&dates[..explicit_end]);
-        if annual {
-            let day = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"][weekday as usize];
+        if let Some(rule) = rule {
             observance(
                 &mut lines,
                 from,
                 to,
                 dst,
                 &dates[tail..tail + 1],
-                Some(format!("FREQ=YEARLY;BYMONTH={month};BYDAY={nth}{day}")),
+                Some(rule),
             );
         }
     }
@@ -210,9 +251,108 @@ fn definition(id: &str, zone: &jiff::tz::TimeZone) -> Result<Component> {
     })
 }
 
+/// Infer only a rule that reproduces every transition in the suffix.
+/// A seven-day window also handles POSIX rules such as Friday /24 (Saturday).
+fn annual_rule(month: u32, dates: &[NaiveDateTime]) -> Option<String> {
+    let first = dates.first()?;
+    let rule = format!("FREQ=YEARLY;BYMONTH={month}");
+    let every_year = dates
+        .windows(2)
+        .all(|pair| pair[0].year() + 1 == pair[1].year());
+    if every_year && dates.iter().all(|d| d.day() == first.day()) {
+        return Some(format!("{rule};BYMONTHDAY={}", first.day()));
+    }
+    if !dates.iter().all(|d| d.weekday() == first.weekday()) {
+        return None;
+    }
+    let day =
+        ["MO", "TU", "WE", "TH", "FR", "SA", "SU"][first.weekday().num_days_from_monday() as usize];
+    for nth in [-1, 1, 2, 3, 4, 5].into_iter().filter(|_| every_year) {
+        if dates
+            .iter()
+            .all(|d| super::nth_weekday(d.year(), month, d.weekday(), nth) == Some(d.date()))
+        {
+            return Some(format!("{rule};BYDAY={nth}{day}"));
+        }
+    }
+    for negative in [false, true] {
+        let days = dates
+            .iter()
+            .map(|d| {
+                if negative {
+                    let end = d
+                        .with_day(28)
+                        .unwrap()
+                        .checked_add_signed(Duration::days(4))
+                        .unwrap()
+                        .with_day(1)
+                        .unwrap();
+                    d.date().signed_duration_since(end.date()).num_days() as i32
+                } else {
+                    d.day() as i32
+                }
+            })
+            .collect::<Vec<_>>();
+        let min = *days.iter().min()?;
+        let max = *days.iter().max()?;
+        if max - min <= 6 {
+            let days = (min..=max)
+                .map(|d| d.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            return Some(format!("{rule};BYDAY={day};BYMONTHDAY={days}"));
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::NaiveDate;
+
+    fn start(year: i32) -> i64 {
+        Utc.with_ymd_and_hms(year, 1, 1, 0, 0, 0)
+            .unwrap()
+            .timestamp_millis()
+    }
+
+    #[test]
+    fn configured_iana_or_system_file_keeps_a_portable_zone_name() {
+        if matches!(
+            std::env::var("TZ").as_deref(),
+            Ok("UTC" | "Europe/Copenhagen" | ":/etc/localtime")
+        ) {
+            let (id, zone) = local_zone().unwrap();
+            assert!(!id.starts_with('/'));
+            assert_eq!(
+                zone.to_offset(jiff::Timestamp::from_millisecond(start(2026)).unwrap()),
+                jiff::tz::db()
+                    .get(&id)
+                    .unwrap()
+                    .to_offset(jiff::Timestamp::from_millisecond(start(2026)).unwrap())
+            );
+        }
+    }
+
+    #[test]
+    fn definitions_start_near_the_event_not_at_year_one() {
+        let zone = jiff::tz::db().get("Europe/Copenhagen").unwrap();
+        for year in [1900, 2026] {
+            let definition = definition("Europe/Copenhagen", &zone, start(year)).unwrap();
+            let parts = CalendarParts {
+                properties: vec![],
+                components: vec![definition],
+            };
+            let raw = parts.render();
+            assert!(!raw.contains("DTSTART:0001"));
+            assert!(raw.len() < 8 * 1024);
+            assert_eq!(
+                super::super::zone_wall(&parts.zones()["Europe/Copenhagen"], start(year)),
+                super::super::iana_wall(&zone, start(year))
+            );
+        }
+    }
 
     #[test]
     fn embedded_definitions_match_bundled_tzdb_including_far_future() {
@@ -222,17 +362,28 @@ mod tests {
             "Asia/Kathmandu",
             "Africa/Casablanca",
             "Pacific/Apia",
+            "America/Santiago",
+            "Asia/Gaza",
+            "Asia/Hebron",
+            "Africa/Cairo",
+            "Asia/Jerusalem",
+            "America/Nuuk",
+            "America/Scoresbysund",
         ] {
             let zone = jiff::tz::db().get(id).unwrap();
-            let definition = definition(id, &zone).unwrap();
+            let definition = definition(id, &zone, start(2026)).unwrap();
             let calendar = CalendarParts {
                 properties: vec![],
                 components: vec![definition],
             };
             let zones = calendar.zones();
             let observances = zones.get(id).unwrap();
-            assert!(calendar.render().len() < 128 * 1024, "{id}");
-            for year in [1900, 2026, 2027, 2100, 2400, 9998] {
+            assert!(
+                calendar.render().len() < 8 * 1024,
+                "{id}: {} bytes",
+                calendar.render().len()
+            );
+            for year in [2026, 2027, 2100, 2400, 9998] {
                 for month in 1..=12 {
                     let utc = NaiveDate::from_ymd_opt(year, month, 15)
                         .unwrap()
@@ -283,7 +434,7 @@ mod tests {
         let zone = jiff::tz::db().get("Australia/Lord_Howe").unwrap();
         let parts = CalendarParts {
             properties: vec![],
-            components: vec![definition("half", &zone).unwrap()],
+            components: vec![definition("half", &zone, start(2026)).unwrap()],
         };
         let zones = parts.zones();
         let obs = zones.get("half").unwrap();

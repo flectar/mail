@@ -3323,6 +3323,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 return;
             };
             let form = app.global::<CalendarEditorForm>();
+            form.invoke_refresh_reminder_defaults();
             // A destination change must never retain another calendar's hints.
             form.set_category_suggestions(ModelRc::default());
             let targets = app.global::<CalendarEditorCalendars>();
@@ -3346,19 +3347,41 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             let Some(core) = inbox_for_categories.borrow().core.clone() else {
                 return;
             };
-            match runtime_for_categories
-                .block_on(core.event_category_suggestions(account_id, calendar_id))
-            {
-                Ok(categories) => form.set_category_suggestions(ModelRc::new(VecModel::from(
-                    categories.into_iter().map(Into::into).collect::<Vec<_>>(),
-                ))),
-                Err(error) => {
-                    undo::warn(
-                        &app,
-                        UiMessage::detail("Could not load calendar: {}", error),
-                    );
-                }
-            }
+            let weak = app.as_weak();
+            runtime_for_categories.spawn(async move {
+                let result = core
+                    .event_category_suggestions(account_id, calendar_id)
+                    .await;
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    let targets = app.global::<CalendarEditorCalendars>();
+                    let current = usize::try_from(targets.get_current_index())
+                        .ok()
+                        .and_then(|index| targets.get_targets().row_data(index));
+                    if !app.get_calendar_editor_open()
+                        || current.is_none_or(|target| {
+                            target.account_id.parse::<i64>().ok() != Some(account_id)
+                                || (if target.local {
+                                    None
+                                } else {
+                                    target.calendar_id.parse::<i64>().ok()
+                                }) != calendar_id
+                        })
+                    {
+                        return;
+                    }
+                    match result {
+                        Ok(categories) => app
+                            .global::<CalendarEditorForm>()
+                            .set_category_suggestions(ModelRc::new(VecModel::from(
+                                categories.into_iter().map(Into::into).collect::<Vec<_>>(),
+                            ))),
+                        Err(error) => undo::warn(
+                            &app,
+                            UiMessage::detail("Could not load calendar: {}", error),
+                        ),
+                    }
+                });
+            });
         });
 
     // Counts group their digits the way the UI language does.
@@ -4053,12 +4076,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         };
         if let Err(error) = result {
             // The editor stays open with what was typed.
-            app.global::<CalendarEditorForm>()
-                .set_error(ui_message::translated(
+            let form = app.global::<CalendarEditorForm>();
+            form.set_error(match error.as_str() {
+                flectar_mail_core::calendar::editor::LOCAL_TIME_ZONE_ERROR => {
+                    form.invoke_validation_error("time-zone".into())
+                }
+                flectar_mail_core::calendar::editor::EXCEPTION_MODE_ERROR => {
+                    form.invoke_validation_error("exception-mode".into())
+                }
+                _ => ui_message::translated(
                     &app,
-                    &UiMessage::detail("Could not save event: {}", error.clone()),
-                ));
-            undo::warn(&app, UiMessage::detail("Could not save event: {}", error));
+                    &UiMessage::detail("Could not save event: {}", error),
+                ),
+            });
             return;
         }
         // Where the event went, as the editor showed it.

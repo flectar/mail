@@ -198,6 +198,7 @@ export component CalendarDescriptionEditor inherits VerticalLayout {
                     if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "i" { root.format("italic"); return accept; }
                     if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "u" { root.format("underline"); return accept; }
                     if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "k" { root.format("link"); return accept; }
+                    if (event.modifiers.control || event.modifiers.meta) && event.text == "\\" { root.format("clear"); return accept; }
                     if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "z" {
                         CalendarDescription.history(event.modifiers.shift ? "redo" : "undo");
                         self.set-selection-offsets(CalendarDescription.anchor,CalendarDescription.cursor); return accept;
