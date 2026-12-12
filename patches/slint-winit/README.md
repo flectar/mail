@@ -198,11 +198,25 @@ Slint draws into a buffer kept between frames, so only the damage is drawn. The
 damage is copied into an IOSurface that the window server doesn't hold, with
 the alpha that softbuffer also ignores set, and that surface becomes the
 layer's contents. Each surface keeps what changed since it was last copied to.
-Up to three surfaces are made, the third only while the window server holds
-both others. With the kept buffer that is up to four window-sized buffers,
-where softbuffer had one per frame and the window server's copy. When an
-IOSurface can't be made or locked, and when `SLINT_SOFTWARE_CGIMAGE` is set,
-softbuffer presents as before.
+A new surface is made only while the window server holds all the others, up to
+three. At 120 Hz it holds two, so a window that keeps drawing has three: 66 MB
+for a 3024 by 1898 pixel window. When an IOSurface can't be made or locked,
+and when `SLINT_SOFTWARE_CGIMAGE` is set, softbuffer presents as before.
+
+Measured on 12 December 2026 on a release build, on a 120 Hz MacBook with a
+1512 by 949 point window at scale 2, scrolling the message list with pixel
+wheel events for 12 seconds, two runs each. Frames per second are Slint's
+`SLINT_DEBUG_PERFORMANCE=refresh_lazy,console` count of drawn frames, memory is
+`footprint`'s physical footprint:
+
+| | Frames per second | Idle | After scrolling | Peak |
+| --- | ---: | ---: | ---: | ---: |
+| CPU, IOSurface | 117 – 120 | 175 – 179 MB | 176 – 180 MB | 176 – 180 MB |
+| CPU, softbuffer | 30 | 210 MB | 176 – 178 MB | 233 MB |
+| GPU | 119 – 120 | 467 MB | 522 – 530 MB | 1269 – 1282 MB |
+
+Softbuffer took about 33 ms a frame. The IOSurfaces don't raise the footprint,
+since softbuffer's per-frame buffers and the window server's copies of them go.
 
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched manifest.
