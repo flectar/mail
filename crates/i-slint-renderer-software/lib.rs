@@ -2040,11 +2040,10 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         rounded_clips: &[RoundedClip],
     ) {
         if hook_can_draw(rounded_clips, || {
-            // Clipped before the cast to `i16`, which a rectangle far out of view exceeds.
             args.geometry()
                 .round_out()
                 .intersection(&clip.cast())
-                .map_or_else(Default::default, |rect| rect.cast())
+                .map_or_else(Default::default, |r| r.cast())
         }) && self.buffer.draw_rectangle(args, &self.dirty_region.intersection(&clip))
         {
             return;
@@ -2519,9 +2518,8 @@ impl<'a, T: ProcessScene> SceneBuilder<'a, T> {
         if radius.is_zero() {
             return None;
         }
-        // An item scrolled far out of view lies past the range of `i16`. Only the part of it
-        // within a corner's reach of the current clip can change what is drawn, so the rect
-        // is cut to that before it's converted. Nothing in view leaves an empty clip.
+        // The rect can't change what's drawn past a corner's reach of the clip,
+        // and cutting it there keeps it within `i16`.
         let largest =
             radius.top_left.max(radius.top_right).max(radius.bottom_right).max(radius.bottom_left);
         let reach = largest as f32 + border as f32 + 1.;
@@ -2695,13 +2693,12 @@ impl<'a, T: ProcessScene> SceneBuilder<'a, T> {
                 };
 
                 let orig = image_inner.size().cast::<f32>();
-                let svg_target_size = if tiled.is_some() {
-                    euclid::size2(orig.width * source_to_target_x, orig.height * source_to_target_y)
-                        .round()
-                        .cast()
-                } else {
-                    target_rect.size.cast()
-                };
+                let svg_target_size = euclid::size2(
+                    orig.width * source_to_target_x,
+                    orig.height * source_to_target_y,
+                )
+                .round()
+                .cast();
                 if let Some(buffer) = image_inner.render_to_buffer(Some(svg_target_size)) {
                     let buf_size = buffer.size().cast::<f32>();
 
@@ -2839,23 +2836,30 @@ impl<'a, T: ProcessScene> SceneBuilder<'a, T> {
                             continue;
                         }
 
-                        let delta32 = Fixed::<i32, 8>::from_fixed(scale_delta);
+                        let delta = TextureStep::from_fixed(scale_delta);
                         let normalize = |x: Fixed<i32, 8>| {
                             if x < Fixed::from_integer(0) { x + Fixed::from_integer(1) } else { x }
                         };
-                        let fract_x = normalize((-glyph.x) - Fixed::from_integer(gl_x.get()));
-                        let off_x = delta32 * off_x as i32 + fract_x;
-                        let fract_y = normalize(glyph.y - Fixed::from_integer(gl_y.get()));
-                        let off_y = delta32 * off_y as i32 + fract_y;
+                        let map_len = glyph.alpha_map.as_slice().len() - 1;
+                        let (map_width, map_height) =
+                            crate::scene::alpha_map_dimensions(map_len, pixel_stride);
+                        let fract_x = TextureStep::from_fixed(normalize(
+                            (-glyph.x) - Fixed::from_integer(gl_x.get() as _),
+                        ));
+                        let off_x = texture_offset(fract_x, delta, off_x as i32, map_width);
+                        let fract_y = TextureStep::from_fixed(normalize(
+                            glyph.y - Fixed::from_integer(gl_y.get() as _),
+                        ));
+                        let off_y = texture_offset(fract_y, delta, off_y as i32, map_height);
                         let extra = SceneTextureExtra {
                             colorize: color,
                             // color already is mixed with global alpha
                             alpha: color.alpha(),
                             rotation: self.rotation.orientation,
-                            dx: scale_delta,
-                            dy: scale_delta,
-                            off_x: Fixed::try_from_fixed(off_x).unwrap(),
-                            off_y: Fixed::try_from_fixed(off_y).unwrap(),
+                            dx: delta.max(Fixed(1)),
+                            dy: delta.max(Fixed(1)),
+                            off_x,
+                            off_y,
                         };
                         let geometry = geometry.transformed(self.rotation);
                         match &glyph.alpha_map {

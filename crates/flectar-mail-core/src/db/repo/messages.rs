@@ -210,24 +210,29 @@ pub fn draft_reply_headers(
         .optional()?
         .unwrap_or_default();
     if let Some(parent_id) = parent_id {
-        let mut stmt =
-            conn.prepare("SELECT ref_message_id FROM message_refs WHERE message_id = ?1")?;
-        let mut references = stmt
-            .query_map(params![parent_id], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut in_reply_to = None;
-        if let Some(parent) = get_row(conn, parent_id)?
-            && let Some(message_id) = parent.message_id
-        {
-            references.push(message_id.clone());
-            in_reply_to = Some(message_id);
-        }
-        return Ok((references, in_reply_to));
+        return reply_headers(conn, parent_id);
     }
     Ok(match header.filter(|header| !header.is_empty()) {
         Some(header) => (vec![header.clone()], Some(header)),
         None => (Vec::new(), None),
     })
+}
+
+/// The References and In-Reply-To of a reply to stored message `parent_id`:
+/// what the parent references, then its Message-ID.
+pub fn reply_headers(conn: &Connection, parent_id: i64) -> Result<(Vec<String>, Option<String>)> {
+    let mut stmt = conn.prepare("SELECT ref_message_id FROM message_refs WHERE message_id = ?1")?;
+    let mut references = stmt
+        .query_map(params![parent_id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut in_reply_to = None;
+    if let Some(parent) = get_row(conn, parent_id)?
+        && let Some(message_id) = parent.message_id
+    {
+        references.push(message_id.clone());
+        in_reply_to = Some(message_id);
+    }
+    Ok((references, in_reply_to))
 }
 
 /// Find an existing message row for this account by RFC Message-ID (used to

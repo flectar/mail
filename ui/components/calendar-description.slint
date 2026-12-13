@@ -1,0 +1,233 @@
+import { ScrollView } from "std-widgets.slint";
+import { ComposeEditorTile } from "../models.slint";
+import { AppTheme, LayoutMetrics, ThemeUtilities } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+import { ComposerToolbar, LinkEditor } from "composer-actions.slint";
+
+// The same rich document and cosmic-text surface as the mail composer.
+// TextInput remains the native keyboard/IME/clipboard bridge.
+export global CalendarDescription {
+    in-out property <string> text;
+    in property <[ComposeEditorTile]> tiles;
+    in-out property <int> anchor;
+    in-out property <int> cursor;
+    in property <float> caret-x;
+    in property <float> caret-y;
+    in property <float> caret-height: 20;
+    in property <float> content-height: 180;
+    in-out property <float> editor-width;
+    in-out property <float> viewport-height: 180;
+    in-out property <float> scroll-y;
+    in-out property <string> preedit;
+    in property <bool> bold;
+    in property <bool> italic;
+    in property <bool> underline;
+    in property <bool> strike;
+    in property <bool> code;
+    in property <string> active-color: "none";
+    in property <string> active-highlight: "none";
+    in property <string> active-family: "default";
+    in property <string> active-size: "normal";
+    in property <string> active-align: "left";
+    in property <string> active-link;
+    in-out property <bool> link-editor-open;
+    in-out property <string> link-url;
+    in-out property <int> link-anchor;
+    in-out property <int> link-cursor;
+    out property <color> text-color: AppTheme.heading;
+    out property <color> link-color: AppTheme.accent;
+    out property <color> selection-color: AppTheme.accent;
+    out property <color> selected-text-color: ThemeUtilities.contrasting-foreground(AppTheme.accent);
+    callback edited(string, int, int);
+    callback selection(int, int);
+    callback format(string);
+    callback apply-link(string, int, int);
+    callback history(string);
+    callback pointer(float, float, string, bool);
+    callback key(string, bool, bool, bool, bool) -> bool;
+    callback repaint;
+}
+
+// Lives above the event dialog's scroll view, so the shared link dialog is
+// centered in the window and cannot be clipped by the description surface.
+export component CalendarDescriptionLinkEditor inherits LinkEditor {
+    open: CalendarDescription.link-editor-open;
+    url <=> CalendarDescription.link-url;
+    has-existing-link: CalendarDescription.active-link != "";
+    background-color: AppTheme.surface;
+    frame-border-color: AppTheme.border;
+    muted-color: AppTheme.muted;
+    title-color: AppTheme.heading;
+    cancel => { CalendarDescription.link-editor-open = false; }
+    apply(url) => {
+        CalendarDescription.apply-link(url, CalendarDescription.link-anchor, CalendarDescription.link-cursor);
+        CalendarDescription.link-editor-open = false;
+    }
+    remove => {
+        CalendarDescription.apply-link("", CalendarDescription.link-anchor, CalendarDescription.link-cursor);
+        CalendarDescription.link-editor-open = false;
+    }
+}
+
+export component CalendarDescriptionEditor inherits VerticalLayout {
+    in property <bool> compact;
+    private property <length> input-caret-x;
+    private property <length> input-caret-y;
+    private property <color> ink: AppTheme.heading;
+    private property <bool> link-open: CalendarDescription.link-editor-open;
+    spacing: 4px;
+    public function focus-editor() { input.focus(); }
+    changed ink => { CalendarDescription.repaint(); }
+    changed link-open => {
+        if !root.link-open {
+            input.focus();
+            input.set-selection-offsets(CalendarDescription.anchor, CalendarDescription.cursor);
+        }
+    }
+    function format(kind: string) {
+        if kind == "link" {
+            if CalendarDescription.anchor == CalendarDescription.cursor { return; }
+            CalendarDescription.link-anchor = CalendarDescription.anchor;
+            CalendarDescription.link-cursor = CalendarDescription.cursor;
+            CalendarDescription.link-url = CalendarDescription.active-link;
+            CalendarDescription.link-editor-open = true;
+            return;
+        }
+        CalendarDescription.format(kind);
+        input.focus();
+        input.set-selection-offsets(CalendarDescription.anchor, CalendarDescription.cursor);
+    }
+    ComposerToolbar {
+        compact: root.compact;
+        templates-shown: false;
+        reminder-shown: false;
+        format-switch-shown: false;
+        image-insertion-shown: false;
+        fit-popups-to-window: true;
+        accent-background: AppTheme.accent-soft;
+        accent-color: AppTheme.accent;
+        control-hover-color: AppTheme.control-bg;
+        muted-color: AppTheme.muted;
+        raised-color: AppTheme.surface;
+        secondary-color: AppTheme.secondary;
+        subtle-border-color: AppTheme.border-subtle;
+        body-color: AppTheme.heading;
+        bold-active: CalendarDescription.bold;
+        italic-active: CalendarDescription.italic;
+        underline-active: CalendarDescription.underline;
+        strike-active: CalendarDescription.strike;
+        code-active: CalendarDescription.code;
+        active-color: CalendarDescription.active-color;
+        active-highlight: CalendarDescription.active-highlight;
+        active-family: CalendarDescription.active-family;
+        active-size: CalendarDescription.active-size;
+        active-align: CalendarDescription.active-align;
+        link-active: CalendarDescription.active-link != "";
+        can-link: CalendarDescription.anchor != CalendarDescription.cursor;
+        apply-format(kind) => { root.format(kind); }
+        undo => {
+            CalendarDescription.history("undo");
+            input.focus();
+            input.set-selection-offsets(CalendarDescription.anchor, CalendarDescription.cursor);
+        }
+        redo => {
+            CalendarDescription.history("redo");
+            input.focus();
+            input.set-selection-offsets(CalendarDescription.anchor, CalendarDescription.cursor);
+        }
+    }
+    Rectangle {
+        height: 210px;
+        border-width: 1px;
+        border-color: input.has-focus ? AppTheme.focus-ring : AppTheme.input-border;
+        border-radius: LayoutMetrics.corner-radius;
+        background: AppTheme.input-bg;
+        clip: true;
+        scroll := ScrollView {
+            x: 8px; y: 8px; width: parent.width - 16px; height: parent.height - 16px;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, CalendarDescription.content-height * 1px + 8px);
+            horizontal-scrollbar-policy: always-off;
+            private property <float> logical-width: self.visible-width / 1px;
+            private property <float> logical-height: self.visible-height / 1px;
+            private property <float> logical-y: self.content-y / 1px;
+            changed logical-width => { CalendarDescription.editor-width = self.logical-width; CalendarDescription.repaint(); }
+            changed logical-height => { CalendarDescription.viewport-height = self.logical-height; CalendarDescription.repaint(); }
+            changed logical-y => { CalendarDescription.scroll-y = self.logical-y; CalendarDescription.repaint(); }
+            Text {
+                x: 0px; y: 0px; width: scroll.visible-width; height: self.preferred-height;
+                visible: CalendarDescription.text == "" && CalendarDescription.preedit == "";
+                text: @tr("Add a description"); color: AppTheme.placeholder; font-size: TypeScale.body;
+                horizontal-alignment: left; vertical-alignment: top;
+            }
+            for tile in CalendarDescription.tiles : Image {
+                x: 0px; y: tile.y * 1px; width: scroll.visible-width; height: tile.height * 1px;
+                source: tile.image; image-fit: fill; accessible-role: none;
+            }
+            input := TextInput {
+                x: CalendarDescription.caret-x * 1px - root.input-caret-x;
+                y: CalendarDescription.caret-y * 1px - root.input-caret-y;
+                width: scroll.visible-width;
+                height: max(scroll.visible-height,CalendarDescription.content-height * 1px);
+                text <=> CalendarDescription.text;
+                color: transparent;
+                selection-background-color: transparent;
+                selection-foreground-color: transparent;
+                text-cursor-width: 0px;
+                font-size: TypeScale.body;
+                single-line: false; wrap: word-wrap;
+                accessible-label: @tr("Event description");
+                page-height: scroll.visible-height;
+                private property <string> composition: self.preedit-text;
+                changed composition => { CalendarDescription.preedit = self.composition; CalendarDescription.repaint(); }
+                edited => {
+                    CalendarDescription.edited(self.text,self.anchor-position-byte-offset,self.cursor-position-byte-offset);
+                    self.set-selection-offsets(CalendarDescription.anchor,CalendarDescription.cursor);
+                }
+                cursor-position-changed(position) => {
+                    root.input-caret-x = position.x; root.input-caret-y = position.y;
+                    if self.has-focus { CalendarDescription.selection(self.anchor-position-byte-offset,self.cursor-position-byte-offset); }
+                    if CalendarDescription.caret-y * 1px + scroll.content-y < 0px {
+                        scroll.content-y = -CalendarDescription.caret-y * 1px;
+                    } else if (CalendarDescription.caret-y + CalendarDescription.caret-height) * 1px + scroll.content-y > scroll.visible-height {
+                        scroll.content-y = min(0px,scroll.visible-height - (CalendarDescription.caret-y + CalendarDescription.caret-height) * 1px);
+                    }
+                }
+                key-pressed(event) => {
+                    if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "b" { root.format("bold"); return accept; }
+                    if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "i" { root.format("italic"); return accept; }
+                    if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "u" { root.format("underline"); return accept; }
+                    if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "k" { root.format("link"); return accept; }
+                    if (event.modifiers.control || event.modifiers.meta) && event.text == "\\" { root.format("clear"); return accept; }
+                    if (event.modifiers.control || event.modifiers.meta) && event.text.to-lowercase() == "z" {
+                        CalendarDescription.history(event.modifiers.shift ? "redo" : "undo");
+                        self.set-selection-offsets(CalendarDescription.anchor,CalendarDescription.cursor); return accept;
+                    }
+                    if CalendarDescription.key(event.text,event.modifiers.control,event.modifiers.shift,event.modifiers.alt,event.modifiers.meta) {
+                        self.set-selection-offsets(CalendarDescription.anchor,CalendarDescription.cursor); return accept;
+                    }
+                    reject
+                }
+            }
+            Rectangle {
+                visible: input.has-focus;
+                x: CalendarDescription.caret-x * 1px; y: CalendarDescription.caret-y * 1px;
+                width: 1px; height: CalendarDescription.caret-height * 1px; background: AppTheme.heading;
+            }
+            TouchArea {
+                width: scroll.visible-width;
+                height: max(scroll.visible-height,CalendarDescription.content-height * 1px);
+                mouse-cursor: text;
+                pointer-event(event) => {
+                    if event.button == PointerEventButton.left || (event.kind == PointerEventKind.move && self.pressed) || event.kind == PointerEventKind.cancel {
+                        if event.kind == PointerEventKind.down { input.focus(); }
+                        CalendarDescription.pointer(self.mouse-x / 1px,self.mouse-y / 1px,
+                            event.kind == PointerEventKind.down ? "down" : event.kind == PointerEventKind.up ? "up" : event.kind == PointerEventKind.move ? "move" : "cancel",
+                            event.modifiers.shift);
+                        input.set-selection-offsets(CalendarDescription.anchor,CalendarDescription.cursor);
+                    }
+                }
+            }
+        }
+    }
+}

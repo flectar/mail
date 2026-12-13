@@ -30,6 +30,10 @@ pub enum CoreError {
     Jmap(String),
     #[error("pop3 error: {0}")]
     Pop3(String),
+    /// Exchange Web Services turned a request down or answered in a way
+    /// the app can't use.
+    #[error("exchange error: {0}")]
+    Exchange(String),
     #[error("send status uncertain: {0}")]
     SendUncertain(String),
     #[error("smtp error: {0}")]
@@ -87,6 +91,7 @@ impl CoreError {
             CoreError::Imap(_) | CoreError::ImapRefused(_) | CoreError::ImapParse(_) => "imap",
             CoreError::Jmap(_) => "jmap",
             CoreError::Pop3(_) => "pop3",
+            CoreError::Exchange(_) => "exchange",
             CoreError::SendUncertain(_) => "send_uncertain",
             CoreError::Smtp(_) => "smtp",
             CoreError::Tls(_) => "tls",
