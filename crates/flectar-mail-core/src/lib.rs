@@ -9458,6 +9458,27 @@ impl Core {
                 _ => ("Declined", "declined"),
             };
             let title = ev.summary.clone().unwrap_or_else(|| "(no title)".into());
+            // The answer is about the subject of the invitation it answers,
+            // which may tell more than the title, such as the date and the
+            // organizer. With that subject after its verb, the answer keeps
+            // to the invitation's topic, so it joins its conversation, as
+            // does its copy in the sent mail. An event whose invitation mail
+            // is not here gives its title.
+            let invitation_subject = match ev.message_id {
+                Some(id) => {
+                    self.db
+                        .read(move |conn| {
+                            Ok(repo::messages::get_row(conn, id)?.map(|row| row.subject))
+                        })
+                        .await?
+                }
+                None => None,
+            };
+            let about = invitation_subject
+                .as_deref()
+                .map(str::trim)
+                .filter(|subject| !subject.is_empty())
+                .unwrap_or(&title);
             let who = answering
                 .attendee
                 .name
@@ -9481,7 +9502,7 @@ impl Core {
                     name: None,
                     email: organizer,
                 }],
-                subject: format!("{verb}: {title}"),
+                subject: format!("{verb}: {about}"),
                 body_text,
                 ics: &ics,
                 method: "REPLY",
@@ -19811,6 +19832,11 @@ mod invitation_tests {
     /// with its original on disk as after the reader downloaded it, and a
     /// Junk folder to move it to.
     async fn invited() -> (Core, tempfile::TempDir, i64) {
+        invited_as("Invitation: Design review").await
+    }
+
+    /// The same invitation, with `subject` as its subject.
+    async fn invited_as(subject: &str) -> (Core, tempfile::TempDir, i64) {
         let temp = tempfile::tempdir().unwrap();
         let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
             .await
@@ -19819,11 +19845,12 @@ mod invitation_tests {
         std::fs::write(
             &path,
             format!(
-                "From: Alice <alice@example.com>\r\nTo: me@test.dev\r\nSubject: Invitation: Design review\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nYou're invited.\r\n--b\r\nContent-Type: text/calendar; method=REQUEST; charset=UTF-8\r\n\r\n{INVITATION}--b--\r\n"
+                "From: Alice <alice@example.com>\r\nTo: me@test.dev\r\nSubject: {subject}\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nYou're invited.\r\n--b\r\nContent-Type: text/calendar; method=REQUEST; charset=UTF-8\r\n\r\n{INVITATION}--b--\r\n"
             ),
         )
         .unwrap();
         let raw_path = path.to_string_lossy().into_owned();
+        let subject = subject.to_owned();
         let message_id = core
             .db
             .write(move |conn| {
@@ -19844,12 +19871,8 @@ mod invitation_tests {
                     "INSERT INTO folders (id, account_id, path, role) VALUES (2, 1, 'Junk', 'spam')",
                     [],
                 )?;
-                let (_, id) = db::testutil::seed_message(
-                    conn,
-                    "alice@example.com",
-                    "Invitation: Design review",
-                    false,
-                );
+                let (_, id) =
+                    db::testutil::seed_message(conn, "alice@example.com", &subject, false);
                 conn.execute(
                     "UPDATE messages SET raw_path = ?2 WHERE id = ?1",
                     rusqlite::params![id, raw_path],
@@ -20749,6 +20772,21 @@ mod invitation_tests {
             .unwrap()
     }
 
+    /// The subject and thread of the newest draft.
+    async fn newest_draft(core: &Core) -> (String, i64) {
+        core.db
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT subject, thread_id FROM messages WHERE is_draft = 1
+                     ORDER BY id DESC LIMIT 1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?)
+            })
+            .await
+            .unwrap()
+    }
+
     /// Answers queued for a calendar server: their states and payloads.
     async fn queued_answers(core: &Core) -> Vec<(String, serde_json::Value)> {
         core.calendar_db
@@ -21156,6 +21194,46 @@ mod invitation_tests {
             "{:?}",
             parsed.text
         );
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_about_the_subject_of_its_invitation() {
+        // A subject that tells the date and the organizer besides the title.
+        let subject =
+            "Invitation: Design review @ Fri Nov 20, 2026 9am - 10am (UTC) (alice@example.com)";
+        let (core, _temp, id) = invited_as(subject).await;
+        let event = invitations(&core, id).await[0].id;
+        let invitation_thread = core
+            .db
+            .read(move |conn| Ok(repo::messages::get_row(conn, id)?.unwrap().thread_id))
+            .await
+            .unwrap();
+        core.rsvp_event(answer(event, "tentative", None))
+            .await
+            .unwrap();
+        let (sent, thread) = newest_draft(&core).await;
+        assert_eq!(sent, format!("Tentative: {subject}"));
+        assert_eq!(
+            Some(thread),
+            invitation_thread,
+            "the answer joins the invitation"
+        );
+
+        // Once the invitation's mail is gone, the event's title stands in.
+        core.calendar_db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE calendar_events SET message_id = NULL WHERE id = ?1",
+                    [event],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        core.rsvp_event(answer(event, "declined", None))
+            .await
+            .unwrap();
+        assert_eq!(newest_draft(&core).await.0, "Declined: Design review");
     }
 }
 
