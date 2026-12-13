@@ -561,6 +561,63 @@ impl GpuEmailRenderer {
         };
         (self.caret_at(start), self.caret_at(end))
     }
+    /// Highlight rectangles for the current text selection in logical reader
+    /// coordinates (scaled by `self.zoom`), filtered to the visible viewport
+    /// plus a small buffer so active drags on the CPU renderer can show live
+    /// feedback without re-rasterizing full tiles on every pointer move.
+    pub fn selection_rects(&self) -> Vec<crate::ReaderRect> {
+        let Some(email) = self.email.as_ref() else {
+            return Vec::new();
+        };
+        let ranges = email.document.get_text_selection_ranges();
+        if ranges.is_empty() {
+            return Vec::new();
+        }
+        let view_top = (self.visible_scroll_y - 200.0).max(0.0);
+        let view_bottom = self.visible_scroll_y + self.visible_height.max(1200.0) + 200.0;
+        let mut rects = Vec::new();
+        for (id, start, end) in ranges {
+            if start >= end {
+                continue;
+            }
+            let Some(node) = email.document.get_node(id) else {
+                continue;
+            };
+            let Some(inline) = node
+                .element_data()
+                .and_then(|e| e.inline_layout_data.as_ref())
+            else {
+                continue;
+            };
+            let origin = node.absolute_position(0.0, 0.0);
+            let layout = node.final_layout();
+            let base_x = origin.x + layout.border.left + layout.padding.left;
+            let base_y = origin.y + layout.border.top + layout.padding.top;
+            let scale = inline.layout.scale().max(f32::EPSILON);
+            let selection = Selection::new(
+                Cursor::from_byte_index(&inline.layout, start, Affinity::Downstream),
+                Cursor::from_byte_index(&inline.layout, end, Affinity::Downstream),
+            );
+            for (bbox, _) in selection.geometry(&inline.layout) {
+                let y = base_y + bbox.y0 as f32 / scale;
+                let h = (bbox.y1 - bbox.y0) as f32 / scale;
+                let w = (bbox.x1 - bbox.x0) as f32 / scale;
+                if w <= 0.0 || h <= 0.0 {
+                    continue;
+                }
+                if y + h < view_top || y > view_bottom {
+                    continue;
+                }
+                rects.push(crate::ReaderRect {
+                    x: (base_x + bbox.x0 as f32 / scale) * self.zoom,
+                    y: y * self.zoom,
+                    width: w * self.zoom,
+                    height: h * self.zoom,
+                });
+            }
+        }
+        rects
+    }
     pub fn selection_bookmark(&self) -> Option<(usize, usize)> {
         let email = self.email.as_ref()?;
         let (anchor, focus) = (self.selection_anchor?, self.selection_focus?);

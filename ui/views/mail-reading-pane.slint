@@ -2,7 +2,7 @@ import { AccountMailPreferences } from "../components/account-mail-preferences.s
 import { PopupMenu, PopupMenuEntry, PopupMenuSpace } from "../components/popup-menu.slint";
 import { ZoomControls } from "../components/zoom-controls.slint";
 import { HorizontalBox, ListView, ScrollView, VerticalBox } from "std-widgets.slint";
-import { MailAttachments, EmailReader, EmailLink, EmailTile, MailLabelRow, MailboxRole, MessageDetails, OpenMessages, ThreadMessageRow } from "../models.slint";
+import { MailAttachments, EmailReader, EmailLink, EmailTile, MailLabelRow, MailboxRole, MessageDetails, OpenMessages, ReaderCaret, ThreadMessageRow } from "../models.slint";
 import { Avatar } from "../components/avatar.slint";
 import { Button } from "../components/button.slint";
 import { CheckBox, IconButton, LineEdit, TextEdit, ToolbarIconButton } from "../components/controls.slint";
@@ -41,6 +41,66 @@ component ReaderControl inherits ToolbarIconButton {
     icon-color: AppTheme.body;
     hover-background: AppTheme.control-bg;
     active-background: AppTheme.accent-soft;
+}
+
+// A Flickable that exposes visible-width / visible-height like ScrollView, so
+// touch panning can be turned off via `interactive` while dragging a selection.
+component EmailFlickable inherits Flickable {
+    out property <length> visible-width: self.width;
+    out property <length> visible-height: self.height;
+}
+
+// One touch selection handle. Kept as a static component (not in a `for` over
+// an array literal) so updating `caret` moves the handle in place without
+// recreating its TouchArea and dropping the active pointer grab.
+component SelectionHandle inherits Rectangle {
+    in property <ReaderCaret> caret;
+    in property <bool> is-end: false;
+    in property <length> body-origin-x;
+    in property <length> body-origin-y;
+    in property <color> accent;
+    callback drag-started(string);
+    callback drag-moved(float, float);
+    callback drag-ended;
+
+    x: root.body-origin-x + root.caret.x * 1px - (root.is-end ? 4px : 40px);
+    y: root.body-origin-y + (root.caret.y + root.caret.height) * 1px;
+    width: 44px;
+    height: 44px;
+
+    Rectangle {
+        x: root.is-end ? 4px : 18px;
+        y: 0px;
+        width: 22px;
+        height: 22px;
+        background: root.accent;
+        border-top-left-radius: root.is-end ? 0px : 11px;
+        border-top-right-radius: root.is-end ? 11px : 0px;
+        border-bottom-left-radius: 11px;
+        border-bottom-right-radius: 11px;
+    }
+
+    TouchArea {
+        // Where the finger took the handle, from the middle of the caret's line.
+        private property <float> grab-x;
+        private property <float> grab-y;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                self.grab-x = (root.x + self.mouse-x - root.body-origin-x) / 1px - root.caret.x;
+                self.grab-y = (root.y + self.mouse-y - root.body-origin-y) / 1px - (root.caret.y + root.caret.height / 2);
+                root.drag-started(root.is-end ? "extend-end" : "extend-start");
+            }
+            if event.kind == PointerEventKind.move && self.pressed {
+                root.drag-moved(
+                    (root.x + self.mouse-x - root.body-origin-x) / 1px - self.grab-x,
+                    (root.y + self.mouse-y - root.body-origin-y) / 1px - self.grab-y,
+                );
+            }
+            if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                root.drag-ended();
+            }
+        }
+    }
 }
 
 component LabelColorSwatch inherits Rectangle {
@@ -1751,7 +1811,7 @@ export component MailReadingPane inherits FocusScope {
                                     height: parent.height - root.heading-cover;
                                     clip: true;
 
-                                    email-scroll := ScrollView {
+                                    email-scroll := EmailFlickable {
                                         y: -root.heading-cover;
                                         width: parent.width;
                                         height: email-surface.height;
@@ -1768,12 +1828,9 @@ export component MailReadingPane inherits FocusScope {
                                                 + root.sideways-scrollbar-height
                                         );
                                         content-y <=> root.accordion-scroll-y;
-                                        horizontal-scrollbar-policy: root.wide-message ? as-needed : always-off;
-                                        // Its own would start behind the heading. The
-                                        // one below takes its place.
-                                        vertical-scrollbar-policy: always-off;
+                                        interactive: !root.selecting;
                                         mouse-drag-pan-enabled: root.compact && !root.selecting;
-                                        scrolled => { root.sync-email-scroll(); }
+                                        flicked => { root.sync-email-scroll(); }
 
                                         // The heading's room, above the first card.
                                         Rectangle {
@@ -2130,6 +2187,19 @@ export component MailReadingPane inherits FocusScope {
                                                         accessible-role: none;
                                                     }
 
+                                                    // Lightweight selection highlight overlay used while
+                                                    // dragging on the CPU renderer so drags stay smooth
+                                                    // without re-rasterizing tiles on every pointer move.
+                                                    for rect in EmailReader.selection-rects : Rectangle {
+                                                        visible: !root.alternate-body-active;
+                                                        x: email-scroll.content-x + rect.x * 1px;
+                                                        y: rect.y * 1px + (root.remote-images-blocked ? 60px : 0px);
+                                                        width: rect.width * 1px;
+                                                        height: rect.height * 1px;
+                                                        background: root.accent.transparentize(0.72);
+                                                        accessible-role: none;
+                                                    }
+
                                                     for missing in EmailReader.images : Rectangle {
                                                         visible: !root.alternate-body-active;
                                                         x: email-scroll.content-x + missing.x * 1px; y: missing.y * 1px + (root.remote-images-blocked ? 60px : 0px);
@@ -2249,118 +2319,6 @@ export component MailReadingPane inherits FocusScope {
                                                     y: EmailReader.selection-end.y * 1px + (root.remote-images-blocked ? 60px : 0px);
                                                     width: 2px; height: EmailReader.selection-end.height * 1px;
                                                     background: root.accent; accessible-role: none;
-                                                }
-                                                // Android-style handles: the start's hangs to the left of
-                                                // its end of the selection and the end's to the right, so
-                                                // a short selection doesn't stack them into one blob.
-                                                for caret[index] in [EmailReader.selection-start,EmailReader.selection-end] : Rectangle {
-                                                    visible: root.compact && root.has_selection && caret.valid && !root.text_mode && !root.source_mode;
-                                                    x: caret.x * 1px - (index == 0 ? 40px : 4px);
-                                                    y: (caret.y + caret.height) * 1px + (root.remote-images-blocked ? 60px : 0px);
-                                                    width: 44px; height: 44px;
-                                                    Rectangle {
-                                                        x: index == 0 ? 18px : 4px; y: 0px; width: 22px; height: 22px;
-                                                        background: root.accent;
-                                                        border-top-left-radius: index == 0 ? 11px : 0px;
-                                                        border-top-right-radius: index == 0 ? 0px : 11px;
-                                                        border-bottom-left-radius: 11px;
-                                                        border-bottom-right-radius: 11px;
-                                                    }
-                                                    TouchArea {
-                                                        // Where the finger took the handle, from the
-                                                        // middle of the caret's line.
-                                                        private property <float> grab-x;
-                                                        private property <float> grab-y;
-                                                        pointer-event(event) => {
-                                                            if event.kind == PointerEventKind.down {
-                                                                root.drag-kind = index == 0 ? "extend-start" : "extend-end";
-                                                                self.grab-x = (parent.x + self.mouse-x) / 1px - caret.x;
-                                                                self.grab-y = (parent.y + self.mouse-y) / 1px - (root.remote-images-blocked ? 60 : 0) - (caret.y + caret.height / 2);
-                                                                root.selecting = true;
-                                                            }
-                                                            if event.kind == PointerEventKind.move && self.pressed {
-                                                                root.drag-x = (parent.x + self.mouse-x) / 1px - self.grab-x;
-                                                                root.drag-y = (parent.y + self.mouse-y) / 1px - (root.remote-images-blocked ? 60 : 0) - self.grab-y;
-                                                                root.email-pointer-event(root.drag-x,root.drag-y,root.drag-kind,false,false,false,false);
-                                                            }
-                                                            if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
-                                                                root.selecting = false;
-                                                                root.email-pointer-event(0,0,"up",false,false,false,false);
-                                                            }
-                                                        }
-                                                    }
-                                                }
-
-                                                // Inline touch selection bar: sits above the selection (or
-                                                // below the handles when there's no room above, or at the
-                                                // top of the viewport when neither side fits, e.g. Select
-                                                // all on a long email), hides while a finger drags, and
-                                                // never blocks touching the handles.
-                                                if root.compact && root.has_selection && !root.selecting && EmailReader.selection-start.valid && EmailReader.selection-end.valid && !root.text_mode && !root.source_mode : selection-bar := Rectangle {
-                                                    private property <length> banner-offset: root.remote-images-blocked ? 60px : 0px;
-                                                    private property <length> visible-top: -email-scroll.content-y + 8px;
-                                                    private property <length> visible-bottom: max(self.visible-top, -email-scroll.content-y + email-scroll.visible-height - self.height - 8px);
-                                                    private property <length> above-y: EmailReader.selection-start.y * 1px + self.banner-offset - self.height - 8px;
-                                                    private property <length> below-y: (EmailReader.selection-end.y + EmailReader.selection-end.height) * 1px + self.banner-offset + 48px;
-                                                    private property <length> center-x: (EmailReader.selection-start.x + EmailReader.selection-end.x) * 0.5px;
-                                                    private property <length> min-x: -email-scroll.content-x + 8px;
-                                                    private property <length> max-x: max(self.min-x, -email-scroll.content-x + email-scroll.visible-width - self.width - 8px);
-
-                                                    width: selection-bar-row.preferred-width;
-                                                    height: selection-bar-row.preferred-height;
-                                                    x: clamp(self.center-x - self.width / 2, self.min-x, self.max-x);
-                                                    y: self.above-y >= self.visible-top ? min(self.above-y, self.visible-bottom)
-                                                        : self.below-y <= self.visible-bottom ? max(self.below-y, self.visible-top)
-                                                        : self.visible-top;
-                                                    border-radius: LayoutMetrics.container-radius;
-                                                    border-width: 1px;
-                                                    border-color: root.border;
-                                                    background: root.surface;
-                                                    drop-shadow-blur: 16px;
-                                                    drop-shadow-offset-y: 4px;
-                                                    drop-shadow-color: #00000033;
-
-                                                    selection-bar-row := HorizontalLayout {
-                                                        padding: 4px;
-                                                        spacing: 2px;
-                                                        for action in [
-                                                            { id: "copy", label: @tr("Copy") },
-                                                            { id: "select-all", label: @tr("Select all") },
-                                                            { id: "explain", label: @tr("Explain") },
-                                                        ] : Rectangle {
-                                                            min-width: bar-label.preferred-width + 20px;
-                                                            height: LayoutMetrics.touch-target;
-                                                            border-radius: LayoutMetrics.corner-radius;
-                                                            background: bar-touch.pressed ? AppTheme.control-on
-                                                                : bar-touch.has-hover ? root.control-bg
-                                                                : transparent;
-                                                            accessible-role: button;
-                                                            accessible-label: action.label;
-                                                            accessible-action-default => { bar-touch.clicked(); }
-                                                            bar-label := Text {
-                                                                text: action.label;
-                                                                color: root.heading;
-                                                                font-size: TypeScale.secondary;
-                                                                font-weight: 600;
-                                                                horizontal-alignment: center;
-                                                                vertical-alignment: center;
-                                                            }
-                                                            bar-touch := TouchArea {
-                                                                mouse-cursor: pointer;
-                                                                clicked => {
-                                                                    if action.id == "copy" {
-                                                                        root.copy-to-clipboard(root.selected_text);
-                                                                        root.copy_email_status("Copied selected text");
-                                                                        EmailReader.command("clear-selection");
-                                                                    } else if action.id == "select-all" {
-                                                                        root.select-email-text();
-                                                                    } else if action.id == "explain" {
-                                                                        AiSummary.ask(-1, root.selected-text);
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
                                                 }
 
                                                 plain-text-editor := TextEdit {
@@ -2904,6 +2862,136 @@ export component MailReadingPane inherits FocusScope {
                                             }
                                         }
                                     }
+
+                                    // Placed outside `email-scroll` so touch presses on the
+                                    // handles and bar bypass Flickable's press delay and
+                                    // never get stolen as a scroll gesture.
+                                    SelectionHandle {
+                                        visible: root.compact && root.has_selection && EmailReader.selection-start.valid && !root.text_mode && !root.source_mode;
+                                        caret: EmailReader.selection-start;
+                                        is-end: false;
+                                        body-origin-x: email-scroll.content-x + root.message-card-inset + root.message-card-border-width;
+                                        body-origin-y: -root.heading-cover + email-scroll.content-y + root.heading-height + root.message-body-y + (root.remote-images-blocked ? 60px : 0px);
+                                        accent: root.accent;
+                                        drag-started(kind) => {
+                                            root.drag-kind = kind;
+                                            root.selecting = true;
+                                        }
+                                        drag-moved(x, y) => {
+                                            root.drag-x = x;
+                                            root.drag-y = y;
+                                            root.email-pointer-event(x, y, root.drag-kind, false, false, false, false);
+                                        }
+                                        drag-ended => {
+                                            root.selecting = false;
+                                            root.email-pointer-event(0, 0, "up", false, false, false, false);
+                                        }
+                                    }
+                                    SelectionHandle {
+                                        visible: root.compact && root.has_selection && EmailReader.selection-end.valid && !root.text_mode && !root.source_mode;
+                                        caret: EmailReader.selection-end;
+                                        is-end: true;
+                                        body-origin-x: email-scroll.content-x + root.message-card-inset + root.message-card-border-width;
+                                        body-origin-y: -root.heading-cover + email-scroll.content-y + root.heading-height + root.message-body-y + (root.remote-images-blocked ? 60px : 0px);
+                                        accent: root.accent;
+                                        drag-started(kind) => {
+                                            root.drag-kind = kind;
+                                            root.selecting = true;
+                                        }
+                                        drag-moved(x, y) => {
+                                            root.drag-x = x;
+                                            root.drag-y = y;
+                                            root.email-pointer-event(x, y, root.drag-kind, false, false, false, false);
+                                        }
+                                        drag-ended => {
+                                            root.selecting = false;
+                                            root.email-pointer-event(0, 0, "up", false, false, false, false);
+                                        }
+                                    }
+
+                                    // Inline touch selection bar: sits above the selection (or
+                                    // below the handles when there's no room above, or at the
+                                    // top of the viewport when neither side fits, e.g. Select
+                                    // all on a long email), hides while a finger drags, and
+                                    // never blocks touching the handles.
+                                    if root.compact && root.has_selection && !root.selecting && EmailReader.selection-start.valid && EmailReader.selection-end.valid && !root.text_mode && !root.source_mode : selection-bar := Rectangle {
+                                        private property <length> body-origin-x: email-scroll.content-x + root.message-card-inset + root.message-card-border-width;
+                                        private property <length> body-origin-y: -root.heading-cover + email-scroll.content-y + root.heading-height + root.message-body-y + (root.remote-images-blocked ? 60px : 0px);
+                                        private property <length> visible-top: 8px;
+                                        private property <length> visible-bottom: max(self.visible-top, parent.height - self.height - 8px);
+                                        private property <length> above-y: self.body-origin-y + EmailReader.selection-start.y * 1px - self.height - 8px;
+                                        private property <length> below-y: self.body-origin-y + (EmailReader.selection-end.y + EmailReader.selection-end.height) * 1px + 48px;
+                                        private property <length> center-x: self.body-origin-x + (EmailReader.selection-start.x + EmailReader.selection-end.x) * 0.5px;
+                                        private property <length> min-x: 8px;
+                                        private property <length> max-x: max(self.min-x, parent.width - self.width - 8px);
+
+                                        width: selection-bar-row.preferred-width;
+                                        height: selection-bar-row.preferred-height;
+                                        x: clamp(self.center-x - self.width / 2, self.min-x, self.max-x);
+                                        y: self.above-y >= self.visible-top ? min(self.above-y, self.visible-bottom)
+                                            : self.below-y <= self.visible-bottom ? max(self.below-y, self.visible-top)
+                                            : self.visible-top;
+                                        border-radius: LayoutMetrics.container-radius;
+                                        border-width: 1px;
+                                        border-color: root.border;
+                                        background: root.surface;
+                                        drop-shadow-blur: 16px;
+                                        drop-shadow-offset-y: 4px;
+                                        drop-shadow-color: #00000033;
+
+                                        selection-bar-row := HorizontalLayout {
+                                            padding: 4px;
+                                            spacing: 2px;
+                                            for action in [
+                                                { id: "copy", label: @tr("Copy") },
+                                                { id: "select-all", label: @tr("Select all") },
+                                                { id: "explain", label: @tr("Explain") },
+                                            ] : Rectangle {
+                                                min-width: bar-label.preferred-width + 20px;
+                                                height: LayoutMetrics.touch-target;
+                                                border-radius: LayoutMetrics.corner-radius;
+                                                background: bar-touch.pressed ? AppTheme.control-on
+                                                    : bar-touch.has-hover ? root.control-bg
+                                                    : transparent;
+                                                accessible-role: button;
+                                                accessible-label: action.label;
+                                                accessible-action-default => { bar-touch.clicked(); }
+                                                bar-label := Text {
+                                                    text: action.label;
+                                                    color: root.heading;
+                                                    font-size: TypeScale.secondary;
+                                                    font-weight: 600;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                                bar-touch := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        if action.id == "copy" {
+                                                            root.copy-to-clipboard(root.selected_text);
+                                                            root.copy_email_status("Copied selected text");
+                                                            EmailReader.command("clear-selection");
+                                                        } else if action.id == "select-all" {
+                                                            root.select-email-text();
+                                                        } else if action.id == "explain" {
+                                                            AiSummary.ask(-1, root.selected-text);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if root.wide-message && email-scroll.content-width > email-scroll.visible-width : ScrollView {
+                                    x: 0px;
+                                    y: parent.height - self.height;
+                                    width: parent.width;
+                                    height: 14px;
+                                    content-width: email-scroll.content-width - email-scroll.visible-width + self.visible-width;
+                                    content-height: self.height;
+                                    content-x <=> email-scroll.content-x;
+                                    vertical-scrollbar-policy: always-off;
                                 }
 
                                 // The message's scrollbar, from below the heading while

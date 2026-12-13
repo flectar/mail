@@ -169,24 +169,34 @@ pub(super) fn register_renderer_input_callbacks(
             }
             if kind == "up" || kind == "cancel" {
                 update_email_selection(&host, &r);
+                if !gpu {
+                    host.email().set_selection_rects(ModelRc::default());
+                    if r.borrow().needs_repaint() {
+                        repaint_reader(&host, &r, gpu);
+                    }
+                    return;
+                }
             }
             if changed {
-                // Move the selection handles immediately so they track the
-                // finger without waiting for a full CPU tile repaint.
+                let active = r.borrow().selection_active();
                 let (start, end) = r.borrow().selection_carets();
                 let reader_ui = host.email();
                 reader_ui.set_selection_start(start);
                 reader_ui.set_selection_end(end);
+                if !gpu && active {
+                    // On the CPU renderer, show lightweight highlight rects
+                    // while dragging instead of re-rasterizing full tiles on
+                    // the UI thread. The single final repaint runs on `up`.
+                    let rects = r.borrow().selection_rects();
+                    reader_ui.set_selection_rects(ModelRc::new(VecModel::from(rects)));
+                    host.ui().set_has_selection(r.borrow().has_selection());
+                    return;
+                }
                 if !pending.replace(true) {
                     let reader = host.host();
                     let r = Rc::downgrade(&r);
                     let pending = pending.clone();
-                    let delay = if gpu {
-                        Duration::from_millis(16)
-                    } else {
-                        Duration::from_millis(48)
-                    };
-                    Timer::single_shot(delay, move || {
+                    Timer::single_shot(Duration::from_millis(16), move || {
                         pending.set(false);
                         if let (Some(host), Some(r)) = (reader.upgrade(), r.upgrade()) {
                             repaint_reader(&host, &r, gpu);
