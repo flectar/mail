@@ -46,9 +46,14 @@ export global CalendarEditorForm {
     callback remove-reminder(int);
     callback closed;
     in-out property <bool> confirm-discard;
+    // Back presses while the editor is shown, counted by ui/app.slint.
+    in-out property <int> back-presses;
     callback validate() -> bool;
     validate() => { return true; }
     pure callback recurrence-changed() -> bool;
+    // Whether the form still holds the event as it opened: saving would
+    // change nothing, and closing loses nothing.
+    callback unchanged() -> bool;
     pure callback validation-error(string) -> string;
     validation-error(code) => {
         if code == "interval" { return @tr("Choose a repeat interval from 1 to 10000."); }
@@ -248,6 +253,10 @@ export component CalendarEditorExtras inherits VerticalLayout {
         let date-read = recurrence.commit();
         let form-read = CalendarEditorForm.validate();
         return date-read && form-read;
+    }
+    // Reads a date still being typed, without checking the rest of the form.
+    public function commit-dates() -> bool {
+        return recurrence.commit();
     }
     public function focus-mistake() {
         if CalendarEditorForm.categories-error != "" { categories-input.focus(); }
