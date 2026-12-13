@@ -854,6 +854,32 @@ fn the_editor_takes_typed_and_picked_times() {
     );
     assert!(labelled(&ui, "Recurrence rule").is_none());
     render(&window, "extras-weekdays");
+    // The interval's unit follows its number. Every weekday and every two
+    // weeks have an interval of their own, so the field leaves with them.
+    let exists = |label: &str| find_label(&ui, label, false).is_some();
+    assert!(exists("week"));
+    ui.global::<CalendarEditorForm>().set_interval("2".into());
+    settle();
+    assert!(exists("weeks") && !exists("week"));
+    for preset in [3, 4] {
+        ui.global::<CalendarEditorForm>().set_repeat_index(preset);
+        settle();
+        assert!(!exists("Repeat interval"), "{preset}");
+    }
+    ui.global::<CalendarEditorForm>().set_interval("1".into());
+    ui.global::<CalendarEditorForm>().set_repeat_index(2);
+    // The boxes start on the first day of the week, in one row on desktops.
+    ui.global::<DateTimeFields>().set_first_weekday(6);
+    settle();
+    reveal(&ui, "Sun");
+    let at = |label: &str| {
+        let item = labelled(&ui, label).unwrap();
+        item.map_to_window(item.geometry().origin)
+    };
+    assert!(at("Sun").x < at("Mon").x && at("Mon").x < at("Sat").x);
+    assert_eq!(at("Sun").y, at("Sat").y);
+    ui.global::<DateTimeFields>().set_first_weekday(0);
+    settle();
     ui.global::<CalendarEditorForm>().set_repeat_index(5);
     settle();
     reveal(&ui, "Monthly repeat pattern");
@@ -966,13 +992,10 @@ fn the_editor_takes_typed_and_picked_times() {
         labelled(&ui, "Insert image").is_none(),
         "calendar opts out without changing the mail toolbar default"
     );
-    reveal(&ui, "Font");
-    click(&ui, "Font");
-    click(&ui, "Serif");
-    assert_eq!(
-        formats.borrow().last().map(String::as_str),
-        Some("family:serif")
-    );
+    // The font, the text size and inline code stay out too, so the tools fit.
+    for tool in ["Font", "Text size", "Inline code"] {
+        assert!(find_label(&ui, tool, false).is_none(), "{tool}");
+    }
     reveal(&ui, "Text color");
     click(&ui, "Text color");
     assert!(
