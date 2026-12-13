@@ -112,6 +112,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/087_kept_contacts_by_account.sql")),
     Migration::Plain(include_str!("migrations/088_reference_order.sql")),
     Migration::Plain(include_str!("migrations/089_files_of_sent_mail.sql")),
+    Migration::Plain(include_str!("migrations/090_no_subject_threading.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 

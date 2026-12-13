@@ -7513,8 +7513,7 @@ impl Core {
                         if updated != 1 {
                             return Err(CoreError::NotFound("draft".into()));
                         }
-                        left_thread =
-                            crate::sync::threading::place_reply_draft(&tx, id, now_ms())?;
+                        left_thread = crate::sync::threading::place_reply_draft(&tx, id)?;
                         id
                     }
                     None => {
@@ -7533,7 +7532,6 @@ impl Core {
                                 &tx,
                                 parent,
                                 &args.subject,
-                                now_ms(),
                                 None,
                             )?,
                             None => None,
@@ -7544,7 +7542,7 @@ impl Core {
                                 &tx,
                                 args.account_id,
                                 None,
-                                &crate::mime::normalize_subject(&args.subject),
+                                &crate::mime::base_subject(&args.subject),
                             )?,
                         };
                         let nm = repo::messages::NewMessage {
