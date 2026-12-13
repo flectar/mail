@@ -271,7 +271,7 @@ msgstr ""
 #: ui/ai.slint:209 ui/components/account-mail-preferences.slint:665
 #: ui/ai.slint:209 ui/components/account-mail-preferences.slint:665 ui/dialogs/saved-search-dialog.slint:121
 #: ui/ai.slint:209 ui/components/account-mail-preferences.slint:665 ui/dialogs/saved-search-dialog.slint:121 ui/network.slint:423 ui/translation.slint:390
-#: ui/ai.slint:209 ui/components/account-mail-preferences.slint:665 ui/dialogs/saved-search-dialog.slint:121 ui/network.slint:423 ui/translation.slint:390 ui/views/mail-reading-pane.slint:2991
+#: ui/ai.slint:209 ui/components/account-mail-preferences.slint:665 ui/dialogs/saved-search-dialog.slint:121 ui/network.slint:423 ui/translation.slint:390 ui/views/mail-reading-pane.slint:3046
 msgid "Save"
 msgstr ""
 
@@ -562,75 +562,75 @@ msgid "December"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:250 ui/components/calendar-editor-extras.slint:86
-#: ui/app.slint:250 ui/components/calendar-editor-extras.slint:86
+#: ui/app.slint:250 ui/components/calendar-editor-extras.slint:91
+#: ui/app.slint:250 ui/components/calendar-editor-extras.slint:91
 msgid "Mon"
 msgstr ""
 
-#: ui/app.slint:250 ui/components/calendar-editor-extras.slint:181
-#: ui/app.slint:250 ui/components/calendar-editor-extras.slint:181
+#: ui/app.slint:250 ui/components/calendar-editor-extras.slint:186
+#: ui/app.slint:250 ui/components/calendar-editor-extras.slint:186
 msgid "Monday"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:251 ui/components/calendar-editor-extras.slint:86
-#: ui/app.slint:251 ui/components/calendar-editor-extras.slint:86
+#: ui/app.slint:251 ui/components/calendar-editor-extras.slint:91
+#: ui/app.slint:251 ui/components/calendar-editor-extras.slint:91
 msgid "Tue"
 msgstr ""
 
-#: ui/app.slint:251 ui/components/calendar-editor-extras.slint:181
+#: ui/app.slint:251 ui/components/calendar-editor-extras.slint:186
 msgid "Tuesday"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:252 ui/components/calendar-editor-extras.slint:86
-#: ui/app.slint:252 ui/components/calendar-editor-extras.slint:86
+#: ui/app.slint:252 ui/components/calendar-editor-extras.slint:91
+#: ui/app.slint:252 ui/components/calendar-editor-extras.slint:91
 msgid "Wed"
 msgstr ""
 
-#: ui/app.slint:252 ui/components/calendar-editor-extras.slint:181
+#: ui/app.slint:252 ui/components/calendar-editor-extras.slint:186
 msgid "Wednesday"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:253 ui/components/calendar-editor-extras.slint:86
-#: ui/app.slint:253 ui/components/calendar-editor-extras.slint:86
+#: ui/app.slint:253 ui/components/calendar-editor-extras.slint:91
+#: ui/app.slint:253 ui/components/calendar-editor-extras.slint:91
 msgid "Thu"
 msgstr ""
 
-#: ui/app.slint:253 ui/components/calendar-editor-extras.slint:181
+#: ui/app.slint:253 ui/components/calendar-editor-extras.slint:186
 msgid "Thursday"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:254 ui/components/calendar-editor-extras.slint:86
-#: ui/app.slint:254 ui/components/calendar-editor-extras.slint:86
+#: ui/app.slint:254 ui/components/calendar-editor-extras.slint:91
+#: ui/app.slint:254 ui/components/calendar-editor-extras.slint:91
 msgid "Fri"
 msgstr ""
 
-#: ui/app.slint:254 ui/components/calendar-editor-extras.slint:181
+#: ui/app.slint:254 ui/components/calendar-editor-extras.slint:186
 msgid "Friday"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:86
-#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:86
+#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:91
+#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:91
 msgid "Sat"
 msgstr ""
 
-#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:181
-#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:181
+#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:186
+#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:186
 msgid "Saturday"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:86
-#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:86
+#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:91
+#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:91
 msgid "Sun"
 msgstr ""
 
-#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:181
-#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:181
+#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:186
+#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:186
 msgid "Sunday"
 msgstr ""
 
@@ -723,7 +723,7 @@ msgctxt "date and time"
 msgid "{0} at {1}"
 msgstr ""
 
-#: ui/app.slint:284 ui/dialogs/calendar-event-dialog.slint:333
+#: ui/app.slint:284 ui/dialogs/calendar-event-dialog.slint:362
 msgid "All day"
 msgstr ""
 
@@ -821,7 +821,7 @@ msgstr ""
 #: ui/app.slint:315 ui/components/rule-editor.slint:69
 #: ui/app.slint:315 ui/components/rule-editor.slint:69 ui/views/mail-list-pane.slint:1103
 #: ui/app.slint:315 ui/components/rule-editor.slint:69 ui/views/mail-list-pane.slint:1103 ui/views/mail-list-pane.slint:2083
-#: ui/app.slint:315 ui/components/rule-editor.slint:69 ui/views/mail-list-pane.slint:1103 ui/views/mail-list-pane.slint:2083 ui/views/mail-reading-pane.slint:1396
+#: ui/app.slint:315 ui/components/rule-editor.slint:69 ui/views/mail-list-pane.slint:1103 ui/views/mail-list-pane.slint:2083 ui/views/mail-reading-pane.slint:1428
 msgid "Mark as read"
 msgstr ""
 
@@ -3671,7 +3671,7 @@ msgid "Could not mark message as read: {}"
 msgstr ""
 
 #: ui/app.slint:1082 ui/views/mail-reading-pane.slint:429
-#: ui/app.slint:1082 ui/views/mail-reading-pane.slint:429 ui/views/mail-reading-pane.slint:2043
+#: ui/app.slint:1082 ui/views/mail-reading-pane.slint:429 ui/views/mail-reading-pane.slint:2076
 msgid "Loading message…"
 msgstr ""
 
@@ -4197,7 +4197,7 @@ msgstr ""
 #: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5021 ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695 ui/link-services.slint:132 ui/network.slint:434
 #: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5021 ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695 ui/link-services.slint:132 ui/network.slint:434 ui/shared-mailboxes.slint:163
 #: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5021 ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695 ui/link-services.slint:132 ui/network.slint:434 ui/shared-mailboxes.slint:163 ui/views/files-view.slint:697
-#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5021 ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695 ui/link-services.slint:132 ui/network.slint:434 ui/shared-mailboxes.slint:163 ui/views/files-view.slint:697 ui/views/mail-reading-pane.slint:2986
+#: ui/components/account-mail-preferences.slint:468 ui/components/rule-editor.slint:520 ui/device-sync.slint:1168 ui/device-sync.slint:1419 ui/dialogs/block-sender-dialog.slint:120 ui/dialogs/import-dialog.slint:317 ui/dialogs/settings-dialog.slint:5021 ui/dialogs/settings-dialog.slint:5362 ui/dialogs/settings-dialog.slint:5695 ui/link-services.slint:132 ui/network.slint:434 ui/shared-mailboxes.slint:163 ui/views/files-view.slint:697 ui/views/mail-reading-pane.slint:3041
 msgid "Cancel"
 msgstr ""
 
@@ -4686,8 +4686,8 @@ msgstr ""
 #: ui/components/agent-access-page.slint:277
 #: ui/components/agent-access-page.slint:277
 #: ui/components/agent-access-page.slint:277 ui/device-sync.slint:1225
-#: ui/components/agent-access-page.slint:277 ui/device-sync.slint:1225 ui/views/mail-reading-pane.slint:2331
-#: ui/components/agent-access-page.slint:277 ui/device-sync.slint:1225 ui/views/mail-reading-pane.slint:2331
+#: ui/components/agent-access-page.slint:277 ui/device-sync.slint:1225 ui/views/mail-reading-pane.slint:2364
+#: ui/components/agent-access-page.slint:277 ui/device-sync.slint:1225 ui/views/mail-reading-pane.slint:2364
 msgid "Copy"
 msgstr ""
 
@@ -4820,7 +4820,7 @@ msgid "Reset filters"
 msgstr ""
 
 #: ui/components/calendar-agenda.slint:343 ui/components/calendar.slint:182
-#: ui/components/calendar-agenda.slint:343 ui/components/calendar.slint:182 ui/dialogs/calendar-event-dialog.slint:259
+#: ui/components/calendar-agenda.slint:343 ui/components/calendar.slint:182 ui/dialogs/calendar-event-dialog.slint:288
 msgid "New event"
 msgstr ""
 
@@ -4832,376 +4832,376 @@ msgstr ""
 msgid "Event description"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:54
+#: ui/components/calendar-editor-extras.slint:59
 msgid "Choose a repeat interval from 1 to 10000."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:55
+#: ui/components/calendar-editor-extras.slint:60
 msgid "Choose a number of events from 1 to 10000."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:56
+#: ui/components/calendar-editor-extras.slint:61
 msgid "Choose a valid last repeat date on or after the start date."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:57
+#: ui/components/calendar-editor-extras.slint:62
 msgid "Choose at least one weekday."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:58
+#: ui/components/calendar-editor-extras.slint:63
 msgid "Choose a repeating pattern that includes the start date."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:59
+#: ui/components/calendar-editor-extras.slint:64
 msgid "Choose a day from 1 to 31, or a weekday of the month."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:60
+#: ui/components/calendar-editor-extras.slint:65
 msgid "Enter a whole number from zero to four weeks before the event."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:61
+#: ui/components/calendar-editor-extras.slint:66
 msgid ""
 "This calendar supports fewer reminders. Remove the extra reminders before "
 "saving."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:62
+#: ui/components/calendar-editor-extras.slint:67
 msgid "The formatted description is too large. Shorten it before saving."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:63
+#: ui/components/calendar-editor-extras.slint:68
 msgid ""
 "The calendar's rich formatting could not be matched to its description. The "
 "description text is kept."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:64
+#: ui/components/calendar-editor-extras.slint:69
 msgid "Use up to 32 categories, each no longer than 256 bytes."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:65
+#: ui/components/calendar-editor-extras.slint:70
 msgid "Use a supported DAILY, WEEKLY, MONTHLY or YEARLY recurrence rule."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:66
+#: ui/components/calendar-editor-extras.slint:71
 msgid ""
 "Outlook supports up to 999 events, monthly dates up to 28, and first through "
 "fourth or last weekday patterns. Choose a supported pattern."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:67
+#: ui/components/calendar-editor-extras.slint:72
 msgid ""
 "The local time zone is unavailable. Configure an IANA time zone before "
 "creating a timed repeating event."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:68
+#: ui/components/calendar-editor-extras.slint:73
 msgid ""
 "This series has events with their own clock times or durations. Keep its "
 "current timed or all-day mode to preserve them."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:101
+#: ui/components/calendar-editor-extras.slint:106
 msgid "REPEAT"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:104
-#: ui/components/calendar-editor-extras.slint:104
+#: ui/components/calendar-editor-extras.slint:109
+#: ui/components/calendar-editor-extras.slint:109
 msgid "Does not repeat"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:104
-#: ui/components/calendar-editor-extras.slint:104
+#: ui/components/calendar-editor-extras.slint:109
+#: ui/components/calendar-editor-extras.slint:109
 msgid "Daily"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:104
-#: ui/components/calendar-editor-extras.slint:104
+#: ui/components/calendar-editor-extras.slint:109
+#: ui/components/calendar-editor-extras.slint:109
 msgid "Weekly"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:104
-#: ui/components/calendar-editor-extras.slint:104
+#: ui/components/calendar-editor-extras.slint:109
+#: ui/components/calendar-editor-extras.slint:109
 msgid "Every weekday"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:104
-#: ui/components/calendar-editor-extras.slint:104
+#: ui/components/calendar-editor-extras.slint:109
+#: ui/components/calendar-editor-extras.slint:109
 msgid "Every two weeks"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:104
-#: ui/components/calendar-editor-extras.slint:104 ui/device-sync.slint:349
+#: ui/components/calendar-editor-extras.slint:109
+#: ui/components/calendar-editor-extras.slint:109 ui/device-sync.slint:349
 msgid "Monthly"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:104
-#: ui/components/calendar-editor-extras.slint:104 ui/device-sync.slint:354
+#: ui/components/calendar-editor-extras.slint:109
+#: ui/components/calendar-editor-extras.slint:109 ui/device-sync.slint:354
 msgid "Yearly"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:105
+#: ui/components/calendar-editor-extras.slint:110
 msgid "Custom recurrence rule"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:109
+#: ui/components/calendar-editor-extras.slint:114
 msgid "Repeat"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:116
+#: ui/components/calendar-editor-extras.slint:121
 msgid ""
 "This series has separately changed events. Its existing repeating pattern is "
 "preserved."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:121
+#: ui/components/calendar-editor-extras.slint:126
 msgid "Repeat every"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:124
+#: ui/components/calendar-editor-extras.slint:129
 msgid "Repeat interval"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:129
+#: ui/components/calendar-editor-extras.slint:134
 msgid "days"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:130
+#: ui/components/calendar-editor-extras.slint:135
 msgid "months"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:131
+#: ui/components/calendar-editor-extras.slint:136
 msgid "years"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:131
+#: ui/components/calendar-editor-extras.slint:136
 msgid "weeks"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:136
+#: ui/components/calendar-editor-extras.slint:141
 msgid "Repeats every two weeks on the selected days."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:141
+#: ui/components/calendar-editor-extras.slint:146
 msgid "On weekdays"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:157
-#: ui/components/calendar-editor-extras.slint:157
+#: ui/components/calendar-editor-extras.slint:162
+#: ui/components/calendar-editor-extras.slint:162
 msgid "Day of the month"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:157
+#: ui/components/calendar-editor-extras.slint:162
 msgid "Weekday of the month"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:161
+#: ui/components/calendar-editor-extras.slint:166
 msgid "Monthly repeat pattern"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:166
+#: ui/components/calendar-editor-extras.slint:171
 msgid "Day from 1 to 31"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:173
+#: ui/components/calendar-editor-extras.slint:178
 msgctxt "monthly weekday ordinal"
 msgid "First"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:173
+#: ui/components/calendar-editor-extras.slint:178
 msgctxt "monthly weekday ordinal"
 msgid "Second"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:173
+#: ui/components/calendar-editor-extras.slint:178
 msgctxt "monthly weekday ordinal"
 msgid "Third"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:173
+#: ui/components/calendar-editor-extras.slint:178
 msgctxt "monthly weekday ordinal"
 msgid "Fourth"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:173
+#: ui/components/calendar-editor-extras.slint:178
 msgctxt "monthly weekday ordinal"
 msgid "Fifth"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:173
+#: ui/components/calendar-editor-extras.slint:178
 msgctxt "monthly weekday ordinal"
 msgid "Last"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:173
+#: ui/components/calendar-editor-extras.slint:178
 msgctxt "monthly weekday ordinal"
 msgid "Second last"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:173
+#: ui/components/calendar-editor-extras.slint:178
 msgctxt "monthly weekday ordinal"
 msgid "Third last"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:173
+#: ui/components/calendar-editor-extras.slint:178
 msgctxt "monthly weekday ordinal"
 msgid "Fourth last"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:173
+#: ui/components/calendar-editor-extras.slint:178
 msgctxt "monthly weekday ordinal"
 msgid "Fifth last"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:177
+#: ui/components/calendar-editor-extras.slint:182
 msgid "Week of the month"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:185
+#: ui/components/calendar-editor-extras.slint:190
 msgid "Monthly weekday"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:194
+#: ui/components/calendar-editor-extras.slint:199
 msgid "Recurrence rule"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:198
+#: ui/components/calendar-editor-extras.slint:203
 msgid ""
 "This pattern cannot be shown with the repeat controls. Its original rule is "
 "kept unless you change it."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:205
+#: ui/components/calendar-editor-extras.slint:210
 msgid "Never ends"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:205
+#: ui/components/calendar-editor-extras.slint:210
 msgid "After a number of events"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:205
+#: ui/components/calendar-editor-extras.slint:210
 msgid "Until a date"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:209
+#: ui/components/calendar-editor-extras.slint:214
 msgid "Repeat ends"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:213
+#: ui/components/calendar-editor-extras.slint:218
 msgid "Number of events"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:226
+#: ui/components/calendar-editor-extras.slint:231
 msgid "Last repeat date"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:227
+#: ui/components/calendar-editor-extras.slint:232
 msgid "Choose last repeat date"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:236
+#: ui/components/calendar-editor-extras.slint:241
 msgid ""
 "New repeating events follow the local clock, including daylight-saving "
 "changes."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:266
+#: ui/components/calendar-editor-extras.slint:275
 msgid "CATEGORIES"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:269
-#: ui/components/calendar-editor-extras.slint:269
+#: ui/components/calendar-editor-extras.slint:278
+#: ui/components/calendar-editor-extras.slint:278
 msgid "Categories"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:270
+#: ui/components/calendar-editor-extras.slint:279
 msgid "Work; Personal"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:276
+#: ui/components/calendar-editor-extras.slint:285
 msgid "Add an existing category"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:278
+#: ui/components/calendar-editor-extras.slint:287
 msgid "Choose an existing category"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:282
+#: ui/components/calendar-editor-extras.slint:291
 msgid "Separate categories with semicolons."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:287
-#: ui/components/calendar-editor-extras.slint:287
+#: ui/components/calendar-editor-extras.slint:296
+#: ui/components/calendar-editor-extras.slint:296
 msgid "REMINDERS"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:288
+#: ui/components/calendar-editor-extras.slint:297
 msgid "No reminders"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:295
-#: ui/components/calendar-editor-extras.slint:295
+#: ui/components/calendar-editor-extras.slint:304
+#: ui/components/calendar-editor-extras.slint:304
 msgid "Reminder"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:302
-#: ui/components/calendar-editor-extras.slint:302
+#: ui/components/calendar-editor-extras.slint:311
+#: ui/components/calendar-editor-extras.slint:311
 msgid "Remove reminder"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:306
+#: ui/components/calendar-editor-extras.slint:315
 msgid "Reminder amount"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:311
+#: ui/components/calendar-editor-extras.slint:320
 msgid "Custom reminder amount"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:312
+#: ui/components/calendar-editor-extras.slint:321
 msgid "Before the event"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:318
+#: ui/components/calendar-editor-extras.slint:327
 msgctxt "reminder amount unit"
 msgid "Minutes"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:318
+#: ui/components/calendar-editor-extras.slint:327
 msgctxt "reminder amount unit"
 msgid "Hours"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:318
+#: ui/components/calendar-editor-extras.slint:327
 msgctxt "reminder amount unit"
 msgid "Days"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:318
+#: ui/components/calendar-editor-extras.slint:327
 msgctxt "reminder amount unit"
 msgid "Weeks"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:322
+#: ui/components/calendar-editor-extras.slint:331
 msgid "Reminder unit"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:326
-#: ui/components/calendar-editor-extras.slint:326
-#: ui/components/calendar-editor-extras.slint:326
+#: ui/components/calendar-editor-extras.slint:335
+#: ui/components/calendar-editor-extras.slint:335
+#: ui/components/calendar-editor-extras.slint:335
 msgid "Add reminder"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:332
+#: ui/components/calendar-editor-extras.slint:341
 msgid "Other alarms from the calendar are kept unless you change the reminders."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:338
+#: ui/components/calendar-editor-extras.slint:347
 msgid "For a repeating event, reminder choices apply to the series."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:342
-#: ui/components/calendar-editor-extras.slint:342
+#: ui/components/calendar-editor-extras.slint:351
+#: ui/components/calendar-editor-extras.slint:351
 msgid "DESCRIPTION"
 msgstr ""
 
@@ -5924,17 +5924,17 @@ msgid "Keep"
 msgstr ""
 
 #: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:675
-#: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:675 ui/views/mail-reading-pane.slint:2715
+#: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:675 ui/views/mail-reading-pane.slint:2747
 msgid "Reply"
 msgstr ""
 
 #: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:676
-#: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:676 ui/views/mail-reading-pane.slint:2723
+#: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:676 ui/views/mail-reading-pane.slint:2755
 msgid "Reply all"
 msgstr ""
 
 #: ui/components/composer-fields.slint:16 ui/views/mail-reading-pane.slint:677
-#: ui/components/composer-fields.slint:16 ui/views/mail-reading-pane.slint:677 ui/views/mail-reading-pane.slint:2731
+#: ui/components/composer-fields.slint:16 ui/views/mail-reading-pane.slint:677 ui/views/mail-reading-pane.slint:2763
 msgid "Forward"
 msgstr ""
 
@@ -7061,7 +7061,7 @@ msgstr ""
 #: ui/components/rule-editor.slint:72 ui/components/rule-editor.slint:82
 #: ui/components/rule-editor.slint:72 ui/components/rule-editor.slint:82 ui/views/mail-list-pane.slint:1077
 #: ui/components/rule-editor.slint:72 ui/components/rule-editor.slint:82 ui/views/mail-list-pane.slint:1077 ui/views/mail-list-pane.slint:2093
-#: ui/components/rule-editor.slint:72 ui/components/rule-editor.slint:82 ui/views/mail-list-pane.slint:1077 ui/views/mail-list-pane.slint:2093 ui/views/mail-reading-pane.slint:1415
+#: ui/components/rule-editor.slint:72 ui/components/rule-editor.slint:82 ui/views/mail-list-pane.slint:1077 ui/views/mail-list-pane.slint:2093 ui/views/mail-reading-pane.slint:1447
 msgid "Move to trash"
 msgstr ""
 
@@ -8702,133 +8702,133 @@ msgstr ""
 msgid "ATTENDEES"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:248
+#: ui/dialogs/calendar-event-dialog.slint:277
 msgid "Edit calendar event"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:248
+#: ui/dialogs/calendar-event-dialog.slint:277
 msgid "New calendar event"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:259
+#: ui/dialogs/calendar-event-dialog.slint:288
 msgid "Edit event"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:289
+#: ui/dialogs/calendar-event-dialog.slint:318
 msgid "TITLE"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:293
-#: ui/dialogs/calendar-event-dialog.slint:293
+#: ui/dialogs/calendar-event-dialog.slint:322
+#: ui/dialogs/calendar-event-dialog.slint:322
 msgid "Event title"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:303
+#: ui/dialogs/calendar-event-dialog.slint:332
 msgid "Add a location"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:304
-#: ui/dialogs/calendar-event-dialog.slint:304
+#: ui/dialogs/calendar-event-dialog.slint:333
+#: ui/dialogs/calendar-event-dialog.slint:333
 msgid "Location"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:325
+#: ui/dialogs/calendar-event-dialog.slint:354
 msgid "Saved only on this device. Not synced to a calendar server."
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:326
+#: ui/dialogs/calendar-event-dialog.slint:355
 msgid ""
 "Sync is paused for this calendar. Changes wait until you turn it back on in "
 "Settings."
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:338
+#: ui/dialogs/calendar-event-dialog.slint:367
 msgid "FROM"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:339
+#: ui/dialogs/calendar-event-dialog.slint:368
 msgid "Start date"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:340
+#: ui/dialogs/calendar-event-dialog.slint:369
 msgid "Start time"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:341
+#: ui/dialogs/calendar-event-dialog.slint:370
 msgid "Choose start date"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:342
+#: ui/dialogs/calendar-event-dialog.slint:371
 msgid "Choose start time"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:347
-#: ui/dialogs/calendar-event-dialog.slint:347
+#: ui/dialogs/calendar-event-dialog.slint:376
+#: ui/dialogs/calendar-event-dialog.slint:376
 msgid "That local time does not exist in the current time zone."
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:353
+#: ui/dialogs/calendar-event-dialog.slint:382
 msgid "TO"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:354
+#: ui/dialogs/calendar-event-dialog.slint:383
 msgid "End date"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:355
+#: ui/dialogs/calendar-event-dialog.slint:384
 msgid "End time"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:356
+#: ui/dialogs/calendar-event-dialog.slint:385
 msgid "Choose end date"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:357
+#: ui/dialogs/calendar-event-dialog.slint:386
 msgid "Choose end time"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:362
+#: ui/dialogs/calendar-event-dialog.slint:391
 msgid "Choose an end date on or after the start date."
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:362
+#: ui/dialogs/calendar-event-dialog.slint:391
 msgid "Choose an end date and time after the start."
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:379
-#: ui/dialogs/calendar-event-dialog.slint:379
+#: ui/dialogs/calendar-event-dialog.slint:408
+#: ui/dialogs/calendar-event-dialog.slint:408
 msgid "Create"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:391
+#: ui/dialogs/calendar-event-dialog.slint:420
 msgid "Save a repeating event?"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:393
+#: ui/dialogs/calendar-event-dialog.slint:422
 msgid "The repeating pattern changes every event in the series."
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:394
+#: ui/dialogs/calendar-event-dialog.slint:423
 msgid "Change only this event, or every event in the series?"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:395
+#: ui/dialogs/calendar-event-dialog.slint:424
 msgid "Events changed on their own keep those changes."
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:411
+#: ui/dialogs/calendar-event-dialog.slint:440
 msgid "Discard event changes?"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:412
+#: ui/dialogs/calendar-event-dialog.slint:441
 msgid "The event has not been saved."
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:414
+#: ui/dialogs/calendar-event-dialog.slint:443
 msgid "Discard changes"
 msgstr ""
 
-#: ui/dialogs/calendar-event-dialog.slint:415
+#: ui/dialogs/calendar-event-dialog.slint:444
 msgid "Keep editing"
 msgstr ""
 
@@ -8941,7 +8941,7 @@ msgstr ""
 msgid "Inside “{}”"
 msgstr ""
 
-#: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2933
+#: ui/dialogs/folder-dialog.slint:188 ui/views/mail-reading-pane.slint:2988
 msgid "Create label"
 msgstr ""
 
@@ -9686,7 +9686,7 @@ msgstr ""
 
 #: ui/dialogs/rendering-info-dialog.slint:30
 #: ui/dialogs/rendering-info-dialog.slint:30
-#: ui/dialogs/rendering-info-dialog.slint:30 ui/views/mail-reading-pane.slint:2819
+#: ui/dialogs/rendering-info-dialog.slint:30 ui/views/mail-reading-pane.slint:2851
 msgid "About email rendering"
 msgstr ""
 
@@ -9767,8 +9767,8 @@ msgstr ""
 msgid "Open Storage to calculate local usage."
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:267 ui/views/mail-reading-pane.slint:1978
-#: ui/dialogs/settings-dialog.slint:267 ui/views/mail-reading-pane.slint:1978 ui/views/mail-reading-pane.slint:2486
+#: ui/dialogs/settings-dialog.slint:267 ui/views/mail-reading-pane.slint:2011
+#: ui/dialogs/settings-dialog.slint:267 ui/views/mail-reading-pane.slint:2011 ui/views/mail-reading-pane.slint:2518
 msgid "Attachments"
 msgstr ""
 
@@ -11766,7 +11766,7 @@ msgid "Reading"
 msgstr ""
 
 #: ui/dialogs/settings-dialog.slint:4349 ui/views/mail-reading-pane.slint:689
-#: ui/dialogs/settings-dialog.slint:4349 ui/views/mail-reading-pane.slint:689 ui/views/mail-reading-pane.slint:1998
+#: ui/dialogs/settings-dialog.slint:4349 ui/views/mail-reading-pane.slint:689 ui/views/mail-reading-pane.slint:2031
 msgid "Find in message"
 msgstr ""
 
@@ -11774,7 +11774,7 @@ msgstr ""
 msgid "Reset zoom"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:4353 ui/views/mail-reading-pane.slint:2400
+#: ui/dialogs/settings-dialog.slint:4353 ui/views/mail-reading-pane.slint:2433
 msgid "Caret browsing"
 msgstr ""
 
@@ -12172,7 +12172,7 @@ msgstr ""
 msgid "Personal or Work"
 msgstr ""
 
-#: ui/dialogs/settings-dialog.slint:5459 ui/views/mail-reading-pane.slint:2955
+#: ui/dialogs/settings-dialog.slint:5459 ui/views/mail-reading-pane.slint:3010
 msgid "Color"
 msgstr ""
 
@@ -14014,7 +14014,7 @@ msgid "Delete selected permanently"
 msgstr ""
 
 #: ui/views/mail-list-pane.slint:1090 ui/views/mail-list-pane.slint:1096
-#: ui/views/mail-list-pane.slint:1090 ui/views/mail-list-pane.slint:1096 ui/views/mail-reading-pane.slint:1635
+#: ui/views/mail-list-pane.slint:1090 ui/views/mail-list-pane.slint:1096 ui/views/mail-reading-pane.slint:1667
 msgid "More message actions"
 msgstr ""
 
@@ -14198,11 +14198,11 @@ msgstr ""
 msgid "Reminds you {}"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:674 ui/views/mail-reading-pane.slint:2739
+#: ui/views/mail-reading-pane.slint:674 ui/views/mail-reading-pane.slint:2771
 msgid "Continue editing"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:681 ui/views/mail-reading-pane.slint:1435
+#: ui/views/mail-reading-pane.slint:681 ui/views/mail-reading-pane.slint:1467
 msgid "Manage labels"
 msgstr ""
 
@@ -14214,7 +14214,7 @@ msgstr ""
 msgid "Print message"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:684 ui/views/mail-reading-pane.slint:2812
+#: ui/views/mail-reading-pane.slint:684 ui/views/mail-reading-pane.slint:2844
 msgid "Open in browser"
 msgstr ""
 
@@ -14238,16 +14238,16 @@ msgstr ""
 msgid "View plain text"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:690 ui/views/mail-reading-pane.slint:1992
+#: ui/views/mail-reading-pane.slint:690 ui/views/mail-reading-pane.slint:2025
 msgid "Use message appearance"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:690 ui/views/mail-reading-pane.slint:1992
-#: ui/views/mail-reading-pane.slint:690 ui/views/mail-reading-pane.slint:1992
+#: ui/views/mail-reading-pane.slint:690 ui/views/mail-reading-pane.slint:2025
+#: ui/views/mail-reading-pane.slint:690 ui/views/mail-reading-pane.slint:2025
 msgid "Show original colors"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:691 ui/views/mail-reading-pane.slint:1993
+#: ui/views/mail-reading-pane.slint:691 ui/views/mail-reading-pane.slint:2026
 msgid "Show original layout"
 msgstr ""
 
@@ -14283,209 +14283,209 @@ msgstr ""
 msgid "Create rule…"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:1314
+#: ui/views/mail-reading-pane.slint:1346
 msgid "Close conversation"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:1324
+#: ui/views/mail-reading-pane.slint:1356
 msgid "Previous conversation"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:1334
+#: ui/views/mail-reading-pane.slint:1366
 msgid "Next conversation"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:1375
+#: ui/views/mail-reading-pane.slint:1407
 msgid "Archive message"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:1478
+#: ui/views/mail-reading-pane.slint:1510
 msgid "Search labels"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:1495
+#: ui/views/mail-reading-pane.slint:1527
 msgid "Available labels"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:1534
+#: ui/views/mail-reading-pane.slint:1566
 msgid "Smart category"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:1575 ui/views/mail-reading-pane.slint:2933
+#: ui/views/mail-reading-pane.slint:1607 ui/views/mail-reading-pane.slint:2988
 msgid "Edit label"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:1594
+#: ui/views/mail-reading-pane.slint:1626
 msgid "No matching labels"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:1606
+#: ui/views/mail-reading-pane.slint:1638
 msgid "Create label…"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2000
+#: ui/views/mail-reading-pane.slint:2033
 msgid "Previous match"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2001
+#: ui/views/mail-reading-pane.slint:2034
 msgid "Next match"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2002
+#: ui/views/mail-reading-pane.slint:2035
 msgid "Close find"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2038
+#: ui/views/mail-reading-pane.slint:2071
 msgid "Some images could not be loaded."
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2039 ui/views/mail-reading-pane.slint:2402
+#: ui/views/mail-reading-pane.slint:2072 ui/views/mail-reading-pane.slint:2435
 msgid "Retry images"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2044
+#: ui/views/mail-reading-pane.slint:2077
 msgid "Reload message"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2108
+#: ui/views/mail-reading-pane.slint:2141
 msgid "Remote images were blocked to protect your privacy."
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2110
+#: ui/views/mail-reading-pane.slint:2143
 msgid "Load images"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2150
+#: ui/views/mail-reading-pane.slint:2183
 msgid "Loading image…"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2150
+#: ui/views/mail-reading-pane.slint:2183
 msgid "Blocked image"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2150
+#: ui/views/mail-reading-pane.slint:2183
 msgid "Image exceeds limits"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2150
+#: ui/views/mail-reading-pane.slint:2183
 msgid "Image unavailable"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2304
+#: ui/views/mail-reading-pane.slint:2337
 msgid "Show rendered email"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2328
+#: ui/views/mail-reading-pane.slint:2361
 msgid "Copy this HTML into your GitHub rendering issue."
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2332 ui/views/mail-reading-pane.slint:2360
+#: ui/views/mail-reading-pane.slint:2365 ui/views/mail-reading-pane.slint:2393
 msgid "Show email"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2352
+#: ui/views/mail-reading-pane.slint:2385
 msgid "Reading the message source…"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2354
+#: ui/views/mail-reading-pane.slint:2387
 msgid "Only the start. Save it to see all of it."
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2355
+#: ui/views/mail-reading-pane.slint:2388
 msgid "The message as it arrived"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2359
+#: ui/views/mail-reading-pane.slint:2392
 msgid "Save…"
 msgstr ""
 
 #. A picture in the message, opened or saved like an attachment.
-#: ui/views/mail-reading-pane.slint:2391
+#: ui/views/mail-reading-pane.slint:2424
 msgid "Open image"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2392
+#: ui/views/mail-reading-pane.slint:2425
 msgid "Save image"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2393
+#: ui/views/mail-reading-pane.slint:2426
 msgid "Copy selected text"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2394
+#: ui/views/mail-reading-pane.slint:2427
 msgid "Copy formatted selection"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2395
+#: ui/views/mail-reading-pane.slint:2428
 msgid "Copy all email text"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2396
+#: ui/views/mail-reading-pane.slint:2429
 msgid "Select all email text"
 msgstr ""
 
 #. The user's prompts on the selected text (#241).
-#: ui/views/mail-reading-pane.slint:2398
+#: ui/views/mail-reading-pane.slint:2431
 msgid "Ask AI"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2399
+#: ui/views/mail-reading-pane.slint:2432
 msgid "Explain"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2451
+#: ui/views/mail-reading-pane.slint:2484
 msgid "Link: {}"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2664
+#: ui/views/mail-reading-pane.slint:2696
 msgid "Heading: {}"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2748
+#: ui/views/mail-reading-pane.slint:2780
 msgid "Send now"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2755
+#: ui/views/mail-reading-pane.slint:2787
 msgid "Change time"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2763
+#: ui/views/mail-reading-pane.slint:2795
 msgid "Cancel send"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2780
+#: ui/views/mail-reading-pane.slint:2812
 msgid "Cancel reminder"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2804
+#: ui/views/mail-reading-pane.slint:2836
 msgid "This message is from a mailing list."
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2897
+#: ui/views/mail-reading-pane.slint:2952
 msgid "No message selected"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2898
+#: ui/views/mail-reading-pane.slint:2953
 msgid "Choose an email to read it here."
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2942 ui/views/mail-reading-pane.slint:2947
+#: ui/views/mail-reading-pane.slint:2997 ui/views/mail-reading-pane.slint:3002
 msgid "Label name"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2967
+#: ui/views/mail-reading-pane.slint:3022
 msgid "Pink"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2969
+#: ui/views/mail-reading-pane.slint:3024
 msgid "Amber"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2972
+#: ui/views/mail-reading-pane.slint:3027
 msgid "Slate"
 msgstr ""
 
-#: ui/views/mail-reading-pane.slint:2977
+#: ui/views/mail-reading-pane.slint:3032
 msgid "Use across all accounts (local only)"
 msgstr ""
 

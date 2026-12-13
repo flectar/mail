@@ -205,6 +205,32 @@ export component CalendarEventDialog inherits Rectangle {
             root.asking-series = false;
         }
     }
+    // Back closes what is open over the editor first, and then the editor.
+    private property <int> back-presses: CalendarEditorForm.back-presses;
+    changed back-presses => {
+        if CalendarDescription.link-editor-open {
+            CalendarDescription.link-editor-open = false;
+        } else if CalendarEditorForm.confirm-discard {
+            CalendarEditorForm.confirm-discard = false;
+        } else if root.asking-series {
+            root.asking-series = false;
+        } else {
+            root.request-close();
+        }
+    }
+
+    // Reads what was typed, as saving does, and closes the editor when that
+    // leaves the event as it opened. Otherwise it asks first.
+    function request-close() {
+        let start-read = start-row.commit();
+        let end-read = end-row.commit();
+        let until-read = extras.commit-dates();
+        if start-read && end-read && until-read && CalendarEditorForm.unchanged() {
+            root.calendar_editor_open = false;
+        } else {
+            CalendarEditorForm.confirm-discard = true;
+        }
+    }
 
     // Reads what was typed first. Instead of saving, it moves to a field
     // whose text isn't a date or a time, or to the time the editor finds
@@ -217,6 +243,9 @@ export component CalendarEventDialog inherits Rectangle {
             start-row.focus-mistake();
         } else if !end-read {
             end-row.focus-mistake();
+        } else if extras-read && root.calendar_event_editing && CalendarEditorForm.unchanged() {
+            // Nothing changed, so the event isn't written again.
+            root.calendar_editor_open = false;
         } else if CalendarEditorTimes.problem == CalendarEditorProblem.start-not-on-clock {
             start-row.focus-mistake();
         } else if CalendarEditorTimes.problem != CalendarEditorProblem.none {
@@ -241,7 +270,7 @@ export component CalendarEventDialog inherits Rectangle {
             height: parent.height;
             background: AppTheme.scrim;
             z: 500;
-            TouchArea { clicked => { CalendarEditorForm.confirm-discard = true; } }
+            TouchArea { clicked => { root.request-close(); } }
 
             Rectangle {
                 accessible-role: groupbox;

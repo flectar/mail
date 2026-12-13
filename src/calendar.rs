@@ -913,7 +913,10 @@ fn event_row(
         organizer: event.organizer.clone().into(),
         description: event.description.clone().into(),
         attendees: guest_list(app, &event.attendees).into(),
-        join_url: event.join_url.clone().into(),
+        // Join only by a link the app opens. The event keeps the one it has.
+        join_url: crate::mail_render_projection::external_link(&event.join_url)
+            .unwrap_or_default()
+            .into(),
         url: event.url.clone().into(),
         rsvp_status: event.rsvp_status.clone().into(),
         recurrence: event.recurrence.clone().into(),

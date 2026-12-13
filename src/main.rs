@@ -228,7 +228,7 @@ use settings_controller::register_settings_preference_callbacks;
 use sidebar_model::{SidebarAnimation, SidebarModel, refresh_sidebar, refresh_sidebar_with_motion};
 use slint::{DataTransfer, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, VecModel};
 use startup::{
-    PendingCoreUpdates, StartupCalendarSnapshot, StartupSnapshot, StartupUpdate,
+    PendingCoreUpdates, SettingsChange, StartupCalendarSnapshot, StartupSnapshot, StartupUpdate,
     WarmStartCacheWriter, WarmStartCursor, WarmStartProjection, WarmStartSnapshot, apply_settings,
     apply_warm_start_snapshot, load_startup_calendar_snapshot, load_startup_mail_metadata,
     load_startup_snapshot, load_warm_start_snapshot, spawn_core_event_listener,
@@ -638,7 +638,7 @@ struct UiTaskUpdate {
     finishes_oauth: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct AccountPresentationSettings {
     profiles: Vec<MailProfile>,
     /// The profile whose accounts the mail view shows.
@@ -2114,7 +2114,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // runs the changed handlers this sets off, such as the color scheme's,
     // before it draws.
     if let Some(settings) = startup_presentation.settings.take() {
-        startup::apply_presentation(&app, &settings);
+        startup::apply_presentation(&app, &settings, SettingsChange::Startup);
     }
     app_icon::apply(&app, startup_presentation.app_icon);
     app.set_app_version(env!("CARGO_PKG_VERSION").into());
@@ -5540,8 +5540,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     }
 
                     if let Some(settings) = settings.as_ref() {
-                        apply_settings(&app, settings);
-                        sidebar_views::apply(&app, &startup_state, &settings.sidebar_views);
+                        apply_settings(
+                            &app,
+                            &startup_state,
+                            &startup_runtime,
+                            settings,
+                            SettingsChange::Startup,
+                        );
                         // A start in the background, now in the user's
                         // language.
                         #[cfg(feature = "flatpak")]
