@@ -526,6 +526,7 @@ fn apply(reader: &ReaderRef, card: &InvitationCard) {
     });
     ui.set_conflict(card.conflicts.first().cloned().unwrap_or_default().into());
     ui.set_more_conflicts(i32::try_from(card.conflicts.len().saturating_sub(1)).unwrap_or(0));
+    ui.set_more_events(i32::try_from(card.more_events).unwrap_or(i32::MAX));
     ui.set_my_answer(card.my_answer.clone().unwrap_or_default().into());
     ui.set_organized(card.organized);
     ui.set_invited(card.invited_as.is_some());

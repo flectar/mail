@@ -1295,6 +1295,14 @@ Any other invitation waits in its message, and answering it adds it. An event
 only shared with you, rather than an invitation, has **Add to calendar**, and
 invitations in imported mail wait for an answer too.
 
+Calendar files attached to a message, such as tickets and bookings, get the
+same card. Besides text/calendar, the type invitations use, that's
+application/ics files and `.ics` files sent as application/octet-stream, up to
+1 MiB each. When a file holds several events, the card shows the first and says
+how many more there are, and its button adds them all. An invitation also
+attached as a file shows one card, and calendars inside a forwarded message
+stay that message's files.
+
 The card also shows updates, cancellations, and answers to your own
 invitations. A cancelled event offers **Remove from calendar**, which takes it
 out without telling anyone. An invitation that a newer version has replaced

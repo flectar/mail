@@ -6551,61 +6551,74 @@ msgid ""
 "keeps its version."
 msgstr ""
 
-#: ui/components/invitation-card.slint:233
+#: ui/components/invitation-card.slint:235
+msgid "This message has one more event."
+msgid_plural "This message has {n} more events."
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/components/invitation-card.slint:239
 msgid "{} has answered again since."
 msgstr ""
 
-#: ui/components/invitation-card.slint:234
+#: ui/components/invitation-card.slint:240
 msgid "Your calendar has a newer version of this event."
 msgstr ""
 
-#: ui/components/invitation-card.slint:239
+#: ui/components/invitation-card.slint:245
 msgid "This event has since been cancelled."
 msgstr ""
 
-#: ui/components/invitation-card.slint:243
+#: ui/components/invitation-card.slint:249
 msgid ""
 "You aren't on the guest list, so the organizer may not count your answer."
 msgstr ""
 
-#: ui/components/invitation-card.slint:247
+#: ui/components/invitation-card.slint:253
 msgid "Not in your calendar yet. Answering adds it."
 msgstr ""
 
-#: ui/components/invitation-card.slint:252
+#: ui/components/invitation-card.slint:258
 msgid "At the same time as {}"
 msgstr ""
 
-#: ui/components/invitation-card.slint:253
+#: ui/components/invitation-card.slint:259
 msgid "At the same time as {} and one other event"
 msgid_plural "At the same time as {} and {n} other events"
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/components/invitation-card.slint:264
-#: ui/components/invitation-card.slint:264
+#: ui/components/invitation-card.slint:270
+#: ui/components/invitation-card.slint:270
 msgid "Accept"
 msgstr ""
 
-#: ui/components/invitation-card.slint:266 ui/device-sync.slint:1406
-#: ui/components/invitation-card.slint:266 ui/device-sync.slint:1406
+#: ui/components/invitation-card.slint:272 ui/device-sync.slint:1406
+#: ui/components/invitation-card.slint:272 ui/device-sync.slint:1406
 msgid "Decline"
 msgstr ""
 
-#: ui/components/invitation-card.slint:272
-#: ui/components/invitation-card.slint:272
+#: ui/components/invitation-card.slint:278
+#: ui/components/invitation-card.slint:278
 msgid "Remove from calendar"
 msgstr ""
 
-#: ui/components/invitation-card.slint:281
+#: ui/components/invitation-card.slint:287
 msgid "Add to calendar"
 msgstr ""
 
-#: ui/components/invitation-card.slint:291
+#. {n} is the number of events the button adds, two or more.
+#: ui/components/invitation-card.slint:289
+msgid "Add {n} event to calendar"
+msgid_plural "Add {n} events to calendar"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/components/invitation-card.slint:299
 msgid "Cancel in calendar"
 msgstr ""
 
-#: ui/components/invitation-card.slint:291
+#: ui/components/invitation-card.slint:299
 msgid "Update calendar"
 msgstr ""
 

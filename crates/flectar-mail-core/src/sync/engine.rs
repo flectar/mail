@@ -4339,6 +4339,55 @@ mod content_batch_tests {
     }
 
     #[test]
+    fn a_ticket_attached_as_a_file_is_read_and_a_broken_one_skipped() {
+        use base64::Engine;
+        let ticket = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:ticket-1@example.com\r\n\
+                      DTSTART:20270115T190000Z\r\nSUMMARY:Concert\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let plan = planned(
+            b"* 1 FETCH (UID 7 BODYSTRUCTURE (\
+              (\"text\" \"plain\" (\"charset\" \"utf-8\") NIL NIL \"7bit\" 11 1 NIL NIL NIL NIL)\
+              (\"application\" \"octet-stream\" (\"name\" \"Ticket.ics\") NIL NIL \"base64\" 300 \
+               NIL (\"attachment\" (\"filename\" \"Ticket.ics\")) NIL NIL)\
+              (\"application\" \"ics\" (\"name\" \"seat.ics\") NIL NIL \"base64\" 16 \
+               NIL (\"attachment\" (\"filename\" \"seat.ics\")) NIL NIL) \
+              \"mixed\" (\"boundary\" \"b\") NIL NIL NIL))\r\n",
+        );
+        assert_eq!(plan.text_parts().len(), 3);
+        let section = |section: &str, mime_header: &str, body: &[u8]| imap::FetchedSection {
+            section: section.into(),
+            mime_header: mime_header.as_bytes().to_vec(),
+            body: body.to_vec(),
+        };
+        let file =
+            "Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n\r\n";
+        let content = decode_selective_content(
+            PlannedBodyFetch {
+                message_id: 1,
+                uid: 7,
+                plan,
+            },
+            vec![
+                section(
+                    "1",
+                    "Content-Type: text/plain; charset=utf-8\r\n\r\n",
+                    b"Your order.",
+                ),
+                section(
+                    "2",
+                    file,
+                    base64::engine::general_purpose::STANDARD
+                        .encode(ticket)
+                        .as_bytes(),
+                ),
+                section("3", file, b"!! not Base64 !!"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(content.text_body.as_deref(), Some("Your order."));
+        assert_eq!(content.calendar_parts, [ticket]);
+    }
+
+    #[test]
     fn content_retries_escalate_at_exact_boundaries_and_reset_when_cleared() {
         let mut conn = testutil::conn();
         testutil::seed_account(&conn);
@@ -5430,7 +5479,7 @@ fn decode_selective_content(
         .collect();
     let mut plain = Vec::new();
     let mut html = Vec::new();
-    let mut calendar_parts = Vec::new();
+    let mut calendars = crate::mime::Calendars::default();
     // The text of each message the body shows (#455), as `plain` and `html`
     // are the message's own.
     let mut shown = vec![(Vec::new(), Vec::new()); item.plan.messages.len()];
@@ -5441,8 +5490,29 @@ fn decode_selective_content(
                 planned.section
             ))
         })?;
-        let decoded =
-            crate::mime::decode_planned_text_section(planned, &section.mime_header, &section.body)?;
+        // A calendar of another type than text/calendar is a file.
+        let calendar = (planned.kind == crate::mime::TextSectionKind::Calendar).then(|| {
+            crate::mime::calendar_part(&planned.mime_type, None)
+                .unwrap_or(crate::mime::CalendarPart::File)
+        });
+        let decoded = match crate::mime::decode_planned_text_section(
+            planned,
+            &section.mime_header,
+            &section.body,
+        ) {
+            Ok(decoded) => decoded,
+            // A file that can't be decoded is no calendar, and leaves the
+            // message readable.
+            Err(error) if calendar == Some(crate::mime::CalendarPart::File) => {
+                tracing::debug!(section = %planned.section, %error, "calendar file not decoded");
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some(calendar) = calendar {
+            calendars.add(calendar, decoded.content);
+            continue;
+        }
         let (texts, htmls) = match planned
             .message
             .and_then(|index| shown.get_mut(usize::from(index)))
@@ -5453,9 +5523,10 @@ fn decode_selective_content(
         match decoded.kind {
             crate::mime::TextSectionKind::Plain => texts.push(decoded.content),
             crate::mime::TextSectionKind::Html => htmls.push(decoded.content),
-            crate::mime::TextSectionKind::Calendar => calendar_parts.push(decoded.content),
+            crate::mime::TextSectionKind::Calendar => {}
         }
     }
+    let calendar_parts = calendars.into_vec();
 
     let html_body = (!html.is_empty()).then(|| html.join("\n"));
     // Mail without a plain part reads as its HTML, as a whole message does.

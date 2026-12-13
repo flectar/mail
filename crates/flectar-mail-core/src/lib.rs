@@ -20480,6 +20480,75 @@ mod invitation_tests {
         assert_eq!(core.add_invitation(id).await.unwrap(), event);
     }
 
+    /// A calendar file of several events, such as the tickets of an order:
+    /// the card shows the first and counts the others, and adding it adds
+    /// them all, also one the user removed before.
+    #[tokio::test]
+    async fn a_calendar_file_of_several_events_adds_them_all() {
+        let (core, _temp, _) = invited().await;
+        let night = |night: u32| {
+            format!(
+                "BEGIN:VEVENT\r\nUID:night-{night}@tickets.example\r\n\
+                 DTSTAMP:20261101T080000Z\r\nDTSTART:2026120{night}T190000Z\r\n\
+                 SUMMARY:Night {night}\r\nEND:VEVENT\r\n"
+            )
+        };
+        let tickets = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:PUBLISH\r\n{}{}{}END:VCALENDAR\r\n",
+            night(1),
+            night(2),
+            night(3)
+        );
+        let id = arriving(&core, "shop@tickets.example", &tickets, true).await;
+        let shown = card(&core, id).await;
+        assert_eq!(
+            (shown.kind, shown.title.as_deref(), shown.more_events),
+            (InvitationKind::Publish, Some("Night 1"), 2)
+        );
+        assert!(shown.event_id.is_none());
+
+        core.add_invitation(id).await.unwrap();
+        let added = invitations(&core, id).await;
+        assert_eq!(
+            added
+                .iter()
+                .map(|event| event.summary.as_deref().unwrap_or_default())
+                .collect::<Vec<_>>(),
+            ["Night 1", "Night 2", "Night 3"]
+        );
+        core.delete_event(added[1].id, false).await.unwrap();
+        assert_eq!(invitations(&core, id).await.len(), 2);
+        core.add_invitation(id).await.unwrap();
+        assert_eq!(invitations(&core, id).await.len(), 3, "it comes back");
+
+        // An invitation is to one event (RFC 5546 section 3.2.2): one to
+        // several is only added, and none is answered.
+        let several = tickets
+            .replace("METHOD:PUBLISH", "METHOD:REQUEST")
+            .replace("tickets.example", "invites.example");
+        let id = arriving(&core, "shop@invites.example", &several, true).await;
+        assert_eq!(card(&core, id).await.kind, InvitationKind::Publish);
+        // Occurrences of one event changed on their own are that event.
+        let moved = INVITATION
+            .replace(
+                "SUMMARY:Design review\r\n",
+                "SUMMARY:Design review\r\nRRULE:FREQ=WEEKLY;COUNT=3\r\n",
+            )
+            .replace(
+                "END:VEVENT\r\n",
+                "END:VEVENT\r\nBEGIN:VEVENT\r\nUID:review-1@example.com\r\n\
+                 RECURRENCE-ID:20261127T090000Z\r\nDTSTART:20261127T130000Z\r\n\
+                 SUMMARY:Design review\r\nEND:VEVENT\r\n",
+            )
+            .replace("review-1@", "review-2@");
+        let id = arriving(&core, "alice@example.com", &moved, true).await;
+        let shown = card(&core, id).await;
+        assert_eq!(
+            (shown.kind, shown.more_events),
+            (InvitationKind::Request, 0)
+        );
+    }
+
     #[tokio::test]
     async fn an_invitation_follows_its_mail_in_and_out_of_spam() {
         let (core, _temp, id) = invited().await;

@@ -4769,6 +4769,9 @@ pub struct InvitationCard {
     pub kept_out: bool,
     /// The titles of the user's other events at the same time.
     pub conflicts: Vec<String>,
+    /// How many other events the message's calendar holds, such as the other
+    /// tickets of an order. Adding the event adds them too.
+    pub more_events: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]

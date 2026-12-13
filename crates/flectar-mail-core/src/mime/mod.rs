@@ -7,6 +7,7 @@ use mail_parser::MimeHeaders;
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 
+mod calendar_files;
 mod embedded;
 pub mod flowed;
 mod html_text;
@@ -15,6 +16,7 @@ mod seven_bit;
 
 pub use seven_bit::{seven_bit, seven_bit_for_signing};
 
+pub(crate) use calendar_files::{CalendarPart, Calendars, calendar_part};
 pub use embedded::{EmbeddedHeaders, is_message_type, message_file_name, message_file_stem};
 pub(crate) use embedded::{planned_messages, shows_in_body, with_messages};
 pub(crate) use html_text::{html_description, html_to_text};
@@ -83,11 +85,13 @@ pub struct ParsedAttachment {
 /// Schema version written into `messages.mime_plan_json`.
 /// Bumped to 3 when `is_inline` stopped treating a bare Content-ID as proof of
 /// an embedded part, to 4 when the body began showing the messages it
-/// carries (#455), and to 5 when a part that is all of its message's body
-/// began to be read through that message, and a message that is all a
-/// forwarded message began to number that message's parts below 1: plans
+/// carries (#455), to 5 when a part that is all of its message's body began
+/// to be read through that message, and a message that is all a forwarded
+/// message began to number that message's parts below 1, and to 6 when
+/// calendar files of other types than text/calendar, such as tickets sent as
+/// application/octet-stream, began to be read for their events (#260): plans
 /// stored under an older rule are rebuilt on demand.
-pub const MIME_PLAN_VERSION: u8 = 5;
+pub const MIME_PLAN_VERSION: u8 = 6;
 
 /// A compact, serializable description of the IMAP sections needed to make a
 /// message readable without downloading unrelated attachment bytes.
@@ -422,7 +426,9 @@ impl PlannedAttachment {
 /// Only readable body parts (plain text, HTML, and calendars) enter
 /// `text_sections`; PDFs, images, and other files are descriptors only.
 pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> MimePlan {
-    use async_imap::imap_proto::{BodyContentCommon, BodyContentSinglePart, BodyStructure};
+    use async_imap::imap_proto::{
+        BodyContentCommon, BodyContentSinglePart, BodyStructure, ContentEncoding,
+    };
 
     fn param<'a>(params: &'a async_imap::imap_proto::BodyParams<'_>, key: &str) -> Option<&'a str> {
         params.as_ref().and_then(|items| {
@@ -433,8 +439,7 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
         })
     }
 
-    fn encoding(value: &async_imap::imap_proto::ContentEncoding<'_>) -> String {
-        use async_imap::imap_proto::ContentEncoding;
+    fn encoding(value: &ContentEncoding<'_>) -> String {
         match value {
             ContentEncoding::SevenBit => "7bit".into(),
             ContentEncoding::EightBit => "8bit".into(),
@@ -490,21 +495,29 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
         let content_id = other.id.as_ref().map(|value| normalize_cid(value));
         let is_inline = part_is_inline(disposition, content_id.is_some());
 
+        // The size of the part decoded: Base64 takes four characters for
+        // every three bytes.
+        let decoded_size = match other.transfer_encoding {
+            ContentEncoding::Base64 => u64::from(other.octets) / 4 * 3,
+            _ => u64::from(other.octets),
+        };
+        // A calendar inside a message the body shows is that message's, not
+        // an invitation to the user: it stays a file.
+        let calendar = calendar_part(&mime_type, filename.as_deref())
+            .filter(|part| message.is_none() && part.reads(decoded_size));
         let kind = if mime_type == "text/plain" {
             Some(TextSectionKind::Plain)
         } else if mime_type == "text/html" {
             Some(TextSectionKind::Html)
-        } else if mime_type == "text/calendar" && message.is_none() {
-            // A calendar inside a message the body shows is that message's,
-            // not an invitation to the user: it stays a file.
+        } else if calendar.is_some() {
             Some(TextSectionKind::Calendar)
         } else {
             None
         };
 
         // A named text file is an attachment, not the message body. Calendar
-        // files are the exception: they are fetched for event extraction and
-        // also remain visible as an attachment.
+        // files are the exception: they are fetched for their events and also
+        // remain visible as an attachment.
         if let Some(kind) =
             kind.filter(|kind| !explicit_attachment || matches!(kind, TextSectionKind::Calendar))
         {
@@ -1201,6 +1214,72 @@ mod selective_section_tests {
         let json = serde_json::to_string(&plan).unwrap();
         assert_eq!(serde_json::from_str::<MimePlan>(&json).unwrap(), plan);
         assert!(!json.contains("whole_body"), "{json}");
+    }
+
+    #[test]
+    fn calendar_files_are_fetched_for_their_events_while_small() {
+        // The most Base64 a file can take and still be read, and four
+        // characters more.
+        let most = u32::try_from(calendar_files::CALENDAR_FILE_LIMIT / 3 * 4).unwrap();
+        let file = |subtype, name, octets| {
+            basic(
+                "application",
+                subtype,
+                Some(("attachment", name)),
+                None,
+                octets,
+            )
+        };
+        let structure = BodyStructure::Multipart {
+            common: common("multipart", "mixed", &[], None),
+            bodies: vec![
+                text("plain", &[], None, ContentEncoding::SevenBit, 20),
+                // A ticket of a type that says nothing, and Google's copy of
+                // an invitation.
+                file("octet-stream", "Ticket.ICS", 900),
+                file("ics", "invite.ics", 900),
+                file("octet-stream", "season.ics", most),
+                file("octet-stream", "seasons.ics", most + 4),
+                // Files that only have a calendar's name.
+                text(
+                    "plain",
+                    &[],
+                    Some(("attachment", "notes.ics")),
+                    ContentEncoding::SevenBit,
+                    40,
+                ),
+                basic(
+                    "application",
+                    "pdf",
+                    Some(("attachment", "ticket.ics")),
+                    None,
+                    900,
+                ),
+                file("octet-stream", "data.bin", 900),
+            ],
+            extension: None,
+        };
+        let plan = plan_bodystructure(&structure);
+        assert_eq!(
+            plan.text_sections
+                .iter()
+                .map(|part| (part.section.as_str(), part.kind))
+                .collect::<Vec<_>>(),
+            [
+                ("1", TextSectionKind::Plain),
+                ("2", TextSectionKind::Calendar),
+                ("3", TextSectionKind::Calendar),
+                ("4", TextSectionKind::Calendar),
+            ]
+        );
+        // They stay files the message lists.
+        assert_eq!(
+            plan.attachments
+                .iter()
+                .map(|part| part.section.as_str())
+                .collect::<Vec<_>>(),
+            ["2", "3", "4", "5", "6", "7", "8"]
+        );
     }
 
     #[test]
@@ -3905,8 +3984,8 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
     let snippet = make_body_snippet(text.as_deref(), html.as_deref());
 
     let mut attachments = Vec::new();
-    let mut calendar_parts = Vec::new();
-    collect_attachments(&msg, "", 0, &mut attachments, Some(&mut calendar_parts));
+    let mut calendars = Calendars::default();
+    collect_attachments(&msg, "", 0, &mut attachments, Some(&mut calendars));
     let disposition_report = returned_receipt(&msg, &headers);
     // Invites are often an *alternative* body part rather than an attachment.
     for part in msg.text_bodies() {
@@ -3915,7 +3994,10 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
                 .is_some_and(|s| s.eq_ignore_ascii_case("calendar"))
         });
         if is_cal {
-            calendar_parts.push(String::from_utf8_lossy(part.contents()).into_owned());
+            calendars.add(
+                CalendarPart::Declared,
+                String::from_utf8_lossy(part.contents()).into_owned(),
+            );
         }
     }
 
@@ -3925,7 +4007,7 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
         html,
         snippet,
         attachments,
-        calendar_parts,
+        calendar_parts: calendars.into_vec(),
         disposition_report,
     })
 }
@@ -3934,26 +4016,28 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
 /// attachments after `prefix`, the ids of the messages it is inside of: part
 /// `2.0` is the first file of the message that is the third. A message the
 /// body shows lists its files with the message's own, as mail apps list them
-/// (#455). The text/calendar parts of the message itself join `calendars`;
-/// one inside a message it carries is that message's, not an invitation.
+/// (#455). The calendars of the message itself join `calendars`; one inside
+/// a message it carries is that message's, not an invitation.
 fn collect_attachments(
     message: &mail_parser::Message,
     prefix: &str,
     depth: usize,
     attachments: &mut Vec<ParsedAttachment>,
-    mut calendars: Option<&mut Vec<String>>,
+    mut calendars: Option<&mut Calendars>,
 ) {
     for (i, part) in message.attachments().enumerate() {
         let part_id = format!("{prefix}{i}");
         let media_type = embedded::part_media_type(part);
-        let mime_type = (!media_type.is_empty()).then_some(media_type);
         if let Some(calendars) = calendars.as_deref_mut()
-            && mime_type
-                .as_deref()
-                .is_some_and(|m| m.eq_ignore_ascii_case("text/calendar"))
+            && let Some(calendar) = calendar_part(&media_type, part.attachment_name())
+            && calendar.reads(part.contents().len() as u64)
         {
-            calendars.push(String::from_utf8_lossy(part.contents()).into_owned());
+            calendars.add(
+                calendar,
+                String::from_utf8_lossy(part.contents()).into_owned(),
+            );
         }
+        let mime_type = (!media_type.is_empty()).then_some(media_type);
         let content_id = part.content_id().map(|s| s.to_string());
         let is_inline = part_is_inline(embedded::disposition(part), content_id.is_some());
         let inner = part.message();
@@ -6572,6 +6656,82 @@ mod tests {
             without_bcc(lf),
             b"From: me@example.com\nSubject: Plans\n\nBody\n"
         );
+    }
+
+    /// A message from a ticket shop: its text, then `files`, each a
+    /// Content-Type, a file name and the file's content in Base64.
+    fn order_with(files: &[(&str, &str, &str)]) -> String {
+        let mut raw = String::from(
+            "From: tickets@example.com\r\nTo: me@example.com\r\nSubject: Your tickets\r\n\
+             MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+             --b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nYour order.\r\n",
+        );
+        for (media_type, name, content) in files {
+            raw.push_str(&format!(
+                "--b\r\nContent-Type: {media_type}; name=\"{name}\"\r\n\
+                 Content-Disposition: attachment; filename=\"{name}\"\r\n\
+                 Content-Transfer-Encoding: base64\r\n\r\n{content}\r\n"
+            ));
+        }
+        raw.push_str("--b--\r\n");
+        raw
+    }
+
+    fn base64(text: &str) -> String {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(text)
+    }
+
+    const TICKET: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Tickets//EN\r\n\
+                          BEGIN:VEVENT\r\nUID:ticket-1@example.com\r\n\
+                          DTSTART:20270115T190000Z\r\nSUMMARY:Concert\r\nEND:VEVENT\r\n\
+                          END:VCALENDAR\r\n";
+
+    #[test]
+    fn tickets_attached_as_calendar_files_are_read_for_their_events() {
+        let booking = TICKET.replace("ticket-1", "booking-1");
+        let raw = order_with(&[
+            ("application/octet-stream", "Ticket.ics", &base64(TICKET)),
+            ("application/ics", "booking.ics", &base64(&booking)),
+            // Not a calendar, whatever its name, and a calendar sent as
+            // plain text, which RFC 6047 section 2.6 has read by its type.
+            (
+                "application/octet-stream",
+                "seat.ics",
+                &base64("PK\u{3}\u{4}"),
+            ),
+            (
+                "text/plain",
+                "copy.ics",
+                &base64(&TICKET.replace("ticket-1", "copy-1")),
+            ),
+        ]);
+        let parsed = parse_message(raw.as_bytes()).unwrap();
+        assert_eq!(parsed.calendar_parts, [TICKET.to_owned(), booking]);
+        assert_eq!(
+            parsed
+                .attachments
+                .iter()
+                .map(|file| file.filename.as_deref().unwrap_or_default())
+                .collect::<Vec<_>>(),
+            ["Ticket.ics", "booking.ics", "seat.ics", "copy.ics"]
+        );
+    }
+
+    #[test]
+    fn a_calendar_file_past_the_limit_stays_only_a_file() {
+        let big = TICKET.replace(
+            "SUMMARY:Concert",
+            &format!(
+                "SUMMARY:Concert\r\nDESCRIPTION:{}",
+                "x".repeat(calendar_files::CALENDAR_FILE_LIMIT as usize)
+            ),
+        );
+        let parsed =
+            parse_message(order_with(&[("application/ics", "big.ics", &base64(&big))]).as_bytes())
+                .unwrap();
+        assert!(parsed.calendar_parts.is_empty());
+        assert_eq!(parsed.attachments.len(), 1);
     }
 
     #[test]

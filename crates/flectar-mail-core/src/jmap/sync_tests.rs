@@ -4082,6 +4082,54 @@ async fn an_invitation_downloads_its_calendar() {
     mock.task.abort();
 }
 
+const TICKET: &str = concat!(
+    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Tickets//EN\r\n",
+    "BEGIN:VEVENT\r\nUID:ticket@tickets.example\r\nDTSTAMP:20261008T120000Z\r\n",
+    "DTSTART:20261010T190000Z\r\nSUMMARY:Concert\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+);
+
+/// A ticket attached as a file of a type that says nothing downloads for
+/// the card too. Other files, and calendar files too large to read for
+/// their events, download only when they're opened.
+#[tokio::test]
+async fn a_ticket_downloads_its_calendar_and_other_files_wait() {
+    let (_dir, ctx, config) = fixture().await;
+    let mut order = with_bodies(email("email-a", "thread-a"), "Your tickets", None);
+    order["attachments"] = json!([
+        {
+            "partId": "2", "blobId": "ticket-a", "size": TICKET.len(),
+            "type": "application/octet-stream", "name": "Ticket.ics"
+        },
+        {
+            "partId": "3", "blobId": "pdf-a", "size": 10,
+            "type": "application/pdf", "name": "ticket.pdf"
+        },
+        {
+            "partId": "4", "blobId": "season-a", "size": 2 * 1024 * 1024,
+            "type": "application/ics", "name": "season.ics"
+        }
+    ]);
+    let mock = MockJmap {
+        emails: vec![order],
+        blobs: vec![("ticket-a", TICKET)],
+        ..MockJmap::default()
+    }
+    .start()
+    .await;
+    run_sync(&ctx, &config, &mock.connected).await.unwrap();
+    assert!(download_once(&ctx, &config, &mock.connected).await);
+    assert_eq!(*mock.downloads.lock().unwrap(), ["ticket-a"]);
+    let message = message_with(&ctx, "email-a").await;
+    assert_eq!(message.body_state, "cached");
+    let calendar = ctx
+        .calendar_db
+        .read(move |conn| repo::calendar::message_calendar(conn, message.id))
+        .await
+        .unwrap();
+    assert_eq!(calendar.as_deref(), Some(TICKET));
+    mock.task.abort();
+}
+
 #[tokio::test]
 async fn body_downloads_bound_the_message_bytes_of_each_request() {
     let (_dir, ctx, config) = fixture().await;

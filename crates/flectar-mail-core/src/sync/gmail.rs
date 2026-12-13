@@ -3013,17 +3013,21 @@ struct PartSpec {
     provider_attachment_id: Option<String>,
     encoded_data: Option<String>,
     size: i64,
+    /// The part is inside a message this one carries, as an attached
+    /// message's parts come from Gmail.
+    in_message: bool,
 }
 
 fn collect_part_specs(part: &Value, output: &mut Vec<PartSpec>) -> Result<()> {
     let mut visited = 0_usize;
-    collect_part_specs_inner(part, output, &mut visited)
+    collect_part_specs_inner(part, output, &mut visited, false)
 }
 
 fn collect_part_specs_inner(
     part: &Value,
     output: &mut Vec<PartSpec>,
     visited: &mut usize,
+    in_message: bool,
 ) -> Result<()> {
     *visited += 1;
     if *visited > MAX_GMAIL_MIME_PARTS {
@@ -3064,6 +3068,7 @@ fn collect_part_specs_inner(
     let body = part.get("body").unwrap_or(&Value::Null);
     let has_body = body.get("data").and_then(Value::as_str).is_some()
         || body.get("attachmentId").and_then(Value::as_str).is_some();
+    let children_in_message = in_message || crate::mime::is_message_type(&mime_type);
     if has_body {
         let is_attachment = filename.is_some() || disposition.starts_with("attachment");
         output.push(PartSpec {
@@ -3085,6 +3090,7 @@ fn collect_part_specs_inner(
                 .map(str::to_owned),
             encoded_data: body.get("data").and_then(Value::as_str).map(str::to_owned),
             size: body.get("size").and_then(Value::as_i64).unwrap_or(0),
+            in_message,
         });
     }
     for child in part
@@ -3093,7 +3099,7 @@ fn collect_part_specs_inner(
         .into_iter()
         .flatten()
     {
-        collect_part_specs_inner(child, output, visited)?;
+        collect_part_specs_inner(child, output, visited, children_in_message)?;
     }
     Ok(())
 }
@@ -3218,28 +3224,38 @@ async fn hydrate_parts(api: &GmailApi, base: &str, resource: &Value) -> Result<H
     let mut specs = Vec::new();
     collect_part_specs(resource.get("payload").unwrap_or(&Value::Null), &mut specs)?;
     let mut hydrated = HydratedBody::default();
+    let mut calendars = crate::mime::Calendars::default();
     for spec in specs {
         let is_text_body = !spec.is_attachment && is_text_body_type(&spec.mime_type);
         let is_report = hydrated.disposition_report.is_none()
             && crate::mime::is_disposition_report_part(&spec.mime_type);
+        // A calendar inside a message this one carries is that message's,
+        // not an invitation to the user.
+        let calendar = crate::mime::calendar_part(&spec.mime_type, spec.filename.as_deref())
+            .filter(|calendar| {
+                !spec.in_message && calendar.reads(u64::try_from(spec.size).unwrap_or(0))
+            });
         // Gmail hands text over inline converted to UTF-8, while a part too
         // large to come inline downloads on its own as the sender wrote it.
-        // Files download when they're opened, so only the text and a read
-        // receipt's report do here.
+        // Files download when they're opened, so only the text, calendars
+        // and a read receipt's report do here.
         let (bytes, inline) = match (&spec.encoded_data, &spec.provider_attachment_id) {
             (Some(data), _) => (decode_gmail_data(data)?, true),
-            (None, Some(attachment_id)) if is_text_body || is_report => (
+            (None, Some(attachment_id)) if is_text_body || is_report || calendar.is_some() => (
                 api.attachment_at(base, message_id, attachment_id).await?,
                 false,
             ),
             (None, _) => (Vec::new(), true),
         };
-        if is_text_body {
-            let decoded = if inline {
+        let text = || {
+            if inline {
                 decode_inline_text(&bytes, spec.charset.as_deref())
             } else {
                 decode_text_part(&bytes, spec.charset.as_deref())
-            };
+            }
+        };
+        if is_text_body {
+            let decoded = text();
             match spec.mime_type.as_str() {
                 "text/plain" if hydrated.text.is_none() => {
                     hydrated.text = Some(spec.format.read(&decoded).into_owned())
@@ -3247,10 +3263,15 @@ async fn hydrate_parts(api: &GmailApi, base: &str, resource: &Value) -> Result<H
                 "text/html" if hydrated.html.is_none() => {
                     hydrated.html = Some(crate::mime::sanitize_html(&decoded))
                 }
-                "text/calendar" => hydrated.calendar_parts.push(decoded),
                 _ => {}
             }
+            if let Some(calendar) = calendar {
+                calendars.add(calendar, decoded);
+            }
             continue;
+        }
+        if let Some(calendar) = calendar {
+            calendars.add(calendar, text());
         }
         if is_report {
             hydrated.disposition_report = returned_receipt(resource, &bytes);
@@ -3273,6 +3294,7 @@ async fn hydrate_parts(api: &GmailApi, base: &str, resource: &Value) -> Result<H
             inline_bytes: (!has_provider_attachment).then_some(bytes),
         });
     }
+    hydrated.calendar_parts = calendars.into_vec();
     if hydrated.text.is_none() {
         // Mail without a plain part reads as every other provider's HTML
         // does, leaving out the text of its style sheets and scripts.
@@ -5808,6 +5830,78 @@ mod tests {
         let body = hydrate_parts(&api, GMAIL_API, &resource).await.unwrap();
         assert_eq!(body.text.as_deref(), Some("Atualizações"));
         assert!(body.html.unwrap().contains("Спасибо"));
+    }
+
+    #[tokio::test]
+    async fn calendar_files_are_read_and_a_forwarded_invitation_is_not() {
+        let (_dir, ctx, config) = gmail_account().await;
+        let data = |text: &str| URL_SAFE_NO_PAD.encode(text);
+        let calendar = |uid: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{uid}\r\n\
+                 DTSTART:20270115T190000Z\r\nSUMMARY:{uid}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let (invitation, ticket, forwarded) = (
+            calendar("invite@example.com"),
+            calendar("ticket@example.com"),
+            calendar("forwarded@example.com"),
+        );
+        let attachment = json!([{"name": "Content-Disposition", "value": "attachment"}]);
+        let resource = json!({
+            "id": "order", "threadId": "t-order",
+            "payload": {
+                "mimeType": "multipart/mixed",
+                "headers": [],
+                "parts": [
+                    {
+                        "partId": "0", "mimeType": "text/plain", "filename": "",
+                        "body": {"size": 11, "data": data("Your order.")},
+                    },
+                    {
+                        "partId": "1", "mimeType": "text/calendar", "filename": "invite.ics",
+                        "headers": attachment.clone(),
+                        "body": {"size": invitation.len(), "data": data(&invitation)},
+                    },
+                    {
+                        "partId": "2", "mimeType": "application/octet-stream",
+                        "filename": "Ticket.ics", "headers": attachment.clone(),
+                        "body": {"size": ticket.len(), "data": data(&ticket)},
+                    },
+                    {
+                        "partId": "3", "mimeType": "message/rfc822", "filename": "fwd.eml",
+                        "headers": attachment.clone(),
+                        "body": {"size": 900, "attachmentId": "fwd"},
+                        "parts": [{
+                            "partId": "3.0", "mimeType": "multipart/alternative",
+                            "filename": "", "body": {"size": 0},
+                            "parts": [
+                                {
+                                    "partId": "3.0.0", "mimeType": "text/plain",
+                                    "filename": "", "body": {"size": 4, "data": data("Fwd.")},
+                                },
+                                {
+                                    "partId": "3.0.1", "mimeType": "text/calendar",
+                                    "filename": "",
+                                    "body": {"size": forwarded.len(), "data": data(&forwarded)},
+                                },
+                            ],
+                        }],
+                    },
+                ],
+            },
+        });
+        let api = GmailApi::new(ctx, config).unwrap();
+        let body = hydrate_parts(&api, GMAIL_API, &resource).await.unwrap();
+        assert_eq!(body.calendar_parts, [invitation, ticket]);
+        assert_eq!(body.text.as_deref(), Some("Your order."));
+        assert_eq!(
+            body.attachments
+                .iter()
+                .map(|file| file.filename.as_deref().unwrap_or_default())
+                .collect::<Vec<_>>(),
+            ["invite.ics", "Ticket.ics", "fwd.eml"]
+        );
     }
 
     #[tokio::test]
