@@ -3210,6 +3210,16 @@ fn auth_property<'a>(result: &AuthenticationResult<'a>, name: &str) -> Option<&'
         .map(|(_, value)| *value)
 }
 
+/// The domain a passing DKIM result names its signature by: the signing
+/// domain (header.d), else the domain of the signature's identity
+/// (header.i), which is the signing domain or a subdomain of it (RFC 6376
+/// section 3.5). Gmail reports only the identity.
+fn dkim_domain<'a>(result: &AuthenticationResult<'a>) -> Option<&'a str> {
+    auth_property(result, "header.d")
+        .or_else(|| auth_property(result, "header.i").map(domain_of))
+        .filter(|domain| !domain.is_empty())
+}
+
 /// Classify only strong, receiver-reported authentication. SPF alone never
 /// qualifies: it authenticates the envelope sender and survives neither From
 /// spoofing nor many forwarding paths. Standard domain authentication needs
@@ -3253,8 +3263,7 @@ fn sender_verification(
     let aligned_dkim_pass = results.iter().any(|result| {
         result.method.eq_ignore_ascii_case("dkim")
             && result.result.eq_ignore_ascii_case("pass")
-            && auth_property(result, "header.d")
-                .is_some_and(|domain| domains_aligned(domain, from_domain))
+            && dkim_domain(result).is_some_and(|domain| domains_aligned(domain, from_domain))
     });
     if dmarc_pass && aligned_dkim_pass {
         return SenderVerification::Domain;
@@ -5802,6 +5811,37 @@ mod tests {
                 .sender_verification,
             SenderVerification::Domain
         );
+    }
+
+    #[test]
+    fn a_dkim_identity_in_the_visible_domain_authenticates_it() {
+        // As Gmail writes it, naming the signature by its identity alone.
+        let gmail = concat!(
+            "Authentication-Results: mx.google.com;\r\n",
+            "       dkim=pass header.i=@brand.example header.s=selector1 header.b=NaHRSJOb;\r\n",
+            "       spf=pass (google.com: domain of hello@brand.example designates 192.0.2.1 as permitted sender) smtp.mailfrom=hello@brand.example;\r\n",
+            "       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=brand.example\r\n",
+        );
+        for (identity, verified) in [
+            ("@brand.example", SenderVerification::Domain),
+            ("hello@news.brand.example", SenderVerification::Domain),
+            ("@attacker.example", SenderVerification::None),
+            ("@evilbrand.example", SenderVerification::None),
+            ("@", SenderVerification::None),
+        ] {
+            let raw = format!(
+                "{}From: Brand <hello@brand.example>\r\nSubject: hi\r\n\r\nbody",
+                gmail.replace("@brand.example header.s", &format!("{identity} header.s"))
+            );
+            assert_eq!(
+                parse_message(raw.as_bytes())
+                    .unwrap()
+                    .headers
+                    .sender_verification,
+                verified,
+                "{identity}"
+            );
+        }
     }
 
     #[test]
