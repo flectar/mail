@@ -58,6 +58,8 @@ const MAX_GMAIL_HEADERS_BYTES: usize = 256 * 1024;
 const MAX_GMAIL_MIME_PARTS: usize = 2_000;
 const MAX_HISTORY_THREADS_PER_PAGE: usize = 10_000;
 const HISTORY_THREAD_BATCH: usize = 4;
+/// What reading a batch of the history's conversations costs of the quota.
+const HISTORY_BATCH_COST: u32 = HISTORY_THREAD_BATCH as u32 * cost::THREADS_GET;
 const MAX_HISTORY_MESSAGES_PER_BATCH: usize = 10_000;
 const MAX_MESSAGES_PER_THREAD: usize = 10_000;
 const MAX_DRAFT_PAGES: usize = 100;
@@ -112,6 +114,11 @@ pub(crate) mod cost {
     /// opening mail, sync and the app on the user's other devices keep the
     /// rest.
     pub(crate) const BACKGROUND_MINUTE: u32 = USER_MINUTE / 3;
+    /// What reading the changes since the last check may spend in a minute,
+    /// together with everything else the account sent in it. A tenth of the
+    /// user's quota stays for opening mail and for what the user does here,
+    /// about what a full sync leaves at its interval.
+    pub(super) const CHANGES_MINUTE: u32 = USER_MINUTE / 10 * 9;
     pub(super) const GET_PROFILE: u32 = 1;
     pub(super) const HISTORY_LIST: u32 = 2;
     pub(super) const LABELS_LIST: u32 = 1;
@@ -241,6 +248,14 @@ impl GmailApi {
     /// which work in the background leaves room for (see [`cost`]).
     fn spend(&self, units: u32) {
         self.ctx.pace.account(self.account.id).spend(units);
+    }
+
+    /// When `units` more keep what the account spent in the last minute
+    /// within [`cost::CHANGES_MINUTE`], if that isn't now.
+    fn short_of_room(&self, units: u32) -> Option<tokio::time::Instant> {
+        let pace = self.ctx.pace.account(self.account.id);
+        let room = pace.room_at(units, cost::CHANGES_MINUTE);
+        (room > tokio::time::Instant::now()).then_some(room)
     }
 
     async fn token(&self) -> Result<String> {
@@ -3797,10 +3812,24 @@ async fn sync_once(
     }
 
     let affected_ids = page.affected_threads.iter().cloned().collect::<Vec<_>>();
-    let mut touched = Vec::new();
+    let mut touched = Vec::<i64>::new();
     let mut fresh_threads = Vec::new();
     let mut removed = Vec::new();
     for batch in affected_ids.chunks(HISTORY_THREAD_BATCH) {
+        // A page can name more conversations than a minute's quota reads.
+        // While the next ones wait for room, the ones stored show, and what
+        // the user did here meanwhile goes out.
+        while let Some(room) = api.short_of_room(HISTORY_BATCH_COST) {
+            touched.sort_unstable();
+            touched.dedup();
+            if !touched.is_empty() {
+                ctx.bus.emit(CoreEvent::MailUpdated {
+                    thread_ids: std::mem::take(&mut touched),
+                });
+            }
+            tokio::time::sleep_until(room).await;
+            execute_actions(ctx, config, api).await?;
+        }
         let api_for_fetch = api.clone();
         let results = stream::iter(batch.iter().cloned().map(|thread_id| {
             let api = api_for_fetch.clone();
@@ -6851,6 +6880,25 @@ mod tests {
             assert!(BATCH_SIZE < 11);
             assert!(HISTORY_FETCH_CONCURRENCY < 3);
         }
+    }
+
+    /// A page of history can name more conversations than a minute's quota
+    /// reads. A batch of them waits for room, which everything the account
+    /// sends takes up.
+    #[tokio::test]
+    async fn the_historys_conversations_wait_for_room_in_the_minutes_quota() {
+        let (_dir, ctx, config) = gmail_account().await;
+        let api = GmailApi::new(ctx, config).unwrap();
+        tokio::time::pause();
+        let start = tokio::time::Instant::now();
+        api.spend(cost::CHANGES_MINUTE - HISTORY_BATCH_COST);
+        assert_eq!(api.short_of_room(HISTORY_BATCH_COST), None);
+        // A message the user opens meanwhile.
+        api.spend(cost::MESSAGES_GET_CONTENT);
+        let minute = Duration::from_secs(60);
+        assert_eq!(api.short_of_room(HISTORY_BATCH_COST), Some(start + minute));
+        tokio::time::advance(minute).await;
+        assert_eq!(api.short_of_room(HISTORY_BATCH_COST), None);
     }
 
     #[test]
