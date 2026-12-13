@@ -433,6 +433,76 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
         })
     }
 
+    /// A parameter as RFC 2231 writes a non-ASCII one: `key*=charset'language'
+    /// percent-encoded`, or `key*0*=`, `key*1=` for a value split across the
+    /// line limit. BODYSTRUCTURE hands these back raw, so `filename*` is not
+    /// found under `filename`. Extended segments win over a plain `key`.
+    fn extended_param(
+        params: &async_imap::imap_proto::BodyParams<'_>,
+        key: &str,
+    ) -> Option<String> {
+        let items = params.as_ref()?;
+        let mut segments: Vec<(u32, bool, &str)> = Vec::new();
+        for (name, value) in items.iter() {
+            let name = name.as_ref();
+            let Some(head) = name.get(..key.len()) else {
+                continue;
+            };
+            if !head.eq_ignore_ascii_case(key) {
+                continue;
+            }
+            if let Some((index, encoded)) = rest_2231(&name[key.len()..]) {
+                segments.push((index, encoded, value.as_ref()));
+            }
+        }
+        segments.sort_by_key(|(index, ..)| *index);
+        // A continuation without its first segment has no charset to read.
+        if segments.is_empty() || segments[0].0 != 0 {
+            return None;
+        }
+        // Pieces join as bytes in the sender's charset, so a split inside a
+        // multi-byte character still reads whole once decoded.
+        let mut plain: Vec<u8> = Vec::new();
+        let mut charset: Option<String> = None;
+        for (index, encoded, value) in segments {
+            if encoded {
+                // The first segment starts with the charset and language.
+                let value = if index == 0 {
+                    let (head, tail) = value.split_once('\'').unwrap_or((value, ""));
+                    let (_language, tail) = tail.split_once('\'').unwrap_or(("", tail));
+                    charset = Some(head.to_owned());
+                    tail
+                } else {
+                    value
+                };
+                plain.extend(percent_encoding::percent_decode_str(value));
+            } else {
+                plain.extend_from_slice(value.as_bytes());
+            }
+        }
+        let charset = charset.unwrap_or_else(|| "us-ascii".to_owned());
+        let encoding =
+            encoding_rs::Encoding::for_label(charset.as_bytes()).unwrap_or(encoding_rs::UTF_8);
+        Some(encoding.decode_without_bom_handling(&plain).0.into_owned())
+    }
+
+    /// The segment index and whether a continuation name is encoded:
+    /// `*` is the whole encoded value, `*N` a plain segment and `*N*` an
+    /// encoded one. Segments are joined in index order, so a server that
+    /// lists them out of order still reads whole.
+    fn rest_2231(rest: &str) -> Option<(u32, bool)> {
+        match rest.strip_prefix('*')? {
+            "" => Some((0, true)),
+            rest => {
+                let (digits, encoded) = match rest.strip_suffix('*') {
+                    Some(digits) => (digits, true),
+                    None => (rest, false),
+                };
+                digits.parse().ok().map(|index| (index, encoded))
+            }
+        }
+    }
+
     fn encoding(value: &async_imap::imap_proto::ContentEncoding<'_>) -> String {
         use async_imap::imap_proto::ContentEncoding;
         match value {
@@ -480,9 +550,15 @@ pub fn plan_bodystructure(bs: &async_imap::imap_proto::BodyStructure<'_>) -> Mim
         let filename = common
             .disposition
             .as_ref()
-            .and_then(|value| param(&value.params, "filename"))
-            .or_else(|| param(&common.ty.params, "name"))
-            .map(decode_encoded_words);
+            .and_then(|value| {
+                extended_param(&value.params, "filename")
+                    .or_else(|| param(&value.params, "filename").map(str::to_owned))
+            })
+            .or_else(|| {
+                extended_param(&common.ty.params, "name")
+                    .or_else(|| param(&common.ty.params, "name").map(str::to_owned))
+            })
+            .map(|filename| decode_encoded_words(&filename));
         let disposition = common.disposition.as_ref().map(|value| value.ty.as_ref());
         let explicit_attachment = disposition
             .is_some_and(|value| value.eq_ignore_ascii_case("attachment"))
@@ -1354,6 +1430,100 @@ mod selective_section_tests {
         let plan = plan_bodystructure(&structure);
         assert_eq!(plan.attachments.len(), 1);
         assert_eq!(plan.attachments[0].filename.as_deref(), Some("éé"));
+    }
+
+    /// A part with parameters given name by name, as a server sends the
+    /// extended ones RFC 2231 writes.
+    fn with_params(
+        mime_type: (&'static str, &'static str),
+        params: &[(&'static str, &'static str)],
+        disposition: Option<(&'static str, &[(&'static str, &'static str)])>,
+    ) -> BodyStructure<'static> {
+        BodyStructure::Basic {
+            common: BodyContentCommon {
+                ty: ContentType {
+                    ty: Cow::Borrowed(mime_type.0),
+                    subtype: Cow::Borrowed(mime_type.1),
+                    params: Some(
+                        params
+                            .iter()
+                            .map(|(key, value)| (Cow::Borrowed(*key), Cow::Borrowed(*value)))
+                            .collect(),
+                    ),
+                },
+                disposition: disposition.map(|(ty, params)| ContentDisposition {
+                    ty: Cow::Borrowed(ty),
+                    params: Some(
+                        params
+                            .iter()
+                            .map(|(key, value)| (Cow::Borrowed(*key), Cow::Borrowed(*value)))
+                            .collect(),
+                    ),
+                }),
+                language: None,
+                location: None,
+            },
+            other: other(None, ContentEncoding::Base64, 1_000),
+            extension: None,
+        }
+    }
+
+    #[test]
+    fn decodes_rfc2231_attachment_filename() {
+        let structure = with_params(
+            ("application", "pdf"),
+            &[],
+            Some((
+                "attachment",
+                &[("filename*", "UTF-8''%E8%AB%8B%E6%B1%82%E6%9B%B8.pdf")],
+            )),
+        );
+        let plan = plan_bodystructure(&structure);
+        assert_eq!(plan.attachments.len(), 1);
+        assert_eq!(plan.attachments[0].filename.as_deref(), Some("請求書.pdf"));
+        assert!(plan.has_file_attachments());
+    }
+
+    #[test]
+    fn joins_rfc2231_continuations_in_index_order() {
+        // Split across lines, and listed second segment first.
+        let structure = with_params(
+            ("application", "pdf"),
+            &[],
+            Some((
+                "attachment",
+                &[
+                    ("filename*1*", "%E6%9B%B8%2E%70%64%66"),
+                    ("filename*0*", "UTF-8''%E8%AB%8B%E6%B1%82"),
+                ],
+            )),
+        );
+        let plan = plan_bodystructure(&structure);
+        assert_eq!(plan.attachments[0].filename.as_deref(), Some("請求書.pdf"));
+    }
+
+    #[test]
+    fn a_named_inline_text_part_is_a_file_not_the_body() {
+        let structure = with_params(
+            ("text", "plain"),
+            &[("name*", "UTF-8''%E3%83%A1%E3%83%A2.txt")],
+            Some(("inline", &[])),
+        );
+        let plan = plan_bodystructure(&structure);
+        assert!(plan.text_sections.is_empty());
+        assert_eq!(plan.attachments.len(), 1);
+        assert_eq!(plan.attachments[0].filename.as_deref(), Some("メモ.txt"));
+    }
+
+    #[test]
+    fn a_plain_parameter_still_names_the_part() {
+        let structure = with_params(
+            ("application", "pdf"),
+            &[],
+            Some(("attachment", &[("filename", "report.pdf")])),
+        );
+        let plan = plan_bodystructure(&structure);
+        assert_eq!(plan.attachments[0].filename.as_deref(), Some("report.pdf"));
     }
 
     #[test]
