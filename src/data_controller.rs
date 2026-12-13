@@ -9,8 +9,7 @@ use super::*;
 use chrono::Utc;
 use flectar_mail_core::accounts::{backup as account_backup, mailbox_key};
 use flectar_mail_core::models::{
-    MIN_WORKSPACE_LIST_PANE_WIDTH, MailExport, PortableAccountConfig, Settings,
-    normalized_workspace_list_pane_width,
+    MailExport, PortableAccountConfig, Settings, normalized_workspace_list_pane_width,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -743,79 +742,12 @@ pub(super) fn restore_account_backup(
     })();
 
     let (restore, settings, accounts, configs) = result?;
-    app.set_time_format(settings.time_format.as_str().into());
-    app.set_first_weekday(settings.first_weekday.as_str().into());
-    apply_language(app, &settings.language);
     state.borrow_mut().account_presentation = AccountPresentationSettings::from_settings(&settings);
     // Imported profiles can change which accounts the mail view shows.
     app.invoke_mail_profile_changed();
     update_connected_accounts(app, state, runtime, accounts, configs);
     refresh_rows_only(app, state, runtime);
-    app.set_theme_mode(
-        match settings.theme.as_str() {
-            "carbon" | "dark" => "dark",
-            "snow" | "light" => "light",
-            _ => "system",
-        }
-        .into(),
-    );
-    app.set_monochrome_sidebar_icons(settings.monochrome_sidebar_icons);
-    crate::sidebar_views::apply(app, state, &settings.sidebar_views);
-    crate::app_icon::apply(app, settings.app_icon);
-    app.global::<MessageColors>()
-        .set_preference(settings.message_appearance.as_str().into());
-    app.global::<crate::MotionSettings>()
-        .set_preference(settings.reduce_motion.as_str().into());
-    crate::text_size::apply(app, settings.interface_text_size);
-    crate::corners::apply(app, settings.corners);
-    app.global::<crate::ReadReceipts>()
-        .set_policy(settings.read_receipts.as_str().into());
-    crate::mail_rules::apply_cleanup(
-        app,
-        settings.empty_trash_after_days,
-        settings.empty_junk_after_days,
-    );
-    app.set_show_avatars(settings.show_avatars);
-    crate::apply_list_rows(app, &settings);
-    app.set_show_tabs(settings.show_tabs);
-    crate::spelling::apply_settings(
-        settings.spelling_enabled,
-        settings.spelling_languages.clone(),
-    );
-    crate::spelling::apply_to_window(app);
-    apply_mail_grouping(app, state, runtime, settings.mail_grouping());
-    app.set_show_account_markers(settings.show_account_badges);
-    crate::window_chrome::apply_preference(
-        app,
-        crate::window_chrome::WindowFrame::parse(&settings.window_frame),
-    );
-    app.set_workspace_layout(settings.workspace_layout.clone().into());
-    app.set_workspace_list_pane_width(normalized_workspace_list_pane_width(
-        settings.workspace_list_pane_width,
-    ) as f32);
-    app.set_notifications_enabled(settings.notifications_enabled);
-    app.set_notification_sound_enabled(settings.sound_enabled);
-    app.set_unread_badge_enabled(settings.unread_badge_enabled);
-    crate::settings_controller::apply_event_reminders(app, &settings);
-    app.global::<Updates>()
-        .set_enabled(settings.check_for_updates);
-    crate::updates::set_enabled(settings.check_for_updates);
-    app.set_notification_scope(settings.notification_scope.clone().into());
-    app.set_sync_interval_minutes(settings.sync_interval_minutes as i32);
-    app.set_undo_send_seconds(i32::try_from(settings.undo_send_seconds.clamp(0, 30)).unwrap_or(10));
-    app.set_compose_font(settings.compose_font.as_str().into());
-    app.set_compose_in_window(settings.compose_in_window);
-    crate::account_controller::apply_new_mail_account(app, settings.new_mail_account);
-    app.set_compose_text_size(settings.compose_text_size.as_str().into());
-    app.set_mark_read(settings.mark_read.as_str().into());
-    app.set_collect_outgoing_contacts(settings.collect_outgoing_contacts);
-    app.set_collect_incoming_contacts(settings.collect_incoming_contacts);
-    app.set_contact_suggest_all_accounts(settings.contact_suggest_all_accounts);
-    app.set_suggest_learned_contacts(settings.suggest_learned_contacts);
-    state.borrow_mut().mark_read = settings.mark_read;
-    crate::startup::apply_reading(app, &settings);
-    app.set_remote_images_enabled(settings.load_remote_images && cfg!(feature = "remote-content"));
-    crate::startup::apply_tray(app, &settings);
+    apply_settings(app, state, runtime, &settings, SettingsChange::Replaced);
     Ok(restore)
 }
 
@@ -1736,7 +1668,6 @@ pub(super) fn register_data_management_callbacks(
                         state.selected_id = None;
                         state.rendered_id = None;
                         state.using_core = true;
-                        state.mark_read = flectar_mail_core::models::MarkRead::Immediately;
                     }
                     refresh_connected_accounts(&app, &data_reset_state);
                     let _ = render_current(&app, &data_reset_state, &data_reset_runtime);
@@ -1769,57 +1700,13 @@ pub(super) fn register_data_management_callbacks(
                         calendar.visible_month = first_of_month(today);
                     }
                     apply_calendar(&app, &data_reset_calendar.borrow(), today);
-                    app.set_theme_mode("system".into());
-                    app.global::<MessageColors>()
-                        .set_preference("system".into());
-                    app.global::<crate::MotionSettings>()
-                        .set_preference("system".into());
-                    crate::text_size::apply(&app, Default::default());
-                    crate::corners::apply(&app, Default::default());
-                    app.global::<crate::ReadReceipts>().set_policy(
-                        flectar_mail_core::models::ReadReceiptPolicy::default()
-                            .as_str()
-                            .into(),
-                    );
-                    crate::mail_rules::apply_cleanup(&app, 0, 0);
-                    app.set_monochrome_sidebar_icons(false);
-                    crate::sidebar_views::apply(&app, &data_reset_state, &Default::default());
-                    crate::app_icon::apply(&app, Default::default());
-                    app.set_show_avatars(true);
-                    crate::apply_list_rows(&app, &Default::default());
-                    app.set_show_tabs(true);
-                    apply_mail_grouping(
+                    // The saved settings went too, so the defaults show.
+                    apply_settings(
                         &app,
                         &data_reset_state,
                         &data_reset_runtime,
-                        MailGrouping::Conversations,
-                    );
-                    app.set_show_account_markers(false);
-                    app.set_workspace_layout("default".into());
-                    app.set_workspace_list_pane_width(MIN_WORKSPACE_LIST_PANE_WIDTH as f32);
-                    app.set_notifications_enabled(true);
-                    app.set_notification_sound_enabled(true);
-                    app.set_unread_badge_enabled(true);
-                    crate::settings_controller::apply_event_reminders(
-                        &app,
-                        &flectar_mail_core::models::Settings::default(),
-                    );
-                    app.global::<Updates>().set_enabled(true);
-                    crate::updates::set_enabled(true);
-                    app.set_notification_scope("important".into());
-                    app.set_sync_interval_minutes(5);
-                    app.set_undo_send_seconds(10);
-                    app.set_compose_font("default".into());
-                    app.set_compose_in_window(false);
-                    app.set_compose_text_size("normal".into());
-                    app.set_mark_read("immediately".into());
-                    app.set_remote_images_enabled(false);
-                    app.set_close_to_tray(false);
-                    app.set_show_tray_icon(false);
-                    app.set_start_minimized(false);
-                    crate::window_chrome::apply_preference(
-                        &app,
-                        crate::window_chrome::WindowFrame::default(),
+                        &Settings::default(),
+                        SettingsChange::Replaced,
                     );
                     app.global::<TabsUi>().invoke_reset();
                     app.invoke_cancel_storage_usage();
