@@ -586,6 +586,8 @@ pub fn delete(conn: &Connection, id: i64) -> Result<()> {
          WHERE rowid IN (SELECT id FROM messages WHERE account_id = ?1)",
         params![id],
     )?;
+    // Its address books go with it, and their contacts stay on this device.
+    super::carddav::note_kept_contacts(conn, id)?;
     conn.execute("DELETE FROM accounts WHERE id = ?1", params![id])?;
     Ok(())
 }
