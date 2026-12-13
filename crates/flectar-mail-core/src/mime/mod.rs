@@ -3930,6 +3930,17 @@ pub fn parse_message(raw: &[u8]) -> Result<ParsedBody> {
     })
 }
 
+/// The files of a whole message as [`parse_message`] lists them, without
+/// reading its text. Sending stores these for the message it sent.
+pub(crate) fn attachments_of(raw: &[u8]) -> Result<Vec<ParsedAttachment>> {
+    let msg = mail_parser::MessageParser::default()
+        .parse(raw)
+        .ok_or_else(|| CoreError::Mime("unparseable message".into()))?;
+    let mut attachments = Vec::new();
+    collect_attachments(&msg, "", 0, &mut attachments, None);
+    Ok(attachments)
+}
+
 /// The files of `message`, each by its index among the message's
 /// attachments after `prefix`, the ids of the messages it is inside of: part
 /// `2.0` is the first file of the message that is the third. A message the
