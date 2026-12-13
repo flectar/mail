@@ -772,8 +772,8 @@ msgstr ""
 msgid "New address-book entry"
 msgstr ""
 
-#: ui/app.slint:304 ui/app.slint:1760 ui/components/composer-fields.slint:123
-#: ui/app.slint:304 ui/app.slint:1760 ui/components/composer-fields.slint:123 ui/components/email-composer.slint:62
+#: ui/app.slint:304 ui/app.slint:1760 ui/components/composer-fields.slint:122
+#: ui/app.slint:304 ui/app.slint:1760 ui/components/composer-fields.slint:122 ui/components/email-composer.slint:63
 msgid "No connected account"
 msgstr ""
 
@@ -791,7 +791,7 @@ msgid_plural "{n} interactions"
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:310 ui/components/composer-fields.slint:20
+#: ui/app.slint:310 ui/components/composer-fields.slint:19
 msgid "New message"
 msgstr ""
 
@@ -3139,7 +3139,7 @@ msgstr ""
 msgid "{} wrote:"
 msgstr ""
 
-#: ui/app.slint:961 ui/components/email-composer.slint:1011
+#: ui/app.slint:961 ui/components/email-composer.slint:1028
 msgid "Forwarded message"
 msgstr ""
 
@@ -3706,7 +3706,7 @@ msgstr ""
 msgid "Drop to start a new message"
 msgstr ""
 
-#: ui/app.slint:3103 ui/components/email-composer.slint:1363
+#: ui/app.slint:3103 ui/components/email-composer.slint:1380
 msgid "Pictures go in the text, and other files are attached."
 msgstr ""
 
@@ -4517,22 +4517,22 @@ msgid "Export decrypted message"
 msgstr ""
 
 #: ui/components/account-mail-preferences.slint:741
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5165
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5165 ui/dialogs/settings-dialog.slint:5511
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5165 ui/dialogs/settings-dialog.slint:5511 ui/dialogs/when-dialog.slint:328
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5165 ui/dialogs/settings-dialog.slint:5511 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5165 ui/dialogs/settings-dialog.slint:5511 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:730
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5165 ui/dialogs/settings-dialog.slint:5511 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:730 ui/views/files-view.slint:929
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5165 ui/dialogs/settings-dialog.slint:5511 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:730 ui/views/files-view.slint:929 ui/window-chrome.slint:201
-#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:110 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5165 ui/dialogs/settings-dialog.slint:5511 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:730 ui/views/files-view.slint:929 ui/window-chrome.slint:201
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:109
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:109 ui/components/notice-toast.slint:96
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:109 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:109 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:109 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:109 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:109 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:109 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:109 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5165
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:109 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5165 ui/dialogs/settings-dialog.slint:5511
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:109 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5165 ui/dialogs/settings-dialog.slint:5511 ui/dialogs/when-dialog.slint:328
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:109 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5165 ui/dialogs/settings-dialog.slint:5511 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:109 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5165 ui/dialogs/settings-dialog.slint:5511 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:730
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:109 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5165 ui/dialogs/settings-dialog.slint:5511 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:730 ui/views/files-view.slint:929
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:109 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5165 ui/dialogs/settings-dialog.slint:5511 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:730 ui/views/files-view.slint:929 ui/window-chrome.slint:201
+#: ui/components/account-mail-preferences.slint:741 ui/components/composer-fields.slint:109 ui/components/notice-toast.slint:96 ui/components/rule-editor.slint:348 ui/device-sync.slint:1419 ui/dialogs/import-dialog.slint:317 ui/dialogs/rendering-info-dialog.slint:171 ui/dialogs/settings-dialog.slint:5165 ui/dialogs/settings-dialog.slint:5511 ui/dialogs/when-dialog.slint:328 ui/folder-visibility.slint:137 ui/views/files-view.slint:730 ui/views/files-view.slint:929 ui/window-chrome.slint:201
 msgid "Close"
 msgstr ""
 
@@ -5940,106 +5940,106 @@ msgstr ""
 msgid "Keep"
 msgstr ""
 
-#: ui/components/composer-fields.slint:14
-#: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:676
-#: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:676 ui/views/mail-reading-pane.slint:2808
+#: ui/components/composer-fields.slint:13
+#: ui/components/composer-fields.slint:13 ui/views/mail-reading-pane.slint:676
+#: ui/components/composer-fields.slint:13 ui/views/mail-reading-pane.slint:676 ui/views/mail-reading-pane.slint:2808
 msgid "Reply"
 msgstr ""
 
-#: ui/components/composer-fields.slint:15
-#: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:677
-#: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:677 ui/views/mail-reading-pane.slint:2816
+#: ui/components/composer-fields.slint:14
+#: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:677
+#: ui/components/composer-fields.slint:14 ui/views/mail-reading-pane.slint:677 ui/views/mail-reading-pane.slint:2816
 msgid "Reply all"
 msgstr ""
 
-#: ui/components/composer-fields.slint:16
-#: ui/components/composer-fields.slint:16 ui/views/mail-reading-pane.slint:678
-#: ui/components/composer-fields.slint:16 ui/views/mail-reading-pane.slint:678 ui/views/mail-reading-pane.slint:2824
+#: ui/components/composer-fields.slint:15
+#: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:678
+#: ui/components/composer-fields.slint:15 ui/views/mail-reading-pane.slint:678 ui/views/mail-reading-pane.slint:2824
 msgid "Forward"
 msgstr ""
 
-#: ui/components/composer-fields.slint:17
+#: ui/components/composer-fields.slint:16
 msgid "Edit draft"
 msgstr ""
 
-#: ui/components/composer-fields.slint:18 ui/views/mail-reading-pane.slint:680
+#: ui/components/composer-fields.slint:17 ui/views/mail-reading-pane.slint:680
 msgid "Edit as new"
 msgstr ""
 
-#: ui/components/composer-fields.slint:82 ui/window-chrome.slint:200
-#: ui/components/composer-fields.slint:82 ui/window-chrome.slint:200
+#: ui/components/composer-fields.slint:81 ui/window-chrome.slint:200
+#: ui/components/composer-fields.slint:81 ui/window-chrome.slint:200
 msgid "Minimize"
 msgstr ""
 
-#: ui/components/composer-fields.slint:93
+#: ui/components/composer-fields.slint:92
 msgid "Restore size"
 msgstr ""
 
-#: ui/components/composer-fields.slint:93 ui/window-chrome.slint:202
-#: ui/components/composer-fields.slint:93 ui/window-chrome.slint:202
+#: ui/components/composer-fields.slint:92 ui/window-chrome.slint:202
+#: ui/components/composer-fields.slint:92 ui/window-chrome.slint:202
 msgid "Maximize"
 msgstr ""
 
-#: ui/components/composer-fields.slint:102
+#: ui/components/composer-fields.slint:101
 msgid "Open in a new window"
 msgstr ""
 
-#: ui/components/composer-fields.slint:158
-#: ui/components/composer-fields.slint:158
-#: ui/components/composer-fields.slint:158
+#: ui/components/composer-fields.slint:157
+#: ui/components/composer-fields.slint:157
+#: ui/components/composer-fields.slint:157
 msgid "No signature"
 msgstr ""
 
-#: ui/components/composer-fields.slint:201
-#: ui/components/composer-fields.slint:201
-#: ui/components/composer-fields.slint:201 ui/views/mail-reading-pane.slint:345
+#: ui/components/composer-fields.slint:200
+#: ui/components/composer-fields.slint:200
+#: ui/components/composer-fields.slint:200 ui/views/mail-reading-pane.slint:345
 msgid "From"
 msgstr ""
 
-#: ui/components/composer-fields.slint:365
+#: ui/components/composer-fields.slint:364
 msgid "OpenPGP: encrypted and digitally signed"
 msgstr ""
 
-#: ui/components/composer-fields.slint:366
+#: ui/components/composer-fields.slint:365
 msgid "OpenPGP: encrypted"
 msgstr ""
 
-#: ui/components/composer-fields.slint:367
+#: ui/components/composer-fields.slint:366
 msgid "OpenPGP: digitally signed, not encrypted"
 msgstr ""
 
-#: ui/components/composer-fields.slint:511
-#: ui/components/composer-fields.slint:511
+#: ui/components/composer-fields.slint:510
+#: ui/components/composer-fields.slint:510
 msgid "Choose another address…"
 msgstr ""
 
-#: ui/components/composer-fields.slint:743
-#: ui/components/composer-fields.slint:743 ui/views/mail-reading-pane.slint:351
+#: ui/components/composer-fields.slint:747
+#: ui/components/composer-fields.slint:747 ui/views/mail-reading-pane.slint:351
 msgid "To"
 msgstr ""
 
-#: ui/components/composer-fields.slint:744
+#: ui/components/composer-fields.slint:748
 msgid "name@example.com · separate with commas"
 msgstr ""
 
-#: ui/components/composer-fields.slint:771
+#: ui/components/composer-fields.slint:769
 msgid "Carbon copy"
 msgstr ""
 
-#: ui/components/composer-fields.slint:782
+#: ui/components/composer-fields.slint:780
 msgid "Blind carbon copy"
 msgstr ""
 
-#: ui/components/composer-fields.slint:871
+#: ui/components/composer-fields.slint:844
 msgctxt "signature"
 msgid "Name"
 msgstr ""
 
-#: ui/components/composer-fields.slint:883
+#: ui/components/composer-fields.slint:856
 msgid "Signature name, for example Work"
 msgstr ""
 
-#: ui/components/composer-fields.slint:883
+#: ui/components/composer-fields.slint:856
 msgid "What is this email about?"
 msgstr ""
 
@@ -6122,130 +6122,130 @@ msgstr ""
 msgid "Next page"
 msgstr ""
 
-#: ui/components/email-composer.slint:658
+#: ui/components/email-composer.slint:675
 msgid "Write your message…"
 msgstr ""
 
-#: ui/components/email-composer.slint:830
-#: ui/components/email-composer.slint:830
+#: ui/components/email-composer.slint:847
+#: ui/components/email-composer.slint:847
 msgid "Check spelling"
 msgstr ""
 
-#: ui/components/email-composer.slint:875
+#: ui/components/email-composer.slint:892
 msgid "No suggestions"
 msgstr ""
 
-#: ui/components/email-composer.slint:876
+#: ui/components/email-composer.slint:893
 msgid "Add to dictionary"
 msgstr ""
 
-#: ui/components/email-composer.slint:877 ui/read-receipts.slint:97
+#: ui/components/email-composer.slint:894 ui/read-receipts.slint:97
 msgid "Ignore"
 msgstr ""
 
 #. tapped word's menu holds only spelling, as phones offer.
-#: ui/components/email-composer.slint:880
+#: ui/components/email-composer.slint:897
 msgid "Image size"
 msgstr ""
 
-#: ui/components/email-composer.slint:881
+#: ui/components/email-composer.slint:898
 msgid "Alt text…"
 msgstr ""
 
-#: ui/components/email-composer.slint:884
+#: ui/components/email-composer.slint:901
 msgid "Cut"
 msgstr ""
 
-#: ui/components/email-composer.slint:890
+#: ui/components/email-composer.slint:907
 msgid "Paste"
 msgstr ""
 
-#: ui/components/email-composer.slint:891
+#: ui/components/email-composer.slint:908
 msgid "Paste as plain text"
 msgstr ""
 
-#: ui/components/email-composer.slint:892
-#: ui/components/email-composer.slint:892
+#: ui/components/email-composer.slint:909
+#: ui/components/email-composer.slint:909
 msgid "Select all"
 msgstr ""
 
-#: ui/components/email-composer.slint:893
+#: ui/components/email-composer.slint:910
 msgid "Spelling"
 msgstr ""
 
-#: ui/components/email-composer.slint:895
+#: ui/components/email-composer.slint:912
 msgid "No dictionaries installed"
 msgstr ""
 
-#: ui/components/email-composer.slint:1011
+#: ui/components/email-composer.slint:1028
 msgid "Quoted text"
 msgstr ""
 
-#: ui/components/email-composer.slint:1017
+#: ui/components/email-composer.slint:1034
 msgid "Hide the quoted message"
 msgstr ""
 
-#: ui/components/email-composer.slint:1017
+#: ui/components/email-composer.slint:1034
 msgid "Show the quoted message"
 msgstr ""
 
-#: ui/components/email-composer.slint:1028
+#: ui/components/email-composer.slint:1045
 msgid "Edit the quoted message as text"
 msgstr ""
 
-#: ui/components/email-composer.slint:1039
+#: ui/components/email-composer.slint:1056
 msgid "Remove the forwarded message"
 msgstr ""
 
-#: ui/components/email-composer.slint:1039
+#: ui/components/email-composer.slint:1056
 msgid "Remove the quoted message"
 msgstr ""
 
-#: ui/components/email-composer.slint:1070
+#: ui/components/email-composer.slint:1087
 msgid "Add the forwarded message back"
 msgstr ""
 
-#: ui/components/email-composer.slint:1070
+#: ui/components/email-composer.slint:1087
 msgid "Add the quoted text back"
 msgstr ""
 
-#: ui/components/email-composer.slint:1260
+#: ui/components/email-composer.slint:1277
 msgid "Send without a subject?"
 msgstr ""
 
-#: ui/components/email-composer.slint:1260
+#: ui/components/email-composer.slint:1277
 msgid "Did you mean to attach a file?"
 msgstr ""
 
-#: ui/components/email-composer.slint:1262
+#: ui/components/email-composer.slint:1279
 msgid "People see the subject first, in their list of mail."
 msgstr ""
 
-#: ui/components/email-composer.slint:1263
+#: ui/components/email-composer.slint:1280
 msgid "The message mentions “{}”, but has no file attached."
 msgstr ""
 
-#: ui/components/email-composer.slint:1265
+#: ui/components/email-composer.slint:1282
 msgid "Send without subject"
 msgstr ""
 
-#: ui/components/email-composer.slint:1265
+#: ui/components/email-composer.slint:1282
 msgid "Send anyway"
 msgstr ""
 
-#: ui/components/email-composer.slint:1266
+#: ui/components/email-composer.slint:1283
 msgid "Add a subject"
 msgstr ""
 
-#: ui/components/email-composer.slint:1267
+#: ui/components/email-composer.slint:1284
 msgid "Attach files…"
 msgstr ""
 
-#: ui/components/email-composer.slint:1316
+#: ui/components/email-composer.slint:1333
 msgid "Send from"
 msgstr ""
 
-#: ui/components/email-composer.slint:1355
+#: ui/components/email-composer.slint:1372
 msgid "Drop to add to your message"
 msgstr ""
 
