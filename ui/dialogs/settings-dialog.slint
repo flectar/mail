@@ -314,27 +314,73 @@ component StorageUsageCard inherits Rectangle {
     }
 }
 
-// Paid Flectar services. One that is still planned is previewed without
-// implying anything is connected; one that is `available` opens its settings.
-component ServicePreviewCard inherits Rectangle {
+// A line of the Sync card while sync is on: what it tells, how that stands,
+// and a detail below. Phones put the label above, as the select rows do.
+component ServiceStatusRow inherits VerticalLayout {
+    in property <bool> compact;
+    in property <string> label;
+    // The width of the labels' column on a desktop.
+    in property <length> label-width;
+    in property <string> value;
+    in property <string> detail;
+    in property <color> label-color;
+    in property <color> value-color;
+    in property <color> detail-color;
+
+    padding-top: 10px;
+    padding-bottom: 10px;
+    spacing: 2px;
+
+    if root.compact : Text { text: root.label; color: root.label-color; font-size: TypeScale.secondary; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: 16px;
+        if !root.compact : Text { width: root.label-width; text: root.label; color: root.label-color; font-size: TypeScale.secondary; wrap: word-wrap; }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text { text: root.value; color: root.value-color; font-size: TypeScale.body; font-weight: 600; wrap: word-wrap; }
+            if root.detail != "" : Text { text: root.detail; color: root.detail-color; font-size: TypeScale.caption; wrap: word-wrap; }
+        }
+    }
+}
+
+// Flectar Mail Sync on the Services page: what it offers while it's off, and
+// how the subscription stands while it's on. Its settings are on the Sync
+// page.
+component SyncServiceCard inherits Rectangle {
     in property <bool> compact: false;
-    in property <bool> available: false;
-    in property <image> icon;
-    in property <string> title;
-    in property <string> tagline;
-    in property <string> description;
-    in property <[string]> features: [];
-    in property <string> note;
     in property <color> surface;
     in property <color> card-border-color;
     in property <color> heading;
     in property <color> body-text;
     in property <color> secondary-text;
     in property <color> faint-text;
-    in property <color> accent;
-    in property <color> accent-soft;
-    callback learn-more();
+    callback open-sync();
 
+    private property <bool> on: SyncUi.state == "idle" || SyncUi.state == "syncing" || SyncUi.state == "error" || SyncUi.state == "payment";
+    private property <bool> paused: SyncUi.state == "payment";
+    private property <color> accent: ServiceIconPalette.sync;
+    private property <color> accent-soft: ServiceIconPalette.sync.with-alpha(AppTheme.dark ? 0.16 : 0.10);
+    // As the Sync page's subscription card says it; empty on a server that
+    // doesn't charge.
+    private property <string> plan:
+        SyncUi.billing == "trial" ? @tr("Free trial until {}.", SyncUi.billing-date)
+        : SyncUi.billing == "active" && SyncUi.billing-renews ? @tr("Renews on {}.", SyncUi.billing-date)
+        : SyncUi.billing == "active" ? @tr("Ends on {}.", SyncUi.billing-date)
+        : SyncUi.billing == "past-due" ? @tr("The last payment didn't go through.")
+        : SyncUi.billing == "free" ? @tr("Free until {}.", SyncUi.billing-date)
+        : SyncUi.billing == "trial-ended" ? @tr("Your free trial has ended.")
+        : SyncUi.billing == "ended" ? @tr("Your subscription has ended.")
+        : SyncUi.billing == "free-ended" ? @tr("Your free period has ended.")
+        : "";
+
+    // While sync is on, ask the server how the group's subscription stands.
+    // While it's off, the card asks nothing: the Sync page shows the prices.
+    init => {
+        if root.on { SyncUi.opened(); }
+    }
+
+    vertical-stretch: 0;
     background: root.surface;
     border-radius: LayoutMetrics.container-radius;
     border-width: 1px;
@@ -356,61 +402,107 @@ component ServicePreviewCard inherits Rectangle {
                 height: 38px;
                 border-radius: LayoutMetrics.corner-base * 0.9;
                 background: root.accent-soft;
-                Image { width: 24px; height: 24px; source: root.icon; colorize: root.accent; image-fit: contain; accessible-role: none; }
+                Image { width: 24px; height: 24px; source: @image-url("../icons/lucide/filled/cloud-sync.svg"); colorize: root.accent; image-fit: contain; accessible-role: none; }
             }
             VerticalBox {
                 padding: 0px;
                 spacing: 1px;
                 horizontal-stretch: 1;
-                Text { height: max(20px, self.preferred-height); text: root.title; color: root.heading; font-size: TypeScale.subtitle; font-weight: 600; letter-spacing: -0.3px; vertical-alignment: center; overflow: elide; }
-                Text { height: max(17px, self.preferred-height); text: root.tagline; color: root.faint-text; font-size: TypeScale.caption; vertical-alignment: center; overflow: elide; }
+                Text { height: max(20px, self.preferred-height); text: @tr("Flectar Mail Sync"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 600; letter-spacing: -0.3px; vertical-alignment: center; overflow: elide; }
+                Text { height: max(17px, self.preferred-height); text: @tr("Your setup on every device"); color: root.faint-text; font-size: TypeScale.caption; vertical-alignment: center; overflow: elide; }
             }
-            if !root.compact : HorizontalBox {
-                padding: 0px;
-                spacing: 6px;
-                alignment: end;
-                cross-axis-alignment: center;
-                Badge { text: @tr("Paid"); }
-                if !root.available : Badge { text: @tr("Coming soon"); tone: "accent"; }
+            VerticalLayout {
+                alignment: center;
+                if !root.on : Badge { text: @tr("Paid"); }
+                if root.on && !root.paused : Badge { text: @tr("On"); tone: "accent"; }
+                if root.paused : Badge { text: @tr("Paused"); tone: "destructive"; }
             }
         }
-        if root.compact : HorizontalBox {
+
+        if !root.on : VerticalBox {
             padding: 0px;
-            spacing: 6px;
-            alignment: start;
-            Badge { text: @tr("Paid"); }
-            if !root.available : Badge { text: @tr("Coming soon"); tone: "accent"; }
+            spacing: 10px;
+            Text { height: max(root.compact ? 51px : 34px, self.preferred-height); text: @tr("Connect your phone and computers once. Your accounts, preferences, templates, snoozes and reply reminders stay the same on all of them, and any of them sends your scheduled emails."); color: root.body-text; font-size: TypeScale.secondary; wrap: word-wrap; }
+            VerticalBox {
+                padding: 0px;
+                spacing: 2px;
+                for feature in [
+                    @tr("Scheduled emails go out from any of your devices"),
+                    @tr("Snoozes, reply reminders and templates everywhere"),
+                    @tr("Mail accounts, profiles, signatures and preferences"),
+                    @tr("End-to-end encrypted: not even Flectar Mail can read it"),
+                    @tr("No account needed: a recovery code restores it"),
+                ] : HorizontalBox {
+                    padding: 0px;
+                    spacing: 9px;
+                    height: max(root.compact ? 34px : 22px, self.preferred-height);
+                    Image { y: 3px; width: 16px; height: 16px; source: @image-url("../icons/lucide/outline/check-circle.svg"); colorize: root.accent; image-fit: contain; accessible-role: none; }
+                    Text { horizontal-stretch: 1; text: feature; color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: root.compact ? top : center; }
+                }
+            }
         }
 
-        Text { height: max(root.compact ? 51px : 34px, self.preferred-height); text: root.description; color: root.body-text; font-size: TypeScale.secondary; wrap: word-wrap; }
-
-        VerticalBox {
-            padding: 0px;
-            spacing: 2px;
-            for feature in root.features : HorizontalBox {
-                padding: 0px;
-                spacing: 9px;
-                height: max(root.compact ? 34px : 22px, self.preferred-height);
-                Image { y: 3px; width: 16px; height: 16px; source: @image-url("../icons/lucide/outline/check-circle.svg"); colorize: root.accent; image-fit: contain; accessible-role: none; }
-                Text { horizontal-stretch: 1; text: feature; color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: root.compact ? top : center; }
+        if root.on : VerticalLayout {
+            // The labels line up in one column, as wide as the widest.
+            property <length> label-width: max(status-label.preferred-width, plan-label.preferred-width, devices-label.preferred-width);
+            Rectangle {
+                height: 0px;
+                status-label := Text { visible: false; text: @tr("Status"); font-size: TypeScale.secondary; }
+                plan-label := Text { visible: false; text: @tr("Subscription"); font-size: TypeScale.secondary; }
+                devices-label := Text { visible: false; text: @tr("Devices"); font-size: TypeScale.secondary; }
+            }
+            ServiceStatusRow {
+                compact: root.compact;
+                label: @tr("Status");
+                label-width: parent.label-width;
+                value: root.paused ? @tr("Sync is paused") : @tr("Sync is on");
+                detail: SyncUi.state == "syncing" ? @tr("Syncing…")
+                    : SyncUi.state == "error" ? @tr("Sync could not finish and will try again.")
+                    : root.paused ? @tr("Changes made here wait to upload; nothing is lost.")
+                    : SyncUi.last-synced == "" ? @tr("Not synced yet.")
+                    : SyncUi.last-synced-today ? @tr("Last synced at {}.", SyncUi.last-synced)
+                    : @tr("Last synced on {}.", SyncUi.last-synced);
+                label-color: root.secondary-text;
+                value-color: root.body-text;
+                detail-color: root.faint-text;
+            }
+            if root.plan != "" : Rectangle { height: 1px; background: root.card-border-color; }
+            if root.plan != "" : ServiceStatusRow {
+                compact: root.compact;
+                label: @tr("Subscription");
+                label-width: parent.label-width;
+                value: root.plan;
+                label-color: root.secondary-text;
+                value-color: SyncUi.billing == "past-due" || SyncUi.billing == "trial-ended" || SyncUi.billing == "ended" || SyncUi.billing == "free-ended" ? AppTheme.destructive : root.body-text;
+                detail-color: root.faint-text;
+            }
+            Rectangle { height: 1px; background: root.card-border-color; }
+            ServiceStatusRow {
+                compact: root.compact;
+                label: @tr("Devices");
+                label-width: parent.label-width;
+                value: @tr("{n} device" | "{n} devices" % SyncUi.devices.length);
+                label-color: root.secondary-text;
+                value-color: root.body-text;
+                detail-color: root.faint-text;
             }
         }
 
         Rectangle { height: 1px; background: root.card-border-color; }
 
-        if root.compact : Text { height: max(34px, self.preferred-height); text: root.note; color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
+        if root.compact : Text { height: max(34px, self.preferred-height); text: @tr("Your mail stays with your mail provider. Flectar Mail Sync carries your setup and sign-ins, and a scheduled message until it goes out."); color: root.faint-text; font-size: TypeScale.caption; wrap: word-wrap; }
         HorizontalBox {
             padding: 0px;
             spacing: 16px;
             height: 32px;
-            if !root.compact : Text { horizontal-stretch: 1; text: root.note; color: root.faint-text; font-size: TypeScale.caption; vertical-alignment: center; overflow: elide; }
+            if !root.compact : Text { horizontal-stretch: 1; text: @tr("Your mail stays with your mail provider. Flectar Mail Sync carries your setup and sign-ins, and a scheduled message until it goes out."); color: root.faint-text; font-size: TypeScale.caption; vertical-alignment: center; overflow: elide; }
             Button {
                 width: root.compact ? parent.width : max(140px, self.content-width);
-                text: root.available ? @tr("Set up") : @tr("Learn more");
-                icon: root.available ? @image-url("../icons/lucide/filled/cloud-sync.svg") : @image-url("../icons/lucide/outline/link.svg");
+                text: root.on ? @tr("Manage") : @tr("Set up");
+                icon: root.on ? @image-url("../icons/lucide/outline/gear.svg") : @image-url("../icons/lucide/filled/cloud-sync.svg");
                 has-icon: true;
-                primary: root.available;
-                clicked => { root.learn-more(); }
+                primary: !root.on;
+                clicked => { root.open-sync(); }
             }
         }
     }
@@ -780,10 +872,6 @@ export component SettingsDialog inherits Rectangle {
     callback load_storage_usage();
     pure callback settings-search-matches(string, string) -> bool;
     callback open-link(string);
-    // Flectar Base services are previewed in the Services page until the
-    // base.flectar.com integration ships; enabling this exposes sign-in.
-    in property <bool> flectar-services-available: false;
-    callback start_flectar_sign_in();
 
     // Flectar Mail Sync's confirmation before deleting it everywhere.
     private property <bool> sync-delete-confirmation: false;
@@ -4573,94 +4661,21 @@ export component SettingsDialog inherits Rectangle {
                             padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px;
                             padding-bottom: 32px;
                             spacing: 12px;
+                            alignment: start;
 
                             SettingsPageTitle { label: @tr("Services"); title-color: root.title-color; }
                             Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Optional paid services from Flectar. Flectar Mail stays free and works without them."); color: root.secondary-text; font-size: TypeScale.secondary; vertical-alignment: center; wrap: word-wrap; }
 
-                            Rectangle {
-                                height: account-note.y + account-note.height + (root.compact ? 70px : 22px);
-                                vertical-stretch: 0;
-                                account-card := SettingsCard { title: @tr("Flectar account"); description: @tr("Not signed in"); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading; secondary-text: root.faint-text; }
-                                Image { x: 20px; y: account-note.y + (account-note.height - self.height) / 2; width: LayoutMetrics.icon-size; height: LayoutMetrics.icon-size; source: @image-url("../icons/lucide/outline/lock.svg"); colorize: root.accent; image-fit: contain; accessible-role: none; }
-                                account-note := Text { x: 48px; y: account-card.content-y + 14px; width: root.compact ? parent.width - 68px : sign-in-button.x - 70px; height: max(root.compact ? 68px : 42px, self.preferred-height); text: @tr("A Flectar account is only needed for business email. Flectar Mail Sync works without one. Learn more at flectar.com/mail."); color: root.secondary-text; font-size: TypeScale.caption; wrap: word-wrap; vertical-alignment: center; }
-                                // Phones say sign-in is coming in a line of text that can wrap,
-                                // since the disabled button can't fit the label in some languages.
-                                sign-in-button := Button {
-                                    visible: !root.compact || root.flectar-services-available;
-                                    x: root.compact ? 20px : parent.width - self.width - 20px;
-                                    y: root.compact ? account-note.y + account-note.height + 18px : account-note.y + (account-note.height - self.height) / 2;
-                                    width: root.compact ? parent.width - 40px : max(210px, self.content-width);
-                                    text: root.flectar-services-available ? @tr("Sign in with Flectar") : @tr("Sign-in coming soon");
-                                    icon: @image-url("../icons/lucide/outline/browser.svg");
-                                    has-icon: true;
-                                    primary: root.flectar-services-available;
-                                    enabled: root.flectar-services-available;
-                                    clicked => { root.start_flectar_sign_in(); }
-                                }
-                                if root.compact && !root.flectar-services-available : Text {
-                                    x: 20px;
-                                    y: account-note.y + account-note.height + 18px;
-                                    width: parent.width - 40px;
-                                    height: 32px;
-                                    text: @tr("Sign-in coming soon");
-                                    color: root.faint-text;
-                                    font-size: TypeScale.secondary;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                    wrap: word-wrap;
-                                }
-                            }
-
-                            ServicePreviewCard {
+                            SyncServiceCard {
                                 compact: root.compact;
-                                available: true;
-                                icon: @image-url("../icons/lucide/filled/cloud-sync.svg");
-                                title: @tr("Flectar Mail Sync");
-                                tagline: @tr("Your setup on every device");
-                                description: @tr("Connect your phone and computers once. Your accounts, preferences, templates, snoozes and reply reminders stay the same on all of them, and any of them sends your scheduled emails.");
-                                features: [
-                                    @tr("Scheduled emails go out from any of your devices"),
-                                    @tr("Snoozes, reply reminders and templates everywhere"),
-                                    @tr("Mail accounts, profiles, signatures and preferences"),
-                                    @tr("End-to-end encrypted: not even Flectar Mail can read it"),
-                                    @tr("No account needed: a recovery code restores it"),
-                                ];
-                                note: @tr("Your mail stays with your mail provider. Flectar Mail Sync carries your setup and sign-ins, and a scheduled message until it goes out.");
                                 surface: root.surface;
                                 card-border-color: root.border-subtle;
                                 heading: root.heading;
                                 body-text: root.body-text;
                                 secondary-text: root.secondary-text;
                                 faint-text: root.faint-text;
-                                accent: ServiceIconPalette.sync;
-                                accent-soft: ServiceIconPalette.sync.with-alpha(AppTheme.dark ? 0.16 : 0.10);
-                                learn-more => { root.settings_tab = "Sync"; }
+                                open-sync => { root.settings_tab = "Sync"; }
                             }
-
-                            ServicePreviewCard {
-                                compact: root.compact;
-                                icon: @image-url("../icons/lucide/filled/building.svg");
-                                title: @tr("Business email");
-                                tagline: @tr("Mailboxes on your own domain");
-                                description: @tr("Professional addresses such as you@yourcompany.com, hosted by Flectar.");
-                                features: [
-                                    @tr("Connect a domain you already own"),
-                                    @tr("Create and manage mailboxes for your team"),
-                                    @tr("New mailboxes appear in Flectar Mail automatically"),
-                                ];
-                                note: @tr("Billed per mailbox.");
-                                surface: root.surface;
-                                card-border-color: root.border-subtle;
-                                heading: root.heading;
-                                body-text: root.body-text;
-                                secondary-text: root.secondary-text;
-                                faint-text: root.faint-text;
-                                accent: ServiceIconPalette.business;
-                                accent-soft: ServiceIconPalette.business.with-alpha(AppTheme.dark ? 0.16 : 0.10);
-                                learn-more => { root.open-link("https://flectar.com/mail"); }
-                            }
-
-                            Text { height: max(root.compact ? 34px : 17px, self.preferred-height); text: @tr("Plans and prices will be announced on flectar.com/mail."); color: root.faint-text; font-size: TypeScale.caption; vertical-alignment: center; wrap: word-wrap; }
                         }
                     }
 
