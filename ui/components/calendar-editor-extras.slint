@@ -89,6 +89,7 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
     private property <bool> structured: CalendarEditorForm.repeat-index > 0 && CalendarEditorForm.repeat-index != 7;
     private property <bool> show-until: root.structured && CalendarEditorForm.end-index == 2;
     private property <[string]> day-names: [@tr("Mon"), @tr("Tue"), @tr("Wed"), @tr("Thu"), @tr("Fri"), @tr("Sat"), @tr("Sun")];
+    private property <length> field-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
     spacing: 8px;
     changed start-date => { CalendarEditorForm.start-date-changed(root.start-date); }
 
@@ -108,6 +109,7 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
         model: CalendarEditorForm.custom-rule == "" && CalendarEditorForm.repeat-index != 7
             ? [@tr("Does not repeat"), @tr("Daily"), @tr("Weekly"), @tr("Every weekday"), @tr("Every two weeks"), @tr("Monthly"), @tr("Yearly")]
             : [@tr("Does not repeat"), @tr("Daily"), @tr("Weekly"), @tr("Every weekday"), @tr("Every two weeks"), @tr("Monthly"), @tr("Yearly"), @tr("Custom recurrence rule")];
+        height: root.field-height;
         current-index <=> CalendarEditorForm.repeat-index;
         enabled: CalendarEditorForm.recurrence-changeable;
         compact: root.compact;
@@ -125,6 +127,7 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
         spacing: 8px;
         Text { text: @tr("Repeat every"); color: AppTheme.heading; vertical-alignment: center; }
         LineEdit {
+            height: root.field-height;
             text <=> CalendarEditorForm.interval;
             input-label: @tr("Repeat interval");
             enabled: CalendarEditorForm.recurrence-changeable;
@@ -159,6 +162,7 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
     if CalendarEditorForm.repeat-index == 5 : VerticalLayout {
         spacing: 8px;
         Select {
+            height: root.field-height;
             model: [@tr("Day of the month"), @tr("Weekday of the month")];
             current-index <=> CalendarEditorForm.monthly-mode;
             enabled: CalendarEditorForm.recurrence-changeable;
@@ -166,6 +170,7 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
             accessible-label: @tr("Monthly repeat pattern");
         }
         if CalendarEditorForm.monthly-mode == 0 : LineEdit {
+            height: root.field-height;
             text <=> CalendarEditorForm.month-day;
             input-label: @tr("Day of the month");
             placeholder-text: @tr("Day from 1 to 31");
@@ -175,6 +180,7 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
         if CalendarEditorForm.monthly-mode == 1 : HorizontalLayout {
             spacing: 8px;
             Select {
+                height: root.field-height;
                 model: [@tr("monthly weekday ordinal" => "First"), @tr("monthly weekday ordinal" => "Second"), @tr("monthly weekday ordinal" => "Third"), @tr("monthly weekday ordinal" => "Fourth"), @tr("monthly weekday ordinal" => "Fifth"), @tr("monthly weekday ordinal" => "Last"), @tr("monthly weekday ordinal" => "Second last"), @tr("monthly weekday ordinal" => "Third last"), @tr("monthly weekday ordinal" => "Fourth last"), @tr("monthly weekday ordinal" => "Fifth last")];
                 current-index <=> CalendarEditorForm.month-ordinal;
                 enabled: CalendarEditorForm.recurrence-changeable;
@@ -183,6 +189,7 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
                 selected => { CalendarEditorForm.repeat-days-changed = true; }
             }
             Select {
+                height: root.field-height;
                 model: [@tr("Monday"), @tr("Tuesday"), @tr("Wednesday"), @tr("Thursday"), @tr("Friday"), @tr("Saturday"), @tr("Sunday")];
                 current-index <=> CalendarEditorForm.month-weekday;
                 enabled: CalendarEditorForm.recurrence-changeable;
@@ -195,6 +202,7 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
     if CalendarEditorForm.repeat-index == 7 : VerticalLayout {
         spacing: 4px;
         LineEdit {
+            height: root.field-height;
             text <=> CalendarEditorForm.custom-rule;
             input-label: @tr("Recurrence rule");
             enabled: CalendarEditorForm.recurrence-changeable;
@@ -207,6 +215,7 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
     if root.structured : VerticalLayout {
         spacing: 8px;
         Select {
+            height: root.field-height;
             model: [@tr("Never ends"), @tr("After a number of events"), @tr("Until a date")];
             current-index <=> CalendarEditorForm.end-index;
             enabled: CalendarEditorForm.recurrence-changeable;
@@ -214,6 +223,7 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
             accessible-label: @tr("Repeat ends");
         }
         if CalendarEditorForm.end-index == 1 : LineEdit {
+            height: root.field-height;
             text <=> CalendarEditorForm.count;
             input-label: @tr("Number of events");
             enabled: CalendarEditorForm.recurrence-changeable;
@@ -248,6 +258,7 @@ export component CalendarEditorExtras inherits VerticalLayout {
     in property <string> start-date;
     in property <bool> all-day;
     changed all-day => { CalendarEditorForm.refresh-reminder-defaults(); }
+    private property <length> field-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
     spacing: 16px;
     public function commit() -> bool {
         let date-read = recurrence.commit();
@@ -277,9 +288,10 @@ export component CalendarEditorExtras inherits VerticalLayout {
             text <=> CalendarEditorForm.categories;
             input-label: @tr("Categories");
             placeholder-text: @tr("Work; Personal");
-            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+            height: root.field-height;
         }
         if CalendarEditorForm.category-suggestions.length > 0 : Select {
+            height: root.field-height;
             model: CalendarEditorForm.category-suggestions;
             current-index: -1;
             placeholder: @tr("Add an existing category");
@@ -298,6 +310,7 @@ export component CalendarEditorExtras inherits VerticalLayout {
         for choice[index] in CalendarEditorForm.reminders : HorizontalLayout {
             spacing: 8px;
             Select {
+                height: root.field-height;
                 model: CalendarEditorForm.reminder-choices;
                 current-index: choice;
                 compact: root.compact;
@@ -316,6 +329,7 @@ export component CalendarEditorExtras inherits VerticalLayout {
         HorizontalLayout {
             spacing: 8px;
             reminder-amount := LineEdit {
+                height: root.field-height;
                 text <=> CalendarEditorForm.custom-reminder;
                 input-label: @tr("Custom reminder amount");
                 placeholder-text: @tr("Before the event");
@@ -324,6 +338,7 @@ export component CalendarEditorExtras inherits VerticalLayout {
                 input-description: CalendarEditorForm.reminder-error;
             }
             Select {
+                height: root.field-height;
                 model: [@tr("reminder amount unit" => "Minutes"), @tr("reminder amount unit" => "Hours"), @tr("reminder amount unit" => "Days"), @tr("reminder amount unit" => "Weeks")];
                 current-index <=> CalendarEditorForm.reminder-unit;
                 compact: root.compact;
@@ -332,6 +347,7 @@ export component CalendarEditorExtras inherits VerticalLayout {
             }
         }
         Button {
+            height: root.field-height;
             text: @tr("Add reminder");
             enabled: CalendarEditorForm.reminders.length < CalendarEditorForm.most-reminders;
             clicked => { CalendarEditorForm.add-reminder(); }
