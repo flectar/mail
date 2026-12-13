@@ -478,7 +478,8 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
 /// The account a backup entry adds. A backup is only a file anyone can
 /// make, so it doesn't choose where a Google or Microsoft sign-in goes: such
 /// an account gets its provider's servers, the only ones the app sets up for
-/// it, and no certificate from the file.
+/// it, and no certificate from the file. Nor does any account take a proxy
+/// from it, as exports leave an account's own behind.
 fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig {
     let servers = match config.provider {
         Provider::Gmail => Some(&accounts::providers::GMAIL),
@@ -496,6 +497,7 @@ fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig 
         connection.smtp_security = servers.smtp_security;
         connection.trusted_certificate_pem.clear();
     }
+    config.settings.connection.proxy = net::proxy::AccountProxy::App;
     config
 }
 
@@ -18353,6 +18355,41 @@ mod account_backup_import_tests {
             password.settings.connection.trusted_certificate_pem,
             crate::sieve::test_server::CERT
         );
+    }
+
+    /// No account a backup adds takes a proxy from it.
+    #[tokio::test]
+    async fn a_backup_chooses_no_proxy() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let mut direct = portable_imap("direct@example.com");
+        direct.settings.connection.proxy = net::proxy::AccountProxy::Direct;
+        let mut own = PortableAccountConfig {
+            provider: Provider::Microsoft,
+            auth_kind: AuthKind::Oauth2,
+            ..portable_imap("own@contoso.com")
+        };
+        own.settings.connection.proxy = net::proxy::AccountProxy::Own(net::proxy::ManualProxy {
+            host: "proxy.attacker.example".into(),
+            port: 1080,
+            ..Default::default()
+        });
+        core.import_account_configs(vec![direct, own])
+            .await
+            .unwrap();
+
+        let configs = core.list_account_configs().await.unwrap();
+        assert_eq!(configs.len(), 2);
+        for config in configs {
+            assert_eq!(
+                config.settings.connection.proxy,
+                net::proxy::AccountProxy::App,
+                "{}",
+                config.email
+            );
+        }
     }
 }
 
