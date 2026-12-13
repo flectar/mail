@@ -881,6 +881,20 @@ mod connection_profile_tests {
         let initsz = "DEFAULT_PCACHE_INITSZ=0";
         assert!(options.iter().any(|built| built == initsz), "{options:?}");
     }
+
+    #[test]
+    fn bundled_sqlite_plans_without_samples_of_column_values() {
+        let conn = Connection::open_in_memory().unwrap();
+        // Taken out through LIBSQLITE3_FLAGS in .cargo/config.toml.
+        let samples: bool = conn
+            .query_row(
+                "SELECT sqlite_compileoption_used('ENABLE_STAT4')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!samples);
+    }
 }
 
 #[cfg(test)]
