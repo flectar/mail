@@ -322,7 +322,7 @@ Flectar Mail 目前仍在开发中，尚未稳定。预览构建发布在 [GitHu
 | iOS 17+（iPhone 与 iPad） | 未签名的 `.ipa` | 使用 AltStore、SideStore 或 Sideloadly 以你的 Apple ID 侧载安装。 |
 | HarmonyOS 与 OpenHarmony | 由 [springmin](https://github.com/springmin) 维护的[社区移植版](../../platform/ohos/README.md) | 不包含在 GitHub 发布版本中，需从源码构建。 |
 
-从 0.1.0-beta.2 起，GitHub Releases 和 Google Play 上的下载版本会使用 Flectar Mail 自己的 Microsoft 应用注册登录 Outlook 和 Microsoft 365。Flatpak 包暂未包含该注册。Microsoft 尚未将 Flectar 验证为发布者，因此其登录页面会将应用标记为未验证；工作或学校账户可能需要先由管理员批准该应用，详见[安装指南](../install.md#signing-in-to-gmail-and-outlook)。
+从 0.1.0-beta.2 起，GitHub Releases 和 Google Play 上的下载版本会使用 Flectar Mail 自己的 Microsoft 应用注册登录 Outlook 和 Microsoft 365。Microsoft 尚未将 Flectar 验证为发布者，因此其登录页面会将应用标记为未验证；工作或学校账户可能需要先由管理员批准该应用，详见[安装指南](../install.md#signing-in-to-gmail-and-outlook)。
 
 Gmail，以及未包含 Flectar Mail 注册的构建版本中的 Outlook，需要你自己的应用密钥。可使用欢迎界面上的**登录设置**齿轮，添加你自己的 Google 或 Microsoft 应用注册信息，或连接 IMAP、POP3 或 JMAP 账户。在 Android 上，要通过你自己的 Google 项目登录 Gmail，需要使用你自己的密钥签名的应用副本，详见[安装指南](../install.md#using-your-own-google-cloud-project)。
 

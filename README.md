@@ -347,10 +347,9 @@ Flectar Mail is in development and not yet stable. Preview builds are on
 
 Starting with 0.1.0-beta.2, downloads from GitHub Releases and Google Play
 sign in to Outlook and Microsoft 365 with Flectar Mail's own Microsoft app
-registration. The Flatpak bundle doesn't include it yet. Microsoft hasn't
-verified Flectar as the publisher yet, so its sign-in page marks the app as
-unverified, and a work or school account may need an administrator to approve
-the app first, as the
+registration. Microsoft hasn't verified Flectar as the publisher yet, so its
+sign-in page marks the app as unverified, and a work or school account may need
+an administrator to approve the app first, as the
 [installation guide](docs/install.md#signing-in-to-gmail-and-outlook) explains.
 
 Gmail, and Outlook in builds without Flectar Mail's registration, need app

@@ -16,14 +16,14 @@ don't ask.
 
 Starting with 0.1.0-beta.2, downloads from GitHub Releases and Google Play sign
 in to Outlook and Microsoft 365 with Flectar Mail's own Microsoft app
-registration, with nothing to set up. The Flatpak bundle doesn't include it
-yet. Microsoft hasn't verified Flectar as the app's publisher yet, so
-Microsoft's sign-in page shows the app as unverified. A personal Microsoft
-account, such as Outlook.com or Hotmail, can accept it there. In a work or
-school organization, an administrator usually has to approve Flectar Mail once
-for everyone first, since Microsoft's default settings ask for that for apps
-that read mail over IMAP, whether or not their publisher is verified. Earlier
-releases need your own Microsoft app registration.
+registration, with nothing to set up. Microsoft hasn't verified Flectar as the
+app's publisher yet, so Microsoft's sign-in page shows the app as unverified. A
+personal Microsoft account, such as Outlook.com or Hotmail, can accept it
+there. In a work or school organization, an administrator usually has to
+approve Flectar Mail once for everyone first, since Microsoft's default
+settings ask for that for apps that read mail over IMAP, whether or not their
+publisher is verified. Earlier releases need your own Microsoft app
+registration.
 
 Google OAuth verification requires an annual CASA security assessment, which
 depends on sponsor support for a community project like Flectar. Until that

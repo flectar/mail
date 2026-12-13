@@ -349,11 +349,11 @@ se publican en [GitHub Releases](https://github.com/flectar/mail/releases/latest
 
 A partir de 0.1.0-beta.2, las descargas de GitHub Releases y Google Play
 inician sesión en Outlook y Microsoft 365 con el registro de aplicación de
-Microsoft propio de Flectar Mail. El paquete Flatpak todavía no lo incluye.
-Microsoft aún no ha verificado a Flectar como editor, así que su página de
-inicio de sesión marca la app como no verificada, y una cuenta profesional o
-educativa puede necesitar primero la aprobación de un administrador, como
-explica la [guía de instalación](../install.md#signing-in-to-gmail-and-outlook).
+Microsoft propio de Flectar Mail. Microsoft aún no ha verificado a Flectar como
+editor, así que su página de inicio de sesión marca la app como no verificada,
+y una cuenta profesional o educativa puede necesitar primero la aprobación de
+un administrador, como explica la
+[guía de instalación](../install.md#signing-in-to-gmail-and-outlook).
 
 Gmail, y Outlook en las compilaciones sin el registro de Flectar Mail,
 necesitan claves de aplicación propias. Usa el engranaje de **Ajustes de inicio
