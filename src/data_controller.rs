@@ -336,8 +336,6 @@ pub(super) struct BackupRestore {
     pub(super) preferences: bool,
 }
 
-/// Restores a Flectar Mail account backup: account settings, profiles,
-/// colors, and preferences. Existing accounts are kept unchanged.
 /// The preferences a backup brings back into `settings`. A backup is only a
 /// file anyone can make, so none of them weakens privacy.
 fn restore_preferences(
@@ -602,6 +600,8 @@ fn receipt_eagerness(policy: flectar_mail_core::models::ReadReceiptPolicy) -> u8
     }
 }
 
+/// Restores a Flectar Mail account backup: account settings, profiles,
+/// colors, and preferences. Existing accounts are kept unchanged.
 pub(super) fn restore_account_backup(
     app: &AppWindow,
     bytes: &[u8],
