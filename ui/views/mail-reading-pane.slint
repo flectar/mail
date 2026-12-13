@@ -239,6 +239,7 @@ component MessageDetailRow inherits HorizontalLayout {
     in property <[string]> values;
     in property <color> label-color;
     in property <color> value-color;
+    in property <bool> compact: false;
     spacing: 12px;
 
     Text {
@@ -255,6 +256,7 @@ component MessageDetailRow inherits HorizontalLayout {
             text: value;
             color: root.value-color;
             font-size: TypeScale.secondary;
+            compact: root.compact;
         }
     }
 }
@@ -353,6 +355,7 @@ component MessageDetailsPopup {
     in property <color> border;
     in property <color> heading;
     in property <color> secondary-text;
+    in property <bool> compact: false;
 
     private property <length> room-below: PopupMenuSpace.window-height - root.absolute-position.y - root.top;
     private property <length> room-above: root.absolute-position.y - 4px;
@@ -406,24 +409,28 @@ component MessageDetailsPopup {
                         values: [root.details.from];
                         label-color: root.secondary-text;
                         value-color: root.heading;
+                        compact: root.compact;
                     }
                     if root.details.to.length > 0 : MessageDetailRow {
                         label: @tr("To");
                         values: root.details.to;
                         label-color: root.secondary-text;
                         value-color: root.heading;
+                        compact: root.compact;
                     }
                     if root.details.cc.length > 0 : MessageDetailRow {
                         label: @tr("Cc");
                         values: root.details.cc;
                         label-color: root.secondary-text;
                         value-color: root.heading;
+                        compact: root.compact;
                     }
                     MessageDetailRow {
                         label: @tr("Date");
                         values: [root.details.date];
                         label-color: root.secondary-text;
                         value-color: root.heading;
+                        compact: root.compact;
                     }
                 }
             }
@@ -591,19 +598,52 @@ component ThreadMessageHeader inherits Rectangle {
         height: 1px;
         background: root.border.transparentize(0.35);
     }
+    private property <bool> address-touch-pending: false;
+    private property <bool> address-long-pressed: false;
+    private property <length> address-touch-x: 0px;
+    private property <length> address-touch-y: 0px;
+
+    Timer {
+        interval: 550ms;
+        running: root.address-touch-pending;
+        triggered => {
+            root.address-touch-pending = false;
+            root.address-long-pressed = true;
+            address-menu.open-at(header-hit.absolute-position.x + root.address-touch-x, header-hit.absolute-position.y + root.address-touch-y, false);
+        }
+    }
+
     header-hit := TouchArea {
         // Also on for the right-click menu of a header that can't be opened.
         enabled: root.thread-interactive || root.selected || root.address != "";
         mouse-cursor: root.thread-interactive || root.selected ? pointer : default;
         clicked => {
+            if root.address-long-pressed {
+                root.address-long-pressed = false;
+                return;
+            }
             if root.thread-interactive || root.selected {
                 root.activate();
             }
         }
-        // The sender's address, as mail apps offer it on a right-click.
+        // The sender's address, as mail apps offer it on a right-click (or
+        // long press on phones).
         pointer-event(event) => {
             if event.button == PointerEventButton.right && event.kind == PointerEventKind.down && root.address != "" {
                 address-menu.open-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, false);
+            } else if root.compact && root.address != "" {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    root.address-long-pressed = false;
+                    root.address-touch-x = self.mouse-x;
+                    root.address-touch-y = self.mouse-y;
+                    root.address-touch-pending = true;
+                } else if event.kind == PointerEventKind.move && root.address-touch-pending
+                    && (abs(self.mouse-x - root.address-touch-x) > 8px || abs(self.mouse-y - root.address-touch-y) > 8px)
+                {
+                    root.address-touch-pending = false;
+                } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                    root.address-touch-pending = false;
+                }
             }
         }
     }
@@ -641,6 +681,7 @@ component ThreadMessageHeader inherits Rectangle {
         border: root.border;
         heading: root.heading;
         secondary-text: root.secondary-text;
+        compact: root.compact;
     }
 }
 
@@ -1837,6 +1878,7 @@ export component MailReadingPane inherits FocusScope {
                                             height: self.preferred-height;
                                             // Up to three lines, as Thunderbird clamps it.
                                             max-lines: 3;
+                                            compact: root.compact;
                                             text: root.display-subject;
                                             color: root.title-color;
                                             font-size: root.compact ? TypeScale.title-small : TypeScale.title;
