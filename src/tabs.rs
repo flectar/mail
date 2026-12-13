@@ -841,7 +841,41 @@ impl Tabs {
         app.global::<TabsUi>()
             .set_rows(ModelRc::from(Rc::clone(&tabs.rows)));
         tabs.publish();
+        tabs.show_saved_screen(app);
         tabs
+    }
+
+    /// Open the window on the saved active tab's screen, so that it does not
+    /// show mail first and switch once the store is open. The tab's place
+    /// follows with [`Self::restore`]: until then mail shows the rows kept
+    /// from the last run, and another screen holds its place empty.
+    fn show_saved_screen(&self, app: &AppWindow) {
+        let (location, settings) = {
+            let strip = self.strip.borrow();
+            let place = &strip.tabs[strip.active].place;
+            (place.location.clone(), place.settings.clone())
+        };
+        let screen = match &settings {
+            Some(page) => {
+                app.set_settings_tab(page.as_str().into());
+                app.set_settings_return_view(location.workspace().into());
+                "settings"
+            }
+            None => location.workspace(),
+        };
+        if let Location::Calendar { date, mode } = location {
+            // The month the store is asked for first.
+            let mut calendar = self.context.calendar.borrow_mut();
+            calendar.selected_date = date;
+            calendar.visible_month = first_of_month(date);
+            calendar.view_mode = mode;
+        }
+        if screen != "mail" {
+            // The window reports mail hidden for this switch, as it does for
+            // a tab being shown.
+            *self.restored_view.borrow_mut() = Some(screen.to_owned());
+            app.set_active_view(screen.into());
+        }
     }
 
     fn app(&self) -> Option<AppWindow> {
@@ -2999,6 +3033,177 @@ mod tests {
         assert_eq!(app.get_active_view(), "mail");
         assert_eq!(ui.get_list_restore(), 300.0);
         assert_eq!(tabs.context.state.borrow().query, "");
+    }
+
+    /// The window opens on the saved tab's screen without waiting for the
+    /// store, so it never shows mail first and then switches.
+    #[test]
+    fn the_window_opens_on_the_saved_tabs_settings_page() {
+        let (app, context, _dir, _) = headless();
+        let search = Place {
+            location: Location::Mail {
+                scope: Scope::UNIFIED_INBOX,
+                query: "invoice".into(),
+                filter: default_filter(),
+                conversation: None,
+            },
+            settings: Some("Data".into()),
+            scroll: Scroll {
+                list: 900.0,
+                reader: 0.0,
+            },
+            ..Place::default()
+        };
+        write_file(
+            &context.path,
+            &SavedTabs {
+                tabs: vec![SavedTab::new(&search, &MailTitle::Text("Search".into()))],
+                active: 0,
+            },
+        )
+        .unwrap();
+
+        let tabs = Tabs::new(&app, context);
+        assert_eq!(app.get_active_view(), "settings");
+        assert_eq!(app.get_settings_tab(), "Data");
+        assert_eq!(app.get_settings_return_view(), "mail");
+        // Mail being hidden is the tab's own doing: the mail shown so far is
+        // not where the tab goes back to.
+        tabs.mail_hidden();
+        assert!(tabs.mail_return.borrow().is_none());
+        assert_eq!(tabs.context.state.borrow().query, "");
+
+        // The store is open: the tab's place follows, behind Settings.
+        tabs.restored.set(true);
+        tabs.restore(0);
+        assert_eq!(app.get_active_view(), "settings");
+        assert_eq!(app.get_settings_tab(), "Data");
+        assert_eq!(tabs.context.state.borrow().query, "invoice");
+        let ui = app.global::<TabsUi>();
+        assert_eq!(ui.get_list_restore(), -1.0);
+
+        app.invoke_close_settings();
+        tabs.mail_shown();
+        assert_eq!(ui.get_list_restore(), 900.0);
+        assert!(ui.get_list_restore_view().contains("invoice"));
+    }
+
+    /// A mail tab and a calendar tab, saved with one of them active.
+    fn mail_and_calendar_tabs(active: usize) -> (SavedTabs, NaiveDate) {
+        let date = NaiveDate::from_ymd_opt(2026, 3, 9).unwrap();
+        let calendar = Place {
+            location: Location::Calendar {
+                date,
+                mode: "month".into(),
+            },
+            ..Place::default()
+        };
+        let tabs = SavedTabs {
+            tabs: vec![
+                SavedTab::default(),
+                SavedTab::new(&calendar, &MailTitle::default()),
+            ],
+            active,
+        };
+        (tabs, date)
+    }
+
+    /// A calendar tab opens on the calendar, set to the month the store is
+    /// asked for.
+    #[test]
+    fn the_window_opens_on_the_saved_tabs_month() {
+        let (app, context, _dir, _) = headless();
+        let (saved, date) = mail_and_calendar_tabs(1);
+        write_file(&context.path, &saved).unwrap();
+
+        let tabs = Tabs::new(&app, context);
+        assert_eq!(app.get_active_view(), "calendar");
+        let shown = tabs.context.calendar.borrow();
+        assert_eq!(shown.selected_date, date);
+        assert_eq!(shown.visible_month, first_of_month(date));
+        assert_eq!(shown.view_mode, "month");
+    }
+
+    #[test]
+    fn a_saved_mail_tab_leaves_the_window_on_mail() {
+        let (app, context, _dir, _) = headless();
+        let (saved, _) = mail_and_calendar_tabs(0);
+        write_file(&context.path, &saved).unwrap();
+
+        let tabs = Tabs::new(&app, context);
+        assert_eq!(app.get_active_view(), "mail");
+        assert!(tabs.restored_view.borrow().is_none());
+        // The calendar of the other tab is left alone.
+        let calendar = tabs.context.calendar.borrow();
+        assert_eq!(
+            calendar.selected_date,
+            NaiveDate::from_ymd_opt(2026, 10, 10).unwrap()
+        );
+    }
+
+    /// The window opened with a tab at `location` saved as the active one and
+    /// `settings` showing instead of it: what it shows before the store is
+    /// open, and that the tab's place changes nothing of it afterwards.
+    fn opens_on_saved_screen(location: Location, settings: Option<&str>) {
+        let (app, context, _dir, _) = headless();
+        let screen = location.workspace();
+        let place = Place {
+            location,
+            settings: settings.map(str::to_owned),
+            ..Place::default()
+        };
+        write_file(
+            &context.path,
+            &SavedTabs {
+                tabs: vec![
+                    SavedTab::default(),
+                    SavedTab::new(&place, &MailTitle::default()),
+                ],
+                active: 1,
+            },
+        )
+        .unwrap();
+
+        let tabs = Tabs::new(&app, context);
+        let shown = if settings.is_some() {
+            "settings"
+        } else {
+            screen
+        };
+        assert_eq!(app.get_active_view(), shown);
+        if let Some(page) = settings {
+            assert_eq!(app.get_settings_tab(), page);
+            assert_eq!(app.get_settings_return_view(), screen);
+        }
+        // Mail being hidden is the tab's own doing, so nothing of the mail
+        // shown so far is kept to go back to.
+        tabs.mail_hidden();
+        assert!(tabs.mail_return.borrow().is_none());
+
+        tabs.restored.set(true);
+        tabs.restore(1);
+        assert_eq!(app.get_active_view(), shown);
+        if settings.is_some() {
+            app.invoke_close_settings();
+            assert_eq!(app.get_active_view(), screen);
+        }
+    }
+
+    #[test]
+    fn the_window_opens_on_a_saved_contacts_tab() {
+        opens_on_saved_screen(Location::Contacts, None);
+    }
+
+    #[test]
+    fn the_window_opens_on_a_saved_files_tab() {
+        opens_on_saved_screen(Location::Files, None);
+    }
+
+    /// A Settings page kept over another screen than mail goes back to that
+    /// screen.
+    #[test]
+    fn the_window_opens_on_a_settings_page_saved_over_files() {
+        opens_on_saved_screen(Location::Files, Some("Accounts"));
     }
 
     /// A folder of `account_id` in the sidebar's mailbox list.
