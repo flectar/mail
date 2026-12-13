@@ -772,8 +772,8 @@ msgstr ""
 msgid "New address-book entry"
 msgstr ""
 
-#: ui/app.slint:304 ui/app.slint:1760 ui/components/composer-fields.slint:123
-#: ui/app.slint:304 ui/app.slint:1760 ui/components/composer-fields.slint:123 ui/components/email-composer.slint:62
+#: ui/app.slint:304 ui/app.slint:1768 ui/components/composer-fields.slint:123
+#: ui/app.slint:304 ui/app.slint:1768 ui/components/composer-fields.slint:123 ui/components/email-composer.slint:62
 msgid "No connected account"
 msgstr ""
 
@@ -3698,65 +3698,65 @@ msgstr ""
 msgid "Flectar Mail"
 msgstr ""
 
-#: ui/app.slint:2064 ui/app.slint:2077
+#: ui/app.slint:2072 ui/app.slint:2085
 msgid "Global Labels (local only)"
 msgstr ""
 
-#: ui/app.slint:3095
+#: ui/app.slint:3131
 msgid "Drop to start a new message"
 msgstr ""
 
-#: ui/app.slint:3103 ui/components/email-composer.slint:1363
+#: ui/app.slint:3139 ui/components/email-composer.slint:1363
 msgid "Pictures go in the text, and other files are attached."
 msgstr ""
 
-#: ui/app.slint:3177
+#: ui/app.slint:3213
 msgid "Empty Trash?"
 msgstr ""
 
-#: ui/app.slint:3177 ui/reader-window.slint:166 ui/views/files-view.slint:811
+#: ui/app.slint:3213 ui/reader-window.slint:166 ui/views/files-view.slint:811
 msgid "Delete permanently?"
 msgstr ""
 
-#: ui/app.slint:3181
+#: ui/app.slint:3217
 msgid "Permanently delete all messages in Trash across every connected account?"
 msgstr ""
 
-#: ui/app.slint:3182
+#: ui/app.slint:3218
 msgid "Permanently delete all messages in this account’s Trash?"
 msgstr ""
 
-#: ui/app.slint:3184
+#: ui/app.slint:3220
 msgid "Permanently delete the selected conversations from Trash?"
 msgstr ""
 
-#: ui/app.slint:3185 ui/reader-window.slint:167
+#: ui/app.slint:3221 ui/reader-window.slint:167
 msgid "Permanently delete this conversation from Trash?"
 msgstr ""
 
-#: ui/app.slint:3186 ui/app.slint:3238 ui/components/calendar.slint:1401
-#: ui/app.slint:3186 ui/app.slint:3238 ui/components/calendar.slint:1401 ui/reader-window.slint:168
+#: ui/app.slint:3222 ui/app.slint:3274 ui/components/calendar.slint:1401
+#: ui/app.slint:3222 ui/app.slint:3274 ui/components/calendar.slint:1401 ui/reader-window.slint:168
 msgid "This action cannot be undone."
 msgstr ""
 
-#: ui/app.slint:3187 ui/dialogs/settings-dialog.slint:3019
+#: ui/app.slint:3223 ui/dialogs/settings-dialog.slint:3019
 msgid "Empty Trash"
 msgstr ""
 
-#: ui/app.slint:3187 ui/reader-window.slint:169 ui/views/files-view.slint:893
-#: ui/app.slint:3187 ui/reader-window.slint:169 ui/views/files-view.slint:893
+#: ui/app.slint:3223 ui/reader-window.slint:169 ui/views/files-view.slint:893
+#: ui/app.slint:3223 ui/reader-window.slint:169 ui/views/files-view.slint:893
 msgid "Delete permanently"
 msgstr ""
 
-#: ui/app.slint:3209
+#: ui/app.slint:3245
 msgid "Move to Trash?"
 msgstr ""
 
-#: ui/app.slint:3212
+#: ui/app.slint:3248
 msgid "This message is scheduled to send. Moving it to Trash cancels the send."
 msgstr ""
 
-#: ui/app.slint:3214
+#: ui/app.slint:3250
 msgid ""
 "This conversation has a scheduled message. Moving it to Trash cancels the "
 "send."
@@ -3766,7 +3766,7 @@ msgid_plural ""
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:3215
+#: ui/app.slint:3251
 msgid ""
 "The selected mail has a scheduled message. Moving it to Trash cancels the "
 "send."
@@ -3776,109 +3776,109 @@ msgid_plural ""
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:3216
+#: ui/app.slint:3252
 msgid "Undo brings the mail back, but the send stays cancelled."
 msgid_plural "Undo brings the mail back, but the sends stay cancelled."
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:3217
+#: ui/app.slint:3253
 msgid "Move to Trash"
 msgstr ""
 
-#: ui/app.slint:3235
+#: ui/app.slint:3271
 msgid "Mark all as read?"
 msgstr ""
 
-#: ui/app.slint:3237
+#: ui/app.slint:3273
 msgid "All unread messages in {} will be marked as read."
 msgstr ""
 
-#: ui/app.slint:3239
+#: ui/app.slint:3275
 msgid "Mark all as read"
 msgstr ""
 
-#: ui/app.slint:3257
+#: ui/app.slint:3293
 msgid "Run this rule on the Inbox?"
 msgstr ""
 
-#: ui/app.slint:3259
+#: ui/app.slint:3295
 msgid "It matches one message there now."
 msgid_plural "It matches {n} messages there now."
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:3261
+#: ui/app.slint:3297
 msgid "One more can only be checked once its body is downloaded."
 msgid_plural "{n} more can only be checked once their bodies are downloaded."
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/app.slint:3262
+#: ui/app.slint:3298
 msgid "Undo takes it back."
 msgstr ""
 
-#: ui/app.slint:3263
+#: ui/app.slint:3299
 msgid "Run rule"
 msgstr ""
 
-#: ui/app.slint:3282
+#: ui/app.slint:3318
 msgid "Replace changes made elsewhere?"
 msgstr ""
 
-#: ui/app.slint:3283
+#: ui/app.slint:3319
 msgid "Run replies before your filters?"
 msgstr ""
 
-#: ui/app.slint:3286
+#: ui/app.slint:3322
 msgid ""
 "The automatic replies script Flectar Mail keeps on your server was changed "
 "outside Flectar Mail."
 msgstr ""
 
-#: ui/app.slint:3287
+#: ui/app.slint:3323
 msgid ""
 "Your server runs this filter script of yours. Flectar Mail would run the "
 "automatic replies first, then your script, unchanged."
 msgstr ""
 
-#: ui/app.slint:3289
+#: ui/app.slint:3325
 msgid "Saving replaces those changes with what you set here."
 msgstr ""
 
-#: ui/app.slint:3290
+#: ui/app.slint:3326
 msgid "Your filters keep running, also once replies are off."
 msgstr ""
 
-#: ui/app.slint:3291
+#: ui/app.slint:3327
 msgid "Replace changes"
 msgstr ""
 
-#: ui/app.slint:3291
+#: ui/app.slint:3327
 msgid "Run both"
 msgstr ""
 
-#: ui/app.slint:3529
+#: ui/app.slint:3571
 msgid "Mailbox startup failed"
 msgstr ""
 
-#: ui/app.slint:3535
+#: ui/app.slint:3577
 msgid "Flectar Mail could not open local storage"
 msgstr ""
 
-#: ui/app.slint:3548
+#: ui/app.slint:3590
 msgid "Diagnostic ID: {}"
 msgstr ""
 
-#: ui/app.slint:3551
+#: ui/app.slint:3593
 msgid "Diagnostic ID {}"
 msgstr ""
 
-#: ui/app.slint:3556
+#: ui/app.slint:3598
 msgid "Retry"
 msgstr ""
 
-#: ui/app.slint:3564 ui/components/copyable-diagnostic.slint:43
+#: ui/app.slint:3606 ui/components/copyable-diagnostic.slint:43
 msgid "Copy diagnostics"
 msgstr ""
 

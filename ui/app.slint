@@ -1578,6 +1578,14 @@ export component AppWindow inherits Window {
     // The Rust renderer reads these bindings during Slint's WGPU rendering
     // callback and reflows Blitz at the current logical viewport size.
     private property <bool> settings-open: root.active_view == "settings";
+    // Mail opens on the rows kept from the last run. The other screens load
+    // from the store as they appear and an empty one says nothing is in it,
+    // so a screen kept from the last run holds its place until the store is
+    // open.
+    private property <bool> settings-pages-shown: root.settings-open && root.startup_ready;
+    // Set once a start has taken long enough for the held screen to say what
+    // it is waiting for.
+    private property <bool> startup-slow;
     // The join dialog was opened from the welcome screen, which has no
     // Settings to show it in.
     private property <bool> welcome-join;
@@ -1665,9 +1673,9 @@ export component AppWindow inherits Window {
     // close, so its own change handlers cannot reliably cancel a running scan.
     // Settings → AI agents lists the accounts, folders and activity as
     // they are when it's shown.
-    private property <bool> agents-page-open: root.settings-open && root.settings_tab == "Agents";
+    private property <bool> agents-page-open: root.settings-pages-shown && root.settings_tab == "Agents";
     changed agents-page-open => { AgentAccess.page-shown(root.agents-page-open); }
-    private property <bool> storage-page-open: root.settings-open && root.settings_tab == "Data";
+    private property <bool> storage-page-open: root.settings-pages-shown && root.settings_tab == "Data";
     changed storage-page-open => {
         if root.storage-page-open { root.load_storage_usage(); }
         else { root.cancel_storage_usage(); }
@@ -2489,7 +2497,7 @@ export component AppWindow inherits Window {
 
         // The phone's navigation goes over the calendar, contacts and files
         // too, which keep clear of it and slide it away with their bars.
-        if root.active_view == "calendar" : WorkspaceFrame {
+        if root.active_view == "calendar" && root.startup_ready : WorkspaceFrame {
             compact: root.compact-layout;
             available-width: parent.width;
             available-height: parent.height;
@@ -2567,7 +2575,7 @@ export component AppWindow inherits Window {
         }
         }
 
-        if root.active_view == "contacts" : WorkspaceFrame {
+        if root.active_view == "contacts" && root.startup_ready : WorkspaceFrame {
             compact: root.compact-layout;
             available-width: parent.width;
             available-height: parent.height;
@@ -2678,7 +2686,7 @@ export component AppWindow inherits Window {
         }
         }
 
-        if root.active_view == "files" : WorkspaceFrame {
+        if root.active_view == "files" && root.startup_ready : WorkspaceFrame {
             compact: root.compact-layout;
             available-width: parent.width;
             available-height: parent.height;
@@ -2708,7 +2716,35 @@ export component AppWindow inherits Window {
             }
         }
 
-        if root.settings-open : WorkspaceFrame {
+        if root.startup-slow && !root.startup_ready && root.active_view != "mail" : Rectangle {
+            x: root.compact-layout ? 0px : LayoutMetrics.product-rail-width;
+            width: parent.width - self.x;
+            height: parent.height;
+            accessible-role: groupbox;
+            accessible-label: I18n.loading-local-data();
+
+            VerticalLayout {
+                width: max(240px, self.preferred-width).min(parent.width - 32px);
+                height: self.preferred-height;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                spacing: 12px;
+                Text {
+                    text: I18n.loading-local-data();
+                    color: root.muted-text;
+                    font-size: TypeScale.body;
+                    horizontal-alignment: center;
+                }
+                LoadingSkeletonBlock {
+                    height: 4px;
+                    radius: self.height / 2;
+                    base-color: root.border;
+                    highlight-color: root.accent;
+                }
+            }
+        }
+
+        if root.settings-pages-shown : WorkspaceFrame {
             compact: root.compact-layout;
             reserve-compact-navigation: root.compact-primary-nav-visible;
             available-width: parent.width;
@@ -3495,6 +3531,12 @@ export component AppWindow inherits Window {
             SyncUi.dialog = "";
             SyncUi.cancel-pairing();
         }
+    }
+
+    Timer {
+        interval: 1s;
+        running: !root.startup_ready && !root.startup-slow;
+        triggered => { root.startup-slow = true; }
     }
 
     // Keep the progressively painted shell inert until its callbacks have a
