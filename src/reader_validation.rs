@@ -419,6 +419,22 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         (app.global::<ReaderUi>().get_email_scroll_y() - end).abs() <= 1.0,
         "End must stop at the end of the message"
     );
+    // A find match near the end scrolls only as far as End does, so Up moves
+    // on from the same place (#828).
+    key(slint::platform::Key::UpArrow.into(), true);
+    key(slint::platform::Key::UpArrow.into(), false);
+    let above_end = app.global::<ReaderUi>().get_email_scroll_y();
+    key(slint::platform::Key::Home.into(), true);
+    key(slint::platform::Key::Home.into(), false);
+    app.global::<EmailReader>()
+        .invoke_find("selectable".into(), 0);
+    slint::platform::update_timers_and_animations();
+    key(slint::platform::Key::UpArrow.into(), true);
+    key(slint::platform::Key::UpArrow.into(), false);
+    assert!(
+        (app.global::<ReaderUi>().get_email_scroll_y() - above_end).abs() <= 1.0,
+        "A find match near the end must not scroll past it"
+    );
     app.global::<EmailReader>().set_reader_mode(true);
     draw("reader-long-html", 1280, 900);
     assert!(!app.global::<EmailReader>().get_body_pending());
