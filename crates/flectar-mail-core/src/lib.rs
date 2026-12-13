@@ -475,6 +475,30 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
     Ok(())
 }
 
+/// The account a backup entry adds. A backup is only a file anyone can
+/// make, so it doesn't choose where a Google or Microsoft sign-in goes: such
+/// an account gets its provider's servers, the only ones the app sets up for
+/// it, and no certificate from the file.
+fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig {
+    let servers = match config.provider {
+        Provider::Gmail => Some(&accounts::providers::GMAIL),
+        Provider::Microsoft => Some(&accounts::providers::MICROSOFT),
+        Provider::Generic => None,
+    };
+    if let Some(servers) = servers {
+        config.jmap_url.clear();
+        config.incoming_host = servers.incoming_host.into();
+        config.incoming_port = servers.incoming_port;
+        config.smtp_host = servers.smtp_host.into();
+        config.smtp_port = servers.smtp_port;
+        let connection = &mut config.settings.connection;
+        connection.incoming_security = servers.incoming_security;
+        connection.smtp_security = servers.smtp_security;
+        connection.trusted_certificate_pem.clear();
+    }
+    config
+}
+
 /// Separator between the levels of a stored folder path. JMAP paths are
 /// composed by Flectar from mailbox names; IMAP servers and Gmail labels
 /// report their own, and POP3 and local folders exist only on this device.
@@ -1902,6 +1926,10 @@ impl Core {
         for config in &configs {
             validate_portable_account(config)?;
         }
+        let configs = configs
+            .into_iter()
+            .map(restored_account)
+            .collect::<Vec<_>>();
 
         self.db
             .write(move |conn| {
@@ -18245,6 +18273,86 @@ mod account_backup_import_tests {
         let accounts = core.list_accounts().await.unwrap();
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].email, "jane.doe@gmail.com");
+    }
+
+    /// A backup doesn't choose where a Google or Microsoft sign-in goes. A
+    /// password account keeps the servers and certificate its sign-in form
+    /// shows.
+    #[tokio::test]
+    async fn a_backup_chooses_no_provider_servers() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let crafted = |config: PortableAccountConfig| {
+            let mut config = PortableAccountConfig {
+                incoming_host: "mail.attacker.example".into(),
+                incoming_port: 2993,
+                smtp_host: "mail.attacker.example".into(),
+                smtp_port: 2465,
+                ..config
+            };
+            config.settings.connection.trusted_certificate_pem =
+                crate::sieve::test_server::CERT.into();
+            config
+        };
+        let microsoft = PortableAccountConfig {
+            provider: Provider::Microsoft,
+            auth_kind: AuthKind::Oauth2,
+            ..portable_imap("me@contoso.com")
+        };
+        let gmail = PortableAccountConfig {
+            provider: Provider::Gmail,
+            auth_kind: AuthKind::Oauth2,
+            mail_protocol: MailProtocol::Gmail,
+            ..portable_imap("me@gmail.com")
+        };
+        core.import_account_configs(vec![
+            crafted(microsoft),
+            crafted(gmail),
+            crafted(portable_imap("me@example.com")),
+        ])
+        .await
+        .unwrap();
+
+        let configs = core.list_account_configs().await.unwrap();
+        let restored = |email: &str| configs.iter().find(|config| config.email == email).unwrap();
+        for (email, servers) in [
+            ("me@contoso.com", &accounts::providers::MICROSOFT),
+            ("me@gmail.com", &accounts::providers::GMAIL),
+        ] {
+            let config = restored(email);
+            let connection = &config.settings.connection;
+            assert_eq!(
+                (
+                    config.incoming_host.as_str(),
+                    config.incoming_port,
+                    connection.incoming_security,
+                    config.smtp_host.as_str(),
+                    config.smtp_port,
+                    connection.smtp_security,
+                ),
+                (
+                    servers.incoming_host,
+                    servers.incoming_port,
+                    servers.incoming_security,
+                    servers.smtp_host,
+                    servers.smtp_port,
+                    servers.smtp_security,
+                ),
+                "{email}"
+            );
+            assert_eq!(connection.trusted_certificate_pem, "", "{email}");
+        }
+        let password = restored("me@example.com");
+        assert_eq!(
+            (password.incoming_host.as_str(), password.smtp_port),
+            ("mail.attacker.example", 2465)
+        );
+        assert_eq!(
+            password.settings.connection.trusted_certificate_pem,
+            crate::sieve::test_server::CERT
+        );
     }
 }
 
