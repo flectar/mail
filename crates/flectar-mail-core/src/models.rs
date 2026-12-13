@@ -4096,6 +4096,11 @@ pub struct Settings {
     /// senders add to track clicks (`message_links::without_tracking`).
     #[serde(default = "default_true")]
     pub remove_link_tracking: bool,
+    /// Act on mail with keys that type a character, such as A to archive.
+    /// People who press them by accident turn them off, as WCAG 2.1.4 asks
+    /// of shortcuts that are a single character.
+    #[serde(default = "default_true")]
+    pub single_key_shortcuts: bool,
     /// Ask GitHub once a day whether a newer release is out. Only builds made
     /// for direct download ask; app stores and package managers update the
     /// app themselves.
@@ -4481,6 +4486,7 @@ impl Default for Settings {
             spelling_languages: None,
             unread_badge_enabled: true,
             remove_link_tracking: true,
+            single_key_shortcuts: true,
             check_for_updates: true,
             notification_scope: default_notification_scope(),
             notification_tabs: Vec::new(),

@@ -486,7 +486,10 @@ export struct EmailLink {
     width: float,
     height: float,
     url: string,
-    name: string
+    name: string,
+    // What the link shows, which `name` can differ from, as a label only
+    // screen readers say.
+    text: string,
 }
 
 // The composer uses the same bounded-tile strategy as the message renderer,
@@ -747,6 +750,15 @@ export global EmailReader {
     callback retry-images();
     in-out property <int> failed-images;
     pure callback link-at(float, float) -> string;
+    // What the link at a point shows.
+    pure callback link-text-at(float, float) -> string;
+    // A link's address as its tooltip and menus show it, which is how to
+    // read it: its site last whole, a site's name that could pass for
+    // another in ASCII, and no user name or password (#257).
+    pure callback shown-address(string) -> string;
+    // Opens a link of the message, asking first when it may not lead where
+    // its text says (#257). `text` is what the link shows.
+    callback open-link(url: string, text: string);
     // The attachment the image at a point shows, as its id, or "" when no
     // image of the message's own is there.
     pure callback image-at(float, float) -> string;
@@ -765,6 +777,7 @@ export global EmailReader {
     in-out property <float> width-ratio: 1;
     in-out property <string> destination;
     in-out property <string> context-link;
+    in-out property <string> context-link-text;
     // The attachment the image under the body's menu shows.
     in-out property <string> context-image;
     in-out property <string> query;

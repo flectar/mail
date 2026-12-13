@@ -122,8 +122,13 @@ fn is_partial_write(name: &str) -> bool {
 }
 
 /// Remove what interrupted writes left in `dir`, returning how many files.
-/// Call it only while nothing writes there.
-pub(crate) async fn remove_partial_writes(dir: impl AsRef<Path>) -> Result<usize> {
+/// Every other entry goes to `other` with its name, so a caller with more to
+/// find there reads the directory once. Call it only while nothing writes
+/// there.
+pub(crate) async fn remove_partial_writes(
+    dir: impl AsRef<Path>,
+    mut other: impl FnMut(&str, &tokio::fs::DirEntry),
+) -> Result<usize> {
     let mut entries = match tokio::fs::read_dir(dir.as_ref()).await {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -131,9 +136,13 @@ pub(crate) async fn remove_partial_writes(dir: impl AsRef<Path>) -> Result<usize
     };
     let mut removed = 0;
     while let Some(entry) = entries.next_entry().await? {
-        if entry.file_name().to_str().is_some_and(is_partial_write)
-            && entry.file_type().await?.is_file()
-        {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !is_partial_write(name) {
+            other(name, &entry);
+        } else if entry.file_type().await?.is_file() {
             tokio::fs::remove_file(entry.path()).await?;
             removed += 1;
         }
@@ -406,13 +415,19 @@ mod tests {
         tokio::fs::create_dir(dir.path().join(".folder.partial"))
             .await
             .unwrap();
-        assert_eq!(remove_partial_writes(dir.path()).await.unwrap(), 1);
+        let mut others = Vec::new();
+        let removed = remove_partial_writes(dir.path(), |name, _| others.push(name.to_owned()))
+            .await
+            .unwrap();
+        assert_eq!(removed, 1);
         for name in kept.iter().chain([&".folder.partial"]) {
             assert!(dir.path().join(name).exists(), "{name}");
         }
         assert!(!dir.path().join(".message.eml.00ab.partial").exists());
+        others.sort();
+        assert_eq!(others, [".hidden", "message.eml", "notes.partial"]);
         assert_eq!(
-            remove_partial_writes(dir.path().join("missing"))
+            remove_partial_writes(dir.path().join("missing"), |_, _| {})
                 .await
                 .unwrap(),
             0

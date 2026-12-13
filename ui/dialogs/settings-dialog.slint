@@ -4355,18 +4355,50 @@ export component SettingsDialog inherits Rectangle {
                         VerticalBox { x: root.compact ? 16px : max(24px, (shortcuts-scroll.visible-width - 920px) / 2); width: root.compact ? shortcuts-scroll.visible-width - 32px : min(920px, shortcuts-scroll.visible-width - 48px); padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px; padding-bottom: 32px; spacing: 10px;
                             SettingsPageTitle { label: @tr("Keyboard shortcuts"); title-color: root.title-color; }
                             Text { height: max(20px, self.preferred-height); text: @tr("Move through mail without leaving the keyboard."); color: root.secondary-text; font-size: TypeScale.secondary; vertical-alignment: center; wrap: word-wrap; }
+                            // Shortcuts of one character can be turned off, as WCAG 2.1.4
+                            // asks. The rows below list only the keys that work.
+                            Rectangle {
+                                vertical-stretch: 0;
+                                background: root.surface;
+                                border-radius: LayoutMetrics.corner-radius;
+                                border-width: 1px;
+                                border-color: root.border-subtle;
+                                VerticalBox {
+                                    padding: 16px;
+                                    SettingsSwitchRow {
+                                        compact: root.compact;
+                                        title: @tr("Single-key shortcuts");
+                                        // The keys are A and S in every language.
+                                        description: @tr("Act on mail with one key, such as A to archive or S to star.");
+                                        checked: Shortcuts.single-keys;
+                                        title-color: root.heading;
+                                        description-color: root.faint-text;
+                                        toggled(checked) => {
+                                            Shortcuts.single-keys = checked;
+                                            Shortcuts.set-single-keys(checked);
+                                        }
+                                    }
+                                }
+                            }
                             ShortcutSection { vertical-stretch: 0; title: @tr("Mail"); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading;
                                 ShortcutRow { title: @tr("Compose a new message"); keys: [Shortcuts.compose]; title-color: root.body-text; separator-color: root.faint-text; }
+                                ShortcutRow { title: @tr("Reply"); keys: [Shortcuts.reply]; title-color: root.body-text; separator-color: root.faint-text; }
+                                ShortcutRow { title: @tr("Reply all"); keys: [Shortcuts.reply-all]; title-color: root.body-text; separator-color: root.faint-text; }
+                                ShortcutRow { title: @tr("Forward"); keys: KeyboardKeys.apple ? [Shortcuts.forward] : [Shortcuts.forward, Shortcuts.forward-alternate]; title-color: root.body-text; separator-color: root.faint-text; }
                                 ShortcutRow { title: @tr("Edit a message as new"); keys: [Shortcuts.edit-as-new]; title-color: root.body-text; separator-color: root.faint-text; }
                                 ShortcutRow { title: @tr("Show a message's source"); keys: [Shortcuts.message-source]; title-color: root.body-text; separator-color: root.faint-text; }
                                 ShortcutRow { title: @tr("Take back a message just sent"); keys: [Shortcuts.undo]; title-color: root.body-text; separator-color: root.faint-text; }
                                 ShortcutRow { title: @tr("Check for new mail"); keys: [Shortcuts.check-mail]; title-color: root.body-text; separator-color: root.faint-text; }
                                 ShortcutRow { title: @tr("Check every account for new mail"); keys: KeyboardKeys.apple ? [Shortcuts.check-all-mail, Shortcuts.check-all-mail-alternate] : [Shortcuts.check-all-mail]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Search mail"); keys: [Shortcuts.search, Shortcuts.search-alternate]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Archive"); keys: [Shortcuts.archive]; title-color: root.body-text; separator-color: root.faint-text; }
+                                ShortcutRow { title: @tr("Search mail"); keys: Shortcuts.single-keys ? [Shortcuts.search, Shortcuts.search-alternate] : [Shortcuts.search]; title-color: root.body-text; separator-color: root.faint-text; }
+                                if Shortcuts.single-keys || KeyboardKeys.apple : ShortcutRow { title: @tr("Mark as read or unread"); keys: !KeyboardKeys.apple ? [Shortcuts.toggle-read] : Shortcuts.single-keys ? [Shortcuts.toggle-read, Shortcuts.toggle-read-alternate] : [Shortcuts.toggle-read-alternate]; title-color: root.body-text; separator-color: root.faint-text; }
+                                if Shortcuts.single-keys : ShortcutRow { title: @tr("Mark as read"); keys: [Shortcuts.mark-read]; title-color: root.body-text; separator-color: root.faint-text; }
+                                if Shortcuts.single-keys : ShortcutRow { title: @tr("Mark as unread"); keys: [Shortcuts.mark-unread]; title-color: root.body-text; separator-color: root.faint-text; }
+                                ShortcutRow { title: @tr("Star or remove star"); keys: Shortcuts.single-keys ? [Shortcuts.toggle-star, Shortcuts.toggle-star-alternate] : [Shortcuts.toggle-star-alternate]; title-color: root.body-text; separator-color: root.faint-text; }
+                                if Shortcuts.single-keys : ShortcutRow { title: @tr("Archive"); keys: [Shortcuts.archive]; title-color: root.body-text; separator-color: root.faint-text; }
                                 ShortcutRow { title: @tr("Move to a folder"); keys: [Shortcuts.move-to]; title-color: root.body-text; separator-color: root.faint-text; }
                                 ShortcutRow { title: @tr("Copy to a folder"); keys: [Shortcuts.copy-to]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Move to spam"); keys: [Shortcuts.spam]; title-color: root.body-text; separator-color: root.faint-text; }
+                                if Shortcuts.single-keys : ShortcutRow { title: @tr("Move to spam"); keys: [Shortcuts.spam]; title-color: root.body-text; separator-color: root.faint-text; }
                                 ShortcutRow { title: @tr("Move to trash"); keys: [Shortcuts.trash]; title-color: root.body-text; separator-color: root.faint-text; }
                             }
                             ShortcutSection { vertical-stretch: 0; title: @tr("Navigation"); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading;

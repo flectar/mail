@@ -54,6 +54,7 @@ mod tests {
         assert!(d.spelling_enabled);
         assert_eq!(d.spelling_languages, None);
         assert!(d.remove_link_tracking);
+        assert!(d.single_key_shortcuts);
         assert_eq!(d.workspace_layout, "default");
         assert_eq!(d.compose_font, "default");
         assert_eq!(d.compose_text_size, "normal");
@@ -119,6 +120,7 @@ mod tests {
         s.spelling_enabled = false;
         s.spelling_languages = Some(vec!["en_GB".into(), "de_DE".into()]);
         s.remove_link_tracking = false;
+        s.single_key_shortcuts = false;
         set(&c, &s).unwrap();
 
         let back = get(&c).unwrap();
@@ -148,6 +150,7 @@ mod tests {
         assert!(!back.spelling_enabled);
         assert_eq!(back.spelling_languages, s.spelling_languages);
         assert!(!back.remove_link_tracking);
+        assert!(!back.single_key_shortcuts);
         assert_eq!(
             back.signature_defaults
                 .get("1")
@@ -186,6 +189,7 @@ mod tests {
         assert!(s.spelling_enabled);
         assert_eq!(s.spelling_languages, None);
         assert!(s.remove_link_tracking);
+        assert!(s.single_key_shortcuts);
         assert_eq!(s.workspace_layout, "default");
         assert_eq!(s.first_weekday, crate::models::FirstWeekday::Automatic);
         assert_eq!(s.theme_preset, "default");

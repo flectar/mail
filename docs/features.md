@@ -63,6 +63,20 @@ Opening an unread message marks it read. **Mark messages as read** in Settings �
 General can wait 2 or 5 seconds instead, so messages you only pass over, such
 as with the arrow keys, stay unread. **Never** leaves marking to you.
 
+From the keyboard, **M** marks the message read or unread, and **S** stars it
+or takes its star away. **Shift+I** marks it read, **Shift+U** marks it unread
+and **Insert** stars it too. With messages checked, **M** marks them all read,
+or all unread when they're all read already, and **S** stars them all, or takes
+all their stars away when they all have one. **Ctrl+R** replies,
+**Ctrl+Shift+R** replies to everyone, and **Ctrl+L** or **Ctrl+Shift+F**
+forwards. On a Mac they're **Command-R**, **Shift-Command-R** and
+**Shift-Command-F**, **Shift-Command-U** marks mail read or unread too, and
+**Shift-Command-L** stars it in place of **Insert**.
+
+Settings → Keyboard shortcuts lists every key. Letter keys, such as **A** to
+archive or **M**, and **/** for search can be turned off there with
+**Single-key shortcuts**, for when they get pressed by accident.
+
 To mark everything in a mailbox read, right-click it in the sidebar, or press
 and hold it on a phone, and choose **Mark all as read…**. In an Inbox, a folder
 or a Gmail label this happens on the server too, including older mail this
@@ -1279,6 +1293,26 @@ tools also remove go. Links to unsubscribe or to view a message in a browser
 keep theirs, since those pages need them to know who you are, as do links a
 security service has wrapped and a few sites known to need them. **Remove
 tracking from links** in Settings → General keeps every link as it came.
+
+Pointing at a link shows its address under the message, and on a phone a long
+press on a link shows it above the link's menu. The address leaves out any
+user name and password, which can make its start look like another site, and
+a site name longer than 64 characters loses its start rather than its end,
+which says whose site it is.
+
+Before a link opens, Flectar Mail checks where it goes. When the link's text
+is an address on another site than the one it opens, such as
+`https://www.paypal.com` on a link to another site, it asks whether to go to
+the site the text names, go to the link's own site anyway, or cancel. Senders
+sometimes do this to see who clicks, and scams do it to pass for a site you
+trust. A link to a numeric address on the internet gets a stronger warning.
+Links that a mail service's link checker wraps, such as Microsoft Safe Links
+or Proofpoint URL Defense, are compared by where they lead.
+
+A site whose name has letters that could pass for others, such as Cyrillic
+letters that look Latin in `аррӏе.com`, shows in ASCII instead, as
+`xn--80ak6aa92e.com`, and Flectar Mail asks before opening it. Other names,
+such as `bücher.de` or `пример.рф`, show as written.
 
 ## Calendar invitations
 

@@ -1737,6 +1737,14 @@ pub async fn fetch_internal_dates(
     .await
 }
 
+/// Whether a message the server says is `size` bytes, its RFC822.SIZE at
+/// header sync, is larger than this app keeps (`MAX_CACHED_MESSAGE_BYTES`).
+/// [`fetch_full`] has the whole message in memory before its length can be
+/// checked, so such a message isn't fetched.
+pub(crate) fn too_large_to_fetch(size: i64) -> bool {
+    usize::try_from(size).map_or(true, |size| size > crate::MAX_CACHED_MESSAGE_BYTES)
+}
+
 /// Full raw RFC 5322 bytes of one message.
 pub async fn fetch_full(session: &mut Session, uid: u32) -> Result<Option<Vec<u8>>> {
     with_deadline(

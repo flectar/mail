@@ -1201,43 +1201,44 @@ pub fn foreground_busy(conn: &Connection) -> Result<bool> {
     )?)
 }
 
+/// The newest message of each conversation in `?1`, a JSON array of ids,
+/// when it is received mail from `?2` on, its body is unread, no code was
+/// found in its subject and preview, and no retry of its body waits past
+/// `?3`. Each conversation's newest message is looked up first, by its key.
+/// The rest then reads those messages or the mail since `?2`, whichever the
+/// planner picks, and never a table once for each row of another.
+const PENDING_CODE_BODIES_SQL: &str = "
+    SELECT m.id, m.account_id, m.subject, m.snippet
+    FROM messages m
+    LEFT JOIN sync_failures sf ON sf.stage = 'content' AND sf.message_id = m.id
+    WHERE m.id IN (
+            SELECT (SELECT id FROM messages
+                    WHERE thread_id = c.value ORDER BY date DESC LIMIT 1)
+            FROM json_each(?1) c)
+      AND m.body_state = 'none' AND m.verification_code IS NULL
+      AND m.is_outgoing = 0 AND m.is_draft = 0 AND m.date >= ?2
+      AND (sf.id IS NULL OR sf.next_retry_at IS NULL OR sf.next_retry_at <= ?3)
+    ORDER BY m.date DESC";
+
 /// The newest message of each of `thread_ids` when it is received mail from
 /// `since` on, its body is unread, no code was found in its subject and
 /// preview, and reading its body has not failed recently:
-/// (message, account, subject, snippet).
+/// (message, account, subject, snippet), newest first.
 pub fn pending_code_bodies(
     conn: &Connection,
     thread_ids: &[i64],
     since: i64,
 ) -> Result<Vec<(i64, i64, String, String)>> {
-    let mut found: Vec<(i64, i64, String, String)> = Vec::new();
-    // Plain `prepare`: the placeholder count varies per call.
-    for chunk in thread_ids.chunks(500) {
-        let placeholders = vec!["?"; chunk.len()].join(",");
-        let mut stmt = conn.prepare(&format!(
-            "SELECT m.id, m.account_id, m.subject, m.snippet
-             FROM threads t
-             JOIN messages m ON m.id = (
-               SELECT id FROM messages WHERE thread_id = t.id ORDER BY date DESC LIMIT 1)
-             LEFT JOIN sync_failures sf ON sf.stage = 'content' AND sf.message_id = m.id
-             WHERE t.id IN ({placeholders})
-               AND m.body_state = 'none' AND m.verification_code IS NULL
-               AND m.is_outgoing = 0 AND m.is_draft = 0 AND m.date >= ?
-               AND (sf.id IS NULL OR sf.next_retry_at IS NULL OR sf.next_retry_at <= ?)
-             ORDER BY m.date DESC"
-        ))?;
-        let values = chunk
-            .iter()
-            .copied()
-            .chain([since, now_ms()])
-            .collect::<Vec<_>>();
-        found.extend(
-            stmt.query_map(rusqlite::params_from_iter(values), |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?,
-        );
+    if thread_ids.is_empty() {
+        return Ok(Vec::new());
     }
+    let ids = serde_json::to_string(thread_ids)?;
+    let mut stmt = conn.prepare_cached(PENDING_CODE_BODIES_SQL)?;
+    let found = stmt
+        .query_map(params![ids, since, now_ms()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(found)
 }
 
@@ -2869,7 +2870,17 @@ mod tests {
         let (sent, _) = seed(now, "is_outgoing = 1");
         let (coded, _) = seed(now, "verification_code = '482913'");
         let (read, _) = seed(now, "body_state = 'cached'");
-        let threads = [fresh, old, sent, coded, read];
+        // The newest message of a conversation decides, here the answer sent
+        // to a message that would otherwise be read.
+        let (answered, _) = seed(now - 1, "");
+        conn.execute(
+            "INSERT INTO messages (thread_id, account_id, folder_id, uid, message_id, subject,
+                                   date, is_outgoing)
+             VALUES (?1, 1, 1, 9000, 'answer', 'Re: Verify your device', ?2, 1)",
+            params![answered, now],
+        )
+        .unwrap();
+        let threads = [fresh, old, sent, coded, read, answered];
         let wanted = pending_code_bodies(&conn, &threads, since).unwrap();
         assert_eq!(
             wanted
@@ -2886,6 +2897,79 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// `count` conversations of one received message each, with ids from
+    /// `first` on and dates a millisecond apart from `date` on. A message
+    /// has its conversation's id.
+    fn seed_conversations(conn: &Connection, first: i64, count: i64, date: i64) {
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?2 - 1)
+             INSERT INTO threads (id, account_id, subject_norm, unread_count, last_message_at)
+             SELECT ?1 + i, 1, 'verify your device', 1, ?3 + i FROM n",
+            params![first, count, date],
+        )
+        .unwrap();
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?2 - 1)
+             INSERT INTO messages (id, thread_id, account_id, folder_id, uid, message_id,
+                                   subject, from_addr, date)
+             SELECT ?1 + i, ?1 + i, 1, 1, ?1 + i, 'mid-' || (?1 + i), 'Verify your device',
+                    'noreply@acme.test', ?3 + i FROM n",
+            params![first, count, date],
+        )
+        .unwrap();
+    }
+
+    /// The lookup runs on every mail change. With statistics from before a
+    /// batch of new mail, an earlier form of it read every conversation once
+    /// for each recent message, which kept the reader busy for seconds.
+    #[test]
+    fn code_bodies_are_found_in_steps_that_follow_the_mail_asked_about() {
+        use rusqlite::StatementStatus;
+        const NEW_MAIL: i64 = 3_000;
+        let now = now_ms();
+        let since = now - 24 * 60 * 60 * 1000;
+        for (statistics, before, after) in [
+            ("no statistics", false, false),
+            ("statistics from before the new mail", true, false),
+            ("current statistics", false, true),
+        ] {
+            let conn = testutil::conn();
+            testutil::seed_account(&conn);
+            seed_conversations(&conn, 1, 200, since - 30 * 24 * 60 * 60 * 1000);
+            if before {
+                conn.execute_batch("ANALYZE").unwrap();
+            }
+            seed_conversations(&conn, 10_001, NEW_MAIL, now - 60_000);
+            if after {
+                conn.execute_batch("ANALYZE").unwrap();
+            }
+            for asked in [1, 200, 500] {
+                // The newest conversations, newest first.
+                let newest = (0..asked)
+                    .map(|back| 10_000 + NEW_MAIL - back)
+                    .collect::<Vec<_>>();
+                let found = pending_code_bodies(&conn, &newest, since).unwrap();
+                assert_eq!(
+                    found
+                        .iter()
+                        .map(|(message, ..)| *message)
+                        .collect::<Vec<_>>(),
+                    newest,
+                    "{statistics}"
+                );
+                // The statement the lookup ran counts the steps it took.
+                // Reading a row takes about twenty of them.
+                let lookup = conn.prepare_cached(PENDING_CODE_BODIES_SQL).unwrap();
+                assert_eq!(lookup.reset_status(StatementStatus::Run), 1);
+                let steps = i64::from(lookup.reset_status(StatementStatus::VmStep));
+                assert!(
+                    steps <= 100 * (asked + NEW_MAIL),
+                    "{steps} steps for {asked} conversations with {statistics}"
+                );
+            }
+        }
     }
 
     #[test]
