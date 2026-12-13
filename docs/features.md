@@ -1284,6 +1284,36 @@ without showing it, such as with a rule. A long list shows the first two
 receipts and a button for the rest. Deleting a receipt keeps what it said on
 your message.
 
+## Links
+
+Links in mail open and copy without the codes senders add to track your
+clicks, such as `utm_source`, `fbclid` or `gclid`, and the address shown when
+you point at a link leaves them out too. Only codes that browsers and privacy
+tools also remove go. Links to unsubscribe or to view a message in a browser
+keep theirs, since those pages need them to know who you are, as do links a
+security service has wrapped and a few sites known to need them. **Remove
+tracking from links** in Settings → General keeps every link as it came.
+
+Pointing at a link shows its address under the message, and on a phone a long
+press on a link shows it above the link's menu. The address leaves out any
+user name and password, which can make its start look like another site, and
+a site name longer than 64 characters loses its start rather than its end,
+which says whose site it is.
+
+Before a link opens, Flectar Mail checks where it goes. When the link's text
+is an address on another site than the one it opens, such as
+`https://www.paypal.com` on a link to another site, it asks whether to go to
+the site the text names, go to the link's own site anyway, or cancel. Senders
+sometimes do this to see who clicks, and scams do it to pass for a site you
+trust. A link to a numeric address on the internet gets a stronger warning.
+Links that a mail service's link checker wraps, such as Microsoft Safe Links
+or Proofpoint URL Defense, are compared by where they lead.
+
+A site whose name has letters that could pass for others, such as Cyrillic
+letters that look Latin in `аррӏе.com`, shows in ASCII instead, as
+`xn--80ak6aa92e.com`, and Flectar Mail asks before opening it. Other names,
+such as `bücher.de` or `пример.рф`, show as written.
+
 ## Calendar invitations
 
 A message with an invitation shows a card above it with the event's day and
@@ -1308,6 +1338,14 @@ message really comes from them, since a sender's address alone is easy to forge.
 Any other invitation waits in its message, and answering it adds it. An event
 only shared with you, rather than an invitation, has **Add to calendar**, and
 invitations in imported mail wait for an answer too.
+
+Calendar files attached to a message, such as tickets and bookings, get the
+same card. Besides text/calendar, the type invitations use, that's
+application/ics files and `.ics` files sent as application/octet-stream, up to
+1 MiB each. When a file holds several events, the card shows the first and says
+how many more there are, and its button adds them all. An invitation also
+attached as a file shows one card, and calendars inside a forwarded message
+stay that message's files.
 
 The card also shows updates, cancellations, and answers to your own
 invitations. A cancelled event offers **Remove from calendar**, which takes it

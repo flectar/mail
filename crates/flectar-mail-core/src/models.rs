@@ -4092,6 +4092,10 @@ pub struct Settings {
     /// the taskbar, a Linux dock or a phone's home screen.
     #[serde(default = "default_true")]
     pub unread_badge_enabled: bool,
+    /// Show, copy and open links in mail without the query parameters
+    /// senders add to track clicks (`message_links::without_tracking`).
+    #[serde(default = "default_true")]
+    pub remove_link_tracking: bool,
     /// Act on mail with keys that type a character, such as A to archive.
     /// People who press them by accident turn them off, as WCAG 2.1.4 asks
     /// of shortcuts that are a single character.
@@ -4481,6 +4485,7 @@ impl Default for Settings {
             spelling_enabled: true,
             spelling_languages: None,
             unread_badge_enabled: true,
+            remove_link_tracking: true,
             single_key_shortcuts: true,
             check_for_updates: true,
             notification_scope: default_notification_scope(),
@@ -4775,6 +4780,9 @@ pub struct InvitationCard {
     pub kept_out: bool,
     /// The titles of the user's other events at the same time.
     pub conflicts: Vec<String>,
+    /// How many other events the message's calendar holds, such as the other
+    /// tickets of an order. Adding the event adds them too.
+    pub more_events: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]

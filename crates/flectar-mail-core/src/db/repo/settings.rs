@@ -53,6 +53,7 @@ mod tests {
         assert!(d.suggest_learned_contacts);
         assert!(d.spelling_enabled);
         assert_eq!(d.spelling_languages, None);
+        assert!(d.remove_link_tracking);
         assert!(d.single_key_shortcuts);
         assert_eq!(d.workspace_layout, "default");
         assert_eq!(d.compose_font, "default");
@@ -118,6 +119,7 @@ mod tests {
         s.active_mail_profile = Some("work".into());
         s.spelling_enabled = false;
         s.spelling_languages = Some(vec!["en_GB".into(), "de_DE".into()]);
+        s.remove_link_tracking = false;
         s.single_key_shortcuts = false;
         set(&c, &s).unwrap();
 
@@ -147,6 +149,7 @@ mod tests {
         assert_eq!(back.active_mail_profile.as_deref(), Some("work"));
         assert!(!back.spelling_enabled);
         assert_eq!(back.spelling_languages, s.spelling_languages);
+        assert!(!back.remove_link_tracking);
         assert!(!back.single_key_shortcuts);
         assert_eq!(
             back.signature_defaults
@@ -185,6 +188,7 @@ mod tests {
         assert!(s.suggest_learned_contacts);
         assert!(s.spelling_enabled);
         assert_eq!(s.spelling_languages, None);
+        assert!(s.remove_link_tracking);
         assert!(s.single_key_shortcuts);
         assert_eq!(s.workspace_layout, "default");
         assert_eq!(s.first_weekday, crate::models::FirstWeekday::Automatic);
