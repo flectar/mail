@@ -178,8 +178,94 @@ fn sqlite_cache_usage(conn: &Connection) -> Result<SqliteCacheUsage> {
     })
 }
 
+/// A statement that takes this long holds up what waits behind it for its
+/// connection for longer than a few frames.
+const SLOW_STATEMENT: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Have `report` told of each statement on `conn` that takes `slow` or
+/// longer: its text as [`statement_shape`] gives it, how long it took, and
+/// how many steps it took through a table without an index.
+fn report_slow_statements(
+    conn: &mut Connection,
+    slow: std::time::Duration,
+    mut report: impl FnMut(&str, std::time::Duration, i32) + Send + 'static,
+) -> Result<()> {
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    conn.trace_v2(
+        TraceEventCodes::SQLITE_TRACE_PROFILE,
+        Some(move |event: TraceEvent<'_>| {
+            if let TraceEvent::Profile(statement, took) = event
+                && took >= slow
+            {
+                let scanned = statement.get_status(rusqlite::StatementStatus::FullscanStep);
+                report(&statement_shape(&statement.sql()), took, scanned);
+            }
+        }),
+    )?;
+    Ok(())
+}
+
+/// A statement's text for a report: on one line, without what its quoted
+/// values say, and cut where it gets long. The values it binds were never in
+/// it.
+fn statement_shape(sql: &str) -> String {
+    const LONGEST: usize = 400;
+    let mut shape = String::new();
+    let mut length = 0;
+    let mut chars = sql.trim().chars().peekable();
+    while let Some(next) = chars.next() {
+        if length >= LONGEST {
+            shape.push('…');
+            break;
+        }
+        if next == '\'' {
+            // A quote in a value is written twice.
+            while let Some(inside) = chars.next() {
+                if inside == '\'' && chars.next_if_eq(&'\'').is_none() {
+                    break;
+                }
+            }
+            shape.push_str("'?'");
+            length += 3;
+        } else if next.is_whitespace() {
+            while chars.next_if(|other| other.is_whitespace()).is_some() {}
+            shape.push(' ');
+            length += 1;
+        } else {
+            shape.push(next);
+            length += 1;
+        }
+    }
+    shape
+}
+
+/// Tells whoever reads diagnostics of a slow statement on one of the app's
+/// stores, and of the thread it held up.
+fn slow_statement(shape: &str, took: std::time::Duration, scanned: i32) {
+    let took_ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+    let thread = std::thread::current();
+    let thread = thread.name().unwrap_or("a thread without a name");
+    tracing::warn!(
+        took_ms,
+        scanned,
+        thread,
+        statement = shape,
+        "slow database statement"
+    );
+    crate::events::sync_diagnostic(
+        "slow_statement",
+        None,
+        &format!("{took_ms} ms on {thread}, {scanned} steps without an index: {shape}"),
+    );
+}
+
 fn open_connection(path: &Path, kind: StoreKind) -> Result<Connection> {
-    let conn = Connection::open(path)?;
+    let mut conn = Connection::open(path)?;
+    // Timing every statement costs two clock reads each, so only where
+    // someone reads the result.
+    if crate::events::diagnostics_enabled() || tracing::enabled!(tracing::Level::WARN) {
+        report_slow_statements(&mut conn, SLOW_STATEMENT, slow_statement)?;
+    }
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
     // Treat the database as data, never executable configuration. Defensive
     // mode blocks dangerous schema/file pragmas and an untrusted schema keeps
@@ -624,6 +710,63 @@ pub(crate) mod testutil {
         .unwrap();
         let msg_id = c.last_insert_rowid();
         (thread_id, msg_id)
+    }
+}
+
+#[cfg(test)]
+mod slow_statement_tests {
+    use super::{report_slow_statements, statement_shape};
+    use rusqlite::Connection;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    #[test]
+    fn a_reported_statement_keeps_its_shape_and_not_its_quoted_values() {
+        assert_eq!(
+            statement_shape(
+                "SELECT id\n  FROM messages\n  WHERE subject = 'It''s ''here''' AND folder_id = ?1\n"
+            ),
+            "SELECT id FROM messages WHERE subject = '?' AND folder_id = ?1"
+        );
+        assert_eq!(statement_shape("SELECT '' || 'né'"), "SELECT '?' || '?'");
+        let long = statement_shape(&format!("SELECT {}1", "1, ".repeat(400)));
+        assert_eq!(long.chars().count(), 401);
+        assert!(long.ends_with("1, 1, …"), "{long}");
+    }
+
+    #[test]
+    fn statements_as_slow_as_asked_are_reported_with_their_scans() {
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let watched = |slow: Duration| {
+            let mut conn = Connection::open_in_memory().unwrap();
+            let kept = Arc::clone(&reports);
+            report_slow_statements(&mut conn, slow, move |shape, _, scanned| {
+                kept.lock().unwrap().push((shape.to_owned(), scanned));
+            })
+            .unwrap();
+            conn.execute_batch(
+                "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);
+                 INSERT INTO notes (body) VALUES ('first'), ('second'), ('third');",
+            )
+            .unwrap();
+            reports.lock().unwrap().clear();
+            let count = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+            assert_eq!(count("SELECT COUNT(*) FROM notes WHERE body = 'second'"), 1);
+            assert_eq!(count("SELECT COUNT(*) FROM notes WHERE id = 2"), 1);
+            std::mem::take(&mut *reports.lock().unwrap())
+        };
+
+        let all = watched(Duration::ZERO);
+        assert_eq!(all.len(), 2, "{all:?}");
+        // The first read every row to find its note, the second went to it.
+        assert_eq!(all[0].0, "SELECT COUNT(*) FROM notes WHERE body = '?'");
+        assert!(all[0].1 > 0, "{all:?}");
+        assert_eq!(
+            all[1],
+            ("SELECT COUNT(*) FROM notes WHERE id = 2".to_owned(), 0)
+        );
+
+        assert!(watched(Duration::from_secs(3600)).is_empty());
     }
 }
 
