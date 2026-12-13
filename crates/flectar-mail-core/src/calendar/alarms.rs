@@ -311,7 +311,7 @@ pub fn parse(calendar: &str) -> EventAlarms {
         match key.as_str() {
             "BEGIN" => {
                 depth += 1;
-                if depth == 1 && value.trim().eq_ignore_ascii_case("VALARM") {
+                if depth == 1 && is_alarm(value) {
                     alarm = Some(Draft::default());
                     current.alarms.get_or_insert_with(Vec::new);
                 }
@@ -350,6 +350,34 @@ pub fn parse(calendar: &str) -> EventAlarms {
         }
     }
     found
+}
+
+/// Whether a BEGIN line's value, as [`split_prop`] gives it, opens a VALARM:
+/// in any case and with space around it. [`parse`] and [`strip`] both go by
+/// it, so that a calendar stripped of its alarms has none left to read.
+fn is_alarm(value: &str) -> bool {
+    value.trim().eq_ignore_ascii_case("VALARM")
+}
+
+/// Leave out of `lines`, the unfolded lines of a calendar or of one of its
+/// components, every VALARM with the components it holds: each one
+/// [`parse`] reads, however its BEGIN and END lines are written, and any
+/// other, such as one outside an event.
+pub(super) fn strip(lines: &mut Vec<String>) {
+    // How deep in the alarm being left out: 1 in it, more in one of its
+    // own components, such as a place (RFC 9074 §8).
+    let mut depth = 0usize;
+    lines.retain(|line| match split_prop(line) {
+        Some((key, _, value)) if key == "BEGIN" && (depth > 0 || is_alarm(value)) => {
+            depth += 1;
+            false
+        }
+        Some((key, ..)) if key == "END" && depth > 0 => {
+            depth -= 1;
+            false
+        }
+        _ => depth == 0,
+    });
 }
 
 /// A VALARM being read.

@@ -417,9 +417,12 @@ fn named(name: Option<&str>, email: &str) -> String {
         .to_owned()
 }
 
-/// A meeting link the card opens: a web address.
+/// A meeting link the card opens: a web address, and not one that hides its
+/// site (see [`crate::renderer::hides_its_site`]).
 fn web_link(url: &str) -> bool {
-    url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "https" | "http"))
+    url::Url::parse(url).is_ok_and(|url| {
+        matches!(url.scheme(), "https" | "http") && !crate::renderer::hides_its_site(&url)
+    })
 }
 
 fn apply(reader: &ReaderRef, card: &InvitationCard) {
@@ -581,6 +584,8 @@ mod tests {
         assert!(!web_link("javascript:alert(1)"));
         assert!(!web_link("file:///etc/passwd"));
         assert!(!web_link("Room 4"));
+        assert!(!web_link("https://meet.example.com@phish.example/abc"));
+        assert!(!web_link("https://user:secret@meet.example.com/abc"));
     }
 
     #[test]
