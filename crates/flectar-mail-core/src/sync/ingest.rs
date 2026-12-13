@@ -154,7 +154,7 @@ impl Importer {
             has_attachments: delivery.has_attachments,
             size: delivery.size,
             snippet: String::new(),
-            references: headers.references.clone(),
+            references: headers.reference_chain.clone(),
             list_unsubscribe: headers.list_unsubscribe.clone(),
             list_unsubscribe_post: headers.list_unsubscribe_post.clone(),
             list_id: headers.list_id.clone(),

@@ -110,6 +110,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/085_scheduled_mail_as_drafts.sql")),
     Migration::Plain(include_str!("migrations/086_html_bodies_read_again.sql")),
     Migration::Plain(include_str!("migrations/087_kept_contacts_by_account.sql")),
+    Migration::Plain(include_str!("migrations/088_reference_order.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 

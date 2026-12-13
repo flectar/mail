@@ -39,6 +39,7 @@ import { SidebarViewsUi } from "../sidebar-views.slint";
 import { SidebarGroupLabel, SidebarSearch } from "../components/sidebar-controls.slint";
 import { SidebarStyle } from "../components/sidebar-row.slint";
 import { Shortcuts } from "../shortcuts.slint";
+import { LinkTracking } from "../link-tracking.slint";
 import { ReaderWindows } from "../reader-ui.slint";
 import { KeyboardKeys } from "../components/kbd.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
@@ -1131,32 +1132,33 @@ export component SettingsDialog inherits Rectangle {
                 + " " + @tr("mark read opened delay receipts")
             : card == 6 ? @tr("Calendar") + " " + @tr("Add invitations to my calendar")
             : card == 7 ? @tr("Remote images")
-            : card == 8 ? @tr("Send new messages from") + " " + @tr("Font") + " " + @tr("Text size")
+            : card == 8 ? @tr("Links") + " " + @tr("Remove tracking from links") + " " + @tr("links tracking utm clicks")
+            : card == 9 ? @tr("Send new messages from") + " " + @tr("Font") + " " + @tr("Text size")
                 + (WindowChrome.available ? " " + @tr("Write in a new window") : "")
                 + (root.spelling_available ? " " + @tr("Check spelling") + " " + @tr("spelling spell check dictionary misspelled words") : "")
                 + " " + @tr("writing default text style font typeface text size")
                 + " " + @tr("send new messages from account sender address")
-            : card == 9 ? @tr("Sending") + " " + @tr("Undo send") + " " + @tr("sending undo send delay take back")
-            : card == 10 ? @tr("Large files")
+            : card == 10 ? @tr("Sending") + " " + @tr("Undo send") + " " + @tr("sending undo send delay take back")
+            : card == 11 ? @tr("Large files")
                 + " " + @tr("large files share by link cloud storage nextcloud owncloud google drive onedrive expiry password")
-            : card == 11 ? @tr("Language and time") + " " + @tr("Display language") + " " + @tr("Time format")
+            : card == 12 ? @tr("Language and time") + " " + @tr("Display language") + " " + @tr("Time format")
                 + " " + @tr("First day of week")
                 + " " + @tr("first day of week start calendar date pickers message list sunday monday saturday")
-            : card == 12 ? (!root.integrations_available ? ""
+            : card == 13 ? (!root.integrations_available ? ""
                 : @tr("System integration")
                     + (root.tray_supported ? " " + @tr("Show tray icon") + " " + @tr("Minimize to tray on close") : " " + @tr("Keep running in the background"))
                     + (root.launch_at_login_available ? " " + @tr("Start automatically") + " " + (root.tray_supported ? @tr("Start minimized to tray") : @tr("Start in the background")) : "")
                     + (DefaultEmailApp.status != "" ? " " + @tr("Default email app") : "")
                     + " " + @tr("system integration tray icon notification area close window minimized start automatically default email app mailto links"))
-            : card == 13 ? @tr("Sync and notifications") + " " + @tr("Check for new mail")
+            : card == 14 ? @tr("Sync and notifications") + " " + @tr("Check for new mail")
                 + (SystemNotifications.availability != "" ? " " + root.notifications-title : "")
-            : card == 14 ? (RendererSettings.available ? @tr("Renderer") : "")
+            : card == 15 ? (RendererSettings.available ? @tr("Renderer") : "")
             : (root.download_directory_available ? @tr("Download location") : "");
     }
 
     // The tab a card of the General page is on.
     pure function general-card-tab(card: int) -> int {
-        return card <= 4 ? 0 : card <= 7 ? 1 : card <= 10 ? 2 : 3;
+        return card <= 4 ? 0 : card <= 8 ? 1 : card <= 11 ? 2 : 3;
     }
 
     // A search finds a card by its own words, or all of a tab's cards by
@@ -1171,9 +1173,10 @@ export component SettingsDialog inherits Rectangle {
         return tab == 0 ? root.general-card-matches(0) || root.general-card-matches(1) || root.general-card-matches(2)
                 || root.general-card-matches(3) || root.general-card-matches(4)
             : tab == 1 ? root.general-card-matches(5) || root.general-card-matches(6) || root.general-card-matches(7)
-            : tab == 2 ? root.general-card-matches(8) || root.general-card-matches(9) || root.general-card-matches(10)
-            : root.general-card-matches(11) || root.general-card-matches(12) || root.general-card-matches(13)
-                || root.general-card-matches(14) || root.general-card-matches(15);
+                || root.general-card-matches(8)
+            : tab == 2 ? root.general-card-matches(9) || root.general-card-matches(10) || root.general-card-matches(11)
+            : root.general-card-matches(12) || root.general-card-matches(13) || root.general-card-matches(14)
+                || root.general-card-matches(15) || root.general-card-matches(16);
     }
 
     // Whether a search found any card of the General page, rather than the
@@ -1208,7 +1211,7 @@ export component SettingsDialog inherits Rectangle {
                 + " " + root.general-card-terms(6) + " " + root.general-card-terms(7) + " " + root.general-card-terms(8)
                 + " " + root.general-card-terms(9) + " " + root.general-card-terms(10) + " " + root.general-card-terms(11)
                 + " " + root.general-card-terms(12) + " " + root.general-card-terms(13) + " " + root.general-card-terms(14)
-                + " " + root.general-card-terms(15)
+                + " " + root.general-card-terms(15) + " " + root.general-card-terms(16)
             : section == "Accounts"
             ? @tr("accounts profiles personal work colors providers gmail outlook imap pop3 jmap caldav carddav mail history server oauth security signatures")
                 + " " + @tr("signature separator line dashes --")
@@ -2224,6 +2227,35 @@ export component SettingsDialog inherits Rectangle {
                                         }
                                     }
                                 }
+
+                                if root.general-card-shown(8) : Rectangle {
+                                    height: self.preferred-height;
+                                    background: root.surface;
+                                    border-radius: LayoutMetrics.corner-radius;
+                                    border-width: 1px;
+                                    border-color: root.border-subtle;
+                                    VerticalBox {
+                                        padding-top: 18px;
+                                        padding-right: 20px;
+                                        padding-bottom: 18px;
+                                        padding-left: 20px;
+                                        spacing: 7px;
+                                        Text { text: @tr("Links"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
+                                        SettingsSwitchRow {
+                                            compact: root.compact;
+                                            title: @tr("Remove tracking from links");
+                                            // "utm_source" is part of web addresses; it stays as it is.
+                                            description: @tr("Links in mail open and copy without the codes senders add to track clicks, such as utm_source.");
+                                            checked: LinkTracking.remove;
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            toggled(checked) => {
+                                                LinkTracking.remove = checked;
+                                                LinkTracking.set-remove(checked);
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             // Composing
@@ -2231,7 +2263,7 @@ export component SettingsDialog inherits Rectangle {
                                 accessible-role: tab-panel;
                                 accessible-label: root.general-tab-labels[2];
                                 spacing: 12px;
-                                if root.general-card-shown(8) : Rectangle {
+                                if root.general-card-shown(9) : Rectangle {
                                     height: max(root.compact ? 154px : 116px, self.preferred-height);
                                     background: root.surface;
                                     border-radius: LayoutMetrics.corner-radius;
@@ -2323,7 +2355,7 @@ export component SettingsDialog inherits Rectangle {
                                     }
                                 }
 
-                                if root.general-card-shown(9) : Rectangle {
+                                if root.general-card-shown(10) : Rectangle {
                                     height: max(root.compact ? 150px : 112px, self.preferred-height);
                                     background: root.surface;
                                     border-radius: LayoutMetrics.corner-radius;
@@ -2349,7 +2381,7 @@ export component SettingsDialog inherits Rectangle {
                                     }
                                 }
 
-                                if root.general-card-shown(10) : LargeFilesCard {
+                                if root.general-card-shown(11) : LargeFilesCard {
                                     compact: root.compact;
                                     shown: root.settings_tab == "General";
                                     oauth-busy: root.oauth_in_progress || root.oauth_settings_saving || root.account_setup_in_progress;
@@ -2371,7 +2403,7 @@ export component SettingsDialog inherits Rectangle {
                                 accessible-role: tab-panel;
                                 accessible-label: root.general-tab-labels[3];
                                 spacing: 12px;
-                                if root.general-card-shown(11) : Rectangle {
+                                if root.general-card-shown(12) : Rectangle {
                                     height: max(root.compact ? 154px : 116px, self.preferred-height);
                                     background: root.surface;
                                     border-radius: LayoutMetrics.corner-radius;
@@ -2419,7 +2451,7 @@ export component SettingsDialog inherits Rectangle {
                                     }
                                 }
 
-                                if root.integrations_available && root.general-card-shown(12) : Rectangle {
+                                if root.integrations_available && root.general-card-shown(13) : Rectangle {
                                     height: self.preferred-height;
                                     background: root.surface;
                                     border-radius: LayoutMetrics.corner-radius;
@@ -2554,7 +2586,7 @@ export component SettingsDialog inherits Rectangle {
                                     }
                                 }
 
-                                if root.general-card-shown(13) : Rectangle {
+                                if root.general-card-shown(14) : Rectangle {
                                     // Without notifications on this platform, their row and its separator go.
                                     height: max(SystemNotifications.availability == ""
                                         ? (root.compact ? 231px : 179px)
@@ -2613,7 +2645,7 @@ export component SettingsDialog inherits Rectangle {
                                     }
                                 }
 
-                                if RendererSettings.available && root.general-card-shown(14) : Rectangle {
+                                if RendererSettings.available && root.general-card-shown(15) : Rectangle {
                                     height: max(root.compact ? 176px : 114px, self.preferred-height);
                                     background: root.surface;
                                     border-radius: LayoutMetrics.corner-radius;
@@ -2649,7 +2681,7 @@ export component SettingsDialog inherits Rectangle {
                                     }
                                 }
 
-                                if root.download_directory_available && root.general-card-shown(15) : Rectangle {
+                                if root.download_directory_available && root.general-card-shown(16) : Rectangle {
                                     height: self.preferred-height;
                                     background: root.surface;
                                     border-radius: LayoutMetrics.corner-radius;
@@ -4548,18 +4580,50 @@ export component SettingsDialog inherits Rectangle {
                         VerticalBox { x: root.compact ? 16px : max(24px, (shortcuts-scroll.visible-width - 920px) / 2); width: root.compact ? shortcuts-scroll.visible-width - 32px : min(920px, shortcuts-scroll.visible-width - 48px); padding-top: root.compact ? LayoutMetrics.compact-header-height + 16px : 28px; padding-bottom: 32px; spacing: 10px;
                             SettingsPageTitle { label: @tr("Keyboard shortcuts"); title-color: root.title-color; }
                             Text { height: max(20px, self.preferred-height); text: @tr("Move through mail without leaving the keyboard."); color: root.secondary-text; font-size: TypeScale.secondary; vertical-alignment: center; wrap: word-wrap; }
+                            // Shortcuts of one character can be turned off, as WCAG 2.1.4
+                            // asks. The rows below list only the keys that work.
+                            Rectangle {
+                                vertical-stretch: 0;
+                                background: root.surface;
+                                border-radius: LayoutMetrics.corner-radius;
+                                border-width: 1px;
+                                border-color: root.border-subtle;
+                                VerticalBox {
+                                    padding: 16px;
+                                    SettingsSwitchRow {
+                                        compact: root.compact;
+                                        title: @tr("Single-key shortcuts");
+                                        // The keys are A and S in every language.
+                                        description: @tr("Act on mail with one key, such as A to archive or S to star.");
+                                        checked: Shortcuts.single-keys;
+                                        title-color: root.heading;
+                                        description-color: root.faint-text;
+                                        toggled(checked) => {
+                                            Shortcuts.single-keys = checked;
+                                            Shortcuts.set-single-keys(checked);
+                                        }
+                                    }
+                                }
+                            }
                             ShortcutSection { vertical-stretch: 0; title: @tr("Mail"); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading;
                                 ShortcutRow { title: @tr("Compose a new message"); keys: [Shortcuts.compose]; title-color: root.body-text; separator-color: root.faint-text; }
+                                ShortcutRow { title: @tr("Reply"); keys: [Shortcuts.reply]; title-color: root.body-text; separator-color: root.faint-text; }
+                                ShortcutRow { title: @tr("Reply all"); keys: [Shortcuts.reply-all]; title-color: root.body-text; separator-color: root.faint-text; }
+                                ShortcutRow { title: @tr("Forward"); keys: KeyboardKeys.apple ? [Shortcuts.forward] : [Shortcuts.forward, Shortcuts.forward-alternate]; title-color: root.body-text; separator-color: root.faint-text; }
                                 ShortcutRow { title: @tr("Edit a message as new"); keys: [Shortcuts.edit-as-new]; title-color: root.body-text; separator-color: root.faint-text; }
                                 ShortcutRow { title: @tr("Show a message's source"); keys: [Shortcuts.message-source]; title-color: root.body-text; separator-color: root.faint-text; }
                                 ShortcutRow { title: @tr("Take back a message just sent"); keys: [Shortcuts.undo]; title-color: root.body-text; separator-color: root.faint-text; }
                                 ShortcutRow { title: @tr("Check for new mail"); keys: [Shortcuts.check-mail]; title-color: root.body-text; separator-color: root.faint-text; }
                                 ShortcutRow { title: @tr("Check every account for new mail"); keys: KeyboardKeys.apple ? [Shortcuts.check-all-mail, Shortcuts.check-all-mail-alternate] : [Shortcuts.check-all-mail]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Search mail"); keys: [Shortcuts.search, Shortcuts.search-alternate]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Archive"); keys: [Shortcuts.archive]; title-color: root.body-text; separator-color: root.faint-text; }
+                                ShortcutRow { title: @tr("Search mail"); keys: Shortcuts.single-keys ? [Shortcuts.search, Shortcuts.search-alternate] : [Shortcuts.search]; title-color: root.body-text; separator-color: root.faint-text; }
+                                if Shortcuts.single-keys || KeyboardKeys.apple : ShortcutRow { title: @tr("Mark as read or unread"); keys: !KeyboardKeys.apple ? [Shortcuts.toggle-read] : Shortcuts.single-keys ? [Shortcuts.toggle-read, Shortcuts.toggle-read-alternate] : [Shortcuts.toggle-read-alternate]; title-color: root.body-text; separator-color: root.faint-text; }
+                                if Shortcuts.single-keys : ShortcutRow { title: @tr("Mark as read"); keys: [Shortcuts.mark-read]; title-color: root.body-text; separator-color: root.faint-text; }
+                                if Shortcuts.single-keys : ShortcutRow { title: @tr("Mark as unread"); keys: [Shortcuts.mark-unread]; title-color: root.body-text; separator-color: root.faint-text; }
+                                ShortcutRow { title: @tr("Star or remove star"); keys: Shortcuts.single-keys ? [Shortcuts.toggle-star, Shortcuts.toggle-star-alternate] : [Shortcuts.toggle-star-alternate]; title-color: root.body-text; separator-color: root.faint-text; }
+                                if Shortcuts.single-keys : ShortcutRow { title: @tr("Archive"); keys: [Shortcuts.archive]; title-color: root.body-text; separator-color: root.faint-text; }
                                 ShortcutRow { title: @tr("Move to a folder"); keys: [Shortcuts.move-to]; title-color: root.body-text; separator-color: root.faint-text; }
                                 ShortcutRow { title: @tr("Copy to a folder"); keys: [Shortcuts.copy-to]; title-color: root.body-text; separator-color: root.faint-text; }
-                                ShortcutRow { title: @tr("Move to spam"); keys: [Shortcuts.spam]; title-color: root.body-text; separator-color: root.faint-text; }
+                                if Shortcuts.single-keys : ShortcutRow { title: @tr("Move to spam"); keys: [Shortcuts.spam]; title-color: root.body-text; separator-color: root.faint-text; }
                                 ShortcutRow { title: @tr("Move to trash"); keys: [Shortcuts.trash]; title-color: root.body-text; separator-color: root.faint-text; }
                             }
                             ShortcutSection { vertical-stretch: 0; title: @tr("Navigation"); surface: root.surface; card-border-color: root.border-subtle; heading: root.heading;

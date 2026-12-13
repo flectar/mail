@@ -1,0 +1,15 @@
+// The question asked before a link of a message opens, when it may not lead
+// where it seems to (#257, src/link_warning.rs).
+export global LinkWarning {
+    // The dialog shows.
+    in-out property <bool> open;
+    // "mismatch": the link's text names another site than the one it
+    // opens; "numeric": the same, to a numeric address on the internet;
+    // "lookalike": its site's name has letters that could pass for others.
+    in property <string> kind;
+    // The site the link's text names, and the one the link opens.
+    in property <string> text-site;
+    in property <string> link-site;
+    // Open the link anyway, or with `text`, the address its text shows.
+    callback go(text: bool);
+}
