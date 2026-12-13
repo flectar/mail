@@ -5140,68 +5140,68 @@ msgstr ""
 msgid "No reminders"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:317
-#: ui/components/calendar-editor-extras.slint:317
+#: ui/components/calendar-editor-extras.slint:318
+#: ui/components/calendar-editor-extras.slint:318
 msgid "Reminder"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:324
-#: ui/components/calendar-editor-extras.slint:324
+#: ui/components/calendar-editor-extras.slint:325
+#: ui/components/calendar-editor-extras.slint:325
 msgid "Remove reminder"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:328
+#: ui/components/calendar-editor-extras.slint:329
 msgid "Reminder amount"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:334
+#: ui/components/calendar-editor-extras.slint:335
 msgid "Custom reminder amount"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:335
+#: ui/components/calendar-editor-extras.slint:336
 msgid "Before the event"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:342
+#: ui/components/calendar-editor-extras.slint:343
 msgctxt "reminder amount unit"
 msgid "Minutes"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:342
+#: ui/components/calendar-editor-extras.slint:343
 msgctxt "reminder amount unit"
 msgid "Hours"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:342
+#: ui/components/calendar-editor-extras.slint:343
 msgctxt "reminder amount unit"
 msgid "Days"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:342
+#: ui/components/calendar-editor-extras.slint:343
 msgctxt "reminder amount unit"
 msgid "Weeks"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:346
+#: ui/components/calendar-editor-extras.slint:347
 msgid "Reminder unit"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:351
-#: ui/components/calendar-editor-extras.slint:351
-#: ui/components/calendar-editor-extras.slint:351
+#: ui/components/calendar-editor-extras.slint:352
+#: ui/components/calendar-editor-extras.slint:352
+#: ui/components/calendar-editor-extras.slint:352
 msgid "Add reminder"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:357
+#: ui/components/calendar-editor-extras.slint:358
 msgid "Other alarms from the calendar are kept unless you change the reminders."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:363
+#: ui/components/calendar-editor-extras.slint:364
 msgid "For a repeating event, reminder choices apply to the series."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:367
-#: ui/components/calendar-editor-extras.slint:367
+#: ui/components/calendar-editor-extras.slint:368
+#: ui/components/calendar-editor-extras.slint:368
 msgid "DESCRIPTION"
 msgstr ""
 

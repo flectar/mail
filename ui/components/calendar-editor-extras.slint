@@ -312,7 +312,8 @@ export component CalendarEditorExtras inherits VerticalLayout {
             Select {
                 height: root.field-height;
                 model: CalendarEditorForm.reminder-choices;
-                current-index: choice;
+                // Both ways, so the row follows its reminder after a pick.
+                current-index <=> choice;
                 compact: root.compact;
                 accessible-label: @tr("Reminder");
                 selected => { CalendarEditorForm.change-reminder(index,self.current-index); }

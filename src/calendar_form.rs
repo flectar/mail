@@ -364,6 +364,10 @@ pub(crate) struct CalendarForm {
     floating: bool,
     opened_reminders: Vec<i64>,
     reminders: Vec<i64>,
+    // The reminder rows and their choices, changed in place, so a row being
+    // changed keeps its controls and their keyboard focus.
+    reminder_rows: Rc<VecModel<i32>>,
+    reminder_labels: Rc<VecModel<slint::SharedString>>,
     choices: Vec<i64>,
     creating: bool,
 }
@@ -491,7 +495,7 @@ impl CalendarForm {
             ui.set_categories_error(error.clone());
             return Err(error.to_string());
         }
-        if self.reminders != self.opened_reminders
+        if self.reminders_changed()
             && self.reminders.len() > ui.get_most_reminders().max(0) as usize
         {
             let error = ui.invoke_validation_error("reminder-limit".into());
@@ -580,7 +584,7 @@ impl CalendarForm {
             categories: (categories != self.opened_categories).then_some(parsed_categories),
             html,
             rrule,
-            reminders: (self.reminders != self.opened_reminders).then(|| self.reminders.clone()),
+            reminders: self.reminders_changed().then(|| self.sorted_reminders()),
         })
     }
 
@@ -601,13 +605,24 @@ impl CalendarForm {
                 .get_current_index()
                 == self.opened_calendar
             && ui.get_categories().as_str() == self.opened_categories
-            && self.reminders == self.opened_reminders
+            && !self.reminders_changed()
             && ui.get_custom_reminder().trim().is_empty()
             && !self.description_changed()
             && self
                 .opened_repeat
                 .as_ref()
                 .is_none_or(|opened| *opened == RepeatForm::read(app))
+    }
+
+    /// The reminders in order. Their rows keep the order they're changed in.
+    fn sorted_reminders(&self) -> Vec<i64> {
+        let mut reminders = self.reminders.clone();
+        reminders.sort_unstable();
+        reminders
+    }
+
+    fn reminders_changed(&self) -> bool {
+        self.sorted_reminders() != self.opened_reminders
     }
 
     pub(crate) fn changed_description(&self) -> Option<String> {
@@ -714,14 +729,30 @@ impl CalendarForm {
             .iter()
             .filter_map(|m| self.choices.iter().position(|v| v == m).map(|i| i as i32))
             .collect::<Vec<_>>();
-        let ui = app.global::<CalendarEditorForm>();
-        ui.set_reminder_choices(ModelRc::new(VecModel::from(labels)));
-        ui.set_reminders(ModelRc::new(VecModel::from(chosen)));
+        if self.reminder_labels.iter().ne(labels.iter().cloned()) {
+            self.reminder_labels.set_vec(labels);
+        }
+        for (row, choice) in chosen.iter().enumerate() {
+            match self.reminder_rows.row_data(row) {
+                Some(shown) if shown == *choice => {}
+                Some(_) => self.reminder_rows.set_row_data(row, *choice),
+                None => self.reminder_rows.push(*choice),
+            }
+        }
+        while self.reminder_rows.row_count() > chosen.len() {
+            self.reminder_rows.remove(chosen.len());
+        }
     }
 }
 
 pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
     let state = Rc::new(RefCell::new(CalendarForm::default()));
+    {
+        let form = state.borrow();
+        let ui = app.global::<CalendarEditorForm>();
+        ui.set_reminder_choices(ModelRc::from(form.reminder_labels.clone()));
+        ui.set_reminders(ModelRc::from(form.reminder_rows.clone()));
+    }
     let weak = app.as_weak();
     let kept = state.clone();
     app.global::<CalendarEditorForm>()
@@ -729,7 +760,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
             if let Some(app) = weak.upgrade()
                 && let Ok(mut state) = kept.try_borrow_mut()
                 && state.creating
-                && state.reminders == state.opened_reminders
+                && !state.reminders_changed()
             {
                 state.reminders = CalendarForm::defaults(&app);
                 state.opened_reminders = state.reminders.clone();
@@ -932,12 +963,18 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 let mut state = kept.borrow_mut();
                 if let (Ok(row), Ok(index)) = (usize::try_from(row), usize::try_from(index))
                     && let Some(value) = state.choices.get(index).copied()
-                    && let Some(chosen) = state.reminders.get_mut(row)
+                    && row < state.reminders.len()
                 {
-                    *chosen = value;
+                    state.reminders[row] = value;
+                    // The same reminder twice is one. The other row goes, so
+                    // the one just changed keeps its place and focus.
+                    if let Some(other) = (0..state.reminders.len())
+                        .find(|&i| i != row && state.reminders[i] == value)
+                    {
+                        state.reminders.remove(other);
+                        state.reminder_rows.remove(other);
+                    }
                 }
-                state.reminders.sort_unstable();
-                state.reminders.dedup();
                 app.global::<CalendarEditorForm>()
                     .set_reminder_error("".into());
                 state.apply_reminders(&app);
@@ -1418,6 +1455,45 @@ mod tests {
             "{context} {width}x{height}: expected native description text pixels, found {ink}: {}",
             scroll_diagnostics(app)
         );
+    }
+
+    #[test]
+    fn a_changed_reminder_keeps_its_row_in_the_same_model() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        crate::date_fields_ui::install(&app, crate::date_format::current);
+        app.global::<crate::CalendarEditorTimes>()
+            .set_start_date("2026-12-10".into());
+        let form = install(&app);
+        form.borrow_mut().open(
+            &app,
+            EventEditorDetails::default(),
+            "",
+            vec![15, 60],
+            false,
+            false,
+        );
+        let ui = app.global::<CalendarEditorForm>();
+        let rows = ui.get_reminders();
+        let shown = || rows.iter().collect::<Vec<_>>();
+        let choice = |minutes: i64| LEADS.iter().position(|m| *m == minutes).unwrap() as i32;
+        ui.invoke_change_reminder(0, choice(1440));
+        assert_eq!(shown(), [choice(1440), choice(60)]);
+        assert_eq!(
+            form.borrow().patch(&app).unwrap().reminders,
+            Some(vec![60, 1440])
+        );
+        ui.invoke_change_reminder(1, choice(15));
+        ui.invoke_change_reminder(0, choice(60));
+        assert_eq!(shown(), [choice(60), choice(15)]);
+        assert!(
+            form.borrow().patch(&app).unwrap().reminders.is_none(),
+            "the reminders it opened with, in another order, are no change"
+        );
+        ui.invoke_change_reminder(1, choice(60));
+        assert_eq!(shown(), [choice(60)], "the same reminder twice is one");
     }
 
     #[test]
