@@ -322,7 +322,10 @@ pub(super) fn apply_email(
     }
     let blocked = renderer::has_remote_images(html) && !allow_remote_images;
     if same_message && ui.get_remote_images_blocked() != blocked {
-        scroll = (scroll + if blocked { -60.0 } else { 60.0 }).min(0.0);
+        // The pane measures the banner even while it's hidden, so this is
+        // the room it takes or gives back.
+        let banner = ui.get_email_banner_height();
+        scroll = (scroll + if blocked { -banner } else { banner }).min(0.0);
     }
     // The source is the message's own, translated or not.
     ui.set_selected_source(email.html.as_deref().unwrap_or(&fallback_html).into());

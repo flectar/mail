@@ -19,6 +19,11 @@ retains its upstream license texts in
 [`crates/i-slint-backend-android-activity/LICENSES`](crates/i-slint-backend-android-activity/LICENSES),
 and its patch, Back as a close request, is documented in
 [`patches/slint-android-activity/README.md`](patches/slint-android-activity/README.md).
+The locally patched `i-slint-renderer-software` 1.19.1 crate retains its
+upstream license texts in
+[`crates/i-slint-renderer-software/LICENSES`](crates/i-slint-renderer-software/LICENSES),
+and its local patch is documented in
+[`patches/slint-renderer-software/README.md`](patches/slint-renderer-software/README.md).
 The locally patched `i-slint-core` 1.19.1 crate retains its upstream license
 texts in [`crates/i-slint-core/LICENSES`](crates/i-slint-core/LICENSES), and its
 local patches are documented in
@@ -92,6 +97,16 @@ patch, and its removal condition are documented in
 
 The optional CPU embedding runtime uses the published Candle crates under
 Apache-2.0. Published packages and checksums are pinned in `Cargo.lock`.
+
+## Unicode CLDR calendar time zones
+
+The bundled Windows/IANA timezone mapping is derived from Unicode CLDR 48,
+copyright © Unicode, Inc., under the Unicode License v3. Its pinned source,
+reproduction script and complete license are retained in
+[`crates/flectar-mail-core/src/calendar/data`](crates/flectar-mail-core/src/calendar/data).
+Binary packages include the license in
+[`LICENSES/Unicode-3.0.txt`](LICENSES/Unicode-3.0.txt).
+No network access is needed to use the mapping.
 
 ## Reader integration dependencies
 

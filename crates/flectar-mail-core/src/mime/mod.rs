@@ -17,7 +17,7 @@ pub use seven_bit::{seven_bit, seven_bit_for_signing};
 
 pub use embedded::{EmbeddedHeaders, is_message_type, message_file_name, message_file_stem};
 pub(crate) use embedded::{planned_messages, shows_in_body, with_messages};
-pub(crate) use html_text::html_to_text;
+pub(crate) use html_text::{html_description, html_to_text};
 
 /// Retains our submission identity when a provider replaces Message-ID.
 pub const SUBMISSION_ID_HEADER: &str = "X-Flectar-Submission-ID";
@@ -3210,6 +3210,16 @@ fn auth_property<'a>(result: &AuthenticationResult<'a>, name: &str) -> Option<&'
         .map(|(_, value)| *value)
 }
 
+/// The domain a passing DKIM result names its signature by: the signing
+/// domain (header.d), else the domain of the signature's identity
+/// (header.i), which is the signing domain or a subdomain of it (RFC 6376
+/// section 3.5). Gmail reports only the identity.
+fn dkim_domain<'a>(result: &AuthenticationResult<'a>) -> Option<&'a str> {
+    auth_property(result, "header.d")
+        .or_else(|| auth_property(result, "header.i").map(domain_of))
+        .filter(|domain| !domain.is_empty())
+}
+
 /// Classify only strong, receiver-reported authentication. SPF alone never
 /// qualifies: it authenticates the envelope sender and survives neither From
 /// spoofing nor many forwarding paths. Standard domain authentication needs
@@ -3253,8 +3263,7 @@ fn sender_verification(
     let aligned_dkim_pass = results.iter().any(|result| {
         result.method.eq_ignore_ascii_case("dkim")
             && result.result.eq_ignore_ascii_case("pass")
-            && auth_property(result, "header.d")
-                .is_some_and(|domain| domains_aligned(domain, from_domain))
+            && dkim_domain(result).is_some_and(|domain| domains_aligned(domain, from_domain))
     });
     if dmarc_pass && aligned_dkim_pass {
         return SenderVerification::Domain;
@@ -4946,8 +4955,9 @@ pub fn normalize_subject(subject: &str) -> String {
 /// case, and whether finding it removed a reply or forward marker.
 ///
 /// Markers are Re:, Fwd: and Fw: prefixes, a "(fwd)" ending and a
-/// "[Fwd: ...]" wrapper. Aw: and Sv:, the German and Nordic Re:, count too.
-/// A prefix may have a counter or tag before its colon, as in Re[2]:.
+/// "[Fwd: ...]" wrapper. The prefixes mail apps write in other languages,
+/// such as AW: and WG: in German, count too. A prefix may have a counter or
+/// tag before its colon, as in Re[2]:, and a full-width colon, as in 回复：.
 /// Leading tags in brackets go as well, before the prefixes or after them,
 /// unless nothing would be left. They mark nothing, since new mail starts
 /// with them too. Runs of whitespace become single spaces.
@@ -4999,17 +5009,135 @@ pub(crate) fn base_subject(subject: &str) -> (String, bool) {
     (base.to_lowercase(), marked)
 }
 
-/// The words a reply or forward prefix starts with. Fwd comes before Fw, as
-/// the first that fits is taken.
-const REPLY_PREFIXES: [&str; 5] = ["re", "fwd", "fw", "aw", "sv"];
+/// What a subject is about, to tell whether a reply kept to the topic of the
+/// message it answers: its base subject without tags in brackets anywhere,
+/// without labels at its start and without whitespace. A subject that didn't
+/// decode, with a replacement character in it, tells no topic.
+///
+/// A label is a word and a colon, such as the Created: and Updated: of
+/// issue trackers or a reply prefix this module doesn't know. Tags go
+/// wherever they are, as lists and mail filters add them at the end too, and
+/// whitespace goes as clients fold long subjects differently. So the topic
+/// changes only when the words of the subject do.
+pub(crate) fn subject_topic(subject: &str) -> String {
+    if subject.contains(char::REPLACEMENT_CHARACTER) {
+        return String::new();
+    }
+    let untagged = without_tags(&base_subject(subject).0);
+    let mut topic = untagged.trim_start();
+    while let Some(rest) = strip_label(topic) {
+        topic = rest.trim_start();
+    }
+    topic.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// `text` without its tags in brackets, inner ones first. A bracket without
+/// its pair stays.
+fn without_tags(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    let mut opened = Vec::new();
+    for c in text.chars() {
+        match (c, opened.last()) {
+            ('[', _) => {
+                opened.push(kept.len());
+                kept.push(c);
+            }
+            (']', Some(&start)) => {
+                opened.pop();
+                kept.truncate(start);
+            }
+            _ => kept.push(c),
+        }
+    }
+    kept
+}
+
+/// What follows a label at the start: a word of anything but whitespace,
+/// brackets and colons, then a colon, unless two slashes follow the colon as
+/// in a link.
+fn strip_label(text: &str) -> Option<&str> {
+    let end = text.find(|c: char| {
+        c.is_whitespace() || matches!(c, '[' | ']') || PREFIX_COLONS.contains(&c)
+    })?;
+    let rest = text[end..].trim_start().strip_prefix(PREFIX_COLONS)?;
+    (end > 0 && !rest.starts_with("//")).then_some(rest)
+}
+
+/// The words reply and forward prefixes are made of, in lower case. Re, Fwd
+/// and Fw come first, then the ones mail apps write in other languages.
+const PREFIX_WORDS: [&str; 29] = [
+    "re",
+    "fwd",
+    "fw",
+    "aw",         // German reply
+    "antwort",    // German reply
+    "wg",         // German forward
+    "antw",       // Dutch reply
+    "sv",         // Danish, Norwegian and Swedish reply
+    "vs",         // Danish and Norwegian forward, Finnish reply
+    "vb",         // Swedish forward
+    "videresend", // Norwegian forward
+    "vl",         // Finnish forward
+    "rv",         // Spanish forward
+    "tr",         // French forward
+    "rif",        // Italian reply, besides R and I below
+    "res",        // Portuguese reply
+    "enc",        // Portuguese forward
+    "odp",        // Polish reply
+    "odp.",       // Polish and Czech reply
+    "pd",         // Polish forward
+    "redir.",     // Romanian forward
+    "ynt",        // Turkish reply
+    "ilt",        // Turkish forward, written İLT, which `fold_case` reads as ilt
+    "απ",         // Greek reply
+    "回复",       // Chinese reply
+    "答复",       // Chinese reply
+    "转发",       // Chinese forward
+    "回覆",       // Chinese reply, in traditional characters
+    "轉寄",       // Chinese forward, in traditional characters
+];
+
+/// The Italian reply and forward prefixes. Being a single letter, each
+/// counts only as mail apps write it, in upper case with the colon right
+/// after, as it could start a real subject otherwise.
+const LETTER_PREFIXES: [&str; 2] = ["R", "I"];
+
+/// The colons a prefix may end with, the ASCII one and the full-width ones
+/// Chinese mail apps write.
+const PREFIX_COLONS: [char; 3] = [':', '：', '︰'];
 
 /// What follows a reply or forward prefix at the start, such as "Re[2]: ".
 fn strip_reply_prefix(subject: &str) -> Option<&str> {
-    let rest = REPLY_PREFIXES
+    let lettered = LETTER_PREFIXES
         .into_iter()
-        .find_map(|word| strip_prefix_ignore_case(subject, word))?
-        .trim_start();
-    strip_tag(rest).unwrap_or(rest).strip_prefix(':')
+        .find_map(|letter| subject.strip_prefix(letter)?.strip_prefix(PREFIX_COLONS));
+    lettered.or_else(|| {
+        PREFIX_WORDS.into_iter().find_map(|word| {
+            let rest = strip_word(subject, word)?.trim_start();
+            strip_tag(rest).unwrap_or(rest).strip_prefix(PREFIX_COLONS)
+        })
+    })
+}
+
+/// What follows `word` at the start of `text`, with letters matched in
+/// either case. `word` is in lower case.
+fn strip_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+    let mut rest = text.chars();
+    for expected in word.chars() {
+        if fold_case(rest.next()?) != expected {
+            return None;
+        }
+    }
+    Some(rest.as_str())
+}
+
+/// A letter in lower case, with the Turkish İ and ı read as a plain i, so
+/// that İLT, ILT and ılt all match ilt.
+fn fold_case(letter: char) -> char {
+    match letter {
+        'İ' | 'ı' => 'i',
+        _ => letter.to_lowercase().next().unwrap_or(letter),
+    }
 }
 
 /// What follows a tag in brackets at the start, such as a mailing list puts
@@ -5295,6 +5423,34 @@ mod tests {
             ("re :x", "x", true),
             ("AW: Hallo", "hallo", true),
             ("Sv:Hej", "hej", true),
+            ("Re：x", "x", true),
+            // Prefixes in other languages, as mail apps write them.
+            ("WG: AW: Angebot", "angebot", true),
+            ("Antwort: Re: x", "x", true),
+            ("Antw: x", "x", true),
+            ("VS: SV: x", "x", true),
+            ("VB: Sv: x", "x", true),
+            ("Videresend: x", "x", true),
+            ("VL: VS: x", "x", true),
+            ("RV: x", "x", true),
+            ("TR : RE : x", "x", true),
+            ("Re\u{a0}: x", "x", true),
+            ("R: I: x", "x", true),
+            ("RIF: Rif: x", "x", true),
+            ("ENC: RES: x", "x", true),
+            ("Res: Enc: x", "x", true),
+            ("PD: ODP: Odp.: x", "x", true),
+            ("Redir.: x", "x", true),
+            ("İLT: YNT: x", "x", true),
+            ("İlt: Ynt: x", "x", true),
+            ("ILT: x", "x", true),
+            ("ΑΠ: Απ: x", "x", true),
+            ("答复: x", "x", true),
+            ("回复：回复：[DISCUSS] x", "x", true),
+            ("Re:回复：[ANN] x", "x", true),
+            ("转发: x", "x", true),
+            ("回覆︰ 轉寄︰ x", "x", true),
+            ("回覆： x", "x", true),
             // Tags before a prefix, as some lists write them.
             ("[team] Re: Standup", "standup", true),
             ("[lists] [team] Fwd: Standup", "standup", true),
@@ -5316,6 +5472,18 @@ mod tests {
             ("Re[2 x", "re[2 x", false),
             ("Ré: x", "ré: x", false),
             ("(fwd)é", "(fwd)é", false),
+            ("Antworten: x", "antworten: x", false),
+            ("Trip: x", "trip: x", false),
+            ("Pdf: x", "pdf: x", false),
+            ("Odp.x: y", "odp.x: y", false),
+            ("Video: x", "video: x", false),
+            ("Info: x", "info: x", false),
+            ("回复 x", "回复 x", false),
+            // The one-letter prefixes count only as written.
+            ("r: x", "r: x", false),
+            ("i: x", "i: x", false),
+            ("R : x", "r : x", false),
+            ("I[2]: x", "i[2]: x", false),
         ] {
             assert_eq!(
                 base_subject(subject),
@@ -5344,6 +5512,10 @@ mod tests {
             )),
             ("x".to_owned(), true)
         );
+        assert_eq!(
+            base_subject(&format!("{}x", "Antwort: 回复：R: ".repeat(100_000))),
+            ("x".to_owned(), true)
+        );
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 
@@ -5358,6 +5530,59 @@ mod tests {
             );
             assert_eq!(base_subject(&tag), (tag.to_lowercase(), false));
         }
+    }
+
+    #[test]
+    fn a_subject_topic_leaves_out_tags_labels_and_whitespace() {
+        for (subject, topic) in [
+            ("Re: Budget 2027", "budget2027"),
+            // Issue trackers name what happened in a label.
+            (
+                "[jira] Updated: (DERBY-2077) Fails on ibm142",
+                "(derby-2077)failsonibm142",
+            ),
+            ("[Bug 51400] New: Use of new String", "useofnewstring"),
+            // Reply prefixes this module doesn't know, and the colon spacing
+            // of French.
+            ("Bls: 答复: how to use lucene", "howtouselucene"),
+            ("Отв: Бюджет", "бюджет"),
+            ("Accepté : Réunion", "réunion"),
+            ("Undeliverable: Re: Budget", "budget"),
+            // Tags anywhere, inner ones first. A bracket without its pair
+            // stays.
+            ("Re: Cannot post [solved]", "cannotpost"),
+            ("Re: Error [EXTERNAL] [SUSPICIOUS] in run", "errorinrun"),
+            ("x [a [b] c] y", "xy"),
+            ("x ] y [ z", "x]y[z"),
+            // Clients fold long subjects at different spaces.
+            ("ProxyPass über einen Proxy", "proxypassübereinenproxy"),
+            ("ProxyPassüber einen Proxy", "proxypassübereinenproxy"),
+            // A label is one word, and a link is no label.
+            ("Meeting notes: Budget", "meetingnotes:budget"),
+            ("http://example.com/a", "http://example.com/a"),
+            // Nothing is left of these, and nothing can be told of a subject
+            // that didn't decode.
+            ("Re: ", ""),
+            ("[team]", ""),
+            ("Note:", ""),
+            ("", ""),
+            ("Re: accent characters \u{fffd}", ""),
+        ] {
+            assert_eq!(subject_topic(subject), topic, "{subject:?}");
+        }
+    }
+
+    #[test]
+    fn a_subject_topic_takes_one_pass() {
+        let started = std::time::Instant::now();
+        let subject = format!(
+            "{}x{}",
+            "Updated: [a ".repeat(100_000),
+            "] b".repeat(100_000)
+        );
+        assert_eq!(subject_topic(&subject), "b");
+        assert_eq!(subject_topic(&"Label: ".repeat(100_000)), "");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[test]
@@ -5586,6 +5811,37 @@ mod tests {
                 .sender_verification,
             SenderVerification::Domain
         );
+    }
+
+    #[test]
+    fn a_dkim_identity_in_the_visible_domain_authenticates_it() {
+        // As Gmail writes it, naming the signature by its identity alone.
+        let gmail = concat!(
+            "Authentication-Results: mx.google.com;\r\n",
+            "       dkim=pass header.i=@brand.example header.s=selector1 header.b=NaHRSJOb;\r\n",
+            "       spf=pass (google.com: domain of hello@brand.example designates 192.0.2.1 as permitted sender) smtp.mailfrom=hello@brand.example;\r\n",
+            "       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=brand.example\r\n",
+        );
+        for (identity, verified) in [
+            ("@brand.example", SenderVerification::Domain),
+            ("hello@news.brand.example", SenderVerification::Domain),
+            ("@attacker.example", SenderVerification::None),
+            ("@evilbrand.example", SenderVerification::None),
+            ("@", SenderVerification::None),
+        ] {
+            let raw = format!(
+                "{}From: Brand <hello@brand.example>\r\nSubject: hi\r\n\r\nbody",
+                gmail.replace("@brand.example header.s", &format!("{identity} header.s"))
+            );
+            assert_eq!(
+                parse_message(raw.as_bytes())
+                    .unwrap()
+                    .headers
+                    .sender_verification,
+                verified,
+                "{identity}"
+            );
+        }
     }
 
     #[test]

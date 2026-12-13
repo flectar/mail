@@ -4363,7 +4363,7 @@ pub fn normalized_window_frame(frame: &str) -> &'static str {
 }
 
 /// Presentation preferences read before the main window is first shown.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone)]
 pub struct StartupPresentation {
     pub workspace_list_pane_width: Option<i64>,
     pub window_frame: Option<String>,
@@ -4380,6 +4380,9 @@ pub struct StartupPresentation {
     /// Where the first sidebar, and the cached one shown before it, shows
     /// each built-in mailbox (#665).
     pub sidebar_views: SidebarViews,
+    /// All the saved settings, when they read as a whole, so the first frame
+    /// already shows the chosen look (#793). Normal startup loads them again.
+    pub settings: Option<Settings>,
 }
 fn default_theme_preset() -> String {
     "default".into()
@@ -4752,6 +4755,11 @@ pub struct InvitationCard {
     pub organized: bool,
     /// The calendar has a newer version of the event than this message.
     pub out_of_date: bool,
+    /// The message would change or cancel an event the calendar has, From
+    /// its organizer, but that From wasn't confirmed (the message has no
+    /// sender verification). The calendar keeps its version until the user
+    /// trusts the message (`Core::trust_invitation`).
+    pub unconfirmed: bool,
     /// The event is cancelled.
     pub cancelled: bool,
     /// For an answer: who answered, and how.
