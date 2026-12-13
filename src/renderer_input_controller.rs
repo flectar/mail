@@ -354,24 +354,6 @@ pub(super) fn register_renderer_input_callbacks(
                 }
             }
             "copy-all" => copy_text(&host, r.borrow().plain_text()),
-            "page-up" | "page-down" | "up" | "down" | "home" | "end" => {
-                let height = host.ui().get_email_viewport_height();
-                let current = -host.ui().get_email_scroll_y();
-                let bottom = (host.ui().get_email_scroll_document_height() - height).max(0.0);
-                let y = match command {
-                    "page-up" => current - height * 0.85,
-                    "page-down" => current + height * 0.85,
-                    "up" => current - 40.0,
-                    "down" => current + 40.0,
-                    "home" => 0.0,
-                    _ => bottom,
-                }
-                .clamp(0.0, bottom);
-                host.ui().set_email_scroll_y(-y);
-                r.borrow_mut()
-                    .set_visible_region((y - banner_height(&host)).max(0.0), height);
-                repaint_reader(&host, &r, gpu);
-            }
             _ => {}
         }
     });

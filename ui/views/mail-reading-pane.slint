@@ -1052,6 +1052,20 @@ export component MailReadingPane inherits FocusScope {
             root.accordion-scroll-y = max(-root.email-scroll-range, root.opening-scroll-y);
         }
     }
+    // The scroll keys move the message within the wheel's range, so they stop
+    // where it stops. They go down as far as the open card's end at the
+    // bottom of the pane, and leave the heading as it is.
+    private property <length> key-scroll-end: max(0px, min(
+        root.email-scroll-range,
+        root.heading-height + root.message-body-y + root.email-scroll-document-height
+            + root.scroll-end-gap + root.sideways-scrollbar-height - email-scroll.visible-height
+    ));
+    function key-scroll-to(offset: length) {
+        root.follows-opening-scroll = false;
+        root.accordion-scroll-y = -max(0px, min(root.key-scroll-end, offset));
+        root.apply-email-scroll(min(0px, root.accordion-scroll-y + root.message-body-y));
+        root.report-email-scroll();
+    }
     changed selected-thread-index => {
         root.restart-content-reveal();
         root.apply-email-scroll(0px);
@@ -2233,12 +2247,12 @@ export component MailReadingPane inherits FocusScope {
                                                         if !event.modifiers.shift && !EmailReader.caret-mode {
                                                             if event.text == Key.LeftArrow { email-scroll.content-x = min(0px,email-scroll.content-x + 40px); return accept; }
                                                             if event.text == Key.RightArrow { email-scroll.content-x = max(-max(0px,email-scroll.content-width - email-scroll.visible-width),email-scroll.content-x - 40px); return accept; }
-                                                            if event.text == Key.DownArrow { EmailReader.command("down"); return accept; }
-                                                            if event.text == Key.UpArrow { EmailReader.command("up"); return accept; }
-                                                            if event.text == Key.PageDown || event.text == " " { EmailReader.command("page-down"); return accept; }
-                                                            if event.text == Key.PageUp { EmailReader.command("page-up"); return accept; }
-                                                            if event.text == Key.Home { EmailReader.command("home"); return accept; }
-                                                            if event.text == Key.End { EmailReader.command("end"); return accept; }
+                                                            if event.text == Key.DownArrow { root.key-scroll-to(-root.accordion-scroll-y + 40px); return accept; }
+                                                            if event.text == Key.UpArrow { root.key-scroll-to(-root.accordion-scroll-y - 40px); return accept; }
+                                                            if event.text == Key.PageDown || event.text == " " { root.key-scroll-to(-root.accordion-scroll-y + 0.85 * root.email-viewport-height); return accept; }
+                                                            if event.text == Key.PageUp { root.key-scroll-to(-root.accordion-scroll-y - 0.85 * root.email-viewport-height); return accept; }
+                                                            if event.text == Key.Home { root.key-scroll-to(0px); return accept; }
+                                                            if event.text == Key.End { root.key-scroll-to(root.key-scroll-end); return accept; }
                                                         }
                                                         if ((event.modifiers.control || event.modifiers.meta) && (event.text == "a" || event.text == "c")) || ((event.modifiers.shift || EmailReader.caret-mode) && (event.text == Key.LeftArrow || event.text == Key.RightArrow || event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.Home || event.text == Key.End || event.text == Key.PageUp || event.text == Key.PageDown)) {
                                                             root.email-key-event(event.text, true, event.repeat, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.modifiers.meta);
