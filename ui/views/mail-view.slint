@@ -184,7 +184,6 @@ export component MailView inherits FocusScope {
     callback print_message();
     callback open_message_in_browser();
     callback open_compose();
-    callback open_email_link(string);
     callback report_rendering_issue();
     callback load-remote-images-for-message();
 
@@ -250,6 +249,7 @@ export component MailView inherits FocusScope {
     }
     KeyBinding {
         keys: Shortcuts.search-alternate;
+        enabled: Shortcuts.single-keys;
         activated => { root.focus-search(); }
     }
     KeyBinding {
@@ -461,7 +461,7 @@ export component MailView inherits FocusScope {
                     root.message_action_for_email(id, action);
                 }
                 bulk_message_action(action) => { root.bulk_message_action(action); }
-                edit-as-new => { root.compose_message_action("edit_as_new"); }
+                compose_message_action(action) => { root.compose_message_action(action); }
                 toggle_mail_group(key) => { root.toggle_mail_group(key); }
                 open-mail-history => {
                     root.open-settings("Accounts");
@@ -523,7 +523,6 @@ export component MailView inherits FocusScope {
                 close_preview => { root.close_preview(); root.focus-list(false); }
                 print_message => { root.print_message(); }
                 open_message_in_browser => { root.open_message_in_browser(); }
-                open_email_link(url) => { root.open_email_link(url); }
                 report_rendering_issue => { root.report_rendering_issue(); }
                 load-remote-images-for-message => { root.load-remote-images-for-message(); }
             }
@@ -682,7 +681,7 @@ export component MailView inherits FocusScope {
                     root.message_action_for_email(id, action);
                 }
                 bulk_message_action(action) => { root.bulk_message_action(action); }
-                edit-as-new => { root.compose_message_action("edit_as_new"); }
+                compose_message_action(action) => { root.compose_message_action(action); }
                 toggle_mail_group(key) => { root.toggle_mail_group(key); }
                 open-mail-history => {
                     root.open-settings("Accounts");
@@ -737,7 +736,6 @@ export component MailView inherits FocusScope {
                 }
                 print_message => { root.print_message(); }
                 open_message_in_browser => { root.open_message_in_browser(); }
-                open_email_link(url) => { root.open_email_link(url); }
                 report_rendering_issue => { root.report_rendering_issue(); }
                 load-remote-images-for-message => { root.load-remote-images-for-message(); }
             }

@@ -45,6 +45,8 @@ pub struct NewMessage {
     pub has_attachments: bool,
     pub size: Option<i64>,
     pub snippet: String,
+    /// The Message-IDs the message refers to, in the order a reply passes
+    /// them on (see `ParsedHeaders::reference_chain`).
     pub references: Vec<String>,
     pub list_unsubscribe: Option<String>,
     pub list_unsubscribe_post: Option<String>,
@@ -219,9 +221,14 @@ pub fn draft_reply_headers(
 }
 
 /// The References and In-Reply-To of a reply to stored message `parent_id`:
-/// what the parent references, then its Message-ID.
+/// what the parent references, in its order, then its Message-ID (RFC 5322
+/// section 3.6.4). Mail stored before that order was kept lists its
+/// references by their text.
 pub fn reply_headers(conn: &Connection, parent_id: i64) -> Result<(Vec<String>, Option<String>)> {
-    let mut stmt = conn.prepare("SELECT ref_message_id FROM message_refs WHERE message_id = ?1")?;
+    let mut stmt = conn.prepare(
+        "SELECT ref_message_id FROM message_refs WHERE message_id = ?1
+         ORDER BY position, ref_message_id",
+    )?;
     let mut references = stmt
         .query_map(params![parent_id], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -229,6 +236,7 @@ pub fn reply_headers(conn: &Connection, parent_id: i64) -> Result<(Vec<String>, 
     if let Some(parent) = get_row(conn, parent_id)?
         && let Some(message_id) = parent.message_id
     {
+        references.retain(|reference| *reference != message_id);
         references.push(message_id.clone());
         in_reply_to = Some(message_id);
     }
@@ -650,13 +658,21 @@ pub fn insert(conn: &Connection, m: &NewMessage, thread_id: i64) -> Result<i64> 
         ],
     )?;
     let id = conn.last_insert_rowid();
-    for r in &m.references {
-        conn.execute(
-            "INSERT OR IGNORE INTO message_refs (message_id, ref_message_id) VALUES (?1, ?2)",
-            params![id, r],
-        )?;
-    }
+    insert_references(conn, id, &m.references)?;
     Ok(id)
+}
+
+/// Store the Message-IDs message `id` refers to, in the order a reply
+/// passes them on.
+pub fn insert_references(conn: &Connection, id: i64, references: &[String]) -> Result<()> {
+    let mut statement = conn.prepare_cached(
+        "INSERT OR IGNORE INTO message_refs (message_id, ref_message_id, position)
+         VALUES (?1, ?2, ?3)",
+    )?;
+    for (position, reference) in references.iter().enumerate() {
+        statement.execute(params![id, reference, position as i64])?;
+    }
+    Ok(())
 }
 
 /// Record that the message's read receipt was sent or declined. Returns
@@ -2245,6 +2261,74 @@ fn missing_bodies_at(
 mod tests {
     use super::*;
     use crate::db::{repo::sync_failures, testutil};
+
+    #[test]
+    fn a_reply_passes_on_its_parents_references_in_their_order() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        // References out of the order of their text, the parent's own ID
+        // among them, and an In-Reply-To they lack.
+        let raw = b"From: alice@example.com\r\n\
+            To: me@test.dev\r\n\
+            Subject: Re: Plans\r\n\
+            Message-ID: <parent@mail.test>\r\n\
+            In-Reply-To: <other@mail.test>\r\n\
+            References: <root@mail.test> <parent@mail.test> <alpha@mail.test>\r\n\
+            Date: 01 Sep 2026 12:00:00 +0000\r\n\
+            \r\n\
+            body\r\n";
+        let parsed = crate::mime::parse_message(raw).unwrap();
+        let parent = crate::sync::ingest::Importer::new(&conn, 1)
+            .unwrap()
+            .insert(
+                &conn,
+                &parsed.headers,
+                &crate::sync::ingest::Delivery {
+                    folder_id: 1,
+                    folder_role: Some("inbox"),
+                    uid: Some(1),
+                    received_ms: None,
+                    seen: false,
+                    flagged: false,
+                    draft: false,
+                    has_attachments: false,
+                    size: None,
+                    receipt_handled: false,
+                },
+            )
+            .unwrap()
+            .message_id;
+        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            reply_headers(&conn, parent).unwrap(),
+            (
+                ids(&[
+                    "root@mail.test",
+                    "alpha@mail.test",
+                    "other@mail.test",
+                    "parent@mail.test"
+                ]),
+                Some("parent@mail.test".into())
+            )
+        );
+
+        // References kept before their order was have none, and go by their
+        // text.
+        conn.execute(
+            "UPDATE message_refs SET position = NULL WHERE message_id = ?1",
+            [parent],
+        )
+        .unwrap();
+        assert_eq!(
+            reply_headers(&conn, parent).unwrap().0,
+            ids(&[
+                "alpha@mail.test",
+                "other@mail.test",
+                "root@mail.test",
+                "parent@mail.test"
+            ])
+        );
+    }
 
     #[test]
     fn a_server_vouches_for_senders_once_it_stamps_its_mail() {
