@@ -109,6 +109,8 @@ import { JoinDeviceDialog, SyncUi } from "device-sync.slint";
 export { AccountImport, ImportAccountRow, ImportFailureRow, ImportFindingRow, ImportMailRow, ImportProfileRow } from "dialogs/import-dialog.slint";
 export { AutoReplies } from "auto-replies.slint";
 import { AutoReplies } from "auto-replies.slint";
+export { ExchangeSetup } from "exchange-setup.slint";
+import { ExchangeSetup } from "exchange-setup.slint";
 export { ThemeDraft } from "components/theme-editor.slint";
 import { ThemeDraft } from "components/theme-editor.slint";
 import { MailView } from "views/mail-view.slint";
@@ -1022,6 +1024,10 @@ export global I18n {
         if (key == "SMTP port must be between 1 and 65535.") { return @tr("SMTP port must be between 1 and 65535."); }
         if (key == "Local mail data is unavailable. Retry startup.") { return @tr("Local mail data is unavailable. Retry startup."); }
         if (key == "Discovering JMAP and checking capabilities…") { return @tr("Discovering JMAP and checking capabilities…"); }
+        if (key == "Looking for the Exchange server of {}…") { return @tr("Looking for the Exchange server of {}…", argument); }
+        if (key == "Signing in to Exchange…") { return @tr("Signing in to Exchange…"); }
+        if (key == "No Exchange server was found for {}. Enter its server address.") { return @tr("No Exchange server was found for {}. Enter its server address.", argument); }
+        if (key == "Autodiscover signs in with your password. Enter it to find the Exchange server.") { return @tr("Autodiscover signs in with your password. Enter it to find the Exchange server."); }
         if (key == "Certificate imported. Connect to verify the server.") { return @tr("Certificate imported. Connect to verify the server."); }
         if (key == "Could not load account preferences: {}") { return @tr("Could not load account preferences: {}", argument); }
         if (key == "Your edited signature was preserved. Choose No signature to keep it as message text before inserting another.") { return @tr("Your edited signature was preserved. Choose No signature to keep it as message text before inserting another."); }
@@ -1749,6 +1755,9 @@ export component AppWindow inherits Window {
     in-out property <string> account_password: "";
     in-out property <string> account_protocol: "imap";
     in-out property <string> jmap_url: "";
+    // An Exchange account's Exchange Web Services address, or empty to find
+    // it with Autodiscover.
+    in-out property <string> ews_url: "";
     in-out property <bool> connect_calendar_on_add: true;
     in-out property <int> caldav_account_id: -1;
     in-out property <int> caldav_connection_id: -1;
@@ -1883,6 +1892,7 @@ export component AppWindow inherits Window {
         || root.mark-all-read-open
         || MailRules.run-open
         || AutoReplies.question-open
+        || ExchangeSetup.question-open
         || AccountImport.open
         || MovePickerUi.open
         || WhenUi.open
@@ -2809,6 +2819,7 @@ export component AppWindow inherits Window {
             account_password <=> root.account_password;
             account_protocol <=> root.account_protocol;
             jmap_url <=> root.jmap_url;
+            ews_url <=> root.ews_url;
             connect_calendar_on_add <=> root.connect_calendar_on_add;
             caldav_account_id <=> root.caldav_account_id;
             caldav_url <=> root.caldav_url;
@@ -3279,6 +3290,32 @@ export component AppWindow inherits Window {
         cancelled => { AutoReplies.answer(false); }
     }
 
+    // MS-OXDISCO 3.1.5.4: a redirect outside the address's domain gets the
+    // password only once the person allows it.
+    if ExchangeSetup.question-open : ConfirmationDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+        open <=> ExchangeSetup.question-open;
+        title: @tr("Send your password to another site?");
+        subject: ExchangeSetup.question-site;
+        description: @tr("Looking for the Exchange server of {} led to this site, which isn't part of that domain.", ExchangeSetup.question-domain);
+        detail: @tr("Send it only if your organization runs its Exchange Server there.");
+        confirm-label: @tr("Send password");
+        cancel-label: @tr("Don't send");
+        destructive: false;
+        icon: @image-url("icons/lucide/outline/key.svg");
+        surface: root.surface;
+        dialog-border-color: root.border;
+        title-color: root.title-color;
+        body-color: root.body-text;
+        muted-color: root.muted-text;
+        confirmed => { ExchangeSetup.answer(true); }
+        cancelled => { ExchangeSetup.answer(false); }
+    }
+
     if AccountImport.open : ImportDialog {
         x: root.content-x;
         y: root.content-y;
@@ -3410,6 +3447,7 @@ export component AppWindow inherits Window {
         account-password <=> root.account_password;
         account-protocol <=> root.account_protocol;
         jmap-url <=> root.jmap_url;
+        ews-url <=> root.ews_url;
         incoming-security <=> root.incoming_security;
         smtp-security <=> root.smtp_security;
         trusted-certificate-pem <=> root.trusted_certificate_pem;

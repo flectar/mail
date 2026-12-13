@@ -48,6 +48,7 @@ mod document_preview;
 pub mod documents;
 mod email_document;
 mod event_reminder_choice;
+mod exchange_setup;
 pub mod favicon;
 mod files_controller;
 #[cfg(all(linux_desktop, feature = "flatpak"))]
@@ -5843,6 +5844,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 app.set_account_password("".into());
                 app.set_account_protocol("imap".into());
                 app.set_jmap_url("".into());
+                app.set_ews_url("".into());
                 app.set_incoming_host("".into());
                 app.set_incoming_port("993".into());
                 app.set_smtp_host("".into());
@@ -7212,6 +7214,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     mail_rules::install(&app, &state, &runtime, platform.external_urls.clone());
     invitation::install(&app, &state, &calendar_state, &runtime);
     event_reminder_choice::install(&app, &state, &runtime);
+    exchange_setup::install(&app);
     #[cfg(target_os = "macos")]
     mailto_links::receive_from_macos(&app);
     notifications::ui::attach(
@@ -7307,7 +7310,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 return;
             };
             // An account without an SMTP server only receives mail (#252).
-            let sends_mail = mail_protocol == MailProtocol::Jmap || app.get_account_sends_mail();
+            // Exchange accounts have none: their web services are all they
+            // connect to.
+            let exchange = mail_protocol == MailProtocol::Exchange;
+            let sends_mail =
+                mail_protocol == MailProtocol::Jmap || (!exchange && app.get_account_sends_mail());
             let port = |value: &str| value.trim().parse::<u16>().ok().filter(|port| *port > 0);
             let (incoming_port, smtp_port, progress) = match mail_protocol {
                 // JMAP discovers its endpoints; the server ports are unused.
@@ -7352,7 +7359,26 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         },
                     )
                 }
-                MailProtocol::Gmail | MailProtocol::Local | MailProtocol::Exchange => {
+                MailProtocol::Exchange if app.get_ews_url().trim().is_empty() => {
+                    // Autodiscover signs in, which a password left blank to
+                    // keep the saved one can't.
+                    if password.is_empty() {
+                        app.set_sync_status(UiMessage::plain(
+                            "Autodiscover signs in with your password. Enter it to find the Exchange server.",
+                        ));
+                        return;
+                    }
+                    (
+                        0,
+                        0,
+                        UiMessage::detail(
+                            "Looking for the Exchange server of {}…",
+                            exchange_setup::domain(&email),
+                        ),
+                    )
+                }
+                MailProtocol::Exchange => (0, 0, UiMessage::plain("Signing in to Exchange…")),
+                MailProtocol::Gmail | MailProtocol::Local => {
                     unsupported();
                     return;
                 }
@@ -7371,8 +7397,16 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 password: password.to_string(),
                 mail_protocol,
                 jmap_url: jmap_url.to_string(),
-                ews_url: String::new(),
-                incoming_host: incoming_host.to_string(),
+                ews_url: if exchange {
+                    app.get_ews_url().to_string()
+                } else {
+                    String::new()
+                },
+                incoming_host: if exchange {
+                    String::new()
+                } else {
+                    incoming_host.to_string()
+                },
                 incoming_port,
                 smtp_host: if sends_mail {
                     smtp_host.to_string()
@@ -7394,8 +7428,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             };
             app.set_account_setup_in_progress(true);
             let updates = ui_task_tx_for_account.clone();
+            let window = app.as_weak();
             runtime_for_account.spawn(async move {
-                let update = match core.add_password_account(args).await {
+                let mut args = args;
+                let added = match exchange_setup::find_web_services(&window, &mut args).await {
+                    Ok(()) => core
+                        .add_password_account(args)
+                        .await
+                        .map_err(|error| UiMessage::detail("Account setup failed: {}", error)),
+                    Err(message) => Err(message),
+                };
+                let update = match added {
                     Ok(account) => {
                         // The account actor starts its first sync as soon as it
                         // is created. Waiting for that potentially enormous
@@ -7416,8 +7459,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                             finishes_oauth: false,
                         }
                     }
-                    Err(error) => UiTaskUpdate {
-                        message: UiMessage::detail("Account setup failed: {}", error),
+                    Err(message) => UiTaskUpdate {
+                        message,
                         accounts: None,
                         calendar_connections: None,
                         carddav_connections: None,
