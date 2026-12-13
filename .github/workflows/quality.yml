@@ -150,7 +150,7 @@ jobs:
         run: python3 scripts/verify-slint-winit.py
       - name: Verify the Slint Android backend patches
         run: python3 scripts/verify-slint-android-activity.py
-      - name: Verify the Slint software renderer clip fix
+      - name: Verify the Slint software renderer patches
         run: python3 scripts/verify-slint-renderer-software.py
       - name: Verify the Slint core fling fix
         run: python3 scripts/verify-slint-core.py

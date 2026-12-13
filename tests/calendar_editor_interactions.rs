@@ -12,7 +12,7 @@ use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, Rgb8Pixel, SharedString};
+use slint::{ComponentHandle, Model, Rgb8Pixel, SharedString};
 use std::{
     cell::{Cell, RefCell},
     ops::ControlFlow,
@@ -40,6 +40,8 @@ slint::slint! {
     #[edition = "1.19"]
     import { Palette } from "std-widgets.slint";
     import { CalendarEventDialog } from "../ui/dialogs/calendar-event-dialog.slint";
+    export { CalendarEditorForm } from "../ui/components/calendar-editor-extras.slint";
+    export { CalendarDescription } from "../ui/components/calendar-description.slint";
     export { CalendarEditorCalendars, CalendarEditorProblem, CalendarEditorTarget, CalendarEditorTimes } from "../ui/dialogs/calendar-event-dialog.slint";
     export { DateGridDay, DateStep, DateTimeFields } from "../ui/components/date-time-fields.slint";
     import { PopupMenuSpace } from "../ui/components/popup-menu.slint";
@@ -196,10 +198,14 @@ fn render(window: &Rc<MinimalSoftwareWindow>, name: &str) {
 
 /// The shown control called `label`, in the open popups first.
 fn labelled(ui: &CalendarEditorHarness, label: &str) -> Option<ItemRc> {
+    find_label(ui, label, true)
+}
+
+fn find_label(ui: &CalendarEditorHarness, label: &str, visible: bool) -> Option<ItemRc> {
     let inner = WindowInner::from_pub(ui.window());
     let find = |root: ItemRc| {
         root.visit_descendants(|item| {
-            if item.is_visible()
+            if (!visible || item.is_visible())
                 && item
                     .accessible_string_property(AccessibleStringProperty::Label)
                     .as_deref()
@@ -252,6 +258,54 @@ fn click(ui: &CalendarEditorHarness, label: &str) {
         position,
         button: PointerEventButton::Left,
     });
+    settle();
+}
+
+/// Scroll setup for controls deep in the production form (and for the shared
+/// toolbar's horizontal viewport). Actual actions still use pointer/key input.
+fn reveal(ui: &CalendarEditorHarness, label: &str) {
+    let item =
+        find_label(ui, label, false).unwrap_or_else(|| panic!("no control labelled {label}"));
+    let mut parent = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+    while let Some(ancestor) = parent {
+        if let Some(scroll) = ancestor.downcast::<Flickable>() {
+            let rect = ancestor.geometry();
+            let origin = ancestor.map_to_window(rect.origin);
+            let target = item.geometry();
+            let at = item.map_to_window(target.origin);
+            let dx = if at.x < origin.x + 4. {
+                origin.x + 4. - at.x
+            } else if at.x + target.size.width > origin.x + rect.size.width - 4. {
+                origin.x + rect.size.width - 4. - at.x - target.size.width
+            } else {
+                0.
+            };
+            let dy = if at.y < origin.y + 4. {
+                origin.y + 4. - at.y
+            } else if at.y + target.size.height > origin.y + rect.size.height - 4. {
+                origin.y + rect.size.height - 4. - at.y - target.size.height
+            } else {
+                0.
+            };
+            scroll
+                .content_x
+                .set(i_slint_core::lengths::LogicalLength::new(
+                    (scroll.content_x.get_internal().get() + dx).clamp(
+                        (rect.size.width - scroll.content_width.get_internal().get()).min(0.),
+                        0.,
+                    ),
+                ));
+            scroll
+                .content_y
+                .set(i_slint_core::lengths::LogicalLength::new(
+                    (scroll.content_y.get_internal().get() + dy).clamp(
+                        (rect.size.height - scroll.content_height.get_internal().get()).min(0.),
+                        0.,
+                    ),
+                ));
+        }
+        parent = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
+    }
     settle();
 }
 
@@ -356,6 +410,7 @@ fn the_editor_takes_typed_and_picked_times() {
                 account_id: "2".into(),
                 label: "Team · owner@calendar.example".into(),
                 local: false,
+                provider: "generic".into(),
                 paused: false,
             },
             CalendarEditorTarget {
@@ -364,6 +419,7 @@ fn the_editor_takes_typed_and_picked_times() {
                 label: "Home · me@calendar.example".into(),
                 local: false,
                 paused: true,
+                provider: "generic".into(),
             },
             CalendarEditorTarget {
                 account_id: "0".into(),
@@ -374,6 +430,12 @@ fn the_editor_takes_typed_and_picked_times() {
         ],
     );
     let saved = Rc::new(RefCell::new(Vec::<Saved>::new()));
+    let category_requests = Rc::new(Cell::new(0));
+    let requests = category_requests.clone();
+    ui.global::<CalendarEditorForm>()
+        .on_request_category_suggestions(move || {
+            requests.set(requests.get() + 1);
+        });
     let weak = ui.as_weak();
     let log = Rc::clone(&saved);
     ui.on_saved(move |series| {
@@ -455,8 +517,17 @@ fn the_editor_takes_typed_and_picked_times() {
     assert!(labelled(&ui, device).is_some() && labelled(&ui, caption).is_none());
     ui.global::<CalendarEditorCalendars>().set_current_index(0);
     settle();
+    click(&ui, "Calendar");
+    key(&ui, Key::DownArrow.into());
+    key(&ui, Key::Return.into());
+    assert_eq!(category_requests.get(), 1);
+    click(&ui, "Calendar");
+    key(&ui, Key::Home.into());
+    key(&ui, Key::Return.into());
+    assert_eq!(category_requests.get(), 2);
 
     // A typed start moves the end along, keeping the hour.
+    assert!(labelled(&ui, "Keep duration when changing the start").is_none());
     enter(&ui, "Start date", "Dec 11");
     assert_eq!(
         times(&ui),
@@ -496,6 +567,16 @@ fn the_editor_takes_typed_and_picked_times() {
         times(&ui),
         (("2026-12-12".into(), 690), ("2026-12-12".into(), 750))
     );
+    // The end date's uncommitted text must also block Save, without replacing
+    // its last valid ISO value or discarding what was typed.
+    type_over(&ui, "End date", "Dec 41");
+    let count = saved.borrow().len();
+    click(&ui, "Create");
+    assert_eq!(saved.borrow().len(), count);
+    assert_eq!(description(&ui, "End date"), date_hint);
+    assert_eq!(times(&ui).1.0, "2026-12-12");
+    render(&window, "invalid-end-date-save-blocked");
+    enter(&ui, "End date", "Dec 12");
 
     let time_hint = "Enter a time such as 9:30 AM";
     enter(&ui, "End time", "25:00");
@@ -736,6 +817,238 @@ fn the_editor_takes_typed_and_picked_times() {
     click(&ui, "Save");
     assert!(!saved.borrow().last().unwrap().series);
     ui.set_repeats(false);
+    // The full form uses production controls, not a second mock-up. Scrolling
+    // reaches its extra fields without moving the fixed Save/Cancel actions.
+    ui.window().set_size(slint::PhysicalSize::new(1320, 1000));
+    ui.set_compact(false);
+    ui.global::<CalendarEditorTimes>().set_all_day(false);
+    ui.set_dark(false);
+    render(&window, "extras-before-scroll");
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(660., 150.),
+        delta_x: 0.,
+        delta_y: -350.,
+    });
+    render(&window, "extras-categories");
+    enter(&ui, "Categories", "Work; Planning");
+    assert_eq!(
+        ui.global::<CalendarEditorForm>().get_categories(),
+        "Work; Planning"
+    );
+    click(&ui, "Repeat");
+    key(&ui, Key::Home.into());
+    key(&ui, Key::DownArrow.into());
+    key(&ui, Key::Return.into());
+    assert_eq!(ui.global::<CalendarEditorForm>().get_repeat_index(), 1);
+    render(&window, "extras-recurrence");
+    // Weekly rules expose individual days instead of a raw RRULE field.
+    ui.global::<CalendarEditorForm>().set_repeat_index(2);
+    settle();
+    reveal(&ui, "Wed");
+    click(&ui, "Wed");
+    assert!(
+        ui.global::<CalendarEditorForm>()
+            .get_weekdays()
+            .row_data(2)
+            .unwrap()
+    );
+    assert!(labelled(&ui, "Recurrence rule").is_none());
+    render(&window, "extras-weekdays");
+    ui.global::<CalendarEditorForm>().set_repeat_index(5);
+    settle();
+    reveal(&ui, "Monthly repeat pattern");
+    click(&ui, "Monthly repeat pattern");
+    key(&ui, Key::End.into());
+    key(&ui, Key::Return.into());
+    assert_eq!(ui.global::<CalendarEditorForm>().get_monthly_mode(), 1);
+    reveal(&ui, "Week of the month");
+    click(&ui, "Week of the month");
+    key(&ui, Key::Home.into());
+    for _ in 0..5 {
+        key(&ui, Key::DownArrow.into());
+    }
+    key(&ui, Key::Return.into());
+    assert_eq!(ui.global::<CalendarEditorForm>().get_month_ordinal(), 5);
+    render(&window, "extras-monthly-weekday");
+
+    // The repeat end uses the same localized typed-date and picker contract.
+    ui.global::<CalendarEditorForm>().set_end_index(2);
+    ui.global::<CalendarEditorForm>()
+        .set_until("2026-12-20".into());
+    settle();
+    reveal(&ui, "Last repeat date");
+    enter(&ui, "Last repeat date", "Dec 24");
+    assert_eq!(ui.global::<CalendarEditorForm>().get_until(), "2026-12-24");
+    reveal(&ui, "Choose last repeat date");
+    click(&ui, "Choose last repeat date");
+    assert!(popup_open(&ui));
+    render(&window, "extras-last-repeat-picker");
+    click(&ui, "Mon, Dec 28, 2026");
+    assert_eq!(ui.global::<CalendarEditorForm>().get_until(), "2026-12-28");
+    reveal(&ui, "Last repeat date");
+    type_over(&ui, "Last repeat date", "Dec 41");
+    let count = saved.borrow().len();
+    click(&ui, "Save");
+    assert_eq!(
+        saved.borrow().len(),
+        count,
+        "Save commits and rejects invalid repeat dates"
+    );
+    reveal(&ui, "Last repeat date");
+    enter(&ui, "Last repeat date", "Dec 29");
+    assert_eq!(ui.global::<CalendarEditorForm>().get_until(), "2026-12-29");
+    render(&window, "extras-localized-last-repeat");
+
+    ui.global::<CalendarEditorForm>()
+        .set_category_suggestions(slint::ModelRc::new(slint::VecModel::from(vec![
+            "Work".into(),
+            "Planning".into(),
+            "Personal".into(),
+        ])));
+    let selected_categories = Rc::new(RefCell::new(Vec::new()));
+    let selected = selected_categories.clone();
+    ui.global::<CalendarEditorForm>()
+        .on_select_category(move |category| {
+            selected.borrow_mut().push(category.to_string());
+        });
+    settle();
+    reveal(&ui, "Choose an existing category");
+    click(&ui, "Choose an existing category");
+    key(&ui, Key::End.into());
+    key(&ui, Key::Return.into());
+    assert_eq!(selected_categories.borrow().as_slice(), ["Personal"]);
+    assert_eq!(
+        ui.global::<CalendarEditorForm>().get_categories(),
+        "Work; Planning",
+        "suggesting does not reorder typed categories"
+    );
+    render(&window, "extras-category-suggestions");
+
+    let reminder_units = Rc::new(RefCell::new(Vec::new()));
+    let units = reminder_units.clone();
+    let weak = ui.as_weak();
+    ui.global::<CalendarEditorForm>().on_add_reminder(move || {
+        let ui = weak.upgrade().unwrap();
+        units.borrow_mut().push((
+            ui.global::<CalendarEditorForm>()
+                .get_custom_reminder()
+                .to_string(),
+            ui.global::<CalendarEditorForm>().get_reminder_unit(),
+        ));
+    });
+    reveal(&ui, "Custom reminder amount");
+    enter(&ui, "Custom reminder amount", "2");
+    reveal(&ui, "Reminder unit");
+    click(&ui, "Reminder unit");
+    key(&ui, Key::End.into());
+    key(&ui, Key::Return.into());
+    reveal(&ui, "Add reminder");
+    click(&ui, "Add reminder");
+    assert_eq!(reminder_units.borrow().as_slice(), [("2".into(), 3)]);
+    render(&window, "extras-reminder-weeks");
+    ui.global::<CalendarEditorForm>()
+        .set_custom_reminder("".into());
+    ui.global::<CalendarEditorForm>().set_repeat_index(0);
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(660., 150.),
+        delta_x: 0.,
+        delta_y: -3000.,
+    });
+    render(&window, "extras-description");
+    let formats = Rc::new(RefCell::new(Vec::new()));
+    let recorded = formats.clone();
+    ui.global::<CalendarDescription>().on_format(move |kind| {
+        recorded.borrow_mut().push(kind.to_string());
+    });
+    click(&ui, "Bold · Ctrl+B");
+    assert_eq!(formats.borrow().last().map(String::as_str), Some("bold"));
+    assert!(
+        labelled(&ui, "Insert image").is_none(),
+        "calendar opts out without changing the mail toolbar default"
+    );
+    reveal(&ui, "Font");
+    click(&ui, "Font");
+    click(&ui, "Serif");
+    assert_eq!(
+        formats.borrow().last().map(String::as_str),
+        Some("family:serif")
+    );
+    reveal(&ui, "Text color");
+    click(&ui, "Text color");
+    assert!(
+        popup_open(&ui),
+        "the shared color picker opens above the event scrim"
+    );
+    render(&window, "extras-shared-color-picker");
+    click(&ui, "Blue");
+    assert_eq!(
+        formats.borrow().last().map(String::as_str),
+        Some("color:#0000ff")
+    );
+    assert!(!popup_open(&ui));
+    reveal(&ui, "Highlight");
+    click(&ui, "Highlight");
+    click(&ui, "Yellow");
+    assert_eq!(
+        formats.borrow().last().map(String::as_str),
+        Some("highlight:#ffff00")
+    );
+    ui.global::<CalendarDescription>().set_text("Agenda".into());
+    ui.global::<CalendarDescription>().set_anchor(0);
+    ui.global::<CalendarDescription>().set_cursor(6);
+    settle();
+    reveal(&ui, "Add or edit link");
+    click(&ui, "Add or edit link");
+    assert!(ui.global::<CalendarDescription>().get_link_editor_open());
+    render(&window, "extras-shared-link-dialog");
+    let links = Rc::new(RefCell::new(Vec::new()));
+    let recorded = links.clone();
+    ui.global::<CalendarDescription>()
+        .on_apply_link(move |url, anchor, cursor| {
+            recorded
+                .borrow_mut()
+                .push((url.to_string(), anchor, cursor));
+        });
+    enter(&ui, "Link address", "https://example.com/agenda");
+    assert_eq!(
+        links.borrow().as_slice(),
+        [("https://example.com/agenda".into(), 0, 6)]
+    );
+    assert!(!ui.global::<CalendarDescription>().get_link_editor_open());
+    assert!(labelled(&ui, "Event description").is_some());
+    // The opt-in palette bounds also work for the compact toolbar at the
+    // bottom of a phone's scrolling form, in both themes.
+    ui.window().set_size(slint::PhysicalSize::new(390, 844));
+    ui.set_compact(true);
+    for dark in [false, true] {
+        ui.set_dark(dark);
+        settle();
+        reveal(&ui, "Text color");
+        click(&ui, "Text color");
+        assert!(popup_open(&ui));
+        render(
+            &window,
+            if dark {
+                "phone-shared-color-dark"
+            } else {
+                "phone-shared-color-light"
+            },
+        );
+        click(&ui, "Blue");
+        assert_eq!(
+            formats.borrow().last().map(String::as_str),
+            Some("color:#0000ff")
+        );
+    }
+    ui.window().set_size(slint::PhysicalSize::new(1320, 1000));
+    ui.set_compact(false);
+    ui.set_dark(false);
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(660., 150.),
+        delta_x: 0.,
+        delta_y: 3000.,
+    });
+    render(&window, "extras-after-scroll");
     ui.set_editing(false);
 
     // Actions stay reachable when the keyboard leaves little height.

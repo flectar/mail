@@ -1,0 +1,351 @@
+import { Button } from "button.slint";
+import { CheckBox, IconButton, LineEdit } from "controls.slint";
+import { Select } from "select.slint";
+import { DateField } from "date-field.slint";
+import { CalendarDescriptionEditor } from "calendar-description.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+import { TypeScale } from "../typography.slint";
+
+export global CalendarEditorForm {
+    in-out property <string> categories;
+    in property <[string]> category-suggestions;
+    callback request-category-suggestions;
+    callback refresh-reminder-defaults;
+    callback select-category(string);
+    in-out property <int> repeat-index;
+    in-out property <string> interval: "1";
+    in-out property <[bool]> weekdays: [true, false, false, false, false, false, false];
+    in-out property <bool> repeat-days-changed;
+    callback start-date-changed(string);
+    in-out property <int> monthly-mode;
+    in-out property <string> month-day: "1";
+    // First through fifth, then last through fifth last.
+    in-out property <int> month-ordinal;
+    in-out property <int> month-weekday;
+    in-out property <int> end-index;
+    in-out property <string> count: "10";
+    in-out property <string> until;
+    in-out property <string> custom-rule;
+    in property <bool> recurrence-changeable: true;
+    in property <[string]> reminder-choices;
+    in property <[int]> reminders;
+    in property <int> most-reminders: 5;
+    in property <bool> other-reminders;
+    in-out property <string> custom-reminder;
+    // Minutes, hours, days or weeks before the start.
+    in-out property <int> reminder-unit;
+    in property <bool> microsoft;
+    in-out property <string> error;
+    in-out property <string> recurrence-error;
+    in-out property <string> reminder-error;
+    in-out property <string> description-error;
+    in-out property <string> description-notice;
+    in-out property <string> categories-error;
+    callback add-reminder;
+    callback change-reminder(int,int);
+    callback remove-reminder(int);
+    callback closed;
+    in-out property <bool> confirm-discard;
+    callback validate() -> bool;
+    validate() => { return true; }
+    pure callback recurrence-changed() -> bool;
+    pure callback validation-error(string) -> string;
+    validation-error(code) => {
+        if code == "interval" { return @tr("Choose a repeat interval from 1 to 10000."); }
+        if code == "count" { return @tr("Choose a number of events from 1 to 10000."); }
+        if code == "until" { return @tr("Choose a valid last repeat date on or after the start date."); }
+        if code == "weekdays" { return @tr("Choose at least one weekday."); }
+        if code == "start-day" { return @tr("Choose a repeating pattern that includes the start date."); }
+        if code == "month-day" { return @tr("Choose a day from 1 to 31, or a weekday of the month."); }
+        if code == "reminder" { return @tr("Enter a whole number from zero to four weeks before the event."); }
+        if code == "reminder-limit" { return @tr("This calendar supports fewer reminders. Remove the extra reminders before saving."); }
+        if code == "description" { return @tr("The formatted description is too large. Shorten it before saving."); }
+        if code == "description-format" { return @tr("The calendar's rich formatting could not be matched to its description. The description text is kept."); }
+        if code == "categories" { return @tr("Use up to 32 categories, each no longer than 256 bytes."); }
+        if code == "rule" { return @tr("Use a supported DAILY, WEEKLY, MONTHLY or YEARLY recurrence rule."); }
+        if code == "outlook-rule" { return @tr("Outlook supports up to 999 events, monthly dates up to 28, and first through fourth or last weekday patterns. Choose a supported pattern."); }
+        if code == "time-zone" { return @tr("The local time zone is unavailable. Configure an IANA time zone before creating a timed repeating event."); }
+        if code == "exception-mode" { return @tr("This series has events with their own clock times or durations. Keep its current timed or all-day mode to preserve them."); }
+        return "";
+    }
+}
+
+component FieldError inherits Text {
+    height: self.text == "" ? 0px : self.preferred-height;
+    color: AppTheme.destructive-text;
+    font-size: TypeScale.caption;
+    wrap: word-wrap;
+    accessible-live-region: polite;
+}
+
+component CalendarRecurrenceEditor inherits VerticalLayout {
+    in property <bool> compact;
+    in property <string> start-date;
+    private property <bool> structured: CalendarEditorForm.repeat-index > 0 && CalendarEditorForm.repeat-index != 7;
+    private property <bool> show-until: root.structured && CalendarEditorForm.end-index == 2;
+    private property <[string]> day-names: [@tr("Mon"), @tr("Tue"), @tr("Wed"), @tr("Thu"), @tr("Fri"), @tr("Sat"), @tr("Sun")];
+    spacing: 8px;
+    changed start-date => { CalendarEditorForm.start-date-changed(root.start-date); }
+
+    public function commit() -> bool {
+        return !root.show-until || !CalendarEditorForm.recurrence-changeable || last-date.commit();
+    }
+    public function focus-mistake() {
+        if root.show-until && last-date.invalid { last-date.focus(); }
+        else { repeat-select.focus(); }
+    }
+    public function mistake-y() -> length {
+        return root.show-until && last-date.invalid ? last-date.absolute-position.y : repeat-select.absolute-position.y;
+    }
+
+    Text { text: @tr("REPEAT"); color: AppTheme.muted; font-size: TypeScale.caption; font-weight: 700; }
+    repeat-select := Select {
+        model: CalendarEditorForm.custom-rule == "" && CalendarEditorForm.repeat-index != 7
+            ? [@tr("Does not repeat"), @tr("Daily"), @tr("Weekly"), @tr("Every weekday"), @tr("Every two weeks"), @tr("Monthly"), @tr("Yearly")]
+            : [@tr("Does not repeat"), @tr("Daily"), @tr("Weekly"), @tr("Every weekday"), @tr("Every two weeks"), @tr("Monthly"), @tr("Yearly"), @tr("Custom recurrence rule")];
+        current-index <=> CalendarEditorForm.repeat-index;
+        enabled: CalendarEditorForm.recurrence-changeable;
+        compact: root.compact;
+        accessible-label: @tr("Repeat");
+        selected => {
+            if self.current-index == 4 { CalendarEditorForm.interval = "2"; }
+            CalendarEditorForm.recurrence-error = "";
+        }
+    }
+    if !CalendarEditorForm.recurrence-changeable : Text {
+        text: @tr("This series has separately changed events. Its existing repeating pattern is preserved.");
+        color: AppTheme.muted; font-size: TypeScale.caption; wrap: word-wrap;
+    }
+    if root.structured && CalendarEditorForm.repeat-index != 4 : HorizontalLayout {
+        spacing: 8px;
+        Text { text: @tr("Repeat every"); color: AppTheme.heading; vertical-alignment: center; }
+        LineEdit {
+            text <=> CalendarEditorForm.interval;
+            input-label: @tr("Repeat interval");
+            enabled: CalendarEditorForm.recurrence-changeable;
+            invalid: CalendarEditorForm.recurrence-error == CalendarEditorForm.validation-error("interval");
+        }
+        Text {
+            text: CalendarEditorForm.repeat-index == 1 ? @tr("days")
+                : CalendarEditorForm.repeat-index == 5 ? @tr("months")
+                : CalendarEditorForm.repeat-index == 6 ? @tr("years") : @tr("weeks");
+            color: AppTheme.heading; vertical-alignment: center;
+        }
+    }
+    if CalendarEditorForm.repeat-index == 4 : Text {
+        text: @tr("Repeats every two weeks on the selected days.");
+        color: AppTheme.muted; font-size: TypeScale.caption; wrap: word-wrap;
+    }
+    if CalendarEditorForm.repeat-index == 2 || CalendarEditorForm.repeat-index == 4 : VerticalLayout {
+        spacing: 4px;
+        Text { text: @tr("On weekdays"); color: AppTheme.secondary; font-size: TypeScale.caption; }
+        GridLayout {
+            spacing: 8px;
+            for selected[index] in CalendarEditorForm.weekdays : CheckBox {
+                row: index < 4 ? 0 : 1;
+                col: index < 4 ? index : index - 4;
+                text: root.day-names[index];
+                checked <=> selected;
+                enabled: CalendarEditorForm.recurrence-changeable;
+                toggled => { CalendarEditorForm.repeat-days-changed = true; CalendarEditorForm.recurrence-error = ""; }
+            }
+        }
+    }
+    if CalendarEditorForm.repeat-index == 5 : VerticalLayout {
+        spacing: 8px;
+        Select {
+            model: [@tr("Day of the month"), @tr("Weekday of the month")];
+            current-index <=> CalendarEditorForm.monthly-mode;
+            enabled: CalendarEditorForm.recurrence-changeable;
+            compact: root.compact;
+            accessible-label: @tr("Monthly repeat pattern");
+        }
+        if CalendarEditorForm.monthly-mode == 0 : LineEdit {
+            text <=> CalendarEditorForm.month-day;
+            input-label: @tr("Day of the month");
+            placeholder-text: @tr("Day from 1 to 31");
+            enabled: CalendarEditorForm.recurrence-changeable;
+            edited => { CalendarEditorForm.repeat-days-changed = true; }
+        }
+        if CalendarEditorForm.monthly-mode == 1 : HorizontalLayout {
+            spacing: 8px;
+            Select {
+                model: [@tr("monthly weekday ordinal" => "First"), @tr("monthly weekday ordinal" => "Second"), @tr("monthly weekday ordinal" => "Third"), @tr("monthly weekday ordinal" => "Fourth"), @tr("monthly weekday ordinal" => "Fifth"), @tr("monthly weekday ordinal" => "Last"), @tr("monthly weekday ordinal" => "Second last"), @tr("monthly weekday ordinal" => "Third last"), @tr("monthly weekday ordinal" => "Fourth last"), @tr("monthly weekday ordinal" => "Fifth last")];
+                current-index <=> CalendarEditorForm.month-ordinal;
+                enabled: CalendarEditorForm.recurrence-changeable;
+                compact: root.compact;
+                accessible-label: @tr("Week of the month");
+                selected => { CalendarEditorForm.repeat-days-changed = true; }
+            }
+            Select {
+                model: [@tr("Monday"), @tr("Tuesday"), @tr("Wednesday"), @tr("Thursday"), @tr("Friday"), @tr("Saturday"), @tr("Sunday")];
+                current-index <=> CalendarEditorForm.month-weekday;
+                enabled: CalendarEditorForm.recurrence-changeable;
+                compact: root.compact;
+                accessible-label: @tr("Monthly weekday");
+                selected => { CalendarEditorForm.repeat-days-changed = true; }
+            }
+        }
+    }
+    if CalendarEditorForm.repeat-index == 7 : VerticalLayout {
+        spacing: 4px;
+        LineEdit {
+            text <=> CalendarEditorForm.custom-rule;
+            input-label: @tr("Recurrence rule");
+            enabled: CalendarEditorForm.recurrence-changeable;
+        }
+        Text {
+            text: @tr("This pattern cannot be shown with the repeat controls. Its original rule is kept unless you change it.");
+            color: AppTheme.muted; font-size: TypeScale.caption; wrap: word-wrap;
+        }
+    }
+    if root.structured : VerticalLayout {
+        spacing: 8px;
+        Select {
+            model: [@tr("Never ends"), @tr("After a number of events"), @tr("Until a date")];
+            current-index <=> CalendarEditorForm.end-index;
+            enabled: CalendarEditorForm.recurrence-changeable;
+            compact: root.compact;
+            accessible-label: @tr("Repeat ends");
+        }
+        if CalendarEditorForm.end-index == 1 : LineEdit {
+            text <=> CalendarEditorForm.count;
+            input-label: @tr("Number of events");
+            enabled: CalendarEditorForm.recurrence-changeable;
+        }
+    }
+    // Kept instantiated so Save can commit text which still has keyboard focus.
+    until-section := Rectangle {
+        visible: root.show-until;
+        height: root.show-until ? until-layout.preferred-height : 0px;
+        until-layout := VerticalLayout {
+            spacing: 4px;
+            last-date := DateField {
+                value <=> CalendarEditorForm.until;
+                earliest: root.start-date;
+                label: @tr("Last repeat date");
+                picker-label: @tr("Choose last repeat date");
+                compact: root.compact;
+                enabled: CalendarEditorForm.recurrence-changeable;
+            }
+            FieldError { text: last-date.error; }
+        }
+    }
+    FieldError { text: CalendarEditorForm.recurrence-error; }
+    if CalendarEditorForm.repeat-index > 0 : Text {
+        text: @tr("New repeating events follow the local clock, including daylight-saving changes.");
+        color: AppTheme.muted; font-size: TypeScale.caption; wrap: word-wrap;
+    }
+}
+
+export component CalendarEditorExtras inherits VerticalLayout {
+    in property <bool> compact;
+    in property <string> start-date;
+    in property <bool> all-day;
+    changed all-day => { CalendarEditorForm.refresh-reminder-defaults(); }
+    spacing: 16px;
+    public function commit() -> bool {
+        let date-read = recurrence.commit();
+        let form-read = CalendarEditorForm.validate();
+        return date-read && form-read;
+    }
+    public function focus-mistake() {
+        if CalendarEditorForm.categories-error != "" { categories-input.focus(); }
+        else if CalendarEditorForm.reminder-error != "" { reminder-amount.focus(); }
+        else if CalendarEditorForm.description-error != "" { description-editor.focus-editor(); }
+        else { recurrence.focus-mistake(); }
+    }
+    public function mistake-y() -> length {
+        if CalendarEditorForm.categories-error != "" { return categories-input.absolute-position.y; }
+        if CalendarEditorForm.reminder-error != "" { return reminder-amount.absolute-position.y; }
+        if CalendarEditorForm.description-error != "" { return description-editor.absolute-position.y; }
+        return recurrence.mistake-y();
+    }
+    VerticalLayout {
+        spacing: 4px;
+        Text { text: @tr("CATEGORIES"); color: AppTheme.muted; font-size: TypeScale.caption; font-weight: 700; }
+        categories-input := LineEdit {
+            text <=> CalendarEditorForm.categories;
+            input-label: @tr("Categories");
+            placeholder-text: @tr("Work; Personal");
+            height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+        }
+        if CalendarEditorForm.category-suggestions.length > 0 : Select {
+            model: CalendarEditorForm.category-suggestions;
+            current-index: -1;
+            placeholder: @tr("Add an existing category");
+            compact: root.compact;
+            accessible-label: @tr("Choose an existing category");
+            selected(value) => { CalendarEditorForm.select-category(value); self.current-index = -1; }
+        }
+        FieldError { text: CalendarEditorForm.categories-error; }
+        Text { text: @tr("Separate categories with semicolons."); color: AppTheme.muted; font-size: TypeScale.caption; wrap: word-wrap; }
+    }
+    recurrence := CalendarRecurrenceEditor { compact: root.compact; start-date: root.start-date; }
+    VerticalLayout {
+        spacing: 8px;
+        Text { text: @tr("REMINDERS"); color: AppTheme.muted; font-size: TypeScale.caption; font-weight: 700; }
+        if CalendarEditorForm.reminders.length == 0 : Text { text: @tr("No reminders"); color: AppTheme.muted; font-size: TypeScale.body; }
+        for choice[index] in CalendarEditorForm.reminders : HorizontalLayout {
+            spacing: 8px;
+            Select {
+                model: CalendarEditorForm.reminder-choices;
+                current-index: choice;
+                compact: root.compact;
+                accessible-label: @tr("Reminder");
+                selected => { CalendarEditorForm.change-reminder(index,self.current-index); }
+            }
+            IconButton {
+                width: LayoutMetrics.touch-target; height: LayoutMetrics.touch-target;
+                icon: @image-url("../icons/lucide/outline/x.svg");
+                icon-color: AppTheme.secondary;
+                tooltip-text: @tr("Remove reminder");
+                clicked => { CalendarEditorForm.remove-reminder(index); }
+            }
+        }
+        Text { text: @tr("Reminder amount"); color: AppTheme.secondary; font-size: TypeScale.caption; }
+        HorizontalLayout {
+            spacing: 8px;
+            reminder-amount := LineEdit {
+                text <=> CalendarEditorForm.custom-reminder;
+                input-label: @tr("Custom reminder amount");
+                placeholder-text: @tr("Before the event");
+                enabled: CalendarEditorForm.reminders.length < CalendarEditorForm.most-reminders;
+                invalid: CalendarEditorForm.reminder-error != "";
+                input-description: CalendarEditorForm.reminder-error;
+            }
+            Select {
+                model: [@tr("reminder amount unit" => "Minutes"), @tr("reminder amount unit" => "Hours"), @tr("reminder amount unit" => "Days"), @tr("reminder amount unit" => "Weeks")];
+                current-index <=> CalendarEditorForm.reminder-unit;
+                compact: root.compact;
+                enabled: CalendarEditorForm.reminders.length < CalendarEditorForm.most-reminders;
+                accessible-label: @tr("Reminder unit");
+            }
+        }
+        Button {
+            text: @tr("Add reminder");
+            enabled: CalendarEditorForm.reminders.length < CalendarEditorForm.most-reminders;
+            clicked => { CalendarEditorForm.add-reminder(); }
+        }
+        FieldError { text: CalendarEditorForm.reminder-error; }
+        if CalendarEditorForm.other-reminders : Text {
+            text: @tr("Other alarms from the calendar are kept unless you change the reminders.");
+            color: AppTheme.muted; font-size: TypeScale.caption; wrap: word-wrap;
+        }
+        if CalendarEditorForm.reminders.length > CalendarEditorForm.most-reminders : FieldError {
+            text: CalendarEditorForm.validation-error("reminder-limit");
+        }
+        if CalendarEditorForm.repeat-index > 0 : Text { text: @tr("For a repeating event, reminder choices apply to the series."); color: AppTheme.muted; font-size: TypeScale.caption; wrap: word-wrap; }
+    }
+    VerticalLayout {
+        spacing: 4px;
+        Text { text: @tr("DESCRIPTION"); color: AppTheme.muted; font-size: TypeScale.caption; font-weight: 700; }
+        description-editor := CalendarDescriptionEditor { compact: root.compact; }
+        FieldError { text: CalendarEditorForm.description-error; }
+        if CalendarEditorForm.description-notice != "" : Text {
+            text: CalendarEditorForm.description-notice;
+            color: AppTheme.secondary; font-size: TypeScale.caption; wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+    }
+}
