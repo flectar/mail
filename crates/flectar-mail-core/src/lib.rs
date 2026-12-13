@@ -159,6 +159,18 @@ const NOTIFICATION_RETRY_MS: i64 = 60_000;
 /// commits. One nothing refers to was left by an interrupted write.
 const DURABLE_ORIGINAL_SUFFIXES: [&str; 2] =
     [sync::pop3::ORIGINAL_SUFFIX, mail_import::ORIGINAL_SUFFIX];
+/// Forgets the files staged for messages that are no longer drafts and
+/// returns their paths. It goes through the staged rows and looks up each
+/// one's message by its key. Written as a join, the planner starts from the
+/// messages once the store has statistics, and launch waits while it reads
+/// them all.
+const STALE_DRAFT_ATTACHMENTS_SQL: &str = "
+    DELETE FROM draft_attachments
+    WHERE EXISTS (
+        SELECT 1 FROM messages m
+        WHERE m.id = draft_attachments.draft_id AND m.is_draft = 0
+    )
+    RETURNING file_path";
 const MAX_CACHED_HEADER_BYTES: usize = 256 * 1024;
 const SEND_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 const SEND_STATUS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
@@ -3886,23 +3898,11 @@ impl Core {
             .db
             .write(|conn| {
                 let stale_paths = {
-                    let mut statement = conn.prepare(
-                        "SELECT da.file_path FROM draft_attachments da
-                         JOIN messages m ON m.id = da.draft_id
-                         WHERE m.is_draft = 0",
-                    )?;
+                    let mut statement = conn.prepare(STALE_DRAFT_ATTACHMENTS_SQL)?;
                     statement
                         .query_map([], |row| row.get::<_, String>(0))?
                         .collect::<rusqlite::Result<Vec<_>>>()?
                 };
-                conn.execute(
-                    "DELETE FROM draft_attachments
-                     WHERE EXISTS (
-                         SELECT 1 FROM messages m
-                         WHERE m.id = draft_attachments.draft_id AND m.is_draft = 0
-                     )",
-                    [],
-                )?;
                 let referenced_paths = {
                     let mut statement = conn.prepare("SELECT file_path FROM draft_attachments")?;
                     statement
@@ -16826,6 +16826,28 @@ mod draft_staging_tests {
             .unwrap();
         assert_ne!(sent_id, draft_id);
         assert_eq!(retained, vec![draft_id]);
+    }
+
+    #[test]
+    fn stale_attachments_are_found_without_reading_every_message() {
+        let conn = db::testutil::conn();
+        db::testutil::seed_account(&conn);
+        for subject in ["first", "second", "third"] {
+            db::testutil::seed_message(&conn, "me@test.dev", subject, false);
+        }
+        // The planner has a count for the messages and none for the staged
+        // rows, which is when it started a join from the messages.
+        conn.execute_batch("ANALYZE").unwrap();
+        let plan = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {STALE_DRAFT_ATTACHMENTS_SQL}"))
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+            .join("\n");
+        assert!(plan.contains("SCAN draft_attachments"), "{plan}");
+        assert!(!plan.contains("SCAN m"), "{plan}");
     }
 
     fn draft_args(
