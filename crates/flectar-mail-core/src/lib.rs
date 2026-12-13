@@ -13110,6 +13110,31 @@ impl Core {
             .await
     }
 
+    /// Delivered notifications whose message body arrived after they were
+    /// shown. The host raises each one again under the same id with the
+    /// preview; [`Self::mark_preview_delivered`] records the update.
+    pub async fn preview_updates(&self) -> Result<Vec<NewMailNotification>> {
+        let settings = self.get_settings().await?;
+        self.db
+            .read(move |conn| {
+                repo::notifications::preview_updates(
+                    conn,
+                    &settings,
+                    NOTIFICATION_BATCH as i64,
+                )
+            })
+            .await
+    }
+
+    /// Record that a preview update was handed to the host.
+    pub async fn mark_preview_delivered(&self, message_id: i64) -> Result<()> {
+        self.db
+            .write(move |conn| {
+                repo::notifications::mark_preview_delivered(conn, message_id).map(|_| ())
+            })
+            .await
+    }
+
     /// Hand every due new-mail notification to `publish`, a batch at a time,
     /// and suppress or postpone the rest (see
     /// [`repo::notifications::settle_due`]). `publish` raises them on the host

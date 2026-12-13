@@ -282,6 +282,50 @@ pub fn mark_preview_waited(conn: &Connection, id: i64, not_before: i64) -> Resul
     )? > 0)
 }
 
+/// Delivered individual notifications whose message body has produced a
+/// snippet since they were shown. The host raises them again with the preview;
+/// [`mark_preview_delivered`] records that the update was sent.
+pub fn preview_updates(
+    conn: &Connection,
+    settings: &Settings,
+    limit: i64,
+) -> Result<Vec<NewMailNotification>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM notification_outbox o
+         WHERE o.state = 'delivered' AND o.in_summary = 0
+           AND o.preview_delivered = 0
+           AND EXISTS (SELECT 1 FROM messages m
+                       WHERE m.id = o.notified_message_id
+                         AND TRIM(COALESCE(m.snippet, '')) <> '')
+         ORDER BY o.created_at, o.id LIMIT ?1"
+    ))?;
+    let items = stmt
+        .query_map(params![limit], from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut updates = Vec::new();
+    for item in items {
+        let Some(thread_id) = item.thread_id else {
+            continue;
+        };
+        match notification(conn, settings, &item, thread_id) {
+            Ok(mail) if mail.preview.is_some() => updates.push(mail),
+            Ok(_) => {}
+            Err(CoreError::NotFound(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(updates)
+}
+
+/// The notification for this message was raised again with its preview.
+pub fn mark_preview_delivered(conn: &Connection, message_id: i64) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE notification_outbox SET preview_delivered = 1
+         WHERE notified_message_id = ?1 AND state = 'delivered'",
+        params![message_id],
+    )?)
+}
+
 /// Claim a due row immediately before calling the native notification API.
 /// Attempts count actual delivery starts rather than scheduling failures.
 pub fn try_claim(conn: &Connection, id: i64, claimed_at: i64) -> Result<bool> {
