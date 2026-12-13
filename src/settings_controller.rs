@@ -149,6 +149,27 @@ pub(super) fn register_settings_preference_callbacks(
     });
 
     let app_weak = app.as_weak();
+    let state_for_single_keys = Rc::clone(state);
+    let runtime_for_single_keys = runtime.clone();
+    app.global::<Shortcuts>()
+        .on_set_single_keys(move |enabled| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            apply_single_keys(&app, enabled);
+            let Some(core) = state_for_single_keys.borrow().core.clone() else {
+                return;
+            };
+            match runtime_for_single_keys.block_on(core.set_single_key_shortcuts(enabled)) {
+                Ok(()) => app.set_sync_status(UiMessage::plain("Shortcut preference saved.")),
+                Err(error) => app.set_sync_status(UiMessage::detail(
+                    "Could not save the shortcut preference: {}",
+                    error,
+                )),
+            }
+        });
+
+    let app_weak = app.as_weak();
     let state_for_badge = Rc::clone(state);
     let runtime_for_badge = runtime.clone();
     app.on_save_unread_badge(move |enabled| {
@@ -1385,6 +1406,13 @@ pub(super) fn register_settings_preference_callbacks(
 pub(crate) const REMINDER_LEADS: [i64; 10] = [0, 5, 10, 15, 30, 60, 120, 1440, 2880, 10_080];
 /// The snoozes it offers, in minutes, in step with `snooze-choices` there.
 const SNOOZE_MINUTES: [i64; 5] = [5, 10, 15, 30, 60];
+
+/// Let keys that type a character act on mail, or not, in every window.
+pub(crate) fn apply_single_keys(app: &AppWindow, enabled: bool) {
+    app.global::<Shortcuts>().set_single_keys(enabled);
+    #[cfg(desktop)]
+    crate::reader_window::single_keys_changed(enabled);
+}
 
 /// Show this device's reminder settings.
 pub(crate) fn apply_event_reminders(

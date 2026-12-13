@@ -63,6 +63,20 @@ Opening an unread message marks it read. **Mark messages as read** in Settings �
 General can wait 2 or 5 seconds instead, so messages you only pass over, such
 as with the arrow keys, stay unread. **Never** leaves marking to you.
 
+From the keyboard, **M** marks the message read or unread, and **S** stars it
+or takes its star away. **Shift+I** marks it read, **Shift+U** marks it unread
+and **Insert** stars it too. With messages checked, **M** marks them all read,
+or all unread when they're all read already, and **S** stars them all, or takes
+all their stars away when they all have one. **Ctrl+R** replies,
+**Ctrl+Shift+R** replies to everyone, and **Ctrl+L** or **Ctrl+Shift+F**
+forwards. On a Mac they're **Command-R**, **Shift-Command-R** and
+**Shift-Command-F**, **Shift-Command-U** marks mail read or unread too, and
+**Shift-Command-L** stars it in place of **Insert**.
+
+Settings → Keyboard shortcuts lists every key. Letter keys, such as **A** to
+archive or **M**, and **/** for search can be turned off there with
+**Single-key shortcuts**, for when they get pressed by accident.
+
 To mark everything in a mailbox read, right-click it in the sidebar, or press
 and hold it on a phone, and choose **Mark all as read…**. In an Inbox, a folder
 or a Gmail label this happens on the server too, including older mail this

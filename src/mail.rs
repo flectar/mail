@@ -2034,6 +2034,11 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_single_key_shortcuts(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.single_key_shortcuts = enabled)
+            .await
+    }
+
     pub async fn set_check_for_updates(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.check_for_updates = enabled)
             .await
