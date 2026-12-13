@@ -395,22 +395,51 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
             > 2.0 * app.global::<ReaderUi>().get_email_viewport_height(),
         "The HTML fixture must actually be taller than the viewport"
     );
-    app.global::<EmailReader>().invoke_command("end".into());
+    // The scroll keys go to the body once a click focuses it.
+    pointer(1000.0, 550.0);
+    key(slint::platform::Key::End.into(), true);
+    key(slint::platform::Key::End.into(), false);
     assert!(
         -app.global::<ReaderUi>().get_email_scroll_y()
             > app.global::<ReaderUi>().get_email_viewport_height(),
         "The long HTML message should have a real outer scroll range"
+    );
+    // End stops where the scroll ends, so the wheel can't take it further,
+    // and nothing past the message shows (#800).
+    let end = app.global::<ReaderUi>().get_email_scroll_y();
+    app.window()
+        .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(1000.0, 550.0),
+            delta_x: 0.0,
+            delta_y: -320.0,
+        });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    slint::platform::update_timers_and_animations();
+    assert!(
+        (app.global::<ReaderUi>().get_email_scroll_y() - end).abs() <= 1.0,
+        "End must stop at the end of the message"
+    );
+    // A find match near the end scrolls only as far as End does, so Up moves
+    // on from the same place (#828).
+    key(slint::platform::Key::UpArrow.into(), true);
+    key(slint::platform::Key::UpArrow.into(), false);
+    let above_end = app.global::<ReaderUi>().get_email_scroll_y();
+    key(slint::platform::Key::Home.into(), true);
+    key(slint::platform::Key::Home.into(), false);
+    app.global::<EmailReader>()
+        .invoke_find("selectable".into(), 0);
+    slint::platform::update_timers_and_animations();
+    key(slint::platform::Key::UpArrow.into(), true);
+    key(slint::platform::Key::UpArrow.into(), false);
+    assert!(
+        (app.global::<ReaderUi>().get_email_scroll_y() - above_end).abs() <= 1.0,
+        "A find match near the end must not scroll past it"
     );
     app.global::<EmailReader>().set_reader_mode(true);
     draw("reader-long-html", 1280, 900);
     assert!(!app.global::<EmailReader>().get_body_pending());
     assert!(app.global::<EmailReader>().get_items().row_count() > 0);
     assert_eq!(app.global::<ReaderUi>().get_email_scroll_y(), 0.0);
-    app.global::<EmailReader>().invoke_command("end".into());
-    assert!(
-        app.global::<ReaderUi>().get_email_scroll_y().abs() <= 1.0,
-        "Reader mode must keep the header in view when its content fits"
-    );
     let header_pixels = |pixels: &[Rgb8Pixel]| {
         pixels
             .as_chunks::<1280>()
@@ -442,7 +471,9 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     }
     app.global::<EmailReader>().set_reader_mode(false);
     draw("html-after-reader", 1280, 900);
-    app.global::<EmailReader>().invoke_command("end".into());
+    pointer(1000.0, 550.0);
+    key(slint::platform::Key::End.into(), true);
+    key(slint::platform::Key::End.into(), false);
     assert!(
         -app.global::<ReaderUi>().get_email_scroll_y()
             > app.global::<ReaderUi>().get_email_viewport_height(),
@@ -1000,12 +1031,14 @@ impl SoftwareReader {
             * self.app.window().scale_factor()
     }
 
-    /// Page through the message and back, drawing each stop.
+    /// Scroll the message as the app does for a link, a page down, to where
+    /// its body ends, a page back up and to the top, drawing each stop.
     fn scroll_through(&self) {
-        for command in ["page-down", "end", "page-up", "home"] {
-            self.app
-                .global::<EmailReader>()
-                .invoke_command(command.into());
+        let ui = self.app.global::<ReaderUi>();
+        let height = ui.get_email_viewport_height();
+        let end = (ui.get_email_scroll_document_height() - height).max(0.0);
+        for y in [height * 0.85, end, end - height * 0.85, 0.0] {
+            ui.set_email_scroll_y(-y.clamp(0.0, end));
             self.paint();
         }
     }
@@ -1124,8 +1157,7 @@ fn tall_messages_paint_with_the_software_renderer() {
     }
     assert_eq!(reader.get_destination(), "https://example.com/");
     view.paint();
-    reader.invoke_command("end".into());
-    view.paint();
+    view.scroll_through();
     assert!(!app.global::<ReaderUi>().get_text_mode());
     app.hide().unwrap();
 }

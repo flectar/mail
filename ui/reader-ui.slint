@@ -45,6 +45,9 @@ export global ReaderUi {
     in-out property <length> email-viewport-width: 0px;
     in-out property <length> email-viewport-height: 0px;
     in-out property <length> email-scroll-document-height: 0px;
+    // The room the banner for blocked remote images takes over the body
+    // when it shows, which its wrapped text decides.
+    in-out property <length> email-banner-height: 0px;
 
     callback copy_email_status(string);
     callback email-pointer-event(float, float, string, bool, bool, bool, bool);

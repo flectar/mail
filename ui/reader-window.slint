@@ -116,9 +116,11 @@ export component ReaderWindow inherits Window {
             init => {
                 ReaderUi.email-viewport-width = self.email-viewport-width;
                 ReaderUi.email-viewport-height = self.email-viewport-height;
+                ReaderUi.email-banner-height = self.email-banner-height;
             }
             changed email-viewport-width => { ReaderUi.email-viewport-width = self.email-viewport-width; }
             changed email-viewport-height => { ReaderUi.email-viewport-height = self.email-viewport-height; }
+            changed email-banner-height => { ReaderUi.email-banner-height = self.email-banner-height; }
             message_action(action) => {
                 if action == "delete_permanently" { root.trash-delete-open = true; }
                 else { root.message-action(action); }

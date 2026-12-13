@@ -1,7 +1,8 @@
 //! Recurrence expansion for the RRULE subset that covers real-world calendar
 //! data: FREQ=DAILY/WEEKLY/MONTHLY/YEARLY with INTERVAL, COUNT, UNTIL and
-//! BYDAY (weekly day lists; monthly ordinals like 2TU / -1FR), plus EXDATE
-//! and RECURRENCE-ID overrides read from the raw VCALENDAR. Anything fancier
+//! BYDAY (weekly day lists; monthly ordinals like 2TU / -1FR), one positive
+//! monthly BYMONTHDAY, plus EXDATE and RECURRENCE-ID overrides read from the
+//! raw VCALENDAR. Anything fancier
 //! falls back to the master occurrence only.
 //!
 //! Timed expansion iterates the wall-clock time of the event's start, in its
@@ -46,7 +47,9 @@ struct Rule {
     until_ms: Option<i64>,
     /// weekly: plain weekdays; monthly: (ordinal, weekday) when ordinal != 0
     bydays: Vec<(i32, Weekday)>,
-    /// true when the rule has parts we don't support (BYSETPOS, BYMONTHDAY…)
+    /// One explicit monthly day; missing dates are skipped, not clamped.
+    bymonthday: Option<u32>,
+    /// true when the rule has parts we don't support (BYSETPOS, BYMONTH…)
     unsupported: bool,
 }
 
@@ -70,6 +73,7 @@ fn parse_rule(rrule: &str) -> Option<Rule> {
         count: None,
         until_ms: None,
         bydays: Vec::new(),
+        bymonthday: None,
         unsupported: false,
     };
     let mut saw_freq = false;
@@ -94,9 +98,22 @@ fn parse_rule(rrule: &str) -> Option<Rule> {
             "INTERVAL" => rule.interval = v.parse().unwrap_or(1).max(1),
             "COUNT" => rule.count = v.parse().ok(),
             "UNTIL" => rule.until_ms = parse_dt(v).map(|(ms, _)| ms),
+            "BYMONTHDAY" => {
+                if rule.bymonthday.is_some() {
+                    rule.unsupported = true;
+                }
+                rule.bymonthday = v.parse::<u32>().ok().filter(|day| (1..=31).contains(day));
+                if rule.bymonthday.is_none() {
+                    rule.unsupported = true;
+                }
+            }
             "BYDAY" => {
                 for tok in v.split(',') {
                     let tok = tok.trim().to_ascii_uppercase();
+                    if !tok.is_ascii() {
+                        rule.unsupported = true;
+                        continue;
+                    }
                     let (ord_str, day_str) = tok.split_at(tok.len().saturating_sub(2));
                     let Some(day) = weekday_of(day_str) else {
                         rule.unsupported = true;
@@ -111,8 +128,11 @@ fn parse_rule(rrule: &str) -> Option<Rule> {
                 }
             }
             "WKST" | "BYHOUR" | "BYMINUTE" | "BYSECOND" => {}
-            _ => rule.unsupported = true, // BYSETPOS, BYMONTHDAY, BYMONTH, …
+            _ => rule.unsupported = true, // BYSETPOS, BYMONTH, …
         }
+    }
+    if rule.bymonthday.is_some() && (rule.freq != Freq::Monthly || !rule.bydays.is_empty()) {
+        rule.unsupported = true;
     }
     saw_freq.then_some(rule)
 }
@@ -197,7 +217,11 @@ fn candidates(rule: &Rule, dtstart: NaiveDateTime, horizon: NaiveDateTime) -> Ve
             loop {
                 let date = match by_ord {
                     Some((ord, day)) => nth_weekday(year, month, *ord, *day),
-                    None => chrono::NaiveDate::from_ymd_opt(year, month, dtstart.day()),
+                    None => chrono::NaiveDate::from_ymd_opt(
+                        year,
+                        month,
+                        rule.bymonthday.unwrap_or_else(|| dtstart.day()),
+                    ),
                 };
                 if let Some(date) = date {
                     let cand = date.and_time(time);
@@ -546,6 +570,108 @@ mod tests {
     }
 
     #[test]
+    fn explicit_month_day_31_skips_short_months_and_need_not_equal_dtstart() {
+        let start = local_ms(2026, 1, 15, 12, 0);
+        let occurrences = expand(
+            "FREQ=MONTHLY;BYMONTHDAY=31;COUNT=4",
+            start,
+            HOUR,
+            false,
+            None,
+            start,
+            local_ms(2026, 8, 1, 0, 0),
+        )
+        .unwrap();
+        assert_eq!(
+            occurrences.iter().map(|o| o.start).collect::<Vec<_>>(),
+            [
+                local_ms(2026, 1, 31, 12, 0),
+                local_ms(2026, 3, 31, 12, 0),
+                local_ms(2026, 5, 31, 12, 0),
+                local_ms(2026, 7, 31, 12, 0),
+            ]
+        );
+        for occurrence in occurrences {
+            assert_eq!(occurrence.original, occurrence.start);
+            assert_eq!(occurrence.end - occurrence.start, HOUR);
+        }
+    }
+
+    #[test]
+    fn explicit_month_day_before_dtstart_waits_for_the_next_interval_month() {
+        let start = local_ms(2026, 1, 15, 12, 0);
+        let occurrences = expand(
+            "FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=1;COUNT=3",
+            start,
+            HOUR,
+            false,
+            None,
+            start,
+            local_ms(2026, 8, 1, 0, 0),
+        )
+        .unwrap();
+        assert_eq!(
+            occurrences.iter().map(|o| o.start).collect::<Vec<_>>(),
+            [
+                local_ms(2026, 3, 1, 12, 0),
+                local_ms(2026, 5, 1, 12, 0),
+                local_ms(2026, 7, 1, 12, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn explicit_month_day_uses_the_series_clock_across_dst() {
+        let raw = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:monthly\r\n\
+                   DTSTART;TZID=Europe/Copenhagen:20260210T090000\r\n\
+                   RRULE:FREQ=MONTHLY;BYMONTHDAY=25;COUNT=3\r\n\
+                   END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let event = parse_ics(raw).remove(0);
+        let utc = |month, hour| {
+            chrono::Utc
+                .with_ymd_and_hms(2026, month, 25, hour, 0, 0)
+                .unwrap()
+                .timestamp_millis()
+        };
+        let occurrences = expand(
+            event.rrule.as_deref().unwrap(),
+            event.starts_at_ms,
+            HOUR,
+            false,
+            Some(raw),
+            event.starts_at_ms,
+            utc(5, 0),
+        )
+        .unwrap();
+        assert_eq!(
+            occurrences.iter().map(|o| o.start).collect::<Vec<_>>(),
+            [utc(2, 8), utc(3, 8), utc(4, 7)]
+        );
+    }
+
+    #[test]
+    fn unsupported_month_day_shapes_do_not_invent_a_schedule() {
+        let start = local_ms(2026, 1, 15, 12, 0);
+        for rule in [
+            "FREQ=MONTHLY;BYMONTHDAY=-1",
+            "FREQ=MONTHLY;BYMONTHDAY=0",
+            "FREQ=MONTHLY;BYMONTHDAY=32",
+            "FREQ=MONTHLY;BYMONTHDAY=1,15",
+            "FREQ=MONTHLY;BYMONTHDAY=",
+            "FREQ=MONTHLY;BYMONTHDAY=1;BYDAY=1MO",
+            "FREQ=MONTHLY;BYMONTHDAY=1;BYMONTHDAY=2",
+            "FREQ=WEEKLY;BYMONTHDAY=1",
+            "FREQ=DAILY;BYMONTHDAY=1",
+            "FREQ=YEARLY;BYMONTHDAY=1",
+        ] {
+            assert!(
+                expand(rule, start, HOUR, false, None, start, start + 200 * DAY).is_none(),
+                "{rule}"
+            );
+        }
+    }
+
+    #[test]
     fn until_bound_is_inclusive() {
         let start = local_ms(2026, 7, 1, 9, 0);
         let until = chrono::Local
@@ -756,6 +882,9 @@ mod tests {
         );
         assert!(expand("FREQ=HOURLY", start, HOUR, false, None, 0, i64::MAX / 2).is_none());
         assert!(expand("COUNT=3", start, HOUR, false, None, 0, i64::MAX / 2).is_none());
+        for rule in ["FREQ=WEEKLY;BYDAY=🦀", "FREQ=MONTHLY;BYDAY=1é"] {
+            assert!(expand(rule, start, HOUR, false, None, 0, i64::MAX / 2).is_none());
+        }
         // no FREQ
     }
 

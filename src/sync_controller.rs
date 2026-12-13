@@ -1188,86 +1188,17 @@ fn reload_preferences(
         runtime,
         Box::pin(async move { core.load_settings().await }),
         move |settings| match (app.upgrade(), settings) {
-            (Some(app), Ok(settings)) => show_preferences(&app, &state, &apply_runtime, &settings),
+            (Some(app), Ok(settings)) => apply_settings(
+                &app,
+                &state,
+                &apply_runtime,
+                &settings,
+                SettingsChange::Synced,
+            ),
             (_, Err(error)) => tracing::warn!(%error, "reading synced preferences failed"),
             _ => {}
         },
     );
-}
-
-/// The synced preferences (`device_sync::SYNCED_PREFERENCES` in the core),
-/// applied to the window the way each one's own setting applies it.
-fn show_preferences(
-    app: &AppWindow,
-    state: &Rc<RefCell<InboxState>>,
-    runtime: &tokio::runtime::Handle,
-    settings: &Settings,
-) {
-    startup::apply_theme(app, settings);
-    app.global::<MessageColors>()
-        .set_preference(settings.message_appearance.as_str().into());
-    app.set_monochrome_sidebar_icons(settings.monochrome_sidebar_icons);
-    crate::sidebar_views::apply(app, state, &settings.sidebar_views);
-    crate::corners::apply(app, settings.corners);
-    app.set_show_avatars(settings.show_avatars);
-    app.set_show_tabs(settings.show_tabs);
-    app.set_workspace_layout(
-        match settings.workspace_layout.as_str() {
-            "minimal" => "minimal",
-            _ => "default",
-        }
-        .into(),
-    );
-    if app.get_time_format().as_str() != settings.time_format.as_str()
-        || app.get_first_weekday().as_str() != settings.first_weekday.as_str()
-    {
-        app.set_time_format(settings.time_format.as_str().into());
-        app.set_first_weekday(settings.first_weekday.as_str().into());
-        date_format::reload(app);
-    }
-    if app.get_language_mode().as_str() != normalized_language_preference(&settings.language) {
-        apply_language(app, &settings.language);
-    }
-    app.set_mark_read(settings.mark_read.as_str().into());
-    state.borrow_mut().mark_read = settings.mark_read;
-    startup::apply_reading(app, settings);
-    app.global::<crate::ReadReceipts>()
-        .set_policy(settings.read_receipts.as_str().into());
-    crate::apply_list_rows(app, settings);
-    app.set_compose_font(settings.compose_font.as_str().into());
-    app.set_compose_in_window(settings.compose_in_window);
-    app.set_compose_text_size(settings.compose_text_size.as_str().into());
-    crate::mail_rules::apply_cleanup(
-        app,
-        settings.empty_trash_after_days,
-        settings.empty_junk_after_days,
-    );
-    app.global::<crate::InvitationSettings>()
-        .set_add(settings.add_invitations.as_str().into());
-    app.set_collect_outgoing_contacts(settings.collect_outgoing_contacts);
-    app.set_collect_incoming_contacts(settings.collect_incoming_contacts);
-    app.set_contact_suggest_all_accounts(settings.contact_suggest_all_accounts);
-    app.set_suggest_learned_contacts(settings.suggest_learned_contacts);
-
-    if app.get_group_mail_by_date() != settings.group_mail_by_date {
-        app.set_group_mail_by_date(settings.group_mail_by_date);
-        state.borrow_mut().mail_groups.clear();
-        refresh_rows_only(app, state, runtime);
-    }
-    if apply_mail_grouping(app, state, runtime, settings.mail_grouping()) {
-        // The app icon's count counts in the grouping, as after the setting
-        // changes here.
-        crate::notifications::recount();
-    }
-    app.set_show_account_markers(settings.show_account_badges);
-    app.global::<SyncUi>()
-        .set_sync_sign_ins(settings.sync_sign_ins);
-    settings_controller::apply_account_presentation_settings(app, state, runtime, settings);
-    let remote_images = settings.load_remote_images && cfg!(feature = "remote-content");
-    if app.get_remote_images_enabled() != remote_images {
-        // Through the toggle's own handler: it also starts or stops loading.
-        app.invoke_set_remote_images(remote_images);
-    }
 }
 
 /// Another device added or changed accounts: they are listed again. Sync

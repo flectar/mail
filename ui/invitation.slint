@@ -36,6 +36,10 @@ export global Invitation {
     in property <bool> invited;
     // The calendar has a later version of the event than this message.
     in property <bool> out-of-date;
+    // The message changes or cancels the event in the organizer's name, but
+    // its sender couldn't be confirmed, so the calendar keeps its version
+    // until the user trusts it.
+    in property <bool> unconfirmed;
     in property <bool> cancelled;
     // The message is in Spam or Trash, or from a blocked sender.
     in property <bool> kept-out;
@@ -62,6 +66,8 @@ export global Invitation {
     callback remove();
     // Add the shared event to the calendar.
     callback add();
+    // Change the calendar's event as the unconfirmed message says.
+    callback trust();
     callback open-link(string);
     callback show-in-calendar();
 }
