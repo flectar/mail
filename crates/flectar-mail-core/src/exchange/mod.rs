@@ -9,6 +9,8 @@
 //!
 //! [MS-NTHT]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ntht/
 
+#[cfg(test)]
+mod account_tests;
 mod auth;
 pub mod autodiscover;
 mod channel_bindings;
@@ -57,6 +59,12 @@ const CHALLENGE_BODY_LIMIT: usize = 64 * 1024;
 /// The most a sign-in check's answer may take. It holds one folder id.
 const SIGN_IN_ANSWER_LIMIT: usize = 64 * 1024;
 
+/// What an Exchange account answers for mail it would read or change, until
+/// its mail syncs (#809).
+pub(crate) fn mail_not_synced() -> CoreError {
+    CoreError::Other("Flectar Mail doesn't sync Exchange mail yet".into())
+}
+
 /// Where an Exchange account's web services are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
@@ -67,6 +75,43 @@ pub struct Endpoint {
     pub trusted_certificate_pem: String,
     /// Whose proxy settings the connections follow.
     pub owner: Owner,
+}
+
+/// The address of Exchange Web Services as the user typed it, completed: a
+/// server's name alone gets `https://` and the path Exchange serves them at,
+/// `/EWS/Exchange.asmx`.
+pub fn web_services_url(typed: &str) -> Result<String> {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return Err(CoreError::Auth(
+            "the address of Exchange Web Services is required".into(),
+        ));
+    }
+    let invalid = || CoreError::Exchange(format!("{typed} isn't a server address"));
+    let mut url = if typed.contains("://") {
+        url::Url::parse(typed)
+    } else {
+        url::Url::parse(&format!("https://{typed}"))
+    }
+    .map_err(|_| invalid())?;
+    if url.path() == "/" && url.query().is_none() {
+        url.set_path("/EWS/Exchange.asmx");
+    }
+    Endpoint::check_url(url.as_str())?;
+    Ok(url.into())
+}
+
+impl Endpoint {
+    /// Whether Exchange Web Services can be at `url`: an https:// address of
+    /// a server.
+    pub fn check_url(url: &str) -> Result<()> {
+        Server::new(&Endpoint {
+            url: url.to_owned(),
+            trusted_certificate_pem: String::new(),
+            owner: Owner::App,
+        })
+        .map(drop)
+    }
 }
 
 /// The user name and password of an Exchange account. The user name is a
@@ -110,6 +155,12 @@ impl Server {
             return Err(CoreError::Exchange(
                 "Exchange Web Services need an https:// address, so the password never goes out unprotected"
                     .into(),
+            ));
+        }
+        // It would be kept, and sent to other devices, with the address.
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(CoreError::Exchange(
+                "the address of Exchange Web Services can't hold a user name or password".into(),
             ));
         }
         let host = match url.host() {

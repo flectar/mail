@@ -227,6 +227,7 @@ impl crate::Core {
         let protocol = self.account_protocol(account_id).await?;
         match protocol {
             MailProtocol::Pop3 | MailProtocol::Local => {}
+            MailProtocol::Exchange => return Err(crate::exchange::mail_not_synced()),
             MailProtocol::Gmail | MailProtocol::Imap | MailProtocol::Jmap => {
                 return self
                     .upload_mail(

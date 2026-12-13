@@ -109,6 +109,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/084_gmail_html_only_text.sql")),
     Migration::Plain(include_str!("migrations/085_scheduled_mail_as_drafts.sql")),
     Migration::Plain(include_str!("migrations/086_html_bodies_read_again.sql")),
+    Migration::TableRebuild(include_str!("migrations/087_exchange_accounts.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -1951,6 +1952,111 @@ mod tests {
             .is_err(),
             "settings are always written explicitly"
         );
+    }
+
+    #[test]
+    fn exchange_accounts_keep_their_web_services_address() {
+        let mut conn = staged(86);
+        seed_mail_graph(&conn);
+        conn.execute(
+            "INSERT INTO accounts (
+               id, email, provider, auth_kind, mail_protocol, username, jmap_url,
+               incoming_host, incoming_port, smtp_host, smtp_port, created_at, settings_json
+             ) VALUES (2, 'jmap@example.test', 'generic', 'password', 'jmap', 'jmap',
+                       'https://jmap.example.test', '', 0, '', 0, 2, '{}')",
+            [],
+        )
+        .unwrap();
+        let dependents = account_dependents(&conn);
+        let before: Vec<(i64, Option<String>, String)> = conn
+            .prepare("SELECT id, sync_id, jmap_url FROM accounts ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+
+        upgrade_to(&mut conn, 87).unwrap();
+
+        assert_eq!(account_dependents(&conn), dependents);
+        let after: Vec<(i64, Option<String>, String, String)> = conn
+            .prepare("SELECT id, sync_id, jmap_url, ews_url FROM accounts ORDER BY id")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            after,
+            before
+                .into_iter()
+                .map(|(id, sync_id, jmap_url)| (id, sync_id, jmap_url, String::new()))
+                .collect::<Vec<_>>()
+        );
+
+        let insert = |id: i64, provider: &str, protocol: &str, ews_url: &str| {
+            conn.execute(
+                "INSERT INTO accounts (
+                   id, email, provider, auth_kind, mail_protocol, username, ews_url,
+                   incoming_host, incoming_port, smtp_host, smtp_port, created_at,
+                   settings_json
+                 ) VALUES (?1, ?1 || '@example.test', ?2, 'password', ?3, 'me', ?4, '', 0,
+                           '', 0, 0, '{}')",
+                params![id, provider, protocol, ews_url],
+            )
+        };
+        let ews = "https://mail.example.test/EWS/Exchange.asmx";
+        insert(3, "generic", "exchange", ews).unwrap();
+        for (id, provider, protocol, ews_url) in [
+            (10, "generic", "exchange", ""),
+            (11, "generic", "imap", ews),
+            (12, "microsoft", "exchange", ews),
+            (13, "gmail", "exchange", ews),
+        ] {
+            assert!(
+                insert(id, provider, protocol, ews_url).is_err(),
+                "{provider}/{protocol} with {ews_url:?} must be rejected"
+            );
+        }
+        let (sync_id, learning): (Option<String>, i64) = conn
+            .query_row(
+                "SELECT sync_id, (SELECT COUNT(*) FROM contact_learning_state
+                                  WHERE account_id = 3)
+                 FROM accounts WHERE id = 3",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(sync_id.is_some(), "the sync id trigger is recreated");
+        assert_eq!(learning, 1, "the contact learning trigger is recreated");
+        conn.execute(
+            "INSERT INTO contact_entries (
+               id, document, name, email, phone, company, job_title, website, birthday,
+               postal_address, notes, tags, folded
+             ) VALUES (1, '{}', 'Ana', 'ana@example.test', '', '', '', '', '', '', '', '',
+                       'ana')",
+            [],
+        )
+        .unwrap();
+        let directory: Vec<i64> = conn
+            .prepare("SELECT account_id FROM directory_accounts ORDER BY account_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            directory,
+            [1, 2, 3],
+            "the directory view reads the new table"
+        );
+        let enforced: bool = conn
+            .pragma_query_value(None, "foreign_keys", |row| row.get(0))
+            .unwrap();
+        assert!(enforced);
+        assert_eq!(foreign_key_violations(&conn).unwrap(), 0);
     }
 
     #[test]

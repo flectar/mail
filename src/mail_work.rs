@@ -1464,6 +1464,7 @@ mod tests {
                         username: "later",
                         jmap_url: "",
                         jmap_account_id: None,
+                        ews_url: "",
                         incoming_host: "127.0.0.1",
                         incoming_port: dead_port,
                         smtp_host: "127.0.0.1",

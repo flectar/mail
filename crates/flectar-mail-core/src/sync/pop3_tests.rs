@@ -274,6 +274,7 @@ async fn fixture(maildrop: Vec<Stored>) -> Fixture {
                     username: "me",
                     jmap_url: "",
                     jmap_account_id: None,
+                    ews_url: "",
                     incoming_host: "127.0.0.1",
                     incoming_port: port,
                     smtp_host: "127.0.0.1",

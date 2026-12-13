@@ -410,6 +410,8 @@ fn needs_an_https_address() {
         "http://mail.example.com/EWS/Exchange.asmx",
         "mail.example.com",
         "https://",
+        "https://ana:s3cret@mail.example.com/EWS/Exchange.asmx",
+        "https://ana@mail.example.com/EWS/Exchange.asmx",
     ] {
         assert!(
             matches!(
@@ -438,6 +440,46 @@ fn needs_an_https_address() {
     assert_eq!(longest.len(), 253);
     assert_eq!(Server::new(&address(&longest)).unwrap().host, longest);
     assert!(Server::new(&address(&format!("a{longest}"))).is_err());
+}
+
+#[test]
+fn typed_addresses_are_completed() {
+    for (typed, url) in [
+        (
+            " mail.example.com ",
+            "https://mail.example.com/EWS/Exchange.asmx",
+        ),
+        (
+            "https://mail.example.com/",
+            "https://mail.example.com/EWS/Exchange.asmx",
+        ),
+        (
+            "mail.example.com:8443",
+            "https://mail.example.com:8443/EWS/Exchange.asmx",
+        ),
+        (
+            "mail.example.com/ews/exchange.asmx",
+            "https://mail.example.com/ews/exchange.asmx",
+        ),
+        (
+            "https://mail.example.com/EWS/Exchange.asmx",
+            "https://mail.example.com/EWS/Exchange.asmx",
+        ),
+    ] {
+        assert_eq!(web_services_url(typed).unwrap(), url, "{typed}");
+    }
+    assert!(matches!(web_services_url("  "), Err(CoreError::Auth(_))));
+    for typed in [
+        "http://mail.example.com",
+        "https://",
+        "mail example com",
+        "ana@mail.example.com",
+    ] {
+        assert!(
+            matches!(web_services_url(typed), Err(CoreError::Exchange(_))),
+            "{typed}"
+        );
+    }
 }
 
 #[test]

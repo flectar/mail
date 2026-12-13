@@ -7352,7 +7352,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         },
                     )
                 }
-                MailProtocol::Gmail | MailProtocol::Local => {
+                MailProtocol::Gmail | MailProtocol::Local | MailProtocol::Exchange => {
                     unsupported();
                     return;
                 }
@@ -7371,6 +7371,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 password: password.to_string(),
                 mail_protocol,
                 jmap_url: jmap_url.to_string(),
+                ews_url: String::new(),
                 incoming_host: incoming_host.to_string(),
                 incoming_port,
                 smtp_host: if sends_mail {

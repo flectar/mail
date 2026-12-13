@@ -125,6 +125,7 @@ impl crate::Core {
                     "mail kept on this device is not uploaded".into(),
                 ));
             }
+            MailProtocol::Exchange => return Err(crate::exchange::mail_not_synced()),
         };
         // Folders made elsewhere since the account last synced are used,
         // not made again.
@@ -295,6 +296,7 @@ impl crate::Core {
                             "mail kept on this device is not uploaded".into(),
                         ));
                     }
+                    MailProtocol::Exchange => return Err(crate::exchange::mail_not_synced()),
                 };
                 entry.insert((config, remote))
             }

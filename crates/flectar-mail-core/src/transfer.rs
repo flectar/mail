@@ -382,6 +382,7 @@ impl crate::Core {
                 MailProtocol::Pop3 | MailProtocol::Local => {
                     return Err(CoreError::NotFound("the message's original".into()));
                 }
+                MailProtocol::Exchange => return Err(crate::exchange::mail_not_synced()),
             },
         };
         if raw.len() > crate::MAX_CACHED_MESSAGE_BYTES {
@@ -537,6 +538,7 @@ impl crate::Core {
                     transfer.received_at,
                 )
                 .await?),
+            MailProtocol::Exchange => Err(crate::exchange::mail_not_synced()),
             MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Gmail => {
                 match self
                     .upload_to_folder(
@@ -654,6 +656,7 @@ impl crate::Core {
             MailProtocol::Pop3 | MailProtocol::Local => {
                 sync::finish_permanent_delete(&self.sync_ctx(), Some(message_id)).await
             }
+            MailProtocol::Exchange => Err(crate::exchange::mail_not_synced()),
         }
     }
 

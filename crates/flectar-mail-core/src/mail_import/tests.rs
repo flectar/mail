@@ -416,6 +416,7 @@ async fn pop3_accounts_get_their_mail_in_their_own_folders() {
                     username: "me",
                     jmap_url: "",
                     jmap_account_id: None,
+                    ews_url: "",
                     incoming_host: "pop.example.com",
                     incoming_port: 995,
                     smtp_host: "smtp.example.com",

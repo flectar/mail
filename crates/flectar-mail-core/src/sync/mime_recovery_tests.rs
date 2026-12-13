@@ -297,6 +297,7 @@ async fn fixture(behavior: Behavior) -> (Fixture, Option<Session>) {
                     username: "reader@example.test",
                     jmap_url: "",
                     jmap_account_id: None,
+                    ews_url: "",
                     incoming_host: "127.0.0.1",
                     incoming_port: port,
                     smtp_host: "127.0.0.1",
