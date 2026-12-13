@@ -66,6 +66,7 @@ async fn signs_in_with_ntlm_once_per_connection() {
     assert_eq!(ntlm.channel_bindings, Some(channel_bindings()));
     let host = format!("localhost:{}", server.port);
     for request in &seen {
+        assert_eq!(request.path, "/EWS/Exchange.asmx");
         // Every POST states its length, even an empty one (RFC 9110 8.6).
         assert_eq!(request.content_length, Some(request.body.len()));
         assert_eq!(request.host.as_deref(), Some(host.as_str()));
