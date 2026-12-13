@@ -121,6 +121,37 @@ fn mail_goes_past_the_systems_web_proxies() {
 }
 
 #[test]
+fn own_http_connections_take_the_web_proxy() {
+    let route = |proxies| {
+        route_through(proxy_from(
+            &Fixed(proxies),
+            &url("https://mail.example.com/EWS/Exchange.asmx"),
+        ))
+    };
+    let server = |kind, host: &str, port| {
+        Some(Route::Proxy(ProxyServer {
+            kind,
+            host: host.into(),
+            port,
+            credentials: None,
+        }))
+    };
+    assert_eq!(
+        route(vec!["http://web.proxy:3128"]),
+        server(ProxyKind::Http, "web.proxy", 3128)
+    );
+    assert_eq!(
+        route(vec!["socks5://socks.proxy"]),
+        server(ProxyKind::Socks5, "socks.proxy", 1080)
+    );
+    assert_eq!(route(vec!["direct://"]), Some(Route::Direct));
+    assert_eq!(route(Vec::new()), Some(Route::Direct));
+    // An HTTPS proxy needs TLS with the proxy itself, which tunnels here
+    // don't start with.
+    assert_eq!(route(vec!["https://tls.proxy:443"]), None);
+}
+
+#[test]
 fn http_requests_resolve_socks_names_at_the_proxy() {
     let source = Fixed(vec!["socks5://socks.proxy"]);
     assert_eq!(

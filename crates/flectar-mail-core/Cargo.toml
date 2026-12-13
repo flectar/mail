@@ -70,6 +70,15 @@ unicode-width = "0.2"
 url = "2"
 percent-encoding = "2"
 
+# Exchange Web Services: hyper's own HTTP/1.1 connections, which NTLM signs
+# in one at a time, and NTLM's hashes. reqwest already links hyper.
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = "0.1"
+md4 = "0.11"
+md-5 = "0.11"
+hmac = "0.13"
+
 # CalDAV (HTTP + multistatus XML); rustls keeps the no-native-TLS property
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "form", "json", "socks", "stream", "gzip"] }
 quick-xml = { version = "0.42", features = ["encoding"] }
