@@ -430,6 +430,7 @@ pub(super) fn slint_email_link(link: renderer::EmailLink) -> EmailLink {
         height: link.height,
         url: crate::link_cleaning::shown(&link.url).as_ref().into(),
         name: link.name.into(),
+        text: link.text.into(),
     }
 }
 

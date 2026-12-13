@@ -4,6 +4,14 @@ import { KeyboardKeys } from "components/kbd.slint";
 // the page can only show keys that work. `Control` is Command on Apple
 // platforms and `Meta` is Control there.
 export global Shortcuts {
+    // Whether keys that type a character, such as A to archive or / to
+    // search, act on mail. People who press them by accident turn them off
+    // in Settings, as WCAG 2.1.4 asks. Delete and Insert type nothing, so
+    // they stay. The switch sets this at once, and Rust from the saved
+    // settings.
+    in-out property <bool> single-keys: true;
+    callback set-single-keys(bool);
+
     out property <keys> compose: @keys(Control + N);
     out property <keys> search: @keys(Control + K);
     out property <keys> search-alternate: @keys(Slash);
@@ -11,6 +19,26 @@ export global Shortcuts {
     out property <keys> spam: @keys(J);
     // Mac keyboards label Backspace "delete", and Apple Mail trashes with it.
     out property <keys> trash: KeyboardKeys.apple ? @keys(Backspace) : @keys(Delete);
+    // Thunderbird's keys for replying and forwarding. On a Mac, Command-L
+    // filters the mailbox in Apple Mail, which forwards with
+    // Shift-Command-F. Elsewhere that key forwards too, as in Outlook on the
+    // web; Ctrl+F finds.
+    out property <keys> reply: @keys(Control + R);
+    out property <keys> reply-all: @keys(Control + Shift + R);
+    out property <keys> forward: KeyboardKeys.apple ? @keys(Control + Shift + F) : @keys(Control + L);
+    out property <keys> forward-alternate: @keys(Control + Shift + F);
+    // Thunderbird's keys for marking mail read or unread and starring it.
+    // Each gives the mail the state it lacks, so one key does both. Apple
+    // Mail marks mail read or unread with Shift-Command-U, which Linux input
+    // methods take for typing a character by its code. Mail on iCloud.com
+    // flags mail with Shift-Command-L, and Outlook with Insert.
+    out property <keys> toggle-read: @keys(M);
+    out property <keys> toggle-read-alternate: @keys(Control + Shift + U);
+    out property <keys> toggle-star: @keys(S);
+    out property <keys> toggle-star-alternate: KeyboardKeys.apple ? @keys(Control + Shift + L) : @keys(Insert);
+    // Gmail's keys for marking mail read and for marking it unread.
+    out property <keys> mark-read: @keys(Shift + I);
+    out property <keys> mark-unread: @keys(Shift + U);
     // Outlook's and Evolution's keys for moving and copying mail to a
     // folder.
     out property <keys> move-to: @keys(Control + Shift + V);

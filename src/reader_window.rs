@@ -249,6 +249,9 @@ fn open(row_id: i32) {
     let id = windows.next_id.get() + 1;
     windows.next_id.set(id);
     copy_appearance(&app, &window);
+    window
+        .global::<Shortcuts>()
+        .set_single_keys(app.global::<Shortcuts>().get_single_keys());
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
     let renderer = new_renderer(&windows, &window, id);
@@ -364,6 +367,12 @@ fn bring_forward(window: &ReaderWindow) {
     }
     let _ = window.show();
     let _ = native.with_winit_window(|window| window.focus_window());
+}
+
+/// Whether window `id` waits to mark its conversation read.
+#[cfg(test)]
+pub(crate) fn waits_to_mark_read(id: u64) -> bool {
+    find(id).is_some_and(|reader| reader.read_wait.running())
 }
 
 /// Close window `id` and let its conversation go.
@@ -653,6 +662,14 @@ pub(super) fn appearance_changed(app: &AppWindow) {
     }
 }
 
+/// Keys that type a character were turned on or off in Settings: the
+/// windows follow.
+pub(super) fn single_keys_changed(enabled: bool) {
+    for reader in all() {
+        reader.window.global::<Shortcuts>().set_single_keys(enabled);
+    }
+}
+
 /// The day or the date formats changed: the date and time fields of the
 /// windows follow, as the main window's do.
 pub(super) fn date_fields_changed(today: chrono::NaiveDate, formats: bool) {
@@ -898,6 +915,12 @@ fn act(id: u64, action: &str) {
         return;
     };
     let row = reader.row.borrow().clone();
+    let operation = mail_work::Operation::Action(action.to_owned());
+    // Marking by hand settles the read state, as in the main window: the
+    // window's wait mustn't change it afterwards.
+    if operation.sets_read_state() {
+        reader.read_wait.stop();
+    }
     let result = (|| {
         let core = windows
             .state
@@ -907,15 +930,7 @@ fn act(id: u64, action: &str) {
             .filter(|_| windows.state.borrow().using_core)
             .ok_or_else(|| "mail account is not ready".to_owned())?;
         let target = MailTarget::of(&row).ok_or_else(|| "no message is selected".to_owned())?;
-        mail_work::enqueue(
-            &windows.state,
-            core,
-            vec![(
-                row.id,
-                target,
-                mail_work::Operation::Action(action.to_owned()),
-            )],
-        )
+        mail_work::enqueue(&windows.state, core, vec![(row.id, target, operation)])
     })();
     match result {
         Ok(()) if matches!(action, "archive" | "trash" | "delete_permanently" | "spam") => {

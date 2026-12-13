@@ -4190,6 +4190,15 @@ fn fetch_receipt_whole(plan: &crate::mime::MimePlan) -> bool {
     plan.carries_disposition_report() && plan.encoded_size() <= WHOLE_RECEIPT_LIMIT
 }
 
+/// A message larger than this app keeps, which it neither fetches whole nor
+/// caches.
+fn too_large_error() -> CoreError {
+    CoreError::Imap(format!(
+        "message exceeds the {} MiB local safety limit",
+        crate::MAX_CACHED_MESSAGE_BYTES / (1024 * 1024)
+    ))
+}
+
 fn can_persist_selective_content(
     row: &CurrentBodyRow,
     guard: SelectivePersistGuard,
@@ -5782,6 +5791,13 @@ async fn fetch_full_open_fallback(
             "message remote location changed before full content fetch".into(),
         ));
     }
+    let size = ctx
+        .db
+        .read(move |conn| Ok(repo::messages::get_row(conn, message_id)?.and_then(|row| row.size)))
+        .await?;
+    if size.is_some_and(imap::too_large_to_fetch) {
+        return Err(too_large_error());
+    }
     let Some(raw) = imap::fetch_full(session, uid).await? else {
         return Err(CoreError::NotFound(format!("remote message UID {uid}")));
     };
@@ -5896,6 +5912,10 @@ async fn persist_body(
     uid: u32,
     raw: &[u8],
 ) -> Result<bool> {
+    // A server can send more than the size it gave for the message.
+    if raw.len() > crate::MAX_CACHED_MESSAGE_BYTES {
+        return Err(too_large_error());
+    }
     let folder_id = guard.folder_id();
     if !remote_location_is_current(ctx, message_id, folder_id, i64::from(uid)).await? {
         return Ok(false);

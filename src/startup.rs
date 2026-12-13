@@ -1197,7 +1197,7 @@ pub(crate) fn apply_settings(
 }
 
 /// The choices that stay on each device: its window and tray, notifications,
-/// updates, spelling and the app keys for signing in.
+/// updates, spelling, single-key shortcuts and the app keys for signing in.
 fn apply_device_settings(app: &AppWindow, settings: &Settings) {
     crate::settings_controller::apply_event_reminders(app, settings);
     refresh_oauth_availability(app);
@@ -1215,6 +1215,7 @@ fn apply_device_settings(app: &AppWindow, settings: &Settings) {
     app.set_notifications_enabled(settings.notifications_enabled);
     app.set_notification_sound_enabled(settings.sound_enabled);
     app.set_unread_badge_enabled(settings.unread_badge_enabled);
+    crate::settings_controller::apply_single_keys(app, settings.single_key_shortcuts);
     app.global::<Updates>()
         .set_enabled(settings.check_for_updates);
     crate::updates::set_enabled(settings.check_for_updates);
@@ -1891,6 +1892,7 @@ mod warm_start_tests {
             sync_sign_ins: false,
             reduce_motion: ReduceMotion::On,
             notifications_enabled: false,
+            single_key_shortcuts: false,
             sync_interval_minutes: 15,
             ..Settings::default()
         };
@@ -1911,6 +1913,7 @@ mod warm_start_tests {
         assert!(!app.global::<SyncUi>().get_sync_sign_ins());
         assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
         assert!(!app.get_notifications_enabled());
+        assert!(!app.global::<crate::Shortcuts>().get_single_keys());
         assert_eq!(app.get_sync_interval_minutes(), 15);
 
         // A data reset deletes the saved settings.
@@ -1932,6 +1935,7 @@ mod warm_start_tests {
             "system"
         );
         assert!(app.get_notifications_enabled());
+        assert!(app.global::<crate::Shortcuts>().get_single_keys());
         assert_eq!(app.get_sync_interval_minutes(), 5);
     }
 
@@ -1946,6 +1950,7 @@ mod warm_start_tests {
             reduce_motion: ReduceMotion::On,
             interface_text_size: InterfaceTextSize::Large,
             notifications_enabled: false,
+            single_key_shortcuts: false,
             plain_text_fixed_width: !Settings::default().plain_text_fixed_width,
             workspace_list_pane_width: 500,
             ..Settings::default()
@@ -1968,6 +1973,7 @@ mod warm_start_tests {
         assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
         assert_eq!(app.global::<crate::InterfaceText>().get_size(), "large");
         assert!(!app.get_notifications_enabled());
+        assert!(!app.global::<crate::Shortcuts>().get_single_keys());
         assert_eq!(
             app.get_plain_text_fixed_width(),
             here.plain_text_fixed_width

@@ -109,24 +109,30 @@ pub(super) fn register_renderer_input_callbacks(
             }
         });
     });
-    let reader = host.host();
+    let open_web = move |host: &ReaderRef, url: &str| {
+        if let Err(error) = open_email_link(&opener, url) {
+            host.app()
+                .set_render_status(UiMessage::detail("Could not open link: {}", error));
+        }
+    };
+    let question = crate::link_warning::LinkQuestion::new(host, open_web.clone());
+    // A link of the message, `text` being what it shows: a fragment scrolls
+    // to its place, a mailto: link starts a message, and a web link opens,
+    // after a question when it may not lead where it seems to (#257).
     let r = renderer.clone();
-    host.on_open_link(move |url| {
-        let Some(host) = reader.upgrade() else {
-            return;
-        };
+    let open_message_link = Rc::new(move |host: &ReaderRef, url: &str, text: &str| {
         if url.starts_with('#') {
             // The scroll below asks the renderer again, so let it go first.
-            let target = r.borrow_mut().fragment_y(&url);
+            let target = r.borrow_mut().fragment_y(url);
             if let Some(y) = target {
-                let y = y + banner_height(&host);
+                let y = y + banner_height(host);
                 host.ui().set_email_scroll_y(-y);
                 host.ui()
                     .invoke_email_scroll(y, host.ui().get_email_viewport_height());
             }
             return;
         }
-        let url = crate::link_cleaning::shown(&url);
+        let url = crate::link_cleaning::shown(url);
         if flectar_mail_core::mailto::is_mailto(&url) {
             match host.key() {
                 ReaderKey::Main => crate::mailto_links::open(host.app(), "message", [url.as_ref()]),
@@ -135,11 +141,30 @@ pub(super) fn register_renderer_input_callbacks(
             }
             return;
         }
-        if let Err(error) = open_email_link(&opener, &url) {
-            host.app()
-                .set_render_status(UiMessage::detail("Could not open link: {}", error));
+        match flectar_mail_core::link_safety::warning(&url, text) {
+            Some(warning) => question.ask(host, warning, url.into_owned()),
+            None => open_web(host, &url),
         }
     });
+    // Links from outside the body, such as an invitation's, show no text.
+    let reader = host.host();
+    let open = open_message_link.clone();
+    host.on_open_link(move |url| {
+        if let Some(host) = reader.upgrade() {
+            open(&host, &url, "");
+        }
+    });
+    let reader = host.host();
+    host.email().on_open_link(move |url, text| {
+        if let Some(host) = reader.upgrade() {
+            open_message_link(&host, &url, &text);
+        }
+    });
+    host.email()
+        .on_shown_address(|url| flectar_mail_core::link_safety::shown_address(&url).into());
+    let r = renderer.clone();
+    host.email()
+        .on_link_text_at(move |x, y| r.borrow().link_text_at(x, y).into());
     let r = renderer.clone();
     host.email().on_link_at(move |x, y| {
         r.borrow()
@@ -173,7 +198,8 @@ pub(super) fn register_renderer_input_callbacks(
                 return;
             };
             if let Some(url) = activation {
-                host.open_link(url.into());
+                let text = r.borrow().link_text_at(x, y);
+                host.email().invoke_open_link(url.into(), text.into());
             }
             if kind == "up" || kind == "cancel" {
                 update_email_selection(&host, &r);
