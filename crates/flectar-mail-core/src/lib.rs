@@ -161,6 +161,18 @@ const NOTIFICATION_RETRY_MS: i64 = 60_000;
 /// commits. One nothing refers to was left by an interrupted write.
 const DURABLE_ORIGINAL_SUFFIXES: [&str; 2] =
     [sync::pop3::ORIGINAL_SUFFIX, mail_import::ORIGINAL_SUFFIX];
+/// Forgets the files staged for messages that are no longer drafts and
+/// returns their paths. It goes through the staged rows and looks up each
+/// one's message by its key. Written as a join, the planner starts from the
+/// messages once the store has statistics, and launch waits while it reads
+/// them all.
+const STALE_DRAFT_ATTACHMENTS_SQL: &str = "
+    DELETE FROM draft_attachments
+    WHERE EXISTS (
+        SELECT 1 FROM messages m
+        WHERE m.id = draft_attachments.draft_id AND m.is_draft = 0
+    )
+    RETURNING file_path";
 const MAX_CACHED_HEADER_BYTES: usize = 256 * 1024;
 const SEND_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 const SEND_STATUS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
@@ -475,6 +487,32 @@ pub(crate) fn validate_portable_account(config: &PortableAccountConfig) -> Resul
         )));
     }
     Ok(())
+}
+
+/// The account a backup entry adds. A backup is only a file anyone can
+/// make, so it doesn't choose where a Google or Microsoft sign-in goes: such
+/// an account gets its provider's servers, the only ones the app sets up for
+/// it, and no certificate from the file. Nor does any account take a proxy
+/// from it, as exports leave an account's own behind.
+fn restored_account(mut config: PortableAccountConfig) -> PortableAccountConfig {
+    let servers = match config.provider {
+        Provider::Gmail => Some(&accounts::providers::GMAIL),
+        Provider::Microsoft => Some(&accounts::providers::MICROSOFT),
+        Provider::Generic => None,
+    };
+    if let Some(servers) = servers {
+        config.jmap_url.clear();
+        config.incoming_host = servers.incoming_host.into();
+        config.incoming_port = servers.incoming_port;
+        config.smtp_host = servers.smtp_host.into();
+        config.smtp_port = servers.smtp_port;
+        let connection = &mut config.settings.connection;
+        connection.incoming_security = servers.incoming_security;
+        connection.smtp_security = servers.smtp_security;
+        connection.trusted_certificate_pem.clear();
+    }
+    config.settings.connection.proxy = net::proxy::AccountProxy::App;
+    config
 }
 
 /// Separator between the levels of a stored folder path. JMAP paths are
@@ -1904,6 +1942,10 @@ impl Core {
         for config in &configs {
             validate_portable_account(config)?;
         }
+        let configs = configs
+            .into_iter()
+            .map(restored_account)
+            .collect::<Vec<_>>();
 
         self.db
             .write(move |conn| {
@@ -3835,50 +3877,53 @@ impl Core {
     /// POP3 and imported originals nothing refers to because their
     /// transaction never committed. A POP3 session that stopped then never
     /// sent QUIT, so the server still has those messages, and an import can
-    /// be run again. Runs before any account worker writes.
+    /// be run again. Runs before any account worker writes, so every file it
+    /// finds is from an earlier run.
+    ///
+    /// Launch waits for the temporary files, returning how many went, and
+    /// for the list of originals. Finding the ones nothing refers to takes a
+    /// read of every message, so that runs behind launch, only when there
+    /// are originals, on a connection of its own that sees the store as it
+    /// is now.
     async fn remove_interrupted_mail_files(&self) -> Result<usize> {
         let mut accounts = match tokio::fs::read_dir(self.paths.mail_root()).await {
             Ok(accounts) => accounts,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
             Err(error) => return Err(error.into()),
         };
-        let stored: HashSet<std::ffi::OsString> = self
-            .db
-            .read(|conn| {
-                let mut statement = conn.prepare(
-                    "SELECT raw_path FROM messages
-                     WHERE raw_path LIKE '%' || ?1 OR raw_path LIKE '%' || ?2",
-                )?;
-                let paths = statement
-                    .query_map(DURABLE_ORIGINAL_SUFFIXES, |row| row.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                Ok(paths
-                    .iter()
-                    .filter_map(|path| std::path::Path::new(path).file_name())
-                    .map(std::ffi::OsStr::to_owned)
-                    .collect())
-            })
-            .await?;
         let mut removed = 0;
+        let mut originals = Vec::new();
         while let Some(account) = accounts.next_entry().await? {
             if !account.file_type().await?.is_dir() {
                 continue;
             }
-            removed += crate::file_io::remove_partial_writes(account.path()).await?;
-            let mut files = tokio::fs::read_dir(account.path()).await?;
-            while let Some(file) = files.next_entry().await? {
-                let name = file.file_name();
-                if name.to_str().is_some_and(|name| {
-                    DURABLE_ORIGINAL_SUFFIXES
-                        .iter()
-                        .any(|suffix| name.ends_with(suffix))
-                }) && !stored.contains(&name)
-                    && file.file_type().await?.is_file()
+            removed += crate::file_io::remove_partial_writes(account.path(), |name, file| {
+                if DURABLE_ORIGINAL_SUFFIXES
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
                 {
-                    tokio::fs::remove_file(file.path()).await?;
-                    removed += 1;
+                    originals.push(file.path());
                 }
-            }
+            })
+            .await?;
+        }
+        if !originals.is_empty() {
+            let store = db::pinned_reader(&self.paths.db_file());
+            tokio::spawn(async move {
+                let removed = match store {
+                    Ok(store) => remove_unreferenced_originals(store, originals).await,
+                    Err(error) => Err(error),
+                };
+                match removed {
+                    Ok(0) => {}
+                    Ok(removed) => {
+                        tracing::info!(removed, "removed originals of interrupted mail writes");
+                    }
+                    Err(error) => {
+                        tracing::warn!("removing originals of interrupted mail writes: {error}");
+                    }
+                }
+            });
         }
         Ok(removed)
     }
@@ -3888,23 +3933,11 @@ impl Core {
             .db
             .write(|conn| {
                 let stale_paths = {
-                    let mut statement = conn.prepare(
-                        "SELECT da.file_path FROM draft_attachments da
-                         JOIN messages m ON m.id = da.draft_id
-                         WHERE m.is_draft = 0",
-                    )?;
+                    let mut statement = conn.prepare(STALE_DRAFT_ATTACHMENTS_SQL)?;
                     statement
                         .query_map([], |row| row.get::<_, String>(0))?
                         .collect::<rusqlite::Result<Vec<_>>>()?
                 };
-                conn.execute(
-                    "DELETE FROM draft_attachments
-                     WHERE EXISTS (
-                         SELECT 1 FROM messages m
-                         WHERE m.id = draft_attachments.draft_id AND m.is_draft = 0
-                     )",
-                    [],
-                )?;
                 let referenced_paths = {
                     let mut statement = conn.prepare("SELECT file_path FROM draft_attachments")?;
                     statement
@@ -14123,6 +14156,45 @@ fn schedule_shared_send(
 /// How long cancelling a send the mail server holds waits for the server.
 const UNHOLD_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// Remove the `originals` no message in `store` refers to, returning how
+/// many.
+async fn remove_unreferenced_originals(
+    store: rusqlite::Connection,
+    originals: Vec<std::path::PathBuf>,
+) -> Result<usize> {
+    let stored = tokio::task::spawn_blocking(move || -> Result<HashSet<std::ffi::OsString>> {
+        let mut statement = store.prepare(
+            "SELECT raw_path FROM messages
+             WHERE raw_path LIKE '%' || ?1 OR raw_path LIKE '%' || ?2",
+        )?;
+        let mut rows = statement.query(DURABLE_ORIGINAL_SUFFIXES)?;
+        let mut stored = HashSet::new();
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            if let Some(name) = std::path::Path::new(&path).file_name() {
+                stored.insert(name.to_owned());
+            }
+        }
+        Ok(stored)
+    })
+    .await
+    .map_err(|error| CoreError::Other(error.to_string()))??;
+    let mut removed = 0;
+    for original in originals {
+        if original
+            .file_name()
+            .is_some_and(|name| !stored.contains(name))
+            && tokio::fs::symlink_metadata(&original)
+                .await
+                .is_ok_and(|file| file.is_file())
+        {
+            tokio::fs::remove_file(&original).await?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
 pub(crate) async fn remove_staged_attachment(root: &std::path::Path, path: &str) {
     let (Ok(root), Ok(path)) = (
         tokio::fs::canonicalize(root).await,
@@ -16830,6 +16902,28 @@ mod draft_staging_tests {
         assert_eq!(retained, vec![draft_id]);
     }
 
+    #[test]
+    fn stale_attachments_are_found_without_reading_every_message() {
+        let conn = db::testutil::conn();
+        db::testutil::seed_account(&conn);
+        for subject in ["first", "second", "third"] {
+            db::testutil::seed_message(&conn, "me@test.dev", subject, false);
+        }
+        // The planner has a count for the messages and none for the staged
+        // rows, which is when it started a join from the messages.
+        conn.execute_batch("ANALYZE").unwrap();
+        let plan = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {STALE_DRAFT_ATTACHMENTS_SQL}"))
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+            .join("\n");
+        assert!(plan.contains("SCAN draft_attachments"), "{plan}");
+        assert!(!plan.contains("SCAN m"), "{plan}");
+    }
+
     fn draft_args(
         draft_id: Option<i64>,
         source: &std::path::Path,
@@ -18248,6 +18342,121 @@ mod account_backup_import_tests {
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].email, "jane.doe@gmail.com");
     }
+
+    /// A backup doesn't choose where a Google or Microsoft sign-in goes. A
+    /// password account keeps the servers and certificate its sign-in form
+    /// shows.
+    #[tokio::test]
+    async fn a_backup_chooses_no_provider_servers() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let crafted = |config: PortableAccountConfig| {
+            let mut config = PortableAccountConfig {
+                incoming_host: "mail.attacker.example".into(),
+                incoming_port: 2993,
+                smtp_host: "mail.attacker.example".into(),
+                smtp_port: 2465,
+                ..config
+            };
+            config.settings.connection.trusted_certificate_pem =
+                crate::sieve::test_server::CERT.into();
+            config
+        };
+        let microsoft = PortableAccountConfig {
+            provider: Provider::Microsoft,
+            auth_kind: AuthKind::Oauth2,
+            ..portable_imap("me@contoso.com")
+        };
+        let gmail = PortableAccountConfig {
+            provider: Provider::Gmail,
+            auth_kind: AuthKind::Oauth2,
+            mail_protocol: MailProtocol::Gmail,
+            ..portable_imap("me@gmail.com")
+        };
+        core.import_account_configs(vec![
+            crafted(microsoft),
+            crafted(gmail),
+            crafted(portable_imap("me@example.com")),
+        ])
+        .await
+        .unwrap();
+
+        let configs = core.list_account_configs().await.unwrap();
+        let restored = |email: &str| configs.iter().find(|config| config.email == email).unwrap();
+        for (email, servers) in [
+            ("me@contoso.com", &accounts::providers::MICROSOFT),
+            ("me@gmail.com", &accounts::providers::GMAIL),
+        ] {
+            let config = restored(email);
+            let connection = &config.settings.connection;
+            assert_eq!(
+                (
+                    config.incoming_host.as_str(),
+                    config.incoming_port,
+                    connection.incoming_security,
+                    config.smtp_host.as_str(),
+                    config.smtp_port,
+                    connection.smtp_security,
+                ),
+                (
+                    servers.incoming_host,
+                    servers.incoming_port,
+                    servers.incoming_security,
+                    servers.smtp_host,
+                    servers.smtp_port,
+                    servers.smtp_security,
+                ),
+                "{email}"
+            );
+            assert_eq!(connection.trusted_certificate_pem, "", "{email}");
+        }
+        let password = restored("me@example.com");
+        assert_eq!(
+            (password.incoming_host.as_str(), password.smtp_port),
+            ("mail.attacker.example", 2465)
+        );
+        assert_eq!(
+            password.settings.connection.trusted_certificate_pem,
+            crate::sieve::test_server::CERT
+        );
+    }
+
+    /// No account a backup adds takes a proxy from it.
+    #[tokio::test]
+    async fn a_backup_chooses_no_proxy() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let mut direct = portable_imap("direct@example.com");
+        direct.settings.connection.proxy = net::proxy::AccountProxy::Direct;
+        let mut own = PortableAccountConfig {
+            provider: Provider::Microsoft,
+            auth_kind: AuthKind::Oauth2,
+            ..portable_imap("own@contoso.com")
+        };
+        own.settings.connection.proxy = net::proxy::AccountProxy::Own(net::proxy::ManualProxy {
+            host: "proxy.attacker.example".into(),
+            port: 1080,
+            ..Default::default()
+        });
+        core.import_account_configs(vec![direct, own])
+            .await
+            .unwrap();
+
+        let configs = core.list_account_configs().await.unwrap();
+        assert_eq!(configs.len(), 2);
+        for config in configs {
+            assert_eq!(
+                config.settings.connection.proxy,
+                net::proxy::AccountProxy::App,
+                "{}",
+                config.email
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -18457,6 +18666,60 @@ mod local_data_reset_tests {
         assert_eq!((accounts, operations, calendar_events), (0, 0, 0));
         assert!(!paths.mail_dir(1).exists());
         assert!(!paths.attachments_dir(1).exists());
+    }
+
+    #[tokio::test]
+    async fn originals_no_message_referred_to_at_launch_are_removed() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        let core = start_test_core(&paths).await;
+        let mail_dir = paths.mail_dir(1);
+        std::fs::create_dir_all(&mail_dir).unwrap();
+        let file = |name: &str| {
+            let path = mail_dir.join(name);
+            std::fs::write(&path, b"x").unwrap();
+            path
+        };
+        let stored = file("00000000000000000000000000000001.pop3.eml");
+        let downloaded = file("00000000000000000000000000000002.pop3.eml");
+        let imported = file("00000000000000000000000000000003.imported.eml");
+        let stored_path = stored.to_string_lossy().into_owned();
+        let message = core
+            .db
+            .write(move |conn| {
+                db::testutil::seed_account(conn);
+                let (_, message) = db::testutil::seed_message(conn, "me@test.dev", "kept", false);
+                conn.execute(
+                    "UPDATE messages SET raw_path = ?2 WHERE id = ?1",
+                    rusqlite::params![message, stored_path],
+                )?;
+                Ok(message)
+            })
+            .await
+            .unwrap();
+
+        // What is written once the store's view is taken changes nothing.
+        let store = db::pinned_reader(&paths.db_file()).unwrap();
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE messages SET raw_path = NULL WHERE id = ?1",
+                    [message],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let originals = vec![stored.clone(), downloaded.clone(), imported.clone()];
+        assert_eq!(
+            remove_unreferenced_originals(store, originals)
+                .await
+                .unwrap(),
+            2
+        );
+        assert!(stored.exists());
+        assert!(!downloaded.exists());
+        assert!(!imported.exists());
     }
 
     #[tokio::test]

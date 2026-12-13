@@ -111,6 +111,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/086_html_bodies_read_again.sql")),
     Migration::Plain(include_str!("migrations/087_kept_contacts_by_account.sql")),
     Migration::Plain(include_str!("migrations/088_reference_order.sql")),
+    Migration::Plain(include_str!("migrations/089_files_of_sent_mail.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -124,6 +125,10 @@ fn convert(conn: &Connection, version: i64) -> Result<()> {
         55 => sync_existing_snoozes(conn),
         82 => fetch_quoted_printable_bodies_now(conn),
         83 => recount_files(conn),
+        89 => {
+            list_sent_files(conn)?;
+            recount_files(conn)
+        }
         _ => Ok(()),
     }
 }
@@ -213,6 +218,45 @@ fn recount_files(conn: &Connection) -> Result<()> {
              SELECT COUNT(*) FROM messages m
              WHERE m.thread_id = threads.id AND m.has_attachments = 1);"
     ))?;
+    Ok(())
+}
+
+/// Lists the files of each sent message without any, from the MIME snapshot
+/// sending kept of it ([`crate::mime::attachments_of`]), as sending stores
+/// them now. A message whose snapshot is gone or unreadable stays as it was.
+fn list_sent_files(conn: &Connection) -> Result<()> {
+    let sent: Vec<(i64, String)> = conn
+        .prepare(
+            "SELECT id, raw_path FROM messages m
+             WHERE is_draft = 0 AND raw_path LIKE '%.outgoing.eml'
+               AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id)",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut insert = conn.prepare(
+        "INSERT INTO attachments (
+           message_id, part_id, filename, mime_type, size, content_id, is_inline
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?;
+    for (message_id, path) in sent {
+        let Some(files) = std::fs::read(&path)
+            .ok()
+            .and_then(|raw| crate::mime::attachments_of(&raw).ok())
+        else {
+            continue;
+        };
+        for file in files {
+            insert.execute(rusqlite::params![
+                message_id,
+                file.part_id,
+                file.filename,
+                file.mime_type,
+                file.size,
+                file.content_id,
+                file.is_inline,
+            ])?;
+        }
+    }
     Ok(())
 }
 
@@ -2622,6 +2666,91 @@ mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         assert_eq!(counts, [(1, 2), (2, 0)]);
+    }
+
+    #[test]
+    fn sent_mail_lists_its_files_from_the_snapshot_sending_kept() {
+        const SENT: &str = "From: me@test.dev\r\nTo: you@test.dev\r\nSubject: Report\r\n\
+            MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+            --b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nThe report.\r\n\
+            --b\r\nContent-Type: application/pdf\r\n\
+            Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
+            Content-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n--b--\r\n";
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = |id: i64| {
+            dir.path()
+                .join(format!("{id}.outgoing.eml"))
+                .to_string_lossy()
+                .into_owned()
+        };
+        for id in [2, 3, 5] {
+            std::fs::write(snapshot(id), SENT).unwrap();
+        }
+        let mut conn = staged(88);
+        seed_mail_graph(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id, account_id, path, role) VALUES (3, 1, 'Sent', 'sent');
+             INSERT INTO threads (id, account_id, subject_norm) VALUES (2, 1, 'report');",
+        )
+        .unwrap();
+        for (id, is_draft) in [(2, false), (3, false), (4, false), (5, true)] {
+            conn.execute(
+                "INSERT INTO messages (id, account_id, thread_id, folder_id, subject, date,
+                                       has_attachments, is_draft, is_outgoing, raw_path)
+                 VALUES (?1, 1, 2, 3, 'Report', ?1, 0, ?2, 1, ?3)",
+                params![id, is_draft, snapshot(id)],
+            )
+            .unwrap();
+        }
+        // What an IMAP server's copy of message 3 listed.
+        conn.execute(
+            "INSERT INTO attachments (message_id, part_id, filename, mime_type, is_inline)
+             VALUES (3, '1', 'report.pdf', 'application/pdf', 0)",
+            [],
+        )
+        .unwrap();
+        upgrade_to(&mut conn, 89).unwrap();
+        let files: Vec<(i64, String, String, Option<i64>)> = conn
+            .prepare(
+                "SELECT message_id, part_id, filename, size FROM attachments
+                 ORDER BY message_id, id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        // Listed from its snapshot as sending lists them, unless the server's
+        // copy listed them already. A snapshot that is gone lists nothing,
+        // and a draft still being sent keeps what the composer staged.
+        assert_eq!(
+            files,
+            [
+                (2, "0".to_owned(), "report.pdf".to_owned(), Some(9)),
+                (3, "1".to_owned(), "report.pdf".to_owned(), None),
+            ]
+        );
+        let flags: Vec<(i64, bool)> = conn
+            .prepare("SELECT id, has_attachments FROM messages ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            flags,
+            [(1, false), (2, true), (3, true), (4, false), (5, false)]
+        );
+        let counts: Vec<(i64, i64)> = conn
+            .prepare("SELECT id, attachment_count FROM threads ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(counts, [(1, 0), (2, 2)]);
     }
 
     #[test]

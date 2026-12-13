@@ -53,14 +53,16 @@ impl Draft {
 
 /// The drafts on Gmail, and the messages sent from them, by id, which is also
 /// the id of their thread; the drafts that changed, in order; the changes the
-/// account asked for; and a draft that another app discards right after the
-/// account next reads it.
+/// account asked for; a draft that another app discards right after the
+/// account next reads it; and how many changes a page of the history holds,
+/// when not all of them.
 #[derive(Default)]
 pub struct Gmail {
     pub drafts: BTreeMap<String, Draft>,
     history: Vec<String>,
     pub calls: Vec<String>,
     pub discarding: Option<String>,
+    pub history_page: Option<usize>,
 }
 
 impl Gmail {
@@ -226,17 +228,27 @@ impl Gmail {
                 self.history.push(id);
                 sent
             }
+            // A page token is the place in the history where its page
+            // starts. Google's reference says the history has more as long
+            // as a page comes with one, and nothing of how full a page is,
+            // so a full page here always comes with one.
             ("GET", ["history"]) => {
-                let start = query
-                    .split('&')
-                    .find_map(|pair| pair.strip_prefix("startHistoryId="))
-                    .unwrap();
+                let asked = |name: &str| query.split('&').find_map(|pair| pair.strip_prefix(name));
+                let start = asked("startHistoryId=").unwrap();
                 let seen = start.parse::<usize>().unwrap() - FIRST_HISTORY_ID;
-                let changed = self.history[seen..]
+                let from = asked("pageToken=").map_or(seen, |token| token.parse().unwrap());
+                let page = self.history_page.unwrap_or(usize::MAX);
+                let changed = self.history[from..]
                     .iter()
+                    .take(page)
                     .map(|id| json!({"messages": [{"id": id, "threadId": id}]}))
                     .collect::<Vec<_>>();
-                json!({"history": changed, "historyId": self.history_id()})
+                let mut answer = json!({"historyId": self.history_id()});
+                if changed.len() == page {
+                    answer["nextPageToken"] = json!((from + page).to_string());
+                }
+                answer["history"] = json!(changed);
+                answer
             }
             // Gmail keeps the DRAFT label of a draft in Trash.
             ("POST", ["messages", _, "trash"]) => {
