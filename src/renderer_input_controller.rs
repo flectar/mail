@@ -126,9 +126,10 @@ pub(super) fn register_renderer_input_callbacks(
             }
             return;
         }
+        let url = crate::link_cleaning::shown(&url);
         if flectar_mail_core::mailto::is_mailto(&url) {
             match host.key() {
-                ReaderKey::Main => crate::mailto_links::open(host.app(), "message", [url.as_str()]),
+                ReaderKey::Main => crate::mailto_links::open(host.app(), "message", [url.as_ref()]),
                 #[cfg(desktop)]
                 ReaderKey::Window(_) => crate::mailto_links::open_from_window(host.app(), &url),
             }
@@ -140,8 +141,13 @@ pub(super) fn register_renderer_input_callbacks(
         }
     });
     let r = renderer.clone();
-    host.email()
-        .on_link_at(move |x, y| r.borrow().link_at(x, y).unwrap_or_default().into());
+    host.email().on_link_at(move |x, y| {
+        r.borrow()
+            .link_at(x, y)
+            .map(|url| crate::link_cleaning::shown(&url).into_owned())
+            .unwrap_or_default()
+            .into()
+    });
     let r = renderer.clone();
     host.email().on_image_at(move |x, y| {
         r.borrow()

@@ -2034,6 +2034,11 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_remove_link_tracking(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.remove_link_tracking = enabled)
+            .await
+    }
+
     pub async fn set_check_for_updates(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.check_for_updates = enabled)
             .await

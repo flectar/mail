@@ -1270,6 +1270,16 @@ without showing it, such as with a rule. A long list shows the first two
 receipts and a button for the rest. Deleting a receipt keeps what it said on
 your message.
 
+## Links
+
+Links in mail open and copy without the codes senders add to track your
+clicks, such as `utm_source`, `fbclid` or `gclid`, and the address shown when
+you point at a link leaves them out too. Only codes that browsers and privacy
+tools also remove go. Links to unsubscribe or to view a message in a browser
+keep theirs, since those pages need them to know who you are, as do links a
+security service has wrapped and a few sites known to need them. **Remove
+tracking from links** in Settings → General keeps every link as it came.
+
 ## Calendar invitations
 
 A message with an invitation shows a card above it with the event's day and

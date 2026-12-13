@@ -39,6 +39,7 @@ import { SidebarViewsUi } from "../sidebar-views.slint";
 import { SidebarGroupLabel, SidebarSearch } from "../components/sidebar-controls.slint";
 import { SidebarStyle } from "../components/sidebar-row.slint";
 import { Shortcuts } from "../shortcuts.slint";
+import { LinkTracking } from "../link-tracking.slint";
 import { ReaderWindows } from "../reader-ui.slint";
 import { KeyboardKeys } from "../components/kbd.slint";
 import { TabsUi } from "../components/workspace-navigation.slint";
@@ -1024,6 +1025,7 @@ export component SettingsDialog inherits Rectangle {
             ? @tr("general theme appearance palette app icon dock taskbar launcher language time clock 12-hour 24-hour workspace layout window frameless title bar renderer privacy remote images sync group messages date inbox tray background startup sign in login download location folder attachments save tabs conversations threads reduce motion animation accessibility text size font") + " " + @tr("sending undo send delay take back") + " " + @tr("large files share by link cloud storage nextcloud owncloud google drive onedrive expiry password")
                 + " " + @tr("first day of week start calendar date pickers message list sunday monday saturday")
                 + " " + @tr("spelling spell check dictionary misspelled words")
+                + " " + @tr("links tracking utm clicks")
                 + " " + @tr("writing default text style font typeface text size")
                 + " " + @tr("send new messages from account sender address")
                 + " " + @tr("message list density compact comfortable rows preview lines")
@@ -2192,6 +2194,35 @@ export component SettingsDialog inherits Rectangle {
                                         enabled: root.remote-images-available;
                                         checked: root.remote-images-enabled;
                                         toggled => { root.set-remote-images(self.checked); }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                height: self.preferred-height;
+                                background: root.surface;
+                                border-radius: LayoutMetrics.corner-radius;
+                                border-width: 1px;
+                                border-color: root.border-subtle;
+                                VerticalBox {
+                                    padding-top: 18px;
+                                    padding-right: 20px;
+                                    padding-bottom: 18px;
+                                    padding-left: 20px;
+                                    spacing: 7px;
+                                    Text { text: @tr("Links"); color: root.heading; font-size: TypeScale.subtitle; font-weight: 700; wrap: word-wrap; }
+                                    SettingsSwitchRow {
+                                        compact: root.compact;
+                                        title: @tr("Remove tracking from links");
+                                        // "utm_source" is part of web addresses; it stays as it is.
+                                        description: @tr("Links in mail open and copy without the codes senders add to track clicks, such as utm_source.");
+                                        checked: LinkTracking.remove;
+                                        title-color: root.body-text;
+                                        description-color: root.faint-text;
+                                        toggled(checked) => {
+                                            LinkTracking.remove = checked;
+                                            LinkTracking.set-remove(checked);
+                                        }
                                     }
                                 }
                             }
