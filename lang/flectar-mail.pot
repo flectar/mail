@@ -2768,8 +2768,8 @@ msgstr ""
 msgid "Choose a reminder after the time the message goes out."
 msgstr ""
 
-#: ui/app.slint:870 ui/components/composer-actions.slint:628
-#: ui/app.slint:870 ui/components/composer-actions.slint:628
+#: ui/app.slint:870 ui/components/composer-actions.slint:632
+#: ui/app.slint:870 ui/components/composer-actions.slint:632
 msgid "Reminds you {} if nobody replies"
 msgstr ""
 
@@ -3351,8 +3351,8 @@ msgstr ""
 msgid "Email template inserted."
 msgstr ""
 
-#: ui/app.slint:1006 ui/components/composer-actions.slint:1021
-#: ui/app.slint:1006 ui/components/composer-actions.slint:1021
+#: ui/app.slint:1006 ui/components/composer-actions.slint:1025
+#: ui/app.slint:1006 ui/components/composer-actions.slint:1025
 msgid "Share files by link"
 msgstr ""
 
@@ -4824,11 +4824,11 @@ msgstr ""
 msgid "New event"
 msgstr ""
 
-#: ui/components/calendar-description.slint:160
+#: ui/components/calendar-description.slint:162
 msgid "Add a description"
 msgstr ""
 
-#: ui/components/calendar-description.slint:179
+#: ui/components/calendar-description.slint:181
 msgid "Event description"
 msgstr ""
 
@@ -5508,418 +5508,418 @@ msgstr ""
 msgid "{0}, dark {1}"
 msgstr ""
 
-#: ui/components/composer-actions.slint:463
+#: ui/components/composer-actions.slint:467
 msgid "Improving the text…"
 msgstr ""
 
-#: ui/components/composer-actions.slint:463
-#: ui/components/composer-actions.slint:463
+#: ui/components/composer-actions.slint:467
+#: ui/components/composer-actions.slint:467
 msgid "Writing tools"
 msgstr ""
 
-#: ui/components/composer-actions.slint:468
+#: ui/components/composer-actions.slint:472
 msgid "Proofread"
 msgstr ""
 
-#: ui/components/composer-actions.slint:472
+#: ui/components/composer-actions.slint:476
 msgid "Translate…"
 msgstr ""
 
-#: ui/components/composer-actions.slint:473
+#: ui/components/composer-actions.slint:477
 msgid "Edit prompts…"
 msgstr ""
 
-#: ui/components/composer-actions.slint:502
-#: ui/components/composer-actions.slint:502
-#: ui/components/composer-actions.slint:502
+#: ui/components/composer-actions.slint:506
+#: ui/components/composer-actions.slint:506
+#: ui/components/composer-actions.slint:506
 msgid "Font"
 msgstr ""
 
-#: ui/components/composer-actions.slint:509
-#: ui/components/composer-actions.slint:509
+#: ui/components/composer-actions.slint:513
+#: ui/components/composer-actions.slint:513
 msgctxt "font"
 msgid "Default"
 msgstr ""
 
-#: ui/components/composer-actions.slint:510
-#: ui/components/composer-actions.slint:510
+#: ui/components/composer-actions.slint:514
+#: ui/components/composer-actions.slint:514
 msgctxt "font"
 msgid "Serif"
 msgstr ""
 
-#: ui/components/composer-actions.slint:511
-#: ui/components/composer-actions.slint:511
+#: ui/components/composer-actions.slint:515
+#: ui/components/composer-actions.slint:515
 msgctxt "font"
 msgid "Fixed width"
 msgstr ""
 
-#: ui/components/composer-actions.slint:525
-#: ui/components/composer-actions.slint:525
-#: ui/components/composer-actions.slint:525
+#: ui/components/composer-actions.slint:529
+#: ui/components/composer-actions.slint:529
+#: ui/components/composer-actions.slint:529
 msgid "Text size"
 msgstr ""
 
-#: ui/components/composer-actions.slint:532
-#: ui/components/composer-actions.slint:532
+#: ui/components/composer-actions.slint:536
+#: ui/components/composer-actions.slint:536
 msgctxt "text size"
 msgid "Small"
 msgstr ""
 
-#: ui/components/composer-actions.slint:533
-#: ui/components/composer-actions.slint:533
+#: ui/components/composer-actions.slint:537
+#: ui/components/composer-actions.slint:537
 msgctxt "text size"
 msgid "Normal"
 msgstr ""
 
-#: ui/components/composer-actions.slint:534
-#: ui/components/composer-actions.slint:534
+#: ui/components/composer-actions.slint:538
+#: ui/components/composer-actions.slint:538
 msgctxt "text size"
 msgid "Large"
 msgstr ""
 
-#: ui/components/composer-actions.slint:535
-#: ui/components/composer-actions.slint:535
+#: ui/components/composer-actions.slint:539
+#: ui/components/composer-actions.slint:539
 msgctxt "text size"
 msgid "Huge"
 msgstr ""
 
-#: ui/components/composer-actions.slint:543
+#: ui/components/composer-actions.slint:547
 msgid "Bold · Ctrl+B"
 msgstr ""
 
-#: ui/components/composer-actions.slint:544
+#: ui/components/composer-actions.slint:548
 msgid "Italic · Ctrl+I"
 msgstr ""
 
-#: ui/components/composer-actions.slint:545
+#: ui/components/composer-actions.slint:549
 msgid "Underline · Ctrl+U"
 msgstr ""
 
-#: ui/components/composer-actions.slint:546
+#: ui/components/composer-actions.slint:550
 msgid "Strikethrough"
 msgstr ""
 
-#: ui/components/composer-actions.slint:552
+#: ui/components/composer-actions.slint:556
 msgid "Text color"
 msgstr ""
 
-#: ui/components/composer-actions.slint:553
+#: ui/components/composer-actions.slint:557
 msgctxt "text color"
 msgid "Automatic"
 msgstr ""
 
-#: ui/components/composer-actions.slint:568
+#: ui/components/composer-actions.slint:572
 msgid "Highlight"
 msgstr ""
 
-#: ui/components/composer-actions.slint:569
+#: ui/components/composer-actions.slint:573
 msgid "No highlight"
 msgstr ""
 
-#: ui/components/composer-actions.slint:580
+#: ui/components/composer-actions.slint:584
 msgid "Remove formatting · Ctrl+\\"
 msgstr ""
 
-#: ui/components/composer-actions.slint:594
-#: ui/components/composer-actions.slint:594
+#: ui/components/composer-actions.slint:598
+#: ui/components/composer-actions.slint:598
 msgid "Align"
 msgstr ""
 
-#: ui/components/composer-actions.slint:601
+#: ui/components/composer-actions.slint:605
 msgid "Align left"
 msgstr ""
 
-#: ui/components/composer-actions.slint:602
+#: ui/components/composer-actions.slint:606
 msgid "Align center"
 msgstr ""
 
-#: ui/components/composer-actions.slint:603
+#: ui/components/composer-actions.slint:607
 msgid "Align right"
 msgstr ""
 
-#: ui/components/composer-actions.slint:609
+#: ui/components/composer-actions.slint:613
 msgid "Bulleted list"
 msgstr ""
 
-#: ui/components/composer-actions.slint:610
+#: ui/components/composer-actions.slint:614
 msgid "Numbered list"
 msgstr ""
 
-#: ui/components/composer-actions.slint:611
+#: ui/components/composer-actions.slint:615
 msgid "Quote"
 msgstr ""
 
-#: ui/components/composer-actions.slint:612
+#: ui/components/composer-actions.slint:616
 msgid "Inline code"
 msgstr ""
 
-#: ui/components/composer-actions.slint:613
+#: ui/components/composer-actions.slint:617
 msgid "Add or edit link"
 msgstr ""
 
-#: ui/components/composer-actions.slint:613
+#: ui/components/composer-actions.slint:617
 msgid "Select text to add a link"
 msgstr ""
 
-#: ui/components/composer-actions.slint:614
+#: ui/components/composer-actions.slint:618
 msgid "Insert image"
 msgstr ""
 
-#: ui/components/composer-actions.slint:619
-#: ui/components/composer-actions.slint:619
-#: ui/components/composer-actions.slint:619
+#: ui/components/composer-actions.slint:623
+#: ui/components/composer-actions.slint:623
+#: ui/components/composer-actions.slint:623
 msgid "Email templates"
 msgstr ""
 
-#: ui/components/composer-actions.slint:629 ui/dialogs/when-dialog.slint:239
+#: ui/components/composer-actions.slint:633 ui/dialogs/when-dialog.slint:239
 msgid "Remind me if no reply"
 msgstr ""
 
-#: ui/components/composer-actions.slint:632
-#: ui/components/composer-actions.slint:632 ui/translation.slint:158
+#: ui/components/composer-actions.slint:636
+#: ui/components/composer-actions.slint:636 ui/translation.slint:158
 msgid "Translate"
 msgstr ""
 
-#: ui/components/composer-actions.slint:645
+#: ui/components/composer-actions.slint:649
 msgid "Formatted text"
 msgstr ""
 
-#: ui/components/composer-actions.slint:645
-#: ui/components/composer-actions.slint:645
+#: ui/components/composer-actions.slint:649
+#: ui/components/composer-actions.slint:649
 msgid "Plain text"
 msgstr ""
 
-#: ui/components/composer-actions.slint:649
+#: ui/components/composer-actions.slint:653
 msgid "Write this message with formatting"
 msgstr ""
 
-#: ui/components/composer-actions.slint:650
+#: ui/components/composer-actions.slint:654
 msgid "Send this message as plain text only"
 msgstr ""
 
-#: ui/components/composer-actions.slint:654
+#: ui/components/composer-actions.slint:658
 msgid "Undo · Ctrl+Z"
 msgstr ""
 
-#: ui/components/composer-actions.slint:655
+#: ui/components/composer-actions.slint:659
 msgid "Redo · Ctrl+Shift+Z"
 msgstr ""
 
-#: ui/components/composer-actions.slint:757
+#: ui/components/composer-actions.slint:761
 msgid "Remove attachment"
 msgstr ""
 
-#: ui/components/composer-actions.slint:812
-#: ui/components/composer-actions.slint:812
+#: ui/components/composer-actions.slint:816
+#: ui/components/composer-actions.slint:816
 msgid "Remove link"
 msgstr ""
 
-#: ui/components/composer-actions.slint:875
-#: ui/components/composer-actions.slint:875
+#: ui/components/composer-actions.slint:879
+#: ui/components/composer-actions.slint:879
 msgid "Shrink photos"
 msgstr ""
 
-#: ui/components/composer-actions.slint:887
+#: ui/components/composer-actions.slint:891
 msgid "Shrinking…"
 msgstr ""
 
-#: ui/components/composer-actions.slint:889
+#: ui/components/composer-actions.slint:893
 msgid "{n} photo, {0} ({1} at full size)"
 msgid_plural "{n} photos, {0} ({1} at full size)"
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/components/composer-actions.slint:890
+#: ui/components/composer-actions.slint:894
 msgid "{n} photo, {0}"
 msgid_plural "{n} photos, {0}"
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/components/composer-actions.slint:954
+#: ui/components/composer-actions.slint:958
 msgid "Save signature"
 msgstr ""
 
-#: ui/components/composer-actions.slint:976
+#: ui/components/composer-actions.slint:980
 msgid "Sending…"
 msgstr ""
 
-#: ui/components/composer-actions.slint:976
+#: ui/components/composer-actions.slint:980
 msgid "Send"
 msgstr ""
 
-#: ui/components/composer-actions.slint:995 ui/dialogs/when-dialog.slint:238
+#: ui/components/composer-actions.slint:999 ui/dialogs/when-dialog.slint:238
 msgid "Schedule send"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1008
-#: ui/components/composer-actions.slint:1008
+#: ui/components/composer-actions.slint:1012
+#: ui/components/composer-actions.slint:1012
 msgid "Attach files"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1043
+#: ui/components/composer-actions.slint:1047
 msgid "Save draft"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1063
-#: ui/components/composer-actions.slint:1063
+#: ui/components/composer-actions.slint:1067
+#: ui/components/composer-actions.slint:1067
 msgid "More options"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1072
+#: ui/components/composer-actions.slint:1076
 msgid "Request a read receipt"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1073
-#: ui/components/composer-actions.slint:1073
+#: ui/components/composer-actions.slint:1077
+#: ui/components/composer-actions.slint:1077
 msgid "High importance"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1074
+#: ui/components/composer-actions.slint:1078
 msgid "Low importance"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1076
-#: ui/components/composer-actions.slint:1076
-#: ui/components/composer-actions.slint:1076
+#: ui/components/composer-actions.slint:1080
+#: ui/components/composer-actions.slint:1080
+#: ui/components/composer-actions.slint:1080
 msgid "Discard"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1146
-#: ui/components/composer-actions.slint:1146
+#: ui/components/composer-actions.slint:1150
+#: ui/components/composer-actions.slint:1150
 msgctxt "image"
 msgid "Size"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1156
-#: ui/components/composer-actions.slint:1156
+#: ui/components/composer-actions.slint:1160
+#: ui/components/composer-actions.slint:1160
 msgctxt "image size"
 msgid "Small"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1157
-#: ui/components/composer-actions.slint:1157
+#: ui/components/composer-actions.slint:1161
+#: ui/components/composer-actions.slint:1161
 msgctxt "image size"
 msgid "Medium"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1158
-#: ui/components/composer-actions.slint:1158
+#: ui/components/composer-actions.slint:1162
+#: ui/components/composer-actions.slint:1162
 msgctxt "image size"
 msgid "Large"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1159
-#: ui/components/composer-actions.slint:1159
+#: ui/components/composer-actions.slint:1163
+#: ui/components/composer-actions.slint:1163
 msgctxt "image size"
 msgid "Original size"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1166
-#: ui/components/composer-actions.slint:1166
-#: ui/components/composer-actions.slint:1166
+#: ui/components/composer-actions.slint:1170
+#: ui/components/composer-actions.slint:1170
+#: ui/components/composer-actions.slint:1170
 msgid "Alt text"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1181
+#: ui/components/composer-actions.slint:1185
 msgid "Remove image"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1223
+#: ui/components/composer-actions.slint:1227
 msgid "Edit as text"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1230
-#: ui/components/composer-actions.slint:1230
+#: ui/components/composer-actions.slint:1234
+#: ui/components/composer-actions.slint:1234
 msgid "Edit HTML"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1392
+#: ui/components/composer-actions.slint:1396
 msgid ""
 "Screen readers read it in place of the image. Leave it empty if the image is "
 "only decoration."
 msgstr ""
 
-#: ui/components/composer-actions.slint:1416
+#: ui/components/composer-actions.slint:1420
 msgid "Describe the image"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1436
-#: ui/components/composer-actions.slint:1436
+#: ui/components/composer-actions.slint:1440
+#: ui/components/composer-actions.slint:1440
 msgid "Apply"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1503
+#: ui/components/composer-actions.slint:1507
 msgid ""
 "Its own pictures show as cid:picture references. Pictures it links from the "
 "web are downloaded into it when you save, and scripts and anything else that "
 "would load from the web are left out."
 msgstr ""
 
-#: ui/components/composer-actions.slint:1581
+#: ui/components/composer-actions.slint:1585
 msgid "Edit link"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1581
+#: ui/components/composer-actions.slint:1585
 msgid "Add link"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1592
+#: ui/components/composer-actions.slint:1596
 msgid "The selected text will open this address."
 msgstr ""
 
-#: ui/components/composer-actions.slint:1616 ui/views/contacts-view.slint:952
+#: ui/components/composer-actions.slint:1620 ui/views/contacts-view.slint:952
 msgid "https://example.com"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1617
+#: ui/components/composer-actions.slint:1621
 msgid "Link address"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1699
+#: ui/components/composer-actions.slint:1703
 msgid "Translate the selection"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1699
+#: ui/components/composer-actions.slint:1703
 msgid "Translate the message"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1712
+#: ui/components/composer-actions.slint:1716
 msgid ""
 "The translation takes the place of the selected text. Undo brings the "
 "original back."
 msgstr ""
 
-#: ui/components/composer-actions.slint:1713
+#: ui/components/composer-actions.slint:1717
 msgid ""
 "The translation takes the place of what you wrote. Undo brings the original "
 "back."
 msgstr ""
 
-#: ui/components/composer-actions.slint:1727 ui/translation.slint:435
+#: ui/components/composer-actions.slint:1731 ui/translation.slint:435
 msgid "Translate into"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1756 ui/translation.slint:100
+#: ui/components/composer-actions.slint:1760 ui/translation.slint:100
 msgid "Translating…"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1797
+#: ui/components/composer-actions.slint:1801
 msgid "Discard changes to this signature?"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1797
+#: ui/components/composer-actions.slint:1801
 msgid "Discard this draft?"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1808
+#: ui/components/composer-actions.slint:1812
 msgid "What you changed since it was last saved won't be kept."
 msgstr ""
 
-#: ui/components/composer-actions.slint:1808
+#: ui/components/composer-actions.slint:1812
 msgid "The message and its attachments will be removed from this composer."
 msgstr ""
 
-#: ui/components/composer-actions.slint:1819
+#: ui/components/composer-actions.slint:1823
 msgid "Keep"
 msgstr ""
 

@@ -966,13 +966,10 @@ fn the_editor_takes_typed_and_picked_times() {
         labelled(&ui, "Insert image").is_none(),
         "calendar opts out without changing the mail toolbar default"
     );
-    reveal(&ui, "Font");
-    click(&ui, "Font");
-    click(&ui, "Serif");
-    assert_eq!(
-        formats.borrow().last().map(String::as_str),
-        Some("family:serif")
-    );
+    // The font, the text size and inline code stay out too, so the tools fit.
+    for tool in ["Font", "Text size", "Inline code"] {
+        assert!(find_label(&ui, tool, false).is_none(), "{tool}");
+    }
     reveal(&ui, "Text color");
     click(&ui, "Text color");
     assert!(
