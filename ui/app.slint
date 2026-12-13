@@ -41,6 +41,8 @@ import { MailRules } from "rules.slint";
 export { Invitation } from "invitation.slint";
 export { InvitationSettings } from "invitation-settings.slint";
 export { LinkTracking } from "link-tracking.slint";
+export { LinkWarning } from "link-warning.slint";
+import { LinkWarning } from "link-warning.slint";
 export { EventReminderChoice, EventReminders } from "event-reminders.slint";
 import { AppIcon, AppIconVariant } from "app-icon.slint";
 import { AgentAccess } from "agent-access.slint";
@@ -79,6 +81,7 @@ import { ComposeDialog } from "dialogs/compose-dialog.slint";
 import { NoticeToast } from "components/notice-toast.slint";
 import { Notice } from "notice.slint";
 import { UnsubscribeDialog } from "dialogs/unsubscribe-dialog.slint";
+import { LinkWarningDialog } from "dialogs/link-warning-dialog.slint";
 import { Unsubscribe } from "unsubscribe.slint";
 import { BlockSenderDialog } from "dialogs/block-sender-dialog.slint";
 import { ContactImportDialog } from "dialogs/contact-import-dialog.slint";
@@ -2476,7 +2479,6 @@ export component AppWindow inherits Window {
             print_message => { root.print_message(); }
             open_message_in_browser => { root.open_message_in_browser(); }
             open_compose => { root.open_compose(""); }
-            open_email_link(url) => { root.open_email_link(url); }
             report_rendering_issue => { root.report_rendering_issue(); }
             load-remote-images-for-message => { root.load-remote-images-for-message(); }
         }
@@ -3131,6 +3133,14 @@ export component AppWindow inherits Window {
     }
 
     if Unsubscribe.stage != "" : UnsubscribeDialog {
+        x: root.content-x;
+        y: root.content-y;
+        width: root.content-width;
+        height: root.content-height;
+        z: 16000;
+    }
+
+    if LinkWarning.open : LinkWarningDialog {
         x: root.content-x;
         y: root.content-y;
         width: root.content-width;

@@ -906,7 +906,6 @@ export component MailReadingPane inherits FocusScope {
     callback close_preview();
     callback print_message();
     callback open_message_in_browser();
-    callback open_email_link(string);
     callback copy_email_status(string);
     callback report_rendering_issue();
     callback email-pointer-event(float, float, string, bool, bool, bool, bool);
@@ -2190,6 +2189,7 @@ export component MailReadingPane inherits FocusScope {
                                                             if event.kind == PointerEventKind.move && root.touch-pending && (abs(root.drag-x - root.touch-x) > 8 || abs(root.drag-y - root.touch-y) > 8) { root.touch-pending = false; }
                                                             if event.kind == PointerEventKind.down {
                                                                 EmailReader.context-link = EmailReader.link-at(email-input.mouse-x / 1px, email-input.mouse-y / 1px);
+                                                                EmailReader.context-link-text = EmailReader.link-text-at(email-input.mouse-x / 1px, email-input.mouse-y / 1px);
                                                                 EmailReader.context-image = EmailReader.image-at(email-input.mouse-x / 1px, email-input.mouse-y / 1px);
                                                             }
                                                             if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
@@ -2384,6 +2384,10 @@ export component MailReadingPane inherits FocusScope {
                                                 }
 
                                                 email-context := PopupMenu {
+                                                    // A phone has no pointer to show a link's
+                                                    // address on, so its long press does, as
+                                                    // Android's link menus have it.
+                                                    header: root.context-by-touch && EmailReader.context-link != "" ? EmailReader.shown-address(EmailReader.context-link) : "";
                                                     entries: [
                                                         { id: "open-link", title: @tr("Open link"), hidden: EmailReader.context-link == "" },
                                                         { id: "copy-link", title: @tr("Copy link"), hidden: EmailReader.context-link == "" },
@@ -2407,7 +2411,7 @@ export component MailReadingPane inherits FocusScope {
                                                         if index >= 0 {
                                                             AiSummary.ask(index, root.selected-text);
                                                         } else if id == "open-link" {
-                                                            root.open_email_link(EmailReader.context-link);
+                                                            EmailReader.open-link(EmailReader.context-link, EmailReader.context-link-text);
                                                         } else if id == "copy-link" {
                                                             root.copy-to-clipboard(EmailReader.context-link);
                                                         } else if id == "open-image" {
@@ -2450,10 +2454,10 @@ export component MailReadingPane inherits FocusScope {
                                                 accessible-role: button;
                                                 accessible-label: @tr("Link: {}", link.name);
                                                 accessible-description: link.url;
-                                                accessible-action-default => { root.open_email_link(link.url); }
+                                                accessible-action-default => { EmailReader.open-link(link.url, link.text); }
                                                 changed has-focus => {
                                                     if self.has-focus {
-                                                        EmailReader.destination = link.url; EmailReader.context-link = link.url;
+                                                        EmailReader.destination = link.url; EmailReader.context-link = link.url; EmailReader.context-link-text = link.text;
                                                         let document-y = self.y - root.message-body-y;
                                                         let top = document-y + root.email-scroll-y;
                                                         if top < 0px { root.email-scroll-y = -document-y; }
@@ -2462,7 +2466,7 @@ export component MailReadingPane inherits FocusScope {
                                                     }
                                                 }
                                                 key-pressed(event) => {
-                                                    if event.text == Key.Return || event.text == " " { root.open_email_link(link.url); return accept; }
+                                                    if event.text == Key.Return || event.text == " " { EmailReader.open-link(link.url, link.text); return accept; }
                                                     reject
                                                 }
                                                 Rectangle {
@@ -2653,7 +2657,7 @@ export component MailReadingPane inherits FocusScope {
                                                         }
                                                         if item.url != "" : Button {
                                                             text: item.name; accessible-label: item.name;
-                                                            clicked => { root.open_email_link(item.url); }
+                                                            clicked => { EmailReader.open-link(item.url, item.name); }
                                                         }
                                                         if item.url == "" && item.kind != "section" : Text {
                                                             text: item.name; wrap: word-wrap;
@@ -2859,7 +2863,7 @@ export component MailReadingPane inherits FocusScope {
                                 padding-right: root.page-padding;
                                 Text {
                                     height: EmailReader.destination == "" ? 0px : 20px;
-                                    text: EmailReader.destination; overflow: elide; color: root.secondary-text; font-size: TypeScale.caption;
+                                    text: EmailReader.shown-address(EmailReader.destination); overflow: elide; color: root.secondary-text; font-size: TypeScale.caption;
                                 }
                             }
                         }

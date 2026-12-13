@@ -114,6 +114,10 @@ pub struct EmailLink {
     pub height: f32,
     pub url: String,
     pub name: String,
+    /// What the link shows, which the warning before it opens compares
+    /// with where it goes (#257). `name` can be a label only screen
+    /// readers say.
+    pub text: String,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -2363,11 +2367,21 @@ fn browser_url(href: &str) -> Option<String> {
     }
 }
 
-fn anchor_url_for_node(document: &HtmlDocument, mut node_id: NodeId) -> Option<String> {
+fn anchor_url_for_node(document: &HtmlDocument, node_id: NodeId) -> Option<String> {
+    let anchor = anchor_for_node(document, node_id)?;
+    document
+        .get_node(anchor)?
+        .data
+        .attr(local_name!("href"))
+        .and_then(browser_url)
+}
+
+/// The link a node is in: the nearest `<a>` around it.
+fn anchor_for_node(document: &HtmlDocument, mut node_id: NodeId) -> Option<NodeId> {
     loop {
         let node = document.get_node(node_id)?;
         if node.data.is_element_with_tag_name(&local_name!("a")) {
-            return node.data.attr(local_name!("href")).and_then(browser_url);
+            return Some(node_id);
         }
         node_id = node.parent?;
     }
@@ -2494,12 +2508,13 @@ fn collect_email_links(document: &HtmlDocument, logical_width: f32) -> Vec<Email
         .filter_map(|(id, (x0, y0, x1, y1))| {
             let node = document.get_node(id)?;
             let url = node.data.attr(local_name!("href")).and_then(browser_url)?;
+            let text = subtree_text(document, id);
             let name = node
                 .data
                 .attr(local_name!("aria-label"))
                 .map(str::to_owned)
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| subtree_text(document, id));
+                .unwrap_or_else(|| text.clone());
             Some(EmailLink {
                 x: x0 / logical_width,
                 y: y0 / logical_width,
@@ -2507,6 +2522,7 @@ fn collect_email_links(document: &HtmlDocument, logical_width: f32) -> Vec<Email
                 height: (y1 - y0) / logical_width,
                 name: if name.is_empty() { url.clone() } else { name },
                 url,
+                text,
             })
         })
         .collect()

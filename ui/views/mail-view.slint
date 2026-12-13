@@ -184,7 +184,6 @@ export component MailView inherits FocusScope {
     callback print_message();
     callback open_message_in_browser();
     callback open_compose();
-    callback open_email_link(string);
     callback report_rendering_issue();
     callback load-remote-images-for-message();
 
@@ -523,7 +522,6 @@ export component MailView inherits FocusScope {
                 close_preview => { root.close_preview(); root.focus-list(false); }
                 print_message => { root.print_message(); }
                 open_message_in_browser => { root.open_message_in_browser(); }
-                open_email_link(url) => { root.open_email_link(url); }
                 report_rendering_issue => { root.report_rendering_issue(); }
                 load-remote-images-for-message => { root.load-remote-images-for-message(); }
             }
@@ -737,7 +735,6 @@ export component MailView inherits FocusScope {
                 }
                 print_message => { root.print_message(); }
                 open_message_in_browser => { root.open_message_in_browser(); }
-                open_email_link(url) => { root.open_email_link(url); }
                 report_rendering_issue => { root.report_rendering_issue(); }
                 load-remote-images-for-message => { root.load-remote-images-for-message(); }
             }

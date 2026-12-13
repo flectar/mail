@@ -258,6 +258,17 @@ impl GpuEmailRenderer {
         let hit = email.document.hit(x / self.zoom, y / self.zoom)?;
         anchor_url_for_node(&email.document, hit.node_id)
     }
+    /// What the link at a point shows, as `EmailLink::text` has it.
+    pub fn link_text_at(&self, x: f32, y: f32) -> String {
+        self.email
+            .as_ref()
+            .and_then(|email| {
+                let hit = email.document.hit(x / self.zoom, y / self.zoom)?;
+                let anchor = anchor_for_node(&email.document, hit.node_id)?;
+                Some(subtree_text(&email.document, anchor))
+            })
+            .unwrap_or_default()
+    }
     /// The attachment that the image at a point shows, when it is one of
     /// the message's own: the core names it on each image it draws in.
     pub fn image_at(&self, x: f32, y: f32) -> Option<i64> {

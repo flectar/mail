@@ -2012,6 +2012,7 @@ dependencies = [
  "hostname",
  "html5ever",
  "iana-time-zone",
+ "idna",
  "jiff",
  "jmap-client",
  "keyring",
@@ -2040,6 +2041,9 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "unicode-normalization",
+ "unicode-script",
+ "unicode-security",
  "unicode-width",
  "url",
  "webpki-roots",
@@ -7461,6 +7465,16 @@ name = "unicode-script"
 version = "0.5.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "383ad40bb927465ec0ce7720e033cb4ca06912855fc35db31b5755d0de75b1ee"
+
+[[package]]
+name = "unicode-security"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a23f3d0a5f302dbfdc8c5303c943c325e67cb478611bf1f44fb4c1520c64eb7"
+dependencies = [
+ "unicode-normalization",
+ "unicode-script",
+]
 
 [[package]]
 name = "unicode-segmentation"
