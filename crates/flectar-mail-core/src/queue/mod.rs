@@ -1703,8 +1703,8 @@ async fn send_action(
     // so the Sent-folder sync dedupes against this row instead of duplicating.
     let sent_at = now_ms();
     let send_action_id = action.id;
-    let sent_attachments = match crate::mime::parse_message(&raw) {
-        Ok(parsed) => parsed.attachments,
+    let sent_attachments = match crate::mime::attachments_of(&raw) {
+        Ok(attachments) => attachments,
         Err(error) => {
             tracing::warn!(
                 account_id,

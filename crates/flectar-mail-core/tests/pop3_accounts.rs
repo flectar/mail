@@ -872,7 +872,8 @@ async fn interrupted_mail_writes_are_removed_at_startup() {
         .await
         .unwrap();
     assert!(!partial.exists());
-    assert!(!orphan.exists());
+    // The original goes once the store has been read for what refers to it.
+    wait_for(|| async { (!orphan.exists()).then_some(()) }).await;
     assert!(cache.exists());
 }
 
