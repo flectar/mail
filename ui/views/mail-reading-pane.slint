@@ -70,6 +70,7 @@ component SelectionHandle inherits Rectangle {
     height: 44px;
 
     Rectangle {
+        visible: !handle-touch.pressed;
         x: root.is-end ? 4px : 18px;
         y: 0px;
         width: 22px;
@@ -81,7 +82,7 @@ component SelectionHandle inherits Rectangle {
         border-bottom-right-radius: 11px;
     }
 
-    TouchArea {
+    handle-touch := TouchArea {
         // Where the finger took the handle, from the middle of the caret's line.
         private property <float> grab-x;
         private property <float> grab-y;
@@ -90,14 +91,23 @@ component SelectionHandle inherits Rectangle {
                 self.grab-x = (root.x + self.mouse-x - root.body-origin-x) / 1px - root.caret.x;
                 self.grab-y = (root.y + self.mouse-y - root.body-origin-y) / 1px - (root.caret.y + root.caret.height / 2);
                 root.drag-started(root.is-end ? "extend-end" : "extend-start");
+                EmailReader.show-magnifier(
+                    (root.absolute-position.x + self.mouse-x) / 1px - self.grab-x,
+                    (root.absolute-position.y + self.mouse-y) / 1px - self.grab-y,
+                );
             }
             if event.kind == PointerEventKind.move && self.pressed {
                 root.drag-moved(
                     (root.x + self.mouse-x - root.body-origin-x) / 1px - self.grab-x,
                     (root.y + self.mouse-y - root.body-origin-y) / 1px - self.grab-y,
                 );
+                EmailReader.show-magnifier(
+                    (root.absolute-position.x + self.mouse-x) / 1px - self.grab-x,
+                    (root.absolute-position.y + self.mouse-y) / 1px - self.grab-y,
+                );
             }
             if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                EmailReader.dismiss-magnifier();
                 root.drag-ended();
             }
         }
@@ -2416,7 +2426,19 @@ export component MailReadingPane inherits FocusScope {
                                                                     event.modifiers.alt,
                                                                     event.modifiers.meta
                                                                 ); }
-                                                                if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel { root.selecting = false; root.touch-pending = false; }
+                                                                if root.compact && root.selecting && event.kind == PointerEventKind.move {
+                                                                    EmailReader.show-magnifier(
+                                                                        (email-input.absolute-position.x + email-input.mouse-x) / 1px,
+                                                                        (email-input.absolute-position.y + email-input.mouse-y) / 1px,
+                                                                    );
+                                                                }
+                                                                if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                                                                    if root.compact && root.selecting {
+                                                                        EmailReader.dismiss-magnifier();
+                                                                    }
+                                                                    root.selecting = false;
+                                                                    root.touch-pending = false;
+                                                                }
                                                             }
                                                         }
                                                     }

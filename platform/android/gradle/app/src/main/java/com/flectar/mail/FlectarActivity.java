@@ -7,6 +7,7 @@ import android.content.IntentSender;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -14,6 +15,8 @@ import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.Base64;
 import android.util.Log;
+import android.view.View;
+import android.widget.Magnifier;
 
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
 import com.google.android.gms.auth.api.identity.AuthorizationResult;
@@ -56,8 +59,16 @@ public final class FlectarActivity extends NativeActivity {
     /** Mail on screen no longer counts as seen once the app leaves the front. */
     @Override
     protected void onPause() {
+        dismissMagnifierNow();
         nativePaused();
         super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        dismissMagnifierNow();
+        selectionMagnifier = null;
+        super.onDestroy();
     }
 
     /** A tap on a new-mail notification, which opens what it is about. */
@@ -163,6 +174,63 @@ public final class FlectarActivity extends NativeActivity {
     public boolean animationsRemoved() {
         return Settings.Global.getFloat(getContentResolver(),
                 Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
+    }
+
+    private Magnifier selectionMagnifier;
+
+    private void dismissMagnifierNow() {
+        if (Build.VERSION.SDK_INT >= 28 && selectionMagnifier != null) {
+            selectionMagnifier.dismiss();
+        }
+    }
+
+    /** Called from Rust while dragging a text selection handle or long-press drag. */
+    public void showMagnifier(float xPx, float yPx) {
+        if (Build.VERSION.SDK_INT < 28) {
+            return;
+        }
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || getWindow() == null) {
+                return;
+            }
+            View view = getWindow().getDecorView();
+            if (view == null || !view.isAttachedToWindow()) {
+                return;
+            }
+            if (selectionMagnifier == null) {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    float density = getResources().getDisplayMetrics().density;
+                    int width = Math.round(115f * density);
+                    int height = Math.round(48f * density);
+                    float radius = height / 2f;
+                    GradientDrawable glass = new GradientDrawable(
+                            GradientDrawable.Orientation.TOP_BOTTOM,
+                            new int[] {0x26FFFFFF, 0x00FFFFFF, 0x10000000});
+                    glass.setShape(GradientDrawable.RECTANGLE);
+                    glass.setCornerRadius(radius);
+                    glass.setStroke(Math.max(1, Math.round(density)), 0x55FFFFFF);
+                    selectionMagnifier = new Magnifier.Builder(view)
+                            .setSize(width, height)
+                            .setCornerRadius(radius)
+                            .setInitialZoom(1.25f)
+                            .setElevation(8f * density)
+                            .setDefaultSourceToMagnifierOffset(0, Math.round(-42f * density))
+                            .setOverlay(glass)
+                            .build();
+                } else {
+                    selectionMagnifier = new Magnifier(view);
+                }
+            }
+            selectionMagnifier.show(xPx, yPx);
+        });
+    }
+
+    /** Called from Rust when a touch text selection drag ends. */
+    public void dismissMagnifier() {
+        if (Build.VERSION.SDK_INT < 28) {
+            return;
+        }
+        runOnUiThread(this::dismissMagnifierNow);
     }
 
     private static final int FILE_DOCUMENT_REQUEST = 0xF11E;
