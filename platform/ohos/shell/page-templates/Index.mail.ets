@@ -4,6 +4,7 @@ import { BusinessError, deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, fileUri, picker, statfs } from '@kit.CoreFileKit';
 import { inputMethod } from '@kit.IMEKit';
 import { image } from '@kit.ImageKit';
+import { inputDevice } from '@kit.InputKit';
 import { i18n } from '@kit.LocalizationKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { preferences } from '@kit.ArkData';
@@ -129,6 +130,13 @@ struct Index {
   private appBackgroundHandler: () => void = (): void => {
     this.nativeModule?.suspendPreview?.();
   };
+  // Whether a hardware keyboard is connected, refreshed when input devices
+  // are added or removed. A 2in1 may be used in tablet mode with no keyboard.
+  private hasPhysicalKeyboard: boolean = false;
+  private inputDeviceChangeHandler: (change: inputDevice.DeviceListener) => void =
+    (change: inputDevice.DeviceListener): void => {
+      this.refreshPhysicalKeyboard();
+    };
   private memoryLevelHandler: (level: number) => void = (level: number): void => {
     this.nativeModule?.memoryLevel?.(level);
   };
@@ -137,6 +145,30 @@ struct Index {
   private reduceMotionHandler: (reduced: boolean) => void = (reduced: boolean): void => {
     this.nativeModule?.reduceMotion?.(reduced);
   };
+  // A 2in1 may be used with its keyboard detached. Look at the connected
+  // input devices rather than the device type alone, so tablet mode still
+  // gets the soft keyboard.
+  private async refreshPhysicalKeyboard(): Promise<void> {
+    try {
+      const ids = await inputDevice.getDeviceList();
+      let present = false;
+      for (const id of ids) {
+        try {
+          const device = await inputDevice.getDeviceInfo(id);
+          if (device.sources.includes('keyboard')) {
+            present = true;
+          }
+        } catch (error) {
+          // The device can disappear between the list and the lookup.
+        }
+      }
+      this.hasPhysicalKeyboard = present;
+    } catch (error) {
+      this.hasPhysicalKeyboard = false;
+      hilog.error(0x0000, LOG_TAG, 'physical keyboard check failed: %{public}s',
+        (error as BusinessError).message);
+    }
+  }
   private lastImeCursor: string = '';
   private pendingImeCursor: ImeCursor | undefined = undefined;
   private imeCursorRetries: number = 0;
@@ -169,6 +201,13 @@ struct Index {
       }
     }
     this.cleanClipboardImages();
+    this.refreshPhysicalKeyboard();
+    try {
+      inputDevice.on('change', this.inputDeviceChangeHandler);
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'could not follow input devices: %{public}s',
+        (error as BusinessError).message);
+    }
   }
 
   onColorModeChanged(): void {
@@ -221,6 +260,12 @@ struct Index {
       }
     }
     this.releaseWindowObserver();
+    try {
+      inputDevice.off('change', this.inputDeviceChangeHandler);
+    } catch (error) {
+      hilog.error(0x0000, LOG_TAG, 'input device listener cleanup failed: %{public}s',
+        (error as BusinessError).message);
+    }
     this.imeAttached = false;
     this.imeAttachPending = false;
     this.imeFocused = false;
@@ -1109,6 +1154,12 @@ struct Index {
     this.imeFocused = true;
     this.imeRequestedPassword = password;
     this.imeReattachTried = false;
+    // A 2in1 with a hardware keyboard uses that keyboard: raising the soft
+    // keyboard on every focus puts the input method into touch mode, where
+    // digits select candidates and Ctrl+C/V stay with the IME. Attach for
+    // composition, but only raise the soft keyboard when no keyboard is
+    // connected (tablet mode). Phones and tablets keep it.
+    const showKeyboard = deviceInfo.deviceType !== '2in1' || !this.hasPhysicalKeyboard;
     try {
       if (this.imeAttachPending) {
         this.pendingImePassword = password;
@@ -1116,6 +1167,15 @@ struct Index {
       }
       const controller = inputMethod.getController();
       if (this.imeAttached && this.imePassword === password) {
+        if (!showKeyboard) {
+          // A 2in1 that still has the soft keyboard up from tablet mode must
+          // put it away when the hardware keyboard comes back.
+          controller.hideTextInput().catch((error: BusinessError): void => {
+            hilog.error(0x0000, LOG_TAG, 'IME hide failed: %{public}d', error.code);
+          });
+          this.applyImeCursor();
+          return;
+        }
         controller.showTextInput(inputMethod.RequestKeyboardReason.TOUCH)
           .then((): void => {
             // updateCursor can be rejected with 12800016 until the client is
@@ -1159,7 +1219,7 @@ struct Index {
         });
         return;
       }
-      this.attachIme(password, true);
+      this.attachIme(password, showKeyboard);
     } catch (error) {
       hilog.error(0x0000, LOG_TAG, 'IME setup failed: %{public}s',
         (error as BusinessError).message);
