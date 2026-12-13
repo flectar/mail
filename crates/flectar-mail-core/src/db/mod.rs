@@ -61,6 +61,10 @@ struct LazyStore {
 const JOB_QUEUE_CAPACITY: usize = 128;
 const MAIL_READER_CACHE_KIB: i64 = 2_048;
 const MAIL_READER_MMAP_BYTES: i64 = 2_097_152;
+/// How long a store's writer works before it looks again at whether the
+/// planner's statistics still describe the store. A look takes a few
+/// milliseconds on a large store, and an idle writer does not look.
+const STATISTICS_LOOK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Clone, Copy)]
 enum StoreKind {
@@ -89,13 +93,100 @@ pub struct Db {
     lazy: Option<std::sync::Arc<LazyStore>>,
 }
 
+/// What a connection thread's connection does for its store.
+enum Role {
+    /// Reads only.
+    Reader,
+    /// Writes, and keeps the planner's statistics current as it does.
+    Writer(StatisticsKeeper),
+}
+
+/// Keeps the planner's statistics current while a store's writer works. A
+/// store refreshes them when it opens, which leaves a session that fills the
+/// store, a first sync above all, to plan with those of the store it opened:
+/// none at all, or those of far less mail.
+struct StatisticsKeeper {
+    /// The store's reader, when it has a connection of its own. A connection
+    /// plans with the statistics it loaded when it opened.
+    reader: Option<mpsc::Sender<Command>>,
+    look_every: std::time::Duration,
+    looked: std::time::Instant,
+}
+
+impl StatisticsKeeper {
+    fn new(reader: Option<mpsc::Sender<Command>>, look_every: std::time::Duration) -> Self {
+        Self {
+            reader,
+            look_every,
+            looked: std::time::Instant::now(),
+        }
+    }
+
+    /// Called between the writer's jobs, where no statement is under way.
+    fn after_job(&mut self, conn: &Connection) {
+        if self.looked.elapsed() < self.look_every {
+            return;
+        }
+        self.looked = std::time::Instant::now();
+        match refresh_statistics(conn) {
+            Ok(true) => {
+                if let Some(reader) = &self.reader {
+                    // The reader opens again with its next job. Nothing waits
+                    // for that here.
+                    let (done, _) = oneshot::channel();
+                    let _ = reader.blocking_send(Command::Release(done));
+                }
+            }
+            Ok(false) => {}
+            Err(error) => tracing::debug!("refreshing the planner's statistics: {error}"),
+        }
+    }
+}
+
+/// Take the planner's statistics again for the tables that have none, or that
+/// have grown or shrunk tenfold since theirs were taken, as a store does when
+/// it opens. Returns whether that changed them. Each index is read whole: with
+/// statistics of a part of each index (the 0x10 bit) the planner started mail
+/// lists from the accounts and read all their mail for a page.
+fn refresh_statistics(conn: &Connection) -> Result<bool> {
+    // SQLite can list what it would analyze (the 0x1 bit), but that list
+    // names every empty table without an index each time. The statistics
+    // themselves say whether a refresh changed them.
+    let before = statistics(conn)?;
+    // The 0x10000 bit has SQLite look at every table, not only at those this
+    // connection has queried.
+    conn.execute_batch("PRAGMA optimize=0x10002;")?;
+    Ok(statistics(conn)? != before)
+}
+
+/// The planner's statistics: the table, the index and the counts of each row
+/// SQLite keeps of them.
+type Statistics = Vec<(String, Option<String>, Option<String>)>;
+
+fn statistics(conn: &Connection) -> Result<Statistics> {
+    // Their table comes with the first ones.
+    let taken: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !taken {
+        return Ok(Vec::new());
+    }
+    let mut statement =
+        conn.prepare("SELECT tbl, idx, stat FROM sqlite_stat1 ORDER BY tbl, idx, stat")?;
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 fn spawn_conn_thread(
     path: std::path::PathBuf,
     name: &str,
     kind: StoreKind,
-    query_only: bool,
+    mut role: Role,
 ) -> Result<mpsc::Sender<Command>> {
     let (tx, mut rx) = mpsc::channel::<Command>(JOB_QUEUE_CAPACITY);
+    let query_only = matches!(role, Role::Reader);
     let conn = open_connection(&path, kind)?;
     if query_only {
         configure_query_connection(&conn, kind)?;
@@ -136,6 +227,9 @@ fn spawn_conn_thread(
                             Ok(())
                         })();
                         job(result.map(|()| connection.as_mut().unwrap()));
+                        if let (Role::Writer(statistics), Some(conn)) = (&mut role, &connection) {
+                            statistics.after_job(conn);
+                        }
                     }
                 }
             }
@@ -459,8 +553,20 @@ impl Db {
             migrations::run(conn)?;
             repo::contacts::backfill_folded(conn)
         })?;
-        let write_tx = spawn_conn_thread(path.to_path_buf(), "writer", StoreKind::Mail, false)?;
-        let read_tx = spawn_conn_thread(path.to_path_buf(), "reader", StoreKind::Mail, true)?;
+        Self::open_mail_threads(path, STATISTICS_LOOK_INTERVAL)
+    }
+
+    /// The mail store's reader and writer. The reader comes first: the writer
+    /// tells it of new statistics.
+    fn open_mail_threads(path: &Path, look_every: std::time::Duration) -> Result<Self> {
+        let read_tx =
+            spawn_conn_thread(path.to_path_buf(), "reader", StoreKind::Mail, Role::Reader)?;
+        let write_tx = spawn_conn_thread(
+            path.to_path_buf(),
+            "writer",
+            StoreKind::Mail,
+            Role::Writer(StatisticsKeeper::new(Some(read_tx.clone()), look_every)),
+        )?;
         Ok(Db {
             write_tx: Some(write_tx),
             read_tx: Some(read_tx),
@@ -479,8 +585,12 @@ impl Db {
         // Calendar operations are short and low-volume. One serialized
         // connection keeps the calendar independent from mailbox/FTS writes
         // while avoiding a fourth SQLite cache and a fourth dedicated thread.
-        let write_tx =
-            spawn_conn_thread(path.to_path_buf(), "calendar", StoreKind::Calendar, false)?;
+        let write_tx = spawn_conn_thread(
+            path.to_path_buf(),
+            "calendar",
+            StoreKind::Calendar,
+            Role::Writer(StatisticsKeeper::new(None, STATISTICS_LOOK_INTERVAL)),
+        )?;
         Ok(Db {
             read_tx: Some(write_tx.clone()),
             write_tx: Some(write_tx),
@@ -493,10 +603,21 @@ impl Db {
             std::fs::create_dir_all(parent)?;
         }
         prepare_store(path, StoreKind::Files, "files", files_migrations::run)?;
-        let write_tx =
-            spawn_conn_thread(path.to_path_buf(), "files-writer", StoreKind::Files, false)?;
-        let read_tx =
-            spawn_conn_thread(path.to_path_buf(), "files-reader", StoreKind::Files, true)?;
+        let read_tx = spawn_conn_thread(
+            path.to_path_buf(),
+            "files-reader",
+            StoreKind::Files,
+            Role::Reader,
+        )?;
+        let write_tx = spawn_conn_thread(
+            path.to_path_buf(),
+            "files-writer",
+            StoreKind::Files,
+            Role::Writer(StatisticsKeeper::new(
+                Some(read_tx.clone()),
+                STATISTICS_LOOK_INTERVAL,
+            )),
+        )?;
         Ok(Self {
             write_tx: Some(write_tx),
             read_tx: Some(read_tx),
@@ -642,9 +763,10 @@ pub(crate) mod testutil {
 
 #[cfg(test)]
 mod connection_profile_tests {
-    use super::Db;
+    use super::{Command, Db, StatisticsKeeper, refresh_statistics, statistics};
     use rusqlite::Connection;
     use rusqlite::config::DbConfig;
+    use std::time::Duration;
 
     #[tokio::test]
     async fn cache_diagnostic_tracks_live_connections_without_reopening_them() {
@@ -894,6 +1016,109 @@ mod connection_profile_tests {
             )
             .unwrap();
         assert!(!samples);
+    }
+
+    /// A table with an index, grown to `rows` rows, beside an empty table
+    /// without one: SQLite analyzes that one at every refresh, to no effect.
+    fn grow(conn: &Connection, rows: i64) {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS things (id INTEGER PRIMARY KEY, kind INTEGER);
+             CREATE INDEX IF NOT EXISTS things_kind ON things (kind);
+             CREATE TABLE IF NOT EXISTS spares (id INTEGER PRIMARY KEY);",
+        )
+        .unwrap();
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (
+                 SELECT (SELECT COUNT(*) FROM things) UNION ALL SELECT i + 1 FROM n WHERE i < ?1 - 1
+             )
+             INSERT INTO things SELECT i, i % 7 FROM n WHERE i < ?1",
+            [rows],
+        )
+        .unwrap();
+    }
+
+    /// The rows the planner's statistics give the table of [`grow`], if any
+    /// were taken.
+    fn rows_in_statistics(conn: &Connection) -> Option<i64> {
+        let (_, _, counts) = statistics(conn)
+            .unwrap()
+            .into_iter()
+            .find(|(_, index, _)| index.as_deref() == Some("things_kind"))?;
+        counts?.split(' ').next()?.parse().ok()
+    }
+
+    #[test]
+    fn statistics_are_taken_for_a_table_without_any_and_again_once_it_has_grown() {
+        let conn = Connection::open_in_memory().unwrap();
+        grow(&conn, 0);
+        assert!(!refresh_statistics(&conn).unwrap());
+        assert_eq!(rows_in_statistics(&conn), None);
+
+        grow(&conn, 100);
+        assert!(refresh_statistics(&conn).unwrap());
+        assert_eq!(rows_in_statistics(&conn), Some(100));
+        assert!(!refresh_statistics(&conn).unwrap());
+
+        // SQLite takes them again past a tenfold change, which it judges
+        // from the shape of the table.
+        grow(&conn, 10_000);
+        assert!(refresh_statistics(&conn).unwrap());
+        assert_eq!(rows_in_statistics(&conn), Some(10_000));
+        assert!(!refresh_statistics(&conn).unwrap());
+    }
+
+    #[test]
+    fn a_writer_looks_at_the_statistics_now_and_then_and_tells_the_reader_of_new_ones() {
+        let conn = Connection::open_in_memory().unwrap();
+        grow(&conn, 100);
+        let (reader, mut told) = tokio::sync::mpsc::channel(4);
+
+        // The last look was a moment ago.
+        let mut keeper = StatisticsKeeper::new(Some(reader), Duration::from_secs(3_600));
+        keeper.after_job(&conn);
+        assert_eq!(rows_in_statistics(&conn), None);
+        assert!(told.try_recv().is_err());
+
+        keeper.look_every = Duration::ZERO;
+        keeper.after_job(&conn);
+        assert_eq!(rows_in_statistics(&conn), Some(100));
+        assert!(matches!(told.try_recv(), Ok(Command::Release(_))));
+
+        // The statistics still hold: the reader keeps its connection.
+        keeper.after_job(&conn);
+        assert!(told.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn the_mail_store_takes_statistics_as_it_fills_and_its_reader_opens_with_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mail.db");
+        drop(Db::open(&path).unwrap());
+        // A writer that looks after each of its jobs.
+        let db = Db::open_mail_threads(&path, Duration::ZERO).unwrap();
+        /// The statistics rows of the folders table.
+        fn of_folders(conn: &mut Connection) -> crate::error::Result<usize> {
+            let rows = statistics(conn)?;
+            Ok(rows.iter().filter(|(table, ..)| table == "folders").count())
+        }
+        assert_eq!(db.read(of_folders).await.unwrap(), 0);
+
+        db.write(|conn| {
+            super::testutil::seed_account(conn);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        // The writer looks once the job has answered. A second job is behind
+        // that look.
+        db.write(|_| Ok(())).await.unwrap();
+        let live = db.cache_usage().await.unwrap();
+        assert_eq!(
+            live.iter().map(|usage| usage.role).collect::<Vec<_>>(),
+            ["writer"]
+        );
+        assert!(db.read(of_folders).await.unwrap() > 0);
+        assert_eq!(db.cache_usage().await.unwrap().len(), 2);
     }
 }
 
