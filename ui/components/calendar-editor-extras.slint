@@ -2,6 +2,7 @@ import { Button } from "button.slint";
 import { CheckBox, IconButton, LineEdit } from "controls.slint";
 import { Select } from "select.slint";
 import { DateField } from "date-field.slint";
+import { DateTimeFields } from "date-time-fields.slint";
 import { CalendarDescriptionEditor } from "calendar-description.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
@@ -14,6 +15,7 @@ export global CalendarEditorForm {
     callback select-category(string);
     in-out property <int> repeat-index;
     in-out property <string> interval: "1";
+    // From the first day of the week, as DateTimeFields.first-weekday sets it.
     in-out property <[bool]> weekdays: [true, false, false, false, false, false, false];
     in-out property <bool> repeat-days-changed;
     callback start-date-changed(string);
@@ -147,12 +149,13 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
     if CalendarEditorForm.repeat-index == 2 || CalendarEditorForm.repeat-index == 4 : VerticalLayout {
         spacing: 4px;
         Text { text: @tr("On weekdays"); color: AppTheme.secondary; font-size: TypeScale.caption; }
+        // One row on desktops, and rows of four and three on phones.
         GridLayout {
             spacing: 8px;
             for selected[index] in CalendarEditorForm.weekdays : CheckBox {
-                row: index < 4 ? 0 : 1;
-                col: index < 4 ? index : index - 4;
-                text: root.day-names[index];
+                row: root.compact && index >= 4 ? 1 : 0;
+                col: root.compact && index >= 4 ? index - 4 : index;
+                text: root.day-names[mod(index + DateTimeFields.first-weekday, 7)];
                 checked <=> selected;
                 enabled: CalendarEditorForm.recurrence-changeable;
                 toggled => { CalendarEditorForm.repeat-days-changed = true; CalendarEditorForm.recurrence-error = ""; }

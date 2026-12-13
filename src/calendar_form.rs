@@ -13,6 +13,22 @@ use std::{cell::RefCell, rc::Rc};
 const LEADS: [i64; 10] = [0, 5, 10, 15, 30, 60, 120, 1440, 2880, 10080];
 const WEEKDAYS: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 
+/// The day the weekday boxes start on, as the calendar's weeks do: 0 for
+/// Monday.
+fn first_weekday(app: &AppWindow) -> usize {
+    usize::try_from(app.global::<crate::DateTimeFields>().get_first_weekday()).unwrap_or(0) % 7
+}
+
+/// The weekday boxes' model, from the first day of the week, for days kept
+/// from Monday.
+fn shown_weekdays(days: [bool; 7], first: usize) -> ModelRc<bool> {
+    ModelRc::new(VecModel::from(
+        (0..7)
+            .map(|shown| days[(shown + first) % 7])
+            .collect::<Vec<_>>(),
+    ))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RepeatForm {
     index: i32,
@@ -164,6 +180,7 @@ impl RepeatForm {
 
     fn read(app: &AppWindow) -> Self {
         let ui = app.global::<CalendarEditorForm>();
+        let first = first_weekday(app);
         Self {
             index: ui.get_repeat_index(),
             interval: ui.get_interval().to_string(),
@@ -171,8 +188,10 @@ impl RepeatForm {
             count: ui.get_count().to_string(),
             until: ui.get_until().to_string(),
             custom: ui.get_custom_rule().to_string(),
-            weekdays: std::array::from_fn(|index| {
-                ui.get_weekdays().row_data(index).unwrap_or(false)
+            weekdays: std::array::from_fn(|day| {
+                ui.get_weekdays()
+                    .row_data((day + 7 - first) % 7)
+                    .unwrap_or(false)
             }),
             monthly_mode: ui.get_monthly_mode(),
             month_day: ui.get_month_day().to_string(),
@@ -412,7 +431,7 @@ impl CalendarForm {
         ui.set_count(repeat.count.into());
         ui.set_end_index(repeat.end);
         ui.set_until(repeat.until.into());
-        ui.set_weekdays(ModelRc::new(VecModel::from(repeat.weekdays.to_vec())));
+        ui.set_weekdays(shown_weekdays(repeat.weekdays, first_weekday(app)));
         ui.set_monthly_mode(repeat.monthly_mode);
         ui.set_month_day(repeat.month_day.into());
         ui.set_month_ordinal(repeat.month_ordinal);
@@ -774,7 +793,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 let ui = app.global::<CalendarEditorForm>();
                 if !ui.get_repeat_days_changed() {
                     let defaults = RepeatForm::from_rule(None, &date);
-                    ui.set_weekdays(ModelRc::new(VecModel::from(defaults.weekdays.to_vec())));
+                    ui.set_weekdays(shown_weekdays(defaults.weekdays, first_weekday(&app)));
                     ui.set_month_day(defaults.month_day.into());
                     ui.set_month_ordinal(defaults.month_ordinal);
                     ui.set_month_weekday(defaults.month_weekday);
@@ -1494,6 +1513,45 @@ mod tests {
         );
         ui.invoke_change_reminder(1, choice(60));
         assert_eq!(shown(), [choice(60)], "the same reminder twice is one");
+    }
+
+    #[test]
+    fn weekday_boxes_start_on_the_first_day_of_the_week() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let app = AppWindow::new().unwrap();
+        crate::date_fields_ui::install(&app, crate::date_format::current);
+        app.global::<crate::DateTimeFields>().set_first_weekday(6);
+        app.global::<crate::CalendarEditorTimes>()
+            .set_start_date("2026-12-10".into());
+        let form = install(&app);
+        form.borrow_mut().open(
+            &app,
+            EventEditorDetails {
+                rrule: Some("FREQ=WEEKLY;BYDAY=MO,WE".into()),
+                ..Default::default()
+            },
+            "",
+            Vec::new(),
+            false,
+            false,
+        );
+        let ui = app.global::<CalendarEditorForm>();
+        let weekdays = || ui.get_weekdays().iter().collect::<Vec<_>>();
+        assert_eq!(
+            weekdays(),
+            [false, true, false, true, false, false, false],
+            "the boxes start on Sunday, as the calendar's weeks do"
+        );
+        ui.get_weekdays().set_row_data(0, true);
+        assert_eq!(
+            form.borrow().patch(&app).unwrap().rrule.as_deref(),
+            Some("FREQ=WEEKLY;BYDAY=MO,WE,SU")
+        );
+        ui.set_repeat_days_changed(false);
+        ui.invoke_start_date_changed("2026-12-13".into());
+        assert_eq!(weekdays(), [true, false, false, false, false, false, false]);
     }
 
     #[test]

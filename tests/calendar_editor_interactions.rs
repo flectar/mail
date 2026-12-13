@@ -854,6 +854,18 @@ fn the_editor_takes_typed_and_picked_times() {
     );
     assert!(labelled(&ui, "Recurrence rule").is_none());
     render(&window, "extras-weekdays");
+    // The boxes start on the first day of the week, in one row on desktops.
+    ui.global::<DateTimeFields>().set_first_weekday(6);
+    settle();
+    reveal(&ui, "Sun");
+    let at = |label: &str| {
+        let item = labelled(&ui, label).unwrap();
+        item.map_to_window(item.geometry().origin)
+    };
+    assert!(at("Sun").x < at("Mon").x && at("Mon").x < at("Sat").x);
+    assert_eq!(at("Sun").y, at("Sat").y);
+    ui.global::<DateTimeFields>().set_first_weekday(0);
+    settle();
     ui.global::<CalendarEditorForm>().set_repeat_index(5);
     settle();
     reveal(&ui, "Monthly repeat pattern");
