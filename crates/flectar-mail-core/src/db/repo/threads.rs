@@ -154,9 +154,8 @@ pub fn create_jmap(
 
 /// Thread of the first message whose subject `accepts` takes, among those
 /// that share a Message-ID in `refs`: the message with that ID, then the
-/// messages that referenced it too (sibling replies), for each ID in turn.
-/// Message `besides`, the one to place when it is stored already, counts
-/// for none.
+/// messages that refer to it, for each ID in turn. Message `besides`, the one
+/// to place when it is stored already, counts for none.
 pub fn by_references(
     conn: &Connection,
     account_id: i64,

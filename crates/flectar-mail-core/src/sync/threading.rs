@@ -1,7 +1,8 @@
 //! Thread resolution, as RFC 8621 section 3 suggests: a message joins the
-//! thread of a message it refers to in In-Reply-To or References, or of one
-//! that refers to the same message, when the two keep to one topic. Any other
-//! message starts a thread, since a subject alone joins nothing.
+//! thread of a message it shares a Message-ID with when the two keep to one
+//! topic. That is a message it refers to in In-Reply-To or References, one
+//! that refers to the same message, or a reply to it that synced first. Any
+//! other message starts a thread, since a subject alone joins nothing.
 
 use crate::db::repo;
 use crate::db::repo::messages::MessageRow;
@@ -10,13 +11,14 @@ use crate::mime::{ParsedHeaders, base_subject, subject_topic};
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub fn resolve_thread(conn: &Connection, account_id: i64, headers: &ParsedHeaders) -> Result<i64> {
-    let found = existing_thread(
-        conn,
-        account_id,
-        &headers.subject,
-        &headers.references,
-        None,
-    )?;
+    // Its own Message-ID last, for the replies to it that synced before it.
+    let mut ids = headers.references.clone();
+    if let Some(own) = headers.message_id.as_ref().filter(|own| !own.is_empty())
+        && !ids.contains(own)
+    {
+        ids.push(own.clone());
+    }
+    let found = existing_thread(conn, account_id, &headers.subject, &ids, None)?;
     match found {
         Some(tid) => Ok(tid),
         None => repo::threads::create(conn, account_id, None, &base_subject(&headers.subject)),
@@ -102,9 +104,10 @@ fn shared(conn: &Connection, thread_id: i64, message_id: i64) -> Result<bool> {
     )?)
 }
 
-/// The thread a message with `subject` that refers to the Message-IDs in
-/// `references`, In-Reply-To first, joins, if one is here already. Message
-/// `besides` is the one to place, when it is stored already.
+/// The thread a message with `subject` joins, if one is here already, from
+/// the Message-IDs in `ids` in turn: those it refers to, In-Reply-To first,
+/// then its own, which its replies refer to. Message `besides` is the one to
+/// place, when it is stored already.
 ///
 /// A message joins the thread of a message it shares an ID with only when
 /// the two keep to one topic, so a reply to an old message that starts
@@ -115,14 +118,14 @@ fn existing_thread(
     conn: &Connection,
     account_id: i64,
     subject: &str,
-    references: &[String],
+    ids: &[String],
     besides: Option<i64>,
 ) -> Result<Option<i64>> {
-    if references.is_empty() {
+    if ids.is_empty() {
         return Ok(None);
     }
     let topic = subject_topic(subject);
-    repo::threads::by_references(conn, account_id, references, besides, |other| {
+    repo::threads::by_references(conn, account_id, ids, besides, |other| {
         keeps_to(&topic, other)
     })
 }
@@ -318,6 +321,34 @@ mod tests {
         assert_eq!(
             answer(&conn, 2, "bob@example.com", "Lunch on Friday?", &[1]),
             lunch
+        );
+    }
+
+    #[test]
+    fn a_message_joins_the_replies_that_synced_before_it() {
+        let conn = testutil::conn();
+        testutil::seed_account(&conn);
+        // The replies sync first, from a folder that syncs earlier or from a
+        // newer part of the mailbox.
+        let budget = answer(&conn, 2, "bob@example.com", "Re: Budget 2027", &[1]);
+        assert_eq!(
+            answer(&conn, 3, "ana@example.com", "Re: Budget 2027", &[1, 2]),
+            budget
+        );
+        assert_eq!(arrive(&conn, 1, "ana@example.com", "Budget 2027"), budget);
+
+        // A reply that turned to a new topic keeps its thread to itself.
+        let lunch = answer(&conn, 5, "bob@example.com", "Lunch on Friday?", &[4]);
+        assert_ne!(arrive(&conn, 4, "ana@example.com", "Office move"), lunch);
+
+        // A message that answers one here joins that one's thread, even when
+        // a reply to it synced first.
+        let report = arrive(&conn, 6, "ana@example.com", "Report");
+        let early = answer(&conn, 8, "ana@example.com", "Re: Report", &[7]);
+        assert_ne!(early, report);
+        assert_eq!(
+            answer(&conn, 7, "bob@example.com", "Re: Report", &[6]),
+            report
         );
     }
 }
