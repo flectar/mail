@@ -28,6 +28,9 @@ export global Invitation {
     // more there are.
     in property <string> conflict;
     in property <int> more-conflicts;
+    // How many other events the message's calendar holds, such as the
+    // other tickets of an order. Adding the event adds them too.
+    in property <int> more-events;
     // The user's answer: "ACCEPTED", "TENTATIVE", "DECLINED" or "".
     in property <string> my-answer;
     // The user organizes the event.
@@ -56,7 +59,8 @@ export global Invitation {
     in property <bool> removable;
     // An invitation not in the calendar yet, which answering adds.
     in property <bool> held;
-    // An event only shared with the user, not in their calendar yet.
+    // An event only shared with the user, not in their calendar yet, or
+    // events of a calendar file such as a ticket.
     in property <bool> addable;
     // An answer or a removal is on its way.
     in property <bool> working;

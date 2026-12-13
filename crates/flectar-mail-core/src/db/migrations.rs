@@ -110,7 +110,8 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/085_scheduled_mail_as_drafts.sql")),
     Migration::Plain(include_str!("migrations/086_html_bodies_read_again.sql")),
     Migration::Plain(include_str!("migrations/087_kept_contacts_by_account.sql")),
-    Migration::TableRebuild(include_str!("migrations/088_exchange_accounts.sql")),
+    Migration::Plain(include_str!("migrations/088_reference_order.sql")),
+    Migration::TableRebuild(include_str!("migrations/089_exchange_accounts.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -1957,7 +1958,7 @@ mod tests {
 
     #[test]
     fn exchange_accounts_keep_their_web_services_address() {
-        let mut conn = staged(87);
+        let mut conn = staged(88);
         seed_mail_graph(&conn);
         conn.execute(
             "INSERT INTO accounts (
@@ -1977,7 +1978,7 @@ mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
 
-        upgrade_to(&mut conn, 88).unwrap();
+        upgrade_to(&mut conn, 89).unwrap();
 
         assert_eq!(account_dependents(&conn), dependents);
         let after: Vec<(i64, Option<String>, String, String)> = conn

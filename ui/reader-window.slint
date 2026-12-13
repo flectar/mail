@@ -11,6 +11,8 @@ import { AttachmentPreviewDialog } from "dialogs/attachment-preview-dialog.slint
 import { BlockSenderDialog } from "dialogs/block-sender-dialog.slint";
 import { MoveDialog, MovePickerUi } from "dialogs/move-dialog.slint";
 import { UnsubscribeDialog } from "dialogs/unsubscribe-dialog.slint";
+import { LinkWarningDialog } from "dialogs/link-warning-dialog.slint";
+import { LinkWarning } from "link-warning.slint";
 import { WhenDialog, WhenUi } from "dialogs/when-dialog.slint";
 import { BlockSender } from "block-sender.slint";
 import { Unsubscribe } from "unsubscribe.slint";
@@ -133,13 +135,18 @@ export component ReaderWindow inherits Window {
             close_preview => { root.request-close(); }
             print_message => { root.print-message(); }
             open_message_in_browser => { root.open-message-in-browser(); }
-            open_email_link(url) => { root.open-email-link(url); }
             report_rendering_issue => { root.report-rendering-issue(); }
             load-remote-images-for-message => { root.load-remote-images-for-message(); }
         }
     }
 
     if Unsubscribe.stage != "" : UnsubscribeDialog {
+        width: parent.width;
+        height: parent.height;
+        z: 16000;
+    }
+
+    if LinkWarning.open : LinkWarningDialog {
         width: parent.width;
         height: parent.height;
         z: 16000;

@@ -228,6 +228,12 @@ export component InvitationCard inherits Rectangle {
                 ? @tr("Flectar Mail couldn't confirm that {} sent this cancellation, so the event stays in your calendar.", Invitation.organizer)
                 : @tr("Flectar Mail couldn't confirm that {} sent this update, so your calendar keeps its version.", Invitation.organizer);
         }
+        // The card shows the first event of a calendar file, such as one
+        // ticket of an order.
+        if Invitation.more-events > 0 : CardNote {
+            icon: @image-url("../icons/lucide/outline/calendar.svg");
+            text: @tr("This message has one more event." | "This message has {n} more events." % Invitation.more-events);
+        }
         if !Invitation.kept-out && Invitation.out-of-date : CardNote {
             icon: @image-url("../icons/lucide/outline/info.svg");
             text: root.answer-kind ? @tr("{} has answered again since.", Invitation.answered-by)
@@ -278,7 +284,9 @@ export component InvitationCard inherits Rectangle {
                 preferred-width: max(96px, self.content-width);
                 min-width: self.preferred-width;
                 horizontal-stretch: root.compact ? 1 : 0;
-                text: @tr("Add to calendar");
+                text: Invitation.more-events == 0 ? @tr("Add to calendar")
+                    // {n} is the number of events the button adds, two or more.
+                    : @tr("Add {n} event to calendar" | "Add {n} events to calendar" % (Invitation.more-events + 1));
                 primary: true;
                 enabled: !Invitation.working;
                 clicked => { Invitation.add(); }

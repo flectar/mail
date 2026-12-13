@@ -90,7 +90,7 @@ impl Operation {
     }
 
     /// Whether it marks mail read or unread by hand.
-    fn sets_read_state(&self) -> bool {
+    pub(crate) fn sets_read_state(&self) -> bool {
         matches!(self, Self::Action(action) if action == "mark_read" || action == "mark_unread")
     }
 

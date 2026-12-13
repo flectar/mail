@@ -94,6 +94,42 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     );
     assert_eq!(opened_urls.lock().unwrap().len(), 1);
     assert!(!app.global::<ComposerUi>().get_open());
+    // A link whose text names another site asks first, and then opens the
+    // address chosen; so does one whose site could pass for another (#257).
+    let reader = app.global::<EmailReader>();
+    let question = app.global::<LinkWarning>();
+    reader.invoke_open_link(
+        "https://evil.example/login".into(),
+        "https://www.paypal.com".into(),
+    );
+    assert!(question.get_open());
+    assert_eq!(question.get_kind(), "mismatch");
+    assert_eq!(question.get_text_site(), "www.paypal.com");
+    assert_eq!(question.get_link_site(), "evil.example");
+    assert_eq!(opened_urls.lock().unwrap().len(), 1);
+    question.set_open(false);
+    question.invoke_go(true);
+    assert_eq!(
+        opened_urls.lock().unwrap().last().map(String::as_str),
+        Some("https://www.paypal.com/")
+    );
+    reader.invoke_open_link("https://xn--80ak6aa92e.com/".into(), "".into());
+    assert!(question.get_open());
+    assert_eq!(question.get_kind(), "lookalike");
+    assert_eq!(question.get_link_site(), "xn--80ak6aa92e.com");
+    question.set_open(false);
+    question.invoke_go(false);
+    assert_eq!(
+        opened_urls.lock().unwrap().last().map(String::as_str),
+        Some("https://xn--80ak6aa92e.com/")
+    );
+    // Text that names the link's own site opens it straight away.
+    reader.invoke_open_link(
+        "https://www.example.com/a".into(),
+        "https://example.com".into(),
+    );
+    assert!(!question.get_open());
+    assert_eq!(opened_urls.lock().unwrap().len(), 4);
     let requests = Rc::new(RefCell::new(Vec::new()));
     let requests2 = requests.clone();
     app.global::<EmailReader>()
@@ -300,17 +336,20 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
         clipboard.borrow().contains("Reader verification"),
         "The hidden clipboard bridge must remain functional"
     );
-    let activated = Rc::new(RefCell::new(String::new()));
-    let target = activated.clone();
-    app.on_open_email_link(move |url| *target.borrow_mut() = url.to_string());
+    // The link opens as the message's links do, past the check of where it
+    // leads.
+    let opened = opened_urls.lock().unwrap().len();
     key(slint::platform::Key::Tab.into(), true);
     key(slint::platform::Key::Tab.into(), false);
     key(slint::platform::Key::Return.into(), true);
     key(slint::platform::Key::Return.into(), false);
     assert!(
-        activated.borrow().starts_with("https://example.com"),
+        opened_urls.lock().unwrap()[opened..]
+            .first()
+            .is_some_and(|url| url.starts_with("https://example.com")),
         "Tab must leave the document for its first actionable link"
     );
+    assert!(!app.global::<LinkWarning>().get_open());
     app.global::<EmailReader>()
         .invoke_find("selectable".into(), 0);
     assert_eq!(app.global::<EmailReader>().get_find_status(), "1 / 1");

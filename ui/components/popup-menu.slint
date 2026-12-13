@@ -173,6 +173,10 @@ export component PopupMenu {
     in property <bool> align-end;
     // The menu's name for screen readers, such as its button's tooltip.
     in property <string> label;
+    // A line above the first page's entries saying what the menu is for,
+    // such as the address of a link pressed on a phone, in three lines at
+    // most, as shadcn's DropdownMenuLabel heads a menu.
+    in property <string> header;
     in property <length> min-menu-width: 128px;
     in property <length> max-menu-width: 360px;
     in property <length> max-menu-height: 600px;
@@ -475,6 +479,43 @@ export component PopupMenu {
                         padding: 4px;
                         alignment: start;
 
+                        if root.header != "" && root.page == "" : Rectangle {
+                            // As wide as the header on one line, so the menu
+                            // widens to its widest, inside its edge and
+                            // padding, before the header wraps.
+                            preferred-width: min(header-width.preferred-width + 16px, root.max-menu-width - 10px);
+                            height: header-text.height + 21px;
+                            // Placed, so that its width on one line
+                            // doesn't become the row's least width.
+                            header-width := Text {
+                                x: 0px;
+                                y: 0px;
+                                visible: false;
+                                text: root.header;
+                                font-size: TypeScale.caption;
+                            }
+                            header-text := Text {
+                                x: 8px;
+                                y: 6px;
+                                width: parent.width - 16px;
+                                height: self.preferred-height;
+                                text: root.header;
+                                color: AppTheme.secondary;
+                                font-size: TypeScale.caption;
+                                wrap: char-wrap;
+                                overflow: elide;
+                                max-lines: 3;
+                            }
+                            // Across the whole menu, through its padding, as
+                            // between groups.
+                            Rectangle {
+                                x: -4px;
+                                y: parent.height - 5px;
+                                width: parent.width + 8px;
+                                height: 1px;
+                                background: AppTheme.control-edge;
+                            }
+                        }
                         if root.page != "" : PopupMenuRow {
                             entry: { title: root.page-title, icon: @image-url("../icons/lucide/outline/chevron-left.svg") };
                             shown: true;
