@@ -2040,11 +2040,10 @@ impl<B: target_pixel_buffer::TargetPixelBuffer> ProcessScene for RenderToBuffer<
         rounded_clips: &[RoundedClip],
     ) {
         if hook_can_draw(rounded_clips, || {
-            // Clipped before the cast to `i16`, which a rectangle far out of view exceeds.
             args.geometry()
                 .round_out()
                 .intersection(&clip.cast())
-                .map_or_else(Default::default, |rect| rect.cast())
+                .map_or_else(Default::default, |r| r.cast())
         }) && self.buffer.draw_rectangle(args, &self.dirty_region.intersection(&clip))
         {
             return;
@@ -2519,9 +2518,8 @@ impl<'a, T: ProcessScene> SceneBuilder<'a, T> {
         if radius.is_zero() {
             return None;
         }
-        // An item scrolled far out of view lies past the range of `i16`. Only the part of it
-        // within a corner's reach of the current clip can change what is drawn, so the rect
-        // is cut to that before it's converted. Nothing in view leaves an empty clip.
+        // The rect can't change what's drawn past a corner's reach of the clip,
+        // and cutting it there keeps it within `i16`.
         let largest =
             radius.top_left.max(radius.top_right).max(radius.bottom_right).max(radius.bottom_left);
         let reach = largest as f32 + border as f32 + 1.;
@@ -2695,13 +2693,12 @@ impl<'a, T: ProcessScene> SceneBuilder<'a, T> {
                 };
 
                 let orig = image_inner.size().cast::<f32>();
-                let svg_target_size = if tiled.is_some() {
-                    euclid::size2(orig.width * source_to_target_x, orig.height * source_to_target_y)
-                        .round()
-                        .cast()
-                } else {
-                    target_rect.size.cast()
-                };
+                let svg_target_size = euclid::size2(
+                    orig.width * source_to_target_x,
+                    orig.height * source_to_target_y,
+                )
+                .round()
+                .cast();
                 if let Some(buffer) = image_inner.render_to_buffer(Some(svg_target_size)) {
                     let buf_size = buffer.size().cast::<f32>();
 

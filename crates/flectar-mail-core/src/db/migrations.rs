@@ -110,7 +110,8 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/085_scheduled_mail_as_drafts.sql")),
     Migration::Plain(include_str!("migrations/086_html_bodies_read_again.sql")),
     Migration::Plain(include_str!("migrations/087_kept_contacts_by_account.sql")),
-    Migration::Plain(include_str!("migrations/088_files_of_sent_mail.sql")),
+    Migration::Plain(include_str!("migrations/088_reference_order.sql")),
+    Migration::Plain(include_str!("migrations/089_files_of_sent_mail.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -124,7 +125,7 @@ fn convert(conn: &Connection, version: i64) -> Result<()> {
         55 => sync_existing_snoozes(conn),
         82 => fetch_quoted_printable_bodies_now(conn),
         83 => recount_files(conn),
-        88 => {
+        89 => {
             list_sent_files(conn)?;
             recount_files(conn)
         }
@@ -2685,7 +2686,7 @@ mod tests {
         for id in [2, 3, 5] {
             std::fs::write(snapshot(id), SENT).unwrap();
         }
-        let mut conn = staged(87);
+        let mut conn = staged(88);
         seed_mail_graph(&conn);
         conn.execute_batch(
             "INSERT INTO folders (id, account_id, path, role) VALUES (3, 1, 'Sent', 'sent');
@@ -2708,7 +2709,7 @@ mod tests {
             [],
         )
         .unwrap();
-        upgrade_to(&mut conn, 88).unwrap();
+        upgrade_to(&mut conn, 89).unwrap();
         let files: Vec<(i64, String, String, Option<i64>)> = conn
             .prepare(
                 "SELECT message_id, part_id, filename, size FROM attachments

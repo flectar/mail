@@ -152,10 +152,10 @@ index ee3321d..08a3f4e 100644
                  alpha: 0xff,
                  rotation: Default::default(),
 diff --git a/crates/i-slint-renderer-software/lib.rs b/crates/i-slint-renderer-software/lib.rs
-index 863d90e..e8fe05e 100644
+index b5f3ef1..5016eaf 100644
 --- a/crates/i-slint-renderer-software/lib.rs
 +++ b/crates/i-slint-renderer-software/lib.rs
-@@ -2839,23 +2839,30 @@ impl<'a, T: ProcessScene> SceneBuilder<'a, T> {
+@@ -2836,23 +2836,30 @@ impl<'a, T: ProcessScene> SceneBuilder<'a, T> {
                              continue;
                          }
  
