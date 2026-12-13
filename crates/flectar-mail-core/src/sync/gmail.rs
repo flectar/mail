@@ -60,6 +60,10 @@ const MAX_HISTORY_THREADS_PER_PAGE: usize = 10_000;
 const HISTORY_THREAD_BATCH: usize = 4;
 /// What reading a batch of the history's conversations costs of the quota.
 const HISTORY_BATCH_COST: u32 = HISTORY_THREAD_BATCH as u32 * cost::THREADS_GET;
+/// Pages of history a check reads on with at once. Past them it goes on a
+/// page at each [`BACKFILL_INTERVAL`], so a history that never ends can't
+/// keep the account asking.
+const HISTORY_PAGES_AT_ONCE: usize = 100;
 const MAX_HISTORY_MESSAGES_PER_BATCH: usize = 10_000;
 const MAX_MESSAGES_PER_THREAD: usize = 10_000;
 const MAX_DRAFT_PAGES: usize = 100;
@@ -3659,6 +3663,18 @@ async fn hydrate_thread(
     Ok(touched)
 }
 
+/// Where a pass of [`sync_once`] left the account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reached {
+    /// The end of what Gmail has to tell: the next pass is the next check.
+    End,
+    /// Older mail is still to download, a page at each [`BACKFILL_INTERVAL`].
+    OlderMail,
+    /// More changed since the last check than a page of Gmail's history
+    /// holds: the next pass reads on at once.
+    MoreChanges,
+}
+
 /// `live_since` is the receipt time from which new mail counts as arriving
 /// live (see [`crate::sync::ingest::live_since`]); only that notifies.
 async fn sync_once(
@@ -3668,7 +3684,7 @@ async fn sync_once(
     refresh_labels: bool,
     mail_history: MailHistory,
     live_since: i64,
-) -> Result<bool> {
+) -> Result<Reached> {
     let account_id = config.id;
     let started = now_ms();
     let mut state = ctx
@@ -3776,17 +3792,17 @@ async fn sync_once(
         if next_cursor.is_none() {
             sync_draft_map(ctx, config, api).await?;
             emit_sync_status(ctx, account_id).await;
-            return Ok(true);
+            return Ok(Reached::End);
         }
         emit_sync_status(ctx, account_id).await;
-        return Ok(false);
+        return Ok(Reached::OlderMail);
     }
 
     let Some(history_id) = state.history_id.as_deref() else {
         ctx.db
             .write(move |conn| repo::gmail::expire_history(conn, account_id))
             .await?;
-        return Ok(false);
+        return Ok(Reached::OlderMail);
     };
     let page = match api
         .history(history_id, state.history_page_token.as_deref())
@@ -3801,7 +3817,7 @@ async fn sync_once(
             ctx.db
                 .write(move |conn| repo::gmail::expire_history(conn, account_id))
                 .await?;
-            return Ok(false);
+            return Ok(Reached::OlderMail);
         }
         Err(error) => return Err(error),
     };
@@ -3922,14 +3938,16 @@ async fn sync_once(
             }
         })
         .await?;
-    if page.next_page_token.is_none() && !page.affected_threads.is_empty() {
+    if page.next_page_token.is_some() {
+        return Ok(Reached::MoreChanges);
+    }
+    // Drafts change on this page or on the ones the check read before it.
+    if !page.affected_threads.is_empty() || state.history_page_token.is_some() {
         sync_draft_map(ctx, config, api).await?;
     }
-    if page.next_page_token.is_none() {
-        // The history ran out: everything up to this pass is stored.
-        caught_up(ctx, account_id, started).await;
-    }
-    Ok(true)
+    // The history ran out: everything up to this pass is stored.
+    caught_up(ctx, account_id, started).await;
+    Ok(Reached::End)
 }
 
 /// Reads the Inbox's unread count from Gmail when `inbox_count_due` says
@@ -5315,6 +5333,8 @@ async fn run_actor(
     let mut backoff = pacing::Backoff::default();
     // Mail that came in before this worker started is caught up on silently.
     let live_since = crate::sync::ingest::live_since(now_ms());
+    // Pages of history read on with at once, since the last wait.
+    let mut pages_read_on = 0;
 
     // Accounts that start together take turns.
     if !wait_for_turn(&ctx, account_id, &mut rx, &mut waiters).await {
@@ -5366,8 +5386,7 @@ async fn run_actor(
                     .read(move |conn| crate::rules::header_names(conn, account_id))
                     .await?,
             );
-            let backfill_done =
-                sync_once(&ctx, &config, &api, false, mail_history, live_since).await?;
+            let reached = sync_once(&ctx, &config, &api, false, mail_history, live_since).await?;
             super::engine::settle_waiting_rules(&ctx, account_id).await;
             // Rules and blocked senders file away mail that just arrived.
             // Change it on Gmail in this pass, not after the next wait.
@@ -5378,7 +5397,7 @@ async fn run_actor(
             if let Err(error) = sync_inbox_count(&ctx, account_id, &api).await {
                 tracing::warn!(account_id, %error, "Gmail Inbox count failed");
             }
-            Ok::<_, CoreError>((actions_remaining, backfill_done))
+            Ok::<_, CoreError>((actions_remaining, reached))
         }
         .await;
         // Sender identities and automatic replies refresh on the first pass
@@ -5393,9 +5412,21 @@ async fn run_actor(
         }
 
         let (delay, rerun) = match result {
-            Ok((actions_remaining, backfill_done)) => {
+            Ok((actions_remaining, reached)) => {
                 backoff.reset();
                 ctx.pace.account(account_id).reached();
+                if reached == Reached::MoreChanges && pages_read_on < HISTORY_PAGES_AT_ONCE {
+                    // The check reached Gmail, which answers whoever waits
+                    // for it. It reads on at once: the rest of what changed
+                    // isn't left for the next check.
+                    pages_read_on += 1;
+                    ctx.bus.emit(CoreEvent::NetworkState { online: true });
+                    for waiter in waiters.drain(..) {
+                        let _ = waiter.send(Ok(()));
+                    }
+                    continue;
+                }
+                pages_read_on = 0;
                 set_state(&ctx, account_id, "idle").await;
                 // New mail's bodies follow it in.
                 let _ = prefetch.try_send(());
@@ -5424,7 +5455,7 @@ async fn run_actor(
                 // Older mail keeps downloading at its own pace; then the
                 // account checks as its settings say, varied a little so
                 // accounts don't check together.
-                let delay = if backfill_done {
+                let delay = if reached == Reached::End {
                     check_interval(&ctx.db, &settings).await.map(pacing::varied)
                 } else {
                     Some(BACKFILL_INTERVAL)
