@@ -200,8 +200,13 @@ the alpha that softbuffer also ignores set, and that surface becomes the
 layer's contents. Each surface keeps what changed since it was last copied to.
 A new surface is made only while the window server holds all the others, up to
 three. At 120 Hz it holds two, so a window that keeps drawing has three: 66 MB
-for a 3024 by 1898 pixel window. When an IOSurface can't be made or locked,
-and when `SLINT_SOFTWARE_CGIMAGE` is set, softbuffer presents as before.
+for a 3024 by 1898 pixel window. While the window server holds all three, the
+frame waits for the next redraw rather than being drawn into a surface on
+screen. A minimized or covered window frees its kept buffer and every surface
+but the one on screen, and its next frame is drawn whole. The surfaces are
+tagged sRGB, the colour space softbuffer's DeviceRGB images are shown in, so
+colours stay the same on wide gamut screens. When an IOSurface can't be made or
+locked, and when `SLINT_SOFTWARE_CGIMAGE` is set, softbuffer presents as before.
 
 Measured on 12 December 2026 on a release build, on a 120 Hz MacBook with a
 1512 by 949 point window at scale 2, scrolling the message list with pixel
@@ -246,11 +251,11 @@ pin.
 
 When Flectar Mail moves to a Slint release on winit 0.31, the file drop patch
 goes together with smithay-clipboard, as `patches/smithay-clipboard/README.md`
-lists. The frame patches, the macOS one included, stay until a Slint release paces
-and presents software frames the same way, and the window patches until it places windows in the work
-area, keeps their size and place across hiding and gives a size set before
-showing to the client area. The icon patches stay until a Slint release leaves
-the icon alone where it is not shown and draws an SVG icon at the size window
-switchers show. The scale change patch stays until a Slint release announces
-the size of a window that keeps its size in pixels through a scale change.
-Remove the vendored crate when none is left.
+lists. The frame patches, the macOS one included, stay until a Slint release
+paces and presents software frames the same way, and the window patches until
+it places windows in the work area, keeps their size and place across hiding
+and gives a size set before showing to the client area. The icon patches stay
+until a Slint release leaves the icon alone where it is not shown and draws an
+SVG icon at the size window switchers show. The scale change patch stays until
+a Slint release announces the size of a window that keeps its size in pixels
+through a scale change. Remove the vendored crate when none is left.
