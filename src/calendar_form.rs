@@ -5,7 +5,7 @@ use crate::{
     compose_editor::{ComposeEditorStyle, LazyComposeEditor},
     rich_compose::{ComposeSelection, RichComposeDocument},
 };
-use chrono::{Datelike, Local, NaiveDate, TimeZone};
+use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone};
 use flectar_mail_core::calendar::editor::{EventEditorDetails, EventEditorPatch};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{cell::RefCell, rc::Rc};
@@ -357,6 +357,10 @@ pub(crate) struct CalendarForm {
     opened_html: Option<String>,
     opened_repeat: Option<RepeatForm>,
     opened_all_day: bool,
+    opened_times: (Option<NaiveDateTime>, Option<NaiveDateTime>),
+    opened_title: String,
+    opened_location: String,
+    opened_calendar: i32,
     floating: bool,
     opened_reminders: Vec<i64>,
     reminders: Vec<i64>,
@@ -432,7 +436,15 @@ impl CalendarForm {
         ui.set_categories_error("".into());
         ui.set_other_reminders(other_reminders);
         self.opened_repeat = Some(RepeatForm::read(app));
-        self.opened_all_day = app.global::<crate::CalendarEditorTimes>().get_all_day();
+        let times =
+            crate::calendar_editor_times::fields(&app.global::<crate::CalendarEditorTimes>());
+        self.opened_all_day = times.all_day;
+        self.opened_times = (times.start(), times.end());
+        self.opened_title = app.get_calendar_event_title().trim().to_owned();
+        self.opened_location = app.get_calendar_event_location().trim().to_owned();
+        self.opened_calendar = app
+            .global::<crate::CalendarEditorCalendars>()
+            .get_current_index();
         self.apply_reminders(app);
         self.apply(app);
     }
@@ -570,6 +582,32 @@ impl CalendarForm {
             rrule,
             reminders: (self.reminders != self.opened_reminders).then(|| self.reminders.clone()),
         })
+    }
+
+    /// Whether the editor still holds what it opened with, as saving reads
+    /// it: spaces around the title and location aren't saved, and an
+    /// all-day event's times are its days. A reminder still being typed is
+    /// one Save would add.
+    pub(crate) fn unchanged(&self, app: &AppWindow) -> bool {
+        let ui = app.global::<CalendarEditorForm>();
+        let times =
+            crate::calendar_editor_times::fields(&app.global::<crate::CalendarEditorTimes>());
+        times.all_day == self.opened_all_day
+            && (times.start(), times.end()) == self.opened_times
+            && app.get_calendar_event_title().trim() == self.opened_title
+            && app.get_calendar_event_location().trim() == self.opened_location
+            && app
+                .global::<crate::CalendarEditorCalendars>()
+                .get_current_index()
+                == self.opened_calendar
+            && ui.get_categories().as_str() == self.opened_categories
+            && self.reminders == self.opened_reminders
+            && ui.get_custom_reminder().trim().is_empty()
+            && !self.description_changed()
+            && self
+                .opened_repeat
+                .as_ref()
+                .is_none_or(|opened| *opened == RepeatForm::read(app))
     }
 
     pub(crate) fn changed_description(&self) -> Option<String> {
@@ -940,6 +978,12 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                         .is_some_and(|opened| *opened != RepeatForm::read(&app))
             })
         });
+    let weak = app.as_weak();
+    let kept = state.clone();
+    app.global::<CalendarEditorForm>().on_unchanged(move || {
+        weak.upgrade()
+            .is_some_and(|app| kept.try_borrow().is_ok_and(|state| state.unchanged(&app)))
+    });
     let weak = app.as_weak();
     app.global::<CalendarEditorForm>()
         .on_select_category(move |category| {
@@ -1409,14 +1453,23 @@ mod tests {
             form.borrow().patch(&app).unwrap().is_empty(),
             "opening doesn't rewrite HTML or RRULE"
         );
+        let unchanged = || app.global::<CalendarEditorForm>().invoke_unchanged();
+        assert!(unchanged(), "an event opens as it is");
         app.global::<crate::CalendarEditorTimes>().set_all_day(true);
         assert!(
             app.global::<CalendarEditorForm>()
                 .invoke_recurrence_changed(),
             "changing the series' value type must save the whole series"
         );
+        assert!(!unchanged());
         app.global::<crate::CalendarEditorTimes>()
             .set_all_day(false);
+        assert!(unchanged());
+        app.set_calendar_event_title(" ".into());
+        assert!(unchanged(), "spaces around a title aren't saved");
+        app.set_calendar_event_title("Review".into());
+        assert!(!unchanged());
+        app.set_calendar_event_title("".into());
         let description = app.global::<CalendarDescription>();
         description.invoke_selection(0, 6);
         assert!(
@@ -1431,10 +1484,16 @@ mod tests {
                 || form.borrow().document.body_html().unwrap().contains("<i>")
         );
         assert!(patch.categories.is_none() && patch.rrule.is_none() && patch.reminders.is_none());
+        assert!(!unchanged());
         description.invoke_history("undo".into());
         assert!(form.borrow().patch(&app).unwrap().is_empty());
+        assert!(unchanged());
         app.global::<CalendarEditorForm>()
             .set_custom_reminder("47".into());
+        assert!(
+            !unchanged(),
+            "a reminder still being typed is one Save adds"
+        );
         app.global::<CalendarEditorForm>().invoke_add_reminder();
         assert_eq!(
             form.borrow().patch(&app).unwrap().reminders,
