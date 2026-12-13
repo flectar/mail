@@ -58,7 +58,7 @@ index 7d629f20..a2b42be9 100644
  
  [target.'cfg(target_os = "windows")'.dependencies.arboard]
 diff --git a/crates/i-slint-backend-winit/renderer/sw.rs b/crates/i-slint-backend-winit/renderer/sw.rs
-index 7ed6f921..5588fd72 100644
+index 7ed6f921..9d970166 100644
 --- a/crates/i-slint-backend-winit/renderer/sw.rs
 +++ b/crates/i-slint-backend-winit/renderer/sw.rs
 @@ -26,6 +26,9 @@ pub struct WinitSoftwareRenderer {
@@ -123,7 +123,27 @@ index 7ed6f921..5588fd72 100644
          let mut borrowed_surface = self.surface.borrow_mut();
          let Some(surface) = borrowed_surface.as_mut() else {
              // Nothing to render
-@@ -280,6 +314,22 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+@@ -243,10 +277,18 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+         &self.renderer
+     }
+ 
+-    fn occluded(&self, _: bool) {
++    fn occluded(&self, occluded: bool) {
+         // On X11 and Windows, the buffer is completely cleared when the window is hidden
+         // and the buffer age doesn't respect that, so clean the partial rendering cache
+         self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
++        // A minimized or covered window doesn't need its window-sized buffers. The next frame
++        // makes them again.
++        #[cfg(target_os = "macos")]
++        if occluded && let Some(presenter) = self.layer.borrow_mut().as_mut() {
++            presenter.release_buffers();
++        }
++        #[cfg(not(target_os = "macos"))]
++        let _ = occluded;
+     }
+ 
+     fn resume(
+@@ -280,6 +322,22 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
              }
          }
  
@@ -146,7 +166,7 @@ index 7ed6f921..5588fd72 100644
          self.create_surface(winit_window.clone())?;
  
          Ok(winit_window)
-@@ -288,12 +338,279 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+@@ -288,12 +346,286 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
      fn suspend(&self) -> Result<(), PlatformError> {
          #[cfg(target_os = "windows")]
          drop(self.swap_chain.borrow_mut().take());
@@ -241,6 +261,13 @@ index 7ed6f921..5588fd72 100644
 +
 +        pub fn window(&self) -> &Arc<winit::window::Window> {
 +            &self.window
++        }
++
++        /// Frees the kept frame and the surfaces, except the one the layer shows.
++        pub fn release_buffers(&mut self) {
++            self.size = (0, 0);
++            self.frame = Vec::new();
++            self.surfaces = Vec::new();
 +        }
 +
 +        pub fn render(

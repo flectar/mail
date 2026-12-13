@@ -277,10 +277,18 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         &self.renderer
     }
 
-    fn occluded(&self, _: bool) {
+    fn occluded(&self, occluded: bool) {
         // On X11 and Windows, the buffer is completely cleared when the window is hidden
         // and the buffer age doesn't respect that, so clean the partial rendering cache
         self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+        // A minimized or covered window doesn't need its window-sized buffers. The next frame
+        // makes them again.
+        #[cfg(target_os = "macos")]
+        if occluded && let Some(presenter) = self.layer.borrow_mut().as_mut() {
+            presenter.release_buffers();
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = occluded;
     }
 
     fn resume(
@@ -429,6 +437,13 @@ mod iosurface {
 
         pub fn window(&self) -> &Arc<winit::window::Window> {
             &self.window
+        }
+
+        /// Frees the kept frame and the surfaces, except the one the layer shows.
+        pub fn release_buffers(&mut self) {
+            self.size = (0, 0);
+            self.frame = Vec::new();
+            self.surfaces = Vec::new();
         }
 
         pub fn render(
