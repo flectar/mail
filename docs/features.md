@@ -182,6 +182,8 @@ Operators narrow a search, as in Gmail:
   (`y`).
 - `larger:5M` and `smaller:100K` keep mail of at least, or under, that many
   bytes, with `K`, `M` and `G` for thousands, millions and billions.
+- `rfc822msgid:` finds the message with that Message-ID, written with or
+  without its angle brackets.
 
 `OR` in capitals finds either part, as in `from:ana OR from:ben`, and binds
 tighter than the space between parts, so `invoice OR receipt 2026` finds either

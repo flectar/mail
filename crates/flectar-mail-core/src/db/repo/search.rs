@@ -184,6 +184,10 @@ fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>
             bind.push(Box::new(*size));
             format!("m.size < ?{}", bind.len())
         }
+        Filter::MessageId(id) => {
+            bind.push(Box::new(id.clone()));
+            format!("m.message_id = ?{}", bind.len())
+        }
         Filter::Filename(name) => {
             let escaped = name
                 .replace('\\', "\\\\")
@@ -289,7 +293,8 @@ fn match_clause(
     let mut found = vec![format!("m.id IN ({ids})")];
     for filter in &q.filters {
         // What the server matched in text, attachments and file names needs
-        // the body, but flags, folders, dates and sizes are kept here.
+        // the body, but flags, folders, dates, sizes and Message-IDs are kept
+        // here.
         if matches!(
             filter,
             Filter::Unread
@@ -299,6 +304,7 @@ fn match_clause(
                 | Filter::After(_)
                 | Filter::Larger(_)
                 | Filter::Smaller(_)
+                | Filter::MessageId(_)
         ) {
             found.push(filter_clause(filter, bind));
         }
@@ -1155,6 +1161,42 @@ mod tests {
 
         // ...but an explicit `in:trash` opts back in.
         assert_eq!(ids("in:trash from:sender"), vec![thread_id]);
+    }
+
+    #[test]
+    fn a_message_id_finds_its_message_in_any_folder_it_names() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        c.execute(
+            "INSERT INTO folders (id, account_id, path, role) VALUES (5,1,'Trash','trash')",
+            [],
+        )
+        .unwrap();
+        let (thread_id, msg_id) = testutil::seed_message(&c, "ana@test.dev", "Lunch", false);
+        testutil::seed_message(&c, "ben@test.dev", "Lunch", false);
+        let parse = crate::search::parse;
+        let ids = |q: &str| {
+            search(&c, &parse(q), 20)
+                .unwrap()
+                .iter()
+                .map(|t| t.id)
+                .collect::<Vec<_>>()
+        };
+        let id = format!("mid-{thread_id}");
+        assert_eq!(ids(&format!("rfc822msgid:{id}")), vec![thread_id]);
+        assert_eq!(ids(&format!("rfc822msgid:<{id}>")), vec![thread_id]);
+        assert!(ids("rfc822msgid:mid-0").is_empty());
+        // In Trash, only a search that names it finds it, as other searches.
+        c.execute(
+            "UPDATE messages SET folder_id = 5 WHERE id = ?1",
+            params![msg_id],
+        )
+        .unwrap();
+        assert!(ids(&format!("rfc822msgid:{id}")).is_empty());
+        assert_eq!(
+            ids(&format!("rfc822msgid:{id} in:anywhere")),
+            vec![thread_id]
+        );
     }
 
     #[test]
