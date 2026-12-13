@@ -11,7 +11,7 @@ use crate::{
 use pgp::{
     composed::{
         ArmorOptions, EncryptionCaps, KeyType, MessageBuilder, SecretKeyParams,
-        SecretKeyParamsBuilder, SignedPublicKey, SignedSecretKey, SubkeyParams,
+        SecretKeyParamsBuilder, SignedPublicKey, SignedPublicSubKey, SignedSecretKey, SubkeyParams,
         SubkeyParamsBuilder,
     },
     crypto::{
@@ -19,12 +19,12 @@ use pgp::{
         hash::HashAlgorithm,
         sym::SymmetricKeyAlgorithm,
     },
-    packet::Signature,
+    packet::{Signature, SignatureType},
     types::{CompressionAlgorithm, KeyDetails, KeyVersion},
 };
 use serde::{Deserialize, Serialize};
 
-use std::{collections::BTreeMap, path::PathBuf, process::Stdio, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, process::Stdio, time::Duration, time::SystemTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use rand_pgp::thread_rng;
@@ -120,6 +120,39 @@ pub trait OpenPGPKey {
 
     // Associated functions
 
+    fn get_good_encryption_subkeys(key: &SignedPublicKey) -> Result<Vec<SignedPublicSubKey>> {
+        let mut good_subkeys: Vec<SignedPublicSubKey> = Vec::new();
+        let now = SystemTime::now();
+
+        for subkey in &key.public_subkeys {
+            let can_encrypt = subkey.algorithm().can_encrypt();
+            let is_not_revoked = !subkey
+                .signatures
+                .iter()
+                .any(|sig| sig.typ() == Some(SignatureType::CertRevocation));
+            let created_at: SystemTime = subkey.created_at().into();
+
+            let binding_sigs = subkey
+                .signatures
+                .iter()
+                .filter(|sig| sig.typ() == Some(pgp::packet::SignatureType::SubkeyBinding));
+
+            for sig in binding_sigs {
+                let has_not_expired: bool = match sig.key_expiration_time() {
+                    Some(et) => {
+                        now >= created_at + Duration::from_secs(u64::from(et.as_secs().unwrap()))
+                    }
+                    None => false,
+                };
+                if can_encrypt && has_not_expired && is_not_revoked {
+                    good_subkeys.push(subkey.clone());
+                }
+            }
+        }
+
+        Ok(good_subkeys)
+    }
+
     // Check if a key supports SERIDv2
     fn check_seipdv2(key: &SignedPublicKey) -> Result<bool> {
         // Check self-signatures for SEIPDv2
@@ -197,18 +230,21 @@ pub trait OpenPGPKey {
         let mut addresses_v4: Vec<String> = Vec::new();
 
         // Set up Message
+        // TODO need to change MessageBuilder to SEIPDv2 if needed.
         let mut builder_v4 =
             MessageBuilder::from_bytes("", data).seipd_v1(&mut rng, symmetric_algo);
 
         // Encrypt message to sender
-        // TODO: Check if (sub)key is revoked
+        // TODO: Check if (sub)keys are revoked
 
         builder_v4
             .encrypt_to_key_anonymous(&mut rng, &sender)
-            .map_err(|e| error(&format!("Error encrypting to V4 key: {}", e).to_string()))
+            .map_err(|e| error(&format!("Error encrypting to Semder key: {}", e).to_string()))
             .unwrap();
 
         for pgprecipient in recipients_v4 {
+            // TODO: Check subkeys!
+
             // Check if key is indeed V4
             if pgprecipient.key.version() != KeyVersion::V4 {
                 return Err(error("Recipient key is not V4"));
