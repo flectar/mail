@@ -1035,21 +1035,23 @@ export component MailReadingPane inherits FocusScope {
     // while there is some, so a scroll set past it would stay there, with
     // the first card of a short thread under the fade.
     private property <length> email-scroll-range: max(0px, email-scroll.content-height - email-scroll.visible-height);
-    // Where an opened message wants the scroll. Its body reports its height
-    // only once it renders, which moves the range, so the scroll keeps
-    // aiming here until the user or the app moves it.
-    private property <length> opening-scroll-y: 0px;
-    private property <bool> follows-opening-scroll: false;
-    function open-scroll-at(y: length) {
-        root.opening-scroll-y = y;
-        root.follows-opening-scroll = true;
+    // Where the pane or the app last aimed the scroll, at an opened message,
+    // a find match or a link. A body reports its height only once it renders
+    // and again when it zooms, which moves the range, so the scroll keeps
+    // aiming here, as far as the range goes, until the user moves it. The
+    // app's own value stays the aim, which lets the tab restore tell its
+    // moves from the user's.
+    private property <length> aimed-scroll-y: 0px;
+    private property <bool> follows-aimed-scroll: false;
+    function aim-scroll-at(y: length) {
+        root.aimed-scroll-y = y;
+        root.follows-aimed-scroll = true;
         root.accordion-scroll-y = max(-root.email-scroll-range, y);
     }
     changed email-scroll-range => {
-        // The opening keeps the body below the heading, so the app's scroll
-        // into the body stays at its top.
-        if root.follows-opening-scroll {
-            root.accordion-scroll-y = max(-root.email-scroll-range, root.opening-scroll-y);
+        if root.follows-aimed-scroll {
+            root.accordion-scroll-y = max(-root.email-scroll-range, root.aimed-scroll-y);
+            root.report-email-scroll();
         }
     }
     // The scroll keys move the message within the wheel's range, so they stop
@@ -1061,7 +1063,7 @@ export component MailReadingPane inherits FocusScope {
             + root.scroll-end-gap + root.sideways-scrollbar-height - email-scroll.visible-height
     ));
     function key-scroll-to(offset: length) {
-        root.follows-opening-scroll = false;
+        root.follows-aimed-scroll = false;
         root.accordion-scroll-y = -max(0px, min(root.key-scroll-end, offset));
         root.apply-email-scroll(min(0px, root.accordion-scroll-y + root.message-body-y));
         root.report-email-scroll();
@@ -1073,7 +1075,7 @@ export component MailReadingPane inherits FocusScope {
         // very large conversation. Renderer-local scrolling remains at the
         // top of that message's body. The target, not the animated
         // selected-header-y, counts the messages kept open above it.
-        root.open-scroll-at(root.header-scroll-y(root.accordion-selected-index * root.thread-item-stride
+        root.aim-scroll-at(root.header-scroll-y(root.accordion-selected-index * root.thread-item-stride
             + root.kept-open-above(root.thread-messages[root.accordion-selected-index])));
         heading-scroll.show();
     }
@@ -1083,7 +1085,7 @@ export component MailReadingPane inherits FocusScope {
     }
     changed alternate-body-active => {
         root.apply-email-scroll(0px);
-        root.open-scroll-at(root.header-scroll-y(root.selected-header-y));
+        root.aim-scroll-at(root.header-scroll-y(root.selected-header-y));
         email-scroll.content-x = 0px;
         root.report-email-scroll();
         heading-scroll.show();
@@ -1091,12 +1093,12 @@ export component MailReadingPane inherits FocusScope {
     changed email-scroll-y => {
         if root.email-scroll-y != root.applied-email-scroll-y {
             root.applied-email-scroll-y = root.email-scroll-y;
-            root.follows-opening-scroll = false;
-            root.accordion-scroll-y = root.email-scroll-y == 0px
+            // The app moved it, for a find match, a link or the caret, and
+            // asked to paint the part below the heading. A slid-away heading
+            // shows more.
+            root.aim-scroll-at(root.email-scroll-y == 0px
                 ? (root.alternate-body-active ? root.header-scroll-y(root.selected-header-y) : 0px)
-                : root.email-scroll-y - root.message-body-y;
-            // The app moved it, for a key or a link, and asked to paint the
-            // part below the heading. A slid-away heading shows more.
+                : root.email-scroll-y - root.message-body-y);
             root.report-email-scroll();
         }
     }
@@ -1109,7 +1111,7 @@ export component MailReadingPane inherits FocusScope {
         && email-scroll.content-width > email-scroll.visible-width ? 14px : 0px;
     // After the user scrolls the message.
     function sync-email-scroll() {
-        root.follows-opening-scroll = false;
+        root.follows-aimed-scroll = false;
         root.apply-email-scroll(min(0px, email-scroll.content-y + root.message-body-y));
         root.report-email-scroll();
         heading-scroll.user-scrolled();
@@ -1122,8 +1124,18 @@ export component MailReadingPane inherits FocusScope {
     }
     // Tells the app which part of the message is in view, for it to paint.
     // That includes the heading's room, which shows once the heading hides.
+    // Only the pane on screen tells it, as the other one, at its own width,
+    // can end elsewhere.
     function report-email-scroll() {
-        root.email-scroll(-root.email-scroll-y / 1px - root.heading-height / 1px, email-scroll.visible-height / 1px);
+        if root.shown {
+            root.email-scroll(-(root.accordion-scroll-y + root.message-body-y + root.heading-height) / 1px,
+                email-scroll.visible-height / 1px);
+        }
+    }
+    changed shown => {
+        if self.shown {
+            root.report-email-scroll();
+        }
     }
     changed email-viewport-width => { root.viewport-pending = true; }
     changed email-viewport-height => { root.viewport-pending = true; }
@@ -1175,7 +1187,7 @@ export component MailReadingPane inherits FocusScope {
                 if screen-y < root.heading-cover + 28px || screen-y > email-surface.height - 28px {
                     let step = screen-y < root.heading-cover + 28px ? 16px : -16px;
                     let old = root.accordion-scroll-y;
-                    root.follows-opening-scroll = false;
+                    root.follows-aimed-scroll = false;
                     root.accordion-scroll-y = max(-root.email-scroll-range, min(0px,old + step));
                     root.drag-y += (old - root.accordion-scroll-y) / 1px;
                     root.apply-email-scroll(min(0px, root.accordion-scroll-y + root.message-body-y));
@@ -2472,7 +2484,6 @@ export component MailReadingPane inherits FocusScope {
                                                         let top = document-y + root.email-scroll-y;
                                                         if top < 0px { root.email-scroll-y = -document-y; }
                                                         if top + self.height > root.below-heading-height { root.email-scroll-y = min(0px,root.below-heading-height - document-y - self.height); }
-                                                        root.report-email-scroll();
                                                     }
                                                 }
                                                 key-pressed(event) => {
