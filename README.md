@@ -345,11 +345,19 @@ Flectar Mail is in development and not yet stable. Preview builds are on
 | iOS 17+ (iPhone and iPad) | Unsigned `.ipa` | Sideload it with AltStore, SideStore, or Sideloadly and your Apple ID. |
 | HarmonyOS and OpenHarmony | [Community port](platform/ohos/README.md) by [springmin](https://github.com/springmin) | Not part of GitHub releases; build it from source. |
 
-Builds without OAuth app keys keep Gmail and Outlook sign-in disabled. Use the
-**Sign-in settings** cog on the welcome screen to add your own Google or
-Microsoft app registration, or connect an IMAP, POP3, or JMAP account. On
-Android, Gmail sign-in through your own Google project needs a copy of the app
-signed with your own key, as the
+Starting with 0.1.0-beta.2, downloads from GitHub Releases and Google Play
+sign in to Outlook and Microsoft 365 with Flectar Mail's own Microsoft app
+registration. The Flatpak bundle doesn't include it yet. Microsoft hasn't
+verified Flectar as the publisher yet, so its sign-in page marks the app as
+unverified, and a work or school account may need an administrator to approve
+the app first, as the
+[installation guide](docs/install.md#signing-in-to-gmail-and-outlook) explains.
+
+Gmail, and Outlook in builds without Flectar Mail's registration, need app
+keys of your own. Use the **Sign-in settings** cog on the welcome screen to add
+your own Google or Microsoft app registration, or connect an IMAP, POP3, or
+JMAP account. On Android, Gmail sign-in through your own Google project needs a
+copy of the app signed with your own key, as the
 [installation guide](docs/install.md#using-your-own-google-cloud-project) describes.
 
 The [installation guide](docs/install.md) covers install commands, the Linux

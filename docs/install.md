@@ -14,14 +14,23 @@ don't ask.
 
 ## Signing in to Gmail and Outlook
 
+Starting with 0.1.0-beta.2, downloads from GitHub Releases and Google Play sign
+in to Outlook and Microsoft 365 with Flectar Mail's own Microsoft app
+registration, with nothing to set up. The Flatpak bundle doesn't include it
+yet. Microsoft hasn't verified Flectar as the app's publisher yet, so
+Microsoft's sign-in page shows the app as unverified. A personal Microsoft
+account, such as Outlook.com or Hotmail, can accept it there. In a work or
+school organization, an administrator usually has to approve Flectar Mail once
+for everyone first, since Microsoft's default settings ask for that for apps
+that read mail over IMAP, whether or not their publisher is verified. Earlier
+releases need your own Microsoft app registration.
+
 Google OAuth verification requires an annual CASA security assessment, which
 depends on sponsor support for a community project like Flectar. Until that
 verification is funded and complete, a stable release with Gmail OAuth
 configured by default isn't possible. You can help by
-[sponsoring Flectar](https://github.com/sponsors/flectar). Google and Microsoft
-OAuth verification is still in progress, so earlier GitHub prereleases are
-intended for testers using their own OAuth registrations or IMAP, POP3, or JMAP
-accounts.
+[sponsoring Flectar](https://github.com/sponsors/flectar). Until then, Gmail
+sign-in needs your own Google app registration.
 
 Builds without OAuth app keys keep Gmail and Outlook sign-in disabled. Use the
 **Sign-in settings** cog on the welcome screen to save your own Google or
@@ -274,10 +283,11 @@ Flectar Mail checks for new mail in the background when iOS lets it, and shows
 notifications for it, as
 [New-mail notifications](features.md#new-mail-notifications) describes.
 
-Releases built with Flectar's iOS registrations sign in to Gmail and Outlook
-directly. Your own keys in **Sign-in settings** must be iOS registrations: a
-Google OAuth client of type iOS, or a Microsoft app registration with the
-iOS / macOS platform and the redirect `msauth.com.flectar.mail://auth`.
+Starting with 0.1.0-beta.2, releases sign in to Outlook with Flectar Mail's own
+Microsoft app registration. Gmail needs your own key in **Sign-in settings**,
+and keys there must be iOS registrations, either a Google OAuth client of type
+iOS or a Microsoft app registration with the iOS / macOS platform and the
+redirect `msauth.com.flectar.mail://auth`.
 
 ## HarmonyOS and OpenHarmony
 
