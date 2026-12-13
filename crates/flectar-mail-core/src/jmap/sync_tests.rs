@@ -1455,6 +1455,38 @@ async fn previews_are_stored_on_one_line() {
 }
 
 #[tokio::test]
+async fn references_are_kept_in_the_order_a_reply_passes_them_on() {
+    let (_dir, ctx, config) = fixture().await;
+    let mut message = email("answer", "remote-conversation");
+    message["references"] = json!(["root@mail.example", "alpha@mail.example"]);
+    message["inReplyTo"] = json!(["other@mail.example"]);
+    let (connected, task) = server(vec![message], None, None).await;
+    run_sync(&ctx, &config, &connected).await.unwrap();
+    task.abort();
+    let (references, _) = ctx
+        .db
+        .read(|conn| {
+            let id: i64 = conn.query_row(
+                "SELECT id FROM messages WHERE jmap_id = 'answer'",
+                [],
+                |row| row.get(0),
+            )?;
+            repo::messages::reply_headers(conn, id)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        references,
+        [
+            "root@mail.example",
+            "alpha@mail.example",
+            "other@mail.example",
+            "answer@mail.example"
+        ]
+    );
+}
+
+#[tokio::test]
 async fn destroyed_only_sync_removes_empty_conversation() {
     let (_dir, ctx, config) = fixture().await;
     seed_snoozed_thread(&ctx, now_ms() + 86_400_000).await;

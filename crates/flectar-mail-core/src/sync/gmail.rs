@@ -2709,7 +2709,7 @@ async fn store_resources(
                         has_attachments: resource.has_attachments,
                         size: resource.size,
                         snippet: resource.snippet.clone(),
-                        references: resource.headers.references.clone(),
+                        references: resource.headers.reference_chain.clone(),
                         list_unsubscribe: resource.headers.list_unsubscribe.clone(),
                         list_unsubscribe_post: resource.headers.list_unsubscribe_post.clone(),
                         list_id: resource.headers.list_id.clone(),

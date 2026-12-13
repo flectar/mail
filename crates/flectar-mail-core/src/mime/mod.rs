@@ -32,7 +32,13 @@ pub struct ParsedHeaders {
     pub cc: Vec<Address>,
     pub bcc: Vec<Address>,
     pub date_ms: Option<i64>,
+    /// The Message-IDs of In-Reply-To, then those of References it lacks, in
+    /// the order threading looks for them.
     pub references: Vec<String>,
+    /// The same Message-IDs in the order a reply passes them on: References
+    /// as written, oldest first, then those only In-Reply-To has (RFC 5322
+    /// section 3.6.4).
+    pub reference_chain: Vec<String>,
     pub is_automated: bool,
     /// Raw List-Unsubscribe header value, e.g. "<https://…>, <mailto:…>".
     pub list_unsubscribe: Option<String>,
@@ -3432,18 +3438,22 @@ impl DkimSignature {
     }
 }
 
-fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
-    let mut refs: Vec<String> = Vec::new();
-    if let Some(irt) = msg.in_reply_to().as_text_list() {
-        refs.extend(irt.iter().map(|s| s.to_string()));
-    }
-    if let Some(r) = msg.references().as_text_list() {
-        for s in r {
-            if !refs.iter().any(|reference| reference == s.as_ref()) {
-                refs.push(s.to_string());
-            }
+/// The Message-IDs of `fields` in order, each once.
+fn message_ids(fields: [&[std::borrow::Cow<'_, str>]; 2]) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for id in fields.into_iter().flatten() {
+        if !ids.iter().any(|known| known == id.as_ref()) {
+            ids.push(id.to_string());
         }
     }
+    ids
+}
+
+fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
+    let in_reply_to = msg.in_reply_to().as_text_list().unwrap_or_default();
+    let references = msg.references().as_text_list().unwrap_or_default();
+    let refs = message_ids([in_reply_to, references]);
+    let reference_chain = message_ids([references, in_reply_to]);
 
     let from = msg.from().and_then(|f| f.first()).and_then(addr_from);
     let via = resolve_via(msg, from.as_ref());
@@ -3513,6 +3523,7 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
         bcc: collect_addrs(msg.bcc()),
         date_ms: msg.date().map(|d| d.to_timestamp() * 1000),
         references: refs,
+        reference_chain,
         is_automated,
         // mail-parser types List-Unsubscribe as an Address header, so as_text()
         // is always None; read the raw value and unfold it ourselves.
@@ -5294,6 +5305,26 @@ mod tests {
             rewrite_cid_src(html, &std::collections::HashMap::new()),
             html
         );
+    }
+
+    #[test]
+    fn a_reply_chain_keeps_the_references_order_then_adds_in_reply_to() {
+        let chain = |raw: &[u8]| parse_message(raw).unwrap().headers.reference_chain;
+        assert_eq!(
+            chain(b"From: a@example.com\r\nIn-Reply-To: <latest@example.com>\r\nReferences: <root@example.com> <latest@example.com> <root@example.com> <middle@example.com>\r\n\r\nbody"),
+            ["root@example.com", "latest@example.com", "middle@example.com"]
+        );
+        // Without References, In-Reply-To stands for them (RFC 5322 section
+        // 3.6.4), and what only In-Reply-To names comes after them.
+        assert_eq!(
+            chain(b"From: a@example.com\r\nIn-Reply-To: <parent@example.com>\r\n\r\nbody"),
+            ["parent@example.com"]
+        );
+        assert_eq!(
+            chain(b"From: a@example.com\r\nIn-Reply-To: <other@example.com>\r\nReferences: <root@example.com> <parent@example.com>\r\n\r\nbody"),
+            ["root@example.com", "parent@example.com", "other@example.com"]
+        );
+        assert!(chain(b"From: a@example.com\r\n\r\nbody").is_empty());
     }
 
     #[test]
