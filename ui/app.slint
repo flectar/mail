@@ -40,6 +40,7 @@ export { ContactImport } from "contact-import.slint";
 export { MailRules, RuleActionRow, RuleConditionRow, RuleRow } from "rules.slint";
 import { MailRules } from "rules.slint";
 export { Invitation } from "invitation.slint";
+export { MessageEvent } from "message-event.slint";
 export { InvitationSettings } from "invitation-settings.slint";
 export { LinkTracking } from "link-tracking.slint";
 export { LinkWarning } from "link-warning.slint";
@@ -730,6 +731,9 @@ export global I18n {
         if (key == "Local calendar") { return @tr("Local calendar"); }
         if (key == "Calendar") { return @tr("Calendar"); }
         if (key == "Choose a calendar before saving.") { return @tr("Choose a calendar before saving."); }
+        if (key == "“{}” is not an email address.") { return @tr("“{}” is not an email address.", argument); }
+        if (key == "Save or close the event you're editing first.") { return @tr("Save or close the event you're editing first."); }
+        if (key == "The email isn't on this device. It may have been deleted.") { return @tr("The email isn't on this device. It may have been deleted."); }
         if (key == "Could not load calendar: {}") { return @tr("Could not load calendar: {}", argument); }
         if (key == "Calendar shown and syncing.") { return @tr("Calendar shown and syncing."); }
         if (key == "Calendar hidden and sync paused.") { return @tr("Calendar hidden and sync paused."); }

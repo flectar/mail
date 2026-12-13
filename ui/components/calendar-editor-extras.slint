@@ -6,8 +6,25 @@ import { DateTimeFields } from "date-time-fields.slint";
 import { CalendarDescriptionEditor } from "calendar-description.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { TypeScale } from "../typography.slint";
+import { ComposeContact } from "../models.slint";
 
 export global CalendarEditorForm {
+    // Whom a new event invites: addresses separated by commas. Saving sends
+    // each an invitation, so the editor's button says Send then.
+    in-out property <string> attendees;
+    in-out property <string> attendees-error;
+    in property <bool> inviting;
+    // The contacts that match the address being typed.
+    in property <[ComposeContact]> attendee-suggestions;
+    callback attendees-edited(string);
+    callback select-attendee(int);
+    callback dismiss-attendee-suggestions;
+    // Whether the attendees field holds only email addresses. It says
+    // under the field what else it holds.
+    callback check-attendees() -> bool;
+    // Counts the saves that stopped at the attendees field, which then
+    // shows with the caret in it.
+    in-out property <int> attendees-mistakes;
     in-out property <string> categories;
     in property <[string]> category-suggestions;
     callback request-category-suggestions;
