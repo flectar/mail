@@ -13126,6 +13126,36 @@ impl Core {
         let settings = Arc::new(self.get_settings().await?);
         loop {
             let now = now_ms();
+            // New mail for an IMAP account arrives header-first. Give the body
+            // fetch a short moment so the notification can show the first line
+            // under the subject. One wait per row: the next dispatch publishes
+            // with whatever is available then.
+            let preview_waits = self
+                .db
+                .read(move |conn| {
+                    repo::notifications::due_preview_waits(conn, now, NOTIFICATION_BATCH as i64)
+                })
+                .await?;
+            if !preview_waits.is_empty() {
+                for wait in &preview_waits {
+                    if wait.body_state == "none" {
+                        self.request_body(wait.account_id, wait.message_id).await;
+                    }
+                }
+                let not_before = now + repo::notifications::PREVIEW_WAIT_MS;
+                let ids = preview_waits
+                    .iter()
+                    .map(|wait| wait.outbox_id)
+                    .collect::<Vec<_>>();
+                self.db
+                    .write(move |conn| {
+                        for id in ids {
+                            repo::notifications::mark_preview_waited(conn, id, not_before)?;
+                        }
+                        Ok(())
+                    })
+                    .await?;
+            }
             let batch_settings = Arc::clone(&settings);
             let (read, claimed, summarized) = self
                 .db

@@ -228,6 +228,60 @@ pub fn list_due(conn: &Connection, now: i64, limit: i64) -> Result<Vec<Notificat
     Ok(rows)
 }
 
+/// How long a new-mail notification waits for its body so it can show the
+/// first line under the subject. One wait only: a slow or offline fetch must
+/// not postpone the notification any longer.
+pub const PREVIEW_WAIT_MS: i64 = 2_000;
+
+/// A pending notification whose message body may still supply its preview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewWait {
+    pub outbox_id: i64,
+    pub account_id: i64,
+    pub message_id: i64,
+    /// `none` means the body still needs fetching; `fetching` is already on
+    /// its way.
+    pub body_state: String,
+}
+
+/// Pending notifications whose message has no snippet yet, so the body could
+/// still add the first line. Runs before [`list_due`]: the caller fetches the
+/// missing bodies, then postpones these rows by [`PREVIEW_WAIT_MS`].
+pub fn due_preview_waits(conn: &Connection, now: i64, limit: i64) -> Result<Vec<PreviewWait>> {
+    let mut stmt = conn.prepare(
+        "SELECT o.id, o.account_id, o.notified_message_id, m.body_state
+         FROM notification_outbox o JOIN messages m ON m.id = o.notified_message_id
+         WHERE o.state = 'pending'
+           AND (o.not_before IS NULL OR o.not_before <= ?1)
+           AND o.preview_waited = 0
+           AND m.body_state <> 'cached'
+           AND TRIM(COALESCE(m.snippet, '')) = ''
+         ORDER BY o.created_at, o.id LIMIT ?2",
+    )?;
+    let rows = stmt
+        .query_map(params![now, limit], |row| {
+            Ok(PreviewWait {
+                outbox_id: row.get(0)?,
+                account_id: row.get(1)?,
+                message_id: row.get(2)?,
+                body_state: row.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Mark that a notification gave its body a moment to arrive, and postpone it
+/// until `not_before`. Returns whether a pending row was updated.
+pub fn mark_preview_waited(conn: &Connection, id: i64, not_before: i64) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE notification_outbox
+         SET preview_waited = 1, not_before = ?2
+         WHERE id = ?1 AND state = 'pending'",
+        params![id, not_before],
+    )? > 0)
+}
+
 /// Claim a due row immediately before calling the native notification API.
 /// Attempts count actual delivery starts rather than scheduling failures.
 pub fn try_claim(conn: &Connection, id: i64, claimed_at: i64) -> Result<bool> {
@@ -781,6 +835,35 @@ mod tests {
         assert_eq!(row.attempts, 3);
         assert_eq!(row.delivered_at, Some(61));
         assert!(list_due(&c, i64::MAX, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn preview_waits_only_once_and_only_for_messages_without_snippet() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (_, message_id) = testutil::seed_message(&c, "alice@test.dev", "Body", false);
+        let id = enqueue_at(&c, message_id, false, 10).unwrap();
+
+        // IMAP seeds have no snippet until their body is fetched.
+        let waits = due_preview_waits(&c, 10, 10).unwrap();
+        assert_eq!(waits.len(), 1);
+        assert_eq!(waits[0].outbox_id, id);
+        assert_eq!(waits[0].message_id, message_id);
+        assert_eq!(waits[0].body_state, "none");
+
+        assert!(mark_preview_waited(&c, id, 20).unwrap());
+        assert!(due_preview_waits(&c, 19, 10).unwrap().is_empty());
+        assert!(due_preview_waits(&c, 20, 10).unwrap().is_empty());
+
+        // A body that already produced a snippet needs no wait.
+        let (_, cached) = testutil::seed_message(&c, "bob@test.dev", "Cached", false);
+        c.execute(
+            "UPDATE messages SET body_state = 'cached', snippet = 'Hello' WHERE id = ?1",
+            params![cached],
+        )
+        .unwrap();
+        enqueue_at(&c, cached, false, 30).unwrap();
+        assert!(due_preview_waits(&c, 30, 10).unwrap().is_empty());
     }
 
     #[test]
