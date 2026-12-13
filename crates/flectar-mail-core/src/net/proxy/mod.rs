@@ -8,14 +8,19 @@ mod bypass;
 mod config;
 #[cfg(test)]
 mod http_tests;
+// Shared with the integration tests, which use more of it.
 mod settings;
 mod system;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../tests/support/proxy.rs"]
+pub(crate) mod test_proxy;
 mod tunnel;
 
 pub use bypass::Bypass;
 pub use config::{
-    AccountOverride, AppProxy, Manual, Owner, SharedClient, generation, http_proxy, mail_routes,
-    set_account, set_app, set_system_source, system_changed,
+    AccountOverride, AppProxy, Manual, Owner, SharedClient, generation, http_proxy, http_route,
+    mail_routes, set_account, set_app, set_system_source, system_changed,
 };
 #[cfg(test)]
 pub(crate) use config::{account_in_force, app_in_force, test_turns};
@@ -311,6 +316,28 @@ pub fn http_builder(owner: Owner) -> reqwest::ClientBuilder {
 /// The proxy rule of `owner`'s HTTP clients, for clients built elsewhere.
 pub fn reqwest_proxy(owner: Owner) -> reqwest::Proxy {
     reqwest::Proxy::custom(move |url| http_proxy(owner, url))
+}
+
+/// Open a connection of `owner` to the server of the HTTPS address `url`,
+/// through the proxy `owner`'s HTTP requests take, for a protocol that
+/// keeps state on its connections, as Exchange's NTLM sign-in does, which a
+/// shared HTTP client can't do.
+pub async fn connect_http(owner: Owner, url: &url::Url) -> io::Result<TcpStream> {
+    let (Some(host), Some(port)) = (url.host(), url.port_or_known_default()) else {
+        return Err(ProxyError::Settings(format!("{url} names no server")).into());
+    };
+    let host = match host {
+        url::Host::Domain(name) => name.to_owned(),
+        url::Host::Ipv4(address) => address.to_string(),
+        url::Host::Ipv6(address) => address.to_string(),
+    };
+    let route = http_route(owner, url).ok_or_else(|| {
+        ProxyError::Settings(
+            "the system's proxy settings name a kind of proxy Flectar Mail can't open connections through"
+                .into(),
+        )
+    })?;
+    connect(&route, &host, port).await
 }
 
 /// Open a mail protocol connection of `owner` to `host`:`port`, through the

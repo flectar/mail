@@ -1,12 +1,7 @@
 //! HTTP requests through a proxy, as reqwest makes them for `http_builder`.
 
-// Shared with the integration tests, which use more of it.
-#[allow(dead_code)]
-#[path = "../../../tests/support/proxy.rs"]
-mod test_proxy;
-
+use super::test_proxy::{Kind, TestProxy};
 use super::*;
-use test_proxy::{Kind, TestProxy};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 /// A web server that answers one request with `ok`, and tells its request
