@@ -601,6 +601,9 @@ export component LineEdit inherits Rectangle {
     callback accepted(string);
     callback select-all;
     callback copy;
+    // Pastes the platform clipboard, the way Ctrl+V would when the input
+    // method does not take the shortcut for itself.
+    callback paste;
     out property <bool> has-focus: editor.has-focus;
     // An input method is still at a word, which `text` doesn't have yet.
     out property <bool> composing: editor.preedit-text != "";
@@ -757,6 +760,7 @@ export component LineEdit inherits Rectangle {
 
     select-all => { editor.select-all(); }
     copy => { editor.copy(); }
+    paste => { editor.paste(); }
 
     // Typing goes on after text the field was given, such as the letter a search
     // began with.
