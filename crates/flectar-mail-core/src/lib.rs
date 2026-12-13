@@ -40,6 +40,7 @@ pub mod mailto;
 mod mark_all_read;
 mod mbox;
 pub mod message_links;
+pub mod mid_url;
 pub mod migration;
 pub mod mime;
 pub mod models;
@@ -4903,6 +4904,56 @@ impl Core {
             .await
     }
 
+    /// What an event made from this message starts with: its title, people,
+    /// notes and a link back to it (#260).
+    pub async fn event_from_message(&self, message_id: i64) -> Result<EventFromMessage> {
+        self.db
+            .read(move |conn| {
+                let detail = repo::messages::detail(conn, message_id)?;
+                let (header_id, automated): (Option<String>, bool) = conn.query_row(
+                    "SELECT message_id, is_automated FROM messages WHERE id = ?1",
+                    [message_id],
+                    |row| Ok((row.get(0)?, row.get::<_, i64>(1)? != 0)),
+                )?;
+                let own = repo::sender_identities::own_addresses_of_all(conn)?;
+                Ok(event_from(&detail, header_id.as_deref(), automated, &own))
+            })
+            .await
+    }
+
+    /// The stored message a `mid:` link names: in `account_id`, the event's
+    /// account, first, then in the other accounts.
+    pub async fn message_for_link(
+        &self,
+        link: &str,
+        account_id: i64,
+    ) -> Result<Option<LinkedMessage>> {
+        let Some(header_id) = mid_url::message_id(link) else {
+            return Ok(None);
+        };
+        self.db
+            .read(move |conn| {
+                let mut accounts = repo::accounts::list(conn)?
+                    .into_iter()
+                    .map(|account| account.id)
+                    .collect::<Vec<_>>();
+                accounts.sort_by_key(|id| *id != account_id);
+                for id in accounts {
+                    if let Some(row) = repo::messages::by_message_id(conn, id, &header_id)?
+                        && let Some(thread_id) = row.thread_id
+                    {
+                        return Ok(Some(LinkedMessage {
+                            account_id: row.account_id,
+                            thread_id,
+                            message_id: row.id,
+                        }));
+                    }
+                }
+                Ok(None)
+            })
+            .await
+    }
+
     /// Newest message of `thread_id` that can be unsubscribed from, or None
     /// when the thread genuinely offers no list unsubscribe.
     ///
@@ -9130,6 +9181,19 @@ impl Core {
         if args.ends_at <= args.starts_at {
             return Err(CoreError::Other("event must end after it starts".into()));
         }
+        args.url = args
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .map(str::to_owned);
+        if args.url.as_deref().is_some_and(|url| {
+            calendar::web_address(url).is_none() && mid_url::message_id(url).is_none()
+        }) {
+            return Err(CoreError::Other(
+                "an event's link must be a web address or a message's".into(),
+            ));
+        }
         let account_id = args.account_id;
         let account = if account_id == 0 {
             None
@@ -9218,6 +9282,7 @@ impl Core {
                         ev.location.as_deref(),
                         ev.description.as_deref(),
                         ev.join_url.as_deref(),
+                        ev.url.as_deref(),
                         &organizer_email,
                         &attendees,
                         ev.starts_at,
@@ -9904,6 +9969,7 @@ impl Core {
                 ends_at: saved.ends_at.unwrap_or(saved.starts_at),
                 all_day: saved.all_day,
                 attendees: Vec::new(),
+                url: None,
             },
         );
         for (ics, to) in mails {
@@ -14450,6 +14516,66 @@ fn edit_context_in(
 /// None for an event no one organizes, and for one in a Microsoft 365
 /// calendar, whose guests Exchange invites and tells of every change itself
 /// (Microsoft Graph's create and update event).
+#[cfg(test)]
+#[path = "event_from_message_tests.rs"]
+mod event_from_message_tests;
+
+/// The most characters of a message's text an event made from it keeps in
+/// its notes.
+const EVENT_NOTES_LIMIT: usize = 8_000;
+
+/// What an event made from `message` starts with: see [`EventFromMessage`].
+fn event_from(
+    message: &MessageDetail,
+    header_id: Option<&str>,
+    automated: bool,
+    own: &repo::sender_identities::OwnAddresses,
+) -> EventFromMessage {
+    let mut seen = HashSet::new();
+    let people = if automated {
+        Vec::new()
+    } else {
+        std::iter::once(&message.from)
+            .chain(&message.to)
+            .chain(&message.cc)
+            .filter(|person| {
+                let email = person.email.trim().to_ascii_lowercase();
+                email.contains('@') && !own.contains(&email) && seen.insert(email)
+            })
+            .map(|person| Address {
+                name: person
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned),
+                email: person.email.trim().to_owned(),
+            })
+            .collect()
+    };
+    let text =
+        crate::translate::own_text(message.text_body.as_deref(), message.html_body.as_deref());
+    let notes = if text.chars().count() <= EVENT_NOTES_LIMIT {
+        text
+    } else {
+        let cut = text
+            .char_indices()
+            .nth(EVENT_NOTES_LIMIT)
+            .map_or(text.len(), |(at, _)| at);
+        let kept = &text[..cut];
+        let kept = kept.rfind('\n').map_or(kept, |line| &kept[..line]);
+        format!("{}\n…", kept.trim_end())
+    };
+    EventFromMessage {
+        account_id: message.account_id,
+        title: mime::subject_without_markers(&message.subject),
+        people,
+        notes,
+        sent_at: message.date,
+        link: header_id.and_then(mid_url::for_message_id),
+    }
+}
+
 fn guests_of(
     row: &repo::calendar::SyncRow,
     calendar: Option<&Calendar>,
@@ -19083,6 +19209,7 @@ mod calendar_connection_tests {
             ends_at: 1_800_003_600_000,
             all_day: false,
             attendees: Vec::new(),
+            url: None,
         })
         .await
         .unwrap();
@@ -19779,6 +19906,7 @@ mod receive_only_tests {
                     name: None,
                     email: "ana@example.com".into(),
                 }],
+                url: None,
             })
             .await
             .unwrap_err();
@@ -19929,6 +20057,7 @@ mod invitation_tests {
                     None,
                     None,
                     None,
+                    None,
                     "me@test.dev",
                     &[],
                     calendar::parse_dt("20261120T093000Z").unwrap().0,
@@ -20017,6 +20146,7 @@ mod invitation_tests {
                     "planning@flectar-mail",
                     "Planning",
                     Some("Room 9"),
+                    None,
                     None,
                     None,
                     "me@test.dev",
@@ -20222,6 +20352,7 @@ mod invitation_tests {
                     None,
                     "standup@flectar-mail",
                     "Standup",
+                    None,
                     None,
                     None,
                     None,

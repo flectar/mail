@@ -2057,6 +2057,7 @@ mod tests {
                         ends_at: instant(times.get_end_date(), times.get_end_minutes()),
                         all_day: times.get_all_day(),
                         attendees: vec![],
+                        url: None,
                     },
                     patch,
                 ))

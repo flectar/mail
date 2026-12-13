@@ -4107,6 +4107,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     ends_at,
                     all_day,
                     attendees: Vec::new(),
+                    url: None,
                 },
                 details_patch,
             ))

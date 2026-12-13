@@ -304,6 +304,7 @@ mod tests {
                 None,
                 None,
                 None,
+                None,
                 "",
                 &[],
                 source.starts_at_ms,
