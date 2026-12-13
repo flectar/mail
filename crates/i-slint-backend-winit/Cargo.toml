@@ -459,6 +459,15 @@ features = [
 ]
 default-features = false
 
+[target.'cfg(target_os = "macos")'.dependencies.objc2-core-graphics]
+version = "0.3.2"
+features = [
+    "std",
+    "objc2",
+    "CGColorSpace",
+]
+default-features = false
+
 [target.'cfg(target_os = "macos")'.dependencies.objc2-foundation]
 version = "0.3.2"
 features = [

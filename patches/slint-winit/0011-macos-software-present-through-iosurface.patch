@@ -1,8 +1,8 @@
 diff --git a/crates/i-slint-backend-winit/Cargo.toml b/crates/i-slint-backend-winit/Cargo.toml
-index 7d629f20..f0e04af1 100644
+index 7d629f20..a2b42be9 100644
 --- a/crates/i-slint-backend-winit/Cargo.toml
 +++ b/crates/i-slint-backend-winit/Cargo.toml
-@@ -447,6 +447,18 @@ features = [
+@@ -447,6 +447,27 @@ features = [
  ]
  default-features = false
  
@@ -18,10 +18,19 @@ index 7d629f20..f0e04af1 100644
 +]
 +default-features = false
 +
++[target.'cfg(target_os = "macos")'.dependencies.objc2-core-graphics]
++version = "0.3.2"
++features = [
++    "std",
++    "objc2",
++    "CGColorSpace",
++]
++default-features = false
++
  [target.'cfg(target_os = "macos")'.dependencies.objc2-foundation]
  version = "0.3.2"
  features = [
-@@ -461,9 +473,25 @@ features = [
+@@ -461,9 +482,25 @@ features = [
  ]
  default-features = false
  
@@ -49,7 +58,7 @@ index 7d629f20..f0e04af1 100644
  
  [target.'cfg(target_os = "windows")'.dependencies.arboard]
 diff --git a/crates/i-slint-backend-winit/renderer/sw.rs b/crates/i-slint-backend-winit/renderer/sw.rs
-index 7ed6f921..dd147e59 100644
+index 7ed6f921..5588fd72 100644
 --- a/crates/i-slint-backend-winit/renderer/sw.rs
 +++ b/crates/i-slint-backend-winit/renderer/sw.rs
 @@ -26,6 +26,9 @@ pub struct WinitSoftwareRenderer {
@@ -137,7 +146,7 @@ index 7ed6f921..dd147e59 100644
          self.create_surface(winit_window.clone())?;
  
          Ok(winit_window)
-@@ -288,12 +338,272 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+@@ -288,12 +338,279 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
      fn suspend(&self) -> Result<(), PlatformError> {
          #[cfg(target_os = "windows")]
          drop(self.swap_chain.borrow_mut().take());
@@ -166,9 +175,10 @@ index 7ed6f921..dd147e59 100644
 +    use objc2::rc::Retained;
 +    use objc2::runtime::{AnyObject, Bool};
 +    use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint};
++    use objc2_core_graphics::kCGColorSpaceSRGB;
 +    use objc2_io_surface::{
-+        IOSurfaceLockOptions, IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceHeight,
-+        kIOSurfacePixelFormat, kIOSurfaceWidth,
++        IOSurfaceLockOptions, IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceColorSpace,
++        kIOSurfaceHeight, kIOSurfacePixelFormat, kIOSurfaceWidth,
 +    };
 +    use objc2_quartz_core::{CALayer, CATransaction, kCAGravityTopLeft};
 +    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -310,6 +320,12 @@ index 7ed6f921..dd147e59 100644
 +            // SAFETY: the properties are those of a single plane surface.
 +            let surface = unsafe { IOSurfaceRef::new(properties.as_opaque()) }
 +                .ok_or("Error creating an IOSurface")?;
++            // Slint's colours are sRGB, and softbuffer's DeviceRGB images are shown as sRGB.
++            // An untagged surface reaches a wide gamut screen unconverted, which makes its
++            // colours more saturated there.
++            // SAFETY: the key and the colour space name are constants of IOSurface and
++            // Core Graphics.
++            unsafe { surface.set_value(kIOSurfaceColorSpace, kCGColorSpaceSRGB) };
 +            Ok(Self { surface, stale: vec![[0, 0, width, height]] })
 +        }
 +

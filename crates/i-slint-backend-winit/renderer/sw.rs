@@ -363,9 +363,10 @@ mod iosurface {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, Bool};
     use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint};
+    use objc2_core_graphics::kCGColorSpaceSRGB;
     use objc2_io_surface::{
-        IOSurfaceLockOptions, IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceHeight,
-        kIOSurfacePixelFormat, kIOSurfaceWidth,
+        IOSurfaceLockOptions, IOSurfaceRef, kIOSurfaceBytesPerElement, kIOSurfaceColorSpace,
+        kIOSurfaceHeight, kIOSurfacePixelFormat, kIOSurfaceWidth,
     };
     use objc2_quartz_core::{CALayer, CATransaction, kCAGravityTopLeft};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -507,6 +508,12 @@ mod iosurface {
             // SAFETY: the properties are those of a single plane surface.
             let surface = unsafe { IOSurfaceRef::new(properties.as_opaque()) }
                 .ok_or("Error creating an IOSurface")?;
+            // Slint's colours are sRGB, and softbuffer's DeviceRGB images are shown as sRGB.
+            // An untagged surface reaches a wide gamut screen unconverted, which makes its
+            // colours more saturated there.
+            // SAFETY: the key and the colour space name are constants of IOSurface and
+            // Core Graphics.
+            unsafe { surface.set_value(kIOSurfaceColorSpace, kCGColorSpaceSRGB) };
             Ok(Self { surface, stale: vec![[0, 0, width, height]] })
         }
 
