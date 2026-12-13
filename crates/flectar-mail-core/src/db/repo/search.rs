@@ -140,21 +140,32 @@ pub(crate) fn account_set_clause(
     format!("{column} IN ({placeholders})")
 }
 
+/// A LIKE pattern, for use with `ESCAPE '\'`, that finds `text` anywhere,
+/// with any `%` or `_` in it standing for itself.
+fn containing(text: &str) -> String {
+    let escaped = text
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{escaped}%")
+}
+
 /// One operator's predicate over the `m` alias, binding its value. Placeholders
 /// are `?n` keyed off the running `bind` length, so this composes with any
 /// binds already pushed by the caller. `in:anywhere` keeps every message.
 fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>>) -> String {
     match filter {
         Filter::From(from) => {
-            bind.push(Box::new(format!("%{}%", from.to_lowercase())));
+            bind.push(Box::new(containing(&from.to_lowercase())));
             format!(
-                "(LOWER(COALESCE(m.from_addr,'')) LIKE ?{n} OR LOWER(COALESCE(m.from_name,'')) LIKE ?{n})",
+                "(LOWER(COALESCE(m.from_addr,'')) LIKE ?{n} ESCAPE '\\'
+                  OR LOWER(COALESCE(m.from_name,'')) LIKE ?{n} ESCAPE '\\')",
                 n = bind.len()
             )
         }
         Filter::To(to) => {
-            bind.push(Box::new(format!("%{}%", to.to_lowercase())));
-            format!("LOWER(m.to_json) LIKE ?{}", bind.len())
+            bind.push(Box::new(containing(&to.to_lowercase())));
+            format!("LOWER(m.to_json) LIKE ?{} ESCAPE '\\'", bind.len())
         }
         Filter::In(role) => {
             bind.push(Box::new(*role));
@@ -185,11 +196,7 @@ fn filter_clause(filter: &Filter, bind: &mut Vec<Box<dyn rusqlite::types::ToSql>
             format!("m.size < ?{}", bind.len())
         }
         Filter::Filename(name) => {
-            let escaped = name
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_");
-            bind.push(Box::new(format!("%{escaped}%")));
+            bind.push(Box::new(containing(name)));
             format!(
                 "EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id
                          AND LOWER(COALESCE(a.filename,'')) LIKE ?{} ESCAPE '\\')",
@@ -1213,6 +1220,39 @@ mod tests {
         // Words in a boolean query still go through the full-text index.
         assert_eq!(ids("2023 OR zzzzzz"), vec![old]);
         assert!(ids("2023 zzzzzz OR yyyyyy").is_empty());
+    }
+
+    /// A `%` or `_` in an address operator is itself, not any text or letter.
+    #[test]
+    fn address_operators_take_wildcards_literally() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (exact, exact_message) = testutil::seed_message(&c, "a_b@test.dev", "Offer", false);
+        let (other, other_message) = testutil::seed_message(&c, "axb@test.dev", "Offer", false);
+        for (message, to) in [
+            (exact_message, "50%off@test.dev"),
+            (other_message, "50-percent-off@test.dev"),
+        ] {
+            c.execute(
+                "UPDATE messages SET to_json = ?1 WHERE id = ?2",
+                params![format!("[{{\"email\":\"{to}\"}}]"), message],
+            )
+            .unwrap();
+        }
+        let ids = |query: &str| {
+            chronological(&c, &crate::search::parse(query), 20)
+                .unwrap()
+                .iter()
+                .map(|thread| thread.id)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(ids("from:a_b"), vec![exact]);
+        assert_eq!(ids("to:50%off"), vec![exact]);
+        // What they share still finds both.
+        let mut both = ids("from:test.dev");
+        both.sort_unstable();
+        assert_eq!(both, [exact, other]);
     }
 
     #[test]
