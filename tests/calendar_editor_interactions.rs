@@ -854,6 +854,20 @@ fn the_editor_takes_typed_and_picked_times() {
     );
     assert!(labelled(&ui, "Recurrence rule").is_none());
     render(&window, "extras-weekdays");
+    // The interval's unit follows its number. Every weekday and every two
+    // weeks have an interval of their own, so the field leaves with them.
+    let exists = |label: &str| find_label(&ui, label, false).is_some();
+    assert!(exists("week"));
+    ui.global::<CalendarEditorForm>().set_interval("2".into());
+    settle();
+    assert!(exists("weeks") && !exists("week"));
+    for preset in [3, 4] {
+        ui.global::<CalendarEditorForm>().set_repeat_index(preset);
+        settle();
+        assert!(!exists("Repeat interval"), "{preset}");
+    }
+    ui.global::<CalendarEditorForm>().set_interval("1".into());
+    ui.global::<CalendarEditorForm>().set_repeat_index(2);
     // The boxes start on the first day of the week, in one row on desktops.
     ui.global::<DateTimeFields>().set_first_weekday(6);
     settle();

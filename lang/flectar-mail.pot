@@ -567,8 +567,8 @@ msgstr ""
 msgid "Mon"
 msgstr ""
 
-#: ui/app.slint:250 ui/components/calendar-editor-extras.slint:196
-#: ui/app.slint:250 ui/components/calendar-editor-extras.slint:196
+#: ui/app.slint:250 ui/components/calendar-editor-extras.slint:202
+#: ui/app.slint:250 ui/components/calendar-editor-extras.slint:202
 msgid "Monday"
 msgstr ""
 
@@ -578,7 +578,7 @@ msgstr ""
 msgid "Tue"
 msgstr ""
 
-#: ui/app.slint:251 ui/components/calendar-editor-extras.slint:196
+#: ui/app.slint:251 ui/components/calendar-editor-extras.slint:202
 msgid "Tuesday"
 msgstr ""
 
@@ -588,7 +588,7 @@ msgstr ""
 msgid "Wed"
 msgstr ""
 
-#: ui/app.slint:252 ui/components/calendar-editor-extras.slint:196
+#: ui/app.slint:252 ui/components/calendar-editor-extras.slint:202
 msgid "Wednesday"
 msgstr ""
 
@@ -598,7 +598,7 @@ msgstr ""
 msgid "Thu"
 msgstr ""
 
-#: ui/app.slint:253 ui/components/calendar-editor-extras.slint:196
+#: ui/app.slint:253 ui/components/calendar-editor-extras.slint:202
 msgid "Thursday"
 msgstr ""
 
@@ -608,7 +608,7 @@ msgstr ""
 msgid "Fri"
 msgstr ""
 
-#: ui/app.slint:254 ui/components/calendar-editor-extras.slint:196
+#: ui/app.slint:254 ui/components/calendar-editor-extras.slint:202
 msgid "Friday"
 msgstr ""
 
@@ -618,8 +618,8 @@ msgstr ""
 msgid "Sat"
 msgstr ""
 
-#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:196
-#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:196
+#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:202
+#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:202
 msgid "Saturday"
 msgstr ""
 
@@ -629,8 +629,8 @@ msgstr ""
 msgid "Sun"
 msgstr ""
 
-#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:196
-#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:196
+#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:202
+#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:202
 msgid "Sunday"
 msgstr ""
 
@@ -4902,54 +4902,54 @@ msgid ""
 "current timed or all-day mode to preserve them."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:109
+#: ui/components/calendar-editor-extras.slint:111
 msgid "REPEAT"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:112
-#: ui/components/calendar-editor-extras.slint:112
+#: ui/components/calendar-editor-extras.slint:114
+#: ui/components/calendar-editor-extras.slint:114
 msgid "Does not repeat"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:112
-#: ui/components/calendar-editor-extras.slint:112
+#: ui/components/calendar-editor-extras.slint:114
+#: ui/components/calendar-editor-extras.slint:114
 msgid "Daily"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:112
-#: ui/components/calendar-editor-extras.slint:112
+#: ui/components/calendar-editor-extras.slint:114
+#: ui/components/calendar-editor-extras.slint:114
 msgid "Weekly"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:112
-#: ui/components/calendar-editor-extras.slint:112
+#: ui/components/calendar-editor-extras.slint:114
+#: ui/components/calendar-editor-extras.slint:114
 msgid "Every weekday"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:112
-#: ui/components/calendar-editor-extras.slint:112
+#: ui/components/calendar-editor-extras.slint:114
+#: ui/components/calendar-editor-extras.slint:114
 msgid "Every two weeks"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:112
-#: ui/components/calendar-editor-extras.slint:112 ui/device-sync.slint:349
+#: ui/components/calendar-editor-extras.slint:114
+#: ui/components/calendar-editor-extras.slint:114 ui/device-sync.slint:349
 msgid "Monthly"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:112
-#: ui/components/calendar-editor-extras.slint:112 ui/device-sync.slint:354
+#: ui/components/calendar-editor-extras.slint:114
+#: ui/components/calendar-editor-extras.slint:114 ui/device-sync.slint:354
 msgid "Yearly"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:113
+#: ui/components/calendar-editor-extras.slint:115
 msgid "Custom recurrence rule"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:118
+#: ui/components/calendar-editor-extras.slint:120
 msgid "Repeat"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:125
+#: ui/components/calendar-editor-extras.slint:124
 msgid ""
 "This series has separately changed events. Its existing repeating pattern is "
 "preserved."
@@ -4959,249 +4959,261 @@ msgstr ""
 msgid "Repeat every"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:134
+#: ui/components/calendar-editor-extras.slint:138
 msgid "Repeat interval"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:139
-msgid "days"
-msgstr ""
+#: ui/components/calendar-editor-extras.slint:143
+msgctxt "repeat interval"
+msgid "day"
+msgid_plural "days"
+msgstr[0] ""
+msgstr[1] ""
 
-#: ui/components/calendar-editor-extras.slint:140
-msgid "months"
-msgstr ""
+#: ui/components/calendar-editor-extras.slint:144
+msgctxt "repeat interval"
+msgid "month"
+msgid_plural "months"
+msgstr[0] ""
+msgstr[1] ""
 
-#: ui/components/calendar-editor-extras.slint:141
-msgid "years"
-msgstr ""
-
-#: ui/components/calendar-editor-extras.slint:141
-msgid "weeks"
-msgstr ""
+#: ui/components/calendar-editor-extras.slint:145
+msgctxt "repeat interval"
+msgid "year"
+msgid_plural "years"
+msgstr[0] ""
+msgstr[1] ""
 
 #: ui/components/calendar-editor-extras.slint:146
+msgctxt "repeat interval"
+msgid "week"
+msgid_plural "weeks"
+msgstr[0] ""
+msgstr[1] ""
+
+#: ui/components/calendar-editor-extras.slint:152
 msgid "Repeats every two weeks on the selected days."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:151
+#: ui/components/calendar-editor-extras.slint:157
 msgid "On weekdays"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:169
-#: ui/components/calendar-editor-extras.slint:169
+#: ui/components/calendar-editor-extras.slint:175
+#: ui/components/calendar-editor-extras.slint:175
 msgid "Day of the month"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:169
+#: ui/components/calendar-editor-extras.slint:175
 msgid "Weekday of the month"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:173
+#: ui/components/calendar-editor-extras.slint:179
 msgid "Monthly repeat pattern"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:179
+#: ui/components/calendar-editor-extras.slint:185
 msgid "Day from 1 to 31"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:187
+#: ui/components/calendar-editor-extras.slint:193
 msgctxt "monthly weekday ordinal"
 msgid "First"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:187
+#: ui/components/calendar-editor-extras.slint:193
 msgctxt "monthly weekday ordinal"
 msgid "Second"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:187
+#: ui/components/calendar-editor-extras.slint:193
 msgctxt "monthly weekday ordinal"
 msgid "Third"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:187
+#: ui/components/calendar-editor-extras.slint:193
 msgctxt "monthly weekday ordinal"
 msgid "Fourth"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:187
+#: ui/components/calendar-editor-extras.slint:193
 msgctxt "monthly weekday ordinal"
 msgid "Fifth"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:187
+#: ui/components/calendar-editor-extras.slint:193
 msgctxt "monthly weekday ordinal"
 msgid "Last"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:187
+#: ui/components/calendar-editor-extras.slint:193
 msgctxt "monthly weekday ordinal"
 msgid "Second last"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:187
+#: ui/components/calendar-editor-extras.slint:193
 msgctxt "monthly weekday ordinal"
 msgid "Third last"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:187
+#: ui/components/calendar-editor-extras.slint:193
 msgctxt "monthly weekday ordinal"
 msgid "Fourth last"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:187
+#: ui/components/calendar-editor-extras.slint:193
 msgctxt "monthly weekday ordinal"
 msgid "Fifth last"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:191
+#: ui/components/calendar-editor-extras.slint:197
 msgid "Week of the month"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:200
+#: ui/components/calendar-editor-extras.slint:206
 msgid "Monthly weekday"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:210
+#: ui/components/calendar-editor-extras.slint:216
 msgid "Recurrence rule"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:214
+#: ui/components/calendar-editor-extras.slint:220
 msgid ""
 "This pattern cannot be shown with the repeat controls. Its original rule is "
 "kept unless you change it."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:222
+#: ui/components/calendar-editor-extras.slint:228
 msgid "Never ends"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:222
+#: ui/components/calendar-editor-extras.slint:228
 msgid "After a number of events"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:222
+#: ui/components/calendar-editor-extras.slint:228
 msgid "Until a date"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:226
+#: ui/components/calendar-editor-extras.slint:232
 msgid "Repeat ends"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:231
+#: ui/components/calendar-editor-extras.slint:237
 msgid "Number of events"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:244
+#: ui/components/calendar-editor-extras.slint:250
 msgid "Last repeat date"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:245
+#: ui/components/calendar-editor-extras.slint:251
 msgid "Choose last repeat date"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:254
+#: ui/components/calendar-editor-extras.slint:260
 msgid ""
 "New repeating events follow the local clock, including daylight-saving "
 "changes."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:289
+#: ui/components/calendar-editor-extras.slint:295
 msgid "CATEGORIES"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:292
-#: ui/components/calendar-editor-extras.slint:292
+#: ui/components/calendar-editor-extras.slint:298
+#: ui/components/calendar-editor-extras.slint:298
 msgid "Categories"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:293
+#: ui/components/calendar-editor-extras.slint:299
 msgid "Work; Personal"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:300
+#: ui/components/calendar-editor-extras.slint:306
 msgid "Add an existing category"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:302
+#: ui/components/calendar-editor-extras.slint:308
 msgid "Choose an existing category"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:306
+#: ui/components/calendar-editor-extras.slint:312
 msgid "Separate categories with semicolons."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:311
-#: ui/components/calendar-editor-extras.slint:311
+#: ui/components/calendar-editor-extras.slint:317
+#: ui/components/calendar-editor-extras.slint:317
 msgid "REMINDERS"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:312
+#: ui/components/calendar-editor-extras.slint:318
 msgid "No reminders"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:321
-#: ui/components/calendar-editor-extras.slint:321
+#: ui/components/calendar-editor-extras.slint:327
+#: ui/components/calendar-editor-extras.slint:327
 msgid "Reminder"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:328
-#: ui/components/calendar-editor-extras.slint:328
+#: ui/components/calendar-editor-extras.slint:334
+#: ui/components/calendar-editor-extras.slint:334
 msgid "Remove reminder"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:332
+#: ui/components/calendar-editor-extras.slint:338
 msgid "Reminder amount"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:338
+#: ui/components/calendar-editor-extras.slint:344
 msgid "Custom reminder amount"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:339
+#: ui/components/calendar-editor-extras.slint:345
 msgid "Before the event"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:346
+#: ui/components/calendar-editor-extras.slint:352
 msgctxt "reminder amount unit"
 msgid "Minutes"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:346
+#: ui/components/calendar-editor-extras.slint:352
 msgctxt "reminder amount unit"
 msgid "Hours"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:346
+#: ui/components/calendar-editor-extras.slint:352
 msgctxt "reminder amount unit"
 msgid "Days"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:346
+#: ui/components/calendar-editor-extras.slint:352
 msgctxt "reminder amount unit"
 msgid "Weeks"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:350
+#: ui/components/calendar-editor-extras.slint:356
 msgid "Reminder unit"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:355
-#: ui/components/calendar-editor-extras.slint:355
-#: ui/components/calendar-editor-extras.slint:355
+#: ui/components/calendar-editor-extras.slint:361
+#: ui/components/calendar-editor-extras.slint:361
+#: ui/components/calendar-editor-extras.slint:361
 msgid "Add reminder"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:361
+#: ui/components/calendar-editor-extras.slint:367
 msgid "Other alarms from the calendar are kept unless you change the reminders."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:367
+#: ui/components/calendar-editor-extras.slint:373
 msgid "For a repeating event, reminder choices apply to the series."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:371
-#: ui/components/calendar-editor-extras.slint:371
+#: ui/components/calendar-editor-extras.slint:377
+#: ui/components/calendar-editor-extras.slint:377
 msgid "DESCRIPTION"
 msgstr ""
 

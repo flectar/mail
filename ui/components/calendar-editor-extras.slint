@@ -92,6 +92,8 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
     private property <bool> show-until: root.structured && CalendarEditorForm.end-index == 2;
     private property <[string]> day-names: [@tr("Mon"), @tr("Tue"), @tr("Wed"), @tr("Thu"), @tr("Fri"), @tr("Sat"), @tr("Sun")];
     private property <length> field-height: root.compact ? LayoutMetrics.touch-target : LayoutMetrics.medium-control-height;
+    // The interval as a number, for the unit's plural. Zero while it isn't one.
+    private property <int> interval-count: CalendarEditorForm.interval.is-float() ? round(CalendarEditorForm.interval.to-float()) : 0;
     spacing: 8px;
     changed start-date => { CalendarEditorForm.start-date-changed(root.start-date); }
 
@@ -116,30 +118,34 @@ component CalendarRecurrenceEditor inherits VerticalLayout {
         enabled: CalendarEditorForm.recurrence-changeable;
         compact: root.compact;
         accessible-label: @tr("Repeat");
-        selected => {
-            if self.current-index == 4 { CalendarEditorForm.interval = "2"; }
-            CalendarEditorForm.recurrence-error = "";
-        }
+        selected => { CalendarEditorForm.recurrence-error = ""; }
     }
     if !CalendarEditorForm.recurrence-changeable : Text {
         text: @tr("This series has separately changed events. Its existing repeating pattern is preserved.");
         color: AppTheme.muted; font-size: TypeScale.caption; wrap: word-wrap;
     }
-    if root.structured && CalendarEditorForm.repeat-index != 4 : HorizontalLayout {
-        spacing: 8px;
-        Text { text: @tr("Repeat every"); color: AppTheme.heading; vertical-alignment: center; }
-        LineEdit {
-            height: root.field-height;
-            text <=> CalendarEditorForm.interval;
-            input-label: @tr("Repeat interval");
-            enabled: CalendarEditorForm.recurrence-changeable;
-            invalid: CalendarEditorForm.recurrence-error == CalendarEditorForm.validation-error("interval");
-        }
-        Text {
-            text: CalendarEditorForm.repeat-index == 1 ? @tr("days")
-                : CalendarEditorForm.repeat-index == 5 ? @tr("months")
-                : CalendarEditorForm.repeat-index == 6 ? @tr("years") : @tr("weeks");
-            color: AppTheme.heading; vertical-alignment: center;
+    // Every weekday and every two weeks have their own interval.
+    if root.structured && CalendarEditorForm.repeat-index != 3 && CalendarEditorForm.repeat-index != 4 : VerticalLayout {
+        spacing: 4px;
+        Text { text: @tr("Repeat every"); color: AppTheme.secondary; font-size: TypeScale.caption; }
+        HorizontalLayout {
+            spacing: 8px;
+            LineEdit {
+                // Room for the largest interval, 10000.
+                width: 88px;
+                height: root.field-height;
+                text <=> CalendarEditorForm.interval;
+                input-label: @tr("Repeat interval");
+                enabled: CalendarEditorForm.recurrence-changeable;
+                invalid: CalendarEditorForm.recurrence-error == CalendarEditorForm.validation-error("interval");
+            }
+            Text {
+                text: CalendarEditorForm.repeat-index == 1 ? @tr("repeat interval" => "day" | "days" % root.interval-count)
+                    : CalendarEditorForm.repeat-index == 5 ? @tr("repeat interval" => "month" | "months" % root.interval-count)
+                    : CalendarEditorForm.repeat-index == 6 ? @tr("repeat interval" => "year" | "years" % root.interval-count)
+                    : @tr("repeat interval" => "week" | "weeks" % root.interval-count);
+                color: AppTheme.heading; vertical-alignment: center;
+            }
         }
     }
     if CalendarEditorForm.repeat-index == 4 : Text {

@@ -148,8 +148,16 @@ impl RepeatForm {
         };
         form.index = index;
         form.interval = fields.get("INTERVAL").copied().unwrap_or("1").into();
-        if index == 2 && form.interval == "2" {
-            form.index = 4;
+        // Every weekday repeats every week and every two weeks every second
+        // one. The interval field, which neither shows, stays at 1 for them.
+        match (index, form.interval.parse::<u32>()) {
+            (3, Ok(1)) => {}
+            (2 | 3, Ok(2)) => {
+                form.index = 4;
+                form.interval = "1".into();
+            }
+            (3, _) => form.index = 2,
+            _ => {}
         }
         if let Some(count) = fields.get("COUNT") {
             form.end = 1;
@@ -209,17 +217,18 @@ impl RepeatForm {
                 .map_err(|_| "rule")?;
             return Ok(self.custom.clone());
         }
-        // "Every two weeks" is a preset, not a second multiplier on the
-        // interval field. Changing to Weekly exposes that same interval of 2.
-        let interval = if self.index == 4 {
-            2
-        } else {
-            self.interval
+        // Every weekday and every two weeks are presets, not multipliers on
+        // the interval field, which shows for neither.
+        let interval = match self.index {
+            3 => 1,
+            4 => 2,
+            _ => self
+                .interval
                 .trim()
                 .parse::<u32>()
                 .ok()
                 .filter(|n| (1..=10_000).contains(n))
-                .ok_or("interval")?
+                .ok_or("interval")?,
         };
         let mut rule = match self.index {
             1 => "FREQ=DAILY".to_owned(),
@@ -1140,6 +1149,41 @@ mod tests {
         let raw = "FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=10";
         assert_eq!(RepeatForm::from_rule(Some(raw), "2026-12-10").index, 7);
         assert_eq!(RepeatForm::from_rule(Some(raw), "2026-12-10").custom, raw);
+    }
+
+    #[test]
+    fn every_weekday_and_every_two_weeks_keep_their_own_interval() {
+        let open = |rule| RepeatForm::from_rule(Some(rule), "2026-12-10");
+        let every = open("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR");
+        assert_eq!((every.index, every.interval.as_str()), (3, "1"));
+        let mut second = open("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;INTERVAL=2");
+        assert_eq!((second.index, second.interval.as_str()), (4, "1"));
+        assert_eq!(
+            second.rule(false).unwrap(),
+            "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;INTERVAL=2"
+        );
+        let third = open("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;INTERVAL=3");
+        assert_eq!((third.index, third.interval.as_str()), (2, "3"));
+        assert_eq!(
+            third.rule(false).unwrap(),
+            "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;INTERVAL=3"
+        );
+        // The interval field shows for neither preset, so it can't change them.
+        second.interval = "5".into();
+        assert_eq!(
+            second.rule(false).unwrap(),
+            "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;INTERVAL=2"
+        );
+        second.index = 3;
+        assert_eq!(
+            second.rule(false).unwrap(),
+            "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"
+        );
+        assert_eq!(
+            open("FREQ=WEEKLY;INTERVAL=2").interval,
+            "1",
+            "another pattern doesn't start from the preset's 2"
+        );
     }
 
     #[test]
