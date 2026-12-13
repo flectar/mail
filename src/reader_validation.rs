@@ -702,6 +702,8 @@ fn automatic_selection_hydrates_and_reader_controls_are_responsive_and_keyboard_
     app.set_theme_mode("light".into());
     let view_before_settings = app.get_active_view();
     app.set_settings_tab("General".into());
+    // The renderer is on the System tab.
+    app.set_settings_general_tab(3);
     app.invoke_open_settings();
     draw("renderer-settings-desktop", 1280, 900);
     draw("renderer-settings-phone", 390, 844);
