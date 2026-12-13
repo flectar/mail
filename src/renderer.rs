@@ -2352,6 +2352,16 @@ fn html_parser_input(html: &str) -> String {
     format!("<!DOCTYPE html>\n{html}")
 }
 
+/// Whether a web address puts a user name, or a password, before its site,
+/// as https://bank.example@phish.example/ does, which reads as
+/// bank.example and opens phish.example (RFC 3986 §7.6). No valid web
+/// address holds one (the URL Standard's invalid-credentials), so such a
+/// link neither shows as a link nor opens, as an image with one doesn't
+/// load.
+pub(crate) fn hides_its_site(url: &url::Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
+}
+
 fn browser_url(href: &str) -> Option<String> {
     let href = href.trim();
     if href.starts_with('#') {
@@ -2360,9 +2370,10 @@ fn browser_url(href: &str) -> Option<String> {
     let (scheme, _) = href.split_once(':')?;
     let scheme = scheme.to_ascii_lowercase();
     match scheme.as_str() {
-        "http" | "https" | "mailto" | "tel" => {
-            url::Url::parse(href).ok().map(|url| url.to_string())
-        }
+        "http" | "https" | "mailto" | "tel" => url::Url::parse(href)
+            .ok()
+            .filter(|url| !hides_its_site(url))
+            .map(|url| url.to_string()),
         _ => None,
     }
 }
@@ -2658,6 +2669,21 @@ mod tests {
         assert!(rendered.links[0].width > 0.0);
         assert!(rendered.links[0].height > 0.0);
         assert!(rendered.links[0].x >= 0.0 && rendered.links[0].x < 1.0);
+    }
+
+    #[test]
+    fn links_that_hide_their_site_behind_a_user_name_are_not_links() {
+        let rendered = prepare_email_html(
+            r#"<!doctype html><html><body><p>
+            <a href="https://bank.example@phish.example/">https://bank.example</a>
+            <a href="https://user:secret@phish.example/login">Sign in</a>
+            <a href="https://bank.example/">Your bank</a>
+            </p></body></html>"#,
+        )
+        .expect("links should parse");
+
+        assert_eq!(rendered.links.len(), 1);
+        assert_eq!(rendered.links[0].url, "https://bank.example/");
     }
 
     #[test]

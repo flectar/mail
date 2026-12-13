@@ -57,6 +57,10 @@ struct Shown {
     /// The calendar the message carries, whose exceptions a repeating event
     /// skips.
     calendar: Option<String>,
+    /// How many other events the calendar holds, such as the other tickets
+    /// of an order. Occurrences of one event changed on their own don't
+    /// count.
+    more_events: usize,
 }
 
 impl Shown {
@@ -69,8 +73,21 @@ impl Shown {
             .iter()
             .filter(|event| event.uid == uid)
             .min_by_key(|event| (event.recurrence_id_ms.is_some(), event.recurrence_id_ms))?;
+        let more_events = events
+            .iter()
+            .map(|event| event.uid.as_str())
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            - 1;
+        let kind = match InvitationKind::of(shown.method.as_deref()) {
+            // An invitation is to one event (RFC 5546 section 3.2.2), and an
+            // answer to it answers that event alone. Events of others are
+            // only added, as Outlook imports such a file.
+            InvitationKind::Request if more_events > 0 => InvitationKind::Publish,
+            kind => kind,
+        };
         Some(Self {
-            kind: InvitationKind::of(shown.method.as_deref()),
+            kind,
             title: shown.summary.clone(),
             starts_at: shown.starts_at_ms,
             ends_at: shown.ends_at_ms,
@@ -89,6 +106,7 @@ impl Shown {
             dtstamp: shown.dtstamp_ms,
             uid,
             calendar: Some(text),
+            more_events,
         })
     }
 
@@ -126,6 +144,7 @@ impl Shown {
             sequence: version.sequence,
             dtstamp: version.dtstamp,
             calendar: None,
+            more_events: 0,
         }
     }
 
@@ -164,10 +183,11 @@ impl Core {
     /// The event of the invitation a message carries, in the user's
     /// calendar: added to it first when the calendar doesn't have it, as for
     /// an invitation held until answered (`AddInvitations`) or an event
-    /// only shared with the user. An event they removed from the calendar
-    /// before comes back. An event the calendar has changes only when its
-    /// organizer sent the message, as the message's sender verification
-    /// confirms.
+    /// only shared with the user. The other events the message's calendar
+    /// holds are added with it, and events the user removed from the
+    /// calendar before come back. An event the calendar has changes only
+    /// when its organizer sent the message, as the message's sender
+    /// verification confirms.
     pub async fn add_invitation(&self, message_id: i64) -> Result<i64> {
         self.take_invitation(message_id, false).await
     }
@@ -185,9 +205,15 @@ impl Core {
             .read(move |conn| repo::calendar::message_calendar(conn, message_id))
             .await?
             .ok_or_else(|| CoreError::NotFound("invitation".into()))?;
-        let uid = calendar::parse_ics(&text)
+        let mut seen = std::collections::HashSet::new();
+        let uids: Vec<String> = calendar::parse_ics(&text)
+            .into_iter()
+            .map(|event| event.uid)
+            .filter(|uid| seen.insert(uid.clone()))
+            .collect();
+        let uid = uids
             .first()
-            .map(|event| event.uid.clone())
+            .cloned()
             .ok_or_else(|| CoreError::NotFound("invitation".into()))?;
         let (account_id, own, from, confirmed) = self
             .db
@@ -216,10 +242,12 @@ impl Core {
             .calendar_db
             .write(move |conn| {
                 let tx = conn.transaction()?;
-                if let Some(removed) = repo::calendar::version(&tx, account_id, &uid)?
-                    .filter(|stored| stored.deleted && stored.event.calendar_id.is_none())
-                {
-                    repo::calendar::hard_delete(&tx, removed.event.id)?;
+                for uid in &uids {
+                    if let Some(removed) = repo::calendar::version(&tx, account_id, uid)?
+                        .filter(|stored| stored.deleted && stored.event.calendar_id.is_none())
+                    {
+                        repo::calendar::hard_delete(&tx, removed.event.id)?;
+                    }
                 }
                 // The user chose to add or answer this message, so an event
                 // the calendar doesn't have joins it. One it has changes only
@@ -492,6 +520,7 @@ impl Core {
             answer,
             kept_out,
             conflicts,
+            more_events: shown.more_events,
         }))
     }
 

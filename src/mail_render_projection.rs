@@ -501,14 +501,18 @@ pub(super) fn open_email_link(opener: &ExternalUrlOpener, url: &str) -> Result<(
 
 /// `url` without the blanks around it, if it is a kind of link the app has
 /// the system open: a web page, an address to write to or a number to call.
+/// Not a web address that hides its site (see [`renderer::hides_its_site`]),
+/// or one that can't be read to tell.
 pub(crate) fn external_link(url: &str) -> Option<&str> {
     let url = url.trim();
     let (scheme, _) = url.split_once(':')?;
-    matches!(
-        scheme.to_ascii_lowercase().as_str(),
-        "http" | "https" | "mailto" | "tel"
-    )
-    .then_some(url)
+    match scheme.to_ascii_lowercase().as_str() {
+        "http" | "https" => url::Url::parse(url)
+            .is_ok_and(|parsed| !renderer::hides_its_site(&parsed))
+            .then_some(url),
+        "mailto" | "tel" => Some(url),
+        _ => None,
+    }
 }
 
 pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEmailRenderer>>) {
