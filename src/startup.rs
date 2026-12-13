@@ -676,8 +676,9 @@ pub(crate) struct DeviceSyncUpdates {
     pub(crate) accounts_changed: bool,
     /// Another device blocked a sender, or stopped blocking one.
     pub(crate) blocked_changed: bool,
-    /// Events were lost, so the accounts are read again, without saying
-    /// another device changed them.
+    /// Events were lost, or shared mailboxes came or went as their server
+    /// shares them, so the accounts are read again, without saying another
+    /// device changed them.
     pub(crate) accounts_reread: bool,
 }
 
@@ -967,6 +968,17 @@ pub(crate) fn spawn_core_event_listener(
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .device_sync
                         .blocked_changed = true;
+                    true
+                }
+                // Shared mailboxes their server started or stopped sharing:
+                // the accounts and the mail lists are read again, quietly.
+                Ok(CoreEvent::SharedMailboxesChanged) => {
+                    accounts_changed.note();
+                    let mut pending = pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    pending.all_mail_changed = true;
+                    pending.device_sync.accounts_reread = true;
                     true
                 }
                 Ok(CoreEvent::AccountsChanged) => {

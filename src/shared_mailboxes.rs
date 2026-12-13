@@ -1,6 +1,6 @@
-//! Microsoft 365 shared mailboxes: Settings → Accounts adds one to a work or
-//! school Outlook account, whose sign-in opens it
-//! (`flectar_mail_core::shared_mailboxes`).
+//! Shared mailboxes: Settings → Accounts adds a Microsoft 365 one to a work
+//! or school Outlook account, or one its server shares to a JMAP account,
+//! whose sign-in opens it (`flectar_mail_core::shared_mailboxes`).
 
 use super::*;
 use flectar_mail_core::shared_mailboxes::SharedMailboxRefusal;
@@ -45,7 +45,7 @@ pub(super) fn install(
             let updates = ui_tasks.clone();
             runtime.spawn(async move {
                 let result = core
-                    .add_microsoft_shared_mailbox(i64::from(owner_id), &address)
+                    .add_shared_mailbox(i64::from(owner_id), &address)
                     .await;
                 if let Ok(Ok(account)) = &result {
                     let _ = updates
@@ -98,16 +98,15 @@ fn show(
     ui.set_error(translated(app, &message));
 }
 
-/// Why the shared mailbox at `address` wasn't added to the Outlook account
-/// `owner`.
+/// Why the shared mailbox at `address` wasn't added to the account `owner`.
 fn refusal_message(refusal: SharedMailboxRefusal, owner: &str, address: &str) -> UiMessage {
     match refusal {
         SharedMailboxRefusal::NotAnAddress => {
             UiMessage::plain("Enter the shared mailbox's email address.")
         }
-        SharedMailboxRefusal::NotWorkAccount => {
-            UiMessage::plain("Only work or school Outlook accounts open shared mailboxes.")
-        }
+        SharedMailboxRefusal::NotWorkAccount => UiMessage::plain(
+            "Only work or school Outlook accounts and JMAP accounts open shared mailboxes.",
+        ),
         SharedMailboxRefusal::OwnAddress => {
             UiMessage::plain("That's this account's own address. Enter the shared mailbox's.")
         }
@@ -127,6 +126,20 @@ fn refusal_message(refusal: SharedMailboxRefusal, owner: &str, address: &str) ->
         ),
         SharedMailboxRefusal::Refused => UiMessage::detail(
             "Microsoft refused to open {}. Check the address, and that this account has Full Access to it.",
+            address,
+        ),
+        SharedMailboxRefusal::NotShared(shared) if shared.is_empty() => UiMessage::arguments(
+            "The server doesn't share a mailbox at {} with {}. Check the address, or ask the server's administrator to share it.",
+            address,
+            owner,
+        ),
+        SharedMailboxRefusal::NotShared(shared) => UiMessage::arguments(
+            "The server doesn't share a mailbox at {} with this account. It shares {}.",
+            address,
+            shared.join(", "),
+        ),
+        SharedMailboxRefusal::ReadOnly => UiMessage::detail(
+            "The server shares {} with this account for reading only. Flectar Mail opens a shared mailbox it can change and send from.",
             address,
         ),
     }
@@ -151,5 +164,17 @@ mod tests {
             "Microsoft signed in megan@contoso.test but didn't open sales@contoso.test."
         ));
         assert!(english(SharedMailboxRefusal::Refused).contains("sales@contoso.test"));
+        assert_eq!(
+            english(SharedMailboxRefusal::NotShared(vec![
+                "team@contoso.test".into(),
+                "help@contoso.test".into()
+            ])),
+            "The server doesn't share a mailbox at sales@contoso.test with this account. It shares team@contoso.test, help@contoso.test."
+        );
+        assert!(
+            english(SharedMailboxRefusal::NotShared(Vec::new()))
+                .starts_with("The server doesn't share a mailbox at sales@contoso.test with megan@contoso.test.")
+        );
+        assert!(english(SharedMailboxRefusal::ReadOnly).contains("sales@contoso.test"));
     }
 }

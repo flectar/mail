@@ -329,10 +329,12 @@ pub struct MailConnectionSettings {
     /// the standard [`crate::net::timeouts::STANDARD`] (#252).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_timeout_secs: Option<u32>,
-    /// For a Microsoft 365 shared mailbox, the address of the Outlook
-    /// account it was added from. The mailbox opens with that account's
-    /// sign-in and keeps no tokens of its own, while
-    /// [`AccountConfig::email`] and `username` hold the shared address.
+    /// For a shared mailbox, the address of the account it was added from,
+    /// whose sign-in opens it: a Microsoft 365 one keeps no tokens of its
+    /// own, and [`AccountConfig::email`] and `username` hold the shared
+    /// address; a JMAP one keeps no password of its own, and
+    /// [`AccountConfig::jmap_account_id`] names the shared account in that
+    /// account's JMAP Session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_login_email: Option<String>,
 }
@@ -636,6 +638,11 @@ pub struct AccountSettings {
     /// in before it was kept have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub microsoft_tenant: Option<String>,
+    /// For a JMAP account, the shared accounts of its Session, by id, whose
+    /// shared mailbox the user removed. They aren't added again by
+    /// themselves, only from Add shared mailbox.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub declined_shared_accounts: std::collections::BTreeSet<String>,
 }
 
 /// The tenant of every personal Microsoft account (Outlook.com, Hotmail),
@@ -704,6 +711,7 @@ impl AccountSettings {
             copies: AutomaticCopies::default(),
             identity_copies: std::collections::BTreeMap::new(),
             microsoft_tenant: None,
+            declined_shared_accounts: std::collections::BTreeSet::new(),
         }
     }
 
@@ -1195,8 +1203,10 @@ impl AccountConfig {
             .unwrap_or(&self.username)
     }
 
-    /// Whether this is a Microsoft 365 shared mailbox, which opens with the
-    /// sign-in of the Outlook account it was added from.
+    /// Whether this is a shared mailbox, which opens with the sign-in of the
+    /// account it was added from: a Microsoft 365 one with its Outlook
+    /// account's, a JMAP one with the password of the account whose JMAP
+    /// Session shares it.
     pub fn is_shared_mailbox(&self) -> bool {
         self.shared_mailbox_owner().is_some()
     }
@@ -1213,18 +1223,35 @@ impl AccountConfig {
     }
 
     /// Whether shared mailboxes can be added from this account: a work or
-    /// school Microsoft 365 account that signs in with Microsoft. Personal
-    /// Microsoft accounts have none.
+    /// school Microsoft 365 account that signs in with Microsoft, or a JMAP
+    /// account, whose Session may list mail accounts shared with it.
+    /// Personal Microsoft accounts have none.
     pub fn opens_shared_mailboxes(&self) -> bool {
-        self.provider == Provider::Microsoft
-            && self.auth_kind == AuthKind::Oauth2
-            && self.mail_protocol == MailProtocol::Imap
-            && !self.is_shared_mailbox()
-            && !self.personal_microsoft_account()
+        if self.is_shared_mailbox() {
+            return false;
+        }
+        self.opens_jmap_shared_mailboxes()
+            || self.provider == Provider::Microsoft
+                && self.auth_kind == AuthKind::Oauth2
+                && self.mail_protocol == MailProtocol::Imap
+                && !self.personal_microsoft_account()
     }
 
-    /// For a Microsoft 365 shared mailbox, the address of the Outlook account
-    /// whose sign-in opens it.
+    /// Whether this is a JMAP account, which signs in with a password.
+    fn opens_jmap_shared_mailboxes(&self) -> bool {
+        self.provider == Provider::Generic
+            && self.auth_kind == AuthKind::Password
+            && self.mail_protocol == MailProtocol::Jmap
+    }
+
+    /// Whether this is a JMAP shared mailbox: a mail account another JMAP
+    /// account's Session shares with it, opened with that account's password.
+    pub fn jmap_shared_mailbox(&self) -> bool {
+        self.mail_protocol == MailProtocol::Jmap && self.is_shared_mailbox()
+    }
+
+    /// For a shared mailbox, the address of the account whose sign-in opens
+    /// it.
     pub fn shared_mailbox_owner(&self) -> Option<&str> {
         self.settings
             .connection
@@ -1234,12 +1261,17 @@ impl AccountConfig {
             .filter(|owner| !owner.is_empty())
     }
 
-    /// Whether this is the Outlook account that `shared`, a Microsoft 365
-    /// shared mailbox, was added from, whose sign-in opens it.
+    /// Whether this is the account that `shared`, a shared mailbox, was added
+    /// from, whose sign-in opens it: the Outlook account of a Microsoft 365
+    /// one, or the JMAP account of a JMAP one.
     pub fn opens_shared_mailbox(&self, shared: &AccountConfig) -> bool {
         shared.shared_mailbox_owner().is_some_and(|owner| {
-            self.provider == Provider::Microsoft
-                && self.auth_kind == AuthKind::Oauth2
+            let same_kind = if shared.mail_protocol == MailProtocol::Jmap {
+                self.opens_jmap_shared_mailboxes()
+            } else {
+                self.provider == Provider::Microsoft && self.auth_kind == AuthKind::Oauth2
+            };
+            same_kind
                 && !self.is_shared_mailbox()
                 && crate::accounts::same_mailbox(&self.email, owner)
         })
@@ -1301,6 +1333,11 @@ pub struct PortableAccountConfig {
     pub username: String,
     #[serde(default)]
     pub jmap_url: String,
+    /// The shared account a JMAP shared mailbox opens in its owner's JMAP
+    /// Session. Other accounts leave it out: they find their own account
+    /// when they first connect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jmap_account_id: Option<String>,
     pub incoming_host: String,
     pub incoming_port: u16,
     pub smtp_host: String,
@@ -1319,6 +1356,10 @@ impl From<&AccountConfig> for PortableAccountConfig {
             mail_protocol: config.mail_protocol,
             username: config.username.clone(),
             jmap_url: config.jmap_url.clone(),
+            jmap_account_id: config
+                .jmap_shared_mailbox()
+                .then(|| config.jmap_account_id.clone())
+                .flatten(),
             incoming_host: config.incoming_host.clone(),
             incoming_port: config.incoming_port,
             smtp_host: config.smtp_host.clone(),

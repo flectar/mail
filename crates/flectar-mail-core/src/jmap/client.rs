@@ -1,3 +1,4 @@
+use crate::accounts::credentials::{self, CredentialStoreHandle, Slot};
 use crate::error::{CoreError, LimitKind, Result};
 use crate::models::AccountConfig;
 use crate::net::{self, proxy::Owner};
@@ -382,6 +383,89 @@ pub async fn connect(config: &AccountConfig, secret: &str) -> Result<ConnectedCl
         ),
     )
     .await
+}
+
+/// Connect `config` with the password it signs in with: its own, or for a
+/// shared mailbox, that of the account it was added from, whose login and
+/// server it takes too. A shared mailbox stays on its own account in that
+/// account's Session, and keeps no password of its own.
+pub(crate) async fn connect_signed_in(
+    db: &crate::db::Db,
+    credentials: &CredentialStoreHandle,
+    config: &AccountConfig,
+) -> Result<ConnectedClient> {
+    let (signs_in, secret) = sign_in(db, credentials, config).await?;
+    connect(&signs_in, &secret).await
+}
+
+/// How `config` signs in to its JMAP server: the account with the login and
+/// server it uses, and the password. A shared mailbox takes those of the
+/// account it was added from, and keeps its own address and shared account.
+pub(crate) async fn sign_in(
+    db: &crate::db::Db,
+    credentials: &CredentialStoreHandle,
+    config: &AccountConfig,
+) -> Result<(AccountConfig, String)> {
+    if !config.is_shared_mailbox() {
+        let secret =
+            credentials::load_async(credentials.clone(), config.id, Slot::Password).await?;
+        return Ok((config.clone(), secret));
+    }
+    // Without its own account, the Session's primary one would open: the
+    // owner's own mail.
+    if config.jmap_account_id.is_none() {
+        return Err(CoreError::Jmap(format!(
+            "the shared mailbox {} doesn't name its account on the server; add it again",
+            config.email
+        )));
+    }
+    let shared = config.clone();
+    let owner = db
+        .read(move |conn| crate::db::repo::accounts::sign_in_owner(conn, &shared))
+        .await?
+        .ok_or_else(|| CoreError::NotFound(format!("the account that opens {}", config.email)))?;
+    let secret = credentials::load_async(credentials.clone(), owner.id, Slot::Password).await?;
+    let signs_in = AccountConfig {
+        username: owner.username,
+        jmap_url: owner.jmap_url,
+        ..config.clone()
+    };
+    Ok((signs_in, secret))
+}
+
+/// The mail accounts of `connected`'s Session besides the one it opened, such
+/// as a team's, which the server shares with the user who signed in.
+pub fn other_mail_accounts(connected: &ConnectedClient) -> Vec<SessionMailAccount> {
+    let session = connected.client.session();
+    let mut accounts = session
+        .accounts()
+        .filter(|id| **id != connected.account_id)
+        .filter_map(|id| {
+            let account = session.account(id)?;
+            account.capability(MAIL_CAPABILITY)?;
+            Some(SessionMailAccount {
+                id: id.clone(),
+                name: account.name().trim().to_owned(),
+                personal: account.is_personal(),
+                opens: account_is_eligible(&session, id),
+            })
+        })
+        .collect::<Vec<_>>();
+    accounts.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    accounts
+}
+
+/// A mail account a JMAP Session lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionMailAccount {
+    pub id: String,
+    /// What the server calls it, usually its address.
+    pub name: String,
+    /// Whether it's the user's own, rather than shared with them.
+    pub personal: bool,
+    /// Whether Flectar Mail can open it: it can be written to, and mail sent
+    /// from it.
+    pub opens: bool,
 }
 
 /// Connect through the app's proxy settings.

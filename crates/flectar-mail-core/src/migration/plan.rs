@@ -875,6 +875,7 @@ fn draft(
             mail_protocol: mapping.mail_protocol,
             username: mapping.username,
             jmap_url: String::new(),
+            jmap_account_id: None,
             incoming_host: mapping.incoming_host,
             incoming_port: mapping.incoming_port,
             smtp_host: mapping.smtp_host,

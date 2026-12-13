@@ -1,5 +1,7 @@
 use super::*;
-use crate::accounts::credentials::{CredentialStoreHandle, DevelopmentFileCredentialStore};
+use crate::accounts::credentials::{
+    self, CredentialStoreHandle, DevelopmentFileCredentialStore, Slot,
+};
 use crate::config::Paths;
 use crate::db::Db;
 use crate::events::EventBus;

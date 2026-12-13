@@ -55,10 +55,11 @@ pub(crate) fn schema(collection: &str) -> Option<u32> {
     }
 }
 
-/// The schema of a Microsoft 365 shared mailbox's account record. It opens
-/// with another account's sign-in, which versions before it don't know of:
-/// they would add it as an account that signs in itself and never can, so
-/// they leave its record alone.
+/// The schema of a shared mailbox's account record. It opens with another
+/// account's sign-in, which versions before it don't know of: they would add
+/// it as an account that signs in itself and never can, so they leave its
+/// record alone. Versions that know only Microsoft 365 shared mailboxes
+/// leave a JMAP one alone too, as it fails their validation.
 const SHARED_MAILBOX_SCHEMA: u32 = 2;
 
 /// The newest schema of `collection` this version reads, which for accounts
@@ -1101,7 +1102,8 @@ fn apply_account(
                     mail_protocol: config.mail_protocol,
                     username: config.username.trim(),
                     jmap_url: config.jmap_url.trim(),
-                    jmap_account_id: None,
+                    // A JMAP shared mailbox's account in its owner's Session.
+                    jmap_account_id: config.jmap_account_id.as_deref(),
                     incoming_host: config.incoming_host.trim(),
                     incoming_port: config.incoming_port,
                     smtp_host: config.smtp_host.trim(),

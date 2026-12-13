@@ -511,6 +511,11 @@ pub(super) fn apply_connected_accounts(
                     .unwrap_or_else(|| config.username.clone())
                     .into(),
                 opened_with: config.shared_mailbox_owner().unwrap_or_default().into(),
+                opened_with_id: configs
+                    .values()
+                    .find(|owner| owner.opens_shared_mailbox(config))
+                    .and_then(|owner| i32::try_from(owner.id).ok())
+                    .unwrap_or(-1),
                 opens_shared_mailboxes: config.opens_shared_mailboxes(),
                 shared_mailbox_count: i32::try_from(
                     configs

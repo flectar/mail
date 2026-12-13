@@ -1,6 +1,5 @@
 //! Durable JMAP Mail synchronization and submission actor.
 
-use crate::accounts::credentials::{self, Slot};
 use crate::db::repo;
 use crate::db::repo::messages::NewMessage;
 use crate::error::{CoreError, Result};
@@ -149,9 +148,7 @@ async fn sync_sender_identities(
 }
 
 async fn connect(ctx: &SyncCtx, config: &AccountConfig) -> Result<ConnectedClient> {
-    let secret =
-        credentials::load_async(ctx.credentials.clone(), config.id, Slot::Password).await?;
-    client::connect(config, &secret).await
+    client::connect_signed_in(&ctx.db, &ctx.credentials, config).await
 }
 
 async fn actor(
@@ -229,6 +226,17 @@ async fn actor(
                 _ => {
                     let connected = connect(&ctx, &config).await?;
                     persist_session(&ctx, config.id, &connected).await?;
+                    // What the server shares with the account comes with
+                    // each Session, and its shared mailboxes follow it. A
+                    // shared mailbox's own Session is its owner's.
+                    if !config.is_shared_mailbox() {
+                        ctx.bus.emit(CoreEvent::SharedAccountsListed(Box::new(
+                            crate::events::SharedAccountsListed {
+                                account_id: config.id,
+                                accounts: client::other_mail_accounts(&connected),
+                            },
+                        )));
+                    }
                     connected
                 }
             };
@@ -301,7 +309,14 @@ async fn actor(
                 (Some(connected), interval.map(pacing::varied))
             }
             Err(error @ (CoreError::Auth(_) | CoreError::NeedsReauth)) => {
-                set_state(&ctx, config.id, "needs_reauth").await;
+                // A shared mailbox says why: the account it opens with was
+                // refused, or the server no longer shares it.
+                if config.is_shared_mailbox() {
+                    let message = crate::shared_mailboxes::sync_failure(&config, &error);
+                    set_state_error(&ctx, config.id, "needs_reauth", &message).await;
+                } else {
+                    set_state(&ctx, config.id, "needs_reauth").await;
+                }
                 finish_waiters(&mut waiters, Err(error.to_string()));
                 (None, interval.map(pacing::varied))
             }

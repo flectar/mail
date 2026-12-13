@@ -1228,6 +1228,12 @@ export component SettingsDialog inherits Rectangle {
             && (!root.account_sends_mail || (root.smtp_host != "" && root.smtp_port != ""))));
 
     function edit-account(account: AccountRow) {
+        // A JMAP shared mailbox opens with the password of the account it
+        // was added from, whose card edits it.
+        if account.provider == "generic" && account.opened_with != "" && account.opened_with_id > 0 {
+            root.sign-in-account = account.opened_with_id;
+            return;
+        }
         if account.provider == "generic" {
             root.account_email = account.email;
             root.account_username = account.username;
@@ -1387,6 +1393,7 @@ export component SettingsDialog inherits Rectangle {
         SharedMailboxes.address = "";
         SharedMailboxes.error = "";
         SharedMailboxes.account-email = account.email;
+        SharedMailboxes.microsoft = account.provider == "microsoft";
         SharedMailboxes.account-id = account.id;
     }
 
@@ -3281,7 +3288,8 @@ export component SettingsDialog inherits Rectangle {
                                 // Which folders show (#253): Gmail's labels are its own.
                                 private property <bool> has-shown-folders: account.mail_protocol == "imap" || account.mail_protocol == "jmap" || account.mail_protocol == "pop3";
                                 // Work and school Outlook accounts add the shared mailboxes
-                                // they have Full Access to.
+                                // they have Full Access to, and JMAP accounts those their
+                                // server shares with them.
                                 private property <bool> has-shared-mailboxes: account.opens_shared_mailboxes;
                                 // Gmail's servers keep the standard wait.
                                 private property <bool> has-timeout: account.mail_protocol == "imap" || account.mail_protocol == "pop3" || account.mail_protocol == "jmap";
@@ -3790,8 +3798,8 @@ export component SettingsDialog inherits Rectangle {
                                                     clicked => { root.open-folders(account, account-index); }
                                                 }
                                             }
-                                            // Microsoft 365 shared mailboxes, which open with this
-                                            // account's sign-in.
+                                            // Shared mailboxes, which open with this account's
+                                            // sign-in.
                                             shared-row := Rectangle {
                                                 visible: drop-target.has-shared-mailboxes;
                                                 x: drop-target.content-x;
