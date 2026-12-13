@@ -2552,7 +2552,7 @@ async fn store_resources(
                             &tx,
                             account_id,
                             Some(&resource.thread_id),
-                            &crate::mime::normalize_subject(&resource.headers.subject),
+                            &crate::mime::base_subject(&resource.headers.subject),
                         )?,
                     };
 

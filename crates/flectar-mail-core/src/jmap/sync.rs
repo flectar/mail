@@ -1706,7 +1706,7 @@ async fn persist_emails(
                             &tx,
                             account_id,
                             &remote_thread,
-                            &crate::mime::normalize_subject(&subject),
+                            &crate::mime::base_subject(&subject),
                         )?,
                     },
                 };
