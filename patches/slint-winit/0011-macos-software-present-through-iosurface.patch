@@ -58,7 +58,7 @@ index 7d629f20..a2b42be9 100644
  
  [target.'cfg(target_os = "windows")'.dependencies.arboard]
 diff --git a/crates/i-slint-backend-winit/renderer/sw.rs b/crates/i-slint-backend-winit/renderer/sw.rs
-index 7ed6f921..9d970166 100644
+index 7ed6f921..004ea57c 100644
 --- a/crates/i-slint-backend-winit/renderer/sw.rs
 +++ b/crates/i-slint-backend-winit/renderer/sw.rs
 @@ -26,6 +26,9 @@ pub struct WinitSoftwareRenderer {
@@ -80,7 +80,7 @@ index 7ed6f921..9d970166 100644
          }))
      }
  
-@@ -145,6 +150,30 @@ impl WinitSoftwareRenderer {
+@@ -145,6 +150,33 @@ impl WinitSoftwareRenderer {
          self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
          Ok(false)
      }
@@ -92,11 +92,14 @@ index 7ed6f921..9d970166 100644
 +        &self,
 +        width: NonZeroU32,
 +        height: NonZeroU32,
-+    ) -> Result<bool, PlatformError> {
++    ) -> Result<Option<DrawOutcome>, PlatformError> {
 +        let mut layer = self.layer.borrow_mut();
-+        let Some(presenter) = layer.as_mut() else { return Ok(false) };
-+        let Err(error) = presenter.render(&self.renderer, width, height) else {
-+            return Ok(true);
++        let Some(presenter) = layer.as_mut() else { return Ok(None) };
++        let error = match presenter.render(&self.renderer, width, height) {
++            Ok(true) => return Ok(Some(DrawOutcome::Success)),
++            // The window server holds every surface, so the frame waits for the next redraw.
++            Ok(false) => return Ok(Some(DrawOutcome::Skipped)),
++            Err(error) => error,
 +        };
 +        i_slint_core::debug_log!(
 +            "Slint: Presenting through IOSurface failed, using softbuffer: {error}"
@@ -106,24 +109,24 @@ index 7ed6f921..9d970166 100644
 +        drop(layer);
 +        self.create_surface(winit_window)?;
 +        self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
-+        Ok(false)
++        Ok(None)
 +    }
  }
  
  impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
-@@ -162,6 +191,11 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+@@ -162,6 +194,11 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
              return Ok(DrawOutcome::Success);
          }
  
 +        #[cfg(target_os = "macos")]
-+        if self.render_to_layer(width, height)? {
-+            return Ok(DrawOutcome::Success);
++        if let Some(outcome) = self.render_to_layer(width, height)? {
++            return Ok(outcome);
 +        }
 +
          let mut borrowed_surface = self.surface.borrow_mut();
          let Some(surface) = borrowed_surface.as_mut() else {
              // Nothing to render
-@@ -243,10 +277,18 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+@@ -243,10 +280,18 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
          &self.renderer
      }
  
@@ -143,7 +146,7 @@ index 7ed6f921..9d970166 100644
      }
  
      fn resume(
-@@ -280,6 +322,22 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+@@ -280,6 +325,22 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
              }
          }
  
@@ -166,7 +169,7 @@ index 7ed6f921..9d970166 100644
          self.create_surface(winit_window.clone())?;
  
          Ok(winit_window)
-@@ -288,12 +346,286 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
+@@ -288,12 +349,296 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
      fn suspend(&self) -> Result<(), PlatformError> {
          #[cfg(target_os = "windows")]
          drop(self.swap_chain.borrow_mut().take());
@@ -206,7 +209,7 @@ index 7ed6f921..9d970166 100644
 +
 +    use super::SoftBufferPixel;
 +
-+    /// Surfaces the window server may still hold, beyond which the oldest one is drawn into.
++    /// Surfaces the window server may still hold, beyond which a frame waits for one.
 +    const MAX_SURFACES: usize = 3;
 +    /// Stale rectangles a surface keeps before they are merged into one.
 +    const MAX_STALE: usize = 8;
@@ -223,6 +226,8 @@ index 7ed6f921..9d970166 100644
 +        frame: Vec<SoftBufferPixel>,
 +        /// The least recently presented first.
 +        surfaces: Vec<Surface>,
++        /// A frame drawn while the window server held every surface, still to be presented.
++        pending: bool,
 +    }
 +
 +    struct Surface {
@@ -256,6 +261,7 @@ index 7ed6f921..9d970166 100644
 +                size: (0, 0),
 +                frame: Vec::new(),
 +                surfaces: Vec::new(),
++                pending: false,
 +            })
 +        }
 +
@@ -268,27 +274,31 @@ index 7ed6f921..9d970166 100644
 +            self.size = (0, 0);
 +            self.frame = Vec::new();
 +            self.surfaces = Vec::new();
++            self.pending = false;
 +        }
 +
++        /// Returns false when the frame waits for the next redraw, because the window server
++        /// holds every surface.
 +        pub fn render(
 +            &mut self,
 +            renderer: &SoftwareRenderer,
 +            width: NonZeroU32,
 +            height: NonZeroU32,
-+        ) -> Result<(), String> {
++        ) -> Result<bool, String> {
 +            let size = (width.get() as usize, height.get() as usize);
 +            if size != self.size {
 +                self.size = size;
 +                self.frame = vec![SoftBufferPixel(0); size.0 * size.1];
 +                self.surfaces.clear();
++                self.pending = false;
 +                renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
 +            } else {
 +                renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
 +            }
 +            let region = renderer.render(&mut self.frame, size.0);
 +            let damage = damage(region.iter(), size);
-+            if damage.is_empty() {
-+                return Ok(());
++            if damage.is_empty() && !self.pending {
++                return Ok(true);
 +            }
 +            for surface in &mut self.surfaces {
 +                add_stale(&mut surface.stale, &damage);
@@ -300,10 +310,13 @@ index 7ed6f921..9d970166 100644
 +                    self.surfaces.push(Surface::new(size)?);
 +                    self.surfaces.len() - 1
 +                }
-+                // shortcut: drawing into a surface on screen can show part of the new frame,
-+                // only when the window server holds every surface; add one if that shows.
-+                None => 0,
++                // Drawing into a surface on screen could show part of the new frame.
++                None => {
++                    self.pending = true;
++                    return Ok(false);
++                }
 +            };
++            self.pending = false;
 +            let mut surface = self.surfaces.remove(index);
 +            surface.copy_from(&self.frame, size)?;
 +
@@ -318,7 +331,7 @@ index 7ed6f921..9d970166 100644
 +            unsafe { self.layer.setContents(Some(contents)) };
 +            CATransaction::commit();
 +            self.surfaces.push(surface);
-+            Ok(())
++            Ok(true)
 +        }
 +    }
 +

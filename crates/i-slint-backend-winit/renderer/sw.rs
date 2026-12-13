@@ -158,11 +158,14 @@ impl WinitSoftwareRenderer {
         &self,
         width: NonZeroU32,
         height: NonZeroU32,
-    ) -> Result<bool, PlatformError> {
+    ) -> Result<Option<DrawOutcome>, PlatformError> {
         let mut layer = self.layer.borrow_mut();
-        let Some(presenter) = layer.as_mut() else { return Ok(false) };
-        let Err(error) = presenter.render(&self.renderer, width, height) else {
-            return Ok(true);
+        let Some(presenter) = layer.as_mut() else { return Ok(None) };
+        let error = match presenter.render(&self.renderer, width, height) {
+            Ok(true) => return Ok(Some(DrawOutcome::Success)),
+            // The window server holds every surface, so the frame waits for the next redraw.
+            Ok(false) => return Ok(Some(DrawOutcome::Skipped)),
+            Err(error) => error,
         };
         i_slint_core::debug_log!(
             "Slint: Presenting through IOSurface failed, using softbuffer: {error}"
@@ -172,7 +175,7 @@ impl WinitSoftwareRenderer {
         drop(layer);
         self.create_surface(winit_window)?;
         self.renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
-        Ok(false)
+        Ok(None)
     }
 }
 
@@ -192,8 +195,8 @@ impl super::WinitCompatibleRenderer for WinitSoftwareRenderer {
         }
 
         #[cfg(target_os = "macos")]
-        if self.render_to_layer(width, height)? {
-            return Ok(DrawOutcome::Success);
+        if let Some(outcome) = self.render_to_layer(width, height)? {
+            return Ok(outcome);
         }
 
         let mut borrowed_surface = self.surface.borrow_mut();
@@ -382,7 +385,7 @@ mod iosurface {
 
     use super::SoftBufferPixel;
 
-    /// Surfaces the window server may still hold, beyond which the oldest one is drawn into.
+    /// Surfaces the window server may still hold, beyond which a frame waits for one.
     const MAX_SURFACES: usize = 3;
     /// Stale rectangles a surface keeps before they are merged into one.
     const MAX_STALE: usize = 8;
@@ -399,6 +402,8 @@ mod iosurface {
         frame: Vec<SoftBufferPixel>,
         /// The least recently presented first.
         surfaces: Vec<Surface>,
+        /// A frame drawn while the window server held every surface, still to be presented.
+        pending: bool,
     }
 
     struct Surface {
@@ -432,6 +437,7 @@ mod iosurface {
                 size: (0, 0),
                 frame: Vec::new(),
                 surfaces: Vec::new(),
+                pending: false,
             })
         }
 
@@ -444,27 +450,31 @@ mod iosurface {
             self.size = (0, 0);
             self.frame = Vec::new();
             self.surfaces = Vec::new();
+            self.pending = false;
         }
 
+        /// Returns false when the frame waits for the next redraw, because the window server
+        /// holds every surface.
         pub fn render(
             &mut self,
             renderer: &SoftwareRenderer,
             width: NonZeroU32,
             height: NonZeroU32,
-        ) -> Result<(), String> {
+        ) -> Result<bool, String> {
             let size = (width.get() as usize, height.get() as usize);
             if size != self.size {
                 self.size = size;
                 self.frame = vec![SoftBufferPixel(0); size.0 * size.1];
                 self.surfaces.clear();
+                self.pending = false;
                 renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
             } else {
                 renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
             }
             let region = renderer.render(&mut self.frame, size.0);
             let damage = damage(region.iter(), size);
-            if damage.is_empty() {
-                return Ok(());
+            if damage.is_empty() && !self.pending {
+                return Ok(true);
             }
             for surface in &mut self.surfaces {
                 add_stale(&mut surface.stale, &damage);
@@ -476,10 +486,13 @@ mod iosurface {
                     self.surfaces.push(Surface::new(size)?);
                     self.surfaces.len() - 1
                 }
-                // shortcut: drawing into a surface on screen can show part of the new frame,
-                // only when the window server holds every surface; add one if that shows.
-                None => 0,
+                // Drawing into a surface on screen could show part of the new frame.
+                None => {
+                    self.pending = true;
+                    return Ok(false);
+                }
             };
+            self.pending = false;
             let mut surface = self.surfaces.remove(index);
             surface.copy_from(&self.frame, size)?;
 
@@ -494,7 +507,7 @@ mod iosurface {
             unsafe { self.layer.setContents(Some(contents)) };
             CATransaction::commit();
             self.surfaces.push(surface);
-            Ok(())
+            Ok(true)
         }
     }
 
