@@ -822,7 +822,7 @@ export component MailReadingPane inherits FocusScope {
             - root.returned-section-height - (ReadReceipts.returned.length > 0 ? 12px : 0px)
             - root.message-actions-height)
         : root.rendered-email-height;
-    private property <length> attachment-flow-y: root.message-body-content-height;
+    private property <length> attachment-flow-y: root.message-body-content-height + root.sideways-scrollbar-height;
     private property <length> message-actions-padding: 4px;
     private property <length> message-actions-height: root.toolbar-button + 2 * root.message-actions-padding
         + root.waiting-line-height;
@@ -1060,7 +1060,7 @@ export component MailReadingPane inherits FocusScope {
     private property <length> key-scroll-end: max(0px, min(
         root.email-scroll-range,
         root.heading-height + root.message-body-y + root.email-scroll-document-height
-            + root.scroll-end-gap + root.sideways-scrollbar-height - email-scroll.visible-height
+            + root.scroll-end-gap - email-scroll.visible-height
     ));
     function key-scroll-to(offset: length) {
         root.follows-aimed-scroll = false;
@@ -1104,11 +1104,17 @@ export component MailReadingPane inherits FocusScope {
     }
     // Wide messages scroll sideways too.
     private property <bool> wide-message: !root.alternate-body-active && EmailReader.width-ratio > 1.01;
-    // The style's sideways scrollbar runs along the bottom of the pane while a
-    // wide message shows. The scroll ends this far lower, so that the bar
-    // doesn't cover the last card.
+    // A wide message's sideways scrollbar belongs to its card. It rests in
+    // this much room under the body, above the attachments and actions, and
+    // waits at the bottom of the pane while the body runs on below it.
     private property <length> sideways-scrollbar-height: root.wide-message
         && email-scroll.content-width > email-scroll.visible-width ? 14px : 0px;
+    // Where the bar sits in the pane, never above the top of the body.
+    private property <length> sideways-scrollbar-y: max(
+        root.accordion-scroll-y + root.heading-height + root.message-body-y + root.banner-offset,
+        min(email-surface.height - root.sideways-scrollbar-height,
+            root.accordion-scroll-y + root.heading-height + root.message-body-y + root.rendered-email-height)
+    );
     // After the user scrolls the message.
     function sync-email-scroll() {
         root.follows-aimed-scroll = false;
@@ -1801,10 +1807,11 @@ export component MailReadingPane inherits FocusScope {
                                                 + root.expanded-message-height
                                                 + root.kept-open-total
                                                 + root.scroll-end-gap
-                                                + root.sideways-scrollbar-height
                                         );
                                         content-y <=> root.accordion-scroll-y;
-                                        horizontal-scrollbar-policy: root.wide-message ? as-needed : always-off;
+                                        // Its own sideways bar would span the pane, and
+                                        // the card's below takes its place.
+                                        horizontal-scrollbar-policy: always-off;
                                         // Its own would start behind the heading. The
                                         // one below takes its place.
                                         vertical-scrollbar-policy: always-off;
@@ -2859,7 +2866,7 @@ export component MailReadingPane inherits FocusScope {
                                     y: root.heading-cover;
                                     // The width of the style's scrollbar.
                                     width: 14px;
-                                    height: max(0px, parent.height - root.heading-cover - root.sideways-scrollbar-height);
+                                    height: max(0px, parent.height - root.heading-cover);
                                     content-width: self.width;
                                     content-height: email-scroll.content-height - email-scroll.visible-height + self.visible-height;
                                     content-y <=> root.accordion-scroll-y;
@@ -2877,6 +2884,29 @@ export component MailReadingPane inherits FocusScope {
                                     content-y: email-scroll.content-y;
                                     content-height: email-scroll.content-height;
                                     visible-height: email-scroll.visible-height;
+                                }
+
+                                // A wide message's sideways scrollbar, tied to the
+                                // message's, spans the part of the card the body
+                                // shows in. It comes after the edge fade, which would
+                                // hide it while it waits at the bottom of the pane.
+                                Rectangle {
+                                    visible: root.sideways-scrollbar-height > 0;
+                                    y: root.heading-cover;
+                                    width: parent.width;
+                                    height: max(0px, parent.height - root.heading-cover);
+                                    clip: true;
+
+                                    ScrollView {
+                                        x: root.message-card-inset + root.message-card-border-width;
+                                        y: root.sideways-scrollbar-y - root.heading-cover;
+                                        width: root.email-viewport-width;
+                                        height: root.sideways-scrollbar-height;
+                                        content-width: self.width + max(0px, email-scroll.content-width - email-scroll.visible-width);
+                                        content-height: self.height;
+                                        content-x <=> email-scroll.content-x;
+                                        vertical-scrollbar-policy: always-off;
+                                    }
                                 }
                             }
                             HorizontalLayout {
