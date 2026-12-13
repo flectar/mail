@@ -1727,7 +1727,14 @@ async fn persist_emails(
                     );
                 let is_outgoing = primary_folder.role.as_deref() == Some(roles::SENT);
                 let is_automated = automated_email(&email);
-                let references = email.references().unwrap_or_default().to_vec();
+                // In the order a reply passes them on: References, then what
+                // only In-Reply-To names.
+                let mut references = email.references().unwrap_or_default().to_vec();
+                for id in email.in_reply_to().unwrap_or_default() {
+                    if !references.contains(id) {
+                        references.push(id.clone());
+                    }
+                }
                 let from = addresses(email.from()).into_iter().next();
                 let to = addresses(email.to());
                 let cc = addresses(email.cc());
@@ -1887,12 +1894,7 @@ async fn persist_emails(
                         changed_threads.insert(old_thread_id);
                     }
                     tx.execute("DELETE FROM message_refs WHERE message_id=?1", params![local_id])?;
-                    for reference in &references {
-                        tx.execute(
-                            "INSERT OR IGNORE INTO message_refs(message_id,ref_message_id) VALUES(?1,?2)",
-                            params![local_id, reference],
-                        )?;
-                    }
+                    repo::messages::insert_references(&tx, local_id, &references)?;
                 } else {
                     let from_email = from
                         .as_ref()
@@ -3429,7 +3431,7 @@ async fn build_draft_message(
     c: &ConnectedClient,
     draft_id: i64,
 ) -> Result<(String, Vec<u8>)> {
-    let (detail, reply_to, bcc, mut references, in_reply_to, stored_message_id, attachments) = ctx
+    let (detail, reply_to, bcc, references, in_reply_to, stored_message_id, attachments) = ctx
         .db
         .read(move |conn| {
             let detail = repo::messages::detail(conn, draft_id)?;
@@ -3466,8 +3468,6 @@ async fn build_draft_message(
             ))
         })
         .await?;
-    references.sort();
-    references.dedup();
 
     let server_max_upload = c
         .client
