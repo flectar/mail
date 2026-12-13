@@ -63,6 +63,7 @@ mod keyboard_keys;
 mod latest_load;
 mod link_cleaning;
 mod link_services;
+mod link_warning;
 mod mail;
 #[cfg(test)]
 mod mail_drop_tests;

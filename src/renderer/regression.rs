@@ -914,6 +914,22 @@ fn links_include_images_padding_transforms_and_exclude_hidden() {
 }
 
 #[test]
+fn links_carry_the_text_they_show() {
+    // What the check before a link opens compares with where it goes
+    // (#257): the text in view, whatever the link's name for screen
+    // readers.
+    let r = renderer(
+        "<body style='margin:0'><p style='margin:0'><a href='https://evil.example/' aria-label='Account'>https://www.<span style='display:none'>x</span>paypal.com</a></p></body>",
+    );
+    let link = &r.email.as_ref().unwrap().links[0];
+    assert_eq!(link.name, "Account");
+    assert_eq!(link.text, "https://www.paypal.com");
+    let (x, y) = (link.x * 520.0 + 3.0, link.y * 520.0 + 3.0);
+    assert_eq!(r.link_text_at(x, y), "https://www.paypal.com");
+    assert_eq!(r.link_text_at(x, y + 200.0), "");
+}
+
+#[test]
 fn images_name_the_attachment_they_show() {
     let r = renderer(
         "<body style='margin:0'><img width='100' height='40' data-attachment='7'><a href='https://example.com/'><img width='100' height='40' data-attachment='8'></a><img width='100' height='40' data-attachment='x'><img width='100' height='40'><p style='margin:0'>Text</p></body>",

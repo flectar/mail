@@ -1280,6 +1280,26 @@ keep theirs, since those pages need them to know who you are, as do links a
 security service has wrapped and a few sites known to need them. **Remove
 tracking from links** in Settings → General keeps every link as it came.
 
+Pointing at a link shows its address under the message, and on a phone a long
+press on a link shows it above the link's menu. The address leaves out any
+user name and password, which can make its start look like another site, and
+a site name longer than 64 characters loses its start rather than its end,
+which says whose site it is.
+
+Before a link opens, Flectar Mail checks where it goes. When the link's text
+is an address on another site than the one it opens, such as
+`https://www.paypal.com` on a link to another site, it asks whether to go to
+the site the text names, go to the link's own site anyway, or cancel. Senders
+sometimes do this to see who clicks, and scams do it to pass for a site you
+trust. A link to a numeric address on the internet gets a stronger warning.
+Links that a mail service's link checker wraps, such as Microsoft Safe Links
+or Proofpoint URL Defense, are compared by where they lead.
+
+A site whose name has letters that could pass for others, such as Cyrillic
+letters that look Latin in `аррӏе.com`, shows in ASCII instead, as
+`xn--80ak6aa92e.com`, and Flectar Mail asks before opening it. Other names,
+such as `bücher.de` or `пример.рф`, show as written.
+
 ## Calendar invitations
 
 A message with an invitation shows a card above it with the event's day and
