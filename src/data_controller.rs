@@ -518,6 +518,12 @@ fn restore_preferences(
     {
         settings.spelling_enabled = enabled;
     }
+    if let Some(enabled) = preferences
+        .get("singleKeyShortcuts")
+        .and_then(|value| value.as_bool())
+    {
+        settings.single_key_shortcuts = enabled;
+    }
     if let Some(languages) = preferences.get("spellingLanguages") {
         settings.spelling_languages = languages.as_array().map(|languages| {
             languages
@@ -1388,6 +1394,7 @@ pub(super) fn register_data_management_callbacks(
                     "loadRemoteImages": settings.load_remote_images,
                     "removeLinkTracking": settings.remove_link_tracking,
                     "markRead": settings.mark_read.as_str(),
+                    "singleKeyShortcuts": settings.single_key_shortcuts,
                     "collectOutgoingContacts": settings.collect_outgoing_contacts,
                     "collectIncomingContacts": settings.collect_incoming_contacts,
                     "contactSuggestAllAccounts": settings.contact_suggest_all_accounts,

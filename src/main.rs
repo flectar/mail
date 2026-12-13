@@ -896,6 +896,32 @@ fn mail_operation_ids(
     }
 }
 
+/// What a key that toggles a state, `toggle_read` or `toggle_star`, does to
+/// the checked messages: when any of them lacks the state, being read or
+/// starred, they all get it, and when none does, they all lose it. The
+/// order of the list doesn't matter. `None` for any other action, or with
+/// nothing checked.
+fn checked_toggle(
+    messages: &[MailMessage],
+    checked_ids: &HashSet<i32>,
+    action: &str,
+) -> Option<&'static str> {
+    let checked: Vec<_> = messages
+        .iter()
+        .filter(|message| checked_ids.contains(&message.id))
+        .collect();
+    if checked.is_empty() {
+        return None;
+    }
+    match action {
+        "toggle_read" if checked.iter().any(|message| message.unread) => Some("mark_read"),
+        "toggle_read" => Some("mark_unread"),
+        "toggle_star" if checked.iter().any(|message| !message.starred) => Some("star"),
+        "toggle_star" => Some("unstar"),
+        _ => None,
+    }
+}
+
 /// The provider folder backing one account's standard mailbox, if any.
 fn standard_mailbox_folder(
     state: &InboxState,
@@ -7021,6 +7047,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         else {
             return;
         };
+        // The keys that mark mail read or unread, or star it, give the
+        // checked messages the state any of them lacks.
+        let action = if matches!(action.as_str(), "toggle_read" | "toggle_star") {
+            let state = state_for_bulk_action.borrow();
+            let Some(toggled) = checked_toggle(&state.messages, &state.checked_ids, &action) else {
+                return;
+            };
+            toggled.into()
+        } else {
+            action
+        };
         // The chosen messages, or conversations, go as attachments of a new message.
         if action == "forward_attachment" {
             let targets = {
@@ -9207,6 +9244,48 @@ mod tests {
         assert_eq!(
             mail_operation_ids(&messages, &checked, messages[0].id),
             [messages[0].id, messages[2].id]
+        );
+    }
+
+    #[test]
+    fn toggle_keys_give_checked_messages_the_state_any_lacks() {
+        let mut messages = fixture_messages();
+        for message in &mut messages {
+            message.unread = false;
+            message.starred = true;
+        }
+        messages[3].unread = true;
+        messages[3].starred = false;
+        // One checked message without the state is enough, wherever it is.
+        for checked in [
+            HashSet::from([messages[2].id, messages[3].id]),
+            HashSet::from([messages[3].id, messages[4].id]),
+        ] {
+            assert_eq!(
+                checked_toggle(&messages, &checked, "toggle_read"),
+                Some("mark_read")
+            );
+            assert_eq!(
+                checked_toggle(&messages, &checked, "toggle_star"),
+                Some("star")
+            );
+        }
+
+        // When all have it, all lose it.
+        let checked = HashSet::from([messages[2].id, messages[4].id]);
+        assert_eq!(
+            checked_toggle(&messages, &checked, "toggle_read"),
+            Some("mark_unread")
+        );
+        assert_eq!(
+            checked_toggle(&messages, &checked, "toggle_star"),
+            Some("unstar")
+        );
+
+        assert_eq!(checked_toggle(&messages, &checked, "archive"), None);
+        assert_eq!(
+            checked_toggle(&messages, &HashSet::new(), "toggle_read"),
+            None
         );
     }
 

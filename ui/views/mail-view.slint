@@ -249,6 +249,7 @@ export component MailView inherits FocusScope {
     }
     KeyBinding {
         keys: Shortcuts.search-alternate;
+        enabled: Shortcuts.single-keys;
         activated => { root.focus-search(); }
     }
     KeyBinding {
@@ -460,7 +461,7 @@ export component MailView inherits FocusScope {
                     root.message_action_for_email(id, action);
                 }
                 bulk_message_action(action) => { root.bulk_message_action(action); }
-                edit-as-new => { root.compose_message_action("edit_as_new"); }
+                compose_message_action(action) => { root.compose_message_action(action); }
                 toggle_mail_group(key) => { root.toggle_mail_group(key); }
                 open-mail-history => {
                     root.open-settings("Accounts");
@@ -680,7 +681,7 @@ export component MailView inherits FocusScope {
                     root.message_action_for_email(id, action);
                 }
                 bulk_message_action(action) => { root.bulk_message_action(action); }
-                edit-as-new => { root.compose_message_action("edit_as_new"); }
+                compose_message_action(action) => { root.compose_message_action(action); }
                 toggle_mail_group(key) => { root.toggle_mail_group(key); }
                 open-mail-history => {
                     root.open-settings("Accounts");
