@@ -704,7 +704,7 @@ impl CalendarForm {
         };
         ui.set_active_color(color(marks.color));
         ui.set_active_highlight(color(marks.highlight));
-        ui.set_active_family(marks.family.map_or("", |family| family.name()).into());
+        ui.set_active_family(marks.family.as_ref().map_or("", |family| family.name()).into());
         ui.set_active_size(marks.size.map_or("", |size| size.name()).into());
         ui.set_active_align(marks.align.name().into());
         ui.set_active_link(self.document.active_link().unwrap_or_default().into());

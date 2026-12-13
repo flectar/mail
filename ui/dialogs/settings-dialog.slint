@@ -49,7 +49,7 @@ import { FolderVisibility, FoldersDialog } from "../folder-visibility.slint";
 import { SharedMailboxes, SharedMailboxDialog } from "../shared-mailboxes.slint";
 import { SenderPicker } from "../components/sender-picker.slint";
 import { RuntimeColorPicker, ThemeEditor } from "../components/theme-editor.slint";
-import { InterfaceText, TypeScale } from "../typography.slint";
+import { InstalledFonts, InterfaceText, TypeScale } from "../typography.slint";
 import { AppTheme, LayoutMetrics, MotionSettings, SettingsIconPalette, ServiceIconPalette } from "../design-system.slint";
 import { CompactPageHeader, WorkspaceSidebarSurface } from "../components/workspace-layout.slint";
 import { TabSwitcherButton } from "../components/tab-overview.slint";
@@ -978,9 +978,15 @@ export component SettingsDialog inherits Rectangle {
         @tr("font" => "Default"),
         @tr("font" => "Serif"),
         @tr("font" => "Fixed width"),
+        @tr("font" => "Installed font"),
     ];
+    // The default font is one installed here, by name, or about to be.
+    private property <bool> compose-font-named: root.compose_font != "default"
+        && root.compose_font != "serif" && root.compose_font != "monospace";
+    private property <bool> choosing-installed-font: false;
     private property <int> compose-font-index: root.compose_font == "serif" ? 1
-        : root.compose_font == "monospace" ? 2 : 0;
+        : root.compose_font == "monospace" ? 2
+        : root.compose-font-named || root.choosing-installed-font ? 3 : 0;
     private property <[string]> compose-size-options: [
         @tr("text size" => "Small"),
         @tr("text size" => "Normal"),
@@ -1133,7 +1139,7 @@ export component SettingsDialog inherits Rectangle {
             : card == 6 ? @tr("Calendar") + " " + @tr("Add invitations to my calendar")
             : card == 7 ? @tr("Remote images")
             : card == 8 ? @tr("Links") + " " + @tr("Remove tracking from links") + " " + @tr("links tracking utm clicks")
-            : card == 9 ? @tr("Send new messages from") + " " + @tr("Font") + " " + @tr("Text size")
+            : card == 9 ? @tr("Send new messages from") + " " + @tr("Font") + " " + @tr("Installed font") + " " + @tr("Text size")
                 + (WindowChrome.available ? " " + @tr("Write in a new window") : "")
                 + (root.spelling_available ? " " + @tr("Check spelling") + " " + @tr("spelling spell check dictionary misspelled words") : "")
                 + " " + @tr("writing default text style font typeface text size")
@@ -1268,7 +1274,18 @@ export component SettingsDialog inherits Rectangle {
     }
 
     function select-compose-font(index: int) {
+        // An installed font is saved once it's chosen in the list that opens below.
+        root.choosing-installed-font = index == 3;
+        if index == 3 {
+            return;
+        }
         root.compose_font = index == 1 ? "serif" : index == 2 ? "monospace" : "default";
+        root.save_compose_text_style(root.compose_font, root.compose_text_size);
+    }
+
+    function select-installed-font(family: string) {
+        root.choosing-installed-font = false;
+        root.compose_font = family;
         root.save_compose_text_style(root.compose_font, root.compose_text_size);
     }
 
@@ -2301,6 +2318,20 @@ export component SettingsDialog inherits Rectangle {
                                             title-color: root.body-text;
                                             description-color: root.faint-text;
                                             selected(index, value) => { root.select-compose-font(index); }
+                                        }
+                                        if root.compose-font-index == 3 : Rectangle { height: 1px; background: root.border-subtle; }
+                                        if root.compose-font-index == 3 : SettingsSelectRow {
+                                            compact: root.compact;
+                                            title: @tr("Installed font");
+                                            description: @tr("Any font on this device. Readers who don't have it see a similar one of their own.");
+                                            choices: InstalledFonts.families;
+                                            selected-index: InstalledFonts.index-of(InstalledFonts.families, root.compose_font);
+                                            // A font chosen on another device that this one lacks.
+                                            placeholder: root.compose-font-named ? root.compose_font : @tr("Choose a font");
+                                            title-color: root.body-text;
+                                            description-color: root.faint-text;
+                                            init => { InstalledFonts.wanted(); }
+                                            selected(index, value) => { root.select-installed-font(value); }
                                         }
                                         Rectangle { height: 1px; background: root.border-subtle; }
                                         SettingsSelectRow {

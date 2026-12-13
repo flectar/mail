@@ -29,3 +29,13 @@ export global InterfaceText {
     in-out property <string> size: "default";
     callback choose(string);
 }
+
+// The font families installed on the device (src/installed_fonts.rs), which
+// the composer offers by name. Empty until a font list asks for them with
+// `wanted`, as listing them reads every font file.
+export global InstalledFonts {
+    in property <[string]> families;
+    callback wanted();
+    // Where `name` is in `families`, or -1.
+    pure callback index-of(families: [string], name: string) -> int;
+}

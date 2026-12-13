@@ -3,8 +3,8 @@
 //! closing Settings shows that screen again.
 
 use flectar_mail::{
-    AccountRow, AppWindow, EmailRow, MailListEntry, MailListNavigation, MailNavigationTarget,
-    MotionSettings, TabRow, TabsUi,
+    AccountRow, AppWindow, EmailRow, InstalledFonts, MailListEntry, MailListNavigation,
+    MailNavigationTarget, MotionSettings, TabRow, TabsUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -14,7 +14,7 @@ use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, LogicalPosition, ModelRc, Rgb8Pixel, VecModel};
+use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, Rgb8Pixel, VecModel};
 use std::{
     cell::{Cell, RefCell},
     ops::ControlFlow,
@@ -87,6 +87,23 @@ fn rail(app: &AppWindow, label: &str) -> ItemRc {
             }
         })
         .unwrap_or_else(|| panic!("no rail button {label:?}"))
+}
+
+/// The select showing `value`, if one does.
+fn select_showing(app: &AppWindow, value: &str) -> Option<ItemRc> {
+    let inner = WindowInner::from_pub(app.window());
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item.accessible_role() == AccessibleRole::Combobox
+            && item
+                .accessible_string_property(AccessibleStringProperty::Value)
+                .as_deref()
+                == Some(value)
+        {
+            ControlFlow::Break(item.clone())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
 }
 
 fn checked(item: &ItemRc) -> bool {
@@ -536,5 +553,60 @@ fn a_search_lists_what_it_found_on_every_general_tab() {
     draw();
     assert_eq!(tab_chosen(&app, "Appearance"), Some(true));
     assert!(!shown(&app, "Undo send"));
+    app.hide().unwrap();
+}
+
+/// Composing's Font offers the fonts installed on the device, in a second list
+/// that asks for them when it first shows.
+#[test]
+fn composing_offers_the_installed_fonts() {
+    let (app, window) = window(1320, 800);
+    let asked = Rc::new(Cell::new(0));
+    let count = asked.clone();
+    let weak = app.as_weak();
+    let fonts = app.global::<InstalledFonts>();
+    fonts.on_wanted(move || {
+        count.set(count.get() + 1);
+        weak.unwrap()
+            .global::<InstalledFonts>()
+            .set_families(ModelRc::new(VecModel::from(vec![
+                "Arial".into(),
+                "Comic Sans MS".into(),
+            ])));
+    });
+    fonts.on_index_of(|families, name| {
+        families
+            .iter()
+            .position(|family| family == name)
+            .map_or(-1, |index| index as i32)
+    });
+    let saved = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = saved.clone();
+    app.on_save_compose_text_style(move |font, _| log.borrow_mut().push(font.to_string()));
+    let draw = show(&window, &app);
+    app.set_settings_tab("General".into());
+    app.invoke_open_settings();
+    draw();
+    labelled(&app, "Composing").accessible_action(&AccessibilityAction::Default);
+    draw();
+
+    // The built-in fonts need no list.
+    assert!(select_showing(&app, "Default").is_some());
+    assert!(select_showing(&app, "Installed font").is_none());
+    assert_eq!(asked.get(), 0);
+
+    // A font installed here shows by name in the list of them.
+    app.set_compose_font("Comic Sans MS".into());
+    draw();
+    assert!(select_showing(&app, "Installed font").is_some());
+    assert!(select_showing(&app, "Comic Sans MS").is_some());
+    assert_eq!(asked.get(), 1);
+
+    // Choosing a built-in font again takes the list away.
+    app.set_compose_font("serif".into());
+    draw();
+    assert!(select_showing(&app, "Serif").is_some());
+    assert!(select_showing(&app, "Comic Sans MS").is_none());
+    assert!(saved.borrow().is_empty());
     app.hide().unwrap();
 }

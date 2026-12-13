@@ -907,7 +907,7 @@ impl Reader {
                     .chars()
                     .filter(|character| !character.is_whitespace())
                     .count();
-                families.add(look.family, count);
+                families.add(look.family.clone(), count);
                 colors.add(look.color, count);
             }
         }
@@ -965,9 +965,9 @@ impl Reader {
                             2
                         };
                         let size = TextSize::ALL[base_size.saturating_add_signed(step).min(3)];
-                        let family = match look.family {
-                            Some(family) if Some(family) != usual_family => family,
-                            _ => base.family,
+                        let family = match &look.family {
+                            Some(family) if Some(family) != usual_family.as_ref() => family.clone(),
+                            _ => base.family.clone(),
                         };
                         CharacterStyle {
                             marks: look.marks,
@@ -998,7 +998,7 @@ impl<T> Default for Tally<T> {
     }
 }
 
-impl<T: PartialEq + Copy> Tally<T> {
+impl<T: PartialEq + Clone> Tally<T> {
     fn add(&mut self, value: T, count: usize) {
         match self.0.iter_mut().find(|(seen, _)| *seen == value) {
             Some((_, total)) => *total += count,
@@ -1013,7 +1013,7 @@ impl<T: PartialEq + Copy> Tally<T> {
         self.0
             .iter()
             .find(|(_, count)| *count * 10 >= total * 7)
-            .map(|(value, _)| *value)
+            .map(|(value, _)| value.clone())
     }
 }
 
@@ -1247,7 +1247,7 @@ fn css_size_px(value: &str, parent_px: f32) -> Option<f32> {
 }
 
 /// Sorts a font list by its first font: serif, monospace, or else the reader's own.
-fn classify_family(value: &str) -> FontFamily {
+pub(crate) fn classify_family(value: &str) -> FontFamily {
     let first = value
         .split(',')
         .next()
@@ -1585,7 +1585,7 @@ mod tests {
         assert_eq!(pasted.0, "Styled plain");
         let styled = style(&pasted, "Styled");
         assert_eq!(
-            (styled.family, styled.size, styled.color),
+            (styled.family.clone(), styled.size, styled.color),
             (FontFamily::Serif, TextSize::Huge, Some(0x0b_53_94))
         );
         assert_eq!(style(&pasted, "plain").family, FontFamily::Default);

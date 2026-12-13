@@ -274,6 +274,8 @@ export component SettingsSelectRow inherits Rectangle {
     in property <string> description;
     in property <[string]> choices;
     in-out property <int> selected-index: 0;
+    // Shown while none of `choices` is chosen.
+    in property <string> placeholder;
     in property <color> title-color;
     in property <color> description-color;
     callback selected(int, string);
@@ -315,6 +317,7 @@ export component SettingsSelectRow inherits Rectangle {
             width: 210px;
             choices: root.choices;
             selected-index <=> root.selected-index;
+            placeholder: root.placeholder;
             selection-changed(index, value) => { root.selected(index, value); }
         }
     }
@@ -342,6 +345,7 @@ export component SettingsSelectRow inherits Rectangle {
             horizontal-stretch: 1;
             choices: root.choices;
             selected-index <=> root.selected-index;
+            placeholder: root.placeholder;
             selection-changed(index, value) => { root.selected(index, value); }
         }
     }
