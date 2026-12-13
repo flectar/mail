@@ -366,6 +366,12 @@ fn bring_forward(window: &ReaderWindow) {
     let _ = native.with_winit_window(|window| window.focus_window());
 }
 
+/// Whether window `id` waits to mark its conversation read.
+#[cfg(test)]
+pub(crate) fn waits_to_mark_read(id: u64) -> bool {
+    find(id).is_some_and(|reader| reader.read_wait.running())
+}
+
 /// Close window `id` and let its conversation go.
 fn close(id: u64) {
     let Some(windows) = registry() else {
@@ -898,6 +904,12 @@ fn act(id: u64, action: &str) {
         return;
     };
     let row = reader.row.borrow().clone();
+    let operation = mail_work::Operation::Action(action.to_owned());
+    // Marking by hand settles the read state, as in the main window: the
+    // window's wait mustn't change it afterwards.
+    if operation.sets_read_state() {
+        reader.read_wait.stop();
+    }
     let result = (|| {
         let core = windows
             .state
@@ -907,15 +919,7 @@ fn act(id: u64, action: &str) {
             .filter(|_| windows.state.borrow().using_core)
             .ok_or_else(|| "mail account is not ready".to_owned())?;
         let target = MailTarget::of(&row).ok_or_else(|| "no message is selected".to_owned())?;
-        mail_work::enqueue(
-            &windows.state,
-            core,
-            vec![(
-                row.id,
-                target,
-                mail_work::Operation::Action(action.to_owned()),
-            )],
-        )
+        mail_work::enqueue(&windows.state, core, vec![(row.id, target, operation)])
     })();
     match result {
         Ok(()) if matches!(action, "archive" | "trash" | "delete_permanently" | "spam") => {

@@ -17,6 +17,7 @@ impl Platform for Headless {
 }
 
 /// Conversations 1 and 2 in one account's inbox, a message each.
+/// Conversation 1 is unread.
 fn seed_inbox(runtime: &tokio::runtime::Runtime, core: &CoreMailSource) {
     runtime
         .block_on(core.file_core().db.write(move |conn| {
@@ -30,17 +31,20 @@ fn seed_inbox(runtime: &tokio::runtime::Runtime, core: &CoreMailSource) {
                 [],
             )?;
             for (id, subject) in [(1, "Quarterly plan"), (2, "Lunch on Friday")] {
+                // The list counts a conversation's unread mail on its thread.
+                let unread = i32::from(id == 1);
                 conn.execute(
                     &format!(
-                        "INSERT INTO threads (id,account_id,subject_norm,last_message_at,message_count)
-                         VALUES ({id},1,'{subject}',{id},1)"
+                        "INSERT INTO threads (id,account_id,subject_norm,last_message_at,message_count,unread_count)
+                         VALUES ({id},1,'{subject}',{id},1,{unread})"
                     ),
                     [],
                 )?;
                 conn.execute(
                     &format!(
                         "INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
-                         VALUES ({id},1,{id},1,{id},'{subject}','sender@example.test',{id},1,'cached')"
+                         VALUES ({id},1,{id},1,{id},'{subject}','sender@example.test',{id},{read},'cached')",
+                        read = 1 - unread
                     ),
                     [],
                 )?;
@@ -104,6 +108,7 @@ fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
     state.core = Some(core.clone());
     state.using_core = true;
     state.scope = Scope::UNIFIED_INBOX;
+    state.mark_read = flectar_mail_core::models::MarkRead::AfterFiveSeconds;
     let state = Rc::new(RefCell::new(state));
     mail_work::register(&app, &state, runtime.handle());
     mail_work::refresh(&app, &state, runtime.handle(), false, &[]).unwrap();
@@ -145,6 +150,15 @@ fn conversations_open_in_windows_of_their_own_and_close_once_they_leave() {
     );
     assert_eq!(reader_window::row(1).map(|row| row.id), Some(rows[0].id));
     assert_eq!(reader_window::row(2).map(|row| row.id), Some(rows[1].id));
+
+    // The unread conversation's window waits to mark it read, as Settings
+    // says, and marking it by hand ends the wait, so it stays as marked. The
+    // list shows the newest first, so conversation 1 is in the second window.
+    assert!(rows[1].unread && !rows[0].unread);
+    assert!(reader_window::waits_to_mark_read(2));
+    assert!(!reader_window::waits_to_mark_read(1));
+    second.invoke_message_action("mark_unread".into());
+    assert!(!reader_window::waits_to_mark_read(2));
 
     // Archiving its conversation closes the window, and acts on that
     // conversation alone.
