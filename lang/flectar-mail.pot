@@ -562,75 +562,75 @@ msgid "December"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:91
-#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:91
+#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:93
+#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:93
 msgid "Mon"
 msgstr ""
 
-#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:186
-#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:186
+#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:202
+#: ui/app.slint:255 ui/components/calendar-editor-extras.slint:202
 msgid "Monday"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:91
-#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:91
+#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:93
+#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:93
 msgid "Tue"
 msgstr ""
 
-#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:186
+#: ui/app.slint:256 ui/components/calendar-editor-extras.slint:202
 msgid "Tuesday"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:257 ui/components/calendar-editor-extras.slint:91
-#: ui/app.slint:257 ui/components/calendar-editor-extras.slint:91
+#: ui/app.slint:257 ui/components/calendar-editor-extras.slint:93
+#: ui/app.slint:257 ui/components/calendar-editor-extras.slint:93
 msgid "Wed"
 msgstr ""
 
-#: ui/app.slint:257 ui/components/calendar-editor-extras.slint:186
+#: ui/app.slint:257 ui/components/calendar-editor-extras.slint:202
 msgid "Wednesday"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:258 ui/components/calendar-editor-extras.slint:91
-#: ui/app.slint:258 ui/components/calendar-editor-extras.slint:91
+#: ui/app.slint:258 ui/components/calendar-editor-extras.slint:93
+#: ui/app.slint:258 ui/components/calendar-editor-extras.slint:93
 msgid "Thu"
 msgstr ""
 
-#: ui/app.slint:258 ui/components/calendar-editor-extras.slint:186
+#: ui/app.slint:258 ui/components/calendar-editor-extras.slint:202
 msgid "Thursday"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:259 ui/components/calendar-editor-extras.slint:91
-#: ui/app.slint:259 ui/components/calendar-editor-extras.slint:91
+#: ui/app.slint:259 ui/components/calendar-editor-extras.slint:93
+#: ui/app.slint:259 ui/components/calendar-editor-extras.slint:93
 msgid "Fri"
 msgstr ""
 
-#: ui/app.slint:259 ui/components/calendar-editor-extras.slint:186
+#: ui/app.slint:259 ui/components/calendar-editor-extras.slint:202
 msgid "Friday"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:260 ui/components/calendar-editor-extras.slint:91
-#: ui/app.slint:260 ui/components/calendar-editor-extras.slint:91
+#: ui/app.slint:260 ui/components/calendar-editor-extras.slint:93
+#: ui/app.slint:260 ui/components/calendar-editor-extras.slint:93
 msgid "Sat"
 msgstr ""
 
-#: ui/app.slint:260 ui/components/calendar-editor-extras.slint:186
-#: ui/app.slint:260 ui/components/calendar-editor-extras.slint:186
+#: ui/app.slint:260 ui/components/calendar-editor-extras.slint:202
+#: ui/app.slint:260 ui/components/calendar-editor-extras.slint:202
 msgid "Saturday"
 msgstr ""
 
 #. From Monday, as DateTimeFields.first-weekday counts.
-#: ui/app.slint:261 ui/components/calendar-editor-extras.slint:91
-#: ui/app.slint:261 ui/components/calendar-editor-extras.slint:91
+#: ui/app.slint:261 ui/components/calendar-editor-extras.slint:93
+#: ui/app.slint:261 ui/components/calendar-editor-extras.slint:93
 msgid "Sun"
 msgstr ""
 
-#: ui/app.slint:261 ui/components/calendar-editor-extras.slint:186
-#: ui/app.slint:261 ui/components/calendar-editor-extras.slint:186
+#: ui/app.slint:261 ui/components/calendar-editor-extras.slint:202
+#: ui/app.slint:261 ui/components/calendar-editor-extras.slint:202
 msgid "Sunday"
 msgstr ""
 
@@ -2785,8 +2785,8 @@ msgstr ""
 msgid "Choose a reminder after the time the message goes out."
 msgstr ""
 
-#: ui/app.slint:879 ui/components/composer-actions.slint:628
-#: ui/app.slint:879 ui/components/composer-actions.slint:628
+#: ui/app.slint:879 ui/components/composer-actions.slint:632
+#: ui/app.slint:879 ui/components/composer-actions.slint:632
 msgid "Reminds you {} if nobody replies"
 msgstr ""
 
@@ -3368,8 +3368,8 @@ msgstr ""
 msgid "Email template inserted."
 msgstr ""
 
-#: ui/app.slint:1015 ui/components/composer-actions.slint:1021
-#: ui/app.slint:1015 ui/components/composer-actions.slint:1021
+#: ui/app.slint:1015 ui/components/composer-actions.slint:1025
+#: ui/app.slint:1015 ui/components/composer-actions.slint:1025
 msgid "Share files by link"
 msgstr ""
 
@@ -4841,384 +4841,396 @@ msgstr ""
 msgid "New event"
 msgstr ""
 
-#: ui/components/calendar-description.slint:160
+#: ui/components/calendar-description.slint:162
 msgid "Add a description"
 msgstr ""
 
-#: ui/components/calendar-description.slint:179
+#: ui/components/calendar-description.slint:181
 msgid "Event description"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:59
+#: ui/components/calendar-editor-extras.slint:61
 msgid "Choose a repeat interval from 1 to 10000."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:60
+#: ui/components/calendar-editor-extras.slint:62
 msgid "Choose a number of events from 1 to 10000."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:61
+#: ui/components/calendar-editor-extras.slint:63
 msgid "Choose a valid last repeat date on or after the start date."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:62
+#: ui/components/calendar-editor-extras.slint:64
 msgid "Choose at least one weekday."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:63
+#: ui/components/calendar-editor-extras.slint:65
 msgid "Choose a repeating pattern that includes the start date."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:64
+#: ui/components/calendar-editor-extras.slint:66
 msgid "Choose a day from 1 to 31, or a weekday of the month."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:65
+#: ui/components/calendar-editor-extras.slint:67
 msgid "Enter a whole number from zero to four weeks before the event."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:66
+#: ui/components/calendar-editor-extras.slint:68
 msgid ""
 "This calendar supports fewer reminders. Remove the extra reminders before "
 "saving."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:67
+#: ui/components/calendar-editor-extras.slint:69
 msgid "The formatted description is too large. Shorten it before saving."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:68
+#: ui/components/calendar-editor-extras.slint:70
 msgid ""
 "The calendar's rich formatting could not be matched to its description. The "
 "description text is kept."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:69
+#: ui/components/calendar-editor-extras.slint:71
 msgid "Use up to 32 categories, each no longer than 256 bytes."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:70
+#: ui/components/calendar-editor-extras.slint:72
 msgid "Use a supported DAILY, WEEKLY, MONTHLY or YEARLY recurrence rule."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:71
+#: ui/components/calendar-editor-extras.slint:73
 msgid ""
 "Outlook supports up to 999 events, monthly dates up to 28, and first through "
 "fourth or last weekday patterns. Choose a supported pattern."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:72
+#: ui/components/calendar-editor-extras.slint:74
 msgid ""
 "The local time zone is unavailable. Configure an IANA time zone before "
 "creating a timed repeating event."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:73
+#: ui/components/calendar-editor-extras.slint:75
 msgid ""
 "This series has events with their own clock times or durations. Keep its "
 "current timed or all-day mode to preserve them."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:106
+#: ui/components/calendar-editor-extras.slint:111
 msgid "REPEAT"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:109
-#: ui/components/calendar-editor-extras.slint:109
+#: ui/components/calendar-editor-extras.slint:114
+#: ui/components/calendar-editor-extras.slint:114
 msgid "Does not repeat"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:109
-#: ui/components/calendar-editor-extras.slint:109
+#: ui/components/calendar-editor-extras.slint:114
+#: ui/components/calendar-editor-extras.slint:114
 msgid "Daily"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:109
-#: ui/components/calendar-editor-extras.slint:109
+#: ui/components/calendar-editor-extras.slint:114
+#: ui/components/calendar-editor-extras.slint:114
 msgid "Weekly"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:109
-#: ui/components/calendar-editor-extras.slint:109
+#: ui/components/calendar-editor-extras.slint:114
+#: ui/components/calendar-editor-extras.slint:114
 msgid "Every weekday"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:109
-#: ui/components/calendar-editor-extras.slint:109
+#: ui/components/calendar-editor-extras.slint:114
+#: ui/components/calendar-editor-extras.slint:114
 msgid "Every two weeks"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:109
-#: ui/components/calendar-editor-extras.slint:109 ui/device-sync.slint:349
+#: ui/components/calendar-editor-extras.slint:114
+#: ui/components/calendar-editor-extras.slint:114 ui/device-sync.slint:349
 msgid "Monthly"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:109
-#: ui/components/calendar-editor-extras.slint:109 ui/device-sync.slint:354
+#: ui/components/calendar-editor-extras.slint:114
+#: ui/components/calendar-editor-extras.slint:114 ui/device-sync.slint:354
 msgid "Yearly"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:110
+#: ui/components/calendar-editor-extras.slint:115
 msgid "Custom recurrence rule"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:114
+#: ui/components/calendar-editor-extras.slint:120
 msgid "Repeat"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:121
+#: ui/components/calendar-editor-extras.slint:124
 msgid ""
 "This series has separately changed events. Its existing repeating pattern is "
 "preserved."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:126
+#: ui/components/calendar-editor-extras.slint:130
 msgid "Repeat every"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:129
+#: ui/components/calendar-editor-extras.slint:138
 msgid "Repeat interval"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:134
-msgid "days"
-msgstr ""
+#: ui/components/calendar-editor-extras.slint:143
+msgctxt "repeat interval"
+msgid "day"
+msgid_plural "days"
+msgstr[0] ""
+msgstr[1] ""
 
-#: ui/components/calendar-editor-extras.slint:135
-msgid "months"
-msgstr ""
+#: ui/components/calendar-editor-extras.slint:144
+msgctxt "repeat interval"
+msgid "month"
+msgid_plural "months"
+msgstr[0] ""
+msgstr[1] ""
 
-#: ui/components/calendar-editor-extras.slint:136
-msgid "years"
-msgstr ""
+#: ui/components/calendar-editor-extras.slint:145
+msgctxt "repeat interval"
+msgid "year"
+msgid_plural "years"
+msgstr[0] ""
+msgstr[1] ""
 
-#: ui/components/calendar-editor-extras.slint:136
-msgid "weeks"
-msgstr ""
+#: ui/components/calendar-editor-extras.slint:146
+msgctxt "repeat interval"
+msgid "week"
+msgid_plural "weeks"
+msgstr[0] ""
+msgstr[1] ""
 
-#: ui/components/calendar-editor-extras.slint:141
+#: ui/components/calendar-editor-extras.slint:152
 msgid "Repeats every two weeks on the selected days."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:146
+#: ui/components/calendar-editor-extras.slint:157
 msgid "On weekdays"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:162
-#: ui/components/calendar-editor-extras.slint:162
+#: ui/components/calendar-editor-extras.slint:175
+#: ui/components/calendar-editor-extras.slint:175
 msgid "Day of the month"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:162
+#: ui/components/calendar-editor-extras.slint:175
 msgid "Weekday of the month"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:166
+#: ui/components/calendar-editor-extras.slint:179
 msgid "Monthly repeat pattern"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:171
+#: ui/components/calendar-editor-extras.slint:185
 msgid "Day from 1 to 31"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:178
+#: ui/components/calendar-editor-extras.slint:193
 msgctxt "monthly weekday ordinal"
 msgid "First"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:178
+#: ui/components/calendar-editor-extras.slint:193
 msgctxt "monthly weekday ordinal"
 msgid "Second"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:178
+#: ui/components/calendar-editor-extras.slint:193
 msgctxt "monthly weekday ordinal"
 msgid "Third"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:178
+#: ui/components/calendar-editor-extras.slint:193
 msgctxt "monthly weekday ordinal"
 msgid "Fourth"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:178
+#: ui/components/calendar-editor-extras.slint:193
 msgctxt "monthly weekday ordinal"
 msgid "Fifth"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:178
+#: ui/components/calendar-editor-extras.slint:193
 msgctxt "monthly weekday ordinal"
 msgid "Last"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:178
+#: ui/components/calendar-editor-extras.slint:193
 msgctxt "monthly weekday ordinal"
 msgid "Second last"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:178
+#: ui/components/calendar-editor-extras.slint:193
 msgctxt "monthly weekday ordinal"
 msgid "Third last"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:178
+#: ui/components/calendar-editor-extras.slint:193
 msgctxt "monthly weekday ordinal"
 msgid "Fourth last"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:178
+#: ui/components/calendar-editor-extras.slint:193
 msgctxt "monthly weekday ordinal"
 msgid "Fifth last"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:182
+#: ui/components/calendar-editor-extras.slint:197
 msgid "Week of the month"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:190
+#: ui/components/calendar-editor-extras.slint:206
 msgid "Monthly weekday"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:199
+#: ui/components/calendar-editor-extras.slint:216
 msgid "Recurrence rule"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:203
+#: ui/components/calendar-editor-extras.slint:220
 msgid ""
 "This pattern cannot be shown with the repeat controls. Its original rule is "
 "kept unless you change it."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:210
+#: ui/components/calendar-editor-extras.slint:228
 msgid "Never ends"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:210
+#: ui/components/calendar-editor-extras.slint:228
 msgid "After a number of events"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:210
+#: ui/components/calendar-editor-extras.slint:228
 msgid "Until a date"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:214
+#: ui/components/calendar-editor-extras.slint:232
 msgid "Repeat ends"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:218
+#: ui/components/calendar-editor-extras.slint:237
 msgid "Number of events"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:231
+#: ui/components/calendar-editor-extras.slint:250
 msgid "Last repeat date"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:232
+#: ui/components/calendar-editor-extras.slint:251
 msgid "Choose last repeat date"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:241
+#: ui/components/calendar-editor-extras.slint:260
 msgid ""
 "New repeating events follow the local clock, including daylight-saving "
 "changes."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:275
+#: ui/components/calendar-editor-extras.slint:295
 msgid "CATEGORIES"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:278
-#: ui/components/calendar-editor-extras.slint:278
+#: ui/components/calendar-editor-extras.slint:298
+#: ui/components/calendar-editor-extras.slint:298
 msgid "Categories"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:279
+#: ui/components/calendar-editor-extras.slint:299
 msgid "Work; Personal"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:285
+#: ui/components/calendar-editor-extras.slint:306
 msgid "Add an existing category"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:287
+#: ui/components/calendar-editor-extras.slint:308
 msgid "Choose an existing category"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:291
+#: ui/components/calendar-editor-extras.slint:312
 msgid "Separate categories with semicolons."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:296
-#: ui/components/calendar-editor-extras.slint:296
+#: ui/components/calendar-editor-extras.slint:317
+#: ui/components/calendar-editor-extras.slint:317
 msgid "REMINDERS"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:297
+#: ui/components/calendar-editor-extras.slint:318
 msgid "No reminders"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:304
-#: ui/components/calendar-editor-extras.slint:304
+#: ui/components/calendar-editor-extras.slint:327
+#: ui/components/calendar-editor-extras.slint:327
 msgid "Reminder"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:311
-#: ui/components/calendar-editor-extras.slint:311
+#: ui/components/calendar-editor-extras.slint:334
+#: ui/components/calendar-editor-extras.slint:334
 msgid "Remove reminder"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:315
+#: ui/components/calendar-editor-extras.slint:338
 msgid "Reminder amount"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:320
+#: ui/components/calendar-editor-extras.slint:344
 msgid "Custom reminder amount"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:321
+#: ui/components/calendar-editor-extras.slint:345
 msgid "Before the event"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:327
+#: ui/components/calendar-editor-extras.slint:352
 msgctxt "reminder amount unit"
 msgid "Minutes"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:327
+#: ui/components/calendar-editor-extras.slint:352
 msgctxt "reminder amount unit"
 msgid "Hours"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:327
+#: ui/components/calendar-editor-extras.slint:352
 msgctxt "reminder amount unit"
 msgid "Days"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:327
+#: ui/components/calendar-editor-extras.slint:352
 msgctxt "reminder amount unit"
 msgid "Weeks"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:331
+#: ui/components/calendar-editor-extras.slint:356
 msgid "Reminder unit"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:335
-#: ui/components/calendar-editor-extras.slint:335
-#: ui/components/calendar-editor-extras.slint:335
+#: ui/components/calendar-editor-extras.slint:361
+#: ui/components/calendar-editor-extras.slint:361
+#: ui/components/calendar-editor-extras.slint:361
 msgid "Add reminder"
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:341
+#: ui/components/calendar-editor-extras.slint:367
 msgid "Other alarms from the calendar are kept unless you change the reminders."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:347
+#: ui/components/calendar-editor-extras.slint:373
 msgid "For a repeating event, reminder choices apply to the series."
 msgstr ""
 
-#: ui/components/calendar-editor-extras.slint:351
-#: ui/components/calendar-editor-extras.slint:351
+#: ui/components/calendar-editor-extras.slint:377
+#: ui/components/calendar-editor-extras.slint:377
 msgid "DESCRIPTION"
 msgstr ""
 
@@ -5525,418 +5537,418 @@ msgstr ""
 msgid "{0}, dark {1}"
 msgstr ""
 
-#: ui/components/composer-actions.slint:463
+#: ui/components/composer-actions.slint:467
 msgid "Improving the text…"
 msgstr ""
 
-#: ui/components/composer-actions.slint:463
-#: ui/components/composer-actions.slint:463
+#: ui/components/composer-actions.slint:467
+#: ui/components/composer-actions.slint:467
 msgid "Writing tools"
 msgstr ""
 
-#: ui/components/composer-actions.slint:468
+#: ui/components/composer-actions.slint:472
 msgid "Proofread"
 msgstr ""
 
-#: ui/components/composer-actions.slint:472
+#: ui/components/composer-actions.slint:476
 msgid "Translate…"
 msgstr ""
 
-#: ui/components/composer-actions.slint:473
+#: ui/components/composer-actions.slint:477
 msgid "Edit prompts…"
 msgstr ""
 
-#: ui/components/composer-actions.slint:502
-#: ui/components/composer-actions.slint:502
-#: ui/components/composer-actions.slint:502
+#: ui/components/composer-actions.slint:506
+#: ui/components/composer-actions.slint:506
+#: ui/components/composer-actions.slint:506
 msgid "Font"
 msgstr ""
 
-#: ui/components/composer-actions.slint:509
-#: ui/components/composer-actions.slint:509
+#: ui/components/composer-actions.slint:513
+#: ui/components/composer-actions.slint:513
 msgctxt "font"
 msgid "Default"
 msgstr ""
 
-#: ui/components/composer-actions.slint:510
-#: ui/components/composer-actions.slint:510
+#: ui/components/composer-actions.slint:514
+#: ui/components/composer-actions.slint:514
 msgctxt "font"
 msgid "Serif"
 msgstr ""
 
-#: ui/components/composer-actions.slint:511
-#: ui/components/composer-actions.slint:511
+#: ui/components/composer-actions.slint:515
+#: ui/components/composer-actions.slint:515
 msgctxt "font"
 msgid "Fixed width"
 msgstr ""
 
-#: ui/components/composer-actions.slint:525
-#: ui/components/composer-actions.slint:525
-#: ui/components/composer-actions.slint:525
+#: ui/components/composer-actions.slint:529
+#: ui/components/composer-actions.slint:529
+#: ui/components/composer-actions.slint:529
 msgid "Text size"
 msgstr ""
 
-#: ui/components/composer-actions.slint:532
-#: ui/components/composer-actions.slint:532
+#: ui/components/composer-actions.slint:536
+#: ui/components/composer-actions.slint:536
 msgctxt "text size"
 msgid "Small"
 msgstr ""
 
-#: ui/components/composer-actions.slint:533
-#: ui/components/composer-actions.slint:533
+#: ui/components/composer-actions.slint:537
+#: ui/components/composer-actions.slint:537
 msgctxt "text size"
 msgid "Normal"
 msgstr ""
 
-#: ui/components/composer-actions.slint:534
-#: ui/components/composer-actions.slint:534
+#: ui/components/composer-actions.slint:538
+#: ui/components/composer-actions.slint:538
 msgctxt "text size"
 msgid "Large"
 msgstr ""
 
-#: ui/components/composer-actions.slint:535
-#: ui/components/composer-actions.slint:535
+#: ui/components/composer-actions.slint:539
+#: ui/components/composer-actions.slint:539
 msgctxt "text size"
 msgid "Huge"
 msgstr ""
 
-#: ui/components/composer-actions.slint:543
+#: ui/components/composer-actions.slint:547
 msgid "Bold · Ctrl+B"
 msgstr ""
 
-#: ui/components/composer-actions.slint:544
+#: ui/components/composer-actions.slint:548
 msgid "Italic · Ctrl+I"
 msgstr ""
 
-#: ui/components/composer-actions.slint:545
+#: ui/components/composer-actions.slint:549
 msgid "Underline · Ctrl+U"
 msgstr ""
 
-#: ui/components/composer-actions.slint:546
+#: ui/components/composer-actions.slint:550
 msgid "Strikethrough"
 msgstr ""
 
-#: ui/components/composer-actions.slint:552
+#: ui/components/composer-actions.slint:556
 msgid "Text color"
 msgstr ""
 
-#: ui/components/composer-actions.slint:553
+#: ui/components/composer-actions.slint:557
 msgctxt "text color"
 msgid "Automatic"
 msgstr ""
 
-#: ui/components/composer-actions.slint:568
+#: ui/components/composer-actions.slint:572
 msgid "Highlight"
 msgstr ""
 
-#: ui/components/composer-actions.slint:569
+#: ui/components/composer-actions.slint:573
 msgid "No highlight"
 msgstr ""
 
-#: ui/components/composer-actions.slint:580
+#: ui/components/composer-actions.slint:584
 msgid "Remove formatting · Ctrl+\\"
 msgstr ""
 
-#: ui/components/composer-actions.slint:594
-#: ui/components/composer-actions.slint:594
+#: ui/components/composer-actions.slint:598
+#: ui/components/composer-actions.slint:598
 msgid "Align"
 msgstr ""
 
-#: ui/components/composer-actions.slint:601
+#: ui/components/composer-actions.slint:605
 msgid "Align left"
 msgstr ""
 
-#: ui/components/composer-actions.slint:602
+#: ui/components/composer-actions.slint:606
 msgid "Align center"
 msgstr ""
 
-#: ui/components/composer-actions.slint:603
+#: ui/components/composer-actions.slint:607
 msgid "Align right"
 msgstr ""
 
-#: ui/components/composer-actions.slint:609
+#: ui/components/composer-actions.slint:613
 msgid "Bulleted list"
 msgstr ""
 
-#: ui/components/composer-actions.slint:610
+#: ui/components/composer-actions.slint:614
 msgid "Numbered list"
 msgstr ""
 
-#: ui/components/composer-actions.slint:611
+#: ui/components/composer-actions.slint:615
 msgid "Quote"
 msgstr ""
 
-#: ui/components/composer-actions.slint:612
+#: ui/components/composer-actions.slint:616
 msgid "Inline code"
 msgstr ""
 
-#: ui/components/composer-actions.slint:613
+#: ui/components/composer-actions.slint:617
 msgid "Add or edit link"
 msgstr ""
 
-#: ui/components/composer-actions.slint:613
+#: ui/components/composer-actions.slint:617
 msgid "Select text to add a link"
 msgstr ""
 
-#: ui/components/composer-actions.slint:614
+#: ui/components/composer-actions.slint:618
 msgid "Insert image"
 msgstr ""
 
-#: ui/components/composer-actions.slint:619
-#: ui/components/composer-actions.slint:619
-#: ui/components/composer-actions.slint:619
+#: ui/components/composer-actions.slint:623
+#: ui/components/composer-actions.slint:623
+#: ui/components/composer-actions.slint:623
 msgid "Email templates"
 msgstr ""
 
-#: ui/components/composer-actions.slint:629 ui/dialogs/when-dialog.slint:239
+#: ui/components/composer-actions.slint:633 ui/dialogs/when-dialog.slint:239
 msgid "Remind me if no reply"
 msgstr ""
 
-#: ui/components/composer-actions.slint:632
-#: ui/components/composer-actions.slint:632 ui/translation.slint:158
+#: ui/components/composer-actions.slint:636
+#: ui/components/composer-actions.slint:636 ui/translation.slint:158
 msgid "Translate"
 msgstr ""
 
-#: ui/components/composer-actions.slint:645
+#: ui/components/composer-actions.slint:649
 msgid "Formatted text"
 msgstr ""
 
-#: ui/components/composer-actions.slint:645
-#: ui/components/composer-actions.slint:645
+#: ui/components/composer-actions.slint:649
+#: ui/components/composer-actions.slint:649
 msgid "Plain text"
 msgstr ""
 
-#: ui/components/composer-actions.slint:649
+#: ui/components/composer-actions.slint:653
 msgid "Write this message with formatting"
 msgstr ""
 
-#: ui/components/composer-actions.slint:650
+#: ui/components/composer-actions.slint:654
 msgid "Send this message as plain text only"
 msgstr ""
 
-#: ui/components/composer-actions.slint:654
+#: ui/components/composer-actions.slint:658
 msgid "Undo · Ctrl+Z"
 msgstr ""
 
-#: ui/components/composer-actions.slint:655
+#: ui/components/composer-actions.slint:659
 msgid "Redo · Ctrl+Shift+Z"
 msgstr ""
 
-#: ui/components/composer-actions.slint:757
+#: ui/components/composer-actions.slint:761
 msgid "Remove attachment"
 msgstr ""
 
-#: ui/components/composer-actions.slint:812
-#: ui/components/composer-actions.slint:812
+#: ui/components/composer-actions.slint:816
+#: ui/components/composer-actions.slint:816
 msgid "Remove link"
 msgstr ""
 
-#: ui/components/composer-actions.slint:875
-#: ui/components/composer-actions.slint:875
+#: ui/components/composer-actions.slint:879
+#: ui/components/composer-actions.slint:879
 msgid "Shrink photos"
 msgstr ""
 
-#: ui/components/composer-actions.slint:887
+#: ui/components/composer-actions.slint:891
 msgid "Shrinking…"
 msgstr ""
 
-#: ui/components/composer-actions.slint:889
+#: ui/components/composer-actions.slint:893
 msgid "{n} photo, {0} ({1} at full size)"
 msgid_plural "{n} photos, {0} ({1} at full size)"
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/components/composer-actions.slint:890
+#: ui/components/composer-actions.slint:894
 msgid "{n} photo, {0}"
 msgid_plural "{n} photos, {0}"
 msgstr[0] ""
 msgstr[1] ""
 
-#: ui/components/composer-actions.slint:954
+#: ui/components/composer-actions.slint:958
 msgid "Save signature"
 msgstr ""
 
-#: ui/components/composer-actions.slint:976
+#: ui/components/composer-actions.slint:980
 msgid "Sending…"
 msgstr ""
 
-#: ui/components/composer-actions.slint:976
+#: ui/components/composer-actions.slint:980
 msgid "Send"
 msgstr ""
 
-#: ui/components/composer-actions.slint:995 ui/dialogs/when-dialog.slint:238
+#: ui/components/composer-actions.slint:999 ui/dialogs/when-dialog.slint:238
 msgid "Schedule send"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1008
-#: ui/components/composer-actions.slint:1008
+#: ui/components/composer-actions.slint:1012
+#: ui/components/composer-actions.slint:1012
 msgid "Attach files"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1043
+#: ui/components/composer-actions.slint:1047
 msgid "Save draft"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1063
-#: ui/components/composer-actions.slint:1063
+#: ui/components/composer-actions.slint:1067
+#: ui/components/composer-actions.slint:1067
 msgid "More options"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1072
+#: ui/components/composer-actions.slint:1076
 msgid "Request a read receipt"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1073
-#: ui/components/composer-actions.slint:1073
+#: ui/components/composer-actions.slint:1077
+#: ui/components/composer-actions.slint:1077
 msgid "High importance"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1074
+#: ui/components/composer-actions.slint:1078
 msgid "Low importance"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1076
-#: ui/components/composer-actions.slint:1076
-#: ui/components/composer-actions.slint:1076
+#: ui/components/composer-actions.slint:1080
+#: ui/components/composer-actions.slint:1080
+#: ui/components/composer-actions.slint:1080
 msgid "Discard"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1146
-#: ui/components/composer-actions.slint:1146
+#: ui/components/composer-actions.slint:1150
+#: ui/components/composer-actions.slint:1150
 msgctxt "image"
 msgid "Size"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1156
-#: ui/components/composer-actions.slint:1156
+#: ui/components/composer-actions.slint:1160
+#: ui/components/composer-actions.slint:1160
 msgctxt "image size"
 msgid "Small"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1157
-#: ui/components/composer-actions.slint:1157
+#: ui/components/composer-actions.slint:1161
+#: ui/components/composer-actions.slint:1161
 msgctxt "image size"
 msgid "Medium"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1158
-#: ui/components/composer-actions.slint:1158
+#: ui/components/composer-actions.slint:1162
+#: ui/components/composer-actions.slint:1162
 msgctxt "image size"
 msgid "Large"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1159
-#: ui/components/composer-actions.slint:1159
+#: ui/components/composer-actions.slint:1163
+#: ui/components/composer-actions.slint:1163
 msgctxt "image size"
 msgid "Original size"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1166
-#: ui/components/composer-actions.slint:1166
-#: ui/components/composer-actions.slint:1166
+#: ui/components/composer-actions.slint:1170
+#: ui/components/composer-actions.slint:1170
+#: ui/components/composer-actions.slint:1170
 msgid "Alt text"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1181
+#: ui/components/composer-actions.slint:1185
 msgid "Remove image"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1223
+#: ui/components/composer-actions.slint:1227
 msgid "Edit as text"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1230
-#: ui/components/composer-actions.slint:1230
+#: ui/components/composer-actions.slint:1234
+#: ui/components/composer-actions.slint:1234
 msgid "Edit HTML"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1392
+#: ui/components/composer-actions.slint:1396
 msgid ""
 "Screen readers read it in place of the image. Leave it empty if the image is "
 "only decoration."
 msgstr ""
 
-#: ui/components/composer-actions.slint:1416
+#: ui/components/composer-actions.slint:1420
 msgid "Describe the image"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1436
-#: ui/components/composer-actions.slint:1436
+#: ui/components/composer-actions.slint:1440
+#: ui/components/composer-actions.slint:1440
 msgid "Apply"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1503
+#: ui/components/composer-actions.slint:1507
 msgid ""
 "Its own pictures show as cid:picture references. Pictures it links from the "
 "web are downloaded into it when you save, and scripts and anything else that "
 "would load from the web are left out."
 msgstr ""
 
-#: ui/components/composer-actions.slint:1581
+#: ui/components/composer-actions.slint:1585
 msgid "Edit link"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1581
+#: ui/components/composer-actions.slint:1585
 msgid "Add link"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1592
+#: ui/components/composer-actions.slint:1596
 msgid "The selected text will open this address."
 msgstr ""
 
-#: ui/components/composer-actions.slint:1616 ui/views/contacts-view.slint:952
+#: ui/components/composer-actions.slint:1620 ui/views/contacts-view.slint:952
 msgid "https://example.com"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1617
+#: ui/components/composer-actions.slint:1621
 msgid "Link address"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1699
+#: ui/components/composer-actions.slint:1703
 msgid "Translate the selection"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1699
+#: ui/components/composer-actions.slint:1703
 msgid "Translate the message"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1712
+#: ui/components/composer-actions.slint:1716
 msgid ""
 "The translation takes the place of the selected text. Undo brings the "
 "original back."
 msgstr ""
 
-#: ui/components/composer-actions.slint:1713
+#: ui/components/composer-actions.slint:1717
 msgid ""
 "The translation takes the place of what you wrote. Undo brings the original "
 "back."
 msgstr ""
 
-#: ui/components/composer-actions.slint:1727 ui/translation.slint:435
+#: ui/components/composer-actions.slint:1731 ui/translation.slint:435
 msgid "Translate into"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1756 ui/translation.slint:100
+#: ui/components/composer-actions.slint:1760 ui/translation.slint:100
 msgid "Translating…"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1797
+#: ui/components/composer-actions.slint:1801
 msgid "Discard changes to this signature?"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1797
+#: ui/components/composer-actions.slint:1801
 msgid "Discard this draft?"
 msgstr ""
 
-#: ui/components/composer-actions.slint:1808
+#: ui/components/composer-actions.slint:1812
 msgid "What you changed since it was last saved won't be kept."
 msgstr ""
 
-#: ui/components/composer-actions.slint:1808
+#: ui/components/composer-actions.slint:1812
 msgid "The message and its attachments will be removed from this composer."
 msgstr ""
 
-#: ui/components/composer-actions.slint:1819
+#: ui/components/composer-actions.slint:1823
 msgid "Keep"
 msgstr ""
 
