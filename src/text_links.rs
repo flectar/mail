@@ -115,7 +115,7 @@ pub(crate) fn install(app: &AppWindow) {
         usize::try_from(index)
             .ok()
             .and_then(|index| links(&text).nth(index))
-            .map(|(_, target)| target)
+            .map(|(_, target)| crate::link_cleaning::shown(&target).into_owned())
             .unwrap_or_default()
             .into()
     });

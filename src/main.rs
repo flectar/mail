@@ -61,6 +61,7 @@ mod invitation;
 mod kept_messages;
 mod keyboard_keys;
 mod latest_load;
+mod link_cleaning;
 mod link_services;
 mod mail;
 #[cfg(test)]

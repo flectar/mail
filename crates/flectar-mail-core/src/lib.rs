@@ -37,6 +37,7 @@ pub mod mail_security;
 pub mod mailto;
 mod mark_all_read;
 mod mbox;
+pub mod message_links;
 pub mod migration;
 pub mod mime;
 pub mod models;

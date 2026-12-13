@@ -4092,6 +4092,10 @@ pub struct Settings {
     /// the taskbar, a Linux dock or a phone's home screen.
     #[serde(default = "default_true")]
     pub unread_badge_enabled: bool,
+    /// Show, copy and open links in mail without the query parameters
+    /// senders add to track clicks (`message_links::without_tracking`).
+    #[serde(default = "default_true")]
+    pub remove_link_tracking: bool,
     /// Ask GitHub once a day whether a newer release is out. Only builds made
     /// for direct download ask; app stores and package managers update the
     /// app themselves.
@@ -4476,6 +4480,7 @@ impl Default for Settings {
             spelling_enabled: true,
             spelling_languages: None,
             unread_badge_enabled: true,
+            remove_link_tracking: true,
             check_for_updates: true,
             notification_scope: default_notification_scope(),
             notification_tabs: Vec::new(),

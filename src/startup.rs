@@ -1157,6 +1157,7 @@ pub(crate) fn apply_settings(
     app.set_mark_read(settings.mark_read.as_str().into());
     app.global::<crate::ReadReceipts>()
         .set_policy(settings.read_receipts.as_str().into());
+    crate::settings_controller::apply_link_tracking(app, settings.remove_link_tracking);
     app.set_collect_outgoing_contacts(settings.collect_outgoing_contacts);
     app.set_collect_incoming_contacts(settings.collect_incoming_contacts);
     app.set_contact_suggest_all_accounts(settings.contact_suggest_all_accounts);
@@ -1886,6 +1887,7 @@ mod warm_start_tests {
             undo_send_seconds: 30,
             group_mail_by_date: false,
             add_invitations: AddInvitations::Answered,
+            remove_link_tracking: false,
             sync_sign_ins: false,
             reduce_motion: ReduceMotion::On,
             notifications_enabled: false,
@@ -1905,6 +1907,7 @@ mod warm_start_tests {
         assert_eq!(app.get_undo_send_seconds(), 30);
         assert!(!app.get_group_mail_by_date());
         assert_eq!(app.global::<InvitationSettings>().get_add(), "answered");
+        assert!(!app.global::<crate::LinkTracking>().get_remove());
         assert!(!app.global::<SyncUi>().get_sync_sign_ins());
         assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
         assert!(!app.get_notifications_enabled());
@@ -1922,6 +1925,7 @@ mod warm_start_tests {
         assert_eq!(app.get_undo_send_seconds(), 10);
         assert!(app.get_group_mail_by_date());
         assert_eq!(app.global::<InvitationSettings>().get_add(), "known");
+        assert!(app.global::<crate::LinkTracking>().get_remove());
         assert!(app.global::<SyncUi>().get_sync_sign_ins());
         assert_eq!(
             app.global::<crate::MotionSettings>().get_preference(),
@@ -1951,6 +1955,7 @@ mod warm_start_tests {
             theme_preset: "purple".into(),
             keep_messages_open: true,
             undo_send_seconds: 0,
+            remove_link_tracking: false,
             ..Settings::default()
         };
 
@@ -1959,6 +1964,7 @@ mod warm_start_tests {
         assert_eq!(app.global::<AppTheme>().get_preset(), "purple");
         assert!(app.get_keep_messages_open());
         assert_eq!(app.get_undo_send_seconds(), 0);
+        assert!(!app.global::<crate::LinkTracking>().get_remove());
         assert_eq!(app.global::<crate::MotionSettings>().get_preference(), "on");
         assert_eq!(app.global::<crate::InterfaceText>().get_size(), "large");
         assert!(!app.get_notifications_enabled());

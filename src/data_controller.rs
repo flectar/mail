@@ -490,6 +490,14 @@ fn restore_preferences(
     {
         settings.load_remote_images = false;
     }
+    // Nor does it keep tracking in links that this device takes out.
+    if preferences
+        .get("removeLinkTracking")
+        .and_then(|value| value.as_bool())
+        == Some(true)
+    {
+        settings.remove_link_tracking = true;
+    }
     if let Some(choice) = exported_mark_read(preferences) {
         settings.mark_read = choice;
     }
@@ -1389,6 +1397,7 @@ pub(super) fn register_data_management_callbacks(
                     "timeFormat": settings.time_format,
                     "firstWeekday": settings.first_weekday,
                     "loadRemoteImages": settings.load_remote_images,
+                    "removeLinkTracking": settings.remove_link_tracking,
                     "markRead": settings.mark_read.as_str(),
                     "collectOutgoingContacts": settings.collect_outgoing_contacts,
                     "collectIncomingContacts": settings.collect_incoming_contacts,
@@ -1787,6 +1796,7 @@ mod tests {
         let crafted = serde_json::json!({
             "readReceipts": "always",
             "loadRemoteImages": true,
+            "removeLinkTracking": false,
             "emptyTrashAfterDays": 1,
             "emptyJunkAfterDays": 1,
             "translation": {
@@ -1800,6 +1810,7 @@ mod tests {
         restore_preferences(&mut settings, &crafted);
         assert_eq!(settings.read_receipts, ReadReceiptPolicy::Ask);
         assert!(!settings.load_remote_images);
+        assert!(settings.remove_link_tracking);
         assert_eq!(settings.empty_trash_after_days, 0);
         assert_eq!(settings.empty_junk_after_days, 30);
         assert_eq!(settings.translation.service, "deepl");
@@ -1812,13 +1823,16 @@ mod tests {
 
         // What keeps mail more private comes back, as do settings for the
         // server already set up.
+        settings.remove_link_tracking = false;
         let careful = serde_json::json!({
             "readReceipts": "never",
+            "removeLinkTracking": true,
             "emptyJunkAfterDays": 60,
             "ai": {"url": "http://localhost:11434/v1", "model": "bigger"}
         });
         restore_preferences(&mut settings, &careful);
         assert_eq!(settings.read_receipts, ReadReceiptPolicy::Never);
+        assert!(settings.remove_link_tracking);
         assert_eq!(settings.empty_junk_after_days, 60);
         assert_eq!(settings.ai.model, "bigger");
     }
