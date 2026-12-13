@@ -185,7 +185,9 @@ impl GpuEmailRenderer {
             email.document.set_text_selection(a, ai, f, fi);
         }
         let changed = before != email.document.get_text_selection_ranges();
-        self.paint_dirty |= changed;
+        if !self.overlay_selection {
+            self.paint_dirty |= changed;
+        }
         if let Some(section) = toggled {
             self.toggle_section_node(section);
             return true;
@@ -217,9 +219,6 @@ impl GpuEmailRenderer {
         self.handle_drags_anchor = None;
         details::toggle(&mut email.document, section);
         self.relayout_now();
-        if let Some(email) = self.email.as_ref() {
-            self.unit_order = details::inline_roots(&email.document);
-        }
     }
     pub fn take_activation(&mut self) -> Option<String> {
         self.activation.take()
@@ -591,6 +590,9 @@ impl GpuEmailRenderer {
             };
             let origin = node.absolute_position(0.0, 0.0);
             let layout = node.final_layout();
+            if origin.y + layout.size.height < view_top || origin.y > view_bottom {
+                continue;
+            }
             let base_x = origin.x + layout.border.left + layout.padding.left;
             let base_y = origin.y + layout.border.top + layout.padding.top;
             let scale = inline.layout.scale().max(f32::EPSILON);

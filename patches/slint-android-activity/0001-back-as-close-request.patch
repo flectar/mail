@@ -1,8 +1,8 @@
 diff --git a/crates/i-slint-backend-android-activity/androidwindowadapter.rs b/crates/i-slint-backend-android-activity/androidwindowadapter.rs
-index 52403a00..0fef61e2 100644
+index 7e7ab5ed..cefef75a 100644
 --- a/crates/i-slint-backend-android-activity/androidwindowadapter.rs
 +++ b/crates/i-slint-backend-android-activity/androidwindowadapter.rs
-@@ -331,6 +331,9 @@ impl AndroidWindowAdapter {
+@@ -334,6 +334,9 @@ impl AndroidWindowAdapter {
                              self.show_cursor_handles.set(false);
                              InputStatus::Handled
                          }
@@ -12,7 +12,7 @@ index 52403a00..0fef61e2 100644
                          Ok(_) => InputStatus::Unhandled,
                          Err(e) => {
                              result = Err(e);
-@@ -828,6 +831,19 @@ fn button_for_event(
+@@ -848,6 +851,19 @@ fn button_for_event(
  }
  
  impl AndroidWindowAdapter {
@@ -33,10 +33,10 @@ index 52403a00..0fef61e2 100644
          let text = match self.layout_aware_text(key_event) {
              LayoutKey::Text(t) => t,
 diff --git a/crates/i-slint-backend-android-activity/javahelper.rs b/crates/i-slint-backend-android-activity/javahelper.rs
-index 1b338367..8df2e3f3 100644
+index 03b21330..c792df07 100644
 --- a/crates/i-slint-backend-android-activity/javahelper.rs
 +++ b/crates/i-slint-backend-android-activity/javahelper.rs
-@@ -931,10 +931,14 @@ fn callback_on_back_invoked<'local>(
+@@ -947,10 +947,14 @@ fn callback_on_back_invoked<'local>(
                  adaptor.window.dispatch_event_with_result(WindowEvent::KeyReleased { text });
              let handled = matches!(pressed, Ok(WindowEventDispatchResult::Accepted))
                  || matches!(released, Ok(WindowEventDispatchResult::Accepted));

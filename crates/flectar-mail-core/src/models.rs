@@ -4092,6 +4092,15 @@ pub struct Settings {
     /// the taskbar, a Linux dock or a phone's home screen.
     #[serde(default = "default_true")]
     pub unread_badge_enabled: bool,
+    /// Show, copy and open links in mail without the query parameters
+    /// senders add to track clicks (`message_links::without_tracking`).
+    #[serde(default = "default_true")]
+    pub remove_link_tracking: bool,
+    /// Act on mail with keys that type a character, such as A to archive.
+    /// People who press them by accident turn them off, as WCAG 2.1.4 asks
+    /// of shortcuts that are a single character.
+    #[serde(default = "default_true")]
+    pub single_key_shortcuts: bool,
     /// Ask GitHub once a day whether a newer release is out. Only builds made
     /// for direct download ask; app stores and package managers update the
     /// app themselves.
@@ -4476,6 +4485,8 @@ impl Default for Settings {
             spelling_enabled: true,
             spelling_languages: None,
             unread_badge_enabled: true,
+            remove_link_tracking: true,
+            single_key_shortcuts: true,
             check_for_updates: true,
             notification_scope: default_notification_scope(),
             notification_tabs: Vec::new(),
@@ -4755,6 +4766,11 @@ pub struct InvitationCard {
     pub organized: bool,
     /// The calendar has a newer version of the event than this message.
     pub out_of_date: bool,
+    /// The message would change or cancel an event the calendar has, From
+    /// its organizer, but that From wasn't confirmed (the message has no
+    /// sender verification). The calendar keeps its version until the user
+    /// trusts the message (`Core::trust_invitation`).
+    pub unconfirmed: bool,
     /// The event is cancelled.
     pub cancelled: bool,
     /// For an answer: who answered, and how.
@@ -4764,6 +4780,9 @@ pub struct InvitationCard {
     pub kept_out: bool,
     /// The titles of the user's other events at the same time.
     pub conflicts: Vec<String>,
+    /// How many other events the message's calendar holds, such as the other
+    /// tickets of an order. Adding the event adds them too.
+    pub more_events: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]

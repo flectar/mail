@@ -1084,5 +1084,96 @@ fn the_editor_takes_typed_and_picked_times() {
     }
     click(&ui, "Cancel");
     assert!(!ui.get_open());
+
+    // An edit that changes nothing closes without saving.
+    ui.set_dark(false);
+    ui.window().set_size(slint::PhysicalSize::new(390, 844));
+    show_times(
+        &ui,
+        &timing,
+        ("2026-12-10", 9 * 60),
+        ("2026-12-10", 10 * 60),
+        false,
+    );
+    let unchanged = Rc::new(Cell::new(true));
+    let answer = unchanged.clone();
+    ui.global::<CalendarEditorForm>()
+        .on_unchanged(move || answer.get());
+    let reopen = || {
+        ui.set_open(true);
+        settle();
+    };
+    ui.set_editing(true);
+    reopen();
+    let count = saved.borrow().len();
+    click(&ui, "Save");
+    assert!(!ui.get_open());
+    assert_eq!(saved.borrow().len(), count);
+    unchanged.set(false);
+    reopen();
+    click(&ui, "Save");
+    assert_eq!(saved.borrow().len(), count + 1);
+    // Back closes the editor too, and asks first only after a change. It
+    // closes what is open over the editor before the editor itself.
+    let back = || {
+        let form = ui.global::<CalendarEditorForm>();
+        form.set_back_presses(form.get_back_presses() + 1);
+        settle();
+    };
+    let asking = || labelled(&ui, "Discard changes").is_some();
+    back();
+    assert!(asking());
+    back();
+    assert!(!asking() && ui.get_open());
+    unchanged.set(true);
+    back();
+    assert!(!ui.get_open());
+    unchanged.set(false);
+    reopen();
+    ui.global::<CalendarDescription>()
+        .set_link_editor_open(true);
+    settle();
+    back();
+    assert!(!ui.global::<CalendarDescription>().get_link_editor_open());
+    assert!(!asking() && ui.get_open());
+    ui.set_repeats(true);
+    click(&ui, "Save");
+    assert!(labelled(&ui, "This event").is_some());
+    back();
+    assert!(labelled(&ui, "This event").is_none() && ui.get_open());
+    ui.set_repeats(false);
+    // Text being typed that isn't a date is a change too.
+    unchanged.set(true);
+    reveal(&ui, "Start date");
+    type_over(&ui, "Start date", "Someday");
+    back();
+    assert!(asking());
+    click(&ui, "Keep editing");
+    enter(&ui, "Start date", "Dec 10");
+    // A desktop's backdrop closes the editor as Back does.
+    ui.set_compact(false);
+    ui.window().set_size(slint::PhysicalSize::new(1320, 1000));
+    settle();
+    let backdrop = || {
+        let position = slint::LogicalPosition::new(20., 20.);
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+        settle();
+    };
+    backdrop();
+    assert!(!ui.get_open());
+    unchanged.set(false);
+    reopen();
+    backdrop();
+    assert!(asking());
+    click(&ui, "Discard changes");
+    assert!(!ui.get_open());
+    assert_eq!(saved.borrow().len(), count + 1);
     ui.hide().unwrap();
 }

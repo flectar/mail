@@ -33,6 +33,8 @@ export component ConfirmationDialog inherits Rectangle {
     // rather than one. Its button sits between the other two, and
     // `alternative-confirmed` reports it.
     in property <string> alternative-label;
+    // Stacks the buttons at any width, for labels as long as a site's name.
+    in property <bool> stacked-buttons;
     callback confirmed;
     callback cancelled;
     callback action();
@@ -42,7 +44,7 @@ export component ConfirmationDialog inherits Rectangle {
     private property <int> chosen: 0;
     private property <bool> has-alternative: root.alternative-label != "";
     // Narrow panels stack their buttons, three sooner than two.
-    private property <bool> stacked: panel.width < (root.has-alternative ? 420px : 360px);
+    private property <bool> stacked: root.stacked-buttons || panel.width < (root.has-alternative ? 420px : 360px);
 
     visible: root.open;
     background: AppTheme.scrim;
@@ -159,9 +161,9 @@ export component ConfirmationDialog inherits Rectangle {
                 GridLayout {
                     height: root.stacked ? (root.has-alternative ? 118px : 76px) : 34px;
                     spacing: 8px;
-                    Button { row: 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.cancel-label; selected: root.chosen == 0; clicked => { root.cancel(); } }
-                    if root.has-alternative : Button { row: root.stacked ? 1 : 0; col: root.stacked ? 0 : 1; height: LayoutMetrics.medium-control-height; text: root.alternative-label; selected: root.chosen == 1; clicked => { root.confirm-alternative(); } }
-                    Button { row: root.stacked ? (root.has-alternative ? 2 : 1) : 0; col: root.stacked ? 0 : (root.has-alternative ? 2 : 1); height: LayoutMetrics.medium-control-height; text: root.confirm-label; destructive: root.destructive; primary: !root.destructive; clicked => { root.confirm(); } }
+                    Button { row: 0; col: 0; height: LayoutMetrics.medium-control-height; text: root.cancel-label; label-overflow: elide; selected: root.chosen == 0; clicked => { root.cancel(); } }
+                    if root.has-alternative : Button { row: root.stacked ? 1 : 0; col: root.stacked ? 0 : 1; height: LayoutMetrics.medium-control-height; text: root.alternative-label; label-overflow: elide; selected: root.chosen == 1; clicked => { root.confirm-alternative(); } }
+                    Button { row: root.stacked ? (root.has-alternative ? 2 : 1) : 0; col: root.stacked ? 0 : (root.has-alternative ? 2 : 1); height: LayoutMetrics.medium-control-height; text: root.confirm-label; label-overflow: elide; destructive: root.destructive; primary: !root.destructive; clicked => { root.confirm(); } }
                 }
             }
         }

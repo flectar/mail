@@ -61,7 +61,9 @@ mod invitation;
 mod kept_messages;
 mod keyboard_keys;
 mod latest_load;
+mod link_cleaning;
 mod link_services;
+mod link_warning;
 mod mail;
 #[cfg(test)]
 mod mail_drop_tests;
@@ -228,7 +230,7 @@ use settings_controller::register_settings_preference_callbacks;
 use sidebar_model::{SidebarAnimation, SidebarModel, refresh_sidebar, refresh_sidebar_with_motion};
 use slint::{DataTransfer, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, VecModel};
 use startup::{
-    PendingCoreUpdates, StartupCalendarSnapshot, StartupSnapshot, StartupUpdate,
+    PendingCoreUpdates, SettingsChange, StartupCalendarSnapshot, StartupSnapshot, StartupUpdate,
     WarmStartCacheWriter, WarmStartCursor, WarmStartProjection, WarmStartSnapshot, apply_settings,
     apply_warm_start_snapshot, load_startup_calendar_snapshot, load_startup_mail_metadata,
     load_startup_snapshot, load_warm_start_snapshot, spawn_core_event_listener,
@@ -638,7 +640,7 @@ struct UiTaskUpdate {
     finishes_oauth: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct AccountPresentationSettings {
     profiles: Vec<MailProfile>,
     /// The profile whose accounts the mail view shows.
@@ -891,6 +893,32 @@ fn mail_operation_ids(
             .collect()
     } else {
         vec![trigger_id]
+    }
+}
+
+/// What a key that toggles a state, `toggle_read` or `toggle_star`, does to
+/// the checked messages: when any of them lacks the state, being read or
+/// starred, they all get it, and when none does, they all lose it. The
+/// order of the list doesn't matter. `None` for any other action, or with
+/// nothing checked.
+fn checked_toggle(
+    messages: &[MailMessage],
+    checked_ids: &HashSet<i32>,
+    action: &str,
+) -> Option<&'static str> {
+    let checked: Vec<_> = messages
+        .iter()
+        .filter(|message| checked_ids.contains(&message.id))
+        .collect();
+    if checked.is_empty() {
+        return None;
+    }
+    match action {
+        "toggle_read" if checked.iter().any(|message| message.unread) => Some("mark_read"),
+        "toggle_read" => Some("mark_unread"),
+        "toggle_star" if checked.iter().any(|message| !message.starred) => Some("star"),
+        "toggle_star" => Some("unstar"),
+        _ => None,
     }
 }
 
@@ -2114,7 +2142,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     // runs the changed handlers this sets off, such as the color scheme's,
     // before it draws.
     if let Some(settings) = startup_presentation.settings.take() {
-        startup::apply_presentation(&app, &settings);
+        startup::apply_presentation(&app, &settings, SettingsChange::Startup);
     }
     app_icon::apply(&app, startup_presentation.app_icon);
     app.set_app_version(env!("CARGO_PKG_VERSION").into());
@@ -5540,8 +5568,13 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     }
 
                     if let Some(settings) = settings.as_ref() {
-                        apply_settings(&app, settings);
-                        sidebar_views::apply(&app, &startup_state, &settings.sidebar_views);
+                        apply_settings(
+                            &app,
+                            &startup_state,
+                            &startup_runtime,
+                            settings,
+                            SettingsChange::Startup,
+                        );
                         // A start in the background, now in the user's
                         // language.
                         #[cfg(feature = "flatpak")]
@@ -7013,6 +7046,17 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             .copied()
         else {
             return;
+        };
+        // The keys that mark mail read or unread, or star it, give the
+        // checked messages the state any of them lacks.
+        let action = if matches!(action.as_str(), "toggle_read" | "toggle_star") {
+            let state = state_for_bulk_action.borrow();
+            let Some(toggled) = checked_toggle(&state.messages, &state.checked_ids, &action) else {
+                return;
+            };
+            toggled.into()
+        } else {
+            action
         };
         // The chosen messages, or conversations, go as attachments of a new message.
         if action == "forward_attachment" {
@@ -9200,6 +9244,48 @@ mod tests {
         assert_eq!(
             mail_operation_ids(&messages, &checked, messages[0].id),
             [messages[0].id, messages[2].id]
+        );
+    }
+
+    #[test]
+    fn toggle_keys_give_checked_messages_the_state_any_lacks() {
+        let mut messages = fixture_messages();
+        for message in &mut messages {
+            message.unread = false;
+            message.starred = true;
+        }
+        messages[3].unread = true;
+        messages[3].starred = false;
+        // One checked message without the state is enough, wherever it is.
+        for checked in [
+            HashSet::from([messages[2].id, messages[3].id]),
+            HashSet::from([messages[3].id, messages[4].id]),
+        ] {
+            assert_eq!(
+                checked_toggle(&messages, &checked, "toggle_read"),
+                Some("mark_read")
+            );
+            assert_eq!(
+                checked_toggle(&messages, &checked, "toggle_star"),
+                Some("star")
+            );
+        }
+
+        // When all have it, all lose it.
+        let checked = HashSet::from([messages[2].id, messages[4].id]);
+        assert_eq!(
+            checked_toggle(&messages, &checked, "toggle_read"),
+            Some("mark_unread")
+        );
+        assert_eq!(
+            checked_toggle(&messages, &checked, "toggle_star"),
+            Some("unstar")
+        );
+
+        assert_eq!(checked_toggle(&messages, &checked, "archive"), None);
+        assert_eq!(
+            checked_toggle(&messages, &HashSet::new(), "toggle_read"),
+            None
         );
     }
 

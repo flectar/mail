@@ -21,6 +21,7 @@ mod event_edit;
 mod event_editor;
 mod event_reminders;
 pub mod events;
+pub mod exchange;
 mod file_io;
 pub mod files;
 pub mod googlecal;
@@ -31,12 +32,14 @@ mod http_body;
 pub mod imap;
 mod invitation_card;
 pub mod jmap;
+pub mod link_safety;
 pub mod links;
 pub mod mail_import;
 pub mod mail_security;
 pub mod mailto;
 mod mark_all_read;
 mod mbox;
+pub mod message_links;
 pub mod migration;
 pub mod mime;
 pub mod models;
@@ -7444,22 +7447,13 @@ impl Core {
                     None
                 };
 
-                // Thread: replies join the parent's thread when it is this
-                // account's. A reply sent from another account, such as one
-                // to local mail, starts a thread of its own there.
-                let thread_id = match args.in_reply_to_message_id {
-                    Some(parent_id) => repo::messages::get_row(&tx, parent_id)?
-                        .filter(|parent| parent.account_id == args.account_id)
-                        .and_then(|parent| parent.thread_id),
-                    None => None,
-                };
-
                 // A requested read receipt goes to the From address.
                 let receipt_to = if args.request_read_receipt {
                     vec![sender.clone()]
                 } else {
                     Vec::new()
                 };
+                let mut left_thread = None;
                 let draft_id = match in_place {
                     Some(id) => {
                         let updated = tx.execute(
@@ -7486,9 +7480,31 @@ impl Core {
                         if updated != 1 {
                             return Err(CoreError::NotFound("draft".into()));
                         }
+                        left_thread =
+                            crate::sync::threading::place_reply_draft(&tx, id, now_ms())?;
                         id
                     }
                     None => {
+                        // A reply joins the conversation of the message it
+                        // answers while it keeps to its topic, as it would on
+                        // arrival, and its thread follows its subject on each
+                        // save. One sent from another account, such as a reply
+                        // to local mail, starts a thread of its own there.
+                        let parent = match args.in_reply_to_message_id {
+                            Some(parent_id) => repo::messages::get_row(&tx, parent_id)?
+                                .filter(|parent| parent.account_id == args.account_id),
+                            None => None,
+                        };
+                        let thread_id = match &parent {
+                            Some(parent) => crate::sync::threading::reply_thread(
+                                &tx,
+                                parent,
+                                &args.subject,
+                                now_ms(),
+                                None,
+                            )?,
+                            None => None,
+                        };
                         let tid = match thread_id {
                             Some(t) => t,
                             None => repo::threads::create(
@@ -7632,10 +7648,10 @@ impl Core {
                     None => repo::agent_drafts::forget(&tx, draft_id)?,
                 }
                 tx.commit()?;
-                Ok((draft_id, thread_id, sync_remote_account, old_paths))
+                Ok((draft_id, thread_id, left_thread, sync_remote_account, old_paths))
             })
             .await;
-        let (draft_id, thread_id, sync_remote_account, old_paths) = match save_result {
+        let (draft_id, thread_id, left_thread, sync_remote_account, old_paths) = match save_result {
             Ok(value) => value,
             Err(error) => {
                 for path in &created_paths {
@@ -7649,10 +7665,9 @@ impl Core {
                 remove_staged_attachment(&staging_root, &path).await;
             }
         }
-        if let Some(thread_id) = thread_id {
-            self.bus.emit(CoreEvent::MailUpdated {
-                thread_ids: vec![thread_id],
-            });
+        let thread_ids: Vec<i64> = thread_id.into_iter().chain(left_thread).collect();
+        if !thread_ids.is_empty() {
+            self.bus.emit(CoreEvent::MailUpdated { thread_ids });
         }
         if let Some(account_id) = sync_remote_account {
             self.nudge(Some(account_id), || SyncCmd::RunActions).await;
@@ -16940,14 +16955,14 @@ mod draft_staging_tests {
             })
             .await
             .unwrap();
-        let reply = |parent: i64| SaveDraftArgs {
+        let reply = |parent: i64, subject: &str| SaveDraftArgs {
             draft_id: None,
             account_id: 1,
             from: None,
             to: Vec::new(),
             cc: Vec::new(),
             bcc: Vec::new(),
-            subject: "Re: reply".into(),
+            subject: subject.into(),
             body_text: "body".into(),
             body_html: None,
             mode: "reply".into(),
@@ -16974,12 +16989,143 @@ mod draft_staging_tests {
             }
         };
 
-        let own_reply = core.save_draft(reply(own_parent)).await.unwrap();
+        let own_reply = core
+            .save_draft(reply(own_parent, "Re: here"))
+            .await
+            .unwrap();
         assert_eq!(thread_of(own_reply).await, (own_thread, 1));
-        let other_reply = core.save_draft(reply(other_parent)).await.unwrap();
+        let other_reply = core
+            .save_draft(reply(other_parent, "Re: elsewhere"))
+            .await
+            .unwrap();
         let (thread, account) = thread_of(other_reply).await;
         assert_eq!(account, 1);
         assert_ne!(thread, thread_of(other_parent).await.0);
+    }
+
+    #[tokio::test]
+    async fn a_reply_draft_follows_its_subject_out_of_the_conversation_and_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = Core::start_mail_ui(Paths::for_tests(temp.path()))
+            .await
+            .unwrap();
+        let (budget, parent) = core
+            .db
+            .write(|conn| {
+                db::testutil::seed_account(conn);
+                Ok(db::testutil::seed_message(
+                    conn,
+                    "sender@test.dev",
+                    "Budget 2027",
+                    false,
+                ))
+            })
+            .await
+            .unwrap();
+        let reply = |draft_id: Option<i64>, subject: &str| SaveDraftArgs {
+            draft_id,
+            account_id: 1,
+            from: None,
+            to: Vec::new(),
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: subject.into(),
+            body_text: "body".into(),
+            body_html: None,
+            mode: "reply".into(),
+            in_reply_to_message_id: Some(parent),
+            in_reply_to_header: None,
+            attachments: Vec::new(),
+            request_read_receipt: false,
+            importance: Default::default(),
+        };
+        let thread_of = |message_id: i64| {
+            let core = core.clone();
+            async move {
+                core.db
+                    .read(move |conn| {
+                        Ok(conn.query_row(
+                            "SELECT thread_id FROM messages WHERE id = ?1",
+                            [message_id],
+                            |row| row.get::<_, i64>(0),
+                        )?)
+                    })
+                    .await
+                    .unwrap()
+            }
+        };
+        let threads = || {
+            let core = core.clone();
+            async move {
+                core.db
+                    .read(|conn| {
+                        let mut statement = conn.prepare("SELECT id FROM threads ORDER BY id")?;
+                        Ok(statement
+                            .query_map([], |row| row.get::<_, i64>(0))?
+                            .collect::<rusqlite::Result<Vec<_>>>()?)
+                    })
+                    .await
+                    .unwrap()
+            }
+        };
+
+        let draft = core
+            .save_draft(reply(None, "Re: Budget 2027"))
+            .await
+            .unwrap();
+        assert_eq!(thread_of(draft).await, budget);
+        // A sync can give the draft its References, its parent among them.
+        core.db
+            .write(move |conn| {
+                conn.execute(
+                    "INSERT INTO message_refs (message_id, ref_message_id)
+                     SELECT ?1, message_id FROM messages WHERE id = ?2",
+                    [draft, parent],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        // A new subject takes the draft out to a thread of its own, and both
+        // threads change.
+        let mut events = core.bus.subscribe();
+        core.save_draft(reply(Some(draft), "Lunch on Friday"))
+            .await
+            .unwrap();
+        let lunch = thread_of(draft).await;
+        assert_ne!(lunch, budget);
+        assert_eq!(thread_of(parent).await, budget);
+        let changed = loop {
+            match events.try_recv().unwrap() {
+                CoreEvent::MailUpdated { thread_ids } if !thread_ids.is_empty() => {
+                    break thread_ids;
+                }
+                _ => {}
+            }
+        };
+        assert_eq!(changed, [lunch, budget]);
+        // That thread is the draft's while its subject changes.
+        core.save_draft(reply(Some(draft), "Lunch on Saturday"))
+            .await
+            .unwrap();
+        assert_eq!(thread_of(draft).await, lunch);
+        assert_eq!(threads().await, [budget, lunch]);
+
+        // Back on topic, the draft rejoins, and the thread it had goes.
+        core.save_draft(reply(Some(draft), "RE: [team] Budget  2027"))
+            .await
+            .unwrap();
+        assert_eq!(thread_of(draft).await, budget);
+        assert_eq!(threads().await, [budget]);
+
+        // A reply written with a new subject starts a thread from the first.
+        let other = core
+            .save_draft(reply(None, "Lunch on Friday"))
+            .await
+            .unwrap();
+        assert_ne!(thread_of(other).await, budget);
+        assert_eq!(thread_of(draft).await, budget);
     }
 
     #[tokio::test]
@@ -20248,6 +20394,81 @@ mod invitation_tests {
     }
 
     #[tokio::test]
+    async fn answering_an_unconfirmed_update_keeps_the_calendar_until_trusted() {
+        let (core, _temp, _) = invited().await;
+        let calendar = invitation_from("bob@example.com", "update@example.com");
+        let id = arriving(&core, "bob@example.com", &calendar, true).await;
+        let event = core
+            .answer_invitation(id, "accepted", None)
+            .await
+            .unwrap()
+            .id;
+        let starts = || async {
+            core.list_events(0, 2_000_000_000_000)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|listed| listed.id == event)
+                .unwrap()
+                .starts_at
+        };
+        let planned = calendar::parse_dt("20261120T090000Z").unwrap().0;
+        let moved = calendar::parse_dt("20261123T090000Z").unwrap().0;
+        assert_eq!(starts().await, planned);
+        assert!(!card(&core, id).await.unconfirmed);
+
+        // An update in the organizer's name that the receiving server didn't
+        // confirm, which anyone who knows the event could send.
+        let forged = calendar
+            .replace("SEQUENCE:0", "SEQUENCE:1")
+            .replace("20261120T090000Z", "20261123T090000Z");
+        let update = arriving(&core, "bob@example.com", &forged, false).await;
+        assert!(card(&core, update).await.unconfirmed);
+        // Answering it, or adding it, doesn't vouch for its sender.
+        core.answer_invitation(update, "accepted", None)
+            .await
+            .unwrap();
+        core.add_invitation(update).await.unwrap();
+        assert_eq!(starts().await, planned);
+        assert!(card(&core, update).await.unconfirmed);
+        assert!(!card(&core, id).await.out_of_date);
+
+        // The user trusts it after the card said it was unconfirmed.
+        assert_eq!(core.trust_invitation(update).await.unwrap(), event);
+        assert_eq!(starts().await, moved);
+        let trusted = card(&core, update).await;
+        assert!(!trusted.unconfirmed);
+        assert!(card(&core, id).await.out_of_date);
+
+        // A cancellation alike, until trusted.
+        let cancel = forged
+            .replace("METHOD:REQUEST", "METHOD:CANCEL")
+            .replace("SEQUENCE:1", "SEQUENCE:2");
+        let cancelling = arriving(&core, "bob@example.com", &cancel, false).await;
+        assert!(card(&core, cancelling).await.unconfirmed);
+        core.add_invitation(cancelling).await.unwrap();
+        assert!(!card(&core, update).await.cancelled);
+        core.trust_invitation(cancelling).await.unwrap();
+        assert!(card(&core, update).await.cancelled);
+        assert!(!card(&core, cancelling).await.unconfirmed);
+
+        // Someone who doesn't organize the event can't change it, trusted or
+        // not, so their card offers nothing to trust.
+        let stranger = invitation_from("bob@example.com", "other@example.com");
+        let first = arriving(&core, "bob@example.com", &stranger, true).await;
+        core.answer_invitation(first, "accepted", None)
+            .await
+            .unwrap();
+        let hijack = stranger
+            .replace("SEQUENCE:0", "SEQUENCE:1")
+            .replace("20261120T090000Z", "20261124T090000Z");
+        let hijacking = arriving(&core, "mallory@example.com", &hijack, false).await;
+        assert!(!card(&core, hijacking).await.unconfirmed);
+        core.trust_invitation(hijacking).await.unwrap();
+        assert!(!card(&core, first).await.out_of_date);
+    }
+
+    #[tokio::test]
     async fn a_shared_event_is_added_without_an_answer() {
         let (core, _temp, _) = invited().await;
         let shared = invitation_from("bob@example.com", "shared@example.com")
@@ -20260,6 +20481,75 @@ mod invitation_tests {
         assert_eq!(drafts(&core).await, 0, "nobody is told");
         // Adding it again finds it.
         assert_eq!(core.add_invitation(id).await.unwrap(), event);
+    }
+
+    /// A calendar file of several events, such as the tickets of an order:
+    /// the card shows the first and counts the others, and adding it adds
+    /// them all, also one the user removed before.
+    #[tokio::test]
+    async fn a_calendar_file_of_several_events_adds_them_all() {
+        let (core, _temp, _) = invited().await;
+        let night = |night: u32| {
+            format!(
+                "BEGIN:VEVENT\r\nUID:night-{night}@tickets.example\r\n\
+                 DTSTAMP:20261101T080000Z\r\nDTSTART:2026120{night}T190000Z\r\n\
+                 SUMMARY:Night {night}\r\nEND:VEVENT\r\n"
+            )
+        };
+        let tickets = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:PUBLISH\r\n{}{}{}END:VCALENDAR\r\n",
+            night(1),
+            night(2),
+            night(3)
+        );
+        let id = arriving(&core, "shop@tickets.example", &tickets, true).await;
+        let shown = card(&core, id).await;
+        assert_eq!(
+            (shown.kind, shown.title.as_deref(), shown.more_events),
+            (InvitationKind::Publish, Some("Night 1"), 2)
+        );
+        assert!(shown.event_id.is_none());
+
+        core.add_invitation(id).await.unwrap();
+        let added = invitations(&core, id).await;
+        assert_eq!(
+            added
+                .iter()
+                .map(|event| event.summary.as_deref().unwrap_or_default())
+                .collect::<Vec<_>>(),
+            ["Night 1", "Night 2", "Night 3"]
+        );
+        core.delete_event(added[1].id, false).await.unwrap();
+        assert_eq!(invitations(&core, id).await.len(), 2);
+        core.add_invitation(id).await.unwrap();
+        assert_eq!(invitations(&core, id).await.len(), 3, "it comes back");
+
+        // An invitation is to one event (RFC 5546 section 3.2.2): one to
+        // several is only added, and none is answered.
+        let several = tickets
+            .replace("METHOD:PUBLISH", "METHOD:REQUEST")
+            .replace("tickets.example", "invites.example");
+        let id = arriving(&core, "shop@invites.example", &several, true).await;
+        assert_eq!(card(&core, id).await.kind, InvitationKind::Publish);
+        // Occurrences of one event changed on their own are that event.
+        let moved = INVITATION
+            .replace(
+                "SUMMARY:Design review\r\n",
+                "SUMMARY:Design review\r\nRRULE:FREQ=WEEKLY;COUNT=3\r\n",
+            )
+            .replace(
+                "END:VEVENT\r\n",
+                "END:VEVENT\r\nBEGIN:VEVENT\r\nUID:review-1@example.com\r\n\
+                 RECURRENCE-ID:20261127T090000Z\r\nDTSTART:20261127T130000Z\r\n\
+                 SUMMARY:Design review\r\nEND:VEVENT\r\n",
+            )
+            .replace("review-1@", "review-2@");
+        let id = arriving(&core, "alice@example.com", &moved, true).await;
+        let shown = card(&core, id).await;
+        assert_eq!(
+            (shown.kind, shown.more_events),
+            (InvitationKind::Request, 0)
+        );
     }
 
     #[tokio::test]

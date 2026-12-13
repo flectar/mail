@@ -1332,4 +1332,86 @@ mod tests {
         assert_eq!(pending[0].href, "/edited.vcf");
         assert!(pending[0].remote_exists);
     }
+
+    fn add_account(conn: &Connection, id: i64, email: &str) {
+        conn.execute(
+            "INSERT INTO accounts (id, email, provider, auth_kind, username,
+             incoming_host, incoming_port, smtp_host, smtp_port, created_at, mail_protocol, settings_json)
+             VALUES (?1,?2,'generic','password',?2,'h',993,'h',587,0,'imap','{\"connection\":{\"incomingSecurity\":\"tls\",\"smtpSecurity\":\"tls\"}}')",
+            params![id, email],
+        )
+        .unwrap();
+    }
+
+    /// Syncs a card with each UID into `book`, and returns the contact each
+    /// one went to.
+    fn sync_cards(conn: &Connection, book: i64, uids: &[&str]) -> Vec<i64> {
+        uids.iter()
+            .map(|uid| {
+                let href = format!("/{uid}.vcf");
+                let server = Card::parse(card(uid, "")).unwrap();
+                carddav::apply_remote(conn, book, &href, Some("v1"), &server).unwrap();
+                conn.query_row(
+                    "SELECT entry_id FROM carddav_objects WHERE addressbook_id=?1 AND href=?2",
+                    params![book, href],
+                    |row| row.get(0),
+                )
+                .unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn another_accounts_card_does_not_take_over_a_kept_contact() {
+        let (conn, book) = setup();
+        let kept = import(&conn, book, "kept", "");
+        let local = store(&conn, None, &Card::parse(card("local", "")).unwrap()).unwrap();
+        carddav::disconnect(&conn, 1).unwrap();
+        add_account(&conn, 2, "other@test.dev");
+        let other =
+            carddav::upsert_addressbook(&conn, 2, "https://other.example/books/", None, false)
+                .unwrap();
+
+        let linked = sync_cards(&conn, other, &["kept", "local"]);
+        assert!(!linked.contains(&kept.id), "{linked:?}");
+        assert!(!linked.contains(&local), "{linked:?}");
+        for id in [kept.id, local] {
+            let record = contacts::get_record(&conn, id).unwrap().unwrap();
+            assert_eq!(record.details.sync, ContactSync::Local, "{id}");
+        }
+        assert_eq!(contacts::list_records(&conn, "", 20).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn an_account_added_back_links_the_contacts_kept_from_it() {
+        let (conn, book) = setup();
+        let kept = import(&conn, book, "kept", "");
+        let local = store(&conn, None, &Card::parse(card("local", "")).unwrap()).unwrap();
+        super::super::accounts::delete(&conn, 1).unwrap();
+        // The same address, written another way, under a new id.
+        add_account(&conn, 3, "Me@Test.dev");
+        let book = carddav::upsert_addressbook(
+            &conn,
+            3,
+            "https://dav.example/books/",
+            Some("Personal"),
+            false,
+        )
+        .unwrap();
+
+        let linked = sync_cards(&conn, book, &["kept", "local"]);
+        assert_eq!(linked[0], kept.id);
+        assert_ne!(linked[1], local, "a contact made here stays apart");
+        let kept = contacts::get_record(&conn, kept.id).unwrap().unwrap();
+        assert_eq!(kept.details.sync, ContactSync::Synced);
+        let detached_from: Option<String> = conn
+            .query_row(
+                "SELECT detached_from FROM contact_entries WHERE id=?1",
+                [kept.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(detached_from, None);
+        assert_eq!(contacts::list_records(&conn, "", 20).unwrap().len(), 3);
+    }
 }

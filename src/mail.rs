@@ -2034,6 +2034,16 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_remove_link_tracking(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.remove_link_tracking = enabled)
+            .await
+    }
+
+    pub async fn set_single_key_shortcuts(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.single_key_shortcuts = enabled)
+            .await
+    }
+
     pub async fn set_check_for_updates(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.check_for_updates = enabled)
             .await
@@ -3400,6 +3410,16 @@ impl CoreMailSource {
     pub async fn add_invitation(&self, message_id: i64) -> Result<(), String> {
         self.core
             .add_invitation(message_id)
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    /// Change the calendar's event as a message says, although its sender
+    /// wasn't confirmed: the user chose to trust it.
+    pub async fn trust_invitation(&self, message_id: i64) -> Result<(), String> {
+        self.core
+            .trust_invitation(message_id)
             .await
             .map(|_| ())
             .map_err(|error| error.to_string())
