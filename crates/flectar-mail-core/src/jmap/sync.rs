@@ -2621,24 +2621,30 @@ async fn store_bodies(
             whole.push(message.message_id);
             continue;
         };
-        // Invitations are read from their calendar parts, each its own blob.
-        let mut calendar_parts = Vec::new();
+        // Invitations and calendar files are read from their parts, each its
+        // own blob. The parts of a message this one carries aren't among
+        // them (RFC 8621 section 4.1.4).
+        let mut calendars = crate::mime::Calendars::default();
         let mut calendars_failed = None;
-        for part in attachments.iter().filter(|part| {
-            part.content_type()
-                .is_some_and(|value| value.eq_ignore_ascii_case("text/calendar"))
+        for (part, calendar) in attachments.iter().filter_map(|part| {
+            let calendar =
+                crate::mime::calendar_part(part.content_type().unwrap_or_default(), part.name())?;
+            calendar
+                .reads(part.size() as u64)
+                .then_some((part, calendar))
         }) {
             let Some(blob) = part.blob_id() else {
                 continue;
             };
             match download_message_bounded(c, blob).await {
-                Ok(bytes) => calendar_parts.push(String::from_utf8_lossy(&bytes).into_owned()),
+                Ok(bytes) => calendars.add(calendar, String::from_utf8_lossy(&bytes).into_owned()),
                 Err(error) => {
                     calendars_failed = Some(error);
                     break;
                 }
             }
         }
+        let calendar_parts = calendars.into_vec();
         if let Some(error) = calendars_failed {
             failed.push((message.message_id, error.to_string()));
             continue;
