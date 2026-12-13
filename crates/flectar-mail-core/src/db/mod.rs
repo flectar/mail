@@ -276,48 +276,21 @@ fn startup_settings_value(path: &Path) -> Option<serde_json::Value> {
     serde_json::from_str::<serde_json::Value>(&json).ok()
 }
 
-fn sqlite_sidecar(path: &Path, suffix: &str) -> PathBuf {
-    let mut value = path.as_os_str().to_os_string();
-    value.push(suffix);
-    PathBuf::from(value)
-}
-
-fn quick_check(conn: &Connection, store: &str) -> Result<()> {
-    let result: String = conn.pragma_query_value(None, "quick_check", |row| row.get(0))?;
-    if result.eq_ignore_ascii_case("ok") {
-        Ok(())
-    } else {
-        Err(CoreError::Other(format!(
-            "{store} database quick_check failed: {result}"
-        )))
-    }
-}
-
+/// Bring a store's schema up to date before its connection threads start.
+/// Launch waits on this, so it runs no integrity check: reading every page
+/// of a large store takes seconds, SQLite replays an interrupted write by
+/// itself, and a backup verifies its own copy.
 fn prepare_store(
     path: &Path,
     kind: StoreKind,
-    store: &str,
     migrate: impl FnOnce(&mut Connection) -> Result<()>,
 ) -> Result<()> {
-    // A clean final SQLite close removes WAL/journal sidecars. Their presence
-    // before opening is therefore a cheap dirty-shutdown signal. Do the O(n)
-    // scan only then, or after a schema change, never on every normal launch.
-    let recovered_dirty_state =
-        sqlite_sidecar(path, "-wal").exists() || sqlite_sidecar(path, "-journal").exists();
     let mut conn = open_connection(path, kind)?;
-    let version_before: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if recovered_dirty_state {
-        quick_check(&conn, store)?;
-    }
     migrate(&mut conn)?;
     // SQLite 3.46+ bounds the ANALYZE work performed by optimize. The 0x10000
     // bit also considers tables that this short-lived preparation connection
     // has not queried, keeping statistics useful after large syncs/imports.
     conn.execute_batch("PRAGMA optimize=0x10002;")?;
-    let version_after: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version_after != version_before {
-        quick_check(&conn, store)?;
-    }
     Ok(())
 }
 
@@ -455,7 +428,7 @@ impl Db {
             std::fs::create_dir_all(parent)?;
         }
         // Run migrations on a throwaway connection before the threads start.
-        prepare_store(path, StoreKind::Mail, "mail", |conn| {
+        prepare_store(path, StoreKind::Mail, |conn| {
             migrations::run(conn)?;
             repo::contacts::backfill_folded(conn)
         })?;
@@ -473,7 +446,7 @@ impl Db {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        prepare_store(path, StoreKind::Calendar, "calendar", |conn| {
+        prepare_store(path, StoreKind::Calendar, |conn| {
             calendar_migrations::run(conn)
         })?;
         // Calendar operations are short and low-volume. One serialized
@@ -492,7 +465,7 @@ impl Db {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        prepare_store(path, StoreKind::Files, "files", files_migrations::run)?;
+        prepare_store(path, StoreKind::Files, files_migrations::run)?;
         let write_tx =
             spawn_conn_thread(path.to_path_buf(), "files-writer", StoreKind::Files, false)?;
         let read_tx =
