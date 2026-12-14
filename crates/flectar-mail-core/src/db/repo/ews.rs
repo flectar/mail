@@ -179,15 +179,20 @@ pub fn place_folders(
             None => adoptable(conn, account_id, folder)?,
         };
         let path = free_path(conn, account_id, &folder.path, &folder.ews_id, row)?;
-        // Changing folders here waits for a later step (#809).
+        // Folders go in any, but those with a purpose keep their names
+        // and stay, as the server's well-known folders do. The Archive is
+        // a folder of the user's, known by its name.
+        let own = folder
+            .role
+            .is_none_or(|role| role == crate::models::roles::ARCHIVE);
         let folder_id = match row {
             Some(folder_id) => {
                 conn.execute(
                     "UPDATE folders SET path = ?2, delimiter = ?3, role = ?4, detected_role = ?4,
                        ews_id = ?5, selectable = 1, missing_on_server = 0, backfill_done = 1,
-                       can_create_children = 0, can_rename = 0, can_delete = 0
+                       can_create_children = 1, can_rename = ?6, can_delete = ?6
                      WHERE id = ?1",
-                    params![folder_id, path, DELIMITER, folder.role, folder.ews_id],
+                    params![folder_id, path, DELIMITER, folder.role, folder.ews_id, own],
                 )?;
                 folder_id
             }
@@ -196,8 +201,8 @@ pub fn place_folders(
                     "INSERT INTO folders (account_id, path, delimiter, role, detected_role,
                                           ews_id, backfill_done, can_create_children,
                                           can_rename, can_delete)
-                     VALUES (?1, ?2, ?3, ?4, ?4, ?5, 1, 0, 0, 0)",
-                    params![account_id, path, DELIMITER, folder.role, folder.ews_id],
+                     VALUES (?1, ?2, ?3, ?4, ?4, ?5, 1, 1, ?6, ?6)",
+                    params![account_id, path, DELIMITER, folder.role, folder.ews_id, own],
                 )?;
                 conn.last_insert_rowid()
             }
@@ -222,6 +227,43 @@ pub fn place_folders(
         super::threads::recompute(conn, *thread_id)?;
     }
     Ok((removed, moved))
+}
+
+/// Keeps the folder `folder` the server just made at `path`, in the
+/// account's folder `parent` or at the top, until its tree's next changes
+/// place it. Its mail syncs from the next pass. Returns its id.
+pub fn add_folder(
+    conn: &Connection,
+    account_id: i64,
+    folder: &TreeFolder,
+    parent: Option<i64>,
+    path: &str,
+) -> Result<i64> {
+    change_tree(conn, account_id, std::slice::from_ref(folder), &[], false)?;
+    // A sync that ran since may have placed it.
+    if let Some(folder_id) = by_ews_id(conn, account_id, &folder.ews_id)? {
+        return Ok(folder_id);
+    }
+    let path = free_path(conn, account_id, path, &folder.ews_id, None)?;
+    conn.execute(
+        "INSERT INTO folders (account_id, path, delimiter, ews_id, backfill_done,
+                              can_create_children, can_rename, can_delete)
+         VALUES (?1, ?2, ?3, ?4, 1, 1, 1, 1)",
+        params![account_id, path, DELIMITER, folder.ews_id],
+    )?;
+    let folder_id = conn.last_insert_rowid();
+    super::folders::set_parent(conn, folder_id, parent)?;
+    Ok(folder_id)
+}
+
+/// Names the folder `ews_id` of the server's tree `name`, as it was
+/// renamed from here, until its tree's next changes say so.
+pub fn rename_in_tree(conn: &Connection, account_id: i64, ews_id: &str, name: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE ews_folders SET name = ?3 WHERE account_id = ?1 AND ews_id = ?2",
+        params![account_id, ews_id, name],
+    )?;
+    Ok(())
 }
 
 fn by_ews_id(conn: &Connection, account_id: i64, ews_id: &str) -> Result<Option<i64>> {
@@ -571,6 +613,197 @@ pub fn remove_message(conn: &Connection, message: &KeptMessage) -> Result<Remove
     removed.paths.extend(message.raw_path.clone());
     super::messages::delete(conn, message.id)?;
     Ok(removed)
+}
+
+/// What a queued change needs to know of a message: the id the server has
+/// it under, and, for mail this device sent, its Message-ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerMessage {
+    pub account_id: i64,
+    pub ews_id: Option<String>,
+    pub is_outgoing: bool,
+    pub message_id: Option<String>,
+}
+
+pub fn server_message(conn: &Connection, id: i64) -> Result<Option<ServerMessage>> {
+    Ok(conn
+        .query_row(
+            "SELECT account_id, ews_id, is_outgoing, message_id FROM messages WHERE id = ?1",
+            params![id],
+            |row| {
+                Ok(ServerMessage {
+                    account_id: row.get(0)?,
+                    ews_id: row.get(1)?,
+                    is_outgoing: row.get(2)?,
+                    message_id: row.get(3)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// Gives mail this device sent the id of its copy on the server, unless
+/// another message here has that copy already. Returns whether it did.
+pub fn adopt(conn: &Connection, account_id: i64, id: i64, ews_id: &str) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE messages SET ews_id = ?3, ews_unlisted = 0
+         WHERE id = ?1 AND account_id = ?2 AND ews_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM messages WHERE account_id = ?2 AND ews_id = ?3)",
+        params![id, account_id, ews_id],
+    )? == 1)
+}
+
+/// The message of the account this device sent that the server's copy
+/// `message_id` in Sent Items, `sent_folder`, is a copy of: one in Sent
+/// whose copy wasn't met yet, as the server has it, or a draft on its way
+/// out. None when there is no such message, or more than one.
+pub fn sent_original(
+    conn: &Connection,
+    account_id: i64,
+    sent_folder: i64,
+    message_id: &str,
+) -> Result<Option<i64>> {
+    if message_id.is_empty() {
+        return Ok(None);
+    }
+    let ids = conn
+        .prepare_cached(
+            "SELECT id FROM messages m
+             WHERE account_id = ?1 AND message_id = ?3 AND raw_path IS NOT NULL
+               AND ((ews_id IS NULL AND is_outgoing = 1
+                     AND (folder_id = ?2 OR EXISTS (
+                       SELECT 1 FROM pending_actions a
+                       WHERE a.message_id = m.id AND a.state IN ('pending', 'inflight')
+                         AND a.kind IN ('archive','unarchive','trash','spam','not_spam','move')
+                         AND json_extract(a.payload, '$.srcFolderId') = ?2)))
+                    OR (is_draft = 1 AND EXISTS (
+                       SELECT 1 FROM pending_actions a
+                       WHERE a.message_id = m.id AND a.kind = 'send' AND a.state = 'inflight')))
+             ORDER BY id LIMIT 2",
+        )?
+        .query_map(params![account_id, sent_folder, message_id], |row| {
+            row.get::<_, i64>(0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(match ids.as_slice() {
+        [id] => Some(*id),
+        _ => None,
+    })
+}
+
+/// Whether a queued deletion waits for the server's item `ews_id`, as the
+/// copy in Drafts of a draft this device sent: the item isn't new mail.
+pub fn deletion_queued(conn: &Connection, account_id: i64, ews_id: &str) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM pending_actions
+               WHERE account_id = ?1 AND kind = 'delete_permanently'
+                 AND state IN ('pending', 'inflight')
+                 AND json_extract(payload, '$.ewsId') = ?2)",
+        )?
+        .query_row(params![account_id, ews_id], |row| row.get(0))?)
+}
+
+/// The folder the server has a message in: the one a queued move takes it
+/// from, while the move waits, or the one it shows in here.
+pub fn server_folder(conn: &Connection, message: &KeptMessage) -> Result<Option<i64>> {
+    let source: Option<i64> = conn
+        .prepare_cached(
+            "SELECT json_extract(payload, '$.srcFolderId') FROM pending_actions
+             WHERE message_id = ?1 AND state IN ('pending', 'inflight')
+               AND kind IN ('archive','unarchive','trash','spam','not_spam','move')
+             ORDER BY id LIMIT 1",
+        )?
+        .query_row(params![message.id], |row| row.get(0))
+        .optional()?
+        .flatten();
+    Ok(source.or(message.folder_id))
+}
+
+/// The id on the server of the account's folder `folder_id`.
+pub fn folder_ews_id(conn: &Connection, account_id: i64, folder_id: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT ews_id FROM folders WHERE id = ?1 AND account_id = ?2",
+            params![folder_id, account_id],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// Forgets that the server has the message `id`: it's gone from there
+/// under the id it was known by, as another device deleted it or moved it
+/// where its folder's sync finds it. Work queued on it can't be done
+/// anymore, but a send, whose message goes out as it is here: that message
+/// stays, without the id. Returns what that removed; its thread is the
+/// caller's to recompute.
+pub fn forget(conn: &Connection, id: i64) -> Result<Removed> {
+    let mut removed = Removed::default();
+    let Some((thread_id, raw_path)) = conn
+        .query_row(
+            "SELECT thread_id, raw_path FROM messages WHERE id = ?1",
+            params![id],
+            |row| {
+                Ok((
+                    row.get::<_, Option<i64>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                ))
+            },
+        )
+        .optional()?
+    else {
+        return Ok(removed);
+    };
+    let sending: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pending_actions
+           WHERE message_id = ?1 AND kind = 'send' AND state IN ('pending', 'inflight'))",
+        params![id],
+        |row| row.get(0),
+    )?;
+    if sending {
+        conn.execute(
+            "UPDATE messages SET ews_id = NULL, ews_unlisted = 0 WHERE id = ?1",
+            params![id],
+        )?;
+        return Ok(removed);
+    }
+    conn.execute(
+        "UPDATE pending_actions SET state = 'cancelled', finished_at = ?2,
+           last_error = 'the message is no longer on the server'
+         WHERE message_id = ?1 AND state = 'pending' AND kind NOT IN ('send', 'append_sent')",
+        params![id, now_ms()],
+    )?;
+    removed.thread(thread_id);
+    removed.paths.extend(raw_path);
+    super::messages::delete(conn, id)?;
+    Ok(removed)
+}
+
+/// The message `id` moved on the server from its item `old` to `new`, the
+/// id the server gave the moved item. Without one, or with one another
+/// message here has, it's forgotten, and its new folder's sync finds it.
+/// Returns what that removed; threads are the caller's to recompute.
+pub fn moved(
+    conn: &Connection,
+    account_id: i64,
+    id: i64,
+    old: &str,
+    new: Option<&str>,
+) -> Result<Removed> {
+    if let Some(new) = new {
+        let changed = conn.execute(
+            "UPDATE messages SET ews_id = ?4, ews_unlisted = 0
+             WHERE id = ?1 AND account_id = ?2 AND ews_id = ?3
+               AND NOT EXISTS (SELECT 1 FROM messages
+                               WHERE account_id = ?2 AND ews_id = ?4 AND id != ?1)",
+            params![id, account_id, old, new],
+        )?;
+        if changed == 1 {
+            return Ok(Removed::default());
+        }
+    }
+    forget(conn, id)
 }
 
 /// Which of the server's ids `ids` the account's messages here have.

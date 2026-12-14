@@ -1,9 +1,10 @@
-//! The sync of an Exchange account's mail over Exchange Web Services, read
-//! only (#809): the folder tree under the root of the folders the user sees,
-//! with the folders for each purpose found by their well-known ids, then the
-//! changes in each folder, then the messages' bodies ahead of time. Changing
-//! mail and sending come in a later step, so actions on the account's mail
-//! are turned down before they're queued.
+//! The sync of an Exchange account's mail over Exchange Web Services
+//! (#809): the folder tree under the root of the folders the user sees, with
+//! the folders for each purpose found by their well-known ids, then the
+//! changes in each folder, then the messages' bodies ahead of time. Changes
+//! made here go to the server before and after each pass, and at once when
+//! they're queued (see [`crate::sync::exchange_actions`]); sends go out
+//! through the account's submission worker.
 //!
 //! Folders and items sync as Microsoft describes in "Mailbox synchronization
 //! and EWS in Exchange": SyncFolderHierarchy and SyncFolderItems with ids
@@ -202,6 +203,9 @@ async fn actor(
             };
             let started = now_ms();
             set_state(&ctx, config.id, "syncing").await;
+            // Changes made here reach the server before its changes are
+            // read, so the pass reads what they made.
+            run_actions(&ctx, &config, &session.client).await?;
             let pass = sync_mail(
                 &ctx,
                 &config,
@@ -214,7 +218,10 @@ async fn actor(
             if pass.inbox_current {
                 caught_up(&ctx, config.id, started).await;
             }
-            finish_actions(&ctx, config.id).await?;
+            crate::sync::engine::settle_waiting_rules(&ctx, config.id).await;
+            // Those that rules queued on mail the pass brought, and those
+            // made meanwhile.
+            run_actions(&ctx, &config, &session.client).await?;
             Ok::<_, CoreError>((session, pass))
         }
         .await;
@@ -302,6 +309,18 @@ async fn actor(
             match wake {
                 Wake::Shutdown => return,
                 Wake::Sync => break,
+                // Changes made here go out at once, without a pass, over the
+                // pass's connection. A failure leaves them to the next pass,
+                // which starts with them.
+                Wake::Actions => match &connected {
+                    Some(session) => {
+                        if let Err(error) = run_actions(&ctx, &config, &session.client).await {
+                            tracing::warn!(account_id = config.id, %error, "Exchange changes failed; retrying with a sync");
+                            break;
+                        }
+                    }
+                    None => break,
+                },
             }
         }
         session = connected;
@@ -311,6 +330,19 @@ async fn actor(
 enum Wake {
     Shutdown,
     Sync,
+    /// Changes were queued here.
+    Actions,
+}
+
+/// Carries out the changes queued on the account's mail, all that are due,
+/// but its sends, which its submission worker makes.
+async fn run_actions(ctx: &SyncCtx, config: &AccountConfig, client: &Client) -> Result<()> {
+    loop {
+        let slice = crate::queue::execute_due_on_exchange(ctx, config, client).await?;
+        if !slice.due_remaining || slice.processed == 0 {
+            return Ok(());
+        }
+    }
 }
 
 /// Waits for the next reason to sync: a command, a settings change or the
@@ -328,6 +360,7 @@ async fn next_wake(
                 waiters.push(done);
                 Wake::Sync
             }
+            Some(SyncCmd::RunActions) => Wake::Actions,
             Some(_) => Wake::Sync,
         },
         _ = settings.changed() => Wake::Sync,
@@ -474,6 +507,18 @@ async fn well_known(client: &Client) -> Result<WellKnown> {
     Ok(known)
 }
 
+/// Brings the account's folders up to date with its server's tree, as a
+/// sync pass starts by doing, for work that needs the folders made
+/// elsewhere since, such as an upload.
+pub(crate) async fn refresh_folders(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    client: &Client,
+) -> Result<()> {
+    let known = well_known(client).await?;
+    sync_folders(ctx, config, client, &known).await
+}
+
 /// Reads the folder tree's changes, or the whole tree the first time, and
 /// makes the account's folders those it places.
 async fn sync_folders(
@@ -603,6 +648,10 @@ fn placed_folders(tree: &[TreeFolder], known: &WellKnown) -> Vec<PlacedFolder> {
         folders.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.ews_id.cmp(&b.ews_id)));
     }
     let mut placed = Vec::new();
+    // EWS names no folder for Outlook's Archive button, so a folder at the
+    // top called Archive is it, as an IMAP folder with that name and no
+    // special use is.
+    let mut archive_found = false;
     // A tree has no cycles, but what the server sends is checked anyway.
     let mut seen = HashSet::new();
     let mut queue = VecDeque::from([(known.root.as_str(), None::<String>)]);
@@ -619,10 +668,21 @@ fn placed_folders(tree: &[TreeFolder], known: &WellKnown) -> Vec<PlacedFolder> {
                 Some(prefix) => format!("{prefix}{}{}", repo::ews::DELIMITER, folder.name),
                 None => folder.name.clone(),
             };
+            let mut role = known.roles.get(&folder.ews_id).copied();
+            if role.is_none()
+                && !archive_found
+                && parent == known.root
+                && ["archive", "archives"]
+                    .iter()
+                    .any(|name| folder.name.eq_ignore_ascii_case(name))
+            {
+                archive_found = true;
+                role = Some(roles::ARCHIVE);
+            }
             placed.push(PlacedFolder {
                 ews_id: folder.ews_id.clone(),
                 path: path.clone(),
-                role: known.roles.get(&folder.ews_id).copied(),
+                role,
                 parent_id: (parent != known.root).then(|| parent.to_owned()),
             });
             queue.push_back((folder.ews_id.as_str(), Some(path)));
@@ -800,135 +860,240 @@ async fn apply_page(
     let folder = folder.clone();
     let places = places.clone();
     let live = !folder.listing;
-    let (thread_ids, notified, paths) = ctx
-        .db
-        .write(move |conn| {
-            let tx = conn.transaction()?;
-            let mut importer = Importer::new(&tx, account_id)?;
-            let mut touched = Vec::new();
-            let mut removed = Removed::default();
-            for change in changes {
-                match change {
-                    ItemChange::Created { id, .. } | ItemChange::Updated { id, .. } => {
-                        let Some(item) = items.get(&id) else {
-                            continue;
-                        };
-                        // Where the server has it now: here, or a folder
-                        // it moved to keeping its id, as Deleted Items can.
-                        let parent = item.folder_id.as_deref().unwrap_or(&folder.ews_id);
-                        let place = places.get(parent);
-                        if let Some(kept) = repo::ews::message(&tx, account_id, &id)? {
-                            let Some((target, _)) = place else {
-                                // In a folder this device doesn't keep.
-                                removed.extend(repo::ews::remove_message(&tx, &kept)?);
+    let (thread_ids, notified, paths, waiting) =
+        ctx.db
+            .write(move |conn| {
+                let tx = conn.transaction()?;
+                let mut importer = Importer::new(&tx, account_id)?;
+                // Rules sort mail that arrives (#238), as changes report it; a
+                // listing finds history.
+                let sorter = live
+                    .then(|| crate::rules::Sorter::load(&tx, account_id))
+                    .transpose()?;
+                let mut touched = Vec::new();
+                let mut removed = Removed::default();
+                // New mail whose rules wait for its body, which comes once the
+                // page is stored.
+                let mut waiting = Vec::new();
+                for change in changes {
+                    match change {
+                        ItemChange::Created { id, .. } | ItemChange::Updated { id, .. } => {
+                            let Some(item) = items.get(&id) else {
                                 continue;
                             };
-                            // A message changed on the server, as a draft
-                            // edited on another device, comes again whole,
-                            // unless work queued on it waits.
-                            if !content_changed(&kept, item)
-                                || repo::actions::has_pending_for_message(&tx, kept.id)?
+                            // A message on its way out, as one sent from here,
+                            // is kept once the server filed it in Sent Items.
+                            if item.submitted() {
+                                if let Some(kept) = repo::ews::message(&tx, account_id, &id)? {
+                                    removed.extend(repo::ews::forget(&tx, kept.id)?);
+                                }
+                                continue;
+                            }
+                            // Where the server has it now: here, or a folder
+                            // it moved to keeping its id, as Deleted Items can.
+                            let parent = item.folder_id.as_deref().unwrap_or(&folder.ews_id);
+                            let place = places.get(parent);
+                            if let Some(kept) = repo::ews::message(&tx, account_id, &id)? {
+                                let Some((target, _)) = place else {
+                                    // In a folder this device doesn't keep.
+                                    removed.extend(repo::ews::forget(&tx, kept.id)?);
+                                    continue;
+                                };
+                                // A message changed on the server, as a draft
+                                // edited on another device, comes again whole,
+                                // unless work queued on it waits.
+                                if !content_changed(&kept, item)
+                                    || repo::actions::has_pending_for_message(&tx, kept.id)?
+                                {
+                                    let kept_changed = repo::ews::keep_message(
+                                        &tx,
+                                        &kept,
+                                        *target,
+                                        item.is_read,
+                                        item.flagged(),
+                                    )?;
+                                    // Another device sent or declined the read
+                                    // receipt.
+                                    let answered = item.receipt_answered()
+                                        && repo::messages::mark_receipt_handled(&tx, kept.id)?;
+                                    if kept_changed || answered {
+                                        touched.extend(kept.thread_id);
+                                    }
+                                    continue;
+                                }
+                                removed.extend(repo::ews::remove_message(&tx, &kept)?);
+                            }
+                            // New mail lands in the folder that lists it, so a
+                            // folder it moved to doesn't list it twice.
+                            let Some((target, role)) =
+                                place.filter(|(target, _)| *target == folder.id)
+                            else {
+                                continue;
+                            };
+                            // The copy in Drafts of a draft sent from here,
+                            // which goes.
+                            if repo::ews::deletion_queued(&tx, account_id, &id)? {
+                                continue;
+                            }
+                            let headers = item.headers();
+                            // The copy the server filed of mail sent from here
+                            // is that mail, found by its Message-ID.
+                            if role.as_deref() == Some(roles::SENT)
+                                && let Some(original) = headers.message_id.as_deref().map_or(
+                                    Ok(None),
+                                    |message_id| {
+                                        repo::ews::sent_original(
+                                            &tx, account_id, folder.id, message_id,
+                                        )
+                                    },
+                                )?
                             {
-                                if repo::ews::keep_message(
-                                    &tx,
-                                    &kept,
-                                    *target,
-                                    item.is_read,
-                                    item.flagged(),
-                                )? {
+                                repo::ews::set_message_id(&tx, original, &id)?;
+                                if let Some(kept) = repo::ews::message(&tx, account_id, &id)? {
+                                    repo::ews::keep_message(
+                                        &tx,
+                                        &kept,
+                                        *target,
+                                        item.is_read,
+                                        item.flagged(),
+                                    )?;
                                     touched.extend(kept.thread_id);
                                 }
                                 continue;
                             }
-                            removed.extend(repo::ews::remove_message(&tx, &kept)?);
+                            let imported = importer.insert(
+                                &tx,
+                                &headers,
+                                &Delivery {
+                                    folder_id: *target,
+                                    folder_role: role.as_deref(),
+                                    uid: None,
+                                    received_ms: item.received_ms,
+                                    seen: item.is_read,
+                                    flagged: item.flagged(),
+                                    draft: item.is_draft,
+                                    has_attachments: item.has_attachments,
+                                    size: item.size,
+                                    // Answered by another client, the receipt
+                                    // isn't asked about here.
+                                    receipt_handled: item.receipt_answered(),
+                                },
+                            )?;
+                            repo::ews::set_message_id(&tx, imported.message_id, &id)?;
+                            repo::threads::recompute(&tx, imported.thread_id)?;
+                            repo::search::index_message(&tx, imported.message_id)?;
+                            // Mail from a blocked sender goes to Spam as it
+                            // arrives, silently.
+                            if crate::turn_away(&tx, imported.message_id)? {
+                                continue;
+                            }
+                            // Then rules sort it. What they file away or mark
+                            // read stays silent.
+                            let sorted = match &sorter {
+                                Some(sorter) => sorter.arrived(
+                                    &tx,
+                                    imported.message_id,
+                                    crate::rules::Arrival {
+                                        headers: item.transport_headers.as_deref().map(|block| {
+                                            crate::mime::header_fields(block.as_bytes())
+                                        }),
+                                        text: None,
+                                        // The server says whether it has files.
+                                        attachments_known: true,
+                                    },
+                                )?,
+                                None => Default::default(),
+                            };
+                            if !sorted.unwanted {
+                                importer.learn_contacts(&tx, &headers, &imported)?;
+                            }
+                            // Mail the server received after this worker
+                            // started, in the Inbox, is new; what a sync catches
+                            // up on isn't.
+                            let arrived = live
+                                && role.as_deref() == Some(roles::INBOX)
+                                && item.received_ms.is_some_and(|at| at >= live_since);
+                            if sorted.waiting {
+                                importer.hold(&tx, &imported, arrived)?;
+                                waiting.push(imported.message_id);
+                            } else {
+                                importer.announce(&tx, &imported, arrived && !sorted.silent())?;
+                            }
                         }
-                        // New mail lands in the folder that lists it, so a
-                        // folder it moved to doesn't list it twice.
-                        let Some((target, role)) = place.filter(|(target, _)| *target == folder.id)
-                        else {
-                            continue;
-                        };
-                        let headers = item.headers();
-                        let imported = importer.insert(
-                            &tx,
-                            &headers,
-                            &Delivery {
-                                folder_id: *target,
-                                folder_role: role.as_deref(),
-                                uid: None,
-                                received_ms: item.received_ms,
-                                seen: item.is_read,
-                                flagged: item.flagged(),
-                                draft: item.is_draft,
-                                has_attachments: item.has_attachments,
-                                size: item.size,
-                                // Read receipts go out with sending, which
-                                // comes in a later step (#809).
-                                receipt_handled: false,
-                            },
-                        )?;
-                        repo::ews::set_message_id(&tx, imported.message_id, &id)?;
-                        repo::threads::recompute(&tx, imported.thread_id)?;
-                        repo::search::index_message(&tx, imported.message_id)?;
-                        // Mail from a blocked sender would move to Spam,
-                        // which waits for changes to reach the server, and
-                        // stays silent. Rules too sort mail by changing it,
-                        // so they wait for that step (#238).
-                        if repo::blocked::turned_away(&tx, imported.message_id)? {
-                            continue;
+                        ItemChange::Deleted { id } => {
+                            // Only what the server deleted where it had it: a
+                            // message that moved keeping its id is in another
+                            // folder now.
+                            if let Some(kept) = repo::ews::message(&tx, account_id, &id)?
+                                && repo::ews::server_folder(&tx, &kept)? == Some(folder.id)
+                            {
+                                removed.extend(repo::ews::forget(&tx, kept.id)?);
+                            }
                         }
-                        importer.learn_contacts(&tx, &headers, &imported)?;
-                        // Mail the server received after this worker
-                        // started, in the Inbox, is new; what a sync catches
-                        // up on isn't.
-                        let arrived = live
-                            && role.as_deref() == Some(roles::INBOX)
-                            && item.received_ms.is_some_and(|at| at >= live_since);
-                        importer.announce(&tx, &imported, arrived)?;
-                    }
-                    ItemChange::Deleted { id } => {
-                        // Only what the server deleted here: a message that
-                        // moved keeping its id is in another folder now.
-                        if let Some(kept) = repo::ews::message(&tx, account_id, &id)?
-                            && kept.folder_id == Some(folder.id)
-                        {
-                            removed.extend(repo::ews::remove_message(&tx, &kept)?);
-                        }
-                    }
-                    ItemChange::ReadChanged { id, read } => {
-                        if let Some(kept) = repo::ews::message(&tx, account_id, &id)?
-                            && repo::ews::set_read(&tx, &kept, read)?
-                        {
-                            touched.extend(kept.thread_id);
+                        ItemChange::ReadChanged { id, read } => {
+                            if let Some(kept) = repo::ews::message(&tx, account_id, &id)?
+                                && repo::ews::set_read(&tx, &kept, read)?
+                            {
+                                // Read on another device, where the server sent
+                                // the read receipt or that device declined it.
+                                if read {
+                                    repo::messages::mark_receipt_handled(&tx, kept.id)?;
+                                }
+                                touched.extend(kept.thread_id);
+                            }
                         }
                     }
                 }
-            }
-            // The threads of new mail are recomputed as it's inserted.
-            let mut others = Vec::new();
-            for thread_id in touched.into_iter().chain(removed.thread_ids) {
-                if !others.contains(&thread_id) {
-                    repo::threads::recompute(&tx, thread_id)?;
-                    others.push(thread_id);
+                // The threads of new mail are recomputed as it's inserted.
+                let mut others = Vec::new();
+                for thread_id in touched.into_iter().chain(removed.thread_ids) {
+                    if !others.contains(&thread_id) {
+                        repo::threads::recompute(&tx, thread_id)?;
+                        others.push(thread_id);
+                    }
                 }
-            }
-            let (mut thread_ids, notified) = importer.finish(&tx)?;
-            for thread_id in others {
-                if !thread_ids.contains(&thread_id) {
-                    thread_ids.push(thread_id);
+                let (mut thread_ids, notified) = importer.finish(&tx)?;
+                for thread_id in others {
+                    if !thread_ids.contains(&thread_id) {
+                        thread_ids.push(thread_id);
+                    }
                 }
-            }
-            repo::ews::set_item_state(&tx, folder.id, &state)?;
-            tx.commit()?;
-            Ok((thread_ids, notified, removed.paths))
-        })
-        .await?;
+                repo::ews::set_item_state(&tx, folder.id, &state)?;
+                tx.commit()?;
+                Ok((thread_ids, notified, removed.paths, waiting))
+            })
+            .await?;
     publish(ctx, thread_ids, paths).await;
     if !notified.is_empty() {
         ctx.bus.emit(CoreEvent::MailNew {
             account_id,
             thread_ids: notified,
         });
+    }
+    fetch_waiting_bodies(ctx, config, client, waiting).await
+}
+
+/// Fetches, now, the bodies that new mail's rules wait for (#238). Storing
+/// a body goes on with its rules. One that doesn't come leaves its rules to
+/// settle without it (see `settle_waiting_rules`).
+async fn fetch_waiting_bodies(
+    ctx: &SyncCtx,
+    config: &AccountConfig,
+    client: &Client,
+    waiting: Vec<i64>,
+) -> Result<()> {
+    for message_id in waiting {
+        match fetch_body(ctx, config, client, message_id, false).await {
+            Ok(thread_ids) => {
+                if !thread_ids.is_empty() {
+                    ctx.bus.emit(CoreEvent::MailUpdated { thread_ids });
+                }
+            }
+            Err(error) if about_the_message(&error) => {
+                tracing::warn!(account_id = config.id, message_id, %error, "Exchange: a body for rules didn't download");
+            }
+            Err(error) => return Err(error),
+        }
     }
     Ok(())
 }
@@ -1032,44 +1197,9 @@ async fn sync_counts(
     Ok(())
 }
 
-/// Completes the actions queued on the account's mail. Those that change
-/// only this device, such as a snooze, are done. No other is queued while
-/// changes can't reach the server, but one that is fails.
-async fn finish_actions(ctx: &SyncCtx, account_id: i64) -> Result<()> {
-    let due = ctx
-        .db
-        .read(move |conn| repo::actions::due(conn, account_id, now_ms(), 20))
-        .await?;
-    for action in due {
-        let action_id = action.id;
-        if !ctx
-            .db
-            .write(move |conn| repo::actions::try_claim(conn, action_id))
-            .await?
-        {
-            continue;
-        }
-        let error = match action.kind.as_str() {
-            "snooze" | "unsnooze" | "show_in" => None,
-            _ => Some(crate::exchange::mail_not_changed().to_string()),
-        };
-        let state = if error.is_some() { "failed" } else { "done" };
-        let saved = error.clone();
-        ctx.db
-            .write(move |conn| repo::actions::set_state(conn, action_id, state, saved.as_deref()))
-            .await?;
-        ctx.bus.emit(CoreEvent::ActionState {
-            action_id,
-            state: state.into(),
-            error,
-        });
-    }
-    Ok(())
-}
-
 /// Removes the files of mail that went, and tells the app of the threads
 /// that changed.
-async fn publish(ctx: &SyncCtx, thread_ids: Vec<i64>, paths: Vec<String>) {
+pub(crate) async fn publish(ctx: &SyncCtx, thread_ids: Vec<i64>, paths: Vec<String>) {
     for path in paths {
         let _ = tokio::fs::remove_file(path).await;
     }
@@ -1181,8 +1311,8 @@ pub(crate) async fn download(client: &Client, ews_id: &str, size: Option<i64>) -
 }
 
 /// Downloads a message whole and stores it, as when it's opened, unless
-/// it's here already and not `again`, as when its file went. Returns the
-/// threads that show it.
+/// it's here already and not `again`, as when its file went, and goes on
+/// with the rules that waited for it. Returns the threads that show it.
 async fn fetch_body(
     ctx: &SyncCtx,
     config: &AccountConfig,
@@ -1224,6 +1354,10 @@ async fn fetch_body(
                 return Ok(None);
             };
             let mut thread_ids = ingest::store_body(&tx, message_id, &path_string, &parsed)?;
+            // Rules that waited for this body go on (#238).
+            let fresh = crate::rules::resume(&tx, message_id)?
+                .filter(|resumed| resumed.announced)
+                .map(|resumed| resumed.thread_id);
             if let Some(thread_id) = thread_id {
                 repo::threads::recompute(&tx, thread_id)?;
                 if !thread_ids.contains(&thread_id) {
@@ -1231,13 +1365,19 @@ async fn fetch_body(
                 }
             }
             tx.commit()?;
-            Ok(Some(thread_ids))
+            Ok(Some((thread_ids, fresh)))
         })
         .await?;
-    let Some(thread_ids) = stored else {
+    let Some((thread_ids, fresh)) = stored else {
         let _ = tokio::fs::remove_file(path).await;
         return Ok(Vec::new());
     };
+    if let Some(thread_id) = fresh {
+        ctx.bus.emit(CoreEvent::MailNew {
+            account_id,
+            thread_ids: vec![thread_id],
+        });
+    }
     // The message shows without its invitation's card if this fails.
     if let Err(error) = ingest::store_calendar_events(
         ctx,
