@@ -5,7 +5,7 @@
 //! This part connects and signs in: SOAP requests over HTTPS on HTTP/1.1
 //! connections, which NTLM signs in one at a time ([MS-NTHT]), with Basic
 //! when the server offers nothing else. [`autodiscover`] finds the address
-//! of a mailbox's web services.
+//! of a mailbox's web services, and [`mail`] reads the mailbox.
 //!
 //! [MS-NTHT]: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-ntht/
 
@@ -15,12 +15,18 @@ mod auth;
 pub mod autodiscover;
 mod channel_bindings;
 mod connection;
+pub(crate) mod mail;
 mod ntlm;
 mod soap;
 #[cfg(test)]
-mod test_server;
+pub(crate) mod test_mailbox;
+#[cfg(test)]
+pub(crate) mod test_server;
 #[cfg(test)]
 mod tests;
+mod xml;
+
+pub(crate) use soap::Problem;
 
 use crate::error::{CoreError, LimitKind, Result};
 use crate::net;
