@@ -22,6 +22,7 @@ export global CalendarEditorForm {
     // Whether the attendees field holds only email addresses. It says
     // under the field what else it holds.
     callback check-attendees() -> bool;
+    check-attendees() => { return true; }
     // Counts the saves that stopped at the attendees field, which then
     // shows with the caret in it.
     in-out property <int> attendees-mistakes;
