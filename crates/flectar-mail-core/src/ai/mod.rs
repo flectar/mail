@@ -79,12 +79,14 @@ fn record_usage(
 pub fn ui_language_name(code: &str) -> Option<&'static str> {
     match code {
         "en" => Some("English"),
+        "cs" => Some("Czech"),
         "da" => Some("Danish"),
         "de" => Some("German"),
         "es" => Some("Spanish"),
         "fr" => Some("French"),
         "it" => Some("Italian"),
         "ja" => Some("Japanese"),
+        "ko" => Some("Korean"),
         "nl" => Some("Dutch"),
         "pt-BR" | "pt_BR" => Some("Brazilian Portuguese"),
         "ru" | "ru-RU" | "ru_RU" => Some("Russian"),
