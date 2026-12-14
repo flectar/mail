@@ -633,7 +633,12 @@ pub(super) fn render_current(
         .set_selected(selected_email.as_ref().is_some_and(|email| {
             state.borrow().local_mail.map(|local| local.account_id) == Some(email.account_id)
         }));
-    apply_label_rows(&ReaderRef::main(app), &labels, selected_email.as_ref());
+    apply_label_rows(
+        &ReaderRef::main(app),
+        &labels,
+        selected_email.as_ref(),
+        &state.borrow().label_search,
+    );
     app.set_previous_email_id(previous_email_id);
     app.set_next_email_id(next_email_id);
     state.borrow().queue_warm_start_update();
@@ -896,12 +901,15 @@ pub(super) fn refresh_thread_rows(app: &AppWindow, state: &InboxState) {
         .set_count(i32::try_from(state.kept.open.count()).unwrap_or(i32::MAX));
 }
 
+/// Show a reader the labels of `selected` and the ones its label picker
+/// lists, which are those that match `search`, what the picker searches for.
 pub(super) fn apply_label_rows(
     host: &ReaderRef,
     labels: &[flectar_mail_core::models::Label],
     selected: Option<&MailMessage>,
+    search: &str,
 ) {
-    let picker_rows = make_label_rows(labels, selected, "");
+    let picker_rows = make_label_rows(labels, selected, search);
     let chip_rows = selected
         .map(|message| applied_label_rows(labels, &message.labels))
         .unwrap_or_default();
@@ -916,6 +924,21 @@ pub(super) fn apply_label_rows(
     show_label_rows(ui.get_mail_label_results(), picker_rows, |rows| {
         ui.set_mail_label_results(rows)
     });
+}
+
+/// List the labels that match `search` in the label picker of the main
+/// window's reader, which keeps them through the refreshes that follow.
+pub(super) fn search_labels(app: &AppWindow, state: &Rc<RefCell<InboxState>>, search: &str) {
+    let rows = {
+        let mut state = state.borrow_mut();
+        state.label_search = search.to_owned();
+        let selected = state
+            .selected_id
+            .and_then(|id| state.messages.iter().find(|message| message.id == id));
+        make_label_rows(&state.labels, selected, search)
+    };
+    app.global::<ReaderUi>()
+        .set_mail_label_results(ModelRc::new(VecModel::from(rows)));
 }
 
 /// Put `rows` in the list the window has, changing only the rows that
@@ -1548,7 +1571,12 @@ pub(super) fn refresh_rows_only(
         .set_selected(selected_email.as_ref().is_some_and(|email| {
             state.borrow().local_mail.map(|local| local.account_id) == Some(email.account_id)
         }));
-    apply_label_rows(&ReaderRef::main(app), &labels, selected_email.as_ref());
+    apply_label_rows(
+        &ReaderRef::main(app),
+        &labels,
+        selected_email.as_ref(),
+        &state.borrow().label_search,
+    );
     // An open scheduled draft shows how a send tried since it opened went.
     let reader = ReaderRef::main(app);
     if let Some(email) = selected_email.as_ref()

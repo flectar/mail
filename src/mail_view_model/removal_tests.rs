@@ -40,7 +40,7 @@ fn label_rows_that_stay_keep_the_lists_the_reader_shows() {
             .collect::<Vec<_>>()
     };
 
-    apply_label_rows(&reader, &labels, Some(&message));
+    apply_label_rows(&reader, &labels, Some(&message), "");
     let ui = app.global::<ReaderUi>();
     let (chips, picker) = (ui.get_mail_labels(), ui.get_mail_label_results());
     assert_eq!(ids(&chips, true), [1]);
@@ -51,13 +51,13 @@ fn label_rows_that_stay_keep_the_lists_the_reader_shows() {
 
     // A refresh of the mail list projects the same rows again. The window
     // keeps its lists, so nothing in the reader is built or painted again.
-    apply_label_rows(&reader, &labels, Some(&message));
+    apply_label_rows(&reader, &labels, Some(&message), "");
     assert!(ui.get_mail_labels() == chips);
     assert!(ui.get_mail_label_results() == picker);
 
     // A label the message gets shows in the same lists.
     message.labels = vec![1, 2];
-    apply_label_rows(&reader, &labels, Some(&message));
+    apply_label_rows(&reader, &labels, Some(&message), "");
     assert!(ui.get_mail_labels() == chips);
     assert!(ui.get_mail_label_results() == picker);
     assert_eq!(ui.get_selected_mail_label_count(), 2);
@@ -65,7 +65,7 @@ fn label_rows_that_stay_keep_the_lists_the_reader_shows() {
     assert_eq!(ids(&picker, true), [1, 2]);
 
     // So does a closed reader, which has no chips.
-    apply_label_rows(&reader, &labels, None);
+    apply_label_rows(&reader, &labels, None, "");
     assert!(ui.get_mail_labels() == chips);
     assert_eq!(chips.row_count(), 0);
     assert_eq!(ids(&picker, false), [1, 2]);

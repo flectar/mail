@@ -63,6 +63,83 @@ fn row_ids(state: &Rc<RefCell<InboxState>>) -> Vec<i32> {
 }
 
 #[test]
+fn a_refresh_leaves_the_label_picker_the_labels_it_found() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+    let app = AppWindow::new().unwrap();
+    app.set_startup_ready(true);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let core = runtime
+        .block_on(CoreMailSource::start(
+            flectar_mail_core::config::Paths::for_tests(dir.path()),
+            Arc::new(DevelopmentFileCredentialStore::new(
+                dir.path().join("credentials.json"),
+            )),
+            Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+        ))
+        .unwrap();
+    seed_inbox(&runtime, &core, 3);
+    let (favicons, _) = bounded_ui_channel();
+    let (avatars, _) = bounded_ui_channel();
+    let mut state = InboxState::empty(
+        None,
+        UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+        None,
+        UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+        false,
+        false,
+        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+    );
+    state.core = Some(core.clone());
+    state.using_core = true;
+    state.scope = Scope::UNIFIED_INBOX;
+    let state = Rc::new(RefCell::new(state));
+    mail_work::register(&app, &state, runtime.handle());
+    mail_work::refresh(&app, &state, runtime.handle(), false, &[]).unwrap();
+    settle(&app, &runtime, &state);
+    assert_eq!(row_ids(&state), [3, 2, 1]);
+    let listed = || {
+        app.global::<ReaderUi>()
+            .get_mail_label_results()
+            .iter()
+            .map(|label| label.name.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(), ["Marketing", "News", "Social", "Pitch"]);
+
+    // The picker searches, and mail arrives while it is open.
+    mail_view_model::search_labels(&app, &state, "ne");
+    assert_eq!(listed(), ["News"]);
+    runtime
+        .block_on(core.file_core().db.write(|conn| {
+            conn.execute(
+                "INSERT INTO threads (id,account_id,subject_norm,last_message_at,message_count)
+                 VALUES (4,1,'window',4,1)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO messages (id,account_id,thread_id,folder_id,uid,subject,from_addr,date,is_read,body_state)
+                 VALUES (4,1,4,1,4,'Window','sender@example.test',4,1,'cached')",
+                [],
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    mail_work::refresh(&app, &state, runtime.handle(), true, &[]).unwrap();
+    settle(&app, &runtime, &state);
+    assert_eq!(row_ids(&state), [4, 3, 2, 1]);
+    assert_eq!(listed(), ["News"]);
+
+    // Opened again, the picker lists every label.
+    mail_view_model::search_labels(&app, &state, "");
+    assert_eq!(listed(), ["Marketing", "News", "Social", "Pitch"]);
+}
+
+#[test]
 fn new_mail_opens_a_long_oldest_first_list_where_it_is() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window))).unwrap();
