@@ -103,6 +103,12 @@ anything. Finding a value by typing its first letters isn't there yet.
 **Text field** (`LineEdit` in `controls.slint`) and **text area** (`TextEdit`
 in `controls.slint`) take typed text. A text area is at least 80 px tall.
 
+**Address field** (`AddressField` in `controls.slint`) takes email addresses
+separated by commas, such as an event's attendees. It looks like a text field
+and wraps the addresses onto more lines as they grow, up to five, then scrolls
+to the caret, as the composer's recipient rows do. Return doesn't start a new
+line.
+
 **Date field** (`DateField` in `date-field.slint`) takes a date. It shows the
 date with its weekday in the UI language's words, and reads it back typed the
 way that language writes dates, year first as ISO 8601 has it, or with a
