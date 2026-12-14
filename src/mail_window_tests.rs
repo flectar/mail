@@ -389,3 +389,110 @@ fn much_new_mail_keeps_the_open_conversation() {
     assert_eq!(on_its_own(), [2450]);
     assert_eq!(open(), (Some(2450), None, false));
 }
+
+#[test]
+fn a_conversation_before_a_list_opened_further_down_returns_to_its_place() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+    let app = AppWindow::new().unwrap();
+    app.set_startup_ready(true);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let core = runtime
+        .block_on(CoreMailSource::start(
+            flectar_mail_core::config::Paths::for_tests(dir.path()),
+            Arc::new(DevelopmentFileCredentialStore::new(
+                dir.path().join("credentials.json"),
+            )),
+            Arc::new(flectar_mail_core::oauth::redirect::LoopbackRedirectBroker::default()),
+        ))
+        .unwrap();
+    seed_inbox(&runtime, &core, 600);
+    assert!(core.set_order(Scope::UNIFIED_INBOX, ListOrder::OldestFirst));
+    let (favicons, _) = bounded_ui_channel();
+    let (avatars, _) = bounded_ui_channel();
+    let mut state = InboxState::empty(
+        None,
+        UiSender::new(favicons, UiWake::new(app.as_weak(), |_| {})),
+        None,
+        UiSender::new(avatars, UiWake::new(app.as_weak(), |_| {})),
+        false,
+        false,
+        WarmStartCacheWriter::spawn(runtime.handle(), dir.path().join("warm.json")),
+    );
+    state.core = Some(core.clone());
+    state.using_core = true;
+    state.scope = Scope::UNIFIED_INBOX;
+    let state = Rc::new(RefCell::new(state));
+    mail_work::register(&app, &state, runtime.handle());
+    let rows = |ids: std::ops::RangeInclusive<i32>| ids.collect::<Vec<_>>();
+    let on_its_own = || {
+        let state = state.borrow();
+        state
+            .messages
+            .iter()
+            .filter(|row| row.detached)
+            .map(|row| row.id)
+            .collect::<Vec<_>>()
+    };
+
+    // A notification opens conversation 300, further down than one read from
+    // the list's start goes, so the list starts at its row.
+    {
+        let mut state = state.borrow_mut();
+        state.pending_selection = Some(300);
+        state.pending_selection_opens = true;
+    }
+    mail_work::refresh(&app, &state, runtime.handle(), false, &[]).unwrap();
+    settle(&app, &runtime, &state);
+    assert_eq!(row_ids(&state), rows(300..=499));
+    assert_eq!(state.borrow().selected_id, Some(300));
+    assert!(state.borrow().window_start.is_some());
+
+    // The conversation gets older than the rows shown, as when its newest
+    // message is deleted: it is as old as conversation 100 now. It stays
+    // open, listed on its own.
+    runtime
+        .block_on(core.file_core().db.write(|conn| {
+            conn.execute("UPDATE messages SET date = 100 WHERE id = 300", [])?;
+            conn.execute(
+                "UPDATE threads SET last_message_at = 100 WHERE id = 300",
+                [],
+            )?;
+            Ok(())
+        }))
+        .unwrap();
+    mail_work::refresh(&app, &state, runtime.handle(), true, &[]).unwrap();
+    settle(&app, &runtime, &state);
+    assert_eq!(row_ids(&state), [rows(301..=500), vec![300]].concat());
+    assert_eq!(on_its_own(), [300]);
+    assert_eq!(state.borrow().selected_id, Some(300));
+
+    // The rows before come on request, and bring it: then it is in its
+    // place.
+    let load_earlier = |limit: i64| {
+        let first = mail::cursor_of(&state.borrow().messages[0]);
+        let page = runtime
+            .block_on(core.load_earlier(Scope::UNIFIED_INBOX, first, limit))
+            .unwrap();
+        mail_view_model::prepend_mail_page(&app, &state, runtime.handle(), page);
+    };
+    load_earlier(150);
+    assert_eq!(
+        row_ids(&state),
+        [rows(150..=299), rows(301..=500), vec![300]].concat()
+    );
+    assert_eq!(on_its_own(), [300]);
+    assert!(state.borrow().window_start.is_some());
+    load_earlier(200);
+    assert_eq!(
+        row_ids(&state),
+        [rows(1..=100), vec![300], rows(101..=299), rows(301..=500)].concat()
+    );
+    assert!(on_its_own().is_empty());
+    assert!(state.borrow().window_start.is_none());
+    assert_eq!(state.borrow().selected_id, Some(300));
+}

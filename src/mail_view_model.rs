@@ -335,13 +335,23 @@ pub(super) fn prepend_mail_page(
     }
     {
         let mut state = state.borrow_mut();
+        let mut rows = page.messages;
+        // These rows may bring a row listed on its own: then it is in its
+        // place, with the body the reader shows.
+        if let Some(mut apart) = state.messages.pop_if(|row| row.detached) {
+            if rows.iter().any(|loaded| loaded.id == apart.id) {
+                let id = apart.id;
+                carry_selected_detail(std::slice::from_mut(&mut apart), &mut rows, Some(id));
+            } else {
+                state.messages.push(apart);
+            }
+        }
         let known = state
             .messages
             .iter()
             .map(|message| message.id)
             .collect::<HashSet<_>>();
-        let mut messages = page
-            .messages
+        let mut messages = rows
             .into_iter()
             .filter(|message| !known.contains(&message.id))
             .collect::<Vec<_>>();
