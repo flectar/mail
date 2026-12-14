@@ -280,7 +280,9 @@ declare_class!(
             trace_scope!("markedRange");
             let length = self.ivars().marked_text.borrow().length();
             if length > 0 {
-                NSRange::new(0, length)
+                // The marked text sits at the cursor.
+                let cursor = self.surrounding_utf16_offset(self.ivars().surrounding_cursor.get());
+                NSRange::new(cursor, length)
             } else {
                 // Documented to return `{NSNotFound, 0}` if there is no marked range.
                 NSRange::new(NSNotFound as NSUInteger, 0)
@@ -412,7 +414,11 @@ declare_class!(
             actual_range: *mut NSRange,
         ) -> Option<Retained<NSAttributedString>> {
             trace_scope!("attributedSubstringForProposedRange:actualRange:");
-            let text = NSString::from_str(&self.ivars().surrounding_text.borrow());
+            // The input context's text holds the marked text at the cursor.
+            let mut text = self.ivars().surrounding_text.borrow().clone();
+            let marked_text = self.ivars().marked_text.borrow().string().to_string();
+            text.insert_str(self.ivars().surrounding_cursor.get(), &marked_text);
+            let text = NSString::from_str(&text);
             let length = text.length();
             (range.location < length).then(|| {
                 let actual =
@@ -1071,7 +1077,8 @@ impl WinitView {
 
     /// Converts the range of the input context's text that an input method replaces to the
     /// `Ime::DeleteSurrounding` that removes it around the selection, which the commit or
-    /// marked text that follows replaces.
+    /// marked text that follows replaces. A range apart from the selection is skipped, since
+    /// `Ime::DeleteSurrounding` would also delete the text in between.
     fn delete_surrounding(&self, range: NSRange) -> Option<Ime> {
         if range.location == NSNotFound as NSUInteger {
             return None;
@@ -1099,6 +1106,10 @@ impl WinitView {
         let start = byte_offset(unmarked(range.location));
         let end = byte_offset(unmarked(range.end()));
         let (selection_start, selection_end) = self.surrounding_selection();
+        if start > selection_end || end < selection_start {
+            tracing::warn!("ignoring IME replacement range apart from the selection");
+            return None;
+        }
         let before_bytes = selection_start.saturating_sub(start);
         let after_bytes = end.saturating_sub(selection_end);
         (before_bytes > 0 || after_bytes > 0)

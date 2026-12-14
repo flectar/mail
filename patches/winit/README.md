@@ -44,10 +44,12 @@ handling of winit#4903 to 0.30:
 
 - `WindowExtMacOS::set_ime_surrounding_text` takes the text around the cursor,
   without preedit, with the cursor and selection as byte offsets.
-  `selectedRange` and `attributedSubstringForProposedRange` answer from it.
+  `selectedRange`, `markedRange` and `attributedSubstringForProposedRange`
+  answer from it, with the marked text at the cursor.
 - The replacement ranges of `insertText` and `setMarkedText` go out as the new
   `Ime::DeleteSurrounding`, winit 0.31's event, right before the commit or
-  preedit. Text given with a replacement range, or outside a key event, is
+  preedit. A range apart from the selection is skipped, since it would also
+  delete the text in between. Text given with a replacement range, or outside a key event, is
   committed, and the key that picked it is not sent.
 - A held key's repeats and, while the accent menu is open, the keys that work
   it are not sent to the application when `interpretKeyEvents` calls nothing
