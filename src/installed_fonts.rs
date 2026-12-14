@@ -32,10 +32,7 @@ pub(crate) fn families_in(db: &Database) -> Vec<SharedString> {
         .collect::<Vec<_>>();
     families.sort_unstable();
     families.dedup_by(|(later, _), (earlier, _)| later == earlier);
-    families
-        .into_iter()
-        .map(|(_, name)| name.into())
-        .collect()
+    families.into_iter().map(|(_, name)| name.into()).collect()
 }
 
 /// Keeps the families of the fonts in `db`, a compose editor's, unless they're known.
@@ -190,14 +187,24 @@ mod tests {
             Source::Binary(Arc::new(Vec::<u8>::new())),
         ));
         let families = families_in(&db);
-        let families = families.iter().map(SharedString::as_str).collect::<Vec<_>>();
+        let families = families
+            .iter()
+            .map(SharedString::as_str)
+            .collect::<Vec<_>>();
         assert_eq!(families, ["Arial", "Comic Sans MS", "Verdana"]);
     }
 
     #[test]
     fn a_search_lists_the_name_then_words_then_anywhere() {
-        let families = ["Arial", "Arial Black", "Fira Sans", "Georgia", "Opensans", "Sans"]
-            .map(SharedString::from);
+        let families = [
+            "Arial",
+            "Arial Black",
+            "Fira Sans",
+            "Georgia",
+            "Opensans",
+            "Sans",
+        ]
+        .map(SharedString::from);
         let found = |query: &str| {
             matches(&families, query)
                 .into_iter()

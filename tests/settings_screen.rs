@@ -443,14 +443,15 @@ fn composing_offers_the_installed_fonts() {
     assert_eq!(asked.get(), 1);
 
     // The picker lists every font, and choosing one saves it.
+    let picker_open = || with_role(&app, AccessibleRole::Groupbox, "Installed fonts");
     click(&app, centre(&row));
     draw();
     assert_eq!(searches.borrow().as_slice(), [""]);
-    assert!(with_role(&app, AccessibleRole::Groupbox, "Installed fonts"));
+    assert!(picker_open());
     click(&app, centre(&labelled(&app, "Arial")));
     draw();
     assert_eq!(saved.borrow().as_slice(), ["Arial"]);
-    assert!(!with_role(&app, AccessibleRole::Groupbox, "Installed fonts"));
+    assert!(!picker_open());
     assert!(select_showing(&app, "Arial").is_some());
 
     // Choosing a built-in font again takes the row away.

@@ -541,10 +541,7 @@ impl FontFamily {
             Self::Default => None,
             Self::Serif => Some(Cow::Borrowed("Times New Roman, Times, serif")),
             Self::Monospace => Some(Cow::Borrowed("Courier New, Courier, monospace")),
-            Self::Named(name) => Some(Cow::Owned(format!(
-                "'{name}', {}",
-                Self::fallback(name)
-            ))),
+            Self::Named(name) => Some(Cow::Owned(format!("'{name}', {}", Self::fallback(name)))),
         }
     }
 
@@ -6889,7 +6886,12 @@ mod tests {
         assert_eq!(reopened.style_at(0).unwrap().family, FontFamily::Serif);
 
         // So does an installed font, by name.
-        written.format("family:Comic Sans MS", "Zoë Ortiz\n", 0, "Zoë Ortiz".len() as i32);
+        written.format(
+            "family:Comic Sans MS",
+            "Zoë Ortiz\n",
+            0,
+            "Zoë Ortiz".len() as i32,
+        );
         let saved = flectar_mail_core::signatures::sanitize_html(&written.body_html().unwrap());
         assert!(import_body_html(&saved).is_some(), "{saved}");
         reopened.load_signature_html(&saved);
