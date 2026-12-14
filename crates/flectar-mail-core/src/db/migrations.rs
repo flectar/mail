@@ -114,6 +114,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/089_files_of_sent_mail.sql")),
     Migration::Plain(include_str!("migrations/090_no_subject_threading.sql")),
     Migration::Plain(include_str!("migrations/091_contacts_read_again.sql")),
+    Migration::Plain(include_str!("migrations/092_jmap_contacts.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -131,7 +132,7 @@ fn convert(conn: &Connection, version: i64) -> Result<()> {
             list_sent_files(conn)?;
             recount_files(conn)
         }
-        91 => super::repo::contact_entries::read_again(conn),
+        91 | 92 => super::repo::contact_entries::read_again(conn),
         _ => Ok(()),
     }
 }
@@ -591,6 +592,10 @@ mod tests {
             "gmail_labels",
             "gmail_sync_state",
             "html_bodies_to_read_again",
+            "jmap_address_books",
+            "jmap_card_books",
+            "jmap_cards",
+            "jmap_contact_accounts",
             "jmap_full_sync_stored",
             "jmap_sync_state",
             "labels",

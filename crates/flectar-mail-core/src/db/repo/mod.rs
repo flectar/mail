@@ -17,6 +17,7 @@ pub mod embeddings;
 pub mod event_reminders;
 pub mod folders;
 pub mod gmail;
+pub mod jmap_contacts;
 pub mod labels;
 pub mod list_orders;
 pub mod local;
