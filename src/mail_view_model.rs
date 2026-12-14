@@ -910,8 +910,27 @@ pub(super) fn apply_label_rows(
     // The header strip must only receive rendered chips. Supplying the whole
     // picker catalog and hiding unapplied entries left layout-sized gaps
     // before labels such as "Social".
-    ui.set_mail_labels(ModelRc::new(VecModel::from(chip_rows)));
-    ui.set_mail_label_results(ModelRc::new(VecModel::from(picker_rows)));
+    show_label_rows(ui.get_mail_labels(), chip_rows, |rows| {
+        ui.set_mail_labels(rows)
+    });
+    show_label_rows(ui.get_mail_label_results(), picker_rows, |rows| {
+        ui.set_mail_label_results(rows)
+    });
+}
+
+/// Put `rows` in the list the window has, changing only the rows that
+/// differ, or hand it a list when it keeps none yet. A new list builds the
+/// chips again, and the reader is laid out and painted again with them,
+/// which every refresh of the mail list did while no label changed.
+fn show_label_rows(
+    shown: ModelRc<MailLabelRow>,
+    rows: Vec<MailLabelRow>,
+    replace: impl FnOnce(ModelRc<MailLabelRow>),
+) {
+    match shown.as_any().downcast_ref::<VecModel<MailLabelRow>>() {
+        Some(model) => reconcile_model_rows(model, rows, |row| row.id),
+        None => replace(ModelRc::new(VecModel::from(rows))),
+    }
 }
 
 pub(super) fn make_label_rows(
