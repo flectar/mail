@@ -114,6 +114,10 @@ pub struct EmailLink {
     pub height: f32,
     pub url: String,
     pub name: String,
+    /// What the link shows, which the warning before it opens compares
+    /// with where it goes (#257). `name` can be a label only screen
+    /// readers say.
+    pub text: String,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -2348,6 +2352,16 @@ fn html_parser_input(html: &str) -> String {
     format!("<!DOCTYPE html>\n{html}")
 }
 
+/// Whether a web address puts a user name, or a password, before its site,
+/// as https://bank.example@phish.example/ does, which reads as
+/// bank.example and opens phish.example (RFC 3986 §7.6). No valid web
+/// address holds one (the URL Standard's invalid-credentials), so such a
+/// link neither shows as a link nor opens, as an image with one doesn't
+/// load.
+pub(crate) fn hides_its_site(url: &url::Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
+}
+
 fn browser_url(href: &str) -> Option<String> {
     let href = href.trim();
     if href.starts_with('#') {
@@ -2356,18 +2370,29 @@ fn browser_url(href: &str) -> Option<String> {
     let (scheme, _) = href.split_once(':')?;
     let scheme = scheme.to_ascii_lowercase();
     match scheme.as_str() {
-        "http" | "https" | "mailto" | "tel" => {
-            url::Url::parse(href).ok().map(|url| url.to_string())
-        }
+        "http" | "https" | "mailto" | "tel" => url::Url::parse(href)
+            .ok()
+            .filter(|url| !hides_its_site(url))
+            .map(|url| url.to_string()),
         _ => None,
     }
 }
 
-fn anchor_url_for_node(document: &HtmlDocument, mut node_id: NodeId) -> Option<String> {
+fn anchor_url_for_node(document: &HtmlDocument, node_id: NodeId) -> Option<String> {
+    let anchor = anchor_for_node(document, node_id)?;
+    document
+        .get_node(anchor)?
+        .data
+        .attr(local_name!("href"))
+        .and_then(browser_url)
+}
+
+/// The link a node is in: the nearest `<a>` around it.
+fn anchor_for_node(document: &HtmlDocument, mut node_id: NodeId) -> Option<NodeId> {
     loop {
         let node = document.get_node(node_id)?;
         if node.data.is_element_with_tag_name(&local_name!("a")) {
-            return node.data.attr(local_name!("href")).and_then(browser_url);
+            return Some(node_id);
         }
         node_id = node.parent?;
     }
@@ -2494,12 +2519,13 @@ fn collect_email_links(document: &HtmlDocument, logical_width: f32) -> Vec<Email
         .filter_map(|(id, (x0, y0, x1, y1))| {
             let node = document.get_node(id)?;
             let url = node.data.attr(local_name!("href")).and_then(browser_url)?;
+            let text = subtree_text(document, id);
             let name = node
                 .data
                 .attr(local_name!("aria-label"))
                 .map(str::to_owned)
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| subtree_text(document, id));
+                .unwrap_or_else(|| text.clone());
             Some(EmailLink {
                 x: x0 / logical_width,
                 y: y0 / logical_width,
@@ -2507,6 +2533,7 @@ fn collect_email_links(document: &HtmlDocument, logical_width: f32) -> Vec<Email
                 height: (y1 - y0) / logical_width,
                 name: if name.is_empty() { url.clone() } else { name },
                 url,
+                text,
             })
         })
         .collect()
@@ -2642,6 +2669,21 @@ mod tests {
         assert!(rendered.links[0].width > 0.0);
         assert!(rendered.links[0].height > 0.0);
         assert!(rendered.links[0].x >= 0.0 && rendered.links[0].x < 1.0);
+    }
+
+    #[test]
+    fn links_that_hide_their_site_behind_a_user_name_are_not_links() {
+        let rendered = prepare_email_html(
+            r#"<!doctype html><html><body><p>
+            <a href="https://bank.example@phish.example/">https://bank.example</a>
+            <a href="https://user:secret@phish.example/login">Sign in</a>
+            <a href="https://bank.example/">Your bank</a>
+            </p></body></html>"#,
+        )
+        .expect("links should parse");
+
+        assert_eq!(rendered.links.len(), 1);
+        assert_eq!(rendered.links[0].url, "https://bank.example/");
     }
 
     #[test]

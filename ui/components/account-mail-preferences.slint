@@ -545,7 +545,7 @@ export component AccountMailSection inherits VerticalLayout {
         }
         SettingsSwitchRow {
             compact: root.compact; title: @tr("Separator line above signature");
-            // “-- ” is two hyphens and a space, the line mail apps look for, so it stays as it is.
+            // Keep “-- ” as it is. Mail apps look for two hyphens and a space.
             description: @tr("Adds the standard “-- ” line, which lets mail apps leave your signature out when they quote your message.");
             checked <=> AccountMailPreferences.signature-separator;
             enabled: !AccountMailPreferences.busy;

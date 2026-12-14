@@ -223,6 +223,16 @@ impl Config {
             Choice::System => system::http_proxy(system_source().as_deref(), url),
         }
     }
+
+    fn http_route(&self, owner: Owner, url: &url::Url) -> Option<Route> {
+        let Some(host) = url.host_str() else {
+            return Some(Route::Direct);
+        };
+        match self.choice(owner, host) {
+            Choice::Route(route) => Some(route),
+            Choice::System => system::http_route(system_source().as_deref(), url),
+        }
+    }
 }
 
 /// The routes to try, in order, for a mail protocol connection of `owner`
@@ -236,6 +246,13 @@ pub fn mail_routes(owner: Owner, scheme: &str, host: &str, port: u16) -> Vec<Rou
 /// connects through, or `None` to connect directly.
 pub fn http_proxy(owner: Owner, url: &url::Url) -> Option<url::Url> {
     current().http_proxy(owner, url)
+}
+
+/// The route of an HTTP connection of `owner` to `url` that the app opens
+/// itself: the one `owner`'s HTTP requests take. `None` when the system
+/// names a kind of proxy that can't carry it.
+pub fn http_route(owner: Owner, url: &url::Url) -> Option<Route> {
+    current().http_route(owner, url)
 }
 
 fn system_slot() -> &'static RwLock<Option<Arc<dyn SystemProxies>>> {

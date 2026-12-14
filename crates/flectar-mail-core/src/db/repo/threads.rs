@@ -53,6 +53,12 @@ fn parse_id_list(csv: &str) -> Vec<i64> {
         .collect()
 }
 
+/// A conversation as a list row. The unary plus in the join keeps the planner
+/// from starting at the accounts and reaching their conversations through the
+/// accounts' index: it then reads every conversation they hold and sorts
+/// them, where the timeline's index hands a page over in order. Which of the
+/// two it took depended on the statistics it had. A list of one account names
+/// that account's row, see [`build_filter`].
 const SUMMARY_SELECT: &str = concat!(
     "
     SELECT t.id, t.account_id, a.email AS account_email,
@@ -96,7 +102,7 @@ const SUMMARY_SELECT: &str = concat!(
     is_a_file!("f"),
     ") AS attachment_total
     FROM threads t
-    JOIN accounts a ON a.id = t.account_id
+    JOIN accounts a ON a.id = +t.account_id
     LEFT JOIN snoozes s ON s.thread_id = t.id"
 );
 
@@ -146,58 +152,39 @@ pub fn create_jmap(
     Ok(conn.last_insert_rowid())
 }
 
-/// Thread that contains a message whose RFC Message-ID is in `refs`.
-pub fn by_references(conn: &Connection, account_id: i64, refs: &[String]) -> Result<Option<i64>> {
+/// Thread of the first message whose subject `accepts` takes, among those
+/// that share a Message-ID in `refs`: the message with that ID, then the
+/// messages that refer to it, for each ID in turn. Message `besides`, the one
+/// to place when it is stored already, counts for none.
+pub fn by_references(
+    conn: &Connection,
+    account_id: i64,
+    refs: &[String],
+    besides: Option<i64>,
+    accepts: impl Fn(&str) -> bool,
+) -> Result<Option<i64>> {
+    let mut by_id = conn.prepare_cached(
+        "SELECT DISTINCT m.thread_id, m.subject FROM messages m
+         WHERE m.account_id = ?1 AND m.message_id = ?2 AND m.thread_id IS NOT NULL
+           AND m.id IS NOT ?3",
+    )?;
+    let mut by_reference = conn.prepare_cached(
+        "SELECT DISTINCT m.thread_id, m.subject FROM message_refs mr
+         JOIN messages m ON m.id = mr.message_id
+         WHERE m.account_id = ?1 AND mr.ref_message_id = ?2 AND m.thread_id IS NOT NULL
+           AND m.id IS NOT ?3",
+    )?;
     for r in refs {
-        let hit: Option<i64> = conn
-            .query_row(
-                "SELECT m.thread_id FROM messages m
-                 WHERE m.account_id = ?1 AND m.message_id = ?2 AND m.thread_id IS NOT NULL
-                 LIMIT 1",
-                params![account_id, r],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if hit.is_some() {
-            return Ok(hit);
-        }
-        // Also match messages that themselves referenced r (sibling replies).
-        let hit: Option<i64> = conn
-            .query_row(
-                "SELECT m.thread_id FROM message_refs mr
-                 JOIN messages m ON m.id = mr.message_id
-                 WHERE m.account_id = ?1 AND mr.ref_message_id = ?2 AND m.thread_id IS NOT NULL
-                 LIMIT 1",
-                params![account_id, r],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if hit.is_some() {
-            return Ok(hit);
+        for statement in [&mut by_id, &mut by_reference] {
+            let mut rows = statement.query(params![account_id, r, besides])?;
+            while let Some(row) = rows.next()? {
+                if accepts(&row.get::<_, String>(1)?) {
+                    return Ok(Some(row.get(0)?));
+                }
+            }
         }
     }
     Ok(None)
-}
-
-/// Subject fallback: same normalized subject, activity within the window.
-pub fn by_subject(
-    conn: &Connection,
-    account_id: i64,
-    subject_norm: &str,
-    since_ms: i64,
-) -> Result<Option<i64>> {
-    if subject_norm.is_empty() {
-        return Ok(None);
-    }
-    Ok(conn
-        .query_row(
-            "SELECT id FROM threads
-             WHERE account_id = ?1 AND subject_norm = ?2 AND last_message_at >= ?3
-             ORDER BY last_message_at DESC LIMIT 1",
-            params![account_id, subject_norm, since_ms],
-            |r| r.get(0),
-        )
-        .optional()?)
 }
 
 /// Bring a conversation back to the top of its lists, as if its newest
@@ -378,14 +365,24 @@ pub(super) fn in_drafts() -> String {
     )
 }
 
+/// What the rows of a mail-list scope are read for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// One page of the timeline, in its order, from the cursor on.
+    Page,
+    /// All that the scope holds, to count it or to name its rows.
+    All,
+}
+
 /// The WHERE clause for one mail-list scope. Conversations match when any of
 /// their messages does; messages match on their own folders, flags and labels.
 /// Snooze and tab routing belong to the conversation in both groupings, so a
-/// message list joins each message's thread as `t`.
+/// message list joins each message's thread as `t`. A page of conversations
+/// starts past `args.cursor`; a page of messages adds its own.
 fn build_filter(
     args: &ListArgs,
     grouping: MailGrouping,
-    include_cursor: bool,
+    reading: Reading,
 ) -> (String, Vec<Box<dyn rusqlite::types::ToSql>>) {
     let mut where_clauses: Vec<String> = Vec::new();
     let mut bind: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
@@ -493,16 +490,34 @@ fn build_filter(
     } else {
         "t.account_id"
     };
+    // A page of one account's mail is read from that account's index, which
+    // is in the timeline's order. Naming the account's own row has it found
+    // once, before its mail: the join of a page cannot lead from the mail to
+    // it, see [`SUMMARY_SELECT`].
+    let page = reading == Reading::Page;
     if let Some(acc) = args.account_id {
         bind.push(Box::new(acc));
-        where_clauses.push(format!("{account_column} = ?{}", bind.len()));
+        let account = bind.len();
+        where_clauses.push(if page {
+            format!("{account_column} = ?{account} AND a.id = ?{account}")
+        } else {
+            format!("{account_column} = ?{account}")
+        });
     }
     if let Some(account_ids) = &args.account_ids {
-        where_clauses.push(super::search::account_set_clause(
-            account_column,
-            account_ids,
-            &mut bind,
-        ));
+        let clause = super::search::account_set_clause(account_column, account_ids, &mut bind);
+        where_clauses.push(match account_ids.as_slice() {
+            [_] if page => {
+                let row = super::search::account_set_clause("a.id", account_ids, &mut bind);
+                format!("{clause} AND {row}")
+            }
+            // A page of several accounts' mail is read along the timeline,
+            // which ends when the page is full. The unary plus keeps the
+            // accounts' index out of it: through that index the planner
+            // reads all the mail those accounts hold and sorts it.
+            [_, _, ..] if page => format!("+{clause}"),
+            _ => clause,
+        });
     }
     match &args.tab {
         Some(TabFilter::Important) => where_clauses.push(format!(
@@ -563,7 +578,7 @@ fn build_filter(
             bind.len()
         ));
     }
-    if include_cursor
+    if reading == Reading::Page
         && !messages
         && let Some(cur) = args.cursor
     {
@@ -610,7 +625,7 @@ pub fn list(conn: &Connection, args: &ListArgs) -> Result<ThreadPage> {
 }
 
 fn list_sql(args: &ListArgs) -> (String, Vec<Box<dyn rusqlite::types::ToSql>>) {
-    let (where_sql, bind) = build_filter(args, MailGrouping::Conversations, true);
+    let (where_sql, bind) = build_filter(args, MailGrouping::Conversations, Reading::Page);
     let direction = args.order.direction();
     (
         format!(
@@ -646,7 +661,7 @@ pub fn list_query_plan(conn: &Connection, args: &ListArgs) -> Result<Vec<String>
 /// thread summaries or walking cursor pages. Keeping this on the same filter
 /// builder as `list` prevents sidebar totals from drifting from list contents.
 pub fn count(conn: &Connection, args: &ListArgs) -> Result<usize> {
-    let (where_sql, bind) = build_filter(args, MailGrouping::Conversations, false);
+    let (where_sql, bind) = build_filter(args, MailGrouping::Conversations, Reading::All);
     let sql = format!(
         "SELECT COUNT(*)
          FROM threads t
@@ -711,7 +726,10 @@ fn message_summary_from_row(row: &Row) -> rusqlite::Result<MessageSummary> {
 }
 
 /// A message as a list row, with its conversation joined as `t` for the
-/// conversation-level filters `build_filter` shares between groupings.
+/// conversation-level filters `build_filter` shares between groupings. Its
+/// account is joined as in [`SUMMARY_SELECT`]. A CROSS JOIN is read in the
+/// order written: an answer is looked up after the reference that names the
+/// message, not once for each of the account's mail.
 const MESSAGE_SUMMARY_SELECT: &str = concat!(
     "
     SELECT m.id, m.thread_id, m.account_id, a.email AS account_email,
@@ -725,7 +743,7 @@ const MESSAGE_SUMMARY_SELECT: &str = concat!(
            m.is_read, m.is_starred, m.is_draft, m.is_outgoing, m.has_attachments, m.importance,
            (m.message_id IS NOT NULL AND EXISTS (
                SELECT 1 FROM message_refs mr
-               JOIN messages reply ON reply.id = mr.message_id
+               CROSS JOIN messages reply ON reply.id = mr.message_id
                WHERE mr.ref_message_id = m.message_id
                  AND reply.account_id = m.account_id
                  AND reply.is_outgoing = 1
@@ -753,7 +771,7 @@ const MESSAGE_SUMMARY_SELECT: &str = concat!(
     ") AS attachment_total
     FROM messages m
     JOIN threads t ON t.id = m.thread_id
-    JOIN accounts a ON a.id = m.account_id
+    JOIN accounts a ON a.id = +m.account_id
     LEFT JOIN snoozes s ON s.thread_id = m.thread_id"
 );
 
@@ -789,7 +807,7 @@ fn list_messages_sql(
     args: &ListArgs,
     cursor: Option<MessageCursor>,
 ) -> (String, Vec<Box<dyn rusqlite::types::ToSql>>) {
-    let (mut where_sql, mut bind) = build_filter(args, MailGrouping::Messages, false);
+    let (mut where_sql, mut bind) = build_filter(args, MailGrouping::Messages, Reading::Page);
     if let Some(cursor) = cursor {
         bind.push(Box::new(cursor.date));
         let date_parameter = bind.len();
@@ -819,7 +837,7 @@ fn list_messages_sql(
 /// The unread messages this device keeps that a mail list shows, newest
 /// first.
 pub fn unread_message_ids(conn: &Connection, args: &ListArgs) -> Result<Vec<i64>> {
-    let (where_sql, bind) = build_filter(args, MailGrouping::Messages, false);
+    let (where_sql, bind) = build_filter(args, MailGrouping::Messages, Reading::All);
     let filter = if where_sql.is_empty() {
         "WHERE m.is_read = 0".to_owned()
     } else {
@@ -1263,6 +1281,172 @@ mod tests {
             cursor: None,
             limit: 50,
             order: ListOrder::NewestFirst,
+        }
+    }
+
+    /// Accounts 1 to `accounts`, each with an inbox that has its account's id.
+    fn seed_accounts(conn: &Connection, accounts: i64) {
+        crate::db::testutil::seed_account(conn);
+        for account in 2..=accounts {
+            conn.execute(
+                "INSERT INTO accounts (id, email, provider, auth_kind, username, incoming_host,
+                                       incoming_port, smtp_host, smtp_port, created_at,
+                                       mail_protocol, settings_json)
+                 SELECT ?1, 'me' || ?1 || '@test.dev', provider, auth_kind, 'me' || ?1,
+                        incoming_host, incoming_port, smtp_host, smtp_port, created_at,
+                        mail_protocol, settings_json
+                 FROM accounts WHERE id = 1",
+                [account],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO folders (id, account_id, path, role) VALUES (?1, ?1, 'INBOX', 'inbox')",
+                [account],
+            )
+            .unwrap();
+        }
+    }
+
+    /// `count` conversations of one inbox message each, with ids from `first`
+    /// on, a second apart and dealt to the accounts 1 to `accounts` in turn.
+    /// A message has its conversation's id.
+    fn seed_inbox_mail(conn: &Connection, first: i64, count: i64, accounts: i64) {
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?2 - 1)
+             INSERT INTO threads (id, account_id, subject_norm, unread_count, last_message_at)
+             SELECT ?1 + i, 1 + i % ?3, 'plans', 1, 1000 * (?1 + i) FROM n",
+            rusqlite::params![first, count, accounts],
+        )
+        .unwrap();
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?2 - 1)
+             INSERT INTO messages (id, thread_id, account_id, folder_id, uid, message_id,
+                                   subject, from_addr, date)
+             SELECT ?1 + i, ?1 + i, 1 + i % ?3, 1 + i % ?3, ?1 + i, 'mid-' || (?1 + i), 'Plans',
+                    'sender@example.com', 1000 * (?1 + i) FROM n",
+            rusqlite::params![first, count, accounts],
+        )
+        .unwrap();
+    }
+
+    /// Runs `sql` to its end. Returns the ids it listed and the steps the
+    /// virtual machine took.
+    fn listed_in_steps(
+        conn: &Connection,
+        (sql, bind): (String, Vec<Box<dyn rusqlite::types::ToSql>>),
+    ) -> (Vec<i64>, i64) {
+        let mut statement = conn.prepare(&sql).unwrap();
+        let bound: Vec<&dyn rusqlite::types::ToSql> =
+            bind.iter().map(|value| value.as_ref()).collect();
+        let ids = statement
+            .query_map(bound.as_slice(), |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<i64>>>()
+            .unwrap();
+        let steps = statement.get_status(rusqlite::StatementStatus::VmStep);
+        (ids, i64::from(steps))
+    }
+
+    /// A page is read along the timeline and ends when it is full. With no
+    /// statistics, with statistics of a part of each index, or with those of
+    /// a smaller store, earlier forms read every conversation or message of
+    /// the accounts asked about and sorted them, and looked for a message's
+    /// answer among all its account's mail.
+    #[test]
+    fn a_page_takes_the_steps_of_what_it_shows_whatever_the_statistics() {
+        const ACCOUNTS: i64 = 4;
+        const EARLIER: i64 = 200;
+        const MAIL: i64 = 4_000;
+        const PAGE: usize = 20;
+        // Showing a row takes a few hundred steps, and passing a row of an
+        // account that was not asked about a handful.
+        const STEPS: i64 = 2_000 * (PAGE as i64 + 1);
+        for statistics in [
+            "no statistics",
+            "statistics of a part of each index",
+            "statistics from a smaller store",
+            "current statistics",
+        ] {
+            let conn = crate::db::testutil::conn();
+            seed_accounts(&conn, ACCOUNTS);
+            seed_inbox_mail(&conn, 1, EARLIER, ACCOUNTS);
+            if statistics == "statistics from a smaller store" {
+                conn.execute_batch("ANALYZE").unwrap();
+            }
+            seed_inbox_mail(&conn, 10_001, MAIL, ACCOUNTS);
+            match statistics {
+                "statistics of a part of each index" => conn
+                    .execute_batch(
+                        "PRAGMA analysis_limit = 100; ANALYZE; PRAGMA analysis_limit = 0",
+                    )
+                    .unwrap(),
+                "current statistics" => conn.execute_batch("ANALYZE").unwrap(),
+                _ => {}
+            }
+            // Conversation `id` belongs to account `1 + (id - 1) % ACCOUNTS`.
+            type Asked = (&'static str, Option<i64>, Option<Vec<i64>>, fn(i64) -> bool);
+            let asked: [Asked; 4] = [
+                ("all accounts", None, None, |_| true),
+                ("one account", Some(2), None, |id| id % ACCOUNTS == 2),
+                ("a set of one account", None, Some(vec![3]), |id| {
+                    id % ACCOUNTS == 3
+                }),
+                ("two accounts", None, Some(vec![1, 2]), |id| {
+                    matches!(id % ACCOUNTS, 1 | 2)
+                }),
+            ];
+            for (accounts, account_id, account_ids, holds) in asked {
+                for order in [ListOrder::NewestFirst, ListOrder::OldestFirst] {
+                    let what = format!("{accounts}, {order:?}, with {statistics}");
+                    let timeline = (1..=EARLIER).chain(10_001..=10_000 + MAIL);
+                    let timeline: Vec<i64> = match order {
+                        ListOrder::NewestFirst => timeline.rev().filter(|id| holds(*id)).collect(),
+                        ListOrder::OldestFirst => timeline.filter(|id| holds(*id)).collect(),
+                    };
+                    let args = |cursor| ListArgs {
+                        account_id,
+                        account_ids: account_ids.clone(),
+                        cursor,
+                        limit: PAGE as i64,
+                        order,
+                        ..scope(View::Inbox)
+                    };
+                    // A page asks for one row more, to know of a next page.
+                    let first = &timeline[..=PAGE];
+                    let second = &timeline[PAGE..=2 * PAGE];
+                    let last = first[PAGE - 1];
+
+                    let (listed, steps) = listed_in_steps(&conn, list_sql(&args(None)));
+                    assert_eq!(listed, first, "{what}");
+                    assert!(steps <= STEPS, "{steps} steps for a page of {what}");
+                    let cursor = ThreadCursor {
+                        last_message_at: 1000 * last,
+                        thread_id: last,
+                    };
+                    let (listed, steps) = listed_in_steps(&conn, list_sql(&args(Some(cursor))));
+                    assert_eq!(listed, second, "{what}");
+                    assert!(steps <= STEPS, "{steps} steps for a second page of {what}");
+
+                    let (listed, steps) =
+                        listed_in_steps(&conn, list_messages_sql(&args(None), None));
+                    assert_eq!(listed, first, "messages of {what}");
+                    assert!(
+                        steps <= STEPS,
+                        "{steps} steps for a page of the messages of {what}"
+                    );
+                    let cursor = MessageCursor {
+                        date: 1000 * last,
+                        message_id: last,
+                    };
+                    let (listed, steps) =
+                        listed_in_steps(&conn, list_messages_sql(&args(None), Some(cursor)));
+                    assert_eq!(listed, second, "messages of {what}");
+                    assert!(
+                        steps <= STEPS,
+                        "{steps} steps for a second page of the messages of {what}"
+                    );
+                }
+            }
         }
     }
 

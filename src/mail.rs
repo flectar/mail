@@ -2034,6 +2034,16 @@ impl CoreMailSource {
             .await
     }
 
+    pub async fn set_remove_link_tracking(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.remove_link_tracking = enabled)
+            .await
+    }
+
+    pub async fn set_single_key_shortcuts(&self, enabled: bool) -> Result<(), String> {
+        self.update_settings(move |settings| settings.single_key_shortcuts = enabled)
+            .await
+    }
+
     pub async fn set_check_for_updates(&self, enabled: bool) -> Result<(), String> {
         self.update_settings(move |settings| settings.check_for_updates = enabled)
             .await
@@ -3319,6 +3329,56 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn event_editor_details(
+        &self,
+        id: i64,
+        occurrence: Option<i64>,
+    ) -> Result<flectar_mail_core::calendar::editor::EventEditorDetails, String> {
+        self.core
+            .event_editor_details(id, occurrence)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn event_category_suggestions(
+        &self,
+        account_id: i64,
+        calendar_id: Option<i64>,
+    ) -> Result<Vec<String>, String> {
+        self.core
+            .event_category_suggestions(account_id, calendar_id)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    pub async fn create_event_with_details(
+        &self,
+        args: CreateEventArgs,
+        details: flectar_mail_core::calendar::editor::EventEditorPatch,
+    ) -> Result<CalendarEvent, String> {
+        if details.is_empty() {
+            return self.create_event(args).await;
+        }
+        self.core
+            .create_event_with_details(args, details)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn update_event_with_details(
+        &self,
+        args: flectar_mail_core::models::UpdateEventArgs,
+        details: flectar_mail_core::calendar::editor::EventEditorPatch,
+    ) -> Result<CalendarEvent, String> {
+        if details.is_empty() {
+            return self.update_event(args).await;
+        }
+        self.core
+            .update_event_with_details(args, details)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     /// The card above a message that carries a calendar. One that can't be
     /// read leaves the message without a card.
     pub async fn invitation_card(&self, message_id: i64) -> Option<InvitationCard> {
@@ -3350,6 +3410,16 @@ impl CoreMailSource {
     pub async fn add_invitation(&self, message_id: i64) -> Result<(), String> {
         self.core
             .add_invitation(message_id)
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    /// Change the calendar's event as a message says, although its sender
+    /// wasn't confirmed: the user chose to trust it.
+    pub async fn trust_invitation(&self, message_id: i64) -> Result<(), String> {
+        self.core
+            .trust_invitation(message_id)
             .await
             .map(|_| ())
             .map_err(|error| error.to_string())

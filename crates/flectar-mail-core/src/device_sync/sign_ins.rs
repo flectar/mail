@@ -161,9 +161,7 @@ fn travels(kind: Kind, secret: &str) -> bool {
 fn is_rejection(error: &CoreError) -> bool {
     match error {
         CoreError::NeedsReauth => true,
-        CoreError::Auth(message) => message
-            .strip_prefix(crate::oauth::tokens::TOKEN_REFRESH_REJECTED)
-            .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(" (")),
+        CoreError::Auth(message) => crate::oauth::tokens::is_refresh_rejection(message),
         _ => false,
     }
 }

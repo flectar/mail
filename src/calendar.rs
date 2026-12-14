@@ -6,8 +6,8 @@ use crate::calendar_editor::editor_timestamp;
 use crate::calendar_editor::new_event_times;
 use crate::{
     AppWindow, CalendarAgendaFilterRow, CalendarAgendaRow, CalendarBar, CalendarDay,
-    CalendarEditorCalendars, CalendarEditorTarget, CalendarEventRow, CalendarSourceRow,
-    CalendarTimedBlock, CalendarWeekDay, I18n,
+    CalendarEditorCalendars, CalendarEditorForm, CalendarEditorTarget, CalendarEventRow,
+    CalendarSourceRow, CalendarTimedBlock, CalendarWeekDay, I18n,
     calendar_layout::{self, EventSpan},
     date_format::{self, DateFormats, DateStyle},
 };
@@ -313,6 +313,7 @@ pub(crate) fn editor_targets(
             .into(),
             local: false,
             paused: paused.contains(&source.connection_id),
+            provider: source.provider.into(),
         }
     };
     let local = || CalendarEditorTarget {
@@ -323,6 +324,7 @@ pub(crate) fn editor_targets(
         label: local_label.into(),
         local: true,
         paused: false,
+        provider: "".into(),
     };
     if let Some(event) = editing {
         let calendar = match event.calendar_id {
@@ -384,6 +386,9 @@ pub(crate) fn apply_editor_targets(
         .map(|connection| connection.id)
         .collect();
     let targets = editor_targets(state, editing, &paused, &calendar_label, &local_label);
+    let microsoft = targets
+        .first()
+        .is_some_and(|target| target.provider == "microsoft");
     let labels = targets
         .iter()
         .map(|target| target.label.clone())
@@ -392,6 +397,9 @@ pub(crate) fn apply_editor_targets(
     editor.set_targets(ModelRc::new(VecModel::from(targets)));
     editor.set_labels(ModelRc::new(VecModel::from(labels)));
     editor.set_current_index(0);
+    app.global::<CalendarEditorForm>().set_microsoft(microsoft);
+    app.global::<CalendarEditorForm>()
+        .set_most_reminders(if microsoft { 1 } else { 5 });
 }
 
 /// Map arbitrary provider colors onto the four event palettes currently used
@@ -905,7 +913,10 @@ fn event_row(
         organizer: event.organizer.clone().into(),
         description: event.description.clone().into(),
         attendees: guest_list(app, &event.attendees).into(),
-        join_url: event.join_url.clone().into(),
+        // Join only by a link the app opens. The event keeps the one it has.
+        join_url: crate::mail_render_projection::external_link(&event.join_url)
+            .unwrap_or_default()
+            .into(),
         url: event.url.clone().into(),
         rsvp_status: event.rsvp_status.clone().into(),
         recurrence: event.recurrence.clone().into(),
