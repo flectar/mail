@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/flectar-mail-core", "crates/flectar-spell", "crates/renderer-probe"]
+members = ["crates/flectar-mail-core", "crates/flectar-spell", "crates/macos-sandbox", "crates/renderer-probe"]
 exclude = ["crates/blitz-dom", "crates/blitz-paint", "crates/fontique", "crates/i-slint-backend-android-activity", "crates/i-slint-backend-winit", "crates/i-slint-core", "crates/i-slint-renderer-software", "crates/jmap-client", "crates/smithay-clipboard", "crates/spellbook", "crates/vello", "crates/web_atoms"]
 resolver = "3"
 
@@ -271,6 +271,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 block2 = { version = "0.6", default-features = false, features = ["std"] }
 # Registers the bundled sign-in agent with Login Items (macOS 13+).
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "objc2", "objc2-foundation", "SMAppService"] }
+# Shuts the PDF worker out of files and the network (src/pdf_preview.rs).
+flectar-macos-sandbox = { path = "crates/macos-sandbox" }
 
 # New-mail notifications through Apple's User Notifications. This is
 # `user_notifications`; keep it in step with the alias in build.rs.

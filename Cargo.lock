@@ -2294,6 +2294,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "flectar-macos-sandbox"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "flectar-mail"
 version = "0.1.0-beta.1"
 dependencies = [
@@ -2316,6 +2323,7 @@ dependencies = [
  "css-inline",
  "cssparser",
  "data-url",
+ "flectar-macos-sandbox",
  "flectar-mail-core",
  "flectar-spell",
  "fontique",
