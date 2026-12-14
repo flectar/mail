@@ -516,6 +516,8 @@ export component ComposerToolbar inherits Rectangle {
 
                     font-menu := PopupMenu {
                         label: @tr("Font");
+                        // Installed fonts… lines up with the fonts above it.
+                        inset: true;
                         entries: [
                             { id: "family:default", title: @tr("font" => "Default"), checkable: true, checked: root.active-family == "default" },
                             { id: "family:serif", title: @tr("font" => "Serif"), checkable: true, checked: root.active-family == "serif" },
