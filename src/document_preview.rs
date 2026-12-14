@@ -1,4 +1,5 @@
 //! Shared bounded file decoding used by Mail attachment dialogs and Files.
+use image::ImageDecoder;
 use std::sync::Arc;
 // Cancelling spawn_blocking does not stop an active decoder. Keep admission
 // inside the worker until decoding really ends, and never queue more images.
@@ -115,8 +116,18 @@ fn decode_within(data: Vec<u8>, max_side: u32, refused: &str) -> Result<image::D
     limits.max_image_width = Some(max_side);
     limits.max_image_height = Some(max_side);
     limits.max_alloc = Some(64 * 1024 * 1024);
-    reader.limits(limits);
-    reader.decode().map_err(|_| refused.to_string())
+    reader.limits(limits.clone());
+    let refused = |_| refused.to_string();
+    let mut decoder = reader.into_decoder().map_err(refused)?;
+    // Keep the decoded buffer in the allocation budget, as ImageReader::decode does.
+    limits.reserve(decoder.total_bytes()).map_err(refused)?;
+    decoder.set_limits(limits).map_err(refused)?;
+    let orientation = decoder.orientation().ok();
+    let mut image = image::DynamicImage::from_decoder(decoder).map_err(refused)?;
+    if let Some(orientation) = orientation {
+        image.apply_orientation(orientation);
+    }
+    Ok(image)
 }
 
 async fn decode_image(work: impl FnOnce() -> Result<Preview> + Send + 'static) -> Result<Preview> {
@@ -283,6 +294,77 @@ mod tests {
                 scaled_down_size(width, height),
                 expected,
                 "{width}x{height}"
+            );
+        }
+    }
+
+    #[test]
+    fn jpeg_previews_and_thumbnails_follow_exif_orientation() {
+        use image::{ImageEncoder, codecs::jpeg::JpegEncoder};
+
+        let _turn = IMAGE_TESTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let source = image::RgbImage::from_fn(200, 100, |x, y| {
+            image::Rgb([
+                if x < 100 { 30 } else { 210 },
+                if y < 50 { 50 } else { 190 },
+                110,
+            ])
+        });
+        for (orientation, corner) in [
+            (1, (0, 0)),
+            (2, (199, 0)),
+            (3, (199, 99)),
+            (4, (0, 99)),
+            (5, (0, 0)),
+            (6, (0, 99)),
+            (7, (199, 99)),
+            (8, (199, 0)),
+        ] {
+            // A little-endian TIFF header and one IFD entry, for tag 0x0112 (Orientation).
+            let mut exif =
+                b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\0\0\0\0\0\0\0\0".to_vec();
+            exif[18] = orientation;
+            let mut encoded = Vec::new();
+            let mut encoder = JpegEncoder::new_with_quality(&mut encoded, 100);
+            encoder.set_exif_metadata(exif).unwrap();
+            encoder
+                .write_image(source.as_raw(), 200, 100, image::ExtendedColorType::Rgb8)
+                .unwrap();
+            let stored = image::load_from_memory(&encoded).unwrap().into_rgba8();
+            let result = runtime
+                .block_on(preview(encoded.clone(), "image/jpeg", "fixture.jpg"))
+                .unwrap();
+            let Preview::Image(pixels, width, height) = result else {
+                panic!("expected an image preview");
+            };
+            let (thumbnail, thumb_width, thumb_height) =
+                runtime.block_on(image_thumbnail(encoded)).unwrap();
+            let (expected_size, expected_thumbnail) = if orientation < 5 {
+                ((200, 100), (96, 48))
+            } else {
+                ((100, 200), (48, 96))
+            };
+            assert_eq!((width, height), expected_size, "orientation {orientation}");
+            assert_eq!(
+                &pixels[..4],
+                &stored.get_pixel(corner.0, corner.1).0,
+                "orientation {orientation}"
+            );
+            assert_eq!(
+                (thumb_width, thumb_height),
+                expected_thumbnail,
+                "orientation {orientation}"
+            );
+            assert_eq!(
+                &thumbnail[..4],
+                &stored.get_pixel(corner.0, corner.1).0,
+                "thumbnail orientation {orientation}"
             );
         }
     }
