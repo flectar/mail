@@ -39,6 +39,7 @@ struct Run {
     imap: HashMap<i64, ImapSource>,
     jmap: HashMap<i64, jmap::client::ConnectedClient>,
     gmail: HashMap<i64, sync::gmail::Uploader>,
+    exchange: HashMap<i64, crate::exchange::Client>,
     report: TransferReport,
 }
 
@@ -84,10 +85,23 @@ impl crate::Core {
                         folder.path
                     )));
                 }
+                // Changes to an Exchange account's mail don't reach its
+                // server yet (#809): its mail is copied, not moved or added to.
+                let exchange = |account_id: i64| {
+                    Ok::<_, CoreError>(
+                        repo::accounts::protocol(&tx, account_id)? == Some(MailProtocol::Exchange),
+                    )
+                };
+                if exchange(folder.account_id)? {
+                    return Err(crate::exchange::mail_not_changed());
+                }
                 let mut started = 0;
                 for mut source in transfer_sources(&tx, &target)? {
                     if source.source_account_id == folder.account_id {
                         continue;
+                    }
+                    if is_move && exchange(source.source_account_id)? {
+                        return Err(crate::exchange::mail_not_changed());
                     }
                     source.target_folder_id = folder_id;
                     source.is_move = is_move;
@@ -382,7 +396,7 @@ impl crate::Core {
                 MailProtocol::Pop3 | MailProtocol::Local => {
                     return Err(CoreError::NotFound("the message's original".into()));
                 }
-                MailProtocol::Exchange => return Err(crate::exchange::mail_not_synced()),
+                MailProtocol::Exchange => self.fetch_from_exchange(run, source).await?,
             },
         };
         if raw.len() > crate::MAX_CACHED_MESSAGE_BYTES {
@@ -489,6 +503,21 @@ impl crate::Core {
         jmap::sync::download_message_bounded(client, &blob_id).await
     }
 
+    async fn fetch_from_exchange(&self, run: &mut Run, source: &Source) -> Result<Vec<u8>> {
+        let ews_id = source
+            .ews_id
+            .clone()
+            .ok_or_else(|| CoreError::NotFound("the message on the server".into()))?;
+        let client = match run.exchange.entry(source.account_id) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let config = self.folder_account_config(source.account_id).await?;
+                entry.insert(sync::exchange::connect(&self.sync_ctx(), &config).await?)
+            }
+        };
+        sync::exchange::download(client, &ews_id, source.size).await
+    }
+
     async fn fetch_from_gmail(&self, run: &mut Run, source: &Source) -> Result<Vec<u8>> {
         let provider_id = source
             .gm_msgid
@@ -541,7 +570,7 @@ impl crate::Core {
                     transfer.received_at,
                 )
                 .await?),
-            MailProtocol::Exchange => Err(crate::exchange::mail_not_synced()),
+            MailProtocol::Exchange => Err(crate::exchange::mail_not_changed()),
             MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Gmail => {
                 match self
                     .upload_to_folder(
@@ -659,7 +688,7 @@ impl crate::Core {
             MailProtocol::Pop3 | MailProtocol::Local => {
                 sync::finish_permanent_delete(&self.sync_ctx(), Some(message_id)).await
             }
-            MailProtocol::Exchange => Err(crate::exchange::mail_not_synced()),
+            MailProtocol::Exchange => Err(crate::exchange::mail_not_changed()),
         }
     }
 
@@ -703,6 +732,7 @@ struct Source {
     is_outgoing: bool,
     jmap_blob_id: Option<String>,
     gm_msgid: Option<String>,
+    ews_id: Option<String>,
 }
 
 impl Source {
@@ -710,7 +740,8 @@ impl Source {
         Ok(conn
             .query_row(
                 "SELECT m.account_id, a.mail_protocol, m.folder_id, m.uid, m.message_id,
-                        m.size, m.raw_path, m.is_outgoing, m.jmap_blob_id, m.gm_msgid
+                        m.size, m.raw_path, m.is_outgoing, m.jmap_blob_id, m.gm_msgid,
+                        m.ews_id
                  FROM messages m JOIN accounts a ON a.id = m.account_id
                  WHERE m.id = ?1",
                 params![message_id],
@@ -726,6 +757,7 @@ impl Source {
                         is_outgoing: row.get::<_, i64>(7)? != 0,
                         jmap_blob_id: row.get(8)?,
                         gm_msgid: row.get(9)?,
+                        ews_id: row.get(10)?,
                     })
                 },
             )

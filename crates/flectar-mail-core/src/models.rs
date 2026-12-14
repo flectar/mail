@@ -61,7 +61,8 @@ pub enum MailProtocol {
     /// address, sign-in, or settings, so it never sends.
     Local,
     /// Exchange Web Services, for the Exchange Servers organizations run
-    /// themselves (#809). Its mail doesn't sync yet.
+    /// themselves (#809). Its mail syncs, but changes to it don't reach the
+    /// server yet.
     Exchange,
 }
 

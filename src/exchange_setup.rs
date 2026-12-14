@@ -1,6 +1,7 @@
 //! Exchange Server accounts over Exchange Web Services (#809) in the account
-//! forms: the Exchange choice, which only testers see until Exchange mail
-//! syncs, and Autodiscover for a form that leaves the server address blank.
+//! forms: the Exchange choice, which only testers see until Exchange accounts
+//! send and change their mail, and Autodiscover for a form that leaves the
+//! server address blank.
 
 use super::*;
 use flectar_mail_core::exchange::Credentials;

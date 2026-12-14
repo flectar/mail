@@ -114,6 +114,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Plain(include_str!("migrations/089_files_of_sent_mail.sql")),
     Migration::Plain(include_str!("migrations/090_no_subject_threading.sql")),
     Migration::TableRebuild(include_str!("migrations/091_exchange_accounts.sql")),
+    Migration::Plain(include_str!("migrations/092_exchange_mail.sql")),
 ];
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -586,6 +587,8 @@ mod tests {
             "device_sync_outbox",
             "draft_attachments",
             "drafts_meta",
+            "ews_folders",
+            "ews_sync_state",
             "folders",
             "gmail_labels",
             "gmail_sync_state",
@@ -655,6 +658,10 @@ mod tests {
         );
         assert_eq!(
             index_columns("idx_messages_gmail_pending_body"),
+            ["account_id", "date", "id"]
+        );
+        assert_eq!(
+            index_columns("idx_messages_ews_pending_body"),
             ["account_id", "date", "id"]
         );
         assert_eq!(index_columns("idx_contacts_unfolded"), ["id"]);

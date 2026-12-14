@@ -65,10 +65,10 @@ const CHALLENGE_BODY_LIMIT: usize = 64 * 1024;
 /// The most a sign-in check's answer may take. It holds one folder id.
 const SIGN_IN_ANSWER_LIMIT: usize = 64 * 1024;
 
-/// What an Exchange account answers for mail it would read or change, until
-/// its mail syncs (#809).
-pub(crate) fn mail_not_synced() -> CoreError {
-    CoreError::Other("Flectar Mail doesn't sync Exchange mail yet".into())
+/// What an Exchange account answers for a change to its mail or folders,
+/// which doesn't reach its server yet (#809).
+pub(crate) fn mail_not_changed() -> CoreError {
+    CoreError::Other("Flectar Mail doesn't change Exchange mail yet".into())
 }
 
 /// Where an Exchange account's web services are.
