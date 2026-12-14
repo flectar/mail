@@ -5437,6 +5437,17 @@ pub fn quote_body(original_text: &str, from: &Address, date_ms: i64) -> String {
 /// The pass reads each character a bounded number of times, however many
 /// tags a subject has.
 pub(crate) fn base_subject(subject: &str) -> String {
+    base_subject_as_written(subject).to_lowercase()
+}
+
+/// What a message is about, to title something made from it, such as an
+/// event: its base subject as `base_subject` finds it, in the subject's own
+/// letters. "RE: [EXT] Lunch on Friday" is "Lunch on Friday".
+pub fn subject_without_markers(subject: &str) -> String {
+    base_subject_as_written(subject)
+}
+
+fn base_subject_as_written(subject: &str) -> String {
     let spaced = subject.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut base = spaced.as_str();
     loop {
@@ -5471,7 +5482,7 @@ pub(crate) fn base_subject(subject: &str) -> String {
             None => break,
         }
     }
-    base.to_lowercase()
+    base.to_owned()
 }
 
 /// What a subject is about, to tell whether a reply kept to the topic of the
@@ -5869,6 +5880,25 @@ mod tests {
             parse_message(raw).unwrap().headers.via.as_deref(),
             Some("dkim.example")
         );
+    }
+
+    #[test]
+    fn subjects_lose_their_markers_but_keep_their_letters() {
+        assert_eq!(
+            subject_without_markers("RE: [EXT] Lunch on  Friday"),
+            "Lunch on Friday"
+        );
+        assert_eq!(
+            subject_without_markers("AW: WG: Planung Q3 (fwd)"),
+            "Planung Q3"
+        );
+        assert_eq!(subject_without_markers("回复：周五开会"), "周五开会");
+        assert_eq!(
+            subject_without_markers("[Fwd: Re: Dinner at Noma]"),
+            "Dinner at Noma"
+        );
+        assert_eq!(subject_without_markers("[Announce]"), "[Announce]");
+        assert_eq!(subject_without_markers("Re:"), "");
     }
 
     #[test]
