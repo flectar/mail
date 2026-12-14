@@ -38,50 +38,7 @@ jobs:
       packages: read
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - name: Free runner disk space
-        # This job peaks at about 33 GiB of disk. Linux runners only promise
-        # 14 GB, and some now have a 72 GB disk instead of 145 GB, which leaves
-        # too little (actions/runner-images#15238). On those, delete
-        # preinstalled SDKs, browsers and Docker images the job never uses.
-        shell: bash
-        run: |
-          df -h /
-          if (( $(df -k --output=avail / | tail -1) < 50 * 1024 * 1024 )); then
-            sudo rm -rf \
-              /usr/local/lib/android \
-              /usr/share/dotnet \
-              /usr/local/.ghcup \
-              /usr/share/swift \
-              "${RUNNER_TOOL_CACHE:?}/CodeQL" \
-              /usr/local/share/powershell \
-              /opt/microsoft \
-              /usr/local/julia* \
-              /usr/local/share/chromium
-            sudo docker image prune --all --force > /dev/null ||
-              echo "::warning::Could not remove the preinstalled Docker images."
-            df -h /
-          fi
-      - name: Install native build dependencies
-        run: |
-          # The image's Microsoft repo sometimes answers 403 and nothing here comes from it.
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential \
-            dbus-daemon \
-            gettext \
-            gnupg \
-            libdbus-1-dev \
-            libfontconfig1-dev \
-            libx11-dev \
-            libx11-xcb-dev \
-            libxcb-shape0-dev \
-            libxcb-xfixes0-dev \
-            libxcursor-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            pkg-config \
-            ripgrep
+      - uses: ./.github/actions/linux-build-setup
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           toolchain: stable
@@ -192,14 +149,8 @@ jobs:
         run: |
           cargo install cargo-machete --locked --version 0.9.2
           cargo machete --with-metadata
-      - name: Check every default target
-        run: cargo check --workspace --all-targets --locked
-      - name: Check the capability-minimal application
-        run: cargo check -p flectar-mail --no-default-features --locked
-      - name: Check the Flatpak application profile
-        run: cargo check -p flectar-mail --no-default-features --features remote-content,gpu-renderer,flatpak --locked
-      - name: Check the CPU-only renderer build
-        run: cargo check -p flectar-mail --no-default-features --features remote-content --locked
+      # Clippy reports every error cargo check does, so this is the only check
+      # of the default targets. The feature builds have a job of their own.
       - name: Lint without warnings
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Validate translations
@@ -242,12 +193,40 @@ jobs:
       - name: Test the vendored Blitz patches
         run: cargo test -p blitz-dom --lib --locked
       - name: Exercise the mobile PDF renderer with bundled PDFium on the host
+        # --workspace reuses the test suite's build. With -p flectar-mail,
+        # Cargo resolves features for that package alone and rebuilds Slint,
+        # the core and the app.
         run: |
           python3 scripts/stage-pdfium.py linux-x64 target/pdfium-mobile-test
           python3 scripts/test-pdf-preview.py --fixture "$RUNNER_TEMP/mobile-preview.pdf"
           FLECTAR_TEST_PDFIUM="$PWD/target/pdfium-mobile-test/libpdfium.so" \
           FLECTAR_TEST_PDF="$RUNNER_TEMP/mobile-preview.pdf" \
-            cargo test -p flectar-mail --lib --locked mobile_native_pages_and_rejection -- --ignored
+            cargo test --workspace --lib --locked mobile_native_pages_and_rejection -- --ignored
+
+  features:
+    if: github.event_name != 'schedule'
+    # Without the default features the app and most of its dependencies
+    # compile apart from the default build, so these run beside that job
+    # rather than after it.
+    name: Feature builds
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: ./.github/actions/linux-build-setup
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: github.ref_type != 'tag'
+        with:
+          key: quality-features
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check the capability-minimal application
+        run: cargo check -p flectar-mail --no-default-features --locked
+      - name: Check the Flatpak application profile
+        run: cargo check -p flectar-mail --no-default-features --features remote-content,gpu-renderer,flatpak --locked
+      - name: Check the CPU-only renderer build
+        run: cargo check -p flectar-mail --no-default-features --features remote-content --locked
 
   platforms:
     if: github.event_name != 'schedule'
