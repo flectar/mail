@@ -388,21 +388,20 @@ fn background_removal_keeps_the_reader_and_visible_selection_in_sync() {
                 next_cursor: case.paginated.then(|| cursor(PAGE_SIZE as i32)).flatten(),
                 account_count: 0,
                 unified_mailboxes: Vec::new(),
-                open_row: case
-                    .looked
-                    .zip(case.opened)
-                    .map(|(found, id)| mail::OpenRow {
+                open_row: case.looked.zip(case.opened).map(|(found, id)| {
+                    Box::new(mail::OpenRow {
                         id,
                         row: found.then(|| {
-                            // The store has the row without the body the reader
-                            // loaded.
+                            // The store has the row without the body the
+                            // reader loaded.
                             let mut row = make_message(id);
                             row.html = None;
                             row.text = None;
                             row.body_pending = true;
                             row
                         }),
-                    }),
+                    })
+                }),
             },
             &case.dropped,
         );

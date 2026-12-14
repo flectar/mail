@@ -21,6 +21,7 @@ use flectar_mail_core::{
 #[cfg(test)]
 use pulldown_cmark::{Event, Tag, TagEnd};
 use pulldown_cmark::{Options, Parser, html};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -306,8 +307,9 @@ pub struct MailPage {
     pub account_count: usize,
     pub unified_mailboxes: Vec<MailboxEntry>,
     /// The reader's conversation, when a refresh looked for it past these
-    /// rows: see [`CoreMailSource::refresh_page`].
-    pub open_row: Option<OpenRow>,
+    /// rows: see [`CoreMailSource::refresh_page`]. In a box, since a row is
+    /// several times the size of the rest of a page and few pages have one.
+    pub open_row: Option<Box<OpenRow>>,
 }
 
 /// The reader's conversation as a refresh found it, when the rows it read
@@ -1231,10 +1233,9 @@ impl CoreMailSource {
         // past these rows when there is much of it. Then it is missing from
         // them without having left the list, which only the store can say.
         let open_row = match (open, next_cursor) {
-            (Some(id), Some(next)) if !messages.iter().any(|row| row.id == id) => Some(OpenRow {
-                id,
-                row: self.listed_row(list, order, next, id).await?,
-            }),
+            (Some(id), Some(next)) if !messages.iter().any(|row| row.id == id) => {
+                Some(self.open_row(list, order, next, id).await?)
+            }
             _ => None,
         };
 
@@ -1299,6 +1300,26 @@ impl CoreMailSource {
             .map(|message| shown_times(message, resolved.view, sends))
             .collect();
         Ok((rows, next_cursor))
+    }
+
+    /// The reader's conversation `id` as [`Self::listed_row`] finds it.
+    ///
+    /// Few refreshes look, and a row is large. Inline, the look and its row
+    /// made every page's read bigger, in its stack frames as in its future.
+    /// So both go in boxes of their own, made here and not in that read,
+    /// which holds only a pointer to them.
+    #[inline(never)]
+    fn open_row<'a>(
+        &'a self,
+        list: ListRead<'a>,
+        order: ListOrder,
+        next: MailCursor,
+        id: i32,
+    ) -> Pin<Box<dyn Future<Output = Result<Box<OpenRow>, String>> + Send + 'a>> {
+        Box::pin(async move {
+            let row = self.listed_row(list, order, next, id).await?;
+            Ok(Box::new(OpenRow { id, row }))
+        })
     }
 
     /// Row `id` as the list has it now, wherever in the list that is, or
