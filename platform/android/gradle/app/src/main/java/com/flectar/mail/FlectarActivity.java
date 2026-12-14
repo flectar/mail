@@ -7,7 +7,6 @@ import android.content.IntentSender;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -15,6 +14,7 @@ import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.Base64;
 import android.util.Log;
+import android.view.Choreographer;
 import android.view.View;
 import android.widget.Magnifier;
 
@@ -177,14 +177,27 @@ public final class FlectarActivity extends NativeActivity {
     }
 
     private Magnifier selectionMagnifier;
+    private boolean magnifierShown;
+    private final Choreographer.FrameCallback magnifierFrameCallback = frameTimeNanos -> {
+        if (!magnifierShown || Build.VERSION.SDK_INT < 28 || selectionMagnifier == null
+                || isFinishing() || isDestroyed()) {
+            magnifierShown = false;
+            return;
+        }
+        selectionMagnifier.update();
+        Choreographer.getInstance().postFrameCallback(this.magnifierFrameCallback);
+    };
 
     private void dismissMagnifierNow() {
+        magnifierShown = false;
+        Choreographer.getInstance().removeFrameCallback(magnifierFrameCallback);
         if (Build.VERSION.SDK_INT >= 28 && selectionMagnifier != null) {
             selectionMagnifier.dismiss();
         }
     }
 
     /** Called from Rust while dragging a text selection handle or long-press drag. */
+    @SuppressWarnings("deprecation")
     public void showMagnifier(float xPx, float yPx) {
         if (Build.VERSION.SDK_INT < 28) {
             return;
@@ -198,30 +211,15 @@ public final class FlectarActivity extends NativeActivity {
                 return;
             }
             if (selectionMagnifier == null) {
-                if (Build.VERSION.SDK_INT >= 29) {
-                    float density = getResources().getDisplayMetrics().density;
-                    int width = Math.round(115f * density);
-                    int height = Math.round(48f * density);
-                    float radius = height / 2f;
-                    GradientDrawable glass = new GradientDrawable(
-                            GradientDrawable.Orientation.TOP_BOTTOM,
-                            new int[] {0x26FFFFFF, 0x00FFFFFF, 0x10000000});
-                    glass.setShape(GradientDrawable.RECTANGLE);
-                    glass.setCornerRadius(radius);
-                    glass.setStroke(Math.max(1, Math.round(density)), 0x55FFFFFF);
-                    selectionMagnifier = new Magnifier.Builder(view)
-                            .setSize(width, height)
-                            .setCornerRadius(radius)
-                            .setInitialZoom(1.25f)
-                            .setElevation(8f * density)
-                            .setDefaultSourceToMagnifierOffset(0, Math.round(-42f * density))
-                            .setOverlay(glass)
-                            .build();
-                } else {
-                    selectionMagnifier = new Magnifier(view);
-                }
+                // Uses the platform's themed magnifier style across all API 28+ versions,
+                // matching TextView's standard loupe.
+                selectionMagnifier = new Magnifier(view);
             }
             selectionMagnifier.show(xPx, yPx);
+            if (!magnifierShown) {
+                magnifierShown = true;
+                Choreographer.getInstance().postFrameCallback(magnifierFrameCallback);
+            }
         });
     }
 
