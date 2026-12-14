@@ -15,6 +15,9 @@ mod timezones;
 pub use timezones::{WrittenZone, written_zone};
 mod windows_zones;
 
+#[cfg(test)]
+pub(crate) use timezones::test_zone;
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct IcsAttendee {
     pub email: String,
@@ -1235,12 +1238,18 @@ impl SeriesClock {
         if value.ends_with('Z') || !value.contains('T') {
             return Self(Clock::Utc);
         }
+        line_tzid(start).map_or(Self(Clock::Device), |id| Self::named(&id, zones))
+    }
+
+    /// The clock of the time zone `id`, in a calendar that defines the time
+    /// zones `zones`.
+    fn named(id: &str, zones: &HashMap<String, Vec<TzObservance>>) -> Self {
         // A time zone the calendar doesn't define is read as this device's
         // (see `resolve_dt`).
-        match line_tzid(start).and_then(|tzid| zones.get(&tzid)) {
+        match zones.get(id) {
             Some(observances) => Self(Clock::Zone(observances.clone())),
-            None => line_tzid(start)
-                .and_then(|id| jiff::tz::db().get(&id).ok())
+            None => jiff::tz::db()
+                .get(id)
                 .map_or(Self(Clock::Device), |zone| Self(Clock::Iana(zone))),
         }
     }
