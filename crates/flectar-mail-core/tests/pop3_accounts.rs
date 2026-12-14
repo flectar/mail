@@ -874,6 +874,9 @@ async fn interrupted_mail_writes_are_removed_at_startup() {
     // The original goes once the store has been read for what refers to it.
     wait_for(|| async { (!orphan.exists()).then_some(()) }).await;
     assert!(cache.exists());
+    // The folder is then marked, and later launches leave its mail unread.
+    let swept = mail_dir.join("tmp").join("swept");
+    wait_for(|| async { swept.exists().then_some(()) }).await;
 }
 
 /// Another device scheduled a message from the account, and Flectar Mail

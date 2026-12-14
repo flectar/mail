@@ -34,6 +34,7 @@ mod invitation_card;
 pub mod jmap;
 pub mod link_safety;
 pub mod links;
+mod mail_files;
 pub mod mail_import;
 pub mod mail_security;
 pub mod mailto;
@@ -3882,51 +3883,55 @@ impl Core {
     /// finds is from an earlier run.
     ///
     /// Launch waits for the temporary files, returning how many went, and
-    /// for the list of originals. Finding the ones nothing refers to takes a
-    /// read of every message, so that runs behind launch, only when there
-    /// are originals, on a connection of its own that sees the store as it
-    /// is now.
+    /// for the list of originals, which it has only where a writer was
+    /// interrupted ([`mail_files`]). Finding the ones nothing refers to
+    /// takes a read of every message, so that runs behind launch, on a
+    /// connection of its own that sees the store as it is now.
     async fn remove_interrupted_mail_files(&self) -> Result<usize> {
-        let mut accounts = match tokio::fs::read_dir(self.paths.mail_root()).await {
-            Ok(accounts) => accounts,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-            Err(error) => return Err(error.into()),
-        };
-        let mut removed = 0;
-        let mut originals = Vec::new();
-        while let Some(account) = accounts.next_entry().await? {
-            if !account.file_type().await?.is_dir() {
-                continue;
-            }
-            removed += crate::file_io::remove_partial_writes(account.path(), |name, file| {
-                if DURABLE_ORIGINAL_SUFFIXES
-                    .iter()
-                    .any(|suffix| name.ends_with(suffix))
-                {
-                    originals.push(file.path());
-                }
-            })
-            .await?;
-        }
-        if !originals.is_empty() {
-            let store = db::pinned_reader(&self.paths.db_file());
-            tokio::spawn(async move {
-                let removed = match store {
-                    Ok(store) => remove_unreferenced_originals(store, originals).await,
-                    Err(error) => Err(error),
-                };
-                match removed {
-                    Ok(0) => {}
-                    Ok(removed) => {
-                        tracing::info!(removed, "removed originals of interrupted mail writes");
-                    }
-                    Err(error) => {
-                        tracing::warn!("removing originals of interrupted mail writes: {error}");
-                    }
-                }
-            });
+        let (removed, unreferenced) = self.interrupted_mail_files().await?;
+        if let Some(unreferenced) = unreferenced {
+            tokio::spawn(unreferenced);
         }
         Ok(removed)
+    }
+
+    /// The first part of [`Self::remove_interrupted_mail_files`], which
+    /// launch waits for, and the part to run behind it, if any.
+    async fn interrupted_mail_files(
+        &self,
+    ) -> Result<(usize, Option<futures::future::BoxFuture<'static, ()>>)> {
+        let mut interrupted = mail_files::interrupted(&self.paths, |name| {
+            DURABLE_ORIGINAL_SUFFIXES
+                .iter()
+                .any(|suffix| name.ends_with(suffix))
+        })
+        .await?;
+        let removed = interrupted.removed;
+        let originals = std::mem::take(&mut interrupted.originals);
+        if originals.is_empty() {
+            interrupted.settled().await;
+            return Ok((removed, None));
+        }
+        let store = db::pinned_reader(&self.paths.db_file());
+        let unreferenced = async move {
+            let removed = match store {
+                Ok(store) => remove_unreferenced_originals(store, originals).await,
+                Err(error) => Err(error),
+            };
+            match removed {
+                Ok(removed) => {
+                    if removed > 0 {
+                        tracing::info!(removed, "removed originals of interrupted mail writes");
+                    }
+                    interrupted.settled().await;
+                }
+                // The folders are read again at the next launch.
+                Err(error) => {
+                    tracing::warn!("removing originals of interrupted mail writes: {error}");
+                }
+            }
+        };
+        Ok((removed, Some(Box::pin(unreferenced))))
     }
 
     async fn cleanup_orphaned_draft_files(&self) -> Result<usize> {
@@ -18865,6 +18870,66 @@ mod local_data_reset_tests {
         assert!(stored.exists());
         assert!(!downloaded.exists());
         assert!(!imported.exists());
+    }
+
+    #[tokio::test]
+    async fn launch_reads_a_mail_folder_only_where_a_write_was_interrupted() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_tests(temp.path());
+        let core = start_test_core(&paths).await;
+        let mail_dir = paths.mail_dir(1);
+        std::fs::create_dir_all(&mail_dir).unwrap();
+        let file = |name: &str| {
+            let path = mail_dir.join(name);
+            std::fs::write(&path, b"x").unwrap();
+            path
+        };
+        // A folder written without a scratch folder: launch reads it.
+        let stored = file("00000000000000000000000000000001.pop3.eml");
+        let stray = file("00000000000000000000000000000002.pop3.eml");
+        let partial = file(".3.eml.00ab.partial");
+        let stored_path = stored.to_string_lossy().into_owned();
+        core.db
+            .write(move |conn| {
+                db::testutil::seed_account(conn);
+                let (_, message) = db::testutil::seed_message(conn, "me@test.dev", "kept", false);
+                conn.execute(
+                    "UPDATE messages SET raw_path = ?2 WHERE id = ?1",
+                    rusqlite::params![message, stored_path],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let (removed, behind_launch) = core.interrupted_mail_files().await.unwrap();
+        assert_eq!(removed, 1);
+        assert!(!partial.exists());
+        behind_launch.expect("originals to check").await;
+        assert!(stored.exists());
+        assert!(!stray.exists());
+
+        // Once read, the folder is left alone, whatever is in it.
+        let unnoted = file("00000000000000000000000000000004.pop3.eml");
+        let (removed, behind_launch) = core.interrupted_mail_files().await.unwrap();
+        assert_eq!(removed, 0);
+        assert!(behind_launch.is_none());
+        assert!(unnoted.exists());
+
+        // A writer that was stopped left a note, so launch reads the folder
+        // again, for that original and any other.
+        let writer = mail_files::Originals::of(&paths, 1);
+        let stopped = writer
+            .write("00000000000000000000000000000005.pop3.eml", b"x", "test")
+            .await
+            .unwrap();
+        drop(writer);
+        let (_, behind_launch) = core.interrupted_mail_files().await.unwrap();
+        behind_launch.expect("originals to check").await;
+        assert!(stored.exists());
+        assert!(!stopped.exists());
+        assert!(!unnoted.exists());
+        let (_, behind_launch) = core.interrupted_mail_files().await.unwrap();
+        assert!(behind_launch.is_none());
     }
 
     #[tokio::test]

@@ -3180,14 +3180,18 @@ async fn hydrate_at(
         .unwrap_or_default();
     let raw = api.raw_message_at(base, provider_message_id, size).await?;
     let parsed = crate::sync::ingest::parse_or_text(&raw);
-    let dir = ctx.paths.mail_dir(config.id);
-    tokio::fs::create_dir_all(&dir).await?;
     let name: String = provider_message_id
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .collect();
-    let path = dir.join(format!("gmail-{name}.eml"));
-    crate::file_io::write_atomic(&path, &raw, "Gmail message cache").await?;
+    let path = crate::mail_files::write(
+        &ctx.paths,
+        config.id,
+        &format!("gmail-{name}.eml"),
+        &raw,
+        "Gmail message cache",
+    )
+    .await?;
     Ok(HydratedBody {
         text: parsed.text,
         html: parsed.html,
