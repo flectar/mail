@@ -142,7 +142,7 @@ The Flatpak preview is provided as a standalone test bundle. It is not yet a
 Flathub package and therefore does not receive automatic Flathub updates. It has
 no tray icon, because the tray backend can't use a sandbox-safe D-Bus name yet.
 Instead, **Keep running in the background** in Settings → General → System
-integration keeps it checking for new mail after you close the window, once the
+keeps it checking for new mail after you close the window, once the
 desktop's Background portal allows it. Open Flectar Mail again to bring the
 window back, and press Ctrl+Q in it to quit. GNOME also lists it under
 Background Apps in the system menu, where you can quit it too.
