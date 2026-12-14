@@ -4,7 +4,7 @@
 
 use flectar_mail::{
     AccountRow, AppWindow, EmailRow, InstalledFonts, MailListEntry, MailListNavigation,
-    MailNavigationTarget, MotionSettings, TabRow, TabsUi,
+    MailNavigationTarget, MotionSettings, SearchChoice, TabRow, TabsUi,
 };
 use i_slint_core::accessibility::{AccessibilityAction, AccessibleStringProperty};
 use i_slint_core::item_tree::ItemRc;
@@ -14,7 +14,7 @@ use slint::platform::{
     Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
-use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, Rgb8Pixel, VecModel};
+use slint::{ComponentHandle, LogicalPosition, ModelRc, Rgb8Pixel, VecModel};
 use std::{
     cell::{Cell, RefCell},
     ops::ControlFlow,
@@ -387,6 +387,97 @@ fn phone_back_steps_out_of_settings_then_lets_the_app_go() {
     app.hide().unwrap();
 }
 
+/// On a desktop, Composing's Font offers the fonts installed there: its Installed
+/// font shows a row that lists them ahead of the picker it opens, which finds
+/// one by its name.
+#[test]
+fn composing_offers_the_installed_fonts() {
+    let (app, window) = window(1320, 800);
+    let fonts = app.global::<InstalledFonts>();
+    fonts.set_offered(true);
+    let asked = Rc::new(Cell::new(0));
+    let count = asked.clone();
+    let weak = app.as_weak();
+    fonts.on_wanted(move || {
+        count.set(count.get() + 1);
+        weak.unwrap()
+            .global::<InstalledFonts>()
+            .set_families(ModelRc::new(VecModel::from(vec![
+                "Arial".into(),
+                "Comic Sans MS".into(),
+            ])));
+    });
+    let searches = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = searches.clone();
+    let weak = app.as_weak();
+    fonts.on_search(move |query| {
+        log.borrow_mut().push(query.to_string());
+        let row = |index: i32, label: &str| SearchChoice {
+            index,
+            label: label.into(),
+        };
+        weak.unwrap()
+            .global::<InstalledFonts>()
+            .set_matches(ModelRc::new(VecModel::from(vec![
+                row(0, "Arial"),
+                row(1, "Comic Sans MS"),
+            ])));
+    });
+    let saved = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = saved.clone();
+    app.on_save_compose_text_style(move |font, _| log.borrow_mut().push(font.to_string()));
+    let draw = show(&window, &app);
+    app.invoke_open_settings();
+    app.set_settings_general_tab(2);
+    draw();
+
+    // The built-in fonts need no picker.
+    assert!(select_showing(&app, "Choose a font").is_none());
+    assert_eq!(asked.get(), 0);
+
+    // A font installed here shows by name in the row that opens the picker.
+    app.set_compose_font("Comic Sans MS".into());
+    draw();
+    assert!(select_showing(&app, "Installed font").is_some());
+    let row = select_showing(&app, "Comic Sans MS").expect("the installed font's row");
+    assert_eq!(asked.get(), 1);
+
+    // The picker lists every font, and choosing one saves it.
+    click(&app, centre(&row));
+    draw();
+    assert_eq!(searches.borrow().as_slice(), [""]);
+    assert!(with_role(&app, AccessibleRole::Groupbox, "Installed fonts"));
+    click(&app, centre(&labelled(&app, "Arial")));
+    draw();
+    assert_eq!(saved.borrow().as_slice(), ["Arial"]);
+    assert!(!with_role(&app, AccessibleRole::Groupbox, "Installed fonts"));
+    assert!(select_showing(&app, "Arial").is_some());
+
+    // Choosing a built-in font again takes the row away.
+    app.set_compose_font("serif".into());
+    draw();
+    assert!(select_showing(&app, "Serif").is_some());
+    assert!(select_showing(&app, "Arial").is_none());
+    assert_eq!(saved.borrow().len(), 1);
+    app.hide().unwrap();
+}
+
+/// Phones list no fonts, so there a font chosen on another device is one of
+/// Font's choices, by its name, with no row to find another.
+#[test]
+fn without_a_font_list_a_font_chosen_elsewhere_is_a_choice() {
+    let (app, window) = window(1320, 800);
+    let draw = show(&window, &app);
+    app.set_compose_font("Comic Sans MS".into());
+    app.invoke_open_settings();
+    app.set_settings_general_tab(2);
+    draw();
+    assert!(select_showing(&app, "Comic Sans MS").is_some());
+    assert!(!shown(&app, "Installed font"));
+    assert!(select_showing(&app, "Choose a font").is_none());
+    app.hide().unwrap();
+}
+
 /// Types `query` into Settings' search, in place of what it held.
 fn search_settings(app: &AppWindow, query: &str) {
     let inner = WindowInner::from_pub(app.window());
@@ -553,60 +644,5 @@ fn a_search_lists_what_it_found_on_every_general_tab() {
     draw();
     assert_eq!(tab_chosen(&app, "Appearance"), Some(true));
     assert!(!shown(&app, "Undo send"));
-    app.hide().unwrap();
-}
-
-/// Composing's Font offers the fonts installed on the device, in a second list
-/// that asks for them when it first shows.
-#[test]
-fn composing_offers_the_installed_fonts() {
-    let (app, window) = window(1320, 800);
-    let asked = Rc::new(Cell::new(0));
-    let count = asked.clone();
-    let weak = app.as_weak();
-    let fonts = app.global::<InstalledFonts>();
-    fonts.on_wanted(move || {
-        count.set(count.get() + 1);
-        weak.unwrap()
-            .global::<InstalledFonts>()
-            .set_families(ModelRc::new(VecModel::from(vec![
-                "Arial".into(),
-                "Comic Sans MS".into(),
-            ])));
-    });
-    fonts.on_index_of(|families, name| {
-        families
-            .iter()
-            .position(|family| family == name)
-            .map_or(-1, |index| index as i32)
-    });
-    let saved = Rc::new(RefCell::new(Vec::<String>::new()));
-    let log = saved.clone();
-    app.on_save_compose_text_style(move |font, _| log.borrow_mut().push(font.to_string()));
-    let draw = show(&window, &app);
-    app.set_settings_tab("General".into());
-    app.invoke_open_settings();
-    draw();
-    labelled(&app, "Composing").accessible_action(&AccessibilityAction::Default);
-    draw();
-
-    // The built-in fonts need no list.
-    assert!(select_showing(&app, "Default").is_some());
-    assert!(select_showing(&app, "Installed font").is_none());
-    assert_eq!(asked.get(), 0);
-
-    // A font installed here shows by name in the list of them.
-    app.set_compose_font("Comic Sans MS".into());
-    draw();
-    assert!(select_showing(&app, "Installed font").is_some());
-    assert!(select_showing(&app, "Comic Sans MS").is_some());
-    assert_eq!(asked.get(), 1);
-
-    // Choosing a built-in font again takes the list away.
-    app.set_compose_font("serif".into());
-    draw();
-    assert!(select_showing(&app, "Serif").is_some());
-    assert!(select_showing(&app, "Comic Sans MS").is_none());
-    assert!(saved.borrow().is_empty());
     app.hide().unwrap();
 }

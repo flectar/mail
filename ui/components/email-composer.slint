@@ -1,5 +1,6 @@
 import { AccountMailPreferences } from "account-mail-preferences.slint";
 import { SenderPicker } from "search-picker.slint";
+import { FontPicker, InstalledFonts } from "font-picker.slint";
 import { ScrollView } from "std-widgets.slint";
 import { AccountRow, ComposeAttachment, ComposeLink, ComposeContact, ComposeEditorTile, EmailTemplateRow } from "../models.slint";
 import { ComposerFromRow, ComposerHeader, ComposerRecipients, ComposerSubject } from "composer-fields.slint";
@@ -231,6 +232,10 @@ export component EmailComposer inherits Rectangle {
     private property <string> image-alt: "";
     private property <int> image-selection-start: 0;
     private property <int> image-selection-end: 0;
+    // The installed font picker, and the text it sets the font of.
+    private property <bool> font-picker-open: false;
+    private property <int> font-selection-start: 0;
+    private property <int> font-selection-end: 0;
     private property <bool> caret-visible: true;
     private property <string> pending-key-text: "";
     private property <bool> ime-edit-pending: false;
@@ -606,6 +611,13 @@ export component EmailComposer inherits Rectangle {
             apply-format(kind) => { root.apply-format(kind); }
             insert-image => { root.insert-images(); }
             open-templates => { root.templates-open = true; }
+            choose-installed-font => {
+                root.font-selection-start = root.selection-start;
+                root.font-selection-end = root.selection-end;
+                InstalledFonts.query = "";
+                InstalledFonts.search("");
+                root.font-picker-open = true;
+            }
             remind-time: root.remind-time;
             remind => { root.remind(); }
             translate-shown: root.translate-shown && !root.signature-mode;
@@ -1325,6 +1337,26 @@ export component EmailComposer inherits Rectangle {
             }
         }
         close => { AccountMailPreferences.composer-sender-picker-open = false; }
+    }
+
+    if root.font-picker-open : FontPicker {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        z: 4000;
+        compact: root.compact;
+        choose(index) => {
+            root.font-picker-open = false;
+            root.format-requested("family:" + InstalledFonts.families[index], root.body, root.font-selection-start, root.font-selection-end);
+            body-input.set-selection-offsets(root.selection-start, root.selection-end);
+            body-input.focus();
+        }
+        close => {
+            root.font-picker-open = false;
+            body-input.set-selection-offsets(root.font-selection-start, root.font-selection-end);
+            body-input.focus();
+        }
     }
 
     // Where files dragged from elsewhere go: pictures in the text, other files attached.

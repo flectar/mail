@@ -2,7 +2,8 @@ import { HorizontalBox, ScrollView } from "std-widgets.slint";
 import { ComposeAttachment, ComposeLink } from "../models.slint";
 import { Button } from "button.slint";
 import { IconButton, LineEdit, Switch, TextEdit } from "controls.slint";
-import { InstalledFonts, TypeScale } from "../typography.slint";
+import { TypeScale } from "../typography.slint";
+import { InstalledFonts } from "font-picker.slint";
 import { AppTheme, LayoutMetrics } from "../design-system.slint";
 import { FocusVisibleScope } from "focus-visible-scope.slint";
 import { SettingsSelect } from "settings-components.slint";
@@ -410,6 +411,8 @@ export component ComposerToolbar inherits Rectangle {
     in property <bool> code-shown: true;
     in property <bool> fit-popups-to-window: false;
     callback apply-format(string);
+    // Font's Installed fonts…: the picker that finds one by its name.
+    callback choose-installed-font();
     callback plain-text-chosen(bool);
     callback insert-image();
     callback open-templates();
@@ -505,6 +508,7 @@ export component ComposerToolbar inherits Rectangle {
                         hover-background: root.control-hover-color;
                         tooltip-text: @tr("Font");
                         clicked => {
+                            // Lists the installed fonts ahead of their picker.
                             InstalledFonts.wanted();
                             font-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible);
                         }
@@ -524,13 +528,11 @@ export component ComposerToolbar inherits Rectangle {
                                 checked: true,
                                 hidden: root.active-family == "" || root.active-family == "default" || root.active-family == "serif" || root.active-family == "monospace",
                             },
-                            { title: @tr("Installed fonts"), group: 1, submenu: "installed-fonts", hidden: InstalledFonts.families.length == 0 },
+                            { id: "installed-fonts", title: @tr("Installed fonts…"), group: 1, hidden: !InstalledFonts.offered },
                         ];
-                        model-titles: InstalledFonts.families;
-                        model-titles-page: "installed-fonts";
                         activated(id, index) => {
-                            if index >= 0 {
-                                root.apply-format("family:" + InstalledFonts.families[index]);
+                            if id == "installed-fonts" {
+                                root.choose-installed-font();
                             } else {
                                 root.apply-format(id);
                             }

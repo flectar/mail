@@ -893,17 +893,18 @@ replies from their provider's webmail.
 The composer's toolbar sets the font, size and color of text, a highlight
 behind it, and how each paragraph lines up, next to bold, italic, underline,
 strikethrough, lists, quotes, inline code and links. The font is **Default**,
-which names none so that each reader sees their own, as with plain text,
-serif, fixed width, or any font installed on the device, under **Installed
-fonts**. A message names an installed font together with a sans-serif, serif or
-monospace family, so readers who don't have it see a similar font of their own.
-Sizes are small, normal, large or huge. Text color and
-highlight each offer 64 colors, and **Automatic** or **No highlight** takes a
-color off. New messages, replies and forwards start in the font and size set in
-Settings → General → Composing. **Remove formatting** returns the selection
-to that style and keeps its links and alignment. From the keyboard,
-Ctrl+Shift+L, Ctrl+Shift+E and Ctrl+Shift+R align paragraphs left, center and
-right, and Ctrl+\\ removes formatting (Command instead of Ctrl on a Mac).
+which names none so that each reader sees their own, as with plain text, or
+serif or fixed width. On a desktop it can also be any font installed there,
+which **Installed fonts…** finds by its name. A message names an installed font
+together with a sans-serif, serif or monospace family, so readers who don't
+have it see a similar font of their own. Sizes are small, normal, large or
+huge. Text color and highlight each offer 64 colors, and **Automatic** or **No
+highlight** takes a color off. New messages, replies and forwards start in the
+font and size set in Settings → General → Composing. **Remove formatting**
+returns the selection to that style and keeps its links and alignment. From
+the keyboard, Ctrl+Shift+L, Ctrl+Shift+E and Ctrl+Shift+R align paragraphs
+left, center and right, and Ctrl+\\ removes formatting (Command instead of
+Ctrl on a Mac).
 
 Text pasted from web pages, documents and other messages keeps the formatting
 the composer has: bold and the other marks, links, lists, quotes, headings,

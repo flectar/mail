@@ -1,9 +1,13 @@
 //! The font families installed on the device, which the composer offers by name after its
-//! default, serif and fixed-width fonts (`rich_compose::FontFamily`).
+//! default, serif and fixed-width fonts (`rich_compose::FontFamily`, #840). A picker finds one
+//! by searching their names, as the sender picker finds an address.
+//!
+//! Desktops list them. Phones don't: Android's and iOS's fonts aren't files the composer
+//! reads, and HarmonyOS's are the system's own.
 //!
 //! Listing them reads every font file's names, so it happens once. A compose editor loads the
-//! system's fonts anyway, and lists them from its own database when it's made. Without one, as
-//! when Settings shows its font list first, a thread of its own loads them.
+//! system's fonts anyway, and lists them from its own database when it's made. Without one,
+//! as when Settings asks first, a thread of its own loads them.
 
 use crate::InstalledFonts;
 use crate::rich_compose::FontFamily;
@@ -48,65 +52,101 @@ fn load() -> Arc<[SharedString]> {
         .get_or_init(|| {
             let mut db = Database::new();
             db.load_system_fonts();
-            if let Some(fonts) = crate::platform::email_fonts() {
-                db.load_fonts_dir(fonts.dir);
-            }
             families_in(&db).into()
         })
         .clone()
 }
 
-/// Where `name` is in `families`, or -1.
-fn index_of(families: &ModelRc<SharedString>, name: &str) -> i32 {
-    families
+/// The picker's rows for the `families` that `query` matches, best first: the name itself,
+/// then names that start with it or have a word that does, then those that hold it anywhere.
+/// It shows them all, as the Move to picker shows every folder.
+fn matches(families: &[SharedString], query: &str) -> Vec<crate::SearchChoice> {
+    let names = families
         .iter()
-        .position(|family| family == name)
-        .and_then(|index| i32::try_from(index).ok())
-        .unwrap_or(-1)
+        .map(|family| (family.as_str(), family.as_str()))
+        .collect::<Vec<_>>();
+    let (shown, _) = crate::sender_picker::matching(&names, query, usize::MAX);
+    shown
+        .into_iter()
+        .map(|index| crate::SearchChoice {
+            index: i32::try_from(index).unwrap_or_default(),
+            label: families[index].clone(),
+        })
+        .collect()
 }
 
-fn show<T>(window: &T, families: &[SharedString])
+fn show_matches<T>(window: &T, families: &[SharedString], query: &str)
 where
     T: ComponentHandle,
     for<'a> InstalledFonts<'a>: slint::Global<'a, T>,
 {
     window
         .global::<InstalledFonts>()
-        .set_families(ModelRc::new(VecModel::from_slice(families)));
+        .set_matches(ModelRc::new(VecModel::from(matches(families, query))));
 }
 
-/// Answers `window`'s font lists: fills `InstalledFonts.families` when a list first asks for
-/// them, and finds a font in them.
+/// Gives `window` the families, and the picker the ones its search matches.
+fn show<T>(window: &T, families: &[SharedString])
+where
+    T: ComponentHandle,
+    for<'a> InstalledFonts<'a>: slint::Global<'a, T>,
+{
+    let fonts = window.global::<InstalledFonts>();
+    fonts.set_families(ModelRc::new(VecModel::from_slice(families)));
+    show_matches(window, families, &fonts.get_query());
+}
+
+/// Lists the families in `window` once they're known, loading them on a thread of their own
+/// the first time.
+fn want<T>(window: &slint::Weak<T>)
+where
+    T: ComponentHandle + 'static,
+    for<'a> InstalledFonts<'a>: slint::Global<'a, T>,
+{
+    let Some(shown) = window.upgrade() else {
+        return;
+    };
+    if shown.global::<InstalledFonts>().get_families().row_count() > 0 {
+        return;
+    }
+    if let Some(families) = FAMILIES.get() {
+        show(&shown, families);
+        return;
+    }
+    let window = window.clone();
+    let _ = std::thread::Builder::new()
+        .name("flectar-mail-installed-fonts".into())
+        .spawn(move || {
+            let families = load();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(window) = window.upgrade() {
+                    show(&window, &families);
+                }
+            });
+        });
+}
+
+/// Answers `window`'s font lists on a desktop: lists the families when one first asks for
+/// them, and the ones the picker's search matches.
 pub(crate) fn connect<T>(window: &T)
 where
     T: ComponentHandle + 'static,
     for<'a> InstalledFonts<'a>: slint::Global<'a, T>,
 {
+    if !cfg!(desktop) {
+        return;
+    }
     let fonts = window.global::<InstalledFonts>();
-    fonts.on_index_of(|families, name| index_of(&families, &name));
-    let window = window.as_weak();
-    fonts.on_wanted(move || {
-        let Some(shown) = window.upgrade() else {
-            return;
-        };
-        if shown.global::<InstalledFonts>().get_families().row_count() > 0 {
-            return;
+    fonts.set_offered(true);
+    let weak = window.as_weak();
+    fonts.on_wanted(move || want(&weak));
+    let weak = window.as_weak();
+    fonts.on_search(move |query| {
+        // Until they're loaded, the picker fills in once they are.
+        want(&weak);
+        if let (Some(families), Some(window)) = (FAMILIES.get(), weak.upgrade()) {
+            show_matches(&window, families, &query);
         }
-        if let Some(families) = FAMILIES.get() {
-            show(&shown, families);
-            return;
-        }
-        let window = window.clone();
-        let _ = std::thread::Builder::new()
-            .name("flectar-mail-installed-fonts".into())
-            .spawn(move || {
-                let families = load();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(window) = window.upgrade() {
-                        show(&window, &families);
-                    }
-                });
-            });
     });
 }
 
@@ -155,13 +195,33 @@ mod tests {
     }
 
     #[test]
-    fn finds_a_font_in_a_list() {
-        let families = ModelRc::new(VecModel::from_slice(&[
-            SharedString::from("Arial"),
-            SharedString::from("Georgia"),
-        ]));
-        assert_eq!(index_of(&families, "Georgia"), 1);
-        assert_eq!(index_of(&families, "georgia"), -1);
-        assert_eq!(index_of(&families, "Verdana"), -1);
+    fn a_search_lists_the_name_then_words_then_anywhere() {
+        let families = ["Arial", "Arial Black", "Fira Sans", "Georgia", "Opensans", "Sans"]
+            .map(SharedString::from);
+        let found = |query: &str| {
+            matches(&families, query)
+                .into_iter()
+                .map(|row| (row.index, row.label.to_string()))
+                .collect::<Vec<_>>()
+        };
+        // Every family, in order, before a search.
+        let all = found(" ");
+        assert_eq!(all.len(), families.len());
+        assert_eq!(all[0], (0, "Arial".to_owned()));
+        // The name itself, then a name or word starting with the search, then anywhere.
+        assert_eq!(
+            found("sans"),
+            [
+                (5, "Sans".to_owned()),
+                (2, "Fira Sans".to_owned()),
+                (4, "Opensans".to_owned()),
+            ]
+        );
+        assert_eq!(
+            found("Arial"),
+            [(0, "Arial".to_owned()), (1, "Arial Black".to_owned())]
+        );
+        assert_eq!(found("org"), [(3, "Georgia".to_owned())]);
+        assert!(found("Helvetica").is_empty());
     }
 }
