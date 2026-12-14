@@ -559,7 +559,8 @@ impl FontFamily {
             return Some(family);
         }
         // A named font and its generic family. A cleaner may write the name in double
-        // quotes, or in none.
+        // quotes, or in none. Any family the composer sends one with will do, so a font
+        // stays when how names are sorted changes.
         let [name, generic] = parts[..] else {
             return None;
         };
@@ -567,8 +568,10 @@ impl FontFamily {
             .into_iter()
             .find_map(|quote| name.strip_prefix(quote)?.strip_suffix(quote))
             .unwrap_or(name);
-        let family = Self::named(name)?;
-        (generic == Self::fallback(name)).then_some(family)
+        if !["sans-serif", "serif", "monospace"].contains(&generic) {
+            return None;
+        }
+        Self::named(name)
     }
 }
 
@@ -5544,14 +5547,16 @@ mod tests {
     }
 
     #[test]
-    fn only_a_named_font_with_its_own_generic_family_reopens() {
+    fn a_named_font_reopens_with_a_generic_family_the_composer_sends() {
         let comic = Some(FontFamily::Named("Comic Sans MS".into()));
         for (css, family) in [
             ("'Comic Sans MS', sans-serif", comic.clone()),
             ("\"Comic Sans MS\" , sans-serif", comic.clone()),
-            ("Comic Sans MS,sans-serif", comic),
+            ("Comic Sans MS,sans-serif", comic.clone()),
+            // As sent before its name was sorted otherwise.
+            ("'Comic Sans MS', serif", comic),
             ("Comic Sans MS", None),
-            ("'Comic Sans MS', serif", None),
+            ("'Comic Sans MS', cursive", None),
             ("'Comic Sans MS', Arial, sans-serif", None),
             ("'Comic Sans MS\", sans-serif", None),
             ("'sans-serif', sans-serif", None),
