@@ -14,7 +14,7 @@ pub(crate) const LISTED_AT_MOST: usize = 50;
 pub(crate) fn rows(
     choices: &[(String, String)],
     query: &str,
-) -> (Vec<crate::SenderChoiceRow>, usize) {
+) -> (Vec<crate::SearchChoice>, usize) {
     let pairs = choices
         .iter()
         .map(|(label, email)| (label.as_str(), email.as_str()))
@@ -22,7 +22,7 @@ pub(crate) fn rows(
     let (shown, total) = matching(&pairs, query, SHOWN_AT_MOST);
     let rows = shown
         .into_iter()
-        .map(|index| crate::SenderChoiceRow {
+        .map(|index| crate::SearchChoice {
             index: i32::try_from(index).unwrap_or_default(),
             label: choices[index].0.as_str().into(),
         })

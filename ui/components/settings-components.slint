@@ -1,5 +1,5 @@
 import { HorizontalBox, StyleMetrics, VerticalBox } from "std-widgets.slint";
-import { LayoutMetrics, MailIconPalette } from "../design-system.slint";
+import { AppTheme, LayoutMetrics, MailIconPalette } from "../design-system.slint";
 import { MailboxWords } from "../mailbox-words.slint";
 import { MailboxRole, SidebarViewChoice, SidebarVisibility } from "../models.slint";
 import { SidebarViewsUi } from "../sidebar-views.slint";
@@ -347,6 +347,114 @@ export component SettingsSelectRow inherits Rectangle {
             selected-index <=> root.selected-index;
             placeholder: root.placeholder;
             selection-changed(index, value) => { root.selected(index, value); }
+        }
+    }
+}
+
+// The value chosen among many, which looks like a select and opens the
+// picker that searches them on a click, Return, Space or the down arrow.
+component PickerField inherits FocusVisibleScope {
+    in property <string> text;
+    // Shown while there's no `text`.
+    in property <string> placeholder;
+    in property <string> name;
+    callback clicked();
+
+    height: 36px;
+    accessible-role: combobox;
+    accessible-label: root.name;
+    accessible-value: root.text != "" ? root.text : root.placeholder;
+    accessible-action-default => { root.clicked(); }
+    key-pressed(event) => {
+        if event.text == Key.Return || event.text == " " || event.text == Key.DownArrow {
+            root.clicked();
+            return accept;
+        }
+        reject
+    }
+
+    Rectangle {
+        border-radius: LayoutMetrics.corner-radius - 2px;
+        border-width: root.focus-visible ? 2px : 1px;
+        border-color: root.focus-visible ? AppTheme.accent : AppTheme.control-border;
+        background: area.has-hover ? AppTheme.control-bg : AppTheme.surface;
+
+        Text {
+            x: 11px;
+            width: parent.width - 44px;
+            text: root.text != "" ? root.text : root.placeholder;
+            color: root.text != "" ? AppTheme.heading : AppTheme.placeholder;
+            font-size: TypeScale.body;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Image {
+            x: parent.width - 28px;
+            width: 16px;
+            height: 16px;
+            source: @image-url("../icons/lucide/outline/chevron-down.svg");
+            colorize: AppTheme.secondary;
+            accessible-role: none;
+        }
+        area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.focus();
+                root.pointer-activated();
+                root.clicked();
+            }
+        }
+    }
+}
+
+// A choice among more values than a list shows, such as an account's
+// sender addresses (#252): what it is, and the value chosen, which opens a
+// picker to search them.
+export component SettingsPickerRow inherits Rectangle {
+    in property <bool> compact: false;
+    in property <string> title;
+    in property <string> description;
+    in property <string> value;
+    // Shown while there's no `value`.
+    in property <string> placeholder;
+    in property <color> title-color;
+    in property <color> description-color;
+    callback clicked();
+
+    height: root.compact ? 66px + compact-title.height + compact-description.height
+        : 23px + desktop-title.height + desktop-description.height;
+    vertical-stretch: 0;
+
+    HorizontalBox {
+        visible: !root.compact;
+        spacing: 20px;
+        VerticalBox {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: 2px;
+            desktop-title := Text { height: max(18px, self.preferred-height); text: root.title; color: root.title-color; font-size: TypeScale.body; font-weight: 600; overflow: elide; }
+            desktop-description := Text { height: max(17px, self.preferred-height); text: root.description; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+        }
+        PickerField {
+            width: 210px;
+            text: root.value;
+            placeholder: root.placeholder;
+            name: root.title;
+            clicked => { root.clicked(); }
+        }
+    }
+    VerticalBox {
+        visible: root.compact;
+        padding: 8px;
+        spacing: 7px;
+        compact-title := Text { height: max(20px, self.preferred-height); text: root.title; color: root.title-color; font-size: TypeScale.body; font-weight: 600; wrap: word-wrap; }
+        compact-description := Text { height: max(34px, self.preferred-height); text: root.description; color: root.description-color; font-size: TypeScale.caption; wrap: word-wrap; }
+        PickerField {
+            text: root.value;
+            placeholder: root.placeholder;
+            name: root.title;
+            clicked => { root.clicked(); }
         }
     }
 }
