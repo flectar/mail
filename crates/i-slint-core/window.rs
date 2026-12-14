@@ -393,6 +393,10 @@ pub struct InputMethodProperties {
     pub single_line: bool,
     /// The clip rect in window coordinates
     pub clip_rect: Option<LogicalRect>,
+    /// Whether the text can only be selected and copied, as in a read-only `TextInput`.
+    /// Such text never enables the input method. On Android it still sends updates, from
+    /// which the backend places the selection handles and the text menu.
+    pub read_only: bool,
 }
 
 /// This struct describes layout constraints of a resizable element, such as a window.
