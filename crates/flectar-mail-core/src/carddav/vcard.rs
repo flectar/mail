@@ -718,7 +718,8 @@ fn edited_head(head: &str, still_derived: bool) -> String {
 }
 
 /// Change only edited properties. Untouched structured values, parameters,
-/// extension properties, and photos survive the round trip.
+/// extension properties, and photos survive the round trip, and so do the
+/// JSPROP lines of untouched properties.
 pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
     let before = parse(existing)?;
     let mut lines: Vec<String> = unfold(existing)
@@ -858,11 +859,24 @@ pub fn update(existing: &str, record: &ContactRecord) -> Result<String> {
             Some(format!("{head}:{}", structured_name(&record.name))),
         );
     }
+    // A JSPROP line patches the card its vCard converts to (RFC 9555
+    // section 3.2.1). One that patches a property this edit rewrote or
+    // removed would undo the edit, or else stop every JSPROP line from
+    // applying, as they all patch together.
+    let rewritten = replacements
+        .keys()
+        .filter_map(|&index| crate::jscontact::converted_path(&lines[index]))
+        .collect::<Vec<_>>();
     let mut output = Vec::new();
     for (index, line) in lines.drain(..).enumerate() {
         // Rendering ends every line itself; a trailing empty line would add a
         // blank line on each edit.
         if line.is_empty() {
+            continue;
+        }
+        if crate::jscontact::jsprop_pointer(&line)
+            .is_some_and(|pointer| rewritten.iter().any(|path| pointer.starts_with(path)))
+        {
             continue;
         }
         if line.eq_ignore_ascii_case("END:VCARD") {
@@ -931,6 +945,34 @@ mod tests {
         assert!(encoded.contains("TEL;TYPE=HOME:222"));
         assert!(encoded.contains("PHOTO;ENCODING=b:AAAB"));
         assert!(encoded.contains("X-AB-LABEL:Friend"));
+    }
+
+    #[test]
+    fn edits_drop_the_jsprop_lines_of_what_they_rewrite() {
+        let card = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:ada\r\nFN:Ada\r\nN:;Ada;;;\r\nEMAIL;PROP-ID=e1:ada@example.test\r\nEMAIL;PROP-ID=e2:old@example.test\r\nJSPROP;JSPTR=\"emails/e1/example.com:origin\":\"manual\"\r\nJSPROP;JSPTR=\"emails/e2/example.com:origin\":\"import\"\r\nJSPROP;JSPTR=\"name/example.com:script\":\"latin\"\r\nJSPROP;JSPTR=\"example.com:tier\":1\r\nEND:VCARD\r\n";
+        let mut record = parse(card).unwrap();
+        // Removing an address takes its JSPROP lines along, which would
+        // otherwise patch an address that is gone and keep every JSPROP
+        // line from applying.
+        record.details.emails.truncate(1);
+        let removed = update(card, &record).unwrap();
+        assert!(!removed.contains("emails/e2"));
+        assert!(removed.contains("JSPROP;JSPTR=\"emails/e1/example.com:origin\":\"manual\""));
+        assert!(removed.contains("JSPROP;JSPTR=\"name/example.com:script\":\"latin\""));
+        let converted = crate::jscontact::from_vcard(&removed).unwrap();
+        assert_eq!(converted["example.com:tier"], 1);
+        assert_eq!(converted["emails"]["e1"]["example.com:origin"], "manual");
+        assert!(converted.get("vCardProps").is_none());
+
+        // A rewritten property keeps none of what patched its old value.
+        let mut record = parse(&removed).unwrap();
+        record.details.emails[0].value = "ada@example.org".into();
+        record.name = "Ada King".into();
+        let rewritten = update(&removed, &record).unwrap();
+        assert!(!rewritten.contains("emails/e1"));
+        assert!(!rewritten.contains("name/example.com"));
+        assert!(rewritten.contains("EMAIL;PROP-ID=e1:ada@example.org"));
+        assert!(rewritten.contains("JSPROP;JSPTR=\"example.com:tier\":1"));
     }
 
     #[test]

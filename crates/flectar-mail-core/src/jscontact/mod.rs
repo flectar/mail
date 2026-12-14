@@ -21,8 +21,8 @@ mod tests;
 use serde_json::{Map, Value};
 
 pub use export::to_vcard;
-pub(crate) use import::address_text;
 pub use import::from_vcard;
+pub(crate) use import::{address_text, converted_path, jsprop_pointer};
 
 /// A JSContact Card as a JSON object.
 pub type Card = Map<String, Value>;
