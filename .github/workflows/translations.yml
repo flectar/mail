@@ -1,0 +1,83 @@
+name: Translations
+
+# Weblate's pull requests change only the catalogs, which quality.yml leaves
+# to this workflow. The app builds them in, so they get its Linux tests, and
+# main runs everything once they merge.
+on:
+  pull_request:
+    paths:
+      - "lang/*/LC_MESSAGES/**"
+      # A change to this workflow runs it too.
+      - ".github/workflows/translations.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: translations-${{ github.ref }}
+  # Weblate rebases its branch onto main after every merge there, which
+  # leaves the catalogs as they were. Cancelling on each of those pushes let
+  # no run finish on a busy day, so a new run waits for the current one.
+  cancel-in-progress: false
+
+env:
+  # The same as quality.yml's, since they go into the cache key below.
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: "1"
+
+jobs:
+  # quality.yml's main job has this id too, and the cache key includes it, so
+  # this restores the cache main saves for that job.
+  quality:
+    name: Translations
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Leave translation catalogs to Weblate
+        # Weblate's msgmerge add-on owns lang/*/LC_MESSAGES; edits from other
+        # branches conflict with its pending commits and lock the component.
+        if: >-
+          !(github.head_ref == 'weblate-flectar-mail-mail' &&
+            github.event.pull_request.head.repo.full_name == github.repository)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The checkout is the pull request's merge commit, and its first
+          # parent is the base branch. Fetch that parent by its own SHA. A run
+          # approved after the base branch moved checks out a merge commit that
+          # GitHub has since replaced, and deepening that commit doesn't fetch
+          # its parents (#905).
+          commit=$(git cat-file commit HEAD)
+          base=$(sed -n 's/^parent //p' <<<"$commit")
+          base=${base%%$'\n'*}
+          git fetch --quiet --depth=1 origin "$base"
+          changed=$(git diff --name-only "$base" HEAD -- 'lang/*/LC_MESSAGES/*.po')
+          if [[ -n $changed ]]; then
+            printf '%s\n' "$changed"
+            echo "::error::Only Weblate edits lang/*/LC_MESSAGES. Commit lang/flectar-mail.pot alone (scripts/update-translation-template.sh) and translate on https://translate.flectar.com/."
+            exit 1
+          fi
+      - uses: ./.github/actions/linux-build-setup
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: stable
+          components: clippy,rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: quality-default
+          save-if: false
+      - name: Make room for two compile jobs
+        # As in quality.yml's main job, which explains why.
+        run: |
+          ./scripts/ci-swap.sh on
+          echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+      - name: Validate translations
+        shell: bash
+        run: |
+          cargo install slint-tr-extractor --version 1.19.0 --locked
+          bash scripts/check-translations.sh
+      # A long translation can overflow its box (tests/text_fit.rs), and other
+      # tests read the catalogs too. The end-to-end sync tests skip without
+      # the sync server, and the catalogs don't reach them.
+      - name: Run the default test suite
+        run: ./scripts/ci-build-scope.sh cargo test --workspace --all-targets --locked

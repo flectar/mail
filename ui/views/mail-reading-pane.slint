@@ -31,6 +31,7 @@ import { ReadReceipts, ReceiptRequestBar, ReturnedReceiptList } from "../read-re
 import { Translation, TranslationBar } from "../translation.slint";
 import { AiSummary, SummaryCard } from "../ai-summary.slint";
 import { BlockSender } from "../block-sender.slint";
+import { MessageEvent } from "../message-event.slint";
 import { MailRules } from "../rules.slint";
 import { Invitation } from "../invitation.slint";
 import { InvitationCard } from "../components/invitation-card.slint";
@@ -797,6 +798,7 @@ export component MailReadingPane inherits FocusScope {
         { id: "archive", title: @tr("Archive"), icon: @image-url("../icons/lucide/outline/archive.svg"), shortcut: Shortcuts.single-keys ? KeyboardKeys.text(Shortcuts.archive) : "", group: 4, hidden: root.menu-draft || root.menu-local },
         { id: SnoozeUi.view ? "unsnooze" : "snooze", title: SnoozeUi.view ? @tr("Unsnooze") : @tr("Snooze…"), icon: @image-url("../icons/lucide/outline/alarm-clock.svg"), group: 4, hidden: root.menu-draft || root.menu-local },
         { id: "remind", title: ReminderUi.open-remind-time != "" ? @tr("Change reminder…") : @tr("Remind me if no reply…"), icon: @image-url("../icons/lucide/outline/bell.svg"), group: 4, hidden: root.menu-draft || root.menu-local, disabled: !ReminderUi.can-remind },
+        { id: "event", title: @tr("Create event…"), icon: @image-url("../icons/lucide/outline/calendar-plus.svg"), group: 4, hidden: root.menu-draft },
         { id: "move", title: @tr("Move to…"), icon: @image-url("../icons/lucide/outline/folder-move.svg"), shortcut: KeyboardKeys.text(Shortcuts.move-to), group: 4, hidden: root.menu-draft },
         { id: "copy", title: @tr("Copy to…"), icon: @image-url("../icons/lucide/outline/copy.svg"), shortcut: KeyboardKeys.text(Shortcuts.copy-to), group: 4, hidden: root.menu-draft },
         { id: "unsubscribe", title: @tr("Unsubscribe…"), icon: @image-url("../icons/lucide/outline/mail-x.svg"), group: 5, hidden: root.menu-draft || root.menu-local, disabled: !Unsubscribe.available },
@@ -1438,6 +1440,8 @@ export component MailReadingPane inherits FocusScope {
                                     BlockSender.start();
                                 } else if action == "rule" {
                                     MailRules.create-from-message();
+                                } else if action == "event" {
+                                    MessageEvent.create();
                                 } else if action == "print" {
                                     root.print_message();
                                 } else if action == "browser" {

@@ -2321,6 +2321,18 @@ msgid "Choose a calendar before saving."
 msgstr ""
 
 #: ui/app.slint
+msgid "“{}” is not an email address."
+msgstr ""
+
+#: ui/app.slint
+msgid "Save or close the event you're editing first."
+msgstr ""
+
+#: ui/app.slint
+msgid "The email isn't on this device. It may have been deleted."
+msgstr ""
+
+#: ui/app.slint
 msgid "Could not load calendar: {}"
 msgstr ""
 
@@ -5788,6 +5800,7 @@ msgid "Sending…"
 msgstr ""
 
 #: ui/components/composer-actions.slint
+#: ui/dialogs/calendar-event-dialog.slint
 msgid "Send"
 msgstr ""
 
@@ -8666,6 +8679,15 @@ msgid "Join meeting"
 msgstr ""
 
 #: ui/dialogs/calendar-details-dialog.slint
+#: ui/views/contacts-view.slint
+msgid "EMAIL"
+msgstr ""
+
+#: ui/dialogs/calendar-details-dialog.slint
+msgid "Open email"
+msgstr ""
+
+#: ui/dialogs/calendar-details-dialog.slint
 msgid "Your default reminders, from Settings."
 msgstr ""
 
@@ -8766,7 +8788,21 @@ msgid "RECURRENCE"
 msgstr ""
 
 #: ui/dialogs/calendar-details-dialog.slint
+#: ui/dialogs/calendar-event-dialog.slint
 msgid "ATTENDEES"
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint
+msgid "Add people by email address"
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint
+msgid "Attendees"
+msgstr ""
+
+#: ui/dialogs/calendar-event-dialog.slint
+msgid ""
+"Separate addresses with commas. Each attendee gets an invitation by email."
 msgstr ""
 
 #: ui/dialogs/calendar-event-dialog.slint
@@ -13516,10 +13552,6 @@ msgid "Full name"
 msgstr ""
 
 #: ui/views/contacts-view.slint
-msgid "EMAIL"
-msgstr ""
-
-#: ui/views/contacts-view.slint
 msgid "Label"
 msgstr ""
 
@@ -14364,6 +14396,10 @@ msgstr ""
 
 #: ui/views/mail-reading-pane.slint
 msgid "Remind me if no reply…"
+msgstr ""
+
+#: ui/views/mail-reading-pane.slint
+msgid "Create event…"
 msgstr ""
 
 #: ui/views/mail-reading-pane.slint

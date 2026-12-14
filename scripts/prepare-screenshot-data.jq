@@ -2,7 +2,7 @@ def favicon_path(address):
   ($favicon_dir + "/" + (address | split("@") | last | ascii_downcase) + ".png");
 # Event rows leave out what the demo data doesn't use.
 def event_defaults:
-  .answerable = (.answerable // false) | .removable = (.removable // false) | .recurrence_id = (.recurrence_id // "");
+  .answerable = (.answerable // false) | .removable = (.removable // false) | .recurrence_id = (.recurrence_id // "") | .message_link = (.message_link // "");
 # Settings is a screen of its own, which goes back to the given view.
 (if $settings_tab == "" then $active_view else "settings" end) as $shown_view
 | .theme_mode = $theme
