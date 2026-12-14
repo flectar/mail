@@ -97,6 +97,15 @@ pub fn keyword_for(name: &str) -> String {
     }
 }
 
+/// Whether IMAP allows `keyword` as one: an atom, so printable ASCII without
+/// the characters atoms leave out (RFC 3501 section 9).
+pub(crate) fn is_atom(keyword: &str) -> bool {
+    !keyword.is_empty()
+        && keyword
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && !b"(){%*\"\\]".contains(&byte))
+}
+
 fn escape_byte(keyword: &mut String, byte: u8) {
     let _ = write!(keyword, "={byte:02x}");
 }
@@ -517,6 +526,15 @@ mod tests {
         assert_eq!(keyword_for("a~b"), "a=7eb");
         // Each character is three bytes, and each byte three letters.
         assert_eq!(keyword_for("仕事仕事仕事"), hashed_keyword("仕事仕事仕事"));
+    }
+
+    #[test]
+    fn keywords_are_atoms_servers_take() {
+        for name in ["仕事", "Déjà", "a]b", "tab\there", "x".repeat(400).as_str()] {
+            let keyword = keyword_for(name);
+            assert!(keyword.len() <= MAX_KEYWORD_LEN, "{keyword}");
+            assert!(is_atom(&keyword), "{keyword}");
+        }
     }
 
     #[test]
