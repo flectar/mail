@@ -683,6 +683,21 @@ export struct ComposeContact {
     avatar_tone: int,
 }
 
+export struct RecipientChip {
+    label: string,
+    raw: string,
+    invalid: bool,
+}
+
+export global RecipientChips {
+    pure callback parse(string) -> [RecipientChip];
+    pure callback committed(string) -> string;
+    pure callback trailing(string) -> string;
+    pure callback commit(string, string) -> string;
+    pure callback remove(string, int, string) -> string;
+    pure callback join(string, string) -> string;
+}
+
 // Mirrors flectar_mail_core::models::ContactSync.
 export enum ContactSyncState { local, detached, synced, pending, conflict, unavailable, failed }
 

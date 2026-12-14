@@ -598,7 +598,9 @@ pub(super) fn contact_initials(contact: &flectar_mail_core::models::Address) -> 
 }
 
 pub(super) fn compose_recipient_query(recipients: &str) -> String {
-    let token_start = recipients.rfind([',', ';', '\n']).map_or(0, |index| index + 1);
+    let token_start = recipients
+        .rfind([',', ';', '\n'])
+        .map_or(0, |index| index + 1);
     recipients[token_start..].trim().to_owned()
 }
 
@@ -612,7 +614,9 @@ pub(super) fn complete_compose_recipient(
     {
         return recipients.to_owned();
     }
-    let token_start = recipients.rfind([',', ';', '\n']).map_or(0, |index| index + 1);
+    let token_start = recipients
+        .rfind([',', ';', '\n'])
+        .map_or(0, |index| index + 1);
     let prefix = recipients[..token_start].trim_end();
     let clean_name = contact
         .name
@@ -636,6 +640,160 @@ pub(super) fn complete_compose_recipient(
         // completed address never glues onto the previous line.
         format!("{prefix}, {recipient}, ")
     }
+}
+
+/// Splits a comma/semicolon/newline-separated recipient string into trimmed
+/// non-empty tokens while respecting quoted strings (`"Doe, Jane"`) and angle
+/// brackets (`<a@b.com>`).
+pub(crate) fn split_recipient_tokens(input: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut start = 0;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut angle_depth = 0usize;
+    for (idx, ch) in input.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_quotes {
+            match ch {
+                '\\' => escaped = true,
+                '"' => in_quotes = false,
+                _ => {}
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_quotes = true,
+            '<' => angle_depth += 1,
+            '>' => angle_depth = angle_depth.saturating_sub(1),
+            ',' | ';' | '\n' if angle_depth == 0 => {
+                let token = input[start..idx].trim();
+                if !token.is_empty() {
+                    tokens.push(token.to_owned());
+                }
+                start = idx + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    let tail = input[start..].trim();
+    if !tail.is_empty() {
+        tokens.push(tail.to_owned());
+    }
+    tokens
+}
+
+/// Finds the byte index right after the last unquoted separator (`,`, `;`, `\n`)
+/// outside angle brackets, or `None` when no separator is present.
+fn last_recipient_separator_end(input: &str) -> Option<usize> {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut angle_depth = 0usize;
+    let mut last = None;
+    for (idx, ch) in input.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_quotes {
+            match ch {
+                '\\' => escaped = true,
+                '"' => in_quotes = false,
+                _ => {}
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_quotes = true,
+            '<' => angle_depth += 1,
+            '>' => angle_depth = angle_depth.saturating_sub(1),
+            ',' | ';' | '\n' if angle_depth == 0 => {
+                last = Some(idx + ch.len_utf8());
+            }
+            _ => {}
+        }
+    }
+    last
+}
+
+/// Display label and validity for a single recipient token (`"Ada <ada@example.com>"`
+/// shows `"Ada"`, plain `"ada@example.com"` shows `"ada@example.com"`).
+pub(crate) fn parse_recipient_chips(input: &str) -> Vec<crate::RecipientChip> {
+    split_recipient_tokens(input)
+        .into_iter()
+        .map(|raw| match crate::mail::parse_address(&raw) {
+            Ok(address) => {
+                let label = address
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(&address.email);
+                crate::RecipientChip {
+                    label: label.into(),
+                    raw: raw.into(),
+                    invalid: false,
+                }
+            }
+            Err(_) => crate::RecipientChip {
+                label: raw.clone().into(),
+                raw: raw.into(),
+                invalid: true,
+            },
+        })
+        .collect()
+}
+
+pub(crate) fn recipient_committed_part(input: &str) -> String {
+    let Some(end) = last_recipient_separator_end(input) else {
+        return String::new();
+    };
+    split_recipient_tokens(&input[..end]).join(", ")
+}
+
+pub(crate) fn recipient_trailing_part(input: &str) -> String {
+    match last_recipient_separator_end(input) {
+        Some(end) => input[end..].trim_start().to_owned(),
+        None => input.to_owned(),
+    }
+}
+
+pub(crate) fn join_recipient_parts(committed: &str, draft: &str) -> String {
+    let mut parts = split_recipient_tokens(committed);
+    let draft = draft.trim();
+    if !draft.is_empty() {
+        parts.push(draft.to_owned());
+    }
+    parts.join(", ")
+}
+
+pub(crate) fn commit_recipient_token(committed: &str, draft: &str) -> String {
+    let mut parts = split_recipient_tokens(committed);
+    for token in split_recipient_tokens(draft) {
+        let duplicate = parts
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&token));
+        if !duplicate {
+            parts.push(token);
+        }
+    }
+    parts.join(", ")
+}
+
+pub(crate) fn remove_recipient_token(committed: &str, index: i32, draft: &str) -> String {
+    let mut parts = split_recipient_tokens(committed);
+    if let Ok(index) = usize::try_from(index)
+        && index < parts.len()
+    {
+        parts.remove(index);
+    }
+    let draft = draft.trim();
+    if !draft.is_empty() {
+        parts.push(draft.to_owned());
+    }
+    parts.join(", ")
 }
 
 /// The original's files once fetched: each one's path, name and size, or
@@ -745,7 +903,9 @@ mod tests {
     #[test]
     fn replies_use_wildcard_and_subaddress_matches_and_exclude_them_from_reply_all() {
         let mut source = source();
-        source.sender_identities.push(identity("*@team.example", false, false));
+        source
+            .sender_identities
+            .push(identity("*@team.example", false, false));
         source.to = vec![
             address("Support", "support@team.example"),
             address("Alex", "alex+launch@example.com"),
@@ -938,9 +1098,42 @@ mod tests {
             "ada@example.com\ngr",
             &address("Grace", "grace@example.com"),
         );
+        assert_eq!(completed, "ada@example.com, Grace <grace@example.com>, ");
+    }
+
+    #[test]
+    fn recipient_chip_helpers_split_commit_remove_and_validate() {
+        let chips = parse_recipient_chips(
+            "\"Doe, Jane\" <jane@example.com>, bob@example.com; not-an-email",
+        );
+        assert_eq!(chips.len(), 3);
+        assert_eq!(chips[0].label.as_str(), "Doe, Jane");
+        assert!(!chips[0].invalid);
+        assert_eq!(chips[1].label.as_str(), "bob@example.com");
+        assert!(!chips[1].invalid);
+        assert_eq!(chips[2].label.as_str(), "not-an-email");
+        assert!(chips[2].invalid);
+
         assert_eq!(
-            completed,
-            "ada@example.com, Grace <grace@example.com>, "
+            recipient_committed_part("alice@example.com, bo"),
+            "alice@example.com"
+        );
+        assert_eq!(recipient_trailing_part("alice@example.com, bo"), "bo");
+        assert_eq!(recipient_committed_part("alice@example.com"), "");
+
+        let committed = commit_recipient_token("alice@example.com", "bob@example.com");
+        assert_eq!(committed, "alice@example.com, bob@example.com");
+        assert_eq!(
+            commit_recipient_token(&committed, "BOB@example.com"),
+            "alice@example.com, bob@example.com"
+        );
+        assert_eq!(
+            remove_recipient_token(&committed, 0, "carol"),
+            "bob@example.com, carol"
+        );
+        assert_eq!(
+            join_recipient_parts("alice@example.com", "bo"),
+            "alice@example.com, bo"
         );
     }
 }

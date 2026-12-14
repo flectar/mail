@@ -1,5 +1,127 @@
+import { RecipientChip, RecipientChips } from "../models.slint";
+import { PopupMenu } from "popup-menu.slint";
 import { TypeScale } from "../typography.slint";
-import { LayoutMetrics } from "../design-system.slint";
+import { AppTheme, LayoutMetrics } from "../design-system.slint";
+
+component RecipientChipView inherits Rectangle {
+    in property <string> label;
+    in property <string> raw;
+    in property <bool> invalid: false;
+    in property <bool> selected: false;
+    in property <color> text-color;
+    in property <color> muted-color;
+    in property <color> focus-color;
+    in property <color> chip-bg;
+    in property <color> chip-border;
+    callback select();
+    callback edit();
+    callback remove();
+
+    private property <length> max-chip-width: 240px;
+
+    preferred-width: min(root.max-chip-width, chip-text.preferred-width + 32px);
+    max-width: root.max-chip-width;
+    height: max(26px, chip-text.preferred-height + 8px);
+    border-radius: self.height / 2;
+    border-width: 1px;
+    border-color: root.invalid ? AppTheme.destructive
+        : root.selected ? root.focus-color
+        : root.chip-border;
+    background: root.selected
+        ? (root.invalid ? AppTheme.destructive : root.focus-color)
+        : root.invalid ? AppTheme.destructive.transparentize(0.88)
+        : root.chip-bg;
+
+    chip-hit := TouchArea {
+        accessible-role: button;
+        accessible-label: root.raw;
+        accessible-action-default => {
+            root.select();
+            chip-menu.open-at(self.absolute-position.x, self.absolute-position.y + self.height + 4px, false);
+        }
+        clicked => {
+            root.select();
+            chip-menu.open-at(self.absolute-position.x, self.absolute-position.y + self.height + 4px, false);
+        }
+        mouse-cursor: pointer;
+    }
+
+    chip-menu := PopupMenu {
+        label: root.raw;
+        entries: [
+            { id: "edit", title: @tr("Edit address") },
+            { id: "remove", title: @tr("Remove"), destructive: true },
+        ];
+        activated(id, index) => {
+            if (id == "edit") {
+                root.edit();
+            } else if (id == "remove") {
+                root.remove();
+            }
+        }
+    }
+
+    chip-text := Text {
+        x: 10px;
+        y: 0px;
+        width: max(0px, parent.width - 30px);
+        height: parent.height;
+        text: root.label;
+        color: root.selected ? white
+            : root.invalid ? AppTheme.destructive
+            : root.text-color;
+        font-size: TypeScale.secondary;
+        font-weight: 500;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+
+    Rectangle {
+        x: parent.width - 22px;
+        y: (parent.height - self.height) / 2;
+        width: 18px;
+        height: 18px;
+        border-radius: self.height / 2;
+        background: remove-hit.pressed
+            ? (root.selected ? #ffffff40 : AppTheme.control-on)
+            : remove-hit.has-hover
+                ? (root.selected ? #ffffff28 : root.chip-border.transparentize(0.5))
+                : transparent;
+
+        Image {
+            x: 3px;
+            y: 3px;
+            width: 12px;
+            height: 12px;
+            source: @image-url("../icons/lucide/outline/x.svg");
+            colorize: root.selected ? white
+                : root.invalid ? AppTheme.destructive
+                : root.muted-color;
+            image-fit: contain;
+            accessible-role: none;
+        }
+
+        remove-hit := TouchArea {
+            accessible-role: button;
+            accessible-label: @tr("Remove {}", root.label);
+            accessible-action-default => {
+                if (root.selected) {
+                    root.remove();
+                } else {
+                    root.select();
+                }
+            }
+            clicked => {
+                if (root.selected) {
+                    root.remove();
+                } else {
+                    root.select();
+                }
+            }
+            mouse-cursor: pointer;
+        }
+    }
+}
 
 export component RecipientRow inherits Rectangle {
     in-out property <string> text;
@@ -11,6 +133,8 @@ export component RecipientRow inherits Rectangle {
     in property <color> text-color;
     in property <color> placeholder-color;
     in property <color> focus-color;
+    in property <color> chip-bg: AppTheme.control-bg;
+    in property <color> chip-border: AppTheme.border;
     in property <bool> suggestions-open: false;
     out property <bool> has-focus: field.has-focus;
     callback edited(string);
@@ -18,13 +142,70 @@ export component RecipientRow inherits Rectangle {
     callback accept-suggestion();
     callback dismiss-suggestions();
 
-    // The first line keeps the 40px row, centred with the label. Longer lists
-    // wrap and grow the row up to five lines, then scroll to the caret.
-    private property <length> line-height: line-probe.preferred-height;
-    private property <length> inset: max(0px, (40px - root.line-height) / 2);
-    private property <length> max-text-height: five-line-probe.preferred-height;
+    private property <string> committed-text: "";
+    private property <string> draft: "";
+    private property <string> last-synced: "";
+    private property <int> selected-chip: -1;
+    private property <[RecipientChip]> chips: RecipientChips.parse(root.committed-text);
+    // Up to five rows of chips/input before scrolling vertically.
+    private property <length> max-content-height: 164px;
 
     forward-focus: field;
+
+    function sync-from-text() {
+        root.last-synced = root.text;
+        root.committed-text = root.text;
+        root.draft = "";
+        root.selected-chip = -1;
+    }
+
+    function notify-edited() {
+        root.last-synced = RecipientChips.join(root.committed-text, root.draft);
+        root.text = root.last-synced;
+        if (root.draft == "") {
+            root.edited("");
+        } else if (root.committed-text == "") {
+            root.edited(root.draft);
+        } else {
+            root.edited(root.committed-text + ", " + root.draft);
+        }
+    }
+
+    function commit-draft() {
+        if (root.draft == "") {
+            return;
+        }
+        root.committed-text = RecipientChips.commit(root.committed-text, root.draft);
+        root.draft = "";
+        root.selected-chip = -1;
+        root.notify-edited();
+    }
+
+    function remove-chip(index: int) {
+        root.committed-text = RecipientChips.remove(root.committed-text, index, "");
+        root.selected-chip = -1;
+        root.notify-edited();
+        field.focus();
+    }
+
+    function edit-chip(index: int, raw: string) {
+        if (root.draft != "") {
+            root.committed-text = RecipientChips.commit(root.committed-text, root.draft);
+        }
+        root.committed-text = RecipientChips.remove(root.committed-text, index, "");
+        root.draft = raw;
+        root.selected-chip = -1;
+        root.notify-edited();
+        field.focus();
+        root.move-caret-to-end();
+    }
+
+    init => { root.sync-from-text(); }
+    changed text => {
+        if (root.text != root.last-synced) {
+            root.sync-from-text();
+        }
+    }
 
     // Typing goes on after text the row was given, such as the address a
     // suggestion completed (#476).
@@ -33,20 +214,8 @@ export component RecipientRow inherits Rectangle {
         field.set-selection-offsets(2147483647, 2147483647);
     }
 
-    height: max(40px, min(field.preferred-height, root.max-text-height) + 2 * root.inset);
+    height: max(40px, min(flow.preferred-height, root.max-content-height) + 12px);
     background: root.background-color;
-
-    line-probe := Text {
-        visible: false;
-        text: "Ag";
-        font-size: TypeScale.body;
-    }
-
-    five-line-probe := Text {
-        visible: false;
-        text: "Ag\nAg\nAg\nAg\nAg";
-        font-size: TypeScale.body;
-    }
 
     row-label := Text {
         x: 12px;
@@ -60,68 +229,140 @@ export component RecipientRow inherits Rectangle {
         vertical-alignment: center;
     }
 
-    Text {
-        x: scroller.x;
-        y: 0px;
-        width: scroller.width;
-        height: 40px;
-        visible: root.text == "";
-        text: root.placeholder-text;
-        color: root.placeholder-color;
-        font-size: TypeScale.body;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-
     scroller := Flickable {
         x: row-label.x + row-label.width + 4px;
-        y: root.inset;
+        y: 6px;
         width: max(0px, parent.width - self.x - root.right-padding);
-        height: max(0px, parent.height - 2 * root.inset);
-        content-height: field.height;
+        height: max(28px, parent.height - 12px);
+        content-height: flow.preferred-height;
 
-        field := TextInput {
+        TouchArea {
+            width: parent.width;
+            height: max(parent.height, flow.preferred-height);
+            mouse-cursor: MouseCursor.text;
+            clicked => {
+                root.selected-chip = -1;
+                field.focus();
+            }
+        }
+
+        flow := FlexboxLayout {
             width: scroller.width;
-            height: max(scroller.height, self.preferred-height);
-            text <=> root.text;
-            color: root.text-color;
-            selection-background-color: root.focus-color;
-            selection-foreground-color: white;
-            font-size: TypeScale.body;
-            single-line: false;
-            wrap: word-wrap;
-            edited => {
-                root.edited(self.text);
+            height: self.preferred-height;
+            flex-wrap: wrap;
+            spacing: 6px;
+
+            for chip[index] in root.chips : RecipientChipView {
+                label: chip.label;
+                raw: chip.raw;
+                invalid: chip.invalid;
+                selected: root.selected-chip == index;
+                text-color: root.text-color;
+                muted-color: root.label-color;
+                focus-color: root.focus-color;
+                chip-bg: root.chip-bg;
+                chip-border: root.chip-border;
+                select => {
+                    root.selected-chip = index;
+                    field.focus();
+                }
+                edit => { root.edit-chip(index, chip.raw); }
+                remove => { root.remove-chip(index); }
             }
-            cursor-position-changed(position) => {
-                if (position.y + scroller.content-y < 0px) {
-                    scroller.content-y = -position.y;
-                } else if (position.y + root.line-height + scroller.content-y > scroller.height) {
-                    scroller.content-y = scroller.height - position.y - root.line-height;
+
+            Rectangle {
+                min-width: root.chips.length == 0 ? scroller.width : 96px;
+                preferred-width: root.chips.length == 0 ? scroller.width : max(96px, field.preferred-width + 12px);
+                horizontal-stretch: 1;
+                height: 28px;
+
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    visible: root.chips.length == 0 && root.draft == "";
+                    text: root.placeholder-text;
+                    color: root.placeholder-color;
+                    font-size: TypeScale.body;
+                    vertical-alignment: center;
+                    overflow: elide;
                 }
-            }
-            key-pressed(event) => {
-                if (root.suggestions-open && event.text == Key.DownArrow) {
-                    root.move-suggestion(1);
-                    return accept;
+
+                field := TextInput {
+                    width: parent.width;
+                    height: parent.height;
+                    text <=> root.draft;
+                    color: root.text-color;
+                    selection-background-color: root.focus-color;
+                    selection-foreground-color: white;
+                    font-size: TypeScale.body;
+                    single-line: true;
+                    vertical-alignment: center;
+                    changed has-focus => {
+                        if (!self.has-focus) {
+                            root.selected-chip = -1;
+                            if (root.draft != "") {
+                                root.commit-draft();
+                            }
+                        }
+                    }
+                    edited => {
+                        root.selected-chip = -1;
+                        let head = RecipientChips.committed(self.text);
+                        if (head != "") {
+                            root.committed-text = RecipientChips.commit(root.committed-text, head);
+                            root.draft = RecipientChips.trailing(self.text);
+                        }
+                        root.notify-edited();
+                    }
+                    accepted => {
+                        if (root.suggestions-open) {
+                            root.accept-suggestion();
+                        } else if (root.draft != "") {
+                            root.commit-draft();
+                        }
+                    }
+                    key-pressed(event) => {
+                        if (root.suggestions-open && event.text == Key.DownArrow) {
+                            root.move-suggestion(1);
+                            return accept;
+                        }
+                        if (root.suggestions-open && event.text == Key.UpArrow) {
+                            root.move-suggestion(-1);
+                            return accept;
+                        }
+                        if (root.suggestions-open && (event.text == Key.Return || event.text == Key.Tab)) {
+                            root.accept-suggestion();
+                            return accept;
+                        }
+                        if (root.suggestions-open && event.text == Key.Escape) {
+                            root.dismiss-suggestions();
+                            return accept;
+                        }
+                        if (event.text == Key.Escape && root.selected-chip >= 0) {
+                            root.selected-chip = -1;
+                            return accept;
+                        }
+                        if (event.text == Key.Return) {
+                            if (root.draft != "") {
+                                root.commit-draft();
+                            }
+                            return accept;
+                        }
+                        if (event.text == Key.Tab && root.draft != "") {
+                            root.commit-draft();
+                            return accept;
+                        }
+                        if (event.text == Key.Backspace && root.draft == "" && root.chips.length > 0) {
+                            if (root.selected-chip >= 0 && root.selected-chip < root.chips.length) {
+                                root.remove-chip(root.selected-chip);
+                            } else {
+                                root.selected-chip = root.chips.length - 1;
+                            }
+                            return accept;
+                        }
+                        reject
+                    }
                 }
-                if (root.suggestions-open && event.text == Key.UpArrow) {
-                    root.move-suggestion(-1);
-                    return accept;
-                }
-                if (root.suggestions-open && (event.text == Key.Return || event.text == Key.Tab)) {
-                    root.accept-suggestion();
-                    return accept;
-                }
-                if (root.suggestions-open && event.text == Key.Escape) {
-                    root.dismiss-suggestions();
-                    return accept;
-                }
-                // Commas separate recipients; Return never starts a new line.
-                if (event.text == Key.Return) {
-                    return accept;
-                }
-                reject
             }
         }
     }
