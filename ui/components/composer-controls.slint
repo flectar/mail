@@ -148,9 +148,13 @@ export component RecipientRow inherits Rectangle {
     private property <int> selected-chip: -1;
     private property <[RecipientChip]> chips: RecipientChips.parse(root.committed-text);
     // Up to five rows of chips/input before scrolling vertically.
-    private property <length> max-content-height: 164px;
+    private property <length> max-content-height: 144px;
 
     forward-focus: field;
+
+    function scroll-to-input() {
+        scroller.content-y = min(0px, scroller.height - flow.preferred-height);
+    }
 
     function sync-from-text() {
         root.last-synced = root.text;
@@ -162,6 +166,7 @@ export component RecipientRow inherits Rectangle {
     function notify-edited() {
         root.last-synced = RecipientChips.join(root.committed-text, root.draft);
         root.text = root.last-synced;
+        root.scroll-to-input();
         if (root.draft == "") {
             root.edited("");
         } else if (root.committed-text == "") {
