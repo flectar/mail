@@ -168,6 +168,10 @@ jobs:
         run: |
           python3 scripts/verify-spellbook.py
           cargo test --manifest-path crates/spellbook/Cargo.toml --locked --target-dir target/spellbook-tests
+      - name: Verify and test the web_atoms entity table patch
+        run: |
+          python3 scripts/verify-web-atoms.py
+          cargo test --manifest-path crates/web_atoms/Cargo.toml --locked --target-dir target/web-atoms-tests
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin

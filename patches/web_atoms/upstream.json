@@ -1,0 +1,7 @@
+{
+  "version": "0.3.0",
+  "revision": "a193ea7f2492d1e51eb32955a09c241345348dba",
+  "sha256": "7572660c8890448ba236b7376f27e389c6a7e1c70195622faced601f855c0ada",
+  "excluded": [],
+  "patches": ["0001-named-entities-as-one-string.patch"]
+}
