@@ -153,6 +153,7 @@ pub(super) fn clear_reader_projection(host: &ReaderRef) {
     reader.set_images(ModelRc::default());
     reader.set_selection_start(Default::default());
     reader.set_selection_end(Default::default());
+    reader.set_selection_rects(ModelRc::default());
     ui.set_email_tiles(ModelRc::default());
     ui.set_email_links(ModelRc::default());
     ui.set_selected_text("".into());
@@ -538,6 +539,11 @@ pub(super) fn sync_reader_metadata(host: &ReaderRef, renderer: &Rc<RefCell<GpuEm
     let (start, end) = renderer.selection_carets();
     reader.set_selection_start(start);
     reader.set_selection_end(end);
+    if renderer.overlay_selection() {
+        reader.set_selection_rects(ModelRc::new(VecModel::from(renderer.selection_rects())));
+    } else {
+        reader.set_selection_rects(ModelRc::default());
+    }
     if reader.get_revision() == renderer.metadata_revision as i32 {
         return;
     }
