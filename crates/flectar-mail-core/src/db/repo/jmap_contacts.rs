@@ -319,6 +319,41 @@ pub fn has_change(conn: &Connection, account_id: i64, remote_id: &str) -> Result
         .unwrap_or(false))
 }
 
+/// The versions of a card this device keeps, as the server sent them, with
+/// the vCards that show them: the one its entry shows and one in conflict
+/// with a change. A photo the server keeps as a blob is in them as data.
+pub fn shown_versions(
+    conn: &Connection,
+    account_id: i64,
+    remote_id: &str,
+) -> Result<Vec<(String, String)>> {
+    let versions = conn
+        .query_row(
+            "SELECT c.card, e.document, c.conflict_card, c.conflict_document
+             FROM jmap_cards c JOIN contact_entries e ON e.id = c.entry_id
+             WHERE c.account_id = ?1 AND c.remote_id = ?2",
+            params![account_id, remote_id],
+            |row| {
+                Ok([
+                    (
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ),
+                    (
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ),
+                ])
+            },
+        )
+        .optional()?;
+    Ok(versions
+        .into_iter()
+        .flatten()
+        .filter_map(|(card, document)| Some((card?, document?)))
+        .collect())
+}
+
 /// A card as this device keeps it.
 struct Stored {
     id: i64,

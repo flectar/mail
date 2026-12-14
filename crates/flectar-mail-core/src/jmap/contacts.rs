@@ -1,9 +1,9 @@
 //! Contacts of JMAP accounts (RFC 9610). Their cards are kept as vCards
 //! through the RFC 9555 conversion, so the contact layer treats them like
 //! the cards of CardDAV address books. A sync reads the account's address
-//! books and the cards in those the user subscribed to, then uploads the
-//! changes made on this device and reads back what the server made of
-//! them.
+//! books and the cards in those the user subscribed to, with their photos,
+//! then uploads the changes made on this device and reads back what the
+//! server made of them.
 
 use super::client::{self, Answer, CORE_CAPABILITY, ConnectedClient};
 use crate::carddav::vcard::Card;
@@ -16,6 +16,7 @@ use crate::events::CoreEvent;
 use crate::jscontact::{self, changes};
 use crate::models::now_ms;
 use crate::sync::engine::SyncCtx;
+use futures::{StreamExt, TryStreamExt};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
@@ -28,6 +29,12 @@ const MAX_CHANGE_PAGES: usize = 10_000;
 /// How many times a sync uploads its changes when the server's cards
 /// changed since they synced.
 const MAX_UPLOADS: usize = 3;
+/// The largest photo a contact keeps, as the contact layer shows no larger.
+const MAX_PHOTO_BYTES: usize = 1024 * 1024;
+const PHOTO_DOWNLOADS: usize = 4;
+/// About how many bytes of cards a sync holds before storing them, as
+/// photos make them large.
+const STORE_BYTES: usize = 4 * 1024 * 1024;
 /// The most bytes of cards one ContactCard/set call carries.
 const SET_BYTES: usize = 4 * 1024 * 1024;
 
@@ -780,33 +787,125 @@ impl Source<'_> {
         ))
     }
 
-    /// Stores cards the server sent and removes those it destroyed, and
-    /// records `state` with them. A card no address book the user
-    /// subscribed to holds is removed too, unless a change of it waits to
-    /// upload. Returns whether an entry changed.
+    /// Stores cards the server sent with their photos and removes those it
+    /// destroyed, and records `state` with them. A card no address book the
+    /// user subscribed to holds is removed too, unless a change of it waits
+    /// to upload. Cards are stored a few at a time, as photos make them
+    /// large, and storing one again changes nothing. Returns whether an
+    /// entry changed.
     async fn apply(
         &self,
         cards: Vec<Value>,
         destroyed: Vec<String>,
         state: Option<String>,
     ) -> Result<bool> {
-        let account_id = self.account_id;
-        let cards = cards
-            .into_iter()
-            .filter_map(|card| match card {
+        let mut converted =
+            futures::stream::iter(cards.into_iter().filter_map(|card| match card {
                 Value::Object(card) => Some(card),
                 _ => None,
-            })
-            .filter_map(|card| {
-                let id = card.get("id")?.as_str()?.to_owned();
-                let books = card_books(&card);
-                let converted = convert(&card);
-                if let Err(error) = &converted {
-                    tracing::warn!(account_id, card = %id, %error, "JMAP contact card unreadable");
-                }
-                Some((id, books, Value::Object(card).to_string(), converted))
-            })
-            .collect::<Vec<_>>();
+            }))
+            .map(|card| self.prepare(card))
+            .buffered(PHOTO_DOWNLOADS);
+        let mut changed = false;
+        let mut destroyed = Some(destroyed);
+        let mut batch = Vec::new();
+        let mut size = 0;
+        while let Some(card) = converted.try_next().await? {
+            let Some(card) = card else {
+                continue;
+            };
+            size += card.size();
+            batch.push(card);
+            if size >= STORE_BYTES {
+                let destroyed = destroyed.take().unwrap_or_default();
+                changed |= self
+                    .store(std::mem::take(&mut batch), destroyed, None)
+                    .await?;
+                size = 0;
+            }
+        }
+        let destroyed = destroyed.take().unwrap_or_default();
+        Ok(self.store(batch, destroyed, state).await? || changed)
+    }
+
+    /// A card the server sent as a vCard, with its photo when the server
+    /// keeps one as a blob. `None` when the card has no id.
+    async fn prepare(&self, card: Map<String, Value>) -> Result<Option<Prepared>> {
+        let account_id = self.account_id;
+        let Some(id) = card.get("id").and_then(Value::as_str).map(str::to_owned) else {
+            return Ok(None);
+        };
+        let photo = match photo_blob(&card) {
+            Some(blob) => self.photo(&id, blob).await?,
+            None => None,
+        };
+        let converted = convert(&card, photo.as_ref());
+        if let Err(error) = &converted {
+            tracing::warn!(account_id, card = %id, %error, "JMAP contact card unreadable");
+        }
+        Ok(Some(Prepared {
+            books: card_books(&card),
+            card: Value::Object(card).to_string(),
+            id,
+            converted,
+        }))
+    }
+
+    /// The photo of card `id` as data, from the version this device keeps
+    /// when it has the same blob, or else downloaded. `None` when the
+    /// server no longer has it or it's too large to keep.
+    async fn photo(&self, id: &str, blob: PhotoBlob<'_>) -> Result<Option<Photo>> {
+        let account_id = self.account_id;
+        let remote_id = id.to_owned();
+        let versions = self
+            .ctx
+            .db
+            .read(move |conn| repo::jmap_contacts::shown_versions(conn, account_id, &remote_id))
+            .await?;
+        let kept = versions.iter().find_map(|(card, document)| {
+            let card = serde_json::from_str::<Value>(card).ok()?;
+            (card["media"][blob.key]["blobId"].as_str() == Some(blob.id))
+                .then(|| changes::media(document))?
+                .get(blob.key)?
+                .get("uri")?
+                .as_str()
+                .filter(|uri| uri.starts_with("data:"))
+                .map(str::to_owned)
+        });
+        if let Some(uri) = kept {
+            return Ok(Some(Photo {
+                key: blob.key.to_owned(),
+                uri,
+            }));
+        }
+        let url = self
+            .c
+            .blob_url_in(self.remote, blob.id, "photo", blob.media_type);
+        Ok(download_photo(self.c, url).await?.map(|bytes| {
+            use base64::Engine;
+            Photo {
+                key: blob.key.to_owned(),
+                uri: format!(
+                    "data:{};base64,{}",
+                    blob.media_type,
+                    base64::engine::general_purpose::STANDARD.encode(bytes)
+                ),
+            }
+        }))
+    }
+
+    /// Stores prepared cards and removes those the server destroyed, and
+    /// records `state` with them. Returns whether an entry changed.
+    async fn store(
+        &self,
+        cards: Vec<Prepared>,
+        destroyed: Vec<String>,
+        state: Option<String>,
+    ) -> Result<bool> {
+        if cards.is_empty() && destroyed.is_empty() && state.is_none() {
+            return Ok(false);
+        }
+        let account_id = self.account_id;
         self.ctx
             .db
             .write(move |conn| {
@@ -817,7 +916,13 @@ impl Source<'_> {
                 for id in &destroyed {
                     changed |= repo::jmap_contacts::remove_card(&tx, account_id, id)?;
                 }
-                for (id, books, card, converted) in &cards {
+                for Prepared {
+                    id,
+                    books,
+                    card,
+                    converted,
+                } in &cards
+                {
                     // An address book this device doesn't know yet is new,
                     // and the user's own new ones are subscribed to. A
                     // change still goes to a card the user doesn't see.
@@ -887,24 +992,138 @@ fn card_books(card: &Map<String, Value>) -> Vec<String> {
     }
 }
 
-/// The card as a vCard, or why it can't be one.
-fn convert(card: &Map<String, Value>) -> std::result::Result<Card, String> {
-    let document = jscontact::to_vcard(&local_card(card)).map_err(|error| error.to_string())?;
-    Card::parse(document).map_err(|error| error.to_string())
+/// A card the server sent, ready to store.
+struct Prepared {
+    id: String,
+    books: Vec<String>,
+    /// Its JSON.
+    card: String,
+    /// It as a vCard, or why it can't be one.
+    converted: std::result::Result<Card, String>,
+}
+
+impl Prepared {
+    /// About how many bytes it holds.
+    fn size(&self) -> usize {
+        self.card.len()
+            + self
+                .converted
+                .as_ref()
+                .map_or(0, |card| card.document().len())
+    }
+}
+
+/// A photo the server keeps as a blob (RFC 9610 section 3).
+#[derive(Clone, Copy)]
+struct PhotoBlob<'a> {
+    /// Its key in the card's media.
+    key: &'a str,
+    id: &'a str,
+    media_type: &'a str,
+}
+
+/// A photo as data, by its key in the card's media.
+struct Photo {
+    key: String,
+    uri: String,
+}
+
+/// The photo of the card that the server keeps as a blob, the preferred
+/// one when it has several (RFC 9553 section 1.5.4).
+fn photo_blob(card: &Map<String, Value>) -> Option<PhotoBlob<'_>> {
+    card.get("media")?
+        .as_object()?
+        .iter()
+        .filter_map(|(key, item)| {
+            let media_type = item.get("mediaType")?.as_str()?;
+            (item.get("kind")?.as_str()? == "photo"
+                && media_type.to_ascii_lowercase().starts_with("image/"))
+            .then_some(())?;
+            let pref = item.get("pref").and_then(Value::as_u64).unwrap_or(u64::MAX);
+            Some((
+                pref,
+                PhotoBlob {
+                    key,
+                    id: item.get("blobId")?.as_str()?,
+                    media_type,
+                },
+            ))
+        })
+        .min_by_key(|(pref, _)| *pref)
+        .map(|(_, blob)| blob)
+}
+
+/// Downloads a photo. `None` when the server no longer has it, or it's too
+/// large to keep.
+async fn download_photo(c: &ConnectedClient, url: String) -> Result<Option<Vec<u8>>> {
+    let failed = |error: reqwest::Error| {
+        CoreError::Network(format!(
+            "JMAP contact photo download failed: {}",
+            client::transport_failure(&error)
+        ))
+    };
+    let response = c.get(url).send().await.map_err(failed)?;
+    let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(CoreError::Auth(
+            "JMAP rejected credentials while downloading a contact photo".into(),
+        ));
+    }
+    if matches!(status.as_u16(), 403 | 404 | 410) {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        return Err(CoreError::Jmap(format!(
+            "JMAP contact photo download returned HTTP {status}"
+        )));
+    }
+    if response
+        .content_length()
+        .is_some_and(|size| size > MAX_PHOTO_BYTES as u64)
+    {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(failed)?;
+        if bytes.len() + chunk.len() > MAX_PHOTO_BYTES {
+            return Ok(None);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(Some(bytes))
+}
+
+/// The card as a vCard, or why it can't be one. A photo that makes it too
+/// large stays out.
+fn convert(card: &Map<String, Value>, photo: Option<&Photo>) -> std::result::Result<Card, String> {
+    let read = |photo| {
+        let document =
+            jscontact::to_vcard(&local_card(card, photo)).map_err(|error| error.to_string())?;
+        Card::parse(document).map_err(|error| error.to_string())
+    };
+    match read(photo) {
+        Err(_) if photo.is_some() => read(None),
+        converted => converted,
+    }
 }
 
 /// The card as an entry keeps it: without what only the JMAP account knows,
-/// its id and address books (RFC 9610 section 3), and without the pictures
-/// the server keeps as blobs, which aren't downloaded.
-fn local_card(card: &Map<String, Value>) -> Map<String, Value> {
+/// its id and address books (RFC 9610 section 3), and with `photo` as data
+/// in place of its blob. Other media the server keeps as blobs stay out.
+fn local_card(card: &Map<String, Value>, photo: Option<&Photo>) -> Map<String, Value> {
     let mut card = card.clone();
     for key in changes::ACCOUNT_MEMBERS {
         card.remove(key);
     }
     if let Some(Value::Object(media)) = card.get_mut("media") {
-        media.retain(|_, item| match item {
+        media.retain(|key, item| match item {
             Value::Object(item) => {
                 item.remove("blobId");
+                if let Some(photo) = photo.filter(|photo| &photo.key == key) {
+                    item.insert("uri".into(), photo.uri.clone().into());
+                }
                 item.contains_key("uri")
             }
             _ => true,

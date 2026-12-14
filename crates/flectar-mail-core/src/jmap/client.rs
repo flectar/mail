@@ -377,14 +377,26 @@ impl ConnectedClient {
     /// Where the session downloads blob `blob_id` of the selected account,
     /// named `name`, as `content_type`.
     pub fn blob_url(&self, blob_id: &str, name: &str, content_type: &str) -> String {
+        self.blob_url_in(&self.account_id, blob_id, name, content_type)
+    }
+
+    /// Where the session downloads blob `blob_id` of account `account_id`,
+    /// named `name`, as `content_type`.
+    pub fn blob_url_in(
+        &self,
+        account_id: &str,
+        blob_id: &str,
+        name: &str,
+        content_type: &str,
+    ) -> String {
         use jmap_client::blob::URLParameter;
         let mut url = String::with_capacity(
-            self.client.session().download_url().len() + self.account_id.len() + blob_id.len(),
+            self.client.session().download_url().len() + account_id.len() + blob_id.len(),
         );
         for part in self.client.download_url() {
             match part {
                 URLPart::Value(value) => url.push_str(value),
-                URLPart::Parameter(URLParameter::AccountId) => url.push_str(&self.account_id),
+                URLPart::Parameter(URLParameter::AccountId) => url.push_str(account_id),
                 URLPart::Parameter(URLParameter::BlobId) => url.push_str(blob_id),
                 URLPart::Parameter(URLParameter::Name) => url.push_str(name),
                 URLPart::Parameter(URLParameter::Type) => url.push_str(content_type),

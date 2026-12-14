@@ -5650,6 +5650,71 @@ async fn a_new_contact_the_server_has_already_links_to_its_card() {
     assert_eq!(saved_contacts(&ctx).await.len(), 2);
 }
 
+#[tokio::test]
+async fn contact_photos_come_once() {
+    let (_dir, ctx, _config) = fixture().await;
+    let mut ada = contact_card("ada", "Ada", "ada@example.test", &["personal"]);
+    ada["media"] = json!({"p1": {"kind": "photo", "blobId": "photo-1", "mediaType": "image/png"}});
+    let (mut mock, server) = contacts_server(
+        vec![address_book("personal", "Personal", true)],
+        vec![ada.clone()],
+    );
+    mock.blobs = vec![("photo-1", "first photo"), ("photo-2", "second photo")];
+    let mock = mock.start().await;
+    let photo = |ctx: &SyncCtx| {
+        let db = ctx.db.clone();
+        async move {
+            db.read(|conn| {
+                let hash: Option<String> = conn.query_row(
+                    "SELECT photo_hash FROM contact_entries WHERE name = 'Ada'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                match hash {
+                    Some(hash) => repo::contact_entries::photo_bytes(conn, &hash),
+                    None => Ok(None),
+                }
+            })
+            .await
+            .unwrap()
+        }
+    };
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    assert_eq!(photo(&ctx).await.as_deref(), Some(&b"first photo"[..]));
+    assert_eq!(*mock.downloads.lock().unwrap(), ["photo-1"]);
+    // Listed again, the card keeps the photo it has.
+    {
+        let mut server = server.lock().unwrap();
+        let card = server.cards[0].clone();
+        server.put_card(card);
+        server.forgotten = server.card_log.len();
+    }
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    assert_eq!(mock.calls("ContactCard/query").len(), 2);
+    assert_eq!(mock.downloads.lock().unwrap().len(), 1);
+    // An edit leaves the photo alone, and a new one comes in.
+    edit_contact(&ctx, "Ada", |record| {
+        record.details.emails[0].value = "ada@new.example".into();
+    })
+    .await;
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    let set = mock.calls("ContactCard/set");
+    assert_eq!(
+        set[0]["update"],
+        json!({"ada": {"emails/e1/address": "ada@new.example"}})
+    );
+    assert_eq!(mock.downloads.lock().unwrap().len(), 1);
+    {
+        let mut server = server.lock().unwrap();
+        let mut card = server.cards[0].clone();
+        card["media"]["p1"]["blobId"] = json!("photo-2");
+        server.put_card(card);
+    }
+    super::super::contacts::sync(&ctx, 1, &mock.connected).await;
+    assert_eq!(photo(&ctx).await.as_deref(), Some(&b"second photo"[..]));
+    assert_eq!(*mock.downloads.lock().unwrap(), ["photo-1", "photo-2"]);
+}
+
 fn push(changed: Value) -> jmap_client::event_source::Changes {
     match serde_json::from_value(json!({"@type": "StateChange", "changed": changed})).unwrap() {
         jmap_client::PushObject::StateChange { changed } => {

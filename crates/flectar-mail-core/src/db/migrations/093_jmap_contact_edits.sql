@@ -6,7 +6,8 @@
 -- server made meanwhile merges with the waiting one, or else waits beside
 -- it for the user to choose: the server's card in `conflict_card` with its
 -- vCard in `conflict_document`, or `conflict_deleted`. `refused` says why
--- the server refused the last upload, which each sync tries again.
+-- the server refused the last upload, which each sync tries again. Every
+-- card is listed again, so the photos the server keeps as blobs come in.
 
 ALTER TABLE jmap_cards ADD COLUMN dirty INTEGER NOT NULL DEFAULT 0 CHECK (dirty IN (0, 1));
 ALTER TABLE jmap_cards ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1));
@@ -17,6 +18,8 @@ ALTER TABLE jmap_cards ADD COLUMN conflict_deleted INTEGER NOT NULL DEFAULT 0
   CHECK (conflict_deleted IN (0, 1));
 ALTER TABLE jmap_cards ADD COLUMN refused TEXT;
 CREATE INDEX idx_jmap_cards_dirty ON jmap_cards(account_id) WHERE dirty = 1;
+
+UPDATE jmap_contact_accounts SET card_state = NULL;
 
 -- An entry whose deletion waits to upload stays hidden, as with CardDAV.
 DROP VIEW contact_directory;
