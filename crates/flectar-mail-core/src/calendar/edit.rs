@@ -72,14 +72,33 @@ type Zones = HashMap<String, Vec<TzObservance>>;
 /// copy doesn't hold that event in a form this app reads.
 pub(crate) fn edited(raw: &str, edit: &EventEdit<'_>) -> Option<String> {
     let mut parts = CalendarParts::parse(raw);
-    let zones = parts.zones();
     let index = series_index(&parts, edit.uid)?;
     // How the event reads before the edit, to tell what it changed.
     let before = read_alone(&parts, index)?;
+    let onto = (before.all_day && !edit.all_day)
+        .then(|| timed_series_zone(&parts.components[index]))
+        .flatten()
+        .filter(|id| super::timezones::ensure(&mut parts, id, edit.starts_at).is_ok());
+    // The time zone's definition goes before the events.
+    let index = series_index(&parts, edit.uid)?;
+    let zones = parts.zones();
     let before_component = parts.components[index].clone();
-    parts.components[index].lines =
-        edited_lines(&parts.components[index].lines, &before, edit, &zones);
-    follow_series(&mut parts, index, &before_component, &before, edit, &zones);
+    parts.components[index].lines = edited_lines(
+        &parts.components[index].lines,
+        &before,
+        edit,
+        &zones,
+        onto.as_deref(),
+    );
+    follow_series(
+        &mut parts,
+        index,
+        &before_component,
+        &before,
+        edit,
+        &zones,
+        onto.as_deref(),
+    );
     if edit.client_schedules {
         // Occurrences answered apart from the series too.
         for component in parts
@@ -92,6 +111,19 @@ pub(crate) fn edited(raw: &str, edit: &EventEdit<'_>) -> Option<String> {
     }
     as_stored(&mut parts);
     Some(parts.render())
+}
+
+/// The time zone a series that was all day goes on as it gets a time of
+/// day: this device's, as for a series given its rule here (see
+/// [`super::editor::apply`]), so that its occurrences keep their time of
+/// day when clocks change, which in UTC they wouldn't. None for an event
+/// that doesn't repeat, which goes in UTC, and on a device without a known
+/// time zone.
+fn timed_series_zone(series: &Component) -> Option<String> {
+    if !repeats(series) {
+        return None;
+    }
+    super::timezones::local_zone().ok().map(|(id, _)| id)
 }
 
 /// Whether `raw` has the VEVENT of the event `uid` itself, apart from its
@@ -407,8 +439,13 @@ pub(crate) fn occurrence_edited(
     if Changes::between(&before, &change).reschedules() || before.ends_at_ms != ends_at {
         change.sequence += 1;
     }
-    parts.components[index].lines =
-        edited_lines(&parts.components[index].lines, &before, &change, &zones);
+    parts.components[index].lines = edited_lines(
+        &parts.components[index].lines,
+        &before,
+        &change,
+        &zones,
+        None,
+    );
     as_stored(&mut parts);
     Some(parts.render())
 }
@@ -483,14 +520,17 @@ pub(crate) fn without_occurrence(
         let (name, _, _) = raw_parts(&start)?;
         let exdate = format!("EXDATE{}", &start[name.len()..]);
         let at = new_property_index(&lines);
-        lines.insert(at, time_line(&exdate, original, series.all_day, &zones));
+        lines.insert(
+            at,
+            time_line(&exdate, original, series.all_day, &zones, None),
+        );
     }
     let change = EventEdit {
         sequence: series.sequence + 1,
         stamp_ms,
         ..unchanged(&series)
     };
-    parts.components[master].lines = edited_lines(&lines, &series, &change, &zones);
+    parts.components[master].lines = edited_lines(&lines, &series, &change, &zones, None);
     if let Some(index) = own {
         parts.components.remove(index);
     }
@@ -515,7 +555,10 @@ pub(crate) fn moved_with_series(
         let changed_mode =
             read_alone(&parts, index).is_some_and(|before| all_day != before.all_day);
         if changed_mode {
-            Shift::converting(&parts.components[index], from, to, &zones)
+            let onto = (!all_day)
+                .then(|| timed_series_zone(&parts.components[index]))
+                .flatten();
+            Shift::converting(&parts.components[index], from, to, &zones, onto.as_deref())
         } else {
             Shift::between(&parts.components[index], from, to, &zones)
         }
@@ -568,6 +611,7 @@ fn follow_series(
     before: &IcsEvent,
     edit: &EventEdit<'_>,
     zones: &Zones,
+    onto: Option<&str>,
 ) {
     if !repeats(&parts.components[master]) {
         return;
@@ -576,7 +620,15 @@ fn follow_series(
     // DATE values are civil dates, not midnight in the old time zone.
     // Retain a moved exception's day; its inherited clock follows the master.
     let conversion = mode_changed
-        .then(|| Shift::converting(before_component, before.starts_at_ms, edit.starts_at, zones))
+        .then(|| {
+            Shift::converting(
+                before_component,
+                before.starts_at_ms,
+                edit.starts_at,
+                zones,
+                onto,
+            )
+        })
         .flatten();
     let converted = |ms| conversion.as_ref().map_or(ms, |shift| shift.apply(ms));
     let shift = (edit.all_day == before.all_day && edit.starts_at != before.starts_at_ms)
@@ -600,7 +652,7 @@ fn follow_series(
                 depth = depth.saturating_sub(1);
             } else if depth == 1 && property_is(line, &["EXDATE", "RDATE"]) {
                 if mode_changed {
-                    *line = converted_dates(line, &converted, edit.all_day, zones);
+                    *line = converted_dates(line, &converted, edit.all_day, zones, onto);
                 } else if let Some(shift) = &shift {
                     *line = shifted_dates(line, shift, zones);
                 }
@@ -739,12 +791,12 @@ fn follow_series(
         }
         let component = &mut parts.components[index];
         if changed {
-            component.lines = edited_lines(&component.lines, &own, &change, zones);
+            component.lines = edited_lines(&component.lines, &own, &change, zones, onto);
         }
         if mode_changed || renamed != original {
             for line in component.lines.iter_mut() {
                 if property_is(line, &["RECURRENCE-ID"]) {
-                    *line = time_line(line, renamed, change.all_day, zones);
+                    *line = time_line(line, renamed, change.all_day, zones, onto);
                     break;
                 }
             }
@@ -758,6 +810,7 @@ fn converted_dates(
     convert: &impl Fn(i64) -> i64,
     all_day: bool,
     zones: &Zones,
+    onto: Option<&str>,
 ) -> String {
     let Some((head, values)) = split_value(line) else {
         return line.to_owned();
@@ -769,7 +822,13 @@ fn converted_dates(
         let Some((ms, _)) = resolve_dt(value, tzid.as_deref(), zones) else {
             return line.to_owned();
         };
-        let line = time_line(&format!("{head}:{value}"), convert(ms), all_day, zones);
+        let line = time_line(
+            &format!("{head}:{value}"),
+            convert(ms),
+            all_day,
+            zones,
+            onto,
+        );
         let Some((head, value)) = split_value(&line) else {
             return line.to_owned();
         };
@@ -783,8 +842,9 @@ fn converted_dates(
 struct Shift {
     clock: SeriesClock,
     by: Duration,
-    /// A mode conversion maps civil dates onto the new master's clock time.
-    time: Option<chrono::NaiveTime>,
+    /// A mode conversion maps civil dates onto the new master's time of
+    /// day, on the clock it then has.
+    time: Option<(chrono::NaiveTime, SeriesClock)>,
 }
 
 impl Shift {
@@ -799,15 +859,24 @@ impl Shift {
         })
     }
 
-    fn converting(series: &Component, from: i64, to: i64, zones: &Zones) -> Option<Self> {
+    /// The move of the start of `series` from `from` to `to` as it changes
+    /// between all day and timed, onto the time zone `onto` names or UTC.
+    fn converting(
+        series: &Component,
+        from: i64,
+        to: i64,
+        zones: &Zones,
+        onto: Option<&str>,
+    ) -> Option<Self> {
         let clock = SeriesClock::of(series, zones);
-        // time_line writes a new DATE or converts a DATE start to UTC.
-        let target = SeriesClock::utc().wall(to)?;
+        // time_line writes a new DATE or converts a DATE start to that zone.
+        let target_clock = onto.map_or_else(SeriesClock::utc, |id| SeriesClock::named(id, zones));
+        let target = target_clock.wall(to)?;
         let by = target.date() - clock.wall(from)?.date();
         Some(Self {
             clock,
             by,
-            time: Some(target.time()),
+            time: Some((target.time(), target_clock)),
         })
     }
 
@@ -815,8 +884,8 @@ impl Shift {
     fn apply(&self, ms: i64) -> i64 {
         self.clock
             .wall(ms)
-            .and_then(|wall| match self.time {
-                Some(time) => SeriesClock::utc().instant((wall.date() + self.by).and_time(time)),
+            .and_then(|wall| match &self.time {
+                Some((time, clock)) => clock.instant((wall.date() + self.by).and_time(*time)),
                 None => self.clock.instant(wall + self.by),
             })
             .unwrap_or(ms)
@@ -1727,6 +1796,7 @@ fn edited_lines(
     before: &IcsEvent,
     edit: &EventEdit<'_>,
     zones: &Zones,
+    onto: Option<&str>,
 ) -> Vec<String> {
     let changed = Changes::between(before, edit);
     let ends_at = edit
@@ -1787,14 +1857,14 @@ fn edited_lines(
             "SEQUENCE" => put(true, &|| Some(format!("SEQUENCE:{}", edit.sequence))),
             "DTSTART" => {
                 put(changed.start, &|| {
-                    Some(time_line(line, edit.starts_at, edit.all_day, zones))
+                    Some(time_line(line, edit.starts_at, edit.all_day, zones, onto))
                 });
                 if first {
                     start_line = out.last().cloned();
                 }
             }
             "DTEND" => put(end_moved, &|| {
-                Some(time_line(line, ends_at, edit.all_day, zones))
+                Some(time_line(line, ends_at, edit.all_day, zones, onto))
             }),
             // The length of the event, kept that way: unlike an end, it
             // stays right when the event moves.
@@ -1868,7 +1938,7 @@ fn edited_lines(
         && let Some((name, _, _)) = raw_parts(start)
     {
         let end = format!("DTEND{}", &start[name.len()..]);
-        added.push(time_line(&end, ends_at, edit.all_day, zones));
+        added.push(time_line(&end, ends_at, edit.all_day, zones, onto));
     }
     let texts = [
         ("SUMMARY", changed.summary, edit.summary),
@@ -1980,9 +2050,10 @@ fn schedule_by_client(component: &mut Component) {
 
 /// `line`, a DTSTART or DTEND, set to `ms`. An all-day event's is a date;
 /// else it stays in the time it was in: UTC, a time zone the calendar
-/// defines, a known IANA clock, or the local time of a floating one.
-/// Anything else becomes UTC.
-fn time_line(line: &str, ms: i64, all_day: bool, zones: &Zones) -> String {
+/// defines, a known IANA clock, or the local time of a floating one. A date
+/// becomes a time in the time zone `onto` names, or else in UTC, as does
+/// anything else.
+fn time_line(line: &str, ms: i64, all_day: bool, zones: &Zones, onto: Option<&str>) -> String {
     let Some((name, _, value)) = raw_parts(line) else {
         return line.to_string();
     };
@@ -1999,7 +2070,12 @@ fn time_line(line: &str, ms: i64, all_day: bool, zones: &Zones) -> String {
     }
     let utc = || format!("{name}:{}", fmt_utc(ms));
     if was_date {
-        return utc();
+        return onto
+            .and_then(|id| {
+                let wall = SeriesClock::named(id, zones).wall(ms)?;
+                Some(format!("{name};TZID={id}:{}", wall.format(WALL_TIME)))
+            })
+            .unwrap_or_else(utc);
     }
     if value.ends_with('Z') {
         return format!("{head}:{}", fmt_utc(ms));

@@ -14,6 +14,11 @@ const MAX_TRANSITIONS: usize = 32_000;
 
 pub(super) fn local_zone() -> Result<(String, jiff::tz::TimeZone)> {
     let bad = || CoreError::Other(super::editor::LOCAL_TIME_ZONE_ERROR.into());
+    #[cfg(test)]
+    if let Some(id) = test_zone::current() {
+        let zone = jiff::tz::db().get(&id).map_err(|_| bad())?;
+        return Ok((id, zone));
+    }
     // An explicitly configured but invalid TZ must not be hidden by a guess
     // from /etc/localtime. It may describe a completely different clock.
     let id = match std::env::var_os("TZ") {
@@ -42,6 +47,36 @@ pub(super) fn local_zone() -> Result<(String, jiff::tz::TimeZone)> {
     };
     let zone = jiff::tz::db().get(&id).map_err(|_| bad())?;
     Ok((id, zone))
+}
+
+/// A time zone a test has [`local_zone`] give as this device's, on the
+/// test's own thread, so that what it checks doesn't depend on where it runs.
+#[cfg(test)]
+pub(crate) mod test_zone {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static ZONE: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    /// `id` as this device's time zone until the guard goes. An id the
+    /// time zone database doesn't have leaves the device without one.
+    pub(crate) fn set(id: &str) -> Guard {
+        ZONE.set(Some(id.to_owned()));
+        Guard
+    }
+
+    pub(crate) struct Guard;
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ZONE.set(None);
+        }
+    }
+
+    pub(super) fn current() -> Option<String> {
+        ZONE.with_borrow(Clone::clone)
+    }
 }
 
 pub(super) fn ensure(parts: &mut CalendarParts, id: &str, start: i64) -> Result<()> {

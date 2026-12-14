@@ -1286,6 +1286,76 @@ fn an_all_day_series_moves_its_dates_by_days() {
 }
 
 #[test]
+fn an_all_day_series_given_a_time_keeps_it_when_clocks_change() {
+    // This device is in New York, whose summer time ends on 1 November,
+    // between the second and the third Monday of the series. The third is
+    // left out and the fourth was changed on its own.
+    let _zone = crate::calendar::test_zone::set("America/New_York");
+    let raw = calendar(
+        "DTSTART;VALUE=DATE:20261019\r\nDTEND;VALUE=DATE:20261020\r\n\
+         RRULE:FREQ=WEEKLY;COUNT=5\r\nEXDATE;VALUE=DATE:20261102\r\n",
+        "BEGIN:VEVENT\r\nUID:a@example.com\r\nRECURRENCE-ID;VALUE=DATE:20261109\r\n\
+         DTSTART;VALUE=DATE:20261109\r\nDTEND;VALUE=DATE:20261110\r\nSUMMARY:Own title\r\n\
+         END:VEVENT\r\n",
+    );
+    let event = event_of(&raw);
+    let mut edit = unchanged(&event);
+    // 9:00 to 10:00 in New York's summer time.
+    edit.all_day = false;
+    edit.starts_at = at(2026, 10, 19, 13, 0);
+    edit.ends_at = Some(at(2026, 10, 19, 14, 0));
+    let timed = edited(&raw, &edit).unwrap();
+    let written = lines(&timed);
+    for line in [
+        "TZID:America/New_York",
+        "DTSTART;TZID=America/New_York:20261019T090000",
+        "DTEND;TZID=America/New_York:20261019T100000",
+        "EXDATE;TZID=America/New_York:20261102T090000",
+        "RECURRENCE-ID;TZID=America/New_York:20261109T090000",
+        "DTSTART;TZID=America/New_York:20261109T090000",
+    ] {
+        assert!(
+            written.iter().any(|written| written == line),
+            "{line} in {written:?}"
+        );
+    }
+    // At 9:00 in New York each week, which is an hour later in UTC once
+    // summer time is over, without the one left out.
+    let series = event_of(&timed);
+    let occurrences = crate::caldav::rrule::expand(
+        series.rrule.as_deref().unwrap(),
+        series.starts_at_ms,
+        3_600_000,
+        false,
+        Some(&timed),
+        series.starts_at_ms,
+        at(2027, 1, 1, 0, 0),
+    )
+    .unwrap();
+    assert_eq!(
+        occurrences
+            .iter()
+            .map(|occurrence| occurrence.start)
+            .collect::<Vec<_>>(),
+        [
+            at(2026, 10, 19, 13, 0),
+            at(2026, 10, 26, 13, 0),
+            at(2026, 11, 9, 14, 0),
+            at(2026, 11, 16, 14, 0),
+        ]
+    );
+    // Changes waiting to go up for an occurrence go where it went.
+    let moved = moved_with_series(
+        &raw,
+        "a@example.com",
+        event.starts_at_ms,
+        edit.starts_at,
+        false,
+    );
+    assert_eq!(moved(at(2026, 11, 16, 0, 0)), at(2026, 11, 16, 14, 0));
+}
+
+#[test]
 fn an_event_that_does_not_repeat_moves_alone() {
     let raw = calendar(
         "DTSTART:20261102T090000Z\r\nDTEND:20261102T100000Z\r\nEXDATE:20261109T090000Z\r\n",
