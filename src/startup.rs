@@ -168,6 +168,7 @@ impl From<WarmStartMessage> for mail::MailMessage {
             account_uses_labels: message.account_uses_labels,
             first_attachment: None,
             attachment_total: 0,
+            detached: false,
         }
     }
 }
@@ -359,10 +360,12 @@ impl WarmStartSnapshot {
                 .cloned()
                 .collect(),
             profile_accounts: projection.profile_accounts.map(<[i64]>::to_vec),
+            // A row listed for the reader alone has rows before it that
+            // were not loaded, so it is no part of the page a launch shows.
             messages: projection
                 .messages
                 .iter()
-                .filter(|message| connected(message.account_id))
+                .filter(|message| connected(message.account_id) && !message.detached)
                 .take(MAX_WARM_START_MESSAGES)
                 .map(WarmStartMessage::from)
                 .collect(),
@@ -1668,6 +1671,7 @@ mod warm_start_tests {
                 in_body: false,
             }),
             attachment_total: 1,
+            detached: false,
         }
     }
 
