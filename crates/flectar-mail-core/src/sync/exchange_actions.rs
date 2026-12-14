@@ -13,7 +13,7 @@
 
 use crate::db::repo::{self, actions::PendingAction, ews::TreeFolder};
 use crate::error::{CoreError, Result};
-use crate::exchange::changes::{FolderRef, ItemUpdate};
+use crate::exchange::changes::{FolderRef, ItemUpdate, Saved};
 use crate::exchange::{BeforeSend, Client, Problem};
 use crate::models::{AccountConfig, roles};
 use crate::sync::engine::SyncCtx;
@@ -405,6 +405,42 @@ pub(crate) async fn submit(
             Ok(Submitted::SenderRefused(client.error(problem).to_string()))
         }
         Err(problem) => Err(client.send_failure(problem)),
+    }
+}
+
+/// What became of a message uploaded to a folder.
+pub(crate) enum Upload {
+    Saved,
+    /// The folder has it already.
+    Present,
+    /// The server refused it, for the reason given.
+    Refused(String),
+}
+
+/// Uploads the message `raw` to the folder `folder`, as mail that came in
+/// or went out, unless the folder has one of its Message-ID already.
+pub(crate) async fn upload(
+    client: &Client,
+    folder: &str,
+    raw: &[u8],
+    message_id: Option<&str>,
+    saved: Saved,
+) -> Result<Upload> {
+    if let Some(message_id) = message_id {
+        let found = client
+            .with_message_id(FolderRef::Id(folder), message_id)
+            .await?
+            .map_err(|problem| client.refusal(problem))?;
+        if !found.is_empty() {
+            return Ok(Upload::Present);
+        }
+    }
+    match client.save_mime(FolderRef::Id(folder), raw, saved).await? {
+        Ok(_) => Ok(Upload::Saved),
+        Err(problem) => match client.refusal(problem) {
+            CoreError::ExchangeRefused(reason) => Ok(Upload::Refused(reason)),
+            error => Err(error),
+        },
     }
 }
 

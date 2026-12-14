@@ -685,6 +685,7 @@ async fn mail_is_imported_into_gmail_with_its_labels() {
         folder_id: 1,
         path: "Local Folders/Inbox".into(),
         jmap_id: None,
+        ews_id: None,
         gmail_labels: Some(vec!["Label_7".into()]),
     };
     let upload = |id: &str, subject: &str, seen: bool, flagged: bool| {
@@ -794,6 +795,7 @@ async fn transfers_insert_into_gmail_and_fetch_originals_from_it() {
         folder_id: 1,
         path: "Archive".into(),
         jmap_id: None,
+        ews_id: None,
         gmail_labels: Some(Vec::new()),
     };
     let moved = incoming(0, original.clone().into_bytes(), None, None, 0).unwrap();

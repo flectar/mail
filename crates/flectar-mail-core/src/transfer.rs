@@ -85,23 +85,10 @@ impl crate::Core {
                         folder.path
                     )));
                 }
-                // Changes to an Exchange account's mail don't reach its
-                // server yet (#809): its mail is copied, not moved or added to.
-                let exchange = |account_id: i64| {
-                    Ok::<_, CoreError>(
-                        repo::accounts::protocol(&tx, account_id)? == Some(MailProtocol::Exchange),
-                    )
-                };
-                if exchange(folder.account_id)? {
-                    return Err(crate::exchange::mail_not_changed());
-                }
                 let mut started = 0;
                 for mut source in transfer_sources(&tx, &target)? {
                     if source.source_account_id == folder.account_id {
                         continue;
-                    }
-                    if is_move && exchange(source.source_account_id)? {
-                        return Err(crate::exchange::mail_not_changed());
                     }
                     source.target_folder_id = folder_id;
                     source.is_move = is_move;
@@ -570,8 +557,10 @@ impl crate::Core {
                     transfer.received_at,
                 )
                 .await?),
-            MailProtocol::Exchange => Err(crate::exchange::mail_not_changed()),
-            MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Gmail => {
+            MailProtocol::Imap
+            | MailProtocol::Jmap
+            | MailProtocol::Gmail
+            | MailProtocol::Exchange => {
                 match self
                     .upload_to_folder(
                         &mut run.uploads,
@@ -594,10 +583,10 @@ impl crate::Core {
     }
 
     /// Removes the source of a move, now that the copy is in place, the way
-    /// its platform removes the original of a move between accounts: IMAP
-    /// and JMAP delete it (see `remove_transferred` in the queue), Gmail
-    /// moves it to Trash as deleting it there does, and mail kept only on
-    /// this device goes from it.
+    /// its platform removes the original of a move between accounts: IMAP,
+    /// JMAP and Exchange delete it (see `remove_transferred` in the queue),
+    /// Gmail moves it to Trash as deleting it there does, and mail kept only
+    /// on this device goes from it.
     async fn remove_original(&self, transfer: &Transfer) -> Result<()> {
         let Some(message_id) = transfer.source_message_id else {
             // Gone already.
@@ -611,7 +600,7 @@ impl crate::Core {
             return Ok(());
         };
         match source.protocol {
-            MailProtocol::Imap | MailProtocol::Jmap => {
+            MailProtocol::Imap | MailProtocol::Jmap | MailProtocol::Exchange => {
                 let account_id = source.account_id;
                 let queued = self
                     .db
@@ -688,7 +677,6 @@ impl crate::Core {
             MailProtocol::Pop3 | MailProtocol::Local => {
                 sync::finish_permanent_delete(&self.sync_ctx(), Some(message_id)).await
             }
-            MailProtocol::Exchange => Err(crate::exchange::mail_not_changed()),
         }
     }
 

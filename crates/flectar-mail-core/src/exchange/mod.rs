@@ -66,12 +66,6 @@ const CHALLENGE_BODY_LIMIT: usize = 64 * 1024;
 /// The most a sign-in check's answer may take. It holds one folder id.
 const SIGN_IN_ANSWER_LIMIT: usize = 64 * 1024;
 
-/// What an Exchange account answers for a change to its mail or folders,
-/// which doesn't reach its server yet (#809).
-pub(crate) fn mail_not_changed() -> CoreError {
-    CoreError::Other("Flectar Mail doesn't change Exchange mail yet".into())
-}
-
 /// Saves, to stable storage, that a request that mustn't run twice, such
 /// as a send, may reach the server from here on (see [`Client::call_once`]).
 pub(crate) type BeforeSend<'a> = &'a (dyn Fn() -> crate::smtp::BeforeEnd + Send + Sync);

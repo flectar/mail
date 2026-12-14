@@ -6,11 +6,13 @@ use super::test_server::{CERT, FakeExchange, Setup};
 use crate::Core;
 use crate::accounts::credentials::DevelopmentFileCredentialStore;
 use crate::config::Paths;
+use crate::db::repo;
 use crate::error::CoreError;
+use crate::events::CoreEvent;
 use crate::models::{
-    ActionKind, ActionTarget, AddPasswordAccountArgs, Address, ConnectionSecurity,
-    MailConnectionSettings, MailProtocol, PerformActionArgs, QueueSendArgs, SaveDraftArgs, View,
-    now_ms,
+    ActionKind, ActionTarget, AddPasswordAccountArgs, Address, AuthKind, ConnectionSecurity,
+    MailConnectionSettings, MailProtocol, PerformActionArgs, Provider, QueueSendArgs,
+    SaveDraftArgs, View, now_ms,
 };
 use rusqlite::params;
 use std::sync::Arc;
@@ -374,6 +376,80 @@ async fn mail_sent_from_here_goes_once_and_its_copy_on_the_server_is_it() {
     assert!(mailbox.item(&copy.id).unwrap().flagged);
     assert_eq!(mailbox.sent().len(), 1);
     assert_eq!(account.unfinished().await, []);
+}
+
+#[tokio::test]
+async fn mail_moved_to_an_account_kept_here_leaves_the_server() {
+    let mailbox = Mailbox::new();
+    mailbox.add_item(Mail::message("m-1", "f-inbox", "Quarterly plan", &ago(2)));
+    let account = started(&mailbox).await;
+    let (core, account_id) = (&account.core, account.account_id);
+    let (plan, _) = ids(core, account_id, "Quarterly plan").await;
+    let kept = core
+        .db
+        .write(|conn| {
+            let account_id = repo::accounts::insert(
+                conn,
+                &repo::accounts::NewAccount {
+                    email: "me@example.com",
+                    display_name: None,
+                    avatar_url: None,
+                    provider: Provider::Generic,
+                    auth_kind: AuthKind::Password,
+                    mail_protocol: MailProtocol::Pop3,
+                    username: "me",
+                    jmap_url: "",
+                    jmap_account_id: None,
+                    ews_url: "",
+                    incoming_host: "pop.example.com",
+                    incoming_port: 995,
+                    smtp_host: "smtp.example.com",
+                    smtp_port: 465,
+                },
+                &crate::db::testutil::account_settings(),
+            )?;
+            Ok(repo::folders::by_role(conn, account_id, "inbox")?
+                .unwrap()
+                .id)
+        })
+        .await
+        .unwrap();
+    let mut events = core.bus.subscribe();
+    assert_eq!(
+        core.transfer_mail(ActionTarget::Messages(vec![plan]), kept, true)
+            .await
+            .unwrap(),
+        1
+    );
+    let report = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Ok(CoreEvent::TransfersFinished(report)) = events.recv().await {
+                return report;
+            }
+        }
+    })
+    .await
+    .expect("the move ended");
+    assert_eq!(report.failed, 0, "{report:?}");
+    account.sync().await;
+    assert!(mailbox.item("m-1").is_none());
+    assert_eq!(
+        mailbox.deletions(),
+        [("m-1".to_owned(), "SoftDelete".to_owned())]
+    );
+    assert!(mail(core, account_id).await.is_empty());
+    let moved = core
+        .db
+        .read(move |conn| {
+            Ok(conn.query_row(
+                "SELECT subject FROM messages WHERE folder_id = ?1",
+                [kept],
+                |row| row.get::<_, String>(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(moved, "Quarterly plan");
 }
 
 #[tokio::test]
