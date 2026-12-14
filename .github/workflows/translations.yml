@@ -66,6 +66,11 @@ jobs:
         with:
           key: quality-default
           save-if: false
+      - name: Make room for two compile jobs
+        # As in quality.yml's main job, which explains why.
+        run: |
+          ./scripts/ci-swap.sh on
+          echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
       - name: Validate translations
         shell: bash
         run: |
@@ -75,4 +80,4 @@ jobs:
       # tests read the catalogs too. The end-to-end sync tests skip without
       # the sync server, and the catalogs don't reach them.
       - name: Run the default test suite
-        run: cargo test --workspace --all-targets --locked
+        run: ./scripts/ci-build-scope.sh cargo test --workspace --all-targets --locked

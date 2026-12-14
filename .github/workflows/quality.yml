@@ -28,7 +28,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   # Slint's generated application is large; simultaneous lib/test rustc jobs
-  # can exhaust runner memory before any tests start.
+  # can exhaust runner memory before any tests start. The main job makes room
+  # for two after its cache step.
   CARGO_BUILD_JOBS: "1"
 
 jobs:
@@ -57,6 +58,16 @@ jobs:
           # pull requests or tags only serve those, and they push main's out of
           # the 10 GB cache limit.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Make room for two compile jobs
+        # Two jobs build the tests in half the time, but the app's library and
+        # its test harness then compile together and need more memory than
+        # the runner has. Swap gives them room (scripts/ci-swap.sh), and the
+        # builds run below the runner's agent (scripts/ci-build-scope.sh).
+        # rust-cache hashes CARGO_ variables into its key, so the count is set
+        # after that step, and main's cache serves both counts.
+        run: |
+          ./scripts/ci-swap.sh on
+          echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Validate repository support files
@@ -137,7 +148,7 @@ jobs:
       # Clippy reports every error cargo check does, so this is the only check
       # of the default targets. The feature builds have a job of their own.
       - name: Lint without warnings
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: ./scripts/ci-build-scope.sh cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Validate translations
         shell: bash
         run: |
@@ -174,7 +185,7 @@ jobs:
             fi
           fi
       - name: Run the default test suite
-        run: cargo test --workspace --all-targets --locked
+        run: ./scripts/ci-build-scope.sh cargo test --workspace --all-targets --locked
       - name: Test the vendored Blitz patches
         run: cargo test -p blitz-dom --lib --locked
       - name: Exercise the mobile PDF renderer with bundled PDFium on the host
@@ -186,7 +197,7 @@ jobs:
           python3 scripts/test-pdf-preview.py --fixture "$RUNNER_TEMP/mobile-preview.pdf"
           FLECTAR_TEST_PDFIUM="$PWD/target/pdfium-mobile-test/libpdfium.so" \
           FLECTAR_TEST_PDF="$RUNNER_TEMP/mobile-preview.pdf" \
-            cargo test --workspace --lib --locked mobile_native_pages_and_rejection -- --ignored
+            ./scripts/ci-build-scope.sh cargo test --workspace --lib --locked mobile_native_pages_and_rejection -- --ignored
 
   features:
     if: github.event_name != 'schedule'
