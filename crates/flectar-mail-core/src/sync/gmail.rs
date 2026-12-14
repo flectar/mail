@@ -8,8 +8,7 @@
 
 use super::engine::{
     PauseEnd, PriorityFetchCmd, SERVER_SEARCH_PAGES, ServerHits, SyncCmd, SyncCtx, caught_up,
-    check_interval, emit_sync_status, note_limit, set_state, set_state_error, wait_for_turn,
-    wait_out_pause,
+    check_interval, note_limit, set_state, set_state_error, wait_for_turn, wait_out_pause,
 };
 use super::{drop_agent_save, pacing};
 use crate::db::repo::{self, messages::NewMessage};
@@ -3813,10 +3812,8 @@ async fn sync_once(
             .await?;
         if next_cursor.is_none() {
             sync_draft_map(ctx, config, api).await?;
-            emit_sync_status(ctx, account_id).await;
             return Ok(Reached::End);
         }
-        emit_sync_status(ctx, account_id).await;
         return Ok(Reached::OlderMail);
     }
 
@@ -5453,24 +5450,6 @@ async fn run_actor(
                 // New mail's bodies follow it in.
                 let _ = prefetch.try_send(());
                 ctx.bus.emit(CoreEvent::NetworkState { online: true });
-                let (done, total) = ctx
-                    .db
-                    .read(move |conn| {
-                        repo::messages::body_progress_since(
-                            conn,
-                            account_id,
-                            mail_history.cutoff_ms_at(now_ms()),
-                        )
-                    })
-                    .await
-                    .unwrap_or((0, 0));
-                ctx.bus.emit(CoreEvent::SyncProgress(SyncProgress {
-                    account_id,
-                    folder: "Gmail".into(),
-                    phase: "idle".into(),
-                    done,
-                    total,
-                }));
                 for waiter in waiters.drain(..) {
                     let _ = waiter.send(Ok(()));
                 }
