@@ -352,8 +352,10 @@ pub fn remove_from_message(conn: &Connection, message_id: i64, label_id: i64) ->
 
 /// Reconcile a message's label memberships against the IMAP keywords the server
 /// reports. Only labels we know about are touched - unknown server keywords are
-/// left alone so foreign keywords never masquerade as labels. Returns true if
-/// anything changed.
+/// left alone so foreign keywords never masquerade as labels. Servers tell
+/// keywords apart without case and needn't report one as it was set: JMAP
+/// servers report them in lower case (RFC 8621 section 4.1.1), and Dovecot as
+/// the mailbox first stored them. Returns true if anything changed.
 pub fn reconcile_keywords(conn: &Connection, message_id: i64, keywords: &[String]) -> Result<bool> {
     let account_id: i64 = conn.query_row(
         "SELECT account_id FROM messages WHERE id = ?1",
@@ -372,7 +374,9 @@ pub fn reconcile_keywords(conn: &Connection, message_id: i64, keywords: &[String
         .into_iter()
         .filter(|label| label.owner_account_id == Some(account_id))
     {
-        let present = keywords.iter().any(|k| k == &label.keyword);
+        let present = keywords
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(&label.keyword));
         let has: bool = conn.query_row(
             "SELECT COUNT(*) FROM message_labels WHERE message_id = ?1 AND label_id = ?2",
             params![message_id, label.id],
@@ -439,6 +443,27 @@ mod tests {
         let renamed = save(&c, Some(l.id), "Chase later", "#000", 1, None).unwrap();
         assert_eq!(renamed.keyword, "Follow_up");
         assert_eq!(renamed.name, "Chase later");
+    }
+
+    #[test]
+    fn reconcile_matches_keywords_in_any_case_the_server_reports() {
+        let c = testutil::conn();
+        testutil::seed_account(&c);
+        let (_t, msg) = testutil::seed_message(&c, "a@b.c", "hello", false);
+        c.execute(
+            "INSERT INTO labels (name, keyword, scope, owner_account_id)
+             VALUES ('Follow up', 'Follow_up', 'account', 1)",
+            [],
+        )
+        .unwrap();
+        let label: i64 = c.last_insert_rowid();
+        add_to_message(&c, msg, label).unwrap();
+        // As a JMAP server reports it, in lower case.
+        assert!(!reconcile_keywords(&c, msg, &["follow_up".to_string()]).unwrap());
+        assert!(for_thread(&c, 1).unwrap().contains(&label));
+        remove_from_message(&c, msg, label).unwrap();
+        assert!(reconcile_keywords(&c, msg, &["FOLLOW_UP".to_string()]).unwrap());
+        assert!(for_thread(&c, 1).unwrap().contains(&label));
     }
 
     #[test]
