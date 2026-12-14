@@ -22,7 +22,7 @@ use crate::models::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures::{StreamExt, stream};
-use reqwest::{Client, StatusCode, header::CONTENT_TYPE};
+use reqwest::{Client, Method, StatusCode, header::CONTENT_TYPE};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1062,26 +1062,35 @@ impl GmailApi {
         raw: &[u8],
         thread_id: Option<&str>,
     ) -> Result<Value> {
-        let body = json!({
-            "message": {
-                "raw": URL_SAFE_NO_PAD.encode(raw),
-                "threadId": thread_id,
-            }
-        });
-        match draft_id.filter(|value| !value.is_empty()) {
-            Some(id) => {
-                self.put_json(
-                    &format!("{GMAIL_API}/drafts/{}", urlencode(id)),
-                    &body,
-                    cost::DRAFTS_UPDATE,
-                )
-                .await
-            }
-            None => {
-                self.post_json(&format!("{GMAIL_API}/drafts"), &body, cost::DRAFTS_CREATE)
-                    .await
-            }
+        self.upsert_draft_at(GMAIL_UPLOAD_API, draft_id, raw, thread_id)
+            .await
+    }
+
+    async fn upsert_draft_at(
+        &self,
+        base: &str,
+        draft_id: Option<&str>,
+        raw: &[u8],
+        thread_id: Option<&str>,
+    ) -> Result<Value> {
+        let (method, url, units) = match draft_id.filter(|id| !id.is_empty()) {
+            Some(id) => (
+                Method::PUT,
+                format!("{base}/drafts/{}?uploadType=multipart", urlencode(id)),
+                cost::DRAFTS_UPDATE,
+            ),
+            None => (
+                Method::POST,
+                format!("{base}/drafts?uploadType=multipart"),
+                cost::DRAFTS_CREATE,
+            ),
+        };
+        let mut metadata = json!({"message": {}});
+        if let Some(id) = thread_id {
+            metadata["message"]["threadId"] = json!(id);
         }
+        self.upload_multipart(method, &url, &metadata, raw, units)
+            .await
     }
 
     async fn delete_draft(&self, draft_id: &str) -> Result<()> {
@@ -2140,8 +2149,29 @@ impl Uploader {
         label_ids: &[&str],
         units: u32,
     ) -> Result<()> {
+        self.api
+            .upload_multipart(
+                Method::POST,
+                &format!("{}/{endpoint}", self.upload_base),
+                &json!({ "labelIds": label_ids }),
+                raw,
+                units,
+            )
+            .await
+            .map(|_| ())
+    }
+}
+
+impl GmailApi {
+    async fn upload_multipart(
+        &self,
+        method: Method,
+        url: &str,
+        metadata: &Value,
+        raw: &[u8],
+        units: u32,
+    ) -> Result<Value> {
         let boundary = format!("flectar-{:032x}", rand::random::<u128>());
-        let metadata = json!({ "labelIds": label_ids });
         let mut body = Vec::with_capacity(raw.len() + 512);
         body.extend_from_slice(
             format!(
@@ -2152,16 +2182,15 @@ impl Uploader {
         );
         body.extend_from_slice(raw);
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-        let url = format!("{}/{endpoint}", self.upload_base);
+        let body = hyper::body::Bytes::from(body);
         // A large message gets time to upload at 64 KiB/s.
         let timeout = HTTP_TIMEOUT.max(Duration::from_secs(raw.len() as u64 / (64 * 1024)));
         for attempt in 0..2 {
-            let token = self.api.token().await?;
-            self.api.spend(units);
+            let token = self.token().await?;
+            self.spend(units);
             let response = self
-                .api
                 .http
-                .post(&url)
+                .request(method.clone(), url)
                 .bearer_auth(token)
                 .timeout(timeout)
                 .header(
@@ -2174,10 +2203,10 @@ impl Uploader {
                 .map_err(network_error)?;
             let result = google_json(response).await;
             if attempt == 0 && matches!(&result, Err(CoreError::NeedsReauth)) {
-                self.api.ctx.tokens.invalidate(self.api.account.id).await;
+                self.ctx.tokens.invalidate(self.account.id).await;
                 continue;
             }
-            return result.map(|_| ());
+            return result;
         }
         Err(CoreError::NeedsReauth)
     }
@@ -6376,6 +6405,71 @@ mod tests {
             .unwrap();
         assert_eq!(date, 1_788_265_800_000);
         assert!(unchanged);
+    }
+
+    #[tokio::test]
+    async fn draft_uploads_keep_the_original_mime_without_another_base64_layer() {
+        let (_dir, ctx, config) = super::label_list_tests::signed_in().await;
+        let api = GmailApi::new(ctx, config).unwrap();
+        let (origin, requests) = super::search_tests::stand_in(|(method, _, _)| {
+            let message = if method == "POST" { "M1" } else { "M2" };
+            let draft = json!({"id": "draft/1", "message": {"id": message}});
+            ("application/json".into(), draft.to_string())
+        })
+        .await;
+        let base = format!("{origin}/upload/gmail/v1/users/me");
+        let mut raw = mail_builder::MessageBuilder::new()
+            .from("me@example.org")
+            .to("you@example.org")
+            .subject("Attachment")
+            .text_body("See attached.")
+            .attachment(
+                "application/octet-stream",
+                "file.bin",
+                vec![0xab; 16 * 1024],
+            )
+            .write_to_vec()
+            .unwrap();
+        raw.extend_from_slice(b"\r\n");
+
+        for (id, thread, method, target, message) in [
+            (None, None, "POST", "/drafts?uploadType=multipart", "M1"),
+            (Some(""), None, "POST", "/drafts?uploadType=multipart", "M1"),
+            (
+                Some("draft/1"),
+                Some("T1"),
+                "PUT",
+                "/drafts/draft%2F1?uploadType=multipart",
+                "M2",
+            ),
+        ] {
+            let draft = api.upsert_draft_at(&base, id, &raw, thread).await.unwrap();
+            assert_eq!(draft["id"], "draft/1");
+            assert_eq!(draft["message"]["id"], message);
+
+            let (sent_method, sent_target, body) = requests.lock().unwrap().pop().unwrap();
+            assert_eq!(sent_method, method);
+            assert_eq!(sent_target, format!("/upload/gmail/v1/users/me{target}"));
+            assert!((raw.len() + 1..raw.len() + 1024).contains(&body.len()));
+            let (marker, parts) = body.split_once("\r\n").unwrap();
+            assert!(marker.starts_with("--"));
+            let parts = parts
+                .strip_prefix("Content-Type: application/json; charset=UTF-8\r\n\r\n")
+                .unwrap();
+            let (metadata, mime) = parts
+                .split_once(&format!(
+                    "\r\n{marker}\r\nContent-Type: message/rfc822\r\n\r\n"
+                ))
+                .unwrap();
+            let metadata: Value = serde_json::from_str(metadata).unwrap();
+            let expected = match thread {
+                Some(id) => json!({"message": {"threadId": id}}),
+                None => json!({"message": {}}),
+            };
+            assert_eq!(metadata, expected);
+            let mime = mime.strip_suffix(&format!("\r\n{marker}--\r\n")).unwrap();
+            assert_eq!(mime.as_bytes(), raw);
+        }
     }
 
     /// The save of an agent does not replace an edit that the user made in
